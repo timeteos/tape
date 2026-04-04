@@ -8,12 +8,15 @@ Contient les types métier et les concepts stables partagés par tout le workspa
 
 - identifiants métier ;
 - `Track`, `Tag`, `TrackSource` ;
+- `OpId`, `VersionVector`, `CatalogState` ;
 - `Operation` ;
-- concepts de merge.
+- OR-Set des tags et compteurs par device.
 
 ## Interfaces publiques
 
 - structs et enums purs ;
+- logique de validation et d'application des opérations ;
+- matérialisation d'un `CatalogSnapshot` depuis `CatalogState`.
 - aucune dépendance au réseau, à l'UI ou au backend de stockage.
 
 ## Ne doit pas faire
@@ -22,4 +25,3 @@ Contient les types métier et les concepts stables partagés par tout le workspa
 - requêtes réseau ;
 - logique GPUI ;
 - logique audio concrète.
-

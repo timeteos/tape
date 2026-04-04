@@ -7,3 +7,5 @@ version.workspace = true
 tape-core = { path = "../tape-core" }
 tape-store = { path = "../tape-store" }
 
+[dev-dependencies]
+tokio.workspace = true

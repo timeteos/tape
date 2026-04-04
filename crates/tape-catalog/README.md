@@ -14,7 +14,8 @@ Moteur métier du catalogue musical répliqué.
 ## Interfaces publiques
 
 - `CatalogEngine`
-- API orientée opérations et requêtes
+- API async orientée opérations et requêtes
+- dépend d'un `CatalogStore` pour la persistance
 
 ## Dépendances
 
@@ -26,4 +27,3 @@ Moteur métier du catalogue musical répliqué.
 - transport réseau ;
 - rendu UI ;
 - sortie audio.
-
