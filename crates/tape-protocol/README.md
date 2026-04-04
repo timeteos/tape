@@ -4,6 +4,8 @@
 
 Contrat de messages échangés entre catalog nodes.
 
+Le protocole doit rester volontairement petit, versionnable et découplé des structures internes du player, de la UI et du store.
+
 ## Possède
 
 - messages de handshake ;
@@ -15,6 +17,17 @@ Contrat de messages échangés entre catalog nodes.
 ## Interfaces publiques
 
 - types sérialisables dédiés au réseau
+
+Découpage conceptuel visé :
+- `sync` pour la causalité et le journal métier ;
+- `blob` pour les requêtes de téléchargement ;
+- `hello` / identité de pair ;
+- versionnement explicite dès que le protocole cesse d'être expérimental.
+
+Leçons utiles du repo d'inspiration :
+- garder les messages réseau petits et spécialisés ;
+- ne pas laisser remonter dans le protocole des structures UI ou player ;
+- isoler plus tard les messages de réveil/abonnement des messages de rattrapage réel.
 
 ## Ne doit pas faire
 

@@ -120,6 +120,8 @@ Elle :
 - détecte les doublons et les renommages locaux ;
 - met à jour le cache local des blobs.
 
+Cette séparation est volontaire : le catalogue reste le moteur métier répliqué, alors que l'import reste un adaptateur local vers le filesystem. Le repo `inspiration/hummingbird` confirme que cette frontière est saine : sa couche `library::scan` est déjà dissociée de la lecture temps réel et de la UI.
+
 ### `tape-playback`
 
 Le player ne doit pas recevoir un morceau comme un gros bloc de bytes en mémoire. Il consomme une source audio résolue par le catalogue et le stockage.
@@ -143,6 +145,15 @@ pub enum TrackSource {
 }
 ```
 
+Le repo d'inspiration montre aussi qu'il faut séparer nettement :
+- le décodage média ;
+- le pipeline audio/ring buffers ;
+- les devices de sortie ;
+- les contrôleurs système ;
+- la session de playback et la queue.
+
+Pour Tape, cela veut dire que `tape-playback` devra probablement être découpé en sous-modules `session`, `queue`, `engine`, `devices`, `controllers`, et `events`, au lieu d'un gros bloc monolithique.
+
 ### `tape-store`
 
 Le stockage local persiste :
@@ -164,6 +175,12 @@ Elle synchronise :
 - les demandes et statuts de transfert.
 
 Elle ne sert pas d'interface locale entre la UI et le catalog node.
+
+Le protocole actuel est volontairement simple. À terme, la couche devra probablement distinguer :
+- signal de réveil / notification ;
+- synchronisation métier par journal d'opérations ;
+- transfert de blobs ;
+- politique locale de téléchargement.
 
 ### `tape-ui`
 
@@ -194,3 +211,18 @@ Commencer par le catalog node et son CLI :
 4. rechercher et manipuler les tags ;
 5. préparer la réplication entre appareils ;
 6. brancher ensuite le player et la UI.
+
+## TODO
+
+- Remplacer le polling de `sync watch` par un vrai mécanisme de réveil entre nœuds. Le bon modèle visé reste probablement `notify/wakeup + pull`, pas du push aveugle d'opérations.
+- Remplacer le transport TCP JSON actuel par une couche mieux structurée dès que le protocole cesse d'être expérimental. Le format actuel est acceptable pour valider la réplication, pas comme point final.
+- Ajouter une vraie file de transferts de blobs : priorités, reprise après interruption, limite de bande passante, état détaillé par téléchargement.
+- Ajouter des tests réseau déterministes avec `turmoil` pour couvrir partitions, reconnexions, doublons et réordonnancement.
+- Définir un vrai moteur de scan incrémental avec surveillance locale des dossiers. Le repo d'inspiration suggère `notify` pour ça.
+- Découper le futur player en couches plus nettes : décodage média, pipeline audio, devices de sortie, contrôleurs système, queue et session.
+- Évaluer explicitement les crates externes suivantes pour les prochaines phases :
+  - décodage audio : `symphonia`
+  - sortie audio : `cpal`
+  - resampling : `rubato`
+  - surveillance filesystem : `notify`
+  - checkpoints binaires légers hors base si nécessaire : `postcard`

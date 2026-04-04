@@ -6,6 +6,14 @@ Outil séparé du binaire final.
 
 Il sert à tester et administrer le catalogue, le stockage et la réplication avant l'arrivée de la UI.
 
+Il doit rester assez scriptable pour servir aussi de banc d'essai d'architecture.
+
+Le repo d'inspiration rappelle qu'un bon outil de debug fait gagner du temps s'il expose clairement :
+- les commandes ;
+- les états intermédiaires ;
+- les événements de fond ;
+- les limites connues du système.
+
 ## Interfaces
 
 - commandes manuelles de debug et d'administration ;
@@ -32,3 +40,9 @@ Commandes actuellement exposées :
 - `tape-import`
 - `tape-replication`
 - `tape-store`
+
+## Non-objectifs
+
+- ne pas devenir l'interface principale du produit ;
+- ne pas réimplémenter le moteur métier ;
+- ne pas masquer les limites actuelles du protocole.
