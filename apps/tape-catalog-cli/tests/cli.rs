@@ -15,7 +15,11 @@ fn workspace_root() -> PathBuf {
 
 fn run_cli(db: &Path, args: &[&str]) -> Command {
     let mut command = Command::cargo_bin("tape-catalog-cli").unwrap();
-    command.arg("--db").arg(db).args(args);
+    command
+        .arg("--db")
+        .arg(db)
+        .env("TAPE_PLAYBACK_BACKEND", "dummy")
+        .args(args);
     command
 }
 
@@ -98,4 +102,55 @@ fn tag_commands_persist_changes() {
         .assert()
         .success()
         .stdout(contains("tags: -"));
+}
+
+#[test]
+fn player_commands_can_resolve_and_run_a_simple_script() {
+    let directory = tempdir().unwrap();
+    let db = directory.path().join("catalog.db");
+    let source = workspace_root().join("testdata/simple_track/Hyper-Ballad.flac");
+
+    let import_output = run_cli(&db, &["import", source.to_str().unwrap()])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let import_output = String::from_utf8(import_output).unwrap();
+    let track_id = import_output
+        .lines()
+        .find(|line| line.contains(" -> imported"))
+        .and_then(|line| line.split(" | ").next())
+        .and_then(|line| line.split_whitespace().next())
+        .unwrap()
+        .to_owned();
+
+    run_cli(&db, &["player", "resolve", &track_id])
+        .assert()
+        .success()
+        .stdout(contains("track:"))
+        .stdout(contains("source:"));
+
+    run_cli(
+        &db,
+        &[
+            "player",
+            "script",
+            &track_id,
+            "--steps",
+            "play,sleep:1050,pause,status",
+        ],
+    )
+    .assert()
+    .success()
+    .stdout(contains("play -> status=Playing"))
+    .stdout(contains("event -> started"))
+    .stdout(contains("event -> metrics"))
+    .stdout(contains("pause -> status=Paused"));
+
+    run_cli(&db, &["show", "track", &track_id])
+        .assert()
+        .success()
+        .stdout(contains("listen count: 1"))
+        .stdout(contains("listening seconds: 1"));
 }

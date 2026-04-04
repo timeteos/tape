@@ -4,6 +4,22 @@ Ce document fixe un ordre d'exécution réaliste pour construire Tape comme prod
 
 Date de cette note : 4 avril 2026.
 
+## État actuel
+
+Phases déjà couvertes :
+- phase 0 : vocabulaire, workspace, découpage des crates ;
+- phase 1 : modèle métier, opérations, causalité minimale, merge ;
+- phase 2 : store local `libsql` ;
+- phase 3 : catalog node local ;
+- phase 4 : import ;
+- phase 5 : CLI de test/admin ;
+- phase 6 : réplication entre appareils ;
+- phase 7 : blobs et disponibilité locale ;
+- phase 8 : premier player audible avec backend `rodio`, plus backend `dummy` pour les tests.
+
+Phase courante :
+- phase 9, UI et vraie orchestration applicative.
+
 ## Schéma
 
 ```text
@@ -402,6 +418,12 @@ Tests :
 - transitions de lecture ;
 - erreurs d'ouverture ;
 - intégration avec le catalogue.
+
+État :
+- phase couverte ;
+- le player sait déjà lire localement une piste importée ;
+- le backend actuel est volontairement simple (`rodio`) ;
+- la suite consiste à améliorer la qualité de l'architecture audio, pas à découvrir la lecture.
 
 ### Phase 9. UI
 

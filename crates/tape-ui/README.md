@@ -46,6 +46,10 @@ Inspirations concrètes retenues du repo observé :
 - branchement séparé des contrôles système et des vues de lecture ;
 - possibilité d'avoir plus tard une command palette ou des raccourcis globaux sans polluer le métier.
 
+État actuel :
+- cette crate reste un squelette ;
+- elle peut maintenant s'appuyer sur un catalogue, une réplication et un player réellement utilisables.
+
 ## Ne doit pas faire
 
 - accéder directement au stockage ;

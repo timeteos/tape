@@ -5,6 +5,7 @@ version.workspace = true
 
 [dependencies]
 tape-core = { path = "../tape-core" }
+tape-playback = { path = "../tape-playback" }
 tape-store = { path = "../tape-store" }
 tokio.workspace = true
 

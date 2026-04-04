@@ -8,8 +8,12 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand};
 use tape_catalog::{ApplyOutcome, CatalogEngine};
 use tape_core::{NodeId, OperationKind, TagId, TrackId};
+use tape_playback::{
+    DummyAudioBackend, PlaybackEvent, PlaybackService, ResolvedPlaybackSource,
+};
 use tape_replication::{Replicator, TcpJsonTransport};
 use tape_store::{CatalogStore, LibsqlStore, LibsqlStoreConfig};
+use tokio::sync::broadcast;
 use tokio::net::TcpListener;
 use tokio::time::{sleep, Duration};
 
@@ -53,6 +57,10 @@ enum Command {
         #[command(subcommand)]
         command: DownloadCommand,
     },
+    Player {
+        #[command(subcommand)]
+        command: PlayerCommand,
+    },
     Sync {
         #[command(subcommand)]
         command: SyncCommand,
@@ -92,6 +100,18 @@ enum DownloadCommand {
         peer: String,
         #[arg(long)]
         tag: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PlayerCommand {
+    Resolve {
+        track_id: String,
+    },
+    Script {
+        track_id: String,
+        #[arg(long, default_value = "play,status")]
+        steps: String,
     },
 }
 
@@ -141,6 +161,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         Command::Show { command } => show_command(&catalog, command).await?,
         Command::Tag { command } => tag_command(&catalog, command).await?,
         Command::Download { command } => download_command(&catalog, node_id, blob_dir, command).await?,
+        Command::Player { command } => player_command(Arc::new(catalog), command).await?,
         Command::Sync { command } => sync_command(catalog, node_id, command).await?,
     }
 
@@ -377,6 +398,94 @@ async fn download_command(
     Ok(())
 }
 
+async fn player_command(
+    catalog: Arc<CatalogEngine<LibsqlStore>>,
+    command: PlayerCommand,
+) -> Result<(), Box<dyn Error>> {
+    match command {
+        PlayerCommand::Resolve { track_id } => {
+            let track_id = TrackId::from(track_id);
+            let Some(track) = catalog
+                .resolved_playback_track(&track_id)
+                .await
+                .map_err(catalog_error)?
+            else {
+                return Err(io::Error::other(format!(
+                    "track {} is not currently playable locally",
+                    track_id.0
+                ))
+                .into());
+            };
+
+            println!("track: {}", track.track_id.0);
+            println!("title: {}", track.title);
+            println!("artist: {}", track.artist_name);
+            println!(
+                "duration ms: {}",
+                track.duration_ms.map_or_else(|| "-".to_owned(), |value| value.to_string())
+            );
+            match track.source {
+                ResolvedPlaybackSource::LocalPath(path) => {
+                    println!("source: {}", path.display());
+                }
+            }
+        }
+        PlayerCommand::Script { track_id, steps } => {
+            let player = build_playback_service(catalog)?;
+            let mut events = player.subscribe_events();
+            player
+                .replace_queue(vec![TrackId::from(track_id)], Some(0))
+                .await?;
+
+            for step in parse_player_steps(&steps)? {
+                match step {
+                    PlayerStep::Play => {
+                        let snapshot = player.play().await?;
+                        println!("play -> {}", snapshot_label(&snapshot));
+                    }
+                    PlayerStep::Pause => {
+                        let snapshot = player.pause().await?;
+                        println!("pause -> {}", snapshot_label(&snapshot));
+                    }
+                    PlayerStep::Seek(position_ms) => {
+                        let snapshot = player.seek(position_ms).await?;
+                        println!("seek {position_ms} -> {}", snapshot_label(&snapshot));
+                    }
+                    PlayerStep::Sleep(delay_ms) => {
+                        sleep(Duration::from_millis(delay_ms)).await;
+                        let snapshot = player.snapshot().await?;
+                        println!("sleep {delay_ms} -> {}", snapshot_label(&snapshot));
+                    }
+                    PlayerStep::Skip => {
+                        let snapshot = player.skip().await?;
+                        println!("skip -> {}", snapshot_label(&snapshot));
+                    }
+                    PlayerStep::Stop => {
+                        let snapshot = player.stop().await?;
+                        println!("stop -> {}", snapshot_label(&snapshot));
+                    }
+                    PlayerStep::Status => {
+                        let snapshot = player.snapshot().await?;
+                        println!("status -> {}", snapshot_label(&snapshot));
+                    }
+                }
+                drain_player_events(&mut events);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn build_playback_service(
+    catalog: Arc<CatalogEngine<LibsqlStore>>,
+) -> Result<PlaybackService<CatalogEngine<LibsqlStore>>, Box<dyn Error>> {
+    match std::env::var("TAPE_PLAYBACK_BACKEND").ok().as_deref() {
+        Some("dummy") => Ok(PlaybackService::with_backend(catalog, DummyAudioBackend::default())),
+        _ => Ok(PlaybackService::new(catalog)?),
+    }
+}
+
 async fn sync_command(
     catalog: CatalogEngine<LibsqlStore>,
     node_id: NodeId,
@@ -540,6 +649,152 @@ fn source_label(source: &tape_core::TrackSource) -> String {
         }
         tape_core::TrackSource::Missing => "missing".to_owned(),
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PlayerStep {
+    Play,
+    Pause,
+    Seek(u64),
+    Sleep(u64),
+    Skip,
+    Stop,
+    Status,
+}
+
+fn parse_player_steps(input: &str) -> Result<Vec<PlayerStep>, io::Error> {
+    let mut steps = Vec::new();
+
+    for raw_step in input.split(',') {
+        let step = raw_step.trim();
+        if step.is_empty() {
+            continue;
+        }
+
+        if step == "play" {
+            steps.push(PlayerStep::Play);
+            continue;
+        }
+        if step == "pause" {
+            steps.push(PlayerStep::Pause);
+            continue;
+        }
+        if step == "skip" {
+            steps.push(PlayerStep::Skip);
+            continue;
+        }
+        if step == "stop" {
+            steps.push(PlayerStep::Stop);
+            continue;
+        }
+        if step == "status" {
+            steps.push(PlayerStep::Status);
+            continue;
+        }
+
+        if let Some(value) = step.strip_prefix("seek:") {
+            let position_ms = value.parse::<u64>().map_err(|error| {
+                io::Error::other(format!("invalid seek step {step}: {error}"))
+            })?;
+            steps.push(PlayerStep::Seek(position_ms));
+            continue;
+        }
+
+        if let Some(value) = step.strip_prefix("sleep:") {
+            let delay_ms = value.parse::<u64>().map_err(|error| {
+                io::Error::other(format!("invalid sleep step {step}: {error}"))
+            })?;
+            steps.push(PlayerStep::Sleep(delay_ms));
+            continue;
+        }
+
+        return Err(io::Error::other(format!("unknown player step {step}")));
+    }
+
+    if steps.is_empty() {
+        return Err(io::Error::other("player script must contain at least one step"));
+    }
+
+    Ok(steps)
+}
+
+fn drain_player_events(events: &mut broadcast::Receiver<PlaybackEvent>) {
+    loop {
+        match events.try_recv() {
+            Ok(event) => println!("event -> {}", playback_event_label(&event)),
+            Err(broadcast::error::TryRecvError::Empty) => return,
+            Err(broadcast::error::TryRecvError::Lagged(skipped)) => {
+                println!("event -> lagged and skipped {skipped} playback events");
+            }
+            Err(broadcast::error::TryRecvError::Closed) => return,
+        }
+    }
+}
+
+fn snapshot_label(snapshot: &tape_playback::PlaybackSnapshot) -> String {
+    let selected = snapshot
+        .selected_track_id
+        .as_ref()
+        .map(|track_id| track_id.0.clone())
+        .unwrap_or_else(|| "-".to_owned());
+
+    format!(
+        "status={:?} selected={} position_ms={}",
+        snapshot.status, selected, snapshot.position_ms
+    )
+}
+
+fn playback_event_label(event: &PlaybackEvent) -> String {
+    match event {
+        PlaybackEvent::QueueReplaced { len, current_index } => {
+            format!("queue replaced len={len} current_index={}", option_usize_label(*current_index))
+        }
+        PlaybackEvent::Started { track_id } => format!("started {}", track_id.0),
+        PlaybackEvent::Resumed { track_id, position_ms } => {
+            format!("resumed {} at {}ms", track_id.0, position_ms)
+        }
+        PlaybackEvent::Paused { track_id, position_ms } => {
+            format!("paused {} at {}ms", track_id.0, position_ms)
+        }
+        PlaybackEvent::Seeked { track_id, position_ms } => {
+            format!("seeked {} to {}ms", track_id.0, position_ms)
+        }
+        PlaybackEvent::Finished { track_id } => format!("finished {}", track_id.0),
+        PlaybackEvent::Skipped { from, to } => format!(
+            "skipped {} -> {}",
+            from.0,
+            to.as_ref()
+                .map(|track_id| track_id.0.as_str())
+                .unwrap_or("-")
+        ),
+        PlaybackEvent::Stopped { track_id } => format!(
+            "stopped {}",
+            track_id
+                .as_ref()
+                .map(|track_id| track_id.0.as_str())
+                .unwrap_or("-")
+        ),
+        PlaybackEvent::MetricsRecorded {
+            track_id,
+            listen_count_delta,
+            listening_seconds_delta,
+        } => format!(
+            "metrics {} listen+{} seconds+{}",
+            track_id.0, listen_count_delta, listening_seconds_delta
+        ),
+        PlaybackEvent::Error { track_id, message } => format!(
+            "error {} {}",
+            track_id
+                .as_ref()
+                .map(|track_id| track_id.0.as_str())
+                .unwrap_or("-"),
+            message
+        ),
+    }
+}
+
+fn option_usize_label(value: Option<usize>) -> String {
+    value.map_or_else(|| "-".to_owned(), |value| value.to_string())
 }
 
 fn ignore_reason_label(reason: &tape_import::IgnoreReason) -> &'static str {

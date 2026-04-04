@@ -30,6 +30,10 @@ Responsabilités concrètes visées :
 - brancher `tape-ui` ;
 - démarrer les tâches locales nécessaires sans exposer de protocole local entre composants.
 
+État actuel :
+- cette crate reste encore un point de boot minimal ;
+- l'assemblage réel des services locaux reste à faire dans la prochaine phase.
+
 ## Dépendances
 
 - `tape-app`

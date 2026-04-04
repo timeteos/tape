@@ -19,6 +19,11 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 - diffusion des événements applicatifs.
 - coordination des tâches de fond locales : sync watch, téléchargements, import incrémental, contrôleurs système.
 
+État actuel :
+- la crate est encore très légère ;
+- elle n'orchestre pas encore réellement le catalogue, le player et la réplication ;
+- c'est la prochaine grosse zone de travail avant `tape-ui`.
+
 ## Interfaces publiques
 
 - shell applicatif ;

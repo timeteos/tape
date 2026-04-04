@@ -28,16 +28,24 @@ Commandes actuellement exposées :
 - `tag add <track_id> <tag_id> [--name <name>]`
 - `tag remove <track_id> <tag_id>`
 - `tag rename <tag_id> <new_name>`
+- `player resolve <track_id>`
+- `player script <track_id> --steps <script>`
 - `download tagged --peer <addr> --tag <tag_id>`
 - `sync status`
 - `sync run --peer <addr>`
 - `sync serve --listen <addr>`
 - `sync watch --peer <addr> [--interval-secs <n>]`
 
+État actuel :
+- le CLI peut déclencher une vraie lecture audio locale via `player script` ;
+- il utilise le backend audio réel par défaut ;
+- `TAPE_PLAYBACK_BACKEND=dummy` force le backend muet pour les tests et les environnements sans sortie audio.
+
 ## Dépendances
 
 - `tape-catalog`
 - `tape-import`
+- `tape-playback`
 - `tape-replication`
 - `tape-store`
 

@@ -14,9 +14,10 @@ Le repo d'inspiration montre qu'un player robuste ne doit pas mélanger :
 
 ## Possède
 
-- commandes de lecture ;
-- événements de lecture ;
-- futur moteur de queue et de préchargement.
+- une session de lecture locale pilotable en mémoire ;
+- une queue légère basée sur des `TrackId` ;
+- des événements de lecture et un snapshot observable ;
+- l'intégration avec le catalogue pour résoudre les sources locales et enregistrer les métriques d'écoute.
 
 Découpage interne visé :
 - `session` : état courant et transitions ;
@@ -34,10 +35,24 @@ Le repo d'inspiration montre aussi deux frontières utiles :
 
 ## Interfaces publiques
 
-- `PlaybackCommand`
+- `PlaybackService`
+- `PlaybackCatalog`
 - `PlaybackEvent`
-- `AudioOutput`
-- à terme, probablement une façade `PlaybackService` ou équivalent pour éviter d'exposer trop de détails de threading.
+- `PlaybackSnapshot`
+- `ResolvedTrack`
+- `ResolvedPlaybackSource`
+
+État actuel :
+- le player sait charger une queue, `play`, `pause`, `seek`, `skip`, `stop` ;
+- il publie des événements et un snapshot courant ;
+- il fait avancer la position à l'horloge ;
+- il enregistre `record_listen` et `record_listening_time` dans le catalogue ;
+- un premier backend audio natif existe via `rodio` ;
+- un backend `dummy` reste disponible pour les tests et les environnements headless.
+
+Choix actuel :
+- pour obtenir rapidement un player réellement audible, le backend concret passe par `rodio` ;
+- la séparation `session / backend audio / catalogue` reste assez propre pour évoluer plus tard vers une pile plus proche de l'approche `hummingbird` (`symphonia` + `cpal` + pipeline dédié).
 
 Crates externes probables à évaluer :
 - `symphonia` pour le décodage ;
@@ -50,3 +65,12 @@ Crates externes probables à évaluer :
 - décider des règles de merge ;
 - porter la logique de réplication ;
 - contenir la recherche du catalogue.
+
+## TODO
+
+- découpler l'horloge de session du futur moteur audio pour mieux traiter drift et underruns ;
+- exposer volume, mute et éventuellement vitesse de lecture ;
+- introduire la queue enrichie, shuffle, repeat et préchargement ;
+- ajouter les contrôleurs système dans une couche dédiée ;
+- décider si `rodio` reste suffisant ou s'il faut descendre vers `symphonia` + `cpal` pour plus de contrôle ;
+- garder l'API de résolution de piste assez étroite pour ne pas aspirer le catalogue dans le player.

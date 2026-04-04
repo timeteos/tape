@@ -4,6 +4,9 @@ use tape_core::{
     ApplyResult, BlobId, CatalogError as CoreCatalogError, CatalogSnapshot, DeviceId, OpId,
     Operation, OperationKind, Tag, TagId, Track, TrackId, TrackRegistration, TrackSource,
 };
+use tape_playback::{
+    PlaybackCatalog, PlaybackError, PlaybackErrorKind, ResolvedPlaybackSource, ResolvedTrack,
+};
 use tape_store::{
     BlobStore, CatalogStore, PersistOutcome, StoreError,
 };
@@ -284,6 +287,35 @@ impl<Store> CatalogEngine<Store>
 where
     Store: CatalogStore + BlobStore,
 {
+    pub async fn resolved_playback_track(
+        &self,
+        track_id: &TrackId,
+    ) -> Result<Option<ResolvedTrack>, CatalogError> {
+        let Some(track) = self.track(track_id).await? else {
+            return Ok(None);
+        };
+
+        let local_path = match &track.source {
+            TrackSource::LocalFile { path } => Some(path.clone()),
+            TrackSource::CachedBlob { .. }
+            | TrackSource::RemoteBlob { .. }
+            | TrackSource::Missing => self
+                .store
+                .read_blob_entry(&track.blob_id)
+                .await
+                .map_err(store_error_to_catalog_error)?
+                .and_then(|entry| entry.local_path),
+        };
+
+        Ok(local_path.map(|path| ResolvedTrack {
+            track_id: track.id.clone(),
+            title: track.title.clone(),
+            artist_name: track.artist_name.clone(),
+            duration_ms: track.duration_seconds.map(u64::from).map(|seconds| seconds * 1_000),
+            source: ResolvedPlaybackSource::LocalPath(path),
+        }))
+    }
+
     pub async fn playback_view(
         &self,
         track_id: &TrackId,
@@ -310,6 +342,43 @@ where
     }
 }
 
+impl<Store> PlaybackCatalog for CatalogEngine<Store>
+where
+    Store: CatalogStore + BlobStore + Send + Sync,
+{
+    async fn resolve_track_for_playback(
+        &self,
+        track_id: &TrackId,
+    ) -> Result<ResolvedTrack, PlaybackError> {
+        self.resolved_playback_track(track_id)
+            .await
+            .map_err(catalog_error_to_playback_error)?
+            .ok_or_else(|| PlaybackError::track_not_playable(track_id, "missing local path"))
+    }
+
+    async fn record_listen_for_playback(
+        &self,
+        track_id: &TrackId,
+        count: u64,
+    ) -> Result<(), PlaybackError> {
+        self.record_listen(track_id.clone(), count)
+            .await
+            .map_err(catalog_error_to_playback_error)?;
+        Ok(())
+    }
+
+    async fn record_listening_time_for_playback(
+        &self,
+        track_id: &TrackId,
+        seconds: u64,
+    ) -> Result<(), PlaybackError> {
+        self.record_listening_time(track_id.clone(), seconds)
+            .await
+            .map_err(catalog_error_to_playback_error)?;
+        Ok(())
+    }
+}
+
 fn local_operation(
     device_id: &DeviceId,
     state: &tape_core::CatalogState,
@@ -329,11 +398,17 @@ fn store_error_to_catalog_error(error: StoreError) -> CatalogError {
     CatalogError::Store(error.message)
 }
 
+fn catalog_error_to_playback_error(error: CatalogError) -> PlaybackError {
+    PlaybackError::new(PlaybackErrorKind::Catalog, format!("{error:?}"))
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     use super::*;
+    use tape_playback::{DummyAudioBackend, PlaybackService, PlaybackStatus};
     use tape_store::{BlobCacheEntry, BlobCacheStatus, InMemoryStore, LibsqlStore, LibsqlStoreConfig};
     use tempfile::tempdir;
 
@@ -479,6 +554,43 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(view.playable_locally);
+    }
+
+    #[tokio::test]
+    async fn playback_service_resolves_local_file_and_records_metrics() {
+        let store = InMemoryStore::default();
+        let catalog = Arc::new(CatalogEngine::new("desktop", store));
+        catalog
+            .register_track(TrackRegistration {
+                track_id: TrackId::from("track-1"),
+                blob_id: BlobId::from("blob-1"),
+                title: "Playable".to_owned(),
+                album_id: None,
+                album_title: None,
+                artist_id: tape_core::ArtistId::from("artist-1"),
+                artist_name: "Artist 1".to_owned(),
+                track_number: None,
+                disc_number: None,
+                release_year: None,
+                duration_seconds: Some(2),
+                source: TrackSource::LocalFile {
+                    path: PathBuf::from("/music/track-1.flac"),
+                },
+            })
+            .await
+            .unwrap();
+
+        let player = PlaybackService::with_backend(catalog.clone(), DummyAudioBackend::default());
+        let snapshot = player.play_track("track-1").await.unwrap();
+        assert_eq!(snapshot.status, PlaybackStatus::Playing);
+
+        tokio::time::sleep(std::time::Duration::from_millis(1_050)).await;
+        let paused = player.pause().await.unwrap();
+        assert_eq!(paused.status, PlaybackStatus::Paused);
+
+        let track = catalog.track(&TrackId::from("track-1")).await.unwrap().unwrap();
+        assert_eq!(track.listen_count, 1);
+        assert_eq!(track.listening_seconds, 1);
     }
 
     #[tokio::test]

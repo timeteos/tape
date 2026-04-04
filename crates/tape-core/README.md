@@ -15,6 +15,9 @@ Cette crate doit être la partie la plus difficile à déplacer plus tard. Elle 
 - OR-Set des tags et compteurs par device ;
 - identité de contenu stable via `BlobId`.
 
+État actuel :
+- cette crate porte déjà le modèle convergent réellement utilisé par le catalogue, la réplication, l'import et le player.
+
 ## Interfaces publiques
 
 - structs et enums purs ;

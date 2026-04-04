@@ -44,6 +44,11 @@ TODO :
 - tester la convergence et les partitions avec `turmoil`.
 - remplacer le serveur TCP JSON actuel par un transport mieux cadré quand le protocole se stabilisera.
 
+État actuel :
+- la réplication des opérations fonctionne ;
+- le téléchargement explicite de blobs fonctionne ;
+- `sync watch` reste basé sur polling.
+
 ## Dépendances
 
 - `tape-core`

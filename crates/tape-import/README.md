@@ -34,6 +34,11 @@ Contraintes :
 - l'identité de contenu repose sur `BlobId` et `TrackId` dérivés du hash BLAKE3 ;
 - les fichiers non audio sont ignorés explicitement plutôt que traités comme des erreurs.
 
+État actuel :
+- import récursif fonctionnel ;
+- lecture des métadonnées via `lofty` ;
+- détection de doublons et de renommages locaux déjà branchée.
+
 Crates externes probables à évaluer pour la suite :
 - `lofty` pour les tags audio ;
 - `notify` pour la surveillance de dossiers ;

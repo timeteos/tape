@@ -22,6 +22,8 @@ tape-catalog-cli --db <path> --device-id <device> --node-id <node> show ops
 tape-catalog-cli --db <path> --device-id <device> --node-id <node> tag add <track_id> <tag_id> [--name <name>]
 tape-catalog-cli --db <path> --device-id <device> --node-id <node> tag remove <track_id> <tag_id>
 tape-catalog-cli --db <path> --device-id <device> --node-id <node> tag rename <tag_id> <new_name>
+tape-catalog-cli --db <path> --device-id <device> --node-id <node> player resolve <track_id>
+tape-catalog-cli --db <path> --device-id <device> --node-id <node> player script <track_id> --steps <script>
 tape-catalog-cli --db <path> --blob-dir <path> --device-id <device> --node-id <node> download tagged --peer <addr> --tag <tag_id>
 tape-catalog-cli --db <path> --device-id <device> --node-id <node> sync status
 tape-catalog-cli --db <path> --device-id <device> --node-id <node> sync serve --listen <addr>
@@ -59,6 +61,49 @@ cargo run -p tape-catalog-cli -- \
   --device-id desktop-a \
   --node-id node-a \
   show track track:<blob-hash>
+```
+
+Résoudre la source de lecture locale d'une piste :
+
+```bash
+cargo run -p tape-catalog-cli -- \
+  --db .tape/a.db \
+  --device-id desktop-a \
+  --node-id node-a \
+  player resolve track:<blob-hash>
+```
+
+Jouer un petit scénario local de player sans UI :
+
+```bash
+cargo run -p tape-catalog-cli -- \
+  --db .tape/a.db \
+  --device-id desktop-a \
+  --node-id node-a \
+  player script track:<blob-hash> --steps "play,sleep:1500,pause,status"
+```
+
+Script disponible :
+- `play`
+- `pause`
+- `seek:<millisecondes>`
+- `sleep:<millisecondes>`
+- `skip`
+- `stop`
+- `status`
+
+Ce mode sert à tester la session de playback et l'intégration avec le catalogue.
+Limite actuelle :
+- il produit maintenant un vrai son via le backend audio local par défaut ;
+- il reste centré sur une seule piste ou une petite queue ;
+- il n'expose pas encore les contrôles système ni une interface interactive continue.
+
+Pour forcer le backend muet, utile en CI ou sur une machine sans sortie audio :
+
+```bash
+TAPE_PLAYBACK_BACKEND=dummy cargo run -p tape-catalog-cli -- \
+  --db .tape/a.db \
+  player script track:<blob-hash> --steps "play,sleep:1000,pause,status"
 ```
 
 ## Workflow de réplication à deux nœuds

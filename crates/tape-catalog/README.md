@@ -27,6 +27,7 @@ Concrètement, cette crate doit rester proche d'un "service applicatif du catalo
 - dépend d'un `CatalogStore` pour la persistance
 - méthodes de commande locales : `register_track(TrackRegistration)`, `register_tag`, `add_tag_to_track`, `remove_tag_from_track`, `record_listen`, etc.
 - lecture : `snapshot`, `search_tracks`, `tracks_with_tag`, `track`, `tag`, `playback_view`
+- intégration player : `resolved_playback_track` + implémentation de `PlaybackCatalog`
 
 Style d'interface visé :
 - commandes explicites en entrée ;
@@ -52,6 +53,10 @@ Pour Tape, `tape-catalog` doit donc rester centré sur :
 - les projections de lecture ;
 - l'application du journal ;
 - les décisions locales de visibilité/disponibilité.
+
+État actuel :
+- le catalogue sait déjà fournir une piste résolue pour le player ;
+- il enregistre aussi les métriques d'écoute produites par `tape-playback`.
 
 Il ne doit pas absorber :
 - le scan de dossiers ;

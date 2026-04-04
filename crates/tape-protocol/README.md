@@ -14,6 +14,10 @@ Le protocole doit rester volontairement petit, versionnable et découplé des st
 - téléchargement simple de blob par identifiant ;
 - enveloppes sérialisables de requête / réponse.
 
+État actuel :
+- ce protocole couvre la sync métier et le fetch simple de blobs ;
+- il ne couvre toujours pas le réveil temps réel entre pairs.
+
 ## Interfaces publiques
 
 - types sérialisables dédiés au réseau

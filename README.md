@@ -88,10 +88,15 @@ Il sert à :
 - manipuler les tags ;
 - tester la persistance ;
 - tester la réplication et les opérations métier avant l'UI.
+- tester le player local sans UI, avec un backend audio réel par défaut.
 
 ### `tape-app`
 
 Couche d'orchestration interne du binaire final. Elle assemble la UI, le player, le catalog node, le stockage et la réplication.
+
+État actuel :
+- la crate existe encore surtout comme point d'ancrage ;
+- l'orchestration réelle reste à construire au moment d'attaquer l'UI et les tâches de fond locales.
 
 ### `tape-catalog`
 
@@ -154,6 +159,15 @@ Le repo d'inspiration montre aussi qu'il faut séparer nettement :
 
 Pour Tape, cela veut dire que `tape-playback` devra probablement être découpé en sous-modules `session`, `queue`, `engine`, `devices`, `controllers`, et `events`, au lieu d'un gros bloc monolithique.
 
+État actuel :
+- une première session de playback existe ;
+- elle gère queue, `play`, `pause`, `seek`, `skip`, `stop` ;
+- elle publie des événements et un snapshot ;
+- elle enregistre les opérations d'écoute dans le catalogue ;
+- un backend audio natif minimal existe déjà via `rodio` ;
+- un backend `dummy` existe aussi pour les tests et les environnements sans sortie audio ;
+- l'étape suivante consistera à raffiner le moteur audio sans casser cette frontière.
+
 ### `tape-store`
 
 Le stockage local persiste :
@@ -186,6 +200,10 @@ Le protocole actuel est volontairement simple. À terme, la couche devra probabl
 
 L'interface graphique viendra après le CLI. L'objectif reste d'utiliser GPUI pour obtenir une application rapide, élégante et multi-plateforme.
 
+État actuel :
+- la crate est encore un squelette ;
+- le player, le catalogue, l'import et la réplication sont suffisamment réels pour commencer l'assemblage UI.
+
 ## Décisions de départ
 
 - Tags uniquement, pas de playlist comme primitive métier.
@@ -204,13 +222,13 @@ L'interface graphique viendra après le CLI. L'objectif reste d'utiliser GPUI po
 
 ## Priorité actuelle
 
-Commencer par le catalog node et son CLI :
-1. définir le modèle métier ;
-2. stocker le catalogue localement ;
-3. importer des morceaux ;
-4. rechercher et manipuler les tags ;
-5. préparer la réplication entre appareils ;
-6. brancher ensuite le player et la UI.
+Le socle catalogue + réplication + blobs + player est déjà en place.
+
+La priorité a donc changé :
+1. construire la vraie couche d'orchestration `tape-app` ;
+2. commencer `tape-ui` sur des services déjà stables ;
+3. raffiner ensuite le player : volume, queue enrichie, contrôles système, pipeline audio plus fin ;
+4. améliorer la sync : réveil entre pairs, file de téléchargements, tests réseau déterministes.
 
 ## TODO
 
@@ -219,10 +237,10 @@ Commencer par le catalog node et son CLI :
 - Ajouter une vraie file de transferts de blobs : priorités, reprise après interruption, limite de bande passante, état détaillé par téléchargement.
 - Ajouter des tests réseau déterministes avec `turmoil` pour couvrir partitions, reconnexions, doublons et réordonnancement.
 - Définir un vrai moteur de scan incrémental avec surveillance locale des dossiers. Le repo d'inspiration suggère `notify` pour ça.
-- Découper le futur player en couches plus nettes : décodage média, pipeline audio, devices de sortie, contrôleurs système, queue et session.
+- Découper davantage le player actuel en couches plus nettes : décodage média, pipeline audio, devices de sortie, contrôleurs système, queue et session.
 - Évaluer explicitement les crates externes suivantes pour les prochaines phases :
-  - décodage audio : `symphonia`
-  - sortie audio : `cpal`
+  - décodage audio et backend plus fin : `symphonia`
+  - sortie audio bas niveau si `rodio` devient trop limitant : `cpal`
   - resampling : `rubato`
   - surveillance filesystem : `notify`
   - checkpoints binaires légers hors base si nécessaire : `postcard`

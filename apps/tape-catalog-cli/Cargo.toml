@@ -8,6 +8,7 @@ clap.workspace = true
 tape-core = { path = "../../crates/tape-core" }
 tape-catalog = { path = "../../crates/tape-catalog" }
 tape-import = { path = "../../crates/tape-import" }
+tape-playback = { path = "../../crates/tape-playback" }
 tape-replication = { path = "../../crates/tape-replication" }
 tape-store = { path = "../../crates/tape-store" }
 tokio.workspace = true
