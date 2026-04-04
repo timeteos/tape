@@ -112,6 +112,48 @@ pub struct Tag {
     pub name: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TrackRegistration {
+    pub track_id: TrackId,
+    pub blob_id: BlobId,
+    pub title: String,
+    pub album_id: Option<AlbumId>,
+    pub album_title: Option<String>,
+    pub artist_id: ArtistId,
+    pub artist_name: String,
+    pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
+    pub release_year: Option<i32>,
+    pub duration_seconds: Option<u32>,
+    pub source: TrackSource,
+}
+
+impl TrackRegistration {
+    pub fn minimal(
+        track_id: impl Into<TrackId>,
+        blob_id: impl Into<BlobId>,
+        title: impl Into<String>,
+        artist_id: impl Into<ArtistId>,
+        artist_name: impl Into<String>,
+        source: TrackSource,
+    ) -> Self {
+        Self {
+            track_id: track_id.into(),
+            blob_id: blob_id.into(),
+            title: title.into(),
+            album_id: None,
+            album_title: None,
+            artist_id: artist_id.into(),
+            artist_name: artist_name.into(),
+            track_number: None,
+            disc_number: None,
+            release_year: None,
+            duration_seconds: None,
+            source,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum TrackSource {
     LocalFile { path: PathBuf },
@@ -124,9 +166,16 @@ pub enum TrackSource {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Track {
     pub id: TrackId,
+    pub blob_id: BlobId,
     pub title: String,
     pub album_id: Option<AlbumId>,
+    pub album_title: Option<String>,
     pub artist_id: ArtistId,
+    pub artist_name: String,
+    pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
+    pub release_year: Option<i32>,
+    pub duration_seconds: Option<u32>,
     pub tags: Vec<TagId>,
     pub source: TrackSource,
     pub cover_art: Option<BlobId>,
@@ -205,9 +254,16 @@ impl ObservedTagSet {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackRecord {
     pub id: TrackId,
+    pub blob_id: BlobId,
     pub title: String,
     pub album_id: Option<AlbumId>,
+    pub album_title: Option<String>,
     pub artist_id: ArtistId,
+    pub artist_name: String,
+    pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
+    pub release_year: Option<i32>,
+    pub duration_seconds: Option<u32>,
     pub source: TrackSource,
     pub cover_art: Option<BlobId>,
     pub tags: ObservedTagSet,
@@ -218,9 +274,16 @@ impl TrackRecord {
     pub fn into_track(self) -> Track {
         Track {
             id: self.id,
+            blob_id: self.blob_id,
             title: self.title,
             album_id: self.album_id,
+            album_title: self.album_title,
             artist_id: self.artist_id,
+            artist_name: self.artist_name,
+            track_number: self.track_number,
+            disc_number: self.disc_number,
+            release_year: self.release_year,
+            duration_seconds: self.duration_seconds,
             tags: self.tags.live_tags(),
             source: self.source,
             cover_art: self.cover_art,
@@ -256,21 +319,22 @@ impl CatalogState {
             OperationKind::RegisterTag { tag } => {
                 self.tags.insert(tag.id.clone(), tag.clone());
             }
-            OperationKind::RegisterTrack {
-                track_id,
-                title,
-                album_id,
-                artist_id,
-                source,
-            } => {
+            OperationKind::RegisterTrack { track } => {
                 self.tracks.insert(
-                    track_id.clone(),
+                    track.track_id.clone(),
                     TrackRecord {
-                        id: track_id.clone(),
-                        title: title.clone(),
-                        album_id: album_id.clone(),
-                        artist_id: artist_id.clone(),
-                        source: source.clone(),
+                        id: track.track_id.clone(),
+                        blob_id: track.blob_id.clone(),
+                        title: track.title.clone(),
+                        album_id: track.album_id.clone(),
+                        album_title: track.album_title.clone(),
+                        artist_id: track.artist_id.clone(),
+                        artist_name: track.artist_name.clone(),
+                        track_number: track.track_number,
+                        disc_number: track.disc_number,
+                        release_year: track.release_year,
+                        duration_seconds: track.duration_seconds,
+                        source: track.source.clone(),
                         cover_art: None,
                         tags: ObservedTagSet::default(),
                         listening_stats: TrackListeningStats::default(),
@@ -378,13 +442,7 @@ impl CatalogState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OperationKind {
     RegisterTag { tag: Tag },
-    RegisterTrack {
-        track_id: TrackId,
-        title: String,
-        album_id: Option<AlbumId>,
-        artist_id: ArtistId,
-        source: TrackSource,
-    },
+    RegisterTrack { track: TrackRegistration },
     AddTagToTrack {
         track_id: TrackId,
         tag_id: TagId,
@@ -496,11 +554,14 @@ mod tests {
             1,
             VersionVector::default(),
             OperationKind::RegisterTrack {
-                track_id: TrackId::from("track-1"),
-                title: "Track".to_owned(),
-                album_id: None,
-                artist_id: ArtistId::from("artist-1"),
-                source: TrackSource::Missing,
+                track: TrackRegistration::minimal(
+                    "track-1",
+                    "blob-1",
+                    "Track",
+                    "artist-1",
+                    "Artist 1",
+                    TrackSource::Missing,
+                ),
             },
         );
         state.apply(&operation).unwrap();

@@ -4,5 +4,6 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+base64.workspace = true
+serde.workspace = true
 tape-core = { path = "../tape-core" }
-

@@ -1,19 +1,74 @@
-use tape_core::{DeviceId, NodeId, OpId, Operation};
+use serde::{Deserialize, Serialize};
+use tape_core::{DeviceId, NodeId, OpId, Operation, VersionVector};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelloRequest {
+    pub device_id: DeviceId,
+    pub node_id: NodeId,
+    pub current_clock: VersionVector,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerHello {
     pub device_id: DeviceId,
     pub node_id: NodeId,
+    pub current_clock: VersionVector,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushOperations {
-    pub sender: DeviceId,
+    pub sender_device_id: DeviceId,
+    pub sender_node_id: NodeId,
+    pub sender_clock: VersionVector,
     pub operations: Vec<Operation>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushOperationsAck {
     pub accepted: Vec<OpId>,
+    pub remote_clock: VersionVector,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullOperations {
+    pub sender_device_id: DeviceId,
+    pub sender_node_id: NodeId,
+    pub sender_clock: VersionVector,
+    pub known_clock: VersionVector,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullOperationsResponse {
+    pub operations: Vec<Operation>,
+    pub remote_clock: VersionVector,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchBlob {
+    pub blob_id: tape_core::BlobId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlobPayload {
+    pub blob_id: tape_core::BlobId,
+    pub size_bytes: u64,
+    pub file_extension: Option<String>,
+    pub base64_data: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplicationRequest {
+    Hello(HelloRequest),
+    PushOperations(PushOperations),
+    PullOperations(PullOperations),
+    FetchBlob(FetchBlob),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplicationResponse {
+    Hello(PeerHello),
+    PushOperationsAck(PushOperationsAck),
+    PullOperations(PullOperationsResponse),
+    Blob(BlobPayload),
+    Error { message: String },
+}

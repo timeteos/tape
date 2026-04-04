@@ -1,0 +1,16 @@
+[package]
+name = "tape-import"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+blake3.workspace = true
+lofty.workspace = true
+tape-catalog = { path = "../tape-catalog" }
+tape-core = { path = "../tape-core" }
+tape-store = { path = "../tape-store" }
+walkdir.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true

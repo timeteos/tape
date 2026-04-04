@@ -7,10 +7,11 @@ Contient les types métier et les concepts stables partagés par tout le workspa
 ## Possède
 
 - identifiants métier ;
-- `Track`, `Tag`, `TrackSource` ;
+- `Track`, `TrackRegistration`, `Tag`, `TrackSource` ;
 - `OpId`, `VersionVector`, `CatalogState` ;
 - `Operation` ;
-- OR-Set des tags et compteurs par device.
+- OR-Set des tags et compteurs par device ;
+- identité de contenu stable via `BlobId`.
 
 ## Interfaces publiques
 

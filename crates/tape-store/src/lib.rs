@@ -643,7 +643,8 @@ mod tests {
 
     use super::*;
     use tape_core::{
-        ArtistId, CatalogSnapshot, DeviceId, OperationKind, Tag, TagId, TrackId, TrackSource,
+        CatalogSnapshot, DeviceId, OperationKind, Tag, TagId, TrackId, TrackRegistration,
+        TrackSource,
     };
 
     fn register_track() -> Operation {
@@ -651,11 +652,14 @@ mod tests {
             id: OpId::new(DeviceId::from("desktop"), 1),
             basis: VersionVector::default(),
             kind: OperationKind::RegisterTrack {
-                track_id: TrackId::from("track-1"),
-                title: "Track".to_owned(),
-                album_id: None,
-                artist_id: ArtistId::from("artist-1"),
-                source: TrackSource::Missing,
+                track: TrackRegistration::minimal(
+                    "track-1",
+                    "blob-1",
+                    "Track",
+                    "artist-1",
+                    "Artist 1",
+                    TrackSource::Missing,
+                ),
             },
         }
     }
@@ -837,11 +841,14 @@ mod tests {
             id: OpId::new(DeviceId::from("zzz-source"), 1),
             basis: VersionVector::default(),
             kind: OperationKind::RegisterTrack {
-                track_id: TrackId::from("track-1"),
-                title: "Track".to_owned(),
-                album_id: None,
-                artist_id: ArtistId::from("artist-1"),
-                source: TrackSource::Missing,
+                track: TrackRegistration::minimal(
+                    "track-1",
+                    "blob-1",
+                    "Track",
+                    "artist-1",
+                    "Artist 1",
+                    TrackSource::Missing,
+                ),
             },
         };
         let register_tag = Operation {

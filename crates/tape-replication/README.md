@@ -7,14 +7,19 @@ Gérer la réplication entre appareils.
 ## Possède
 
 - transport réseau entre catalog nodes ;
-- échanges d'opérations ;
-- déduplication et rattrapage ;
-- futurs mécanismes de sync et d'ack.
+- handshake `hello` ;
+- `push` / `pull` bidirectionnels ;
+- téléchargement de blob à la demande ;
+- déduplication par `op_id` et rattrapage ;
+- persistance de l'état de pair dans `tape-store` ;
+- serveur TCP JSON simple pour la phase 6.
 
 ## Interfaces publiques
 
 - `ReplicationTransport`
 - `Replicator`
+- `TcpJsonTransport`
+- `serve_tcp_listener`
 
 ## Dépendances
 
@@ -25,4 +30,3 @@ Gérer la réplication entre appareils.
 
 - servir d'API locale entre UI et catalogue ;
 - contenir le modèle métier principal.
-

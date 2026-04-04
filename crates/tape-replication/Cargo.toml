@@ -4,6 +4,15 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+base64.workspace = true
+blake3.workspace = true
+tape-catalog = { path = "../tape-catalog" }
 tape-core = { path = "../tape-core" }
 tape-protocol = { path = "../tape-protocol" }
+tape-store = { path = "../tape-store" }
+serde_json.workspace = true
+tokio.workspace = true
 
+[dev-dependencies]
+tape-import = { path = "../tape-import" }
+tempfile.workspace = true

@@ -57,6 +57,7 @@ tape/
     tape-app/
     tape-catalog/
     tape-core/
+    tape-import/
     tape-playback/
     tape-protocol/
     tape-replication/
@@ -104,6 +105,20 @@ Cette couche :
 - prépare les changements à répliquer.
 
 Le terme `catalog` remplace ici `library`, trop ambigu en Rust, et `node`, trop centré sur le réseau. Le `node` est une instance embarquée de ce moteur de catalogue plus sa couche de réplication.
+
+L'identité d'une piste importée repose sur son contenu, pas sur son chemin local. Les chemins observés sur un appareil vivent dans `tape-store` avec l'état local des blobs.
+
+### `tape-import`
+
+Couche dédiée au scan récursif, à la lecture des métadonnées audio et à l'ingestion locale dans le catalogue.
+
+Elle :
+- parcourt les dossiers ;
+- ignore explicitement les fichiers non audio ;
+- extrait les tags utiles ;
+- calcule un identifiant de contenu stable ;
+- détecte les doublons et les renommages locaux ;
+- met à jour le cache local des blobs.
 
 ### `tape-playback`
 

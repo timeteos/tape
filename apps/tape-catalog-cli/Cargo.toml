@@ -4,6 +4,15 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+clap.workspace = true
+tape-core = { path = "../../crates/tape-core" }
 tape-catalog = { path = "../../crates/tape-catalog" }
+tape-import = { path = "../../crates/tape-import" }
+tape-replication = { path = "../../crates/tape-replication" }
 tape-store = { path = "../../crates/tape-store" }
+tokio.workspace = true
 
+[dev-dependencies]
+assert_cmd = "2.0.17"
+predicates = "3.1.3"
+tempfile.workspace = true

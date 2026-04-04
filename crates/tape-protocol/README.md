@@ -8,7 +8,9 @@ Contrat de messages échangés entre catalog nodes.
 
 - messages de handshake ;
 - push / ack d'opérations ;
-- futurs messages de sync et de transfert.
+- pull d'opérations manquantes ;
+- téléchargement simple de blob par identifiant ;
+- enveloppes sérialisables de requête / réponse.
 
 ## Interfaces publiques
 
@@ -19,4 +21,3 @@ Contrat de messages échangés entre catalog nodes.
 - logique de merge ;
 - persistance ;
 - orchestration de haut niveau.
-

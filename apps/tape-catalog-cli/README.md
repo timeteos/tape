@@ -12,8 +12,23 @@ Il sert à tester et administrer le catalogue, le stockage et la réplication av
 - scénarios de test manuels ;
 - import et inspection du catalogue.
 
+Commandes actuellement exposées :
+- `import <path>`
+- `search <query>`
+- `show track <track_id>`
+- `show ops`
+- `tag add <track_id> <tag_id> [--name <name>]`
+- `tag remove <track_id> <tag_id>`
+- `tag rename <tag_id> <new_name>`
+- `download tagged --peer <addr> --tag <tag_id>`
+- `sync status`
+- `sync run --peer <addr>`
+- `sync serve --listen <addr>`
+- `sync watch --peer <addr> [--interval-secs <n>]`
+
 ## Dépendances
 
 - `tape-catalog`
+- `tape-import`
+- `tape-replication`
 - `tape-store`
-
