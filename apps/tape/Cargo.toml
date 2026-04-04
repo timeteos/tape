@@ -1,0 +1,9 @@
+[package]
+name = "tape"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+tape-app = { path = "../../crates/tape-app" }
+tape-ui = { path = "../../crates/tape-ui" }
+

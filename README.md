@@ -1,0 +1,181 @@
+# Tape
+
+Tape est un lecteur de musique personnel multi-plateforme, centré sur une bibliothèque locale que je possède réellement et que je peux synchroniser entre mes appareils.
+
+Le problème à résoudre n'est pas le streaming grand public. Le but est plus simple et plus précis :
+- importer mes fichiers audio une seule fois ;
+- retrouver ma bibliothèque sur plusieurs appareils ;
+- choisir quels morceaux télécharger sur chaque appareil ;
+- garder une interface rapide, simple et propre.
+
+## Histoire
+
+J'ai commencé à écouter de la musique sur un vieil iPod de mon père. Un iPod shuffle de première génération, 512 Mo de capacité, soit environ 300 morceaux de l'époque. Pour choisir mes morceaux, je devais les synchroniser depuis l'iMac familial. J'avais ma propre playlist, que je mettais à jour au fur et à mesure de mes explorations de la bibliothèque centrale de l'ordinateur.
+
+Avec les années, mes appareils ont changé, jusqu'à mon premier téléphone. Un Samsung Galaxy Trend Lite, CPU monocœur horrible, 512 Mo de RAM, une purge. Pour continuer à synchroniser ma musique, je suis passé à Google Play Music. Le service était génial : possibilité d'uploader nos propres fichiers audio, et Google nous offrait l'hébergement et donc la possibilité de les retrouver sur tous nos appareils.
+
+Les années passent. Google Play Music décède. J'ai un iPhone, j'utilise à nouveau iTunes pour synchroniser ma musique. J'utilise Linux sur mon ordinateur, je dois donc encore attendre de retrouver l'iMac familial pour ajouter des musiques sur mon téléphone. De plus, iTunes est une daube sans nom pour la synchronisation, tout marche mal et semble mal fichu : on sent bien que ne pas payer Apple Music fait de moi un citoyen de seconde zone.
+
+## Produit
+
+Tape repose sur quelques principes simples :
+- la bibliothèque appartient à l'utilisateur ;
+- les métadonnées se synchronisent entre les appareils ;
+- les fichiers audio peuvent être téléchargés de manière sélective selon les besoins de chaque appareil ;
+- l'organisation de la musique repose uniquement sur des tags.
+
+Il n'y a pas de notion de playlist comme objet métier distinct. Les playlists sont un sous-ensemble des tags.
+
+Exemples de tags :
+- `espada`
+- `❤️ ;)`
+- `^= positively happy`
+- `download-phone`
+- `♧ promenade au parc`
+- `🥦brocolis`
+
+## Architecture
+
+Chaque appareil exécute un unique binaire final qui embarque trois composants :
+- l'interface ;
+- le player ;
+- le catalog node.
+
+Le `catalog node` est la couche qui maintient le catalogue musical local, applique les opérations métier, matérialise l'état courant et se réplique sur le réseau quand une connexion utile est disponible.
+
+Le projet sera organisé en workspace Rust.
+
+### Vue d'ensemble
+
+```text
+tape/
+  Cargo.toml
+  apps/
+    tape/
+    tape-catalog-cli/
+  crates/
+    tape-app/
+    tape-catalog/
+    tape-core/
+    tape-playback/
+    tape-protocol/
+    tape-replication/
+    tape-store/
+    tape-ui/
+```
+
+### `apps/tape`
+
+Le binaire final par appareil.
+
+Il embarque :
+- la UI ;
+- le player ;
+- le catalog node ;
+- la réplication réseau ;
+- le stockage local.
+
+Il n'y a pas de communication HTTP locale entre ces composants. Ils vivent dans un même process et communiquent par appels directs et flux d'événements internes.
+
+### `apps/tape-catalog-cli`
+
+Petit projet séparé, non inclus dans l'exécutable final.
+
+Il sert à :
+- importer des morceaux ;
+- inspecter le catalogue ;
+- manipuler les tags ;
+- tester la persistance ;
+- tester la réplication et les opérations métier avant l'UI.
+
+### `tape-app`
+
+Couche d'orchestration interne du binaire final. Elle assemble la UI, le player, le catalog node, le stockage et la réplication.
+
+### `tape-catalog`
+
+Le cœur métier de la bibliothèque musicale répliquée.
+
+Cette couche :
+- applique les opérations métier ;
+- maintient le journal d'opérations ;
+- matérialise l'état courant du catalogue ;
+- expose recherche, filtrage et navigation ;
+- prépare les changements à répliquer.
+
+Le terme `catalog` remplace ici `library`, trop ambigu en Rust, et `node`, trop centré sur le réseau. Le `node` est une instance embarquée de ce moteur de catalogue plus sa couche de réplication.
+
+### `tape-playback`
+
+Le player ne doit pas recevoir un morceau comme un gros bloc de bytes en mémoire. Il consomme une source audio résolue par le catalogue et le stockage.
+
+Exemple d'API plus réaliste :
+
+```rust
+pub struct Track {
+    pub id: TrackId,
+    pub title: String,
+    pub album_id: Option<AlbumId>,
+    pub artist_id: ArtistId,
+    pub tags: Vec<TagId>,
+    pub source: TrackSource,
+}
+
+pub enum TrackSource {
+    LocalFile { path: PathBuf },
+    CachedBlob { blob_id: BlobId },
+    RemoteBlob { blob_id: BlobId, node: NodeId },
+}
+```
+
+### `tape-store`
+
+Le stockage local persiste :
+- les métadonnées ;
+- le journal d'opérations ;
+- l'état de réplication ;
+- la présence locale des fichiers ;
+- les blobs audio.
+
+Le choix cible est l'écosystème Turso. La frontière du stockage doit donc rester assez étroite pour accueillir l'implémentation réelle sans contaminer le reste de l'architecture.
+
+### `tape-replication`
+
+La réplication n'intervient qu'entre appareils.
+
+Elle synchronise :
+- le journal d'opérations ;
+- l'état de convergence ;
+- les demandes et statuts de transfert.
+
+Elle ne sert pas d'interface locale entre la UI et le catalog node.
+
+### `tape-ui`
+
+L'interface graphique viendra après le CLI. L'objectif reste d'utiliser GPUI pour obtenir une application rapide, élégante et multi-plateforme.
+
+## Décisions de départ
+
+- Tags uniquement, pas de playlist comme primitive métier.
+- Un unique exécutable final par appareil.
+- Le catalog node, le player et la UI vivent dans le même process.
+- La réplication réseau a lieu entre appareils, pas entre composants locaux.
+- Modèle de merge dès le début.
+- Les changements synchronisés sont des opérations, pas de simples remplacements d'objets complets.
+- Les règles de merge dépendent du type de donnée :
+  - tags : ensemble répliqué ;
+  - compteurs d'écoute : compteurs par device ;
+  - champs éditables : politique explicite de conflit ;
+  - état purement local : non synchronisé.
+- CLI avant UI.
+- Réutiliser des bibliothèques et protocoles existants dès que cela réduit le risque.
+
+## Priorité actuelle
+
+Commencer par le catalog node et son CLI :
+1. définir le modèle métier ;
+2. stocker le catalogue localement ;
+3. importer des morceaux ;
+4. rechercher et manipuler les tags ;
+5. préparer la réplication entre appareils ;
+6. brancher ensuite le player et la UI.

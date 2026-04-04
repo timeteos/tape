@@ -1,0 +1,9 @@
+[package]
+name = "tape-catalog"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+tape-core = { path = "../tape-core" }
+tape-store = { path = "../tape-store" }
+

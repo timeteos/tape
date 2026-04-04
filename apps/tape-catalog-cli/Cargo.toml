@@ -1,0 +1,9 @@
+[package]
+name = "tape-catalog-cli"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+tape-catalog = { path = "../../crates/tape-catalog" }
+tape-store = { path = "../../crates/tape-store" }
+

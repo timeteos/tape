@@ -1,0 +1,8 @@
+[package]
+name = "tape-ui"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+tape-app = { path = "../tape-app" }
+

@@ -1,0 +1,10 @@
+[package]
+name = "tape-app"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+tape-catalog = { path = "../tape-catalog" }
+tape-playback = { path = "../tape-playback" }
+tape-replication = { path = "../tape-replication" }
+
