@@ -462,6 +462,8 @@ Stabilisation immédiate :
 - le `seek` n'est envoyé qu'au relâchement ;
 - le polling player a été réduit à `500ms` et déplacé dans `tape-app`.
 - la tracklist est maintenant portée par `tape-app`, dérivée depuis la vue courante au clic, et affichée dans le panneau dédié.
+- sa projection UI est maintenant limitée à une fenêtre de `64` entrées à partir du morceau courant, au lieu d'envoyer toute la file.
+- le recentrage sur le morceau courant se fait maintenant à l'ouverture du panneau seulement, pas à chaque changement de lecture.
 
 Dette technique UI maintenant identifiée :
 - `tape-ui/src/lib.rs` est encore trop monolithique ;

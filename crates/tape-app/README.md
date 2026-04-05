@@ -26,6 +26,9 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 - elle transforme les modèles métier en view models dédiés pour la liste et la barre player ;
 - elle porte maintenant aussi une tracklist applicative explicite, distincte de la queue interne du player ;
 - elle sait dériver cette tracklist depuis une référence de vue (`track_id` + groupement + recherche + tri) ;
+- elle ne matérialise plus la tracklist complète dans l'état UI ; elle en projette seulement une fenêtre de `64` entrées à partir du morceau courant ;
+- cette fenêtre est maintenant ancrée explicitement ; elle ne se recale sur le morceau courant que quand la UI demande un snap à l'ouverture du panneau ;
+- en mode shuffle, l'ordre paresseux repose maintenant sur une permutation de type Feistel, pas sur un `Vec` mélangé complet ;
 - elle reçoit des commandes UI non bloquantes et exécute les appels async en tâche de fond ;
 - elle continue de sonder player et catalogue en arrière-plan, mais ce polling a quitté `tape-ui` ;
 - le suivi de position player est actuellement rafraîchi toutes les `500ms`.
@@ -48,6 +51,9 @@ Interface actuelle concrète :
 - `AppShell::activate_track_from_view`
 - `AppShell::play_track`
 - `AppShell::toggle_playback`
+- `AppShell::snap_tracklist_to_current`
+- `AppShell::clear_tracklist`
+- `AppShell::previous_playback`
 - `AppShell::seek_playback`
 - `AppShell::skip_playback`
 - `AppShell::restart_current_track`
@@ -87,4 +93,5 @@ Dette technique actuelle :
 - la gestion d'erreur reste très plate ;
 - la projection UI n'est pas encore découpée par surface (`library`, `player_bar`, `tracklist`, `downloads`, `sync_status`) ;
 - la tracklist applicative n'est pas encore persistée ni synchronisée avec des futures vues `repeat`/`shuffle` plus riches ;
+- la projection tracklist re-résout encore le scope depuis le catalogue à chaque rafraîchissement utile ;
 - l'avance automatique au morceau suivant dépend encore du flux d'événements player actuel, pas d'une machine d'état dédiée.

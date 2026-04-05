@@ -40,6 +40,13 @@ pub(crate) struct Theme {
     pub artwork_fallback_bg: Rgba,
     pub artwork_fallback_text: Rgba,
 
+    // -- Scrollbar --
+    pub scrollbar_track: Rgba,
+    pub scrollbar_thumb: Rgba,
+    pub scrollbar_thumb_hover: Rgba,
+    pub scrollbar_thumb_active: Rgba,
+    pub scrollbar_width: Pixels,
+
     // -- Reused layout sizes --
     pub panel_width: Pixels,
     pub duration_column_width: Pixels,
@@ -87,6 +94,13 @@ impl Theme {
             accent: rgb(0xa6583b),
             artwork_fallback_bg: rgb(0x49566c),
             artwork_fallback_text: rgb(0xe7e2d7),
+
+            // Scrollbar
+            scrollbar_track: rgba(0x00000000),
+            scrollbar_thumb: rgba(0xffffff26),
+            scrollbar_thumb_hover: rgba(0xffffff40),
+            scrollbar_thumb_active: rgba(0xffffff59),
+            scrollbar_width: px(8.),
 
             // Reused layout sizes
             panel_width: px(320.),

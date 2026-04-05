@@ -60,9 +60,13 @@ Inspirations concrètes retenues du repo observé :
 - elle liste les morceaux présents dans le catalogue local ;
 - elle lance la lecture au clic avec une logique de tracklist dérivée de la vue courante ;
 - si une tracklist existe déjà, le clic change le morceau courant sans la réécrire ;
+- le panneau tracklist ne reçoit qu'une fenêtre limitée de cette file ;
+- à l'ouverture du panneau, cette fenêtre est recentrée une seule fois sur le morceau courant ;
+- une fois le panneau ouvert, cette fenêtre ne saute plus automatiquement quand le morceau change ;
 - elle affiche la piste courante, la position et quelques erreurs utilisateur simples ;
 - elle permet maintenant de scrubber la barre de progression à la souris avec `seek` au relâchement ;
 - le panneau tracklist affiche maintenant la file applicative réelle ;
+- le panneau tracklist expose aussi une action pour la vider ;
 - le panneau tags reste encore un placeholder ;
 - les icônes passent maintenant par un `AssetSource` GPUI dédié et un module `icons` ;
 - les SVG restent éditables directement dans `assets/icons/*.svg` et utilisent `currentColor`.

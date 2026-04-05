@@ -48,8 +48,23 @@ impl TapeRoot {
             .gap_2()
             .child(
                 div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Tracklist"),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Tracklist"),
+                    )
+                    .child(Self::header_button(
+                        "clear-tracklist",
+                        "Clear",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.clear_tracklist();
+                            cx.notify();
+                        }),
+                    )),
             )
             .when(entries.is_empty(), |this| {
                 let t = theme();

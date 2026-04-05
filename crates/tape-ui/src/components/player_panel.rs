@@ -110,7 +110,7 @@ impl TapeRoot {
                         Icon::PlayerPrevious,
                         false,
                         cx.listener(|this, _, _, cx| {
-                            this.restart_current_track();
+                            this.previous_track();
                             cx.notify();
                         }),
                     ))
@@ -177,7 +177,7 @@ impl TapeRoot {
                         Icon::PanelTracklist,
                         self.is_tracklist_panel_open,
                         cx.listener(|this, _, _, cx| {
-                            this.is_tracklist_panel_open = !this.is_tracklist_panel_open;
+                            this.toggle_tracklist_panel();
                             cx.notify();
                         }),
                     )),

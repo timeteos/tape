@@ -2,6 +2,7 @@ use gpui::prelude::*;
 use gpui::{Context, div, px, relative};
 use tape_app::TrackRowViewModel;
 
+use crate::components::scrollbar::render_scrollbar;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
@@ -97,6 +98,8 @@ impl TapeRoot {
                 .into_any_element();
         }
 
+        let notify_id = cx.entity().entity_id();
+
         div()
             .flex_1()
             .flex()
@@ -112,20 +115,29 @@ impl TapeRoot {
             .child(self.render_sort_header(cx))
             .child(
                 div()
-                    .id("track-scroll")
                     .flex_1()
-                    .h_full()
-                    .overflow_y_scroll()
-                    // TODO(ui-maint): virtualize this list before pointing it at large libraries.
+                    .relative()
+                    .overflow_hidden()
                     .child(
-                        div().w_full().flex().flex_col().children(
-                            self.view_model
-                                .tracks
-                                .iter()
-                                .enumerate()
-                                .map(|(index, track)| self.render_track_row(index, track, cx)),
-                        ),
-                    ),
+                        div()
+                            .id("track-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll_handle)
+                            // TODO(ui-maint): virtualize this list before pointing it at large libraries.
+                            .child(
+                                div().w_full().flex().flex_col().children(
+                                    self.view_model.tracks.iter().enumerate().map(
+                                        |(index, track)| self.render_track_row(index, track, cx),
+                                    ),
+                                ),
+                            ),
+                    )
+                    .child(render_scrollbar(
+                        &self.scroll_handle,
+                        &self.scrollbar_drag,
+                        notify_id,
+                    )),
             )
             .into_any_element()
     }

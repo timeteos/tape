@@ -1,9 +1,11 @@
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, Context, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseMoveEvent,
-    MouseUpEvent, Pixels, Render, SharedString, Window, div, px, relative,
+    MouseUpEvent, Pixels, Render, ScrollHandle, SharedString, Window, div, px, relative,
 };
 use tape_app::{AppShell, AppViewModel, LibraryViewQuery, TrackSortAttribute};
+
+use crate::components::scrollbar::{ScrollbarDrag, new_scrollbar_drag};
 
 use crate::theme::theme;
 use crate::{ClearSearch, OpenSearch, ToggleFilters, TogglePlayback, ToggleTracklist};
@@ -24,6 +26,8 @@ pub(crate) struct TapeRoot {
     pub(crate) progress_interaction: ProgressInteractionState,
     pub(crate) progress_bar_bounds: Option<Bounds<Pixels>>,
     pub(crate) local_error: Option<String>,
+    pub(crate) scroll_handle: ScrollHandle,
+    pub(crate) scrollbar_drag: ScrollbarDrag,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -49,6 +53,8 @@ impl TapeRoot {
             progress_interaction: ProgressInteractionState::Idle,
             progress_bar_bounds: None,
             local_error: None,
+            scroll_handle: ScrollHandle::new(),
+            scrollbar_drag: new_scrollbar_drag(),
         };
 
         let mut view_updates = this.app_shell.subscribe();
@@ -107,9 +113,26 @@ impl TapeRoot {
         }
     }
 
-    pub(crate) fn restart_current_track(&mut self) {
-        if let Err(error) = self.app_shell.restart_current_track() {
+    pub(crate) fn previous_track(&mut self) {
+        if let Err(error) = self.app_shell.previous_playback() {
             self.local_error = Some(error.message);
+        }
+    }
+
+    pub(crate) fn clear_tracklist(&mut self) {
+        if let Err(error) = self.app_shell.clear_tracklist() {
+            self.local_error = Some(error.message);
+        }
+    }
+
+    pub(crate) fn toggle_tracklist_panel(&mut self) {
+        let was_open = self.is_tracklist_panel_open;
+        self.is_tracklist_panel_open = !self.is_tracklist_panel_open;
+
+        if !was_open && self.is_tracklist_panel_open {
+            if let Err(error) = self.app_shell.snap_tracklist_to_current() {
+                self.local_error = Some(error.message);
+            }
         }
     }
 
@@ -300,7 +323,7 @@ impl TapeRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.is_tracklist_panel_open = !self.is_tracklist_panel_open;
+        self.toggle_tracklist_panel();
         cx.notify();
     }
 

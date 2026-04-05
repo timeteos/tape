@@ -105,6 +105,7 @@ Couche d'orchestration interne du binaire final. Elle assemble la UI, le player,
 - elle expose maintenant des commandes UI non bloquantes et un snapshot applicatif observable ;
 - elle prépare des view models dédiés pour la liste de morceaux et la barre player ;
 - elle porte maintenant une tracklist applicative explicite, calculée depuis la vue courante au clic ;
+- cette tracklist n'est plus entièrement envoyée à la UI ; seule une fenêtre utile de `64` entrées est projetée ;
 - le suivi de position player y est actuellement rafraîchi toutes les `500ms` ;
 - dette technique actuelle : cette surface doit encore être découpée et sortir d'un polling générique vers des subscriptions plus ciblées.
 
@@ -188,8 +189,11 @@ La UI desktop est maintenant réécrite sur `GPUI`.
 - modal de recherche centré ;
 - liste des morceaux du catalogue local ;
 - lecture au clic avec construction d'une tracklist depuis la vue courante quand elle est vide ;
-- top panel de lecture avec `play/pause`, progression scrubable à la souris, shuffle/repeat et ouverture du panneau queue ;
+- top panel de lecture avec `previous`, `play/pause`, `next`, progression scrubable à la souris, shuffle/repeat et ouverture du panneau queue ;
 - panneau tracklist branché sur la file applicative réelle ;
+- le panneau tracklist affiche seulement une fenêtre limitée ;
+- à l'ouverture, cette fenêtre place le morceau courant en haut une seule fois ;
+- le panneau tracklist peut être vidé explicitement ;
 - panneau tags encore placeholder.
 - dette technique actuelle : le code UI reste encore trop concentré dans un seul fichier, avec un input de recherche maison, aucune virtualisation de liste et aucune vraie couche de thème.
 

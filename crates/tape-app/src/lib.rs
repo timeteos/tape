@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rand::seq::SliceRandom;
 use tape_catalog::{CatalogEngine, CatalogError};
 use tape_core::{DeviceId, Track, TrackId, TrackSource};
 use tape_playback::{
@@ -125,6 +124,9 @@ pub struct TracklistEntryViewModel {
     pub is_current: bool,
 }
 
+const TRACKLIST_PREVIEW_LEN: usize = 64;
+const PREVIOUS_TRACK_THRESHOLD_MS: u64 = 2_000;
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PlayerViewModel {
     pub track_id: Option<TrackId>,
@@ -199,6 +201,9 @@ enum AppCommand {
     },
     PlayTrack(TrackId),
     TogglePlayback,
+    SnapTracklistToCurrent,
+    ClearTracklist,
+    Previous,
     Seek(u64),
     Skip,
     RestartCurrentTrack,
@@ -211,8 +216,8 @@ struct ProjectionState {
     selected_track_id: Option<TrackId>,
     library_rows: Vec<TrackRowViewModel>,
     track_lookup: BTreeMap<TrackId, TrackMetadata>,
-    tracklist: Vec<TrackId>,
-    tracklist_cursor: Option<usize>,
+    tracklist_plan: Option<TracklistPlan>,
+    tracklist_preview: Vec<TracklistEntryViewModel>,
     playback_snapshot: PlaybackSnapshot,
     artwork_path: Option<PathBuf>,
     last_error: Option<String>,
@@ -222,6 +227,34 @@ struct ProjectionState {
 struct TrackMetadata {
     title: String,
     artist: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TracklistPlan {
+    query: LibraryViewQuery,
+    group_scope: TracklistGroupScope,
+    order: TracklistOrder,
+    len: usize,
+    cursor: usize,
+    preview_start: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TracklistGroupScope {
+    WholeView,
+    Album {
+        album_id: Option<tape_core::AlbumId>,
+        album_title: Option<String>,
+    },
+    Artist {
+        artist_id: tape_core::ArtistId,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TracklistOrder {
+    Sequential { start_index: usize },
+    Shuffled { anchor_track_id: TrackId, seed: u64 },
 }
 
 struct AppController {
@@ -334,6 +367,18 @@ impl AppShell {
         self.send(AppCommand::TogglePlayback)
     }
 
+    pub fn snap_tracklist_to_current(&self) -> Result<(), AppError> {
+        self.send(AppCommand::SnapTracklistToCurrent)
+    }
+
+    pub fn clear_tracklist(&self) -> Result<(), AppError> {
+        self.send(AppCommand::ClearTracklist)
+    }
+
+    pub fn previous_playback(&self) -> Result<(), AppError> {
+        self.send(AppCommand::Previous)
+    }
+
     pub fn seek_playback(&self, position_ms: u64) -> Result<(), AppError> {
         self.send(AppCommand::Seek(position_ms))
     }
@@ -439,7 +484,7 @@ impl AppController {
             }
             AppCommand::SetGroupBy(group_by) => {
                 self.state.library_query.group_by = group_by;
-                Ok(())
+                self.refresh_tracklist_preview().await
             }
             AppCommand::ToggleSort(attribute) => {
                 if self.state.library_query.sort_attribute == attribute {
@@ -469,7 +514,10 @@ impl AppController {
                     Ok(snapshot) => {
                         self.state.playback_snapshot = snapshot;
                         self.sync_selection_to_playback();
-                        self.refresh_artwork_path().await
+                        match self.refresh_artwork_path().await {
+                            Ok(()) => self.refresh_tracklist_preview().await,
+                            Err(error) => Err(error),
+                        }
                     }
                     Err(error) => Err(AppError::from(error)),
                 }
@@ -478,46 +526,69 @@ impl AppController {
                 Ok(snapshot) => {
                     self.state.playback_snapshot = snapshot;
                     self.sync_selection_to_playback();
-                    self.refresh_artwork_path().await
+                    match self.refresh_artwork_path().await {
+                        Ok(()) => self.refresh_tracklist_preview().await,
+                        Err(error) => Err(error),
+                    }
                 }
                 Err(error) => Err(error),
             },
+            AppCommand::SnapTracklistToCurrent => self.snap_tracklist_to_current().await,
+            AppCommand::ClearTracklist => {
+                self.state.tracklist_plan = None;
+                self.state.tracklist_preview.clear();
+                Ok(())
+            }
+            AppCommand::Previous => self.previous_track().await,
             AppCommand::Seek(position_ms) => match self.playback.seek(position_ms).await {
                 Ok(snapshot) => {
                     self.state.playback_snapshot = snapshot;
-                    self.refresh_artwork_path().await
+                    match self.refresh_artwork_path().await {
+                        Ok(()) => self.refresh_tracklist_preview().await,
+                        Err(error) => Err(error),
+                    }
                 }
                 Err(error) => Err(AppError::from(error)),
             },
-            AppCommand::Skip => {
-                if let Some(next_track_id) = self.advance_tracklist_cursor() {
-                    match self.playback.play_track(next_track_id).await {
-                        Ok(snapshot) => {
-                            self.state.playback_snapshot = snapshot;
-                            self.sync_selection_to_playback();
-                            self.refresh_artwork_path().await
+            AppCommand::Skip => match self.advance_tracklist_cursor().await {
+                Ok(Some(next_track_id)) => match self.playback.play_track(next_track_id).await {
+                    Ok(snapshot) => {
+                        self.state.playback_snapshot = snapshot;
+                        self.sync_selection_to_playback();
+                        match self.refresh_artwork_path().await {
+                            Ok(()) => self.refresh_tracklist_preview().await,
+                            Err(error) => Err(error),
                         }
-                        Err(error) => Err(AppError::from(error)),
                     }
-                } else {
-                    match self.playback.skip().await {
-                        Ok(snapshot) => {
-                            self.state.playback_snapshot = snapshot;
-                            self.sync_selection_to_playback();
-                            self.refresh_artwork_path().await
+                    Err(error) => Err(AppError::from(error)),
+                },
+                Ok(None) => match self.playback.skip().await {
+                    Ok(snapshot) => {
+                        self.state.playback_snapshot = snapshot;
+                        self.sync_selection_to_playback();
+                        match self.refresh_artwork_path().await {
+                            Ok(()) => self.refresh_tracklist_preview().await,
+                            Err(error) => Err(error),
                         }
-                        Err(error) => Err(AppError::from(error)),
                     }
-                }
-            }
+                    Err(error) => Err(AppError::from(error)),
+                },
+                Err(error) => Err(error),
+            },
             AppCommand::RestartCurrentTrack => match self.playback.seek(0).await {
                 Ok(snapshot) => {
                     self.state.playback_snapshot = snapshot;
-                    self.refresh_artwork_path().await
+                    match self.refresh_artwork_path().await {
+                        Ok(()) => self.refresh_tracklist_preview().await,
+                        Err(error) => Err(error),
+                    }
                 }
                 Err(error) => Err(AppError::from(error)),
             },
-            AppCommand::RefreshLibrary => self.refresh_library_rows().await,
+            AppCommand::RefreshLibrary => match self.refresh_library_rows().await {
+                Ok(()) => self.refresh_tracklist_preview().await,
+                Err(error) => Err(error),
+            },
         };
 
         self.capture_result(result);
@@ -526,11 +597,12 @@ impl AppController {
     async fn handle_playback_event(&mut self, event: PlaybackEvent) -> Result<(), AppError> {
         match event {
             PlaybackEvent::Finished { .. } => {
-                if let Some(next_track_id) = self.advance_tracklist_cursor() {
+                if let Some(next_track_id) = self.advance_tracklist_cursor().await? {
                     let snapshot = self.playback.play_track(next_track_id).await?;
                     self.state.playback_snapshot = snapshot;
                     self.sync_selection_to_playback();
                     self.refresh_artwork_path().await?;
+                    self.refresh_tracklist_preview().await?;
                 } else {
                     self.refresh_playback_state().await?;
                 }
@@ -544,6 +616,7 @@ impl AppController {
             | PlaybackEvent::QueueReplaced { .. }
             | PlaybackEvent::MetricsRecorded { .. } => {
                 self.refresh_playback_state().await?;
+                self.refresh_tracklist_preview().await?;
             }
             PlaybackEvent::Error { message, .. } => {
                 self.state.last_error = Some(message);
@@ -551,6 +624,48 @@ impl AppController {
         }
 
         Ok(())
+    }
+
+    async fn previous_track(&mut self) -> Result<(), AppError> {
+        let snapshot = self.playback.snapshot().await?;
+        self.state.playback_snapshot = snapshot.clone();
+
+        let should_rewind_tracklist = snapshot.position_ms <= PREVIOUS_TRACK_THRESHOLD_MS;
+        if should_rewind_tracklist {
+            if let Some(previous_track_id) = self.rewind_tracklist_cursor().await? {
+                self.state.playback_snapshot = self.playback.play_track(previous_track_id).await?;
+                self.sync_selection_to_playback();
+                self.refresh_artwork_path().await?;
+                return self.refresh_tracklist_preview().await;
+            }
+        }
+
+        self.state.playback_snapshot = self.playback.seek(0).await?;
+        self.refresh_artwork_path().await?;
+        self.refresh_tracklist_preview().await
+    }
+
+    async fn snap_tracklist_to_current(&mut self) -> Result<(), AppError> {
+        let Some(plan_snapshot) = self.state.tracklist_plan.clone() else {
+            return Ok(());
+        };
+
+        let Some(current_track_id) = self.state.playback_snapshot.selected_track_id.as_ref() else {
+            return Ok(());
+        };
+
+        let scoped_tracks = self.resolve_scoped_tracklist_tracks(&plan_snapshot).await?;
+        let Some(index) =
+            find_track_index_in_plan(&scoped_tracks, &plan_snapshot, current_track_id)
+        else {
+            return Ok(());
+        };
+
+        if let Some(plan) = &mut self.state.tracklist_plan {
+            plan.preview_start = index;
+        }
+
+        self.refresh_tracklist_preview().await
     }
 
     async fn toggle_playback(&self) -> Result<PlaybackSnapshot, AppError> {
@@ -629,6 +744,33 @@ impl AppController {
         Ok(())
     }
 
+    async fn refresh_tracklist_preview(&mut self) -> Result<(), AppError> {
+        let Some(plan) = &self.state.tracklist_plan else {
+            self.state.tracklist_preview.clear();
+            return Ok(());
+        };
+
+        let scoped_tracks = self.resolve_scoped_tracklist_tracks(plan).await?;
+        let current_track_id = self.state.playback_snapshot.selected_track_id.as_ref();
+        let start_index = plan.preview_start.min(plan.len.saturating_sub(1));
+
+        self.state.tracklist_preview = (start_index
+            ..plan.len.min(start_index + TRACKLIST_PREVIEW_LEN))
+            .filter_map(|index| {
+                let track_id = track_id_at_plan_index(&scoped_tracks, plan, index)?;
+                let metadata = scoped_tracks.iter().find(|track| track.id == track_id)?;
+                Some(TracklistEntryViewModel {
+                    id: track_id.clone(),
+                    title: metadata.title.clone(),
+                    artist: metadata.artist_name.clone(),
+                    is_current: current_track_id.is_some_and(|current| current == &track_id),
+                })
+            })
+            .collect();
+
+        Ok(())
+    }
+
     async fn track_availability(&self, track: &Track) -> Result<TrackAvailability, AppError> {
         let blob_entry = self.catalog.store().read_blob_entry(&track.blob_id).await?;
 
@@ -694,47 +836,115 @@ impl AppController {
         self.state.playback_snapshot = snapshot.clone();
         self.state.selected_track_id = Some(track_id.clone());
 
-        if self.state.tracklist.is_empty() {
-            let next_tracklist = self
-                .build_tracklist_from_view(&track_id, &view, shuffling)
-                .await?;
-            self.state.tracklist_cursor = (!next_tracklist.is_empty()).then_some(0);
-            self.state.tracklist = next_tracklist;
+        if self.state.tracklist_plan.is_none() {
+            self.state.tracklist_plan = Some(
+                self.build_tracklist_plan_from_view(&track_id, &view, shuffling)
+                    .await?,
+            );
+        } else if let Some(index) = self.find_track_index_in_tracklist(&track_id).await? {
+            if let Some(plan) = &mut self.state.tracklist_plan {
+                plan.cursor = index;
+            }
         }
 
         self.state.playback_snapshot = self.playback.play_track(track_id).await?;
         self.sync_selection_to_playback();
-        self.refresh_artwork_path().await
+        self.refresh_artwork_path().await?;
+        self.refresh_tracklist_preview().await
     }
 
-    async fn build_tracklist_from_view(
+    async fn build_tracklist_plan_from_view(
         &mut self,
         track_id: &TrackId,
         view: &LibraryViewQuery,
         shuffling: bool,
-    ) -> Result<Vec<TrackId>, AppError> {
+    ) -> Result<TracklistPlan, AppError> {
         let mut tracks = self.catalog.search_tracks(&view.search_query).await?;
         sort_tracks(&mut tracks, view.sort_attribute, view.sort_ascending);
         self.state.track_lookup.extend(build_track_lookup(&tracks));
 
-        materialize_tracklist_from_view(&tracks, track_id, view.group_by, shuffling).ok_or_else(
-            || {
-                AppError::new(format!(
-                    "track {} is not visible in the current view",
-                    track_id.0
-                ))
-            },
-        )
+        build_tracklist_plan_from_view(&tracks, track_id, view, shuffling).ok_or_else(|| {
+            AppError::new(format!(
+                "track {} is not visible in the current view",
+                track_id.0
+            ))
+        })
     }
 
-    fn advance_tracklist_cursor(&mut self) -> Option<TrackId> {
-        let next_index = self
-            .state
-            .tracklist_cursor
-            .and_then(|current| (current + 1 < self.state.tracklist.len()).then_some(current + 1));
+    async fn advance_tracklist_cursor(&mut self) -> Result<Option<TrackId>, AppError> {
+        let Some(plan_snapshot) = self.state.tracklist_plan.clone() else {
+            return Ok(None);
+        };
 
-        self.state.tracklist_cursor = next_index;
-        next_index.and_then(|index| self.state.tracklist.get(index).cloned())
+        let next_index =
+            (plan_snapshot.cursor + 1 < plan_snapshot.len).then_some(plan_snapshot.cursor + 1);
+        let Some(next_index) = next_index else {
+            return Ok(None);
+        };
+
+        let track_id = self
+            .track_id_at_plan_index_async(&plan_snapshot, next_index)
+            .await?;
+        if track_id.is_some() {
+            if let Some(plan) = &mut self.state.tracklist_plan {
+                plan.cursor = next_index;
+            }
+        }
+        Ok(track_id)
+    }
+
+    async fn rewind_tracklist_cursor(&mut self) -> Result<Option<TrackId>, AppError> {
+        let Some(plan_snapshot) = self.state.tracklist_plan.clone() else {
+            return Ok(None);
+        };
+
+        let Some(previous_index) = plan_snapshot.cursor.checked_sub(1) else {
+            return Ok(None);
+        };
+
+        let track_id = self
+            .track_id_at_plan_index_async(&plan_snapshot, previous_index)
+            .await?;
+        if track_id.is_some() {
+            if let Some(plan) = &mut self.state.tracklist_plan {
+                plan.cursor = previous_index;
+            }
+        }
+        Ok(track_id)
+    }
+
+    async fn find_track_index_in_tracklist(
+        &self,
+        track_id: &TrackId,
+    ) -> Result<Option<usize>, AppError> {
+        let Some(plan) = &self.state.tracklist_plan else {
+            return Ok(None);
+        };
+
+        let scoped_tracks = self.resolve_scoped_tracklist_tracks(plan).await?;
+        Ok(find_track_index_in_plan(&scoped_tracks, plan, track_id))
+    }
+
+    async fn track_id_at_plan_index_async(
+        &self,
+        plan: &TracklistPlan,
+        index: usize,
+    ) -> Result<Option<TrackId>, AppError> {
+        let scoped_tracks = self.resolve_scoped_tracklist_tracks(plan).await?;
+        Ok(track_id_at_plan_index(&scoped_tracks, plan, index))
+    }
+
+    async fn resolve_scoped_tracklist_tracks(
+        &self,
+        plan: &TracklistPlan,
+    ) -> Result<Vec<Track>, AppError> {
+        let mut tracks = self.catalog.search_tracks(&plan.query.search_query).await?;
+        sort_tracks(
+            &mut tracks,
+            plan.query.sort_attribute,
+            plan.query.sort_ascending,
+        );
+        Ok(filter_tracks_for_group_scope(&tracks, &plan.group_scope))
     }
 
     fn publish_if_changed(&mut self) {
@@ -763,21 +973,7 @@ impl AppController {
                     row
                 })
                 .collect(),
-            tracklist: self
-                .state
-                .tracklist
-                .iter()
-                .filter_map(|track_id| {
-                    let metadata = self.state.track_lookup.get(track_id)?;
-                    Some(TracklistEntryViewModel {
-                        id: track_id.clone(),
-                        title: metadata.title.clone(),
-                        artist: metadata.artist.clone(),
-                        is_current: current_track_id
-                            .is_some_and(|current_track_id| current_track_id == track_id),
-                    })
-                })
-                .collect(),
+            tracklist: self.state.tracklist_preview.clone(),
             player: PlayerViewModel {
                 track_id: self
                     .state
@@ -875,57 +1071,213 @@ fn build_track_lookup(tracks: &[Track]) -> BTreeMap<TrackId, TrackMetadata> {
         .collect()
 }
 
-fn materialize_tracklist_from_view(
+fn build_tracklist_plan_from_view(
     tracks: &[Track],
     selected_track_id: &TrackId,
-    group_by: LibraryGroupBy,
+    view: &LibraryViewQuery,
     shuffling: bool,
-) -> Option<Vec<TrackId>> {
+) -> Option<TracklistPlan> {
     let selected_track = tracks.iter().find(|track| &track.id == selected_track_id)?;
-    let scoped_tracks = tracks
-        .iter()
-        .filter(|track| same_group(track, selected_track, group_by))
-        .collect::<Vec<_>>();
+    let group_scope = group_scope_for_track(selected_track, view.group_by);
+    let scoped_tracks = filter_tracks_for_group_scope(tracks, &group_scope);
 
     let selected_index = scoped_tracks
         .iter()
         .position(|track| track.id == *selected_track_id)?;
 
     if shuffling {
-        let mut queue = scoped_tracks
-            .into_iter()
-            .map(|track| track.id.clone())
-            .collect::<Vec<_>>();
-        let mut rng = rand::rng();
-        if let Some(first_index) = queue
-            .iter()
-            .position(|track_id| track_id == selected_track_id)
-        {
-            let first = queue.remove(first_index);
-            queue.shuffle(&mut rng);
-            queue.insert(0, first);
-        }
-        return Some(queue);
+        let seed = rand::random::<u64>();
+        return Some(TracklistPlan {
+            query: view.clone(),
+            group_scope,
+            order: TracklistOrder::Shuffled {
+                anchor_track_id: selected_track_id.clone(),
+                seed,
+            },
+            len: scoped_tracks.len(),
+            cursor: 0,
+            preview_start: 0,
+        });
     }
 
-    Some(
-        scoped_tracks
-            .into_iter()
-            .skip(selected_index)
-            .map(|track| track.id.clone())
-            .collect(),
-    )
+    Some(TracklistPlan {
+        query: view.clone(),
+        group_scope,
+        order: TracklistOrder::Sequential {
+            start_index: selected_index,
+        },
+        len: scoped_tracks.len().saturating_sub(selected_index),
+        cursor: 0,
+        preview_start: 0,
+    })
 }
 
-fn same_group(left: &Track, right: &Track, group_by: LibraryGroupBy) -> bool {
+fn group_scope_for_track(track: &Track, group_by: LibraryGroupBy) -> TracklistGroupScope {
     match group_by {
-        LibraryGroupBy::Track => true,
-        LibraryGroupBy::Album => match (&left.album_id, &right.album_id) {
-            (Some(left_album_id), Some(right_album_id)) => left_album_id == right_album_id,
-            _ => normalized_optional(&left.album_title) == normalized_optional(&right.album_title),
+        LibraryGroupBy::Track => TracklistGroupScope::WholeView,
+        LibraryGroupBy::Album => TracklistGroupScope::Album {
+            album_id: track.album_id.clone(),
+            album_title: track.album_title.clone(),
         },
-        LibraryGroupBy::Artist => left.artist_id == right.artist_id,
+        LibraryGroupBy::Artist => TracklistGroupScope::Artist {
+            artist_id: track.artist_id.clone(),
+        },
     }
+}
+
+fn filter_tracks_for_group_scope(
+    tracks: &[Track],
+    group_scope: &TracklistGroupScope,
+) -> Vec<Track> {
+    tracks
+        .iter()
+        .filter(|track| matches_group_scope(track, group_scope))
+        .cloned()
+        .collect()
+}
+
+fn matches_group_scope(track: &Track, group_scope: &TracklistGroupScope) -> bool {
+    match group_scope {
+        TracklistGroupScope::WholeView => true,
+        TracklistGroupScope::Album {
+            album_id,
+            album_title,
+        } => match (&track.album_id, album_id) {
+            (Some(left), Some(right)) => left == right,
+            _ => normalized_optional(&track.album_title) == normalized_optional(album_title),
+        },
+        TracklistGroupScope::Artist { artist_id } => &track.artist_id == artist_id,
+    }
+}
+
+fn find_track_index_in_plan(
+    scoped_tracks: &[Track],
+    plan: &TracklistPlan,
+    track_id: &TrackId,
+) -> Option<usize> {
+    match &plan.order {
+        TracklistOrder::Sequential { start_index } => scoped_tracks
+            .iter()
+            .position(|track| &track.id == track_id)
+            .filter(|index| *index >= *start_index)
+            .map(|index| index - start_index),
+        TracklistOrder::Shuffled {
+            anchor_track_id,
+            seed,
+        } => {
+            if track_id == anchor_track_id {
+                return Some(0);
+            }
+
+            let rest = scoped_tracks
+                .iter()
+                .filter(|track| track.id != *anchor_track_id)
+                .map(|track| track.id.clone())
+                .collect::<Vec<_>>();
+            let target = rest.iter().position(|candidate| candidate == track_id)?;
+            let permutation = FeistelPermutation::new(rest.len(), *seed);
+            (0..rest.len())
+                .find(|index| permutation.permute(*index) == target)
+                .map(|index| index + 1)
+        }
+    }
+}
+
+fn track_id_at_plan_index(
+    scoped_tracks: &[Track],
+    plan: &TracklistPlan,
+    index: usize,
+) -> Option<TrackId> {
+    if index >= plan.len {
+        return None;
+    }
+
+    match &plan.order {
+        TracklistOrder::Sequential { start_index } => scoped_tracks
+            .get(start_index + index)
+            .map(|track| track.id.clone()),
+        TracklistOrder::Shuffled {
+            anchor_track_id,
+            seed,
+        } => {
+            if index == 0 {
+                return Some(anchor_track_id.clone());
+            }
+
+            let rest = scoped_tracks
+                .iter()
+                .filter(|track| track.id != *anchor_track_id)
+                .collect::<Vec<_>>();
+            let permutation = FeistelPermutation::new(rest.len(), *seed);
+            let rest_index = permutation.permute(index - 1);
+            rest.get(rest_index).map(|track| track.id.clone())
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FeistelPermutation {
+    len: usize,
+    seed: u64,
+    bits: u32,
+}
+
+impl FeistelPermutation {
+    fn new(len: usize, seed: u64) -> Self {
+        let bits = next_power_of_four_bits(len.max(1) as u64);
+        Self { len, seed, bits }
+    }
+
+    fn permute(&self, index: usize) -> usize {
+        if self.len <= 1 {
+            return 0;
+        }
+
+        let domain_len = 1_u64 << self.bits;
+        let half_bits = self.bits / 2;
+        let half_mask = (1_u64 << half_bits) - 1;
+        let mut value = index as u64;
+
+        loop {
+            let mut left = value >> half_bits;
+            let mut right = value & half_mask;
+
+            for round in 0..4_u64 {
+                let f = feistel_round(right, self.seed, round) & half_mask;
+                let next_left = right;
+                let next_right = left ^ f;
+                left = next_left;
+                right = next_right;
+            }
+
+            let candidate = ((left << half_bits) | right) % domain_len;
+            if candidate < self.len as u64 {
+                return candidate as usize;
+            }
+            value = candidate;
+        }
+    }
+}
+
+fn next_power_of_four_bits(len: u64) -> u32 {
+    let mut bits = 0;
+    let mut domain = 1_u64;
+    while domain < len {
+        domain <<= 2;
+        bits += 2;
+    }
+    bits.max(2)
+}
+
+fn feistel_round(value: u64, seed: u64, round: u64) -> u64 {
+    let mixed = value
+        ^ seed.rotate_left((round as u32) * 7)
+        ^ (0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(round + 1));
+    let mixed = mixed ^ (mixed >> 30);
+    let mixed = mixed.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    let mixed = mixed ^ (mixed >> 27);
+    let mixed = mixed.wrapping_mul(0x94D0_49BB_1331_11EB);
+    mixed ^ (mixed >> 31)
 }
 
 fn normalized(value: &str) -> String {
@@ -983,15 +1335,26 @@ mod tests {
             test_track("c", "C", "artist-2", "Artist 2", None, None),
         ];
 
-        let queue = materialize_tracklist_from_view(
+        let plan = build_tracklist_plan_from_view(
             &tracks,
             &TrackId::from("b"),
-            LibraryGroupBy::Track,
+            &LibraryViewQuery {
+                group_by: LibraryGroupBy::Track,
+                ..LibraryViewQuery::default()
+            },
             false,
         )
         .unwrap();
 
-        assert_eq!(queue, vec![TrackId::from("b"), TrackId::from("c")]);
+        assert_eq!(plan.len, 2);
+        assert_eq!(
+            track_id_at_plan_index(&tracks, &plan, 0),
+            Some(TrackId::from("b"))
+        );
+        assert_eq!(
+            track_id_at_plan_index(&tracks, &plan, 1),
+            Some(TrackId::from("c"))
+        );
     }
 
     #[test]
@@ -1023,15 +1386,27 @@ mod tests {
             ),
         ];
 
-        let queue = materialize_tracklist_from_view(
+        let plan = build_tracklist_plan_from_view(
             &tracks,
             &TrackId::from("a1"),
-            LibraryGroupBy::Album,
+            &LibraryViewQuery {
+                group_by: LibraryGroupBy::Album,
+                ..LibraryViewQuery::default()
+            },
             false,
         )
         .unwrap();
 
-        assert_eq!(queue, vec![TrackId::from("a1"), TrackId::from("a2")]);
+        let scoped = filter_tracks_for_group_scope(&tracks, &plan.group_scope);
+        assert_eq!(plan.len, 2);
+        assert_eq!(
+            track_id_at_plan_index(&scoped, &plan, 0),
+            Some(TrackId::from("a1"))
+        );
+        assert_eq!(
+            track_id_at_plan_index(&scoped, &plan, 1),
+            Some(TrackId::from("a2"))
+        );
     }
 
     #[test]
@@ -1042,15 +1417,28 @@ mod tests {
             test_track("c", "C", "artist-1", "Artist 1", None, None),
         ];
 
-        let queue = materialize_tracklist_from_view(
+        let plan = build_tracklist_plan_from_view(
             &tracks,
             &TrackId::from("b"),
-            LibraryGroupBy::Track,
+            &LibraryViewQuery {
+                group_by: LibraryGroupBy::Track,
+                ..LibraryViewQuery::default()
+            },
             true,
         )
         .unwrap();
 
-        assert_eq!(queue.first(), Some(&TrackId::from("b")));
-        assert_eq!(queue.len(), 3);
+        assert_eq!(plan.len, 3);
+        assert_eq!(
+            track_id_at_plan_index(&tracks, &plan, 0),
+            Some(TrackId::from("b"))
+        );
+        let ids = (0..plan.len)
+            .filter_map(|index| track_id_at_plan_index(&tracks, &plan, index))
+            .collect::<Vec<_>>();
+        assert_eq!(ids.len(), 3);
+        assert!(ids.contains(&TrackId::from("a")));
+        assert!(ids.contains(&TrackId::from("b")));
+        assert!(ids.contains(&TrackId::from("c")));
     }
 }
