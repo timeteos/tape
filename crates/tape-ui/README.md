@@ -60,6 +60,7 @@ Inspirations concrètes retenues du repo observé :
 - elle liste les morceaux présents dans le catalogue local ;
 - elle lance la lecture au clic et permet `play/pause` ;
 - elle affiche la piste courante, la position et quelques erreurs utilisateur simples ;
+- elle permet maintenant de scrubber la barre de progression à la souris avec `seek` au relâchement ;
 - les panneaux tags et tracklist sont présents mais encore placeholders ;
 - les icônes passent maintenant par un `AssetSource` GPUI dédié et un module `icons` ;
 - les SVG restent éditables directement dans `assets/icons/*.svg` et utilisent `currentColor`.
@@ -74,6 +75,7 @@ Dette technique actuelle :
 - la vue dépend maintenant d'un snapshot applicatif observable, mais ce wiring reste encore local au root view ;
 - la recherche repose encore sur un input texte manuel ;
 - la liste de morceaux n'est pas virtualisée ;
+- le scrub player reste encore codé en dur dans le root view au lieu d'un composant dédié ;
 - la couche de style reste codée en dur dans les vues ;
 - les assets SVG demandent encore un redémarrage de l'app pour être repris proprement.
 

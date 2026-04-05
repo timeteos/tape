@@ -25,7 +25,8 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 - elle maintient maintenant un snapshot applicatif observable pour la UI ;
 - elle transforme les modèles métier en view models dédiés pour la liste et la barre player ;
 - elle reçoit des commandes UI non bloquantes et exécute les appels async en tâche de fond ;
-- elle continue de sonder player et catalogue en arrière-plan, mais ce polling a quitté `tape-ui`.
+- elle continue de sonder player et catalogue en arrière-plan, mais ce polling a quitté `tape-ui` ;
+- le suivi de position player est actuellement rafraîchi toutes les `500ms`.
 
 ## Interfaces publiques
 

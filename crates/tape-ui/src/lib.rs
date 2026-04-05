@@ -4,9 +4,9 @@ mod icons;
 use gpui::prelude::*;
 use gpui::{
     App, Application, Bounds, Context, FocusHandle, Focusable, KeyBinding, KeyDownEvent,
-    MouseButton, ObjectFit, Render, SharedString, TitlebarOptions, Window, WindowBounds,
-    WindowControlArea, WindowDecorations, WindowOptions, actions, div, img, px, relative, rgb,
-    rgba, size, svg,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Render,
+    SharedString, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowDecorations,
+    WindowOptions, actions, canvas, div, img, px, relative, rgb, rgba, size, svg,
 };
 use tape_app::{
     AppError, AppShell, AppViewModel, LibraryGroupBy, TrackRowViewModel, TrackSortAttribute,
@@ -105,7 +105,15 @@ struct TapeRoot {
     is_tracklist_panel_open: bool,
     shuffle_enabled: bool,
     repeat_enabled: bool,
+    progress_interaction: ProgressInteractionState,
+    progress_bar_bounds: Option<Bounds<Pixels>>,
     local_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ProgressInteractionState {
+    Idle,
+    Dragging { ratio: f32 },
 }
 
 impl TapeRoot {
@@ -122,6 +130,8 @@ impl TapeRoot {
             is_tracklist_panel_open: false,
             shuffle_enabled: false,
             repeat_enabled: false,
+            progress_interaction: ProgressInteractionState::Idle,
+            progress_bar_bounds: None,
             local_error: None,
         };
 
@@ -200,6 +210,95 @@ impl TapeRoot {
         if let Err(error) = self.app_shell.toggle_sort(attribute) {
             self.local_error = Some(error.message);
         }
+    }
+
+    fn progress_ratio(&self) -> f32 {
+        match self.progress_interaction {
+            ProgressInteractionState::Dragging { ratio } => ratio,
+            ProgressInteractionState::Idle => self
+                .view_model
+                .player
+                .duration_ms
+                .map(|duration_ms| {
+                    if duration_ms == 0 {
+                        0.0
+                    } else {
+                        self.view_model.player.position_ms as f32 / duration_ms as f32
+                    }
+                })
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0),
+        }
+    }
+
+    fn progress_display_position_ms(&self) -> u64 {
+        match self.progress_interaction {
+            ProgressInteractionState::Dragging { ratio } => self
+                .view_model
+                .player
+                .duration_ms
+                .map(|duration_ms| ((duration_ms as f32) * ratio.clamp(0.0, 1.0)).round() as u64)
+                .unwrap_or(self.view_model.player.position_ms),
+            ProgressInteractionState::Idle => self.view_model.player.position_ms,
+        }
+    }
+
+    fn progress_ratio_for_position(&self, position: gpui::Point<Pixels>) -> Option<f32> {
+        let bounds = self.progress_bar_bounds?;
+        if bounds.size.width <= px(0.0) {
+            return None;
+        }
+
+        Some(((position.x - bounds.origin.x) / bounds.size.width).clamp(0.0, 1.0))
+    }
+
+    fn start_progress_drag(&mut self, position: gpui::Point<Pixels>) {
+        if self.view_model.player.duration_ms.is_none() {
+            return;
+        }
+
+        if let Some(ratio) = self.progress_ratio_for_position(position) {
+            self.progress_interaction = ProgressInteractionState::Dragging { ratio };
+        }
+    }
+
+    fn update_progress_drag(&mut self, position: gpui::Point<Pixels>) {
+        if !matches!(
+            self.progress_interaction,
+            ProgressInteractionState::Dragging { .. }
+        ) {
+            return;
+        }
+
+        if let Some(ratio) = self.progress_ratio_for_position(position) {
+            self.progress_interaction = ProgressInteractionState::Dragging { ratio };
+        }
+    }
+
+    fn finish_progress_drag(&mut self, position: gpui::Point<Pixels>) {
+        let ProgressInteractionState::Dragging { .. } = self.progress_interaction else {
+            return;
+        };
+
+        let ratio = self.progress_ratio_for_position(position).or_else(|| {
+            match self.progress_interaction {
+                ProgressInteractionState::Dragging { ratio } => Some(ratio),
+                ProgressInteractionState::Idle => None,
+            }
+        });
+
+        self.progress_interaction = ProgressInteractionState::Idle;
+
+        let Some(ratio) = ratio else {
+            return;
+        };
+
+        let Some(duration_ms) = self.view_model.player.duration_ms else {
+            return;
+        };
+
+        let target_position_ms = ((duration_ms as f32) * ratio.clamp(0.0, 1.0)).round() as u64;
+        self.seek_to(target_position_ms);
     }
 
     fn current_track_title(&self) -> Option<SharedString> {
@@ -307,6 +406,43 @@ impl TapeRoot {
     ) {
         self.toggle_playback();
         cx.notify();
+    }
+
+    fn handle_global_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(
+            self.progress_interaction,
+            ProgressInteractionState::Dragging { .. }
+        ) || !event.dragging()
+        {
+            return;
+        }
+
+        self.update_progress_drag(event.position);
+        cx.notify();
+    }
+
+    fn handle_global_mouse_up(
+        &mut self,
+        event: &MouseUpEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button != MouseButton::Left {
+            return;
+        }
+
+        if matches!(
+            self.progress_interaction,
+            ProgressInteractionState::Dragging { .. }
+        ) {
+            self.finish_progress_drag(event.position);
+            cx.notify();
+        }
     }
 
     fn header_button(
@@ -460,19 +596,7 @@ impl TapeRoot {
             .current_track_artist()
             .unwrap_or_else(|| SharedString::from(""));
 
-        let progress = self
-            .view_model
-            .player
-            .duration_ms
-            .map(|duration_ms| {
-                if duration_ms == 0 {
-                    0.0
-                } else {
-                    self.view_model.player.position_ms as f32 / duration_ms as f32
-                }
-            })
-            .unwrap_or(0.0)
-            .clamp(0.0, 1.0);
+        let progress = self.progress_ratio();
 
         let duration_ms = self.view_model.player.duration_ms;
 
@@ -594,7 +718,7 @@ impl TapeRoot {
                     .child(self.render_progress_bar(duration_ms, progress, cx))
                     .child(div().text_xs().text_color(rgb(0xb9b39f)).child(format!(
                             "{} / {}",
-                            format_millis(self.view_model.player.position_ms),
+                            format_millis(self.progress_display_position_ms()),
                             duration_ms
                                 .map(format_millis)
                                 .unwrap_or_else(|| "--:--".to_owned())
@@ -642,11 +766,7 @@ impl TapeRoot {
         progress: f32,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        // TODO(ui-maint): replace the segmented fake slider with a dedicated seek component.
-        // The current version is simple and robust, but it is not ideal for accessibility or UX.
-        const SEGMENT_COUNT: usize = 80;
-
-        let Some(duration_ms) = duration_ms.filter(|duration_ms| *duration_ms > 0) else {
+        let Some(_duration_ms) = duration_ms.filter(|duration_ms| *duration_ms > 0) else {
             return div()
                 .w_full()
                 .h(px(8.))
@@ -655,32 +775,50 @@ impl TapeRoot {
                 .into_any_element();
         };
 
+        let entity = cx.entity();
         div()
+            .id("progress-bar")
+            .relative()
             .w_full()
             .h(px(8.))
-            .flex()
-            .gap(px(1.))
-            .children((0..SEGMENT_COUNT).map(|index| {
-                let segment_ratio = (index + 1) as f32 / SEGMENT_COUNT as f32;
-                let seek_ratio = (index as f32 + 0.5) / SEGMENT_COUNT as f32;
-                let seek_position_ms = (duration_ms as f32 * seek_ratio).round() as u64;
-
+            .bg(rgb(0x202833))
+            .rounded_lg()
+            .cursor_pointer()
+            .overflow_hidden()
+            .child(
                 div()
-                    .id(("progress-segment", index))
-                    .flex_1()
+                    .absolute()
+                    .top_0()
+                    .left_0()
                     .h_full()
-                    .bg(if segment_ratio <= progress {
-                        rgb(0xa6583b)
-                    } else {
-                        rgb(0x202833)
-                    })
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(0xc06d49)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.seek_to(seek_position_ms);
-                        cx.notify();
-                    }))
-            }))
+                    .w(relative(progress.clamp(0.0, 1.0)))
+                    .bg(rgb(0xa6583b)),
+            )
+            .child(
+                canvas(
+                    {
+                        let entity = entity.clone();
+                        move |bounds, _window, cx| {
+                            entity.update(cx, |this, _| {
+                                this.progress_bar_bounds = Some(bounds);
+                            });
+                        }
+                    },
+                    |_bounds, _, _window, _cx| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom_0(),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.start_progress_drag(event.position);
+                    cx.notify();
+                }),
+            )
             .into_any_element()
     }
 
@@ -1120,6 +1258,9 @@ impl Render for TapeRoot {
             .on_action(cx.listener(Self::toggle_playback_action))
             .on_action(cx.listener(Self::clear_search_action))
             .on_key_down(cx.listener(Self::handle_key_down))
+            .on_mouse_move(cx.listener(Self::handle_global_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_global_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::handle_global_mouse_up))
             .size_full()
             .bg(rgb(0x12161d))
             .text_color(rgb(0xede8dd))

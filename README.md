@@ -104,6 +104,7 @@ Couche d'orchestration interne du binaire final. Elle assemble la UI, le player,
 - elle instancie le `catalog` et le `player` ;
 - elle expose maintenant des commandes UI non bloquantes et un snapshot applicatif observable ;
 - elle prépare des view models dédiés pour la liste de morceaux et la barre player ;
+- le suivi de position player y est actuellement rafraîchi toutes les `500ms` ;
 - dette technique actuelle : cette surface doit encore être découpée et sortir d'un polling générique vers des subscriptions plus ciblées.
 
 ### `tape-catalog`
@@ -186,7 +187,7 @@ La UI desktop est maintenant réécrite sur `GPUI`.
 - modal de recherche centré ;
 - liste des morceaux du catalogue local ;
 - lecture au clic ;
-- top panel de lecture avec `play/pause`, progression, shuffle/repeat et ouverture du panneau queue ;
+- top panel de lecture avec `play/pause`, progression scrubable à la souris, shuffle/repeat et ouverture du panneau queue ;
 - panneaux latéraux tags et tracklist encore placeholders.
 - dette technique actuelle : le code UI reste encore trop concentré dans un seul fichier, avec un input de recherche maison, aucune virtualisation de liste et aucune vraie couche de thème.
 

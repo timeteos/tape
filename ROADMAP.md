@@ -457,6 +457,11 @@ Stabilisation immédiate :
 - afficher la pochette quand un `cover_art` local est disponible, avec fallback propre sinon ;
 - permettre le seek à la souris sur la barre de progression.
 
+État après stabilisation immédiate :
+- la barre de progression est maintenant scrubable à la souris ;
+- le `seek` n'est envoyé qu'au relâchement ;
+- le polling player a été réduit à `500ms` et déplacé dans `tape-app`.
+
 Dette technique UI maintenant identifiée :
 - `tape-ui/src/lib.rs` est encore trop monolithique ;
 - la UI fait encore un peu de coordination locale de surface, mais la projection principale vit maintenant dans `tape-app` ;

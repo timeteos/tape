@@ -324,7 +324,7 @@ impl AppController {
     }
 
     async fn run(mut self) {
-        let mut playback_tick = tokio::time::interval(Duration::from_millis(250));
+        let mut playback_tick = tokio::time::interval(Duration::from_millis(500));
         playback_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
         let mut library_tick = tokio::time::interval(Duration::from_secs(1));
