@@ -8,14 +8,12 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand};
 use tape_catalog::{ApplyOutcome, CatalogEngine};
 use tape_core::{NodeId, OperationKind, TagId, TrackId};
-use tape_playback::{
-    DummyAudioBackend, PlaybackEvent, PlaybackService, ResolvedPlaybackSource,
-};
+use tape_playback::{DummyAudioBackend, PlaybackEvent, PlaybackService, ResolvedPlaybackSource};
 use tape_replication::{Replicator, TcpJsonTransport};
 use tape_store::{CatalogStore, LibsqlStore, LibsqlStoreConfig};
-use tokio::sync::broadcast;
 use tokio::net::TcpListener;
-use tokio::time::{sleep, Duration};
+use tokio::sync::broadcast;
+use tokio::time::{Duration, sleep};
 
 #[derive(Debug, Parser)]
 #[command(name = "tape-catalog-cli")]
@@ -69,9 +67,7 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum ShowCommand {
-    Track {
-        track_id: String,
-    },
+    Track { track_id: String },
     Ops,
 }
 
@@ -148,9 +144,7 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), Box<dyn Error>> {
     let cli = Cli::parse();
     let db_path = cli.db;
-    let blob_dir = cli
-        .blob_dir
-        .unwrap_or_else(|| default_blob_dir(&db_path));
+    let blob_dir = cli.blob_dir.unwrap_or_else(|| default_blob_dir(&db_path));
     let store = LibsqlStore::open(LibsqlStoreConfig::Local { path: db_path }).await?;
     let catalog = CatalogEngine::new(cli.device_id, store);
     let node_id = NodeId::from(cli.node_id);
@@ -160,7 +154,9 @@ async fn run() -> Result<(), Box<dyn Error>> {
         Command::Search { query } => search_command(&catalog, &query).await?,
         Command::Show { command } => show_command(&catalog, command).await?,
         Command::Tag { command } => tag_command(&catalog, command).await?,
-        Command::Download { command } => download_command(&catalog, node_id, blob_dir, command).await?,
+        Command::Download { command } => {
+            download_command(&catalog, node_id, blob_dir, command).await?
+        }
         Command::Player { command } => player_command(Arc::new(catalog), command).await?,
         Command::Sync { command } => sync_command(catalog, node_id, command).await?,
     }
@@ -193,7 +189,11 @@ async fn import_command(
     }
 
     for ignored in summary.ignored {
-        println!("ignored {} ({})", ignored.path.display(), ignore_reason_label(&ignored.reason));
+        println!(
+            "ignored {} ({})",
+            ignored.path.display(),
+            ignore_reason_label(&ignored.reason)
+        );
     }
 
     for failure in summary.failures {
@@ -214,10 +214,7 @@ async fn search_command(
         .into_iter()
         .map(|tag| (tag.id, tag.name))
         .collect::<BTreeMap<_, _>>();
-    let mut tracks = catalog
-        .search_tracks(query)
-        .await
-        .map_err(catalog_error)?;
+    let mut tracks = catalog.search_tracks(query).await.map_err(catalog_error)?;
     tracks.sort_by(|left, right| {
         left.artist_name
             .cmp(&right.artist_name)
@@ -273,19 +270,27 @@ async fn show_command(
             );
             println!(
                 "track number: {}",
-                track.track_number.map_or_else(|| "-".to_owned(), |value| value.to_string())
+                track
+                    .track_number
+                    .map_or_else(|| "-".to_owned(), |value| value.to_string())
             );
             println!(
                 "disc number: {}",
-                track.disc_number.map_or_else(|| "-".to_owned(), |value| value.to_string())
+                track
+                    .disc_number
+                    .map_or_else(|| "-".to_owned(), |value| value.to_string())
             );
             println!(
                 "year: {}",
-                track.release_year.map_or_else(|| "-".to_owned(), |value| value.to_string())
+                track
+                    .release_year
+                    .map_or_else(|| "-".to_owned(), |value| value.to_string())
             );
             println!(
                 "duration seconds: {}",
-                track.duration_seconds.map_or_else(|| "-".to_owned(), |value| value.to_string())
+                track
+                    .duration_seconds
+                    .map_or_else(|| "-".to_owned(), |value| value.to_string())
             );
             println!("tags: {}", format_tag_labels(&track.tags, &tag_names_by_id));
             println!("source: {}", source_label(&track.source));
@@ -347,7 +352,10 @@ async fn tag_command(
                 .add_tag_to_track(track_id, tag_id_value)
                 .await
                 .map_err(catalog_error)?;
-            println!("{}", apply_outcome_label(outcome, "tag added", "tag already present"));
+            println!(
+                "{}",
+                apply_outcome_label(outcome, "tag added", "tag already present")
+            );
         }
         TagCommand::Remove { track_id, tag_id } => {
             let outcome = catalog
@@ -422,7 +430,9 @@ async fn player_command(
             println!("artist: {}", track.artist_name);
             println!(
                 "duration ms: {}",
-                track.duration_ms.map_or_else(|| "-".to_owned(), |value| value.to_string())
+                track
+                    .duration_ms
+                    .map_or_else(|| "-".to_owned(), |value| value.to_string())
             );
             match track.source {
                 ResolvedPlaybackSource::LocalPath(path) => {
@@ -481,7 +491,10 @@ fn build_playback_service(
     catalog: Arc<CatalogEngine<LibsqlStore>>,
 ) -> Result<PlaybackService<CatalogEngine<LibsqlStore>>, Box<dyn Error>> {
     match std::env::var("TAPE_PLAYBACK_BACKEND").ok().as_deref() {
-        Some("dummy") => Ok(PlaybackService::with_backend(catalog, DummyAudioBackend::default())),
+        Some("dummy") => Ok(PlaybackService::with_backend(
+            catalog,
+            DummyAudioBackend::default(),
+        )),
         _ => Ok(PlaybackService::new(catalog)?),
     }
 }
@@ -505,7 +518,10 @@ async fn sync_command(
                     "  remote clock: {}",
                     format_version_vector(&state.last_known_remote_clock)
                 );
-                println!("  last sent: {}", format_version_vector(&state.last_sent_clock));
+                println!(
+                    "  last sent: {}",
+                    format_version_vector(&state.last_sent_clock)
+                );
                 println!(
                     "  last sync started: {}",
                     option_i64_label(state.last_sync_started_at_unix_ms)
@@ -529,7 +545,10 @@ async fn sync_command(
             println!("pushed operations: {}", summary.pushed_operations);
             println!("accepted operations: {}", summary.accepted_operations);
             println!("pulled operations: {}", summary.pulled_operations);
-            println!("remote clock: {}", format_version_vector(&summary.remote_clock));
+            println!(
+                "remote clock: {}",
+                format_version_vector(&summary.remote_clock)
+            );
         }
         SyncCommand::Serve { listen } => {
             let listener = TcpListener::bind(&listen).await?;
@@ -580,7 +599,9 @@ fn operation_summary(kind: &OperationKind) -> String {
         OperationKind::AddTagToTrack { track_id, tag_id } => {
             format!("add_tag {} -> {}", tag_id.0, track_id.0)
         }
-        OperationKind::RemoveTagFromTrack { track_id, tag_id, .. } => {
+        OperationKind::RemoveTagFromTrack {
+            track_id, tag_id, ..
+        } => {
             format!("remove_tag {} -> {}", tag_id.0, track_id.0)
         }
         OperationKind::RenameTag { tag_id, new_name } => {
@@ -693,17 +714,17 @@ fn parse_player_steps(input: &str) -> Result<Vec<PlayerStep>, io::Error> {
         }
 
         if let Some(value) = step.strip_prefix("seek:") {
-            let position_ms = value.parse::<u64>().map_err(|error| {
-                io::Error::other(format!("invalid seek step {step}: {error}"))
-            })?;
+            let position_ms = value
+                .parse::<u64>()
+                .map_err(|error| io::Error::other(format!("invalid seek step {step}: {error}")))?;
             steps.push(PlayerStep::Seek(position_ms));
             continue;
         }
 
         if let Some(value) = step.strip_prefix("sleep:") {
-            let delay_ms = value.parse::<u64>().map_err(|error| {
-                io::Error::other(format!("invalid sleep step {step}: {error}"))
-            })?;
+            let delay_ms = value
+                .parse::<u64>()
+                .map_err(|error| io::Error::other(format!("invalid sleep step {step}: {error}")))?;
             steps.push(PlayerStep::Sleep(delay_ms));
             continue;
         }
@@ -712,7 +733,9 @@ fn parse_player_steps(input: &str) -> Result<Vec<PlayerStep>, io::Error> {
     }
 
     if steps.is_empty() {
-        return Err(io::Error::other("player script must contain at least one step"));
+        return Err(io::Error::other(
+            "player script must contain at least one step",
+        ));
     }
 
     Ok(steps)
@@ -747,16 +770,28 @@ fn snapshot_label(snapshot: &tape_playback::PlaybackSnapshot) -> String {
 fn playback_event_label(event: &PlaybackEvent) -> String {
     match event {
         PlaybackEvent::QueueReplaced { len, current_index } => {
-            format!("queue replaced len={len} current_index={}", option_usize_label(*current_index))
+            format!(
+                "queue replaced len={len} current_index={}",
+                option_usize_label(*current_index)
+            )
         }
         PlaybackEvent::Started { track_id } => format!("started {}", track_id.0),
-        PlaybackEvent::Resumed { track_id, position_ms } => {
+        PlaybackEvent::Resumed {
+            track_id,
+            position_ms,
+        } => {
             format!("resumed {} at {}ms", track_id.0, position_ms)
         }
-        PlaybackEvent::Paused { track_id, position_ms } => {
+        PlaybackEvent::Paused {
+            track_id,
+            position_ms,
+        } => {
             format!("paused {} at {}ms", track_id.0, position_ms)
         }
-        PlaybackEvent::Seeked { track_id, position_ms } => {
+        PlaybackEvent::Seeked {
+            track_id,
+            position_ms,
+        } => {
             format!("seeked {} to {}ms", track_id.0, position_ms)
         }
         PlaybackEvent::Finished { track_id } => format!("finished {}", track_id.0),
@@ -812,7 +847,11 @@ fn import_outcome_label(kind: &tape_import::ImportOutcomeKind) -> &'static str {
     }
 }
 
-fn apply_outcome_label(applied: ApplyOutcome, success: &'static str, duplicate: &'static str) -> &'static str {
+fn apply_outcome_label(
+    applied: ApplyOutcome,
+    success: &'static str,
+    duplicate: &'static str,
+) -> &'static str {
     match applied {
         ApplyOutcome::Applied => success,
         ApplyOutcome::Duplicate => duplicate,

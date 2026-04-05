@@ -4,6 +4,7 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+clap.workspace = true
+directories.workspace = true
 tape-app = { path = "../../crates/tape-app" }
 tape-ui = { path = "../../crates/tape-ui" }
-

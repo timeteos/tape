@@ -4,5 +4,7 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+gpui.workspace = true
 tape-app = { path = "../tape-app" }
-
+tape-core = { path = "../tape-core" }
+tape-playback = { path = "../tape-playback" }

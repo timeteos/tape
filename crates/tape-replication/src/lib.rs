@@ -127,7 +127,12 @@ where
                 })
                 .await?;
 
-            let local_clock_before_pull = catalog.store().read_state().await.map_err(store_error)?.clock;
+            let local_clock_before_pull = catalog
+                .store()
+                .read_state()
+                .await
+                .map_err(store_error)?
+                .clock;
 
             let pull_response = self
                 .transport
@@ -202,8 +207,9 @@ where
     where
         Store: CatalogStore + BlobStore,
     {
-        std::fs::create_dir_all(blob_root)
-            .map_err(|error| ReplicationError::new(format!("failed to create blob directory: {error}")))?;
+        std::fs::create_dir_all(blob_root).map_err(|error| {
+            ReplicationError::new(format!("failed to create blob directory: {error}"))
+        })?;
 
         let mut downloaded_tracks = 0;
         let mut already_present_tracks = 0;
@@ -257,10 +263,10 @@ pub struct TcpJsonTransport {
 }
 
 impl TcpJsonTransport {
-    pub async fn connect(address: impl tokio::net::ToSocketAddrs) -> Result<Self, ReplicationError> {
-        let stream = TcpStream::connect(address)
-            .await
-            .map_err(io_error)?;
+    pub async fn connect(
+        address: impl tokio::net::ToSocketAddrs,
+    ) -> Result<Self, ReplicationError> {
+        let stream = TcpStream::connect(address).await.map_err(io_error)?;
         let (read_half, write_half) = stream.into_split();
         Ok(Self {
             reader: BufReader::new(read_half),
@@ -272,8 +278,8 @@ impl TcpJsonTransport {
         &mut self,
         request: ReplicationRequest,
     ) -> Result<ReplicationResponse, ReplicationError> {
-        let encoded =
-            serde_json::to_string(&request).map_err(|error| ReplicationError::new(format!("serde error: {error}")))?;
+        let encoded = serde_json::to_string(&request)
+            .map_err(|error| ReplicationError::new(format!("serde error: {error}")))?;
         self.writer
             .write_all(encoded.as_bytes())
             .await
@@ -289,14 +295,18 @@ impl TcpJsonTransport {
             ));
         }
 
-        serde_json::from_str(line.trim_end())
-            .map_err(|error| ReplicationError::new(format!("failed to decode peer response: {error}")))
+        serde_json::from_str(line.trim_end()).map_err(|error| {
+            ReplicationError::new(format!("failed to decode peer response: {error}"))
+        })
     }
 }
 
 impl ReplicationTransport for TcpJsonTransport {
     async fn hello(&mut self, request: HelloRequest) -> Result<PeerHello, ReplicationError> {
-        match self.send_request(ReplicationRequest::Hello(request)).await? {
+        match self
+            .send_request(ReplicationRequest::Hello(request))
+            .await?
+        {
             ReplicationResponse::Hello(response) => Ok(response),
             ReplicationResponse::Error { message } => Err(ReplicationError::new(message)),
             other => Err(ReplicationError::new(format!(
@@ -338,7 +348,10 @@ impl ReplicationTransport for TcpJsonTransport {
     }
 
     async fn fetch_blob(&mut self, request: FetchBlob) -> Result<BlobPayload, ReplicationError> {
-        match self.send_request(ReplicationRequest::FetchBlob(request)).await? {
+        match self
+            .send_request(ReplicationRequest::FetchBlob(request))
+            .await?
+        {
             ReplicationResponse::Blob(response) => Ok(response),
             ReplicationResponse::Error { message } => Err(ReplicationError::new(message)),
             other => Err(ReplicationError::new(format!(
@@ -430,7 +443,13 @@ where
                 )
                 .await?;
 
-                let local_clock = self.catalog.store().read_state().await.map_err(store_error)?.clock;
+                let local_clock = self
+                    .catalog
+                    .store()
+                    .read_state()
+                    .await
+                    .map_err(store_error)?
+                    .clock;
                 Ok(ReplicationResponse::Hello(PeerHello {
                     device_id: self.catalog.device_id().clone(),
                     node_id: self.node_id.clone(),
@@ -440,13 +459,24 @@ where
             ReplicationRequest::PushOperations(request) => {
                 let mut accepted = Vec::<OpId>::new();
                 for operation in request.operations {
-                    match self.catalog.apply(operation.clone()).await.map_err(catalog_error)? {
+                    match self
+                        .catalog
+                        .apply(operation.clone())
+                        .await
+                        .map_err(catalog_error)?
+                    {
                         ApplyOutcome::Applied => accepted.push(operation.id),
                         ApplyOutcome::Duplicate => {}
                     }
                 }
 
-                let local_clock = self.catalog.store().read_state().await.map_err(store_error)?.clock;
+                let local_clock = self
+                    .catalog
+                    .store()
+                    .read_state()
+                    .await
+                    .map_err(store_error)?
+                    .clock;
                 self.observe_peer(
                     request.sender_node_id,
                     request.sender_clock,
@@ -470,7 +500,13 @@ where
                     .into_iter()
                     .filter(|operation| !request.known_clock.contains(&operation.id))
                     .collect::<Vec<_>>();
-                let local_clock = self.catalog.store().read_state().await.map_err(store_error)?.clock;
+                let local_clock = self
+                    .catalog
+                    .store()
+                    .read_state()
+                    .await
+                    .map_err(store_error)?
+                    .clock;
 
                 self.observe_peer(
                     request.sender_node_id,
@@ -555,8 +591,9 @@ where
         )));
     };
 
-    let bytes = std::fs::read(&local_path)
-        .map_err(|error| ReplicationError::new(format!("failed to read blob {}: {error}", blob_id.0)))?;
+    let bytes = std::fs::read(&local_path).map_err(|error| {
+        ReplicationError::new(format!("failed to read blob {}: {error}", blob_id.0))
+    })?;
     let size_bytes = entry.size_bytes.unwrap_or(bytes.len() as u64);
     let file_extension = local_path
         .extension()
@@ -581,7 +618,9 @@ where
 {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(payload.base64_data.as_bytes())
-        .map_err(|error| ReplicationError::new(format!("failed to decode blob payload: {error}")))?;
+        .map_err(|error| {
+            ReplicationError::new(format!("failed to decode blob payload: {error}"))
+        })?;
     verify_blob_hash(&payload.blob_id, &bytes)?;
 
     std::fs::create_dir_all(blob_root)
@@ -596,8 +635,9 @@ where
             .unwrap_or("blob")
     ));
 
-    std::fs::write(&temp_path, &bytes)
-        .map_err(|error| ReplicationError::new(format!("failed to write blob temp file: {error}")))?;
+    std::fs::write(&temp_path, &bytes).map_err(|error| {
+        ReplicationError::new(format!("failed to write blob temp file: {error}"))
+    })?;
     std::fs::rename(&temp_path, &target_path)
         .map_err(|error| ReplicationError::new(format!("failed to commit blob file: {error}")))?;
 
@@ -628,7 +668,10 @@ fn verify_blob_hash(blob_id: &BlobId, bytes: &[u8]) -> Result<(), ReplicationErr
 }
 
 fn blob_file_name(blob_id: &BlobId, file_extension: Option<&str>) -> String {
-    let stem = blob_id.0.strip_prefix("blake3:").unwrap_or(blob_id.0.as_str());
+    let stem = blob_id
+        .0
+        .strip_prefix("blake3:")
+        .unwrap_or(blob_id.0.as_str());
     match file_extension {
         Some(extension) if !extension.is_empty() => format!("{stem}.{extension}"),
         _ => stem.to_owned(),
@@ -777,7 +820,11 @@ mod tests {
                 assert_eq!(summary.pulled_operations, 3);
                 assert_eq!(catalog_a.list_tracks().await.unwrap().len(), 2);
                 assert_eq!(catalog_b.list_tracks().await.unwrap().len(), 2);
-                let pulled_track = catalog_a.track(&TrackId::from("track-b")).await.unwrap().unwrap();
+                let pulled_track = catalog_a
+                    .track(&TrackId::from("track-b"))
+                    .await
+                    .unwrap()
+                    .unwrap();
                 assert_eq!(pulled_track.tags, vec![TagId::from("tag-shared")]);
 
                 let peer_state_on_b = catalog_b
@@ -786,9 +833,11 @@ mod tests {
                     .await
                     .unwrap()
                     .unwrap();
-                assert!(peer_state_on_b
-                    .last_known_remote_clock
-                    .contains(&OpId::new("desktop-a", 1)));
+                assert!(
+                    peer_state_on_b
+                        .last_known_remote_clock
+                        .contains(&OpId::new("desktop-a", 1))
+                );
 
                 server.abort();
             })

@@ -6,16 +6,7 @@ use serde::{Deserialize, Serialize};
 macro_rules! string_id {
     ($name:ident) => {
         #[derive(
-            Debug,
-            Clone,
-            PartialEq,
-            Eq,
-            PartialOrd,
-            Ord,
-            Hash,
-            Default,
-            Serialize,
-            Deserialize,
+            Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
         )]
         #[serde(transparent)]
         pub struct $name(pub String);
@@ -42,9 +33,7 @@ string_id!(ArtistId);
 string_id!(TagId);
 string_id!(BlobId);
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct OpId {
     pub device_id: DeviceId,
     pub sequence: u64,
@@ -156,9 +145,16 @@ impl TrackRegistration {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum TrackSource {
-    LocalFile { path: PathBuf },
-    CachedBlob { blob_id: BlobId },
-    RemoteBlob { blob_id: BlobId, node: NodeId },
+    LocalFile {
+        path: PathBuf,
+    },
+    CachedBlob {
+        blob_id: BlobId,
+    },
+    RemoteBlob {
+        blob_id: BlobId,
+        node: NodeId,
+    },
     #[default]
     Missing,
 }
@@ -441,8 +437,12 @@ impl CatalogState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OperationKind {
-    RegisterTag { tag: Tag },
-    RegisterTrack { track: TrackRegistration },
+    RegisterTag {
+        tag: Tag,
+    },
+    RegisterTrack {
+        track: TrackRegistration,
+    },
     AddTagToTrack {
         track_id: TrackId,
         tag_id: TagId,
@@ -531,7 +531,10 @@ pub enum ApplyResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CatalogError {
     InvalidOperation(String),
-    MissingDependencies { operation_id: OpId, missing: VersionVector },
+    MissingDependencies {
+        operation_id: OpId,
+        missing: VersionVector,
+    },
     UnknownTrack(TrackId),
     UnknownTag(TagId),
 }

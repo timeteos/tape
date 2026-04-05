@@ -16,9 +16,12 @@ Phases déjà couvertes :
 - phase 6 : réplication entre appareils ;
 - phase 7 : blobs et disponibilité locale ;
 - phase 8 : premier player audible avec backend `rodio`, plus backend `dummy` pour les tests.
+- phase 9.1 : bootstrap UI native minimale avec fenêtre, liste des morceaux et contrôle `play/pause`.
+- phase 9.2 : réécriture de la UI desktop sur `GPUI`.
 
 Phase courante :
 - phase 9, UI et vraie orchestration applicative.
+- sous-phase active : stabiliser la base `GPUI`, enrichir les surfaces et faire remonter davantage de logique vers `tape-app`.
 
 ## Schéma
 
@@ -428,7 +431,7 @@ Tests :
 ### Phase 9. UI
 
 Objectif :
-- brancher GPUI sur des couches déjà stables.
+- brancher une vraie UI sur des couches déjà stables, puis la raffiner.
 
 À faire :
 - navigation du catalogue ;
@@ -437,6 +440,22 @@ Objectif :
 - contrôle de lecture ;
 - visibilité de l'état de sync ;
 - visibilité de la disponibilité locale.
+
+État :
+- partiellement couvert ;
+- le binaire `tape` ouvre une vraie fenêtre native basée sur `GPUI` ;
+- la UI liste les morceaux, permet la sélection et pilote `play/pause` ;
+- la UI expose déjà header de contenu, modal de recherche et panneaux latéraux placeholders ;
+- `tape-app` ouvre le store local et orchestre déjà le catalogue et le player ;
+- il manque encore l'import local, les tags, les vues de sync/download et une couche applicative plus riche entre UI et services.
+
+Stabilisation immédiate :
+- corriger le scroll de la vue principale de données ;
+- empêcher les panneaux latéraux de se contracter à des largeurs absurdes ;
+- faire rétrécir la vue centrale au lieu de la décaler hors écran ;
+- remplacer les libellés texte des contrôles player par de vraies icônes ;
+- afficher la pochette quand un `cover_art` local est disponible, avec fallback propre sinon ;
+- permettre le seek à la souris sur la barre de progression.
 
 Tests :
 - tests d'intégration des flux critiques ;

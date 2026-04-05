@@ -76,7 +76,14 @@ fn tag_commands_persist_changes() {
 
     run_cli(
         &db,
-        &["tag", "add", &track_id, "tag-favorite", "--name", "favorite"],
+        &[
+            "tag",
+            "add",
+            &track_id,
+            "tag-favorite",
+            "--name",
+            "favorite",
+        ],
     )
     .assert()
     .success()

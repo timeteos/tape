@@ -5,7 +5,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use libsql::{params, Builder, Connection};
+use libsql::{Builder, Connection, params};
 use serde::{Deserialize, Serialize};
 use tape_core::{BlobId, CatalogError, CatalogState, NodeId, OpId, Operation, VersionVector};
 
@@ -78,14 +78,13 @@ pub trait CatalogStore {
         peer_node_id: &NodeId,
     ) -> Result<Option<PeerReplicationState>, StoreError>;
     async fn list_replication_states(&self) -> Result<Vec<PeerReplicationState>, StoreError>;
-    async fn write_replication_state(
-        &self,
-        state: &PeerReplicationState,
-    ) -> Result<(), StoreError>;
+    async fn write_replication_state(&self, state: &PeerReplicationState)
+    -> Result<(), StoreError>;
 }
 
 pub trait BlobStore {
-    async fn read_blob_entry(&self, blob_id: &BlobId) -> Result<Option<BlobCacheEntry>, StoreError>;
+    async fn read_blob_entry(&self, blob_id: &BlobId)
+    -> Result<Option<BlobCacheEntry>, StoreError>;
     async fn upsert_blob_entry(&self, entry: &BlobCacheEntry) -> Result<(), StoreError>;
 
     async fn has_blob(&self, blob_id: &BlobId) -> Result<bool, StoreError> {
@@ -151,12 +150,7 @@ impl CatalogStore for InMemoryStore {
     }
 
     async fn list_replication_states(&self) -> Result<Vec<PeerReplicationState>, StoreError> {
-        Ok(self
-            .lock()?
-            .replication_states
-            .values()
-            .cloned()
-            .collect())
+        Ok(self.lock()?.replication_states.values().cloned().collect())
     }
 
     async fn write_replication_state(
@@ -171,12 +165,17 @@ impl CatalogStore for InMemoryStore {
 }
 
 impl BlobStore for InMemoryStore {
-    async fn read_blob_entry(&self, blob_id: &BlobId) -> Result<Option<BlobCacheEntry>, StoreError> {
+    async fn read_blob_entry(
+        &self,
+        blob_id: &BlobId,
+    ) -> Result<Option<BlobCacheEntry>, StoreError> {
         Ok(self.lock()?.blobs.get(blob_id).cloned())
     }
 
     async fn upsert_blob_entry(&self, entry: &BlobCacheEntry) -> Result<(), StoreError> {
-        self.lock()?.blobs.insert(entry.blob_id.clone(), entry.clone());
+        self.lock()?
+            .blobs
+            .insert(entry.blob_id.clone(), entry.clone());
         Ok(())
     }
 }
@@ -191,7 +190,9 @@ impl InMemoryStore {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LibsqlStoreConfig {
-    Local { path: PathBuf },
+    Local {
+        path: PathBuf,
+    },
     SyncedDatabase {
         path: PathBuf,
         url: String,
@@ -362,10 +363,7 @@ impl CatalogStore for LibsqlStore {
     async fn read_state(&self) -> Result<CatalogState, StoreError> {
         let mut rows = self
             .connection
-            .query(
-                "SELECT payload FROM catalog_state WHERE singleton = 1",
-                (),
-            )
+            .query("SELECT payload FROM catalog_state WHERE singleton = 1", ())
             .await
             .map_err(libsql_error)?;
 
@@ -435,7 +433,10 @@ impl CatalogStore for LibsqlStore {
                 WHERE device_id = ?1 AND sequence = ?2
                 LIMIT 1
                 "#,
-                params![operation.id.device_id.0.as_str(), operation.id.sequence as i64],
+                params![
+                    operation.id.device_id.0.as_str(),
+                    operation.id.sequence as i64
+                ],
             )
             .await
             .map_err(libsql_error)?;
@@ -542,7 +543,10 @@ impl CatalogStore for LibsqlStore {
 }
 
 impl BlobStore for LibsqlStore {
-    async fn read_blob_entry(&self, blob_id: &BlobId) -> Result<Option<BlobCacheEntry>, StoreError> {
+    async fn read_blob_entry(
+        &self,
+        blob_id: &BlobId,
+    ) -> Result<Option<BlobCacheEntry>, StoreError> {
         let mut rows = self
             .connection
             .query(
@@ -618,8 +622,9 @@ fn create_parent_dir(path: &Path) -> Result<(), StoreError> {
     }
 
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| StoreError::new(format!("failed to create store directory: {error}")))?;
+        std::fs::create_dir_all(parent).map_err(|error| {
+            StoreError::new(format!("failed to create store directory: {error}"))
+        })?;
     }
 
     Ok(())
@@ -764,7 +769,10 @@ mod tests {
             Some(peer)
         );
         assert_eq!(
-            store.read_blob_entry(&BlobId::from("blob-1")).await.unwrap(),
+            store
+                .read_blob_entry(&BlobId::from("blob-1"))
+                .await
+                .unwrap(),
             Some(blob)
         );
         assert!(!store.has_blob(&BlobId::from("blob-1")).await.unwrap());
@@ -774,9 +782,11 @@ mod tests {
     async fn libsql_store_round_trips_state_replication_and_blob_cache() {
         let directory = tempdir().unwrap();
         let database_path = directory.path().join("catalog.db");
-        let store = LibsqlStore::open(LibsqlStoreConfig::Local { path: database_path })
-            .await
-            .unwrap();
+        let store = LibsqlStore::open(LibsqlStoreConfig::Local {
+            path: database_path,
+        })
+        .await
+        .unwrap();
 
         let register_track = register_track();
         let register_tag = register_tag(&register_track);
@@ -784,7 +794,10 @@ mod tests {
 
         let mut state = CatalogState::default();
         state.apply(&register_track).unwrap();
-        store.persist_applied(&register_track, &state).await.unwrap();
+        store
+            .persist_applied(&register_track, &state)
+            .await
+            .unwrap();
         state.apply(&register_tag).unwrap();
         store.persist_applied(&register_tag, &state).await.unwrap();
         state.apply(&add_tag).unwrap();
@@ -821,7 +834,10 @@ mod tests {
             Some(peer)
         );
         assert_eq!(
-            store.read_blob_entry(&BlobId::from("blob-1")).await.unwrap(),
+            store
+                .read_blob_entry(&BlobId::from("blob-1"))
+                .await
+                .unwrap(),
             Some(blob)
         );
         assert!(store.has_blob(&BlobId::from("blob-1")).await.unwrap());
@@ -949,11 +965,16 @@ mod tests {
         .await
         .unwrap();
 
-        let store = LibsqlStore::open(LibsqlStoreConfig::Local { path: database_path })
-            .await
-            .unwrap();
+        let store = LibsqlStore::open(LibsqlStoreConfig::Local {
+            path: database_path,
+        })
+        .await
+        .unwrap();
 
-        assert_eq!(store.schema_version().await.unwrap(), CURRENT_SCHEMA_VERSION);
+        assert_eq!(
+            store.schema_version().await.unwrap(),
+            CURRENT_SCHEMA_VERSION
+        );
 
         let peer = PeerReplicationState {
             peer_node_id: NodeId::from("node-phone"),

@@ -31,8 +31,17 @@ Responsabilités concrètes visées :
 - démarrer les tâches locales nécessaires sans exposer de protocole local entre composants.
 
 État actuel :
-- cette crate reste encore un point de boot minimal ;
-- l'assemblage réel des services locaux reste à faire dans la prochaine phase.
+- cette crate parse maintenant les arguments `--db` et `--device-id` ;
+- elle choisit une base locale par défaut dans le dossier de données utilisateur ;
+- elle ouvre `AppShell` puis lance la vraie fenêtre native fournie par `tape-ui` sur `GPUI`.
+
+Utilisation actuelle :
+
+```bash
+cargo run -p tape -- --db /chemin/vers/catalog.db
+```
+
+Si `--db` est omis, l'application utilise un chemin par défaut dans le dossier de données local de l'utilisateur.
 
 ## Dépendances
 

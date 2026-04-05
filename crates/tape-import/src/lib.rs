@@ -4,8 +4,8 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use lofty::prelude::{Accessor, AudioFile, TaggedFileExt};
-use lofty::tag::ItemKey;
 use lofty::read_from_path;
+use lofty::tag::ItemKey;
 use tape_catalog::{ApplyOutcome, CatalogEngine};
 use tape_core::{AlbumId, ArtistId, BlobId, TrackId, TrackRegistration, TrackSource};
 use tape_store::{BlobCacheEntry, BlobCacheStatus, BlobStore, CatalogStore, StoreError};
@@ -166,7 +166,9 @@ where
                     .map_err(store_error)?;
                 ImportOutcomeKind::ImportedTrack
             }
-            ApplyOutcome::Duplicate => classify_existing_blob(catalog, &path, &inspected, existing_blob_entry).await?,
+            ApplyOutcome::Duplicate => {
+                classify_existing_blob(catalog, &path, &inspected, existing_blob_entry).await?
+            }
         }
     } else {
         classify_existing_blob(catalog, &path, &inspected, existing_blob_entry).await?
@@ -237,7 +239,9 @@ struct InspectedAudioFile {
 fn inspect_audio_file(path: &Path) -> Result<InspectedAudioFile, ImportError> {
     let tagged_file = read_from_path(path)
         .map_err(|error| ImportError::new(format!("failed to read metadata: {error}")))?;
-    let tag = tagged_file.primary_tag().or_else(|| tagged_file.first_tag());
+    let tag = tagged_file
+        .primary_tag()
+        .or_else(|| tagged_file.first_tag());
     let blob_id = compute_blob_id(path)?;
     let title = tag
         .and_then(|tag| tag.title().map(|title| title.trim().to_owned()))
@@ -461,10 +465,12 @@ mod tests {
         assert_eq!(summary.imported_tracks, 9);
         assert!(summary.failures.is_empty());
         assert_eq!(summary.ignored.len(), 3);
-        assert!(summary
-            .ignored
-            .iter()
-            .all(|ignored| ignored.reason == IgnoreReason::NonAudioExtension));
+        assert!(
+            summary
+                .ignored
+                .iter()
+                .all(|ignored| ignored.reason == IgnoreReason::NonAudioExtension)
+        );
     }
 
     #[tokio::test]

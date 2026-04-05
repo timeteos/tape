@@ -78,6 +78,11 @@ Il embarque :
 
 Il n'y a pas de communication HTTP locale entre ces composants. Ils vivent dans un même process et communiquent par appels directs et flux d'événements internes.
 
+État actuel :
+- le binaire ouvre maintenant une vraie fenêtre native ;
+- il utilise maintenant `GPUI` comme toolkit de rendu ;
+- il sait ouvrir la base locale, lister les morceaux, ouvrir un modal de recherche et piloter `play/pause` sur le player réel.
+
 ### `apps/tape-catalog-cli`
 
 Petit projet séparé, non inclus dans l'exécutable final.
@@ -95,8 +100,9 @@ Il sert à :
 Couche d'orchestration interne du binaire final. Elle assemble la UI, le player, le catalog node, le stockage et la réplication.
 
 État actuel :
-- la crate existe encore surtout comme point d'ancrage ;
-- l'orchestration réelle reste à construire au moment d'attaquer l'UI et les tâches de fond locales.
+- la crate ouvre maintenant le store local ;
+- elle instancie le `catalog` et le `player` ;
+- elle expose une petite surface synchrone à la UI : lister/rechercher les morceaux, lire le snapshot du player, lancer `play/pause`.
 
 ### `tape-catalog`
 
@@ -168,6 +174,19 @@ Pour Tape, cela veut dire que `tape-playback` devra probablement être découpé
 - un backend `dummy` existe aussi pour les tests et les environnements sans sortie audio ;
 - l'étape suivante consistera à raffiner le moteur audio sans casser cette frontière.
 
+### `tape-ui`
+
+La UI desktop est maintenant réécrite sur `GPUI`.
+
+État actuel :
+- fenêtre native ouverte par `GPUI` ;
+- header de contenu avec tags, groupement et recherche ;
+- modal de recherche centré ;
+- liste des morceaux du catalogue local ;
+- lecture au clic ;
+- top panel de lecture avec `play/pause`, progression, shuffle/repeat et ouverture du panneau queue ;
+- panneaux latéraux tags et tracklist encore placeholders.
+
 ### `tape-store`
 
 Le stockage local persiste :
@@ -198,11 +217,14 @@ Le protocole actuel est volontairement simple. À terme, la couche devra probabl
 
 ### `tape-ui`
 
-L'interface graphique viendra après le CLI. L'objectif reste d'utiliser GPUI pour obtenir une application rapide, élégante et multi-plateforme.
+L'interface graphique vient maintenant après le CLI, avec une première fenêtre native simple en `GPUI`.
 
 État actuel :
-- la crate est encore un squelette ;
-- le player, le catalogue, l'import et la réplication sont suffisamment réels pour commencer l'assemblage UI.
+- la crate ouvre une fenêtre native avec `GPUI` ;
+- elle liste les morceaux du catalogue local ;
+- elle permet de sélectionner un morceau puis de lancer `play/pause` ;
+- elle affiche l'état courant du player et la piste en cours ;
+- elle expose déjà le header de contenu, les panneaux latéraux placeholders et le modal de recherche.
 
 ## Décisions de départ
 
@@ -225,13 +247,15 @@ L'interface graphique viendra après le CLI. L'objectif reste d'utiliser GPUI po
 Le socle catalogue + réplication + blobs + player est déjà en place.
 
 La priorité a donc changé :
-1. construire la vraie couche d'orchestration `tape-app` ;
-2. commencer `tape-ui` sur des services déjà stables ;
+1. enrichir la base UI `GPUI` : navigation plus solide, import local, tags, vues de sync et downloads ;
+2. raffiner `tape-app` pour éviter que la UI pilote trop directement les services ;
 3. raffiner ensuite le player : volume, queue enrichie, contrôles système, pipeline audio plus fin ;
 4. améliorer la sync : réveil entre pairs, file de téléchargements, tests réseau déterministes.
 
 ## TODO
 
+- Raffiner la base `GPUI` actuelle : input texte plus complet, modaux plus riches, virtualisation de listes si nécessaire, et surfaces additionnelles pour import/tags/sync/download.
+- Déplacer plus de logique de présentation dans `tape-app` pour éviter que `tape-ui` fasse trop de coordination locale elle-même.
 - Remplacer le polling de `sync watch` par un vrai mécanisme de réveil entre nœuds. Le bon modèle visé reste probablement `notify/wakeup + pull`, pas du push aveugle d'opérations.
 - Remplacer le transport TCP JSON actuel par une couche mieux structurée dès que le protocole cesse d'être expérimental. Le format actuel est acceptable pour valider la réplication, pas comme point final.
 - Ajouter une vraie file de transferts de blobs : priorités, reprise après interruption, limite de bande passante, état détaillé par téléchargement.

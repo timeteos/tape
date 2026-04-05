@@ -7,9 +7,7 @@ use tape_core::{
 use tape_playback::{
     PlaybackCatalog, PlaybackError, PlaybackErrorKind, ResolvedPlaybackSource, ResolvedTrack,
 };
-use tape_store::{
-    BlobStore, CatalogStore, PersistOutcome, StoreError,
-};
+use tape_store::{BlobStore, CatalogStore, PersistOutcome, StoreError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CatalogError {
@@ -163,7 +161,8 @@ where
         &self,
         track: TrackRegistration,
     ) -> Result<ApplyOutcome, CatalogError> {
-        self.apply_local(OperationKind::RegisterTrack { track }).await
+        self.apply_local(OperationKind::RegisterTrack { track })
+            .await
     }
 
     pub async fn add_tag_to_track(
@@ -311,7 +310,10 @@ where
             track_id: track.id.clone(),
             title: track.title.clone(),
             artist_name: track.artist_name.clone(),
-            duration_ms: track.duration_seconds.map(u64::from).map(|seconds| seconds * 1_000),
+            duration_ms: track
+                .duration_seconds
+                .map(u64::from)
+                .map(|seconds| seconds * 1_000),
             source: ResolvedPlaybackSource::LocalPath(path),
         }))
     }
@@ -387,7 +389,13 @@ fn local_operation(
     Operation {
         id: OpId::new(
             device_id.clone(),
-            state.clock.by_device.get(device_id).copied().unwrap_or_default() + 1,
+            state
+                .clock
+                .by_device
+                .get(device_id)
+                .copied()
+                .unwrap_or_default()
+                + 1,
         ),
         basis: state.clock.clone(),
         kind,
@@ -409,7 +417,9 @@ mod tests {
 
     use super::*;
     use tape_playback::{DummyAudioBackend, PlaybackService, PlaybackStatus};
-    use tape_store::{BlobCacheEntry, BlobCacheStatus, InMemoryStore, LibsqlStore, LibsqlStoreConfig};
+    use tape_store::{
+        BlobCacheEntry, BlobCacheStatus, InMemoryStore, LibsqlStore, LibsqlStoreConfig,
+    };
     use tempfile::tempdir;
 
     #[tokio::test]
@@ -439,7 +449,11 @@ mod tests {
         catalog.record_listen("track-1", 1).await.unwrap();
         catalog.record_listening_time("track-1", 240).await.unwrap();
 
-        let track = catalog.track(&TrackId::from("track-1")).await.unwrap().unwrap();
+        let track = catalog
+            .track(&TrackId::from("track-1"))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(track.tags, vec![TagId::from("tag-favorite")]);
         assert_eq!(track.listen_count, 1);
         assert_eq!(track.listening_seconds, 240);
@@ -516,9 +530,16 @@ mod tests {
             .unwrap();
         catalog.register_tag("tag-1", "favorite").await.unwrap();
         catalog.add_tag_to_track("track-1", "tag-1").await.unwrap();
-        catalog.remove_tag_from_track("track-1", "tag-1").await.unwrap();
+        catalog
+            .remove_tag_from_track("track-1", "tag-1")
+            .await
+            .unwrap();
 
-        let track = catalog.track(&TrackId::from("track-1")).await.unwrap().unwrap();
+        let track = catalog
+            .track(&TrackId::from("track-1"))
+            .await
+            .unwrap()
+            .unwrap();
         assert!(track.tags.is_empty());
     }
 
@@ -588,7 +609,11 @@ mod tests {
         let paused = player.pause().await.unwrap();
         assert_eq!(paused.status, PlaybackStatus::Paused);
 
-        let track = catalog.track(&TrackId::from("track-1")).await.unwrap().unwrap();
+        let track = catalog
+            .track(&TrackId::from("track-1"))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(track.listen_count, 1);
         assert_eq!(track.listening_seconds, 1);
     }
@@ -620,9 +645,11 @@ mod tests {
             catalog.add_tag_to_track("track-1", "tag-1").await.unwrap();
         }
 
-        let reopened = LibsqlStore::open(LibsqlStoreConfig::Local { path: database_path })
-            .await
-            .unwrap();
+        let reopened = LibsqlStore::open(LibsqlStoreConfig::Local {
+            path: database_path,
+        })
+        .await
+        .unwrap();
         let rebuilt = reopened.rebuild_state_from_journal().await.unwrap();
         let catalog = CatalogEngine::new("desktop", reopened);
         let snapshot = catalog.snapshot().await.unwrap();

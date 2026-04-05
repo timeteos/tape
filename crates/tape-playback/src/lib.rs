@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player};
 use tape_core::TrackId;
-use tokio::sync::{broadcast, watch, Mutex};
+use tokio::sync::{Mutex, broadcast, watch};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlaybackErrorKind {
@@ -44,7 +44,11 @@ impl PlaybackError {
     pub fn track_not_playable(track_id: &TrackId, reason: impl Into<String>) -> Self {
         Self::new(
             PlaybackErrorKind::TrackNotPlayable,
-            format!("track {} is not playable locally: {}", track_id.0, reason.into()),
+            format!(
+                "track {} is not playable locally: {}",
+                track_id.0,
+                reason.into()
+            ),
         )
     }
 
@@ -152,7 +156,10 @@ impl AudioBackend for DummyAudioBackend {
     }
 
     fn seek(&mut self, position_ms: u64) -> Result<u64, PlaybackError> {
-        let duration_ms = self.current_track.as_ref().and_then(|track| track.duration_ms);
+        let duration_ms = self
+            .current_track
+            .as_ref()
+            .and_then(|track| track.duration_ms);
         self.paused_position_ms = capped_position(duration_ms, position_ms);
         self.playback_started_at = self.playing.then_some(Instant::now());
         Ok(self.position_ms())
@@ -418,7 +425,9 @@ impl PlaybackState {
         self.current_track
             .as_ref()
             .zip(self.selected_track_id())
-            .is_some_and(|(current_track, selected_track_id)| current_track.track_id == *selected_track_id)
+            .is_some_and(|(current_track, selected_track_id)| {
+                current_track.track_id == *selected_track_id
+            })
     }
 
     fn clear_current_track_runtime(&mut self) {
@@ -473,7 +482,10 @@ where
             if start_at >= queue.len() {
                 return Err(PlaybackError::new(
                     PlaybackErrorKind::InvalidQueueIndex,
-                    format!("queue index {start_at} is out of bounds for {} tracks", queue.len()),
+                    format!(
+                        "queue index {start_at} is out of bounds for {} tracks",
+                        queue.len()
+                    ),
                 ));
             }
         }
@@ -492,7 +504,10 @@ where
         Ok(self.publish_snapshot_locked(&state))
     }
 
-    pub async fn play_track(&self, track_id: impl Into<TrackId>) -> Result<PlaybackSnapshot, PlaybackError> {
+    pub async fn play_track(
+        &self,
+        track_id: impl Into<TrackId>,
+    ) -> Result<PlaybackSnapshot, PlaybackError> {
         let mut state = self.inner.state.lock().await;
         let track_id = track_id.into();
 
@@ -518,15 +533,12 @@ where
         match state.status {
             PlaybackStatus::Playing => {}
             PlaybackStatus::Paused => {
-                let track_id = state
-                    .selected_track_id()
-                    .cloned()
-                    .ok_or_else(|| {
-                        PlaybackError::new(
-                            PlaybackErrorKind::NoTrackSelected,
-                            "cannot resume playback without a selected track",
-                        )
-                    })?;
+                let track_id = state.selected_track_id().cloned().ok_or_else(|| {
+                    PlaybackError::new(
+                        PlaybackErrorKind::NoTrackSelected,
+                        "cannot resume playback without a selected track",
+                    )
+                })?;
                 state.backend.play()?;
                 state.status = PlaybackStatus::Playing;
                 self.emit(PlaybackEvent::Resumed {
@@ -550,15 +562,12 @@ where
         self.refresh_locked(&mut state).await?;
 
         if state.status == PlaybackStatus::Playing {
-            let track_id = state
-                .selected_track_id()
-                .cloned()
-                .ok_or_else(|| {
-                    PlaybackError::new(
-                        PlaybackErrorKind::NoTrackSelected,
-                        "cannot pause playback without a selected track",
-                    )
-                })?;
+            let track_id = state.selected_track_id().cloned().ok_or_else(|| {
+                PlaybackError::new(
+                    PlaybackErrorKind::NoTrackSelected,
+                    "cannot pause playback without a selected track",
+                )
+            })?;
             state.backend.pause()?;
             self.refresh_position_locked(&mut state);
             self.flush_pending_metrics_locked(&mut state).await?;
@@ -582,7 +591,9 @@ where
         self.flush_pending_metrics_locked(&mut state).await?;
         state.status = PlaybackStatus::Stopped;
         state.clear_current_track_runtime();
-        self.emit(PlaybackEvent::Stopped { track_id: stopped_track });
+        self.emit(PlaybackEvent::Stopped {
+            track_id: stopped_track,
+        });
 
         Ok(self.publish_snapshot_locked(&state))
     }
@@ -592,10 +603,9 @@ where
         self.refresh_locked(&mut state).await?;
         self.ensure_selected_track_loaded_locked(&mut state).await?;
 
-        let track_id = state
-            .selected_track_id()
-            .cloned()
-            .ok_or_else(|| PlaybackError::new(PlaybackErrorKind::NoTrackSelected, "no track selected"))?;
+        let track_id = state.selected_track_id().cloned().ok_or_else(|| {
+            PlaybackError::new(PlaybackErrorKind::NoTrackSelected, "no track selected")
+        })?;
 
         self.flush_pending_metrics_locked(&mut state).await?;
         let actual_position_ms = state.backend.seek(position_ms)?;
@@ -621,9 +631,9 @@ where
         self.flush_pending_metrics_locked(&mut state).await?;
         state.backend.stop()?;
 
-        let next_index = state
-            .current_index
-            .and_then(|current_index| (current_index + 1 < state.queue.len()).then_some(current_index + 1));
+        let next_index = state.current_index.and_then(|current_index| {
+            (current_index + 1 < state.queue.len()).then_some(current_index + 1)
+        });
 
         state.current_index = next_index;
         state.status = PlaybackStatus::Stopped;
@@ -681,9 +691,9 @@ where
 
             state.backend.stop()?;
 
-            let next_index = state
-                .current_index
-                .and_then(|current_index| (current_index + 1 < state.queue.len()).then_some(current_index + 1));
+            let next_index = state.current_index.and_then(|current_index| {
+                (current_index + 1 < state.queue.len()).then_some(current_index + 1)
+            });
 
             state.current_index = next_index;
             state.status = PlaybackStatus::Stopped;
@@ -727,7 +737,9 @@ where
             .current_track
             .as_ref()
             .map(|track| track.track_id.clone())
-            .ok_or_else(|| PlaybackError::new(PlaybackErrorKind::NoTrackSelected, "no track selected"))?;
+            .ok_or_else(|| {
+                PlaybackError::new(PlaybackErrorKind::NoTrackSelected, "no track selected")
+            })?;
 
         state.backend.play()?;
         state.status = PlaybackStatus::Playing;
@@ -755,10 +767,9 @@ where
         &self,
         state: &mut PlaybackState,
     ) -> Result<(), PlaybackError> {
-        let selected_track_id = state
-            .selected_track_id()
-            .cloned()
-            .ok_or_else(|| PlaybackError::new(PlaybackErrorKind::NoTrackSelected, "no track selected"))?;
+        let selected_track_id = state.selected_track_id().cloned().ok_or_else(|| {
+            PlaybackError::new(PlaybackErrorKind::NoTrackSelected, "no track selected")
+        })?;
 
         if state.track_is_loaded() {
             return Ok(());
@@ -786,7 +797,11 @@ where
         &self,
         state: &mut PlaybackState,
     ) -> Result<(), PlaybackError> {
-        let Some(track_id) = state.current_track.as_ref().map(|track| track.track_id.clone()) else {
+        let Some(track_id) = state
+            .current_track
+            .as_ref()
+            .map(|track| track.track_id.clone())
+        else {
             state.pending_listening_ms = 0;
             return Ok(());
         };
@@ -832,7 +847,9 @@ where
 }
 
 fn capped_position(duration_ms: Option<u64>, position_ms: u64) -> u64 {
-    duration_ms.map(|duration_ms| position_ms.min(duration_ms)).unwrap_or(position_ms)
+    duration_ms
+        .map(|duration_ms| position_ms.min(duration_ms))
+        .unwrap_or(position_ms)
 }
 
 #[cfg(test)]
@@ -952,7 +969,10 @@ mod tests {
         let player = PlaybackService::with_backend(catalog.clone(), DummyAudioBackend::default());
 
         player
-            .replace_queue(vec![TrackId::from("track-1"), TrackId::from("track-2")], Some(0))
+            .replace_queue(
+                vec![TrackId::from("track-1"), TrackId::from("track-2")],
+                Some(0),
+            )
             .await
             .unwrap();
         player.play().await.unwrap();
@@ -976,7 +996,10 @@ mod tests {
         let player = PlaybackService::with_backend(catalog, DummyAudioBackend::default());
 
         player
-            .replace_queue(vec![TrackId::from("track-1"), TrackId::from("track-2")], Some(0))
+            .replace_queue(
+                vec![TrackId::from("track-1"), TrackId::from("track-2")],
+                Some(0),
+            )
             .await
             .unwrap();
         player.play().await.unwrap();
