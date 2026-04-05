@@ -58,10 +58,12 @@ Inspirations concrètes retenues du repo observé :
 - elle affiche un header de contenu avec tags, groupement et recherche ;
 - elle ouvre un modal de recherche centré ;
 - elle liste les morceaux présents dans le catalogue local ;
-- elle lance la lecture au clic et permet `play/pause` ;
+- elle lance la lecture au clic avec une logique de tracklist dérivée de la vue courante ;
+- si une tracklist existe déjà, le clic change le morceau courant sans la réécrire ;
 - elle affiche la piste courante, la position et quelques erreurs utilisateur simples ;
 - elle permet maintenant de scrubber la barre de progression à la souris avec `seek` au relâchement ;
-- les panneaux tags et tracklist sont présents mais encore placeholders ;
+- le panneau tracklist affiche maintenant la file applicative réelle ;
+- le panneau tags reste encore un placeholder ;
 - les icônes passent maintenant par un `AssetSource` GPUI dédié et un module `icons` ;
 - les SVG restent éditables directement dans `assets/icons/*.svg` et utilisent `currentColor`.
 
@@ -76,6 +78,7 @@ Dette technique actuelle :
 - la recherche repose encore sur un input texte manuel ;
 - la liste de morceaux n'est pas virtualisée ;
 - le scrub player reste encore codé en dur dans le root view au lieu d'un composant dédié ;
+- la logique de clic sur morceau dépend encore d'une vue de référence simple (`LibraryViewQuery`) qu'il faudra enrichir quand les vrais filtres tags arriveront ;
 - la couche de style reste codée en dur dans les vues ;
 - les assets SVG demandent encore un redémarrage de l'app pour être repris proprement.
 

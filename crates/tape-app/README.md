@@ -24,6 +24,8 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 - elle construit le `catalog` et le `player` réels ;
 - elle maintient maintenant un snapshot applicatif observable pour la UI ;
 - elle transforme les modèles métier en view models dédiés pour la liste et la barre player ;
+- elle porte maintenant aussi une tracklist applicative explicite, distincte de la queue interne du player ;
+- elle sait dériver cette tracklist depuis une référence de vue (`track_id` + groupement + recherche + tri) ;
 - elle reçoit des commandes UI non bloquantes et exécute les appels async en tâche de fond ;
 - elle continue de sonder player et catalogue en arrière-plan, mais ce polling a quitté `tape-ui` ;
 - le suivi de position player est actuellement rafraîchi toutes les `500ms`.
@@ -43,13 +45,16 @@ Interface actuelle concrète :
 - `AppShell::set_group_by`
 - `AppShell::toggle_sort`
 - `AppShell::select_track`
+- `AppShell::activate_track_from_view`
 - `AppShell::play_track`
 - `AppShell::toggle_playback`
 - `AppShell::seek_playback`
 - `AppShell::skip_playback`
 - `AppShell::restart_current_track`
 - `AppViewModel`
+- `LibraryViewQuery`
 - `TrackRowViewModel`
+- `TracklistEntryViewModel`
 - `PlayerViewModel`
 
 Découpage interne visé :
@@ -80,4 +85,6 @@ Dette technique actuelle :
 - le contrôleur applicatif vit encore tout entier dans `src/lib.rs` ;
 - les tâches de fond player/catalog reposent encore sur des ticks périodiques ;
 - la gestion d'erreur reste très plate ;
-- la projection UI n'est pas encore découpée par surface (`library`, `player_bar`, `downloads`, `sync_status`).
+- la projection UI n'est pas encore découpée par surface (`library`, `player_bar`, `tracklist`, `downloads`, `sync_status`) ;
+- la tracklist applicative n'est pas encore persistée ni synchronisée avec des futures vues `repeat`/`shuffle` plus riches ;
+- l'avance automatique au morceau suivant dépend encore du flux d'événements player actuel, pas d'une machine d'état dédiée.

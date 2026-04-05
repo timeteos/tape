@@ -104,6 +104,7 @@ Couche d'orchestration interne du binaire final. Elle assemble la UI, le player,
 - elle instancie le `catalog` et le `player` ;
 - elle expose maintenant des commandes UI non bloquantes et un snapshot applicatif observable ;
 - elle prépare des view models dédiés pour la liste de morceaux et la barre player ;
+- elle porte maintenant une tracklist applicative explicite, calculée depuis la vue courante au clic ;
 - le suivi de position player y est actuellement rafraîchi toutes les `500ms` ;
 - dette technique actuelle : cette surface doit encore être découpée et sortir d'un polling générique vers des subscriptions plus ciblées.
 
@@ -186,9 +187,10 @@ La UI desktop est maintenant réécrite sur `GPUI`.
 - header de contenu avec tags, groupement et recherche ;
 - modal de recherche centré ;
 - liste des morceaux du catalogue local ;
-- lecture au clic ;
+- lecture au clic avec construction d'une tracklist depuis la vue courante quand elle est vide ;
 - top panel de lecture avec `play/pause`, progression scrubable à la souris, shuffle/repeat et ouverture du panneau queue ;
-- panneaux latéraux tags et tracklist encore placeholders.
+- panneau tracklist branché sur la file applicative réelle ;
+- panneau tags encore placeholder.
 - dette technique actuelle : le code UI reste encore trop concentré dans un seul fichier, avec un input de recherche maison, aucune virtualisation de liste et aucune vraie couche de thème.
 
 ### `tape-store`
@@ -261,6 +263,7 @@ La priorité a donc changé :
 
 - Raffiner la base `GPUI` actuelle : input texte plus complet, modaux plus riches, virtualisation de listes si nécessaire, et surfaces additionnelles pour import/tags/sync/download.
 - Déplacer plus de logique de présentation dans `tape-app` pour éviter que `tape-ui` fasse trop de coordination locale elle-même.
+- Enrichir la référence de vue envoyée à `tape-app` quand les vrais filtres tags arriveront, pour que la dérivation de tracklist reste correcte même avec chargement partiel.
 - Découper `tape-ui` en sous-modules stables : `window_header`, `player_bar`, `library_view`, `search_modal`, `theme`, `icons`.
 - Remplacer le polling de `sync watch` par un vrai mécanisme de réveil entre nœuds. Le bon modèle visé reste probablement `notify/wakeup + pull`, pas du push aveugle d'opérations.
 - Remplacer le transport TCP JSON actuel par une couche mieux structurée dès que le protocole cesse d'être expérimental. Le format actuel est acceptable pour valider la réplication, pas comme point final.

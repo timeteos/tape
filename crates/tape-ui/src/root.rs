@@ -1,0 +1,468 @@
+use gpui::prelude::*;
+use gpui::{
+    App, Bounds, Context, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseMoveEvent,
+    MouseUpEvent, Pixels, Render, SharedString, Window, div, px, relative,
+};
+use tape_app::{AppShell, AppViewModel, LibraryViewQuery, TrackSortAttribute};
+
+use crate::theme::theme;
+use crate::{ClearSearch, OpenSearch, ToggleFilters, TogglePlayback, ToggleTracklist};
+
+// TODO(ui-maint): split this monolithic root view into smaller modules once the surface
+// stabilizes. It currently owns window chrome, player controls, library list and modal state.
+pub(crate) struct TapeRoot {
+    pub(crate) app_shell: AppShell,
+    pub(crate) focus_handle: FocusHandle,
+    pub(crate) view_model: AppViewModel,
+    pub(crate) search_query: String,
+    pub(crate) search_draft: String,
+    pub(crate) is_search_modal_open: bool,
+    pub(crate) is_filter_panel_open: bool,
+    pub(crate) is_tracklist_panel_open: bool,
+    pub(crate) shuffle_enabled: bool,
+    pub(crate) repeat_enabled: bool,
+    pub(crate) progress_interaction: ProgressInteractionState,
+    pub(crate) progress_bar_bounds: Option<Bounds<Pixels>>,
+    pub(crate) local_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ProgressInteractionState {
+    Idle,
+    Dragging { ratio: f32 },
+}
+
+impl TapeRoot {
+    pub(crate) fn new(app_shell: AppShell, cx: &mut Context<Self>) -> Self {
+        let view_model = app_shell.view();
+        let this = Self {
+            app_shell,
+            focus_handle: cx.focus_handle(),
+            search_query: view_model.search_query().to_owned(),
+            search_draft: view_model.search_query().to_owned(),
+            view_model,
+            is_search_modal_open: false,
+            is_filter_panel_open: false,
+            is_tracklist_panel_open: false,
+            shuffle_enabled: false,
+            repeat_enabled: false,
+            progress_interaction: ProgressInteractionState::Idle,
+            progress_bar_bounds: None,
+            local_error: None,
+        };
+
+        let mut view_updates = this.app_shell.subscribe();
+        cx.spawn(async move |this, cx| {
+            loop {
+                if view_updates.changed().await.is_err() {
+                    break;
+                }
+
+                let next_view = view_updates.borrow().clone();
+                let _ = this.update(cx, |this, cx| {
+                    this.search_query = next_view.search_query().to_owned();
+                    if !this.is_search_modal_open {
+                        this.search_draft = next_view.search_query().to_owned();
+                    }
+                    this.view_model = next_view;
+                    this.local_error = None;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+
+        this
+    }
+
+    pub(crate) fn current_view_query(&self) -> LibraryViewQuery {
+        self.view_model.library_query.clone()
+    }
+
+    pub(crate) fn activate_track_from_view(&mut self, track_id: impl Into<tape_core::TrackId>) {
+        if let Err(error) = self.app_shell.activate_track_from_view(
+            track_id.into(),
+            self.current_view_query(),
+            self.shuffle_enabled,
+        ) {
+            self.local_error = Some(error.message);
+        }
+    }
+
+    pub(crate) fn toggle_playback(&mut self) {
+        if let Err(error) = self.app_shell.toggle_playback() {
+            self.local_error = Some(error.message);
+        }
+    }
+
+    pub(crate) fn seek_to(&mut self, position_ms: u64) {
+        if let Err(error) = self.app_shell.seek_playback(position_ms) {
+            self.local_error = Some(error.message);
+        }
+    }
+
+    pub(crate) fn skip_forward(&mut self) {
+        if let Err(error) = self.app_shell.skip_playback() {
+            self.local_error = Some(error.message);
+        }
+    }
+
+    pub(crate) fn restart_current_track(&mut self) {
+        if let Err(error) = self.app_shell.restart_current_track() {
+            self.local_error = Some(error.message);
+        }
+    }
+
+    pub(crate) fn open_search_modal(&mut self) {
+        self.search_draft = self.search_query.clone();
+        self.is_search_modal_open = true;
+    }
+
+    pub(crate) fn close_search_modal(&mut self) {
+        self.is_search_modal_open = false;
+    }
+
+    pub(crate) fn apply_search(&mut self) {
+        self.search_query = self.search_draft.trim().to_owned();
+        if let Err(error) = self.app_shell.set_search_query(self.search_query.clone()) {
+            self.local_error = Some(error.message);
+        }
+        self.close_search_modal();
+    }
+
+    pub(crate) fn update_sort(&mut self, attribute: TrackSortAttribute) {
+        if let Err(error) = self.app_shell.toggle_sort(attribute) {
+            self.local_error = Some(error.message);
+        }
+    }
+
+    pub(crate) fn progress_ratio(&self) -> f32 {
+        match self.progress_interaction {
+            ProgressInteractionState::Dragging { ratio } => ratio,
+            ProgressInteractionState::Idle => self
+                .view_model
+                .player
+                .duration_ms
+                .map(|duration_ms| {
+                    if duration_ms == 0 {
+                        0.0
+                    } else {
+                        self.view_model.player.position_ms as f32 / duration_ms as f32
+                    }
+                })
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0),
+        }
+    }
+
+    pub(crate) fn progress_display_position_ms(&self) -> u64 {
+        match self.progress_interaction {
+            ProgressInteractionState::Dragging { ratio } => self
+                .view_model
+                .player
+                .duration_ms
+                .map(|duration_ms| ((duration_ms as f32) * ratio.clamp(0.0, 1.0)).round() as u64)
+                .unwrap_or(self.view_model.player.position_ms),
+            ProgressInteractionState::Idle => self.view_model.player.position_ms,
+        }
+    }
+
+    pub(crate) fn progress_ratio_for_position(&self, position: gpui::Point<Pixels>) -> Option<f32> {
+        let bounds = self.progress_bar_bounds?;
+        if bounds.size.width <= px(0.0) {
+            return None;
+        }
+
+        Some(((position.x - bounds.origin.x) / bounds.size.width).clamp(0.0, 1.0))
+    }
+
+    pub(crate) fn start_progress_drag(&mut self, position: gpui::Point<Pixels>) {
+        if self.view_model.player.duration_ms.is_none() {
+            return;
+        }
+
+        if let Some(ratio) = self.progress_ratio_for_position(position) {
+            self.progress_interaction = ProgressInteractionState::Dragging { ratio };
+        }
+    }
+
+    pub(crate) fn update_progress_drag(&mut self, position: gpui::Point<Pixels>) {
+        if !matches!(
+            self.progress_interaction,
+            ProgressInteractionState::Dragging { .. }
+        ) {
+            return;
+        }
+
+        if let Some(ratio) = self.progress_ratio_for_position(position) {
+            self.progress_interaction = ProgressInteractionState::Dragging { ratio };
+        }
+    }
+
+    pub(crate) fn finish_progress_drag(&mut self, position: gpui::Point<Pixels>) {
+        let ProgressInteractionState::Dragging { .. } = self.progress_interaction else {
+            return;
+        };
+
+        let ratio = self.progress_ratio_for_position(position).or_else(|| {
+            match self.progress_interaction {
+                ProgressInteractionState::Dragging { ratio } => Some(ratio),
+                ProgressInteractionState::Idle => None,
+            }
+        });
+
+        self.progress_interaction = ProgressInteractionState::Idle;
+
+        let Some(ratio) = ratio else {
+            return;
+        };
+
+        let Some(duration_ms) = self.view_model.player.duration_ms else {
+            return;
+        };
+
+        let target_position_ms = ((duration_ms as f32) * ratio.clamp(0.0, 1.0)).round() as u64;
+        self.seek_to(target_position_ms);
+    }
+
+    pub(crate) fn current_track_title(&self) -> Option<SharedString> {
+        (!self.view_model.player.title.is_empty())
+            .then(|| SharedString::from(self.view_model.player.title.clone()))
+    }
+
+    pub(crate) fn current_track_artist(&self) -> Option<SharedString> {
+        (!self.view_model.player.artist.is_empty())
+            .then(|| SharedString::from(self.view_model.player.artist.clone()))
+    }
+
+    pub(crate) fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // TODO(ui-maint): replace this manual text editing with a proper GPUI text input once
+        // we need selection, IME, clipboard and richer search interactions.
+        if !self.is_search_modal_open {
+            return;
+        }
+
+        let key = event.keystroke.key.as_str();
+        match key {
+            "escape" => {
+                self.close_search_modal();
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "enter" => {
+                self.apply_search();
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "backspace" => {
+                self.search_draft.pop();
+                cx.stop_propagation();
+                cx.notify();
+            }
+            _ => {
+                let modifiers = event.keystroke.modifiers;
+                let allows_text = !modifiers.control
+                    && !modifiers.alt
+                    && !modifiers.platform
+                    && !modifiers.function;
+
+                if allows_text {
+                    if let Some(text) = &event.keystroke.key_char {
+                        if !text.chars().any(char::is_control) {
+                            self.search_draft.push_str(text);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn toggle_filters_action(
+        &mut self,
+        _: &ToggleFilters,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.is_filter_panel_open = !self.is_filter_panel_open;
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_tracklist_action(
+        &mut self,
+        _: &ToggleTracklist,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.is_tracklist_panel_open = !self.is_tracklist_panel_open;
+        cx.notify();
+    }
+
+    pub(crate) fn open_search_action(
+        &mut self,
+        _: &OpenSearch,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_search_modal();
+        cx.notify();
+    }
+
+    pub(crate) fn clear_search_action(
+        &mut self,
+        _: &ClearSearch,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_search_modal_open {
+            self.close_search_modal();
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_playback_action(
+        &mut self,
+        _: &TogglePlayback,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_playback();
+        cx.notify();
+    }
+
+    pub(crate) fn handle_global_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(
+            self.progress_interaction,
+            ProgressInteractionState::Dragging { .. }
+        ) || !event.dragging()
+        {
+            return;
+        }
+
+        self.update_progress_drag(event.position);
+        cx.notify();
+    }
+
+    pub(crate) fn handle_global_mouse_up(
+        &mut self,
+        event: &MouseUpEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button != MouseButton::Left {
+            return;
+        }
+
+        if matches!(
+            self.progress_interaction,
+            ProgressInteractionState::Dragging { .. }
+        ) {
+            self.finish_progress_drag(event.position);
+            cx.notify();
+        }
+    }
+}
+
+impl Focusable for TapeRoot {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for TapeRoot {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // TODO(ui-maint): the root view still mixes command dispatch, transient UI state and
+        // service-backed state. Push more of this into `tape-app` as view models/commands.
+        let t = theme();
+        div()
+            .id("tape-root")
+            .key_context(if self.is_search_modal_open {
+                "TapeSearch"
+            } else {
+                "Tape"
+            })
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::toggle_filters_action))
+            .on_action(cx.listener(Self::toggle_tracklist_action))
+            .on_action(cx.listener(Self::open_search_action))
+            .on_action(cx.listener(Self::toggle_playback_action))
+            .on_action(cx.listener(Self::clear_search_action))
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .on_mouse_move(cx.listener(Self::handle_global_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_global_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::handle_global_mouse_up))
+            .size_full()
+            .bg(t.bg_base)
+            .text_color(t.text_primary)
+            .relative()
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_window_header(cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex_basis(relative(0.))
+                            .overflow_hidden()
+                            .p_3()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .when(self.view_model.player.has_track(), |this| {
+                                this.child(self.render_top_panel(cx))
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .overflow_hidden()
+                                    .when(self.is_filter_panel_open, |this| {
+                                        this.child(self.render_filter_panel())
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .flex_basis(relative(0.))
+                                            .overflow_hidden()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_3()
+                                            .child(self.render_content_header(cx))
+                                            .when_some(
+                                                self.local_error
+                                                    .clone()
+                                                    .or_else(|| self.view_model.last_error.clone()),
+                                                |this, error| {
+                                                    this.child(
+                                                        div()
+                                                            .text_sm()
+                                                            .text_color(t.text_error)
+                                                            .child(error),
+                                                    )
+                                                },
+                                            )
+                                            .child(self.render_track_list(cx)),
+                                    )
+                                    .when(self.is_tracklist_panel_open, |this| {
+                                        this.child(self.render_tracklist_panel(cx))
+                                    }),
+                            ),
+                    ),
+            )
+            .child(self.render_search_modal())
+    }
+}

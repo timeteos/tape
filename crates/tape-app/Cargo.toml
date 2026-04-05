@@ -4,6 +4,7 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+rand.workspace = true
 tape-catalog = { path = "../tape-catalog" }
 tape-core = { path = "../tape-core" }
 tape-playback = { path = "../tape-playback" }

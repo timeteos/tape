@@ -1,0 +1,96 @@
+use std::sync::OnceLock;
+
+use gpui::{Pixels, Rgba, px, rgb, rgba};
+
+/// Semantic design tokens for the Tape UI.
+///
+/// Every color and reused layout size lives here so that component files never
+/// contain raw hex literals.  To access the current theme call [`theme()`].
+pub(crate) struct Theme {
+    // -- Backgrounds (layered from deepest to most elevated) --
+    pub bg_base: Rgba,
+    pub bg_header: Rgba,
+    pub bg_panel: Rgba,
+    pub bg_surface: Rgba,
+    pub bg_input: Rgba,
+    pub bg_muted: Rgba,
+    pub bg_active: Rgba,
+    pub bg_overlay: Rgba,
+
+    // -- Track row states --
+    pub track_bg: Rgba,
+    pub track_bg_hover: Rgba,
+    pub track_bg_current: Rgba,
+    pub track_bg_selected: Rgba,
+
+    // -- Borders --
+    pub border: Rgba,
+    pub border_modal: Rgba,
+    pub border_input: Rgba,
+
+    // -- Text --
+    pub text_primary: Rgba,
+    pub text_secondary: Rgba,
+    pub text_muted: Rgba,
+    pub text_faint: Rgba,
+    pub text_error: Rgba,
+
+    // -- Accent & decorative --
+    pub accent: Rgba,
+    pub artwork_fallback_bg: Rgba,
+    pub artwork_fallback_text: Rgba,
+
+    // -- Reused layout sizes --
+    pub panel_width: Pixels,
+    pub duration_column_width: Pixels,
+}
+
+static THEME: OnceLock<Theme> = OnceLock::new();
+
+/// Returns a `&'static` reference to the active theme.
+pub(crate) fn theme() -> &'static Theme {
+    THEME.get_or_init(Theme::dark)
+}
+
+impl Theme {
+    fn dark() -> Self {
+        Self {
+            // Backgrounds
+            bg_base: rgb(0x12161d),
+            bg_header: rgb(0x0f1319),
+            bg_panel: rgb(0x141920),
+            bg_surface: rgb(0x151b23),
+            bg_input: rgb(0x0e131a),
+            bg_muted: rgb(0x202833),
+            bg_active: rgb(0x26303c),
+            bg_overlay: rgba(0x00000099),
+
+            // Track row states
+            track_bg: rgb(0x161b23),
+            track_bg_hover: rgb(0x24303d),
+            track_bg_current: rgb(0x293340),
+            track_bg_selected: rgb(0x394657),
+
+            // Borders
+            border: rgb(0x202833),
+            border_modal: rgb(0x304055),
+            border_input: rgb(0x465a75),
+
+            // Text
+            text_primary: rgb(0xede8dd),
+            text_secondary: rgb(0xc2b7a1),
+            text_muted: rgb(0xb2a892),
+            text_faint: rgb(0xb9b39f),
+            text_error: rgb(0xe67b6f),
+
+            // Accent & decorative
+            accent: rgb(0xa6583b),
+            artwork_fallback_bg: rgb(0x49566c),
+            artwork_fallback_text: rgb(0xe7e2d7),
+
+            // Reused layout sizes
+            panel_width: px(320.),
+            duration_column_width: px(88.),
+        }
+    }
+}

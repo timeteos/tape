@@ -445,7 +445,7 @@ Objectif :
 - partiellement couvert ;
 - le binaire `tape` ouvre une vraie fenêtre native basée sur `GPUI` ;
 - la UI liste les morceaux, permet la sélection et pilote `play/pause` ;
-- la UI expose déjà header de contenu, modal de recherche et panneaux latéraux placeholders ;
+- la UI expose déjà header de contenu, modal de recherche, panneau tags placeholder et panneau tracklist réel ;
 - `tape-app` ouvre le store local et orchestre déjà le catalogue et le player ;
 - il manque encore l'import local, les tags, les vues de sync/download et une couche applicative plus riche entre UI et services.
 
@@ -461,6 +461,7 @@ Stabilisation immédiate :
 - la barre de progression est maintenant scrubable à la souris ;
 - le `seek` n'est envoyé qu'au relâchement ;
 - le polling player a été réduit à `500ms` et déplacé dans `tape-app`.
+- la tracklist est maintenant portée par `tape-app`, dérivée depuis la vue courante au clic, et affichée dans le panneau dédié.
 
 Dette technique UI maintenant identifiée :
 - `tape-ui/src/lib.rs` est encore trop monolithique ;
@@ -468,6 +469,7 @@ Dette technique UI maintenant identifiée :
 - le polling du player a été remonté dans `tape-app`, ce qui retire le blocage côté UI, mais il faut encore des subscriptions plus ciblées ;
 - le modal de recherche utilise encore un input texte maison ;
 - la track list n'est pas virtualisée ;
+- la tracklist dérive encore d'une référence de vue limitée (`track_id`, recherche, groupement, tri) et devra intégrer les futurs filtres tags ;
 - les icônes passent maintenant par un vrai `AssetSource` GPUI, mais l'app doit encore être redémarrée pour reprendre des changements de SVG ;
 - les constantes de layout/couleurs ne sont pas encore centralisées dans un thème.
 
