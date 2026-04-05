@@ -60,12 +60,36 @@ Inspirations concrètes retenues du repo observé :
 - elle liste les morceaux présents dans le catalogue local ;
 - elle lance la lecture au clic et permet `play/pause` ;
 - elle affiche la piste courante, la position et quelques erreurs utilisateur simples ;
-- les panneaux tags et tracklist sont présents mais encore placeholders.
+- les panneaux tags et tracklist sont présents mais encore placeholders ;
+- les icônes passent maintenant par un `AssetSource` GPUI dédié et un module `icons` ;
+- les SVG restent éditables directement dans `assets/icons/*.svg` et utilisent `currentColor`.
 
 TODO proche :
-- sortir la logique de coordination vers `tape-app` ;
 - ajouter import, tags, sync status et downloads ;
 - travailler la navigation, l'input de recherche et les surfaces avant de discuter polish visuel sérieux.
+
+Dette technique actuelle :
+- la crate est encore très concentrée dans `src/lib.rs` ;
+- le root view mélange encore chrome de fenêtre, player bar, liste de bibliothèque et modal de recherche ;
+- la vue dépend maintenant d'un snapshot applicatif observable, mais ce wiring reste encore local au root view ;
+- la recherche repose encore sur un input texte manuel ;
+- la liste de morceaux n'est pas virtualisée ;
+- la couche de style reste codée en dur dans les vues ;
+- les assets SVG demandent encore un redémarrage de l'app pour être repris proprement.
+
+Découpage à viser rapidement :
+- `window_header`
+- `player_bar`
+- `library_view`
+- `search_modal`
+- `theme`
+- `icons`
+
+Flux icônes actuel :
+- le code UI référence des `Icon` logiques, pas des noms de fichiers dispersés ;
+- `assets.rs` branche `GPUI::AssetSource` sur `assets/` ;
+- `icons.rs` mappe chaque icône logique vers `icons/*.svg` ;
+- le rendu passe par `svg().path(...)` avec `text_color(...)`, donc la couleur vient du style plutôt que du fichier SVG.
 
 ## Ne doit pas faire
 

@@ -1,15 +1,20 @@
-use std::path::PathBuf;
-use std::time::Duration;
+mod assets;
+mod icons;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Application, Bounds, Context, FocusHandle, Focusable, KeyBinding, KeyDownEvent, ObjectFit,
-    Render, SharedString, Window, WindowBounds, WindowOptions, actions, div, img, px, relative,
-    rgb, rgba, size,
+    App, Application, Bounds, Context, FocusHandle, Focusable, KeyBinding, KeyDownEvent,
+    MouseButton, ObjectFit, Render, SharedString, TitlebarOptions, Window, WindowBounds,
+    WindowControlArea, WindowDecorations, WindowOptions, actions, div, img, px, relative, rgb,
+    rgba, size, svg,
 };
-use tape_app::{AppError, AppShell};
-use tape_core::{Track, TrackId};
-use tape_playback::{PlaybackSnapshot, PlaybackStatus};
+use tape_app::{
+    AppError, AppShell, AppViewModel, LibraryGroupBy, TrackRowViewModel, TrackSortAttribute,
+};
+use tape_playback::PlaybackStatus;
+
+use crate::assets::UiAssets;
+use crate::icons::Icon;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiError {
@@ -49,129 +54,94 @@ actions!(
     ]
 );
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GroupBy {
-    Track,
-    Album,
-    Artist,
-}
-
-impl GroupBy {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Track => "Track",
-            Self::Album => "Album",
-            Self::Artist => "Artist",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TrackSortAttribute {
-    Title,
-    Album,
-    Artist,
-    Duration,
-}
-
-impl TrackSortAttribute {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Title => "Title",
-            Self::Album => "Album",
-            Self::Artist => "Artist",
-            Self::Duration => "Duration",
-        }
-    }
-}
-
 pub fn run(app_shell: AppShell) -> Result<(), UiError> {
-    Application::new().run(move |cx: &mut App| {
-        cx.bind_keys([
-            KeyBinding::new("ctrl-b", ToggleFilters, Some("Tape")),
-            KeyBinding::new("ctrl-alt-b", ToggleTracklist, Some("Tape")),
-            KeyBinding::new("ctrl-p", OpenSearch, Some("Tape")),
-            KeyBinding::new("space", TogglePlayback, Some("Tape")),
-            KeyBinding::new("escape", ClearSearch, Some("TapeSearch")),
-        ]);
+    Application::new()
+        .with_assets(UiAssets::new())
+        .run(move |cx: &mut App| {
+            cx.bind_keys([
+                KeyBinding::new("ctrl-b", ToggleFilters, Some("Tape")),
+                KeyBinding::new("ctrl-alt-b", ToggleTracklist, Some("Tape")),
+                KeyBinding::new("ctrl-p", OpenSearch, Some("Tape")),
+                KeyBinding::new("space", TogglePlayback, Some("Tape")),
+                KeyBinding::new("escape", ClearSearch, Some("TapeSearch")),
+            ]);
 
-        let bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);
-        cx.open_window(
-            WindowOptions {
-                focus: true,
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            move |window, cx| {
-                let view = cx.new(|cx| TapeRoot::new(app_shell, cx));
-                view.focus_handle(cx).focus(window);
-                view
-            },
-        )
-        .map_err(|error| UiError::new(error.to_string()))
-        .expect("failed to open GPUI window");
-    });
+            let bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    focus: true,
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Tape".into()),
+                        appears_transparent: true,
+                        ..Default::default()
+                    }),
+                    window_decorations: Some(WindowDecorations::Client),
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    let view = cx.new(|cx| TapeRoot::new(app_shell, cx));
+                    view.focus_handle(cx).focus(window);
+                    view
+                },
+            )
+            .map_err(|error| UiError::new(error.to_string()))
+            .expect("failed to open GPUI window");
+        });
 
     Ok(())
 }
 
+// TODO(ui-maint): split this monolithic root view into smaller modules once the surface
+// stabilizes. It currently owns window chrome, player controls, library list and modal state.
 struct TapeRoot {
     app_shell: AppShell,
     focus_handle: FocusHandle,
-    tracks: Vec<Track>,
-    selected_track_id: Option<TrackId>,
-    playback_snapshot: PlaybackSnapshot,
+    view_model: AppViewModel,
     search_query: String,
     search_draft: String,
     is_search_modal_open: bool,
     is_filter_panel_open: bool,
     is_tracklist_panel_open: bool,
-    group_by: GroupBy,
-    sort_attribute: TrackSortAttribute,
-    sort_ascending: bool,
     shuffle_enabled: bool,
     repeat_enabled: bool,
-    artwork_track_id: Option<TrackId>,
-    artwork_path: Option<PathBuf>,
-    last_error: Option<String>,
+    local_error: Option<String>,
 }
 
 impl TapeRoot {
     fn new(app_shell: AppShell, cx: &mut Context<Self>) -> Self {
-        let mut this = Self {
+        let view_model = app_shell.view();
+        let this = Self {
             app_shell,
             focus_handle: cx.focus_handle(),
-            tracks: Vec::new(),
-            selected_track_id: None,
-            playback_snapshot: PlaybackSnapshot::default(),
-            search_query: String::new(),
-            search_draft: String::new(),
+            search_query: view_model.search_query.clone(),
+            search_draft: view_model.search_query.clone(),
+            view_model,
             is_search_modal_open: false,
             is_filter_panel_open: false,
             is_tracklist_panel_open: false,
-            group_by: GroupBy::Track,
-            sort_attribute: TrackSortAttribute::Title,
-            sort_ascending: true,
             shuffle_enabled: false,
             repeat_enabled: false,
-            artwork_track_id: None,
-            artwork_path: None,
-            last_error: None,
+            local_error: None,
         };
 
-        this.refresh_tracks();
-        this.refresh_playback();
-
+        let mut view_updates = this.app_shell.subscribe();
         cx.spawn(async move |this, cx| {
             loop {
+                if view_updates.changed().await.is_err() {
+                    break;
+                }
+
+                let next_view = view_updates.borrow().clone();
                 let _ = this.update(cx, |this, cx| {
-                    this.refresh_playback();
+                    this.search_query = next_view.search_query.clone();
+                    if !this.is_search_modal_open {
+                        this.search_draft = next_view.search_query.clone();
+                    }
+                    this.view_model = next_view;
+                    this.local_error = None;
                     cx.notify();
                 });
-
-                cx.background_executor()
-                    .timer(Duration::from_millis(250))
-                    .await;
             }
         })
         .detach();
@@ -179,98 +149,33 @@ impl TapeRoot {
         this
     }
 
-    fn refresh_tracks(&mut self) {
-        match self.app_shell.search_tracks(&self.search_query) {
-            Ok(mut tracks) => {
-                sort_tracks(&mut tracks, self.sort_attribute, self.sort_ascending);
-                self.tracks = tracks;
-
-                let current_track_id = self
-                    .playback_snapshot
-                    .selected_track_id
-                    .clone()
-                    .or_else(|| self.selected_track_id.clone());
-
-                self.selected_track_id = current_track_id
-                    .filter(|track_id| self.tracks.iter().any(|track| track.id == *track_id))
-                    .or_else(|| self.tracks.first().map(|track| track.id.clone()));
-
-                self.last_error = None;
-            }
-            Err(error) => self.last_error = Some(error.message),
-        }
-    }
-
-    fn refresh_playback(&mut self) {
-        match self.app_shell.playback_snapshot() {
-            Ok(snapshot) => {
-                if self.selected_track_id.is_none() {
-                    self.selected_track_id = snapshot.selected_track_id.clone();
-                }
-                self.sync_artwork_with_snapshot(&snapshot);
-                self.playback_snapshot = snapshot;
-                self.last_error = None;
-            }
-            Err(error) => self.last_error = Some(error.message),
-        }
-    }
-
-    fn play_track_by_id(&mut self, track_id: TrackId) {
-        match self.app_shell.play_track(&track_id) {
-            Ok(snapshot) => {
-                self.selected_track_id = Some(track_id);
-                self.sync_artwork_with_snapshot(&snapshot);
-                self.playback_snapshot = snapshot;
-                self.last_error = None;
-            }
-            Err(error) => self.last_error = Some(error.message),
+    fn play_track_by_id(&mut self, track_id: impl Into<tape_core::TrackId>) {
+        if let Err(error) = self.app_shell.play_track(track_id.into()) {
+            self.local_error = Some(error.message);
         }
     }
 
     fn toggle_playback(&mut self) {
-        match self
-            .app_shell
-            .toggle_playback(self.selected_track_id.as_ref())
-        {
-            Ok(snapshot) => {
-                self.sync_artwork_with_snapshot(&snapshot);
-                self.playback_snapshot = snapshot;
-                self.last_error = None;
-            }
-            Err(error) => self.last_error = Some(error.message),
+        if let Err(error) = self.app_shell.toggle_playback() {
+            self.local_error = Some(error.message);
         }
     }
 
     fn seek_to(&mut self, position_ms: u64) {
-        match self.app_shell.seek_playback(position_ms) {
-            Ok(snapshot) => {
-                self.sync_artwork_with_snapshot(&snapshot);
-                self.playback_snapshot = snapshot;
-                self.last_error = None;
-            }
-            Err(error) => self.last_error = Some(error.message),
+        if let Err(error) = self.app_shell.seek_playback(position_ms) {
+            self.local_error = Some(error.message);
         }
     }
 
     fn skip_forward(&mut self) {
-        match self.app_shell.skip_playback() {
-            Ok(snapshot) => {
-                self.sync_artwork_with_snapshot(&snapshot);
-                self.playback_snapshot = snapshot;
-                self.last_error = None;
-            }
-            Err(error) => self.last_error = Some(error.message),
+        if let Err(error) = self.app_shell.skip_playback() {
+            self.local_error = Some(error.message);
         }
     }
 
     fn restart_current_track(&mut self) {
-        match self.app_shell.restart_current_track() {
-            Ok(snapshot) => {
-                self.sync_artwork_with_snapshot(&snapshot);
-                self.playback_snapshot = snapshot;
-                self.last_error = None;
-            }
-            Err(error) => self.last_error = Some(error.message),
+        if let Err(error) = self.app_shell.restart_current_track() {
+            self.local_error = Some(error.message);
         }
     }
 
@@ -285,52 +190,26 @@ impl TapeRoot {
 
     fn apply_search(&mut self) {
         self.search_query = self.search_draft.trim().to_owned();
-        self.refresh_tracks();
+        if let Err(error) = self.app_shell.set_search_query(self.search_query.clone()) {
+            self.local_error = Some(error.message);
+        }
         self.close_search_modal();
     }
 
     fn update_sort(&mut self, attribute: TrackSortAttribute) {
-        if self.sort_attribute == attribute {
-            self.sort_ascending = !self.sort_ascending;
-        } else {
-            self.sort_attribute = attribute;
-            self.sort_ascending = true;
+        if let Err(error) = self.app_shell.toggle_sort(attribute) {
+            self.local_error = Some(error.message);
         }
-
-        self.refresh_tracks();
-    }
-
-    fn sync_artwork_with_snapshot(&mut self, snapshot: &PlaybackSnapshot) {
-        let current_track_id = snapshot
-            .current_track
-            .as_ref()
-            .map(|track| track.track_id.clone());
-
-        if self.artwork_track_id == current_track_id {
-            return;
-        }
-
-        self.artwork_track_id = current_track_id.clone();
-        self.artwork_path = current_track_id.as_ref().and_then(|track_id| {
-            self.app_shell
-                .artwork_path_for_track(track_id)
-                .ok()
-                .flatten()
-        });
     }
 
     fn current_track_title(&self) -> Option<SharedString> {
-        self.playback_snapshot
-            .current_track
-            .as_ref()
-            .map(|track| SharedString::from(track.title.clone()))
+        (!self.view_model.player.title.is_empty())
+            .then(|| SharedString::from(self.view_model.player.title.clone()))
     }
 
     fn current_track_artist(&self) -> Option<SharedString> {
-        self.playback_snapshot
-            .current_track
-            .as_ref()
-            .map(|track| SharedString::from(track.artist_name.clone()))
+        (!self.view_model.player.artist.is_empty())
+            .then(|| SharedString::from(self.view_model.player.artist.clone()))
     }
 
     fn handle_key_down(
@@ -339,6 +218,8 @@ impl TapeRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // TODO(ui-maint): replace this manual text editing with a proper GPUI text input once
+        // we need selection, IME, clipboard and richer search interactions.
         if !self.is_search_modal_open {
             return;
         }
@@ -438,13 +319,135 @@ impl TapeRoot {
             .id(id)
             .px_3()
             .py_2()
-            .bg(if active { rgb(0x57473a) } else { rgb(0x232a35) })
-            .hover(|style| style.bg(rgb(0x344052)))
+            .bg(if active { rgb(0x26303c) } else { rgb(0x12161d) })
+            .hover(|style| style.bg(rgb(0x202833)))
             .rounded_md()
             .cursor_pointer()
             .text_color(rgb(0xede8dd))
             .child(label.into())
             .on_click(on_click)
+            .into_any_element()
+    }
+
+    fn icon_button(
+        id: &'static str,
+        icon: Icon,
+        active: bool,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> gpui::AnyElement {
+        div()
+            .id(id)
+            .w(px(36.))
+            .h(px(36.))
+            .rounded_md()
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(if active { rgb(0x26303c) } else { rgb(0x12161d) })
+            .hover(|style| style.bg(rgb(0x202833)))
+            .child(Self::icon_image(icon, 20.))
+            .on_click(on_click)
+            .into_any_element()
+    }
+
+    fn window_button(
+        id: &'static str,
+        icon: Icon,
+        area: WindowControlArea,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> gpui::AnyElement {
+        div()
+            .id(id)
+            .w(px(36.))
+            .h(px(36.))
+            .window_control_area(area)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(0x202833)))
+            .child(Self::icon_image(icon, 16.))
+            .on_click(on_click)
+            .into_any_element()
+    }
+
+    fn icon_image(icon: Icon, size_px: f32) -> gpui::AnyElement {
+        // Keep icons centralized and themeable. The actual SVG files stay editable in
+        // `assets/icons/*.svg`, while the code only depends on logical icon names.
+        svg()
+            .path(icon.asset_path())
+            .w(px(size_px))
+            .h(px(size_px))
+            .text_color(rgb(0xede8dd))
+            .into_any_element()
+    }
+
+    fn render_window_header(&self, _cx: &mut Context<Self>) -> gpui::AnyElement {
+        // Keep the draggable zone isolated from the system buttons; mixing them caused
+        // click handling glitches on some platforms.
+        div()
+            .id("window-header")
+            .w_full()
+            .h(px(36.))
+            .px_3()
+            .bg(rgb(0x0f1319))
+            .border_b_1()
+            .border_color(rgb(0x202833))
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .id("window-drag-area")
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .window_control_area(WindowControlArea::Drag)
+                    .on_mouse_down(MouseButton::Left, move |event, window, _| {
+                        if event.click_count != 2 {
+                            window.start_window_move();
+                        }
+                    })
+                    .on_click(|event, window, _| {
+                        if event.click_count() == 2 {
+                            window.zoom_window();
+                        }
+                    })
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(0xede8dd))
+                            .child("Tape"),
+                    ),
+            )
+            .when(cfg!(not(target_os = "macos")), |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .child(Self::window_button(
+                            "window-minimize",
+                            Icon::WindowMinimize,
+                            WindowControlArea::Min,
+                            |_, window, _| window.minimize_window(),
+                        ))
+                        .child(Self::window_button(
+                            "window-maximize",
+                            Icon::WindowMaximize,
+                            WindowControlArea::Max,
+                            |_, window, _| window.zoom_window(),
+                        ))
+                        .child(Self::window_button(
+                            "window-close",
+                            Icon::WindowClose,
+                            WindowControlArea::Close,
+                            |_, window, _| window.remove_window(),
+                        )),
+                )
+            })
             .into_any_element()
     }
 
@@ -458,31 +461,27 @@ impl TapeRoot {
             .unwrap_or_else(|| SharedString::from(""));
 
         let progress = self
-            .playback_snapshot
-            .current_track
-            .as_ref()
-            .and_then(|track| track.duration_ms)
+            .view_model
+            .player
+            .duration_ms
             .map(|duration_ms| {
                 if duration_ms == 0 {
                     0.0
                 } else {
-                    self.playback_snapshot.position_ms as f32 / duration_ms as f32
+                    self.view_model.player.position_ms as f32 / duration_ms as f32
                 }
             })
             .unwrap_or(0.0)
             .clamp(0.0, 1.0);
 
-        let duration_ms = self
-            .playback_snapshot
-            .current_track
-            .as_ref()
-            .and_then(|track| track.duration_ms);
+        let duration_ms = self.view_model.player.duration_ms;
 
-        let action_label = match self.playback_snapshot.status {
-            PlaybackStatus::Playing => "⏸",
-            PlaybackStatus::Paused | PlaybackStatus::Stopped => "▶",
+        let play_icon = match self.view_model.player.status {
+            PlaybackStatus::Playing => Icon::PlayerPause,
+            PlaybackStatus::Paused | PlaybackStatus::Stopped => Icon::PlayerPlay,
         };
 
+        // TODO(ui-maint): move layout constants and colors into a dedicated theme/style module.
         div()
             .w_full()
             .h(px(56.))
@@ -494,7 +493,7 @@ impl TapeRoot {
             .flex()
             .items_center()
             .gap_3()
-            .child(match &self.artwork_path {
+            .child(match &self.view_model.player.artwork_path {
                 Some(path) => div()
                     .w(px(56.))
                     .h_full()
@@ -531,6 +530,7 @@ impl TapeRoot {
             })
             .child(
                 div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .flex_initial()
                     .flex_basis(px(320.))
                     .overflow_hidden()
@@ -556,27 +556,27 @@ impl TapeRoot {
                     .flex_none()
                     .flex()
                     .gap_2()
-                    .child(Self::header_button(
+                    .child(Self::icon_button(
                         "previous-track",
-                        "⏮",
+                        Icon::PlayerPrevious,
                         false,
                         cx.listener(|this, _, _, cx| {
                             this.restart_current_track();
                             cx.notify();
                         }),
                     ))
-                    .child(Self::header_button(
+                    .child(Self::icon_button(
                         "play-pause",
-                        action_label,
-                        matches!(self.playback_snapshot.status, PlaybackStatus::Playing),
+                        play_icon,
+                        matches!(self.view_model.player.status, PlaybackStatus::Playing),
                         cx.listener(|this, _, _, cx| {
                             this.toggle_playback();
                             cx.notify();
                         }),
                     ))
-                    .child(Self::header_button(
+                    .child(Self::icon_button(
                         "next-track",
-                        "⏭",
+                        Icon::PlayerNext,
                         false,
                         cx.listener(|this, _, _, cx| {
                             this.skip_forward();
@@ -594,7 +594,7 @@ impl TapeRoot {
                     .child(self.render_progress_bar(duration_ms, progress, cx))
                     .child(div().text_xs().text_color(rgb(0xb9b39f)).child(format!(
                             "{} / {}",
-                            format_millis(self.playback_snapshot.position_ms),
+                            format_millis(self.view_model.player.position_ms),
                             duration_ms
                                 .map(format_millis)
                                 .unwrap_or_else(|| "--:--".to_owned())
@@ -605,27 +605,27 @@ impl TapeRoot {
                     .flex_none()
                     .flex()
                     .gap_2()
-                    .child(Self::header_button(
+                    .child(Self::icon_button(
                         "shuffle-toggle",
-                        "🔀",
+                        Icon::PlayerShuffle,
                         self.shuffle_enabled,
                         cx.listener(|this, _, _, cx| {
                             this.shuffle_enabled = !this.shuffle_enabled;
                             cx.notify();
                         }),
                     ))
-                    .child(Self::header_button(
+                    .child(Self::icon_button(
                         "repeat-toggle",
-                        "🔁",
+                        Icon::PlayerRepeat,
                         self.repeat_enabled,
                         cx.listener(|this, _, _, cx| {
                             this.repeat_enabled = !this.repeat_enabled;
                             cx.notify();
                         }),
                     ))
-                    .child(Self::header_button(
+                    .child(Self::icon_button(
                         "queue-toggle",
-                        "☰",
+                        Icon::PanelTracklist,
                         self.is_tracklist_panel_open,
                         cx.listener(|this, _, _, cx| {
                             this.is_tracklist_panel_open = !this.is_tracklist_panel_open;
@@ -642,6 +642,8 @@ impl TapeRoot {
         progress: f32,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        // TODO(ui-maint): replace the segmented fake slider with a dedicated seek component.
+        // The current version is simple and robust, but it is not ideal for accessibility or UX.
         const SEGMENT_COUNT: usize = 80;
 
         let Some(duration_ms) = duration_ms.filter(|duration_ms| *duration_ms > 0) else {
@@ -694,9 +696,9 @@ impl TapeRoot {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(Self::header_button(
+                    .child(Self::icon_button(
                         "toggle-tags",
-                        "Tags",
+                        Icon::PanelTags,
                         self.is_filter_panel_open,
                         cx.listener(|this, _, _, cx| {
                             this.is_filter_panel_open = !this.is_filter_panel_open;
@@ -704,30 +706,39 @@ impl TapeRoot {
                         }),
                     ))
                     .children(
-                        [GroupBy::Track, GroupBy::Album, GroupBy::Artist]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, group_by)| {
-                                let is_selected = self.group_by == group_by;
-                                div()
-                                    .id(("group-by", index))
-                                    .cursor_pointer()
-                                    .text_color(if is_selected {
-                                        rgb(0xede8dd)
-                                    } else {
-                                        rgb(0xb2a892)
-                                    })
-                                    .font_weight(if is_selected {
-                                        gpui::FontWeight::SEMIBOLD
-                                    } else {
-                                        gpui::FontWeight::NORMAL
-                                    })
-                                    .child(group_by.label())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.group_by = group_by;
-                                        cx.notify();
-                                    }))
-                            }),
+                        // TODO(ui-maint): `group_by` is still mostly presentational. Once album
+                        // and artist views exist, route this through typed view models instead of
+                        // keeping display-specific branching in the root view.
+                        [
+                            LibraryGroupBy::Track,
+                            LibraryGroupBy::Album,
+                            LibraryGroupBy::Artist,
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, group_by)| {
+                            let is_selected = self.view_model.group_by == group_by;
+                            div()
+                                .id(("group-by", index))
+                                .cursor_pointer()
+                                .text_color(if is_selected {
+                                    rgb(0xede8dd)
+                                } else {
+                                    rgb(0xb2a892)
+                                })
+                                .font_weight(if is_selected {
+                                    gpui::FontWeight::SEMIBOLD
+                                } else {
+                                    gpui::FontWeight::NORMAL
+                                })
+                                .child(group_by.label())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Err(error) = this.app_shell.set_group_by(group_by) {
+                                        this.local_error = Some(error.message);
+                                    }
+                                    cx.notify();
+                                }))
+                        }),
                     ),
             )
             .child(
@@ -735,7 +746,7 @@ impl TapeRoot {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .when(!self.search_query.is_empty(), |this| {
+                    .when(!self.view_model.search_query.is_empty(), |this| {
                         this.child(
                             div()
                                 .px_2()
@@ -743,10 +754,10 @@ impl TapeRoot {
                                 .bg(rgb(0x202833))
                                 .rounded_md()
                                 .text_sm()
-                                .child(format!("\"{}\"", self.search_query)),
+                                .child(format!("\"{}\"", self.view_model.search_query)),
                         )
                     })
-                    .when(!self.search_query.is_empty(), |this| {
+                    .when(!self.view_model.search_query.is_empty(), |this| {
                         this.child(Self::header_button(
                             "clear-search",
                             "Clear",
@@ -754,14 +765,16 @@ impl TapeRoot {
                             cx.listener(|this, _, _, cx| {
                                 this.search_query.clear();
                                 this.search_draft.clear();
-                                this.refresh_tracks();
+                                if let Err(error) = this.app_shell.clear_search() {
+                                    this.local_error = Some(error.message);
+                                }
                                 cx.notify();
                             }),
                         ))
                     })
-                    .child(Self::header_button(
+                    .child(Self::icon_button(
                         "open-search",
-                        "Search",
+                        Icon::PanelSearch,
                         self.is_search_modal_open,
                         cx.listener(|this, _, _, cx| {
                             this.open_search_modal();
@@ -789,8 +802,12 @@ impl TapeRoot {
                 .into_iter()
                 .enumerate()
                 .map(|(index, (attribute, basis))| {
-                    let suffix = if self.sort_attribute == attribute {
-                        if self.sort_ascending { " ↑" } else { " ↓" }
+                    let suffix = if self.view_model.sort_attribute == attribute {
+                        if self.view_model.sort_ascending {
+                            " ↑"
+                        } else {
+                            " ↓"
+                        }
                     } else {
                         ""
                     };
@@ -819,8 +836,12 @@ impl TapeRoot {
                     .cursor_pointer()
                     .child(format!(
                         "Duration{}",
-                        if self.sort_attribute == TrackSortAttribute::Duration {
-                            if self.sort_ascending { " ↑" } else { " ↓" }
+                        if self.view_model.sort_attribute == TrackSortAttribute::Duration {
+                            if self.view_model.sort_ascending {
+                                " ↑"
+                            } else {
+                                " ↓"
+                            }
                         } else {
                             ""
                         }
@@ -836,18 +857,11 @@ impl TapeRoot {
     fn render_track_row(
         &self,
         index: usize,
-        track: &Track,
+        track: &TrackRowViewModel,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let is_selected = self
-            .selected_track_id
-            .as_ref()
-            .is_some_and(|track_id| *track_id == track.id);
-        let is_current = self
-            .playback_snapshot
-            .selected_track_id
-            .as_ref()
-            .is_some_and(|track_id| *track_id == track.id);
+        let is_selected = track.is_selected;
+        let is_current = track.is_current;
 
         let bg = if is_selected {
             rgb(0x394657)
@@ -890,7 +904,7 @@ impl TapeRoot {
                     .flex_basis(relative(0.28))
                     .truncate()
                     .text_left()
-                    .child(track.album_title.clone().unwrap_or_else(|| "-".to_owned())),
+                    .child(track.album.clone()),
             )
             .child(
                 div()
@@ -898,18 +912,17 @@ impl TapeRoot {
                     .flex_basis(relative(0.24))
                     .truncate()
                     .text_left()
-                    .child(track.artist_name.clone()),
+                    .child(track.artist.clone()),
             )
             .child(
-                div().w(px(88.)).flex_none().truncate().text_left().child(
-                    track
-                        .duration_seconds
-                        .map(|value| format_seconds(u64::from(value)))
-                        .unwrap_or_else(|| "--:--".to_owned()),
-                ),
+                div()
+                    .w(px(88.))
+                    .flex_none()
+                    .truncate()
+                    .text_left()
+                    .child(track.duration_label.clone()),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.selected_track_id = Some(track_id.clone());
                 this.play_track_by_id(track_id.clone());
                 cx.notify();
             }))
@@ -917,7 +930,7 @@ impl TapeRoot {
     }
 
     fn render_track_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if self.tracks.is_empty() {
+        if self.view_model.tracks.is_empty() {
             return div()
                 .flex_1()
                 .flex()
@@ -938,7 +951,7 @@ impl TapeRoot {
                 div()
                     .text_sm()
                     .text_color(rgb(0xb2a892))
-                    .child(format!("{} tracks", self.tracks.len())),
+                    .child(format!("{} tracks", self.view_model.track_count())),
             )
             .child(self.render_sort_header(cx))
             .child(
@@ -947,9 +960,11 @@ impl TapeRoot {
                     .flex_1()
                     .h_full()
                     .overflow_y_scroll()
+                    // TODO(ui-maint): virtualize this list before pointing it at large libraries.
                     .child(
                         div().w_full().flex().flex_col().gap_1().children(
-                            self.tracks
+                            self.view_model
+                                .tracks
                                 .iter()
                                 .enumerate()
                                 .map(|(index, track)| self.render_track_row(index, track, cx)),
@@ -1089,6 +1104,8 @@ impl Focusable for TapeRoot {
 
 impl Render for TapeRoot {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // TODO(ui-maint): the root view still mixes command dispatch, transient UI state and
+        // service-backed state. Push more of this into `tape-app` as view models/commands.
         div()
             .id("tape-root")
             .key_context(if self.is_search_modal_open {
@@ -1110,73 +1127,61 @@ impl Render for TapeRoot {
             .child(
                 div()
                     .size_full()
-                    .p_3()
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .when(self.playback_snapshot.current_track.is_some(), |this| {
-                        this.child(self.render_top_panel(cx))
-                    })
+                    .child(self.render_window_header(cx))
                     .child(
                         div()
                             .flex_1()
-                            .flex()
+                            .flex_basis(relative(0.))
                             .overflow_hidden()
-                            .when(self.is_filter_panel_open, |this| {
-                                this.child(self.render_filter_panel())
+                            .p_3()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .when(self.view_model.player.has_track(), |this| {
+                                this.child(self.render_top_panel(cx))
                             })
                             .child(
                                 div()
                                     .flex_1()
-                                    .flex_basis(relative(0.))
-                                    .overflow_hidden()
                                     .flex()
-                                    .flex_col()
-                                    .gap_3()
-                                    .child(self.render_content_header(cx))
-                                    .when_some(self.last_error.clone(), |this, error| {
-                                        this.child(
-                                            div().text_sm().text_color(rgb(0xe67b6f)).child(error),
-                                        )
+                                    .overflow_hidden()
+                                    .when(self.is_filter_panel_open, |this| {
+                                        this.child(self.render_filter_panel())
                                     })
-                                    .child(self.render_track_list(cx)),
-                            )
-                            .when(self.is_tracklist_panel_open, |this| {
-                                this.child(self.render_tracklist_panel())
-                            }),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .flex_basis(relative(0.))
+                                            .overflow_hidden()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_3()
+                                            .child(self.render_content_header(cx))
+                                            .when_some(
+                                                self.local_error
+                                                    .clone()
+                                                    .or_else(|| self.view_model.last_error.clone()),
+                                                |this, error| {
+                                                    this.child(
+                                                        div()
+                                                            .text_sm()
+                                                            .text_color(rgb(0xe67b6f))
+                                                            .child(error),
+                                                    )
+                                                },
+                                            )
+                                            .child(self.render_track_list(cx)),
+                                    )
+                                    .when(self.is_tracklist_panel_open, |this| {
+                                        this.child(self.render_tracklist_panel())
+                                    }),
+                            ),
                     ),
             )
             .child(self.render_search_modal())
     }
-}
-
-fn sort_tracks(tracks: &mut [Track], attribute: TrackSortAttribute, ascending: bool) {
-    tracks.sort_by(|left, right| {
-        let order = match attribute {
-            TrackSortAttribute::Title => normalized(&left.title).cmp(&normalized(&right.title)),
-            TrackSortAttribute::Album => normalized_optional(&left.album_title)
-                .cmp(&normalized_optional(&right.album_title))
-                .then_with(|| normalized(&left.title).cmp(&normalized(&right.title))),
-            TrackSortAttribute::Artist => normalized(&left.artist_name)
-                .cmp(&normalized(&right.artist_name))
-                .then_with(|| normalized(&left.title).cmp(&normalized(&right.title))),
-            TrackSortAttribute::Duration => left
-                .duration_seconds
-                .unwrap_or_default()
-                .cmp(&right.duration_seconds.unwrap_or_default())
-                .then_with(|| normalized(&left.title).cmp(&normalized(&right.title))),
-        };
-
-        if ascending { order } else { order.reverse() }
-    });
-}
-
-fn normalized(value: &str) -> String {
-    value.to_lowercase()
-}
-
-fn normalized_optional(value: &Option<String>) -> String {
-    value.as_deref().map(normalized).unwrap_or_default()
 }
 
 fn format_millis(value_ms: u64) -> String {

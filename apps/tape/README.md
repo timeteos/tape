@@ -35,6 +35,10 @@ Responsabilités concrètes visées :
 - elle choisit une base locale par défaut dans le dossier de données utilisateur ;
 - elle ouvre `AppShell` puis lance la vraie fenêtre native fournie par `tape-ui` sur `GPUI`.
 
+Point de vigilance actuel :
+- le binaire reste simple comme prévu ;
+- la vraie dette UI/applicative n'est pas ici, mais dans le découpage encore trop monolithique de `tape-ui` et du contrôleur central de `tape-app`.
+
 Utilisation actuelle :
 
 ```bash

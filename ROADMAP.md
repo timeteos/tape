@@ -457,6 +457,22 @@ Stabilisation immédiate :
 - afficher la pochette quand un `cover_art` local est disponible, avec fallback propre sinon ;
 - permettre le seek à la souris sur la barre de progression.
 
+Dette technique UI maintenant identifiée :
+- `tape-ui/src/lib.rs` est encore trop monolithique ;
+- la UI fait encore un peu de coordination locale de surface, mais la projection principale vit maintenant dans `tape-app` ;
+- le polling du player a été remonté dans `tape-app`, ce qui retire le blocage côté UI, mais il faut encore des subscriptions plus ciblées ;
+- le modal de recherche utilise encore un input texte maison ;
+- la track list n'est pas virtualisée ;
+- les icônes passent maintenant par un vrai `AssetSource` GPUI, mais l'app doit encore être redémarrée pour reprendre des changements de SVG ;
+- les constantes de layout/couleurs ne sont pas encore centralisées dans un thème.
+
+Travail de maintenabilité prioritaire :
+- découper `tape-ui` en sous-modules : `window_header`, `player_bar`, `library`, `search_modal` ;
+- continuer le découpage de `tape-app` en commandes/queries/view models par surface ;
+- remplacer le polling générique restant par des flux d'événements ou snapshots abonnables ;
+- ajouter des tests ciblés sur le tri, la sélection, la recherche et les actions player ;
+- isoler styles, tailles et icônes dans une couche plus stable.
+
 Tests :
 - tests d'intégration des flux critiques ;
 - le cœur de la fiabilité reste garanti par les couches inférieures.

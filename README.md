@@ -102,7 +102,9 @@ Couche d'orchestration interne du binaire final. Elle assemble la UI, le player,
 État actuel :
 - la crate ouvre maintenant le store local ;
 - elle instancie le `catalog` et le `player` ;
-- elle expose une petite surface synchrone à la UI : lister/rechercher les morceaux, lire le snapshot du player, lancer `play/pause`.
+- elle expose maintenant des commandes UI non bloquantes et un snapshot applicatif observable ;
+- elle prépare des view models dédiés pour la liste de morceaux et la barre player ;
+- dette technique actuelle : cette surface doit encore être découpée et sortir d'un polling générique vers des subscriptions plus ciblées.
 
 ### `tape-catalog`
 
@@ -186,6 +188,7 @@ La UI desktop est maintenant réécrite sur `GPUI`.
 - lecture au clic ;
 - top panel de lecture avec `play/pause`, progression, shuffle/repeat et ouverture du panneau queue ;
 - panneaux latéraux tags et tracklist encore placeholders.
+- dette technique actuelle : le code UI reste encore trop concentré dans un seul fichier, avec un input de recherche maison, aucune virtualisation de liste et aucune vraie couche de thème.
 
 ### `tape-store`
 
@@ -249,6 +252,7 @@ Le socle catalogue + réplication + blobs + player est déjà en place.
 La priorité a donc changé :
 1. enrichir la base UI `GPUI` : navigation plus solide, import local, tags, vues de sync et downloads ;
 2. raffiner `tape-app` pour éviter que la UI pilote trop directement les services ;
+   ce point est maintenant partiellement traité avec un snapshot observable et des commandes non bloquantes, mais le découpage interne reste à faire.
 3. raffiner ensuite le player : volume, queue enrichie, contrôles système, pipeline audio plus fin ;
 4. améliorer la sync : réveil entre pairs, file de téléchargements, tests réseau déterministes.
 
@@ -256,6 +260,7 @@ La priorité a donc changé :
 
 - Raffiner la base `GPUI` actuelle : input texte plus complet, modaux plus riches, virtualisation de listes si nécessaire, et surfaces additionnelles pour import/tags/sync/download.
 - Déplacer plus de logique de présentation dans `tape-app` pour éviter que `tape-ui` fasse trop de coordination locale elle-même.
+- Découper `tape-ui` en sous-modules stables : `window_header`, `player_bar`, `library_view`, `search_modal`, `theme`, `icons`.
 - Remplacer le polling de `sync watch` par un vrai mécanisme de réveil entre nœuds. Le bon modèle visé reste probablement `notify/wakeup + pull`, pas du push aveugle d'opérations.
 - Remplacer le transport TCP JSON actuel par une couche mieux structurée dès que le protocole cesse d'être expérimental. Le format actuel est acceptable pour valider la réplication, pas comme point final.
 - Ajouter une vraie file de transferts de blobs : priorités, reprise après interruption, limite de bande passante, état détaillé par téléchargement.

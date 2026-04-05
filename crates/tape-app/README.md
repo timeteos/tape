@@ -22,12 +22,10 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 État actuel :
 - la crate ouvre maintenant le store local `libsql` ;
 - elle construit le `catalog` et le `player` réels ;
-- elle expose une petite API synchrone pour la UI :
-  - lister ou rechercher les morceaux ;
-  - lire le snapshot du player ;
-  - lancer la lecture d'un morceau ;
-  - faire `play/pause` selon l'état courant.
-- elle reste encore trop mince pour être la vraie couche applicative finale.
+- elle maintient maintenant un snapshot applicatif observable pour la UI ;
+- elle transforme les modèles métier en view models dédiés pour la liste et la barre player ;
+- elle reçoit des commandes UI non bloquantes et exécute les appels async en tâche de fond ;
+- elle continue de sonder player et catalogue en arrière-plan, mais ce polling a quitté `tape-ui`.
 
 ## Interfaces publiques
 
@@ -37,11 +35,21 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 Interface actuelle concrète :
 - `AppShellConfig`
 - `AppShell::open`
-- `AppShell::list_tracks`
-- `AppShell::search_tracks`
-- `AppShell::playback_snapshot`
+- `AppShell::view`
+- `AppShell::subscribe`
+- `AppShell::set_search_query`
+- `AppShell::clear_search`
+- `AppShell::set_group_by`
+- `AppShell::toggle_sort`
+- `AppShell::select_track`
 - `AppShell::play_track`
 - `AppShell::toggle_playback`
+- `AppShell::seek_playback`
+- `AppShell::skip_playback`
+- `AppShell::restart_current_track`
+- `AppViewModel`
+- `TrackRowViewModel`
+- `PlayerViewModel`
 
 Découpage interne visé :
 - `commands`
@@ -63,6 +71,12 @@ Le repo d'inspiration suggère que cette crate portera probablement aussi :
 - contenir le rendu UI concret.
 
 TODO proche :
-- introduire de vrais modèles de vue au lieu d'exposer directement trop de types du catalogue ;
-- déplacer depuis `tape-ui` la logique de sélection, rafraîchissement et mapping d'erreurs ;
+- découper ce premier contrôleur en modules plus nets `commands`, `projection`, `background` ;
+- remplacer le polling générique par des subscriptions plus ciblées quand les couches inférieures les exposeront mieux ;
 - préparer les futures tâches locales de fond sans coupler la UI à `tokio`.
+
+Dette technique actuelle :
+- le contrôleur applicatif vit encore tout entier dans `src/lib.rs` ;
+- les tâches de fond player/catalog reposent encore sur des ticks périodiques ;
+- la gestion d'erreur reste très plate ;
+- la projection UI n'est pas encore découpée par surface (`library`, `player_bar`, `downloads`, `sync_status`).
