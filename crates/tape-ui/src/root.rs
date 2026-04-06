@@ -3,7 +3,7 @@ use gpui::{
     App, Bounds, Context, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseMoveEvent,
     MouseUpEvent, Pixels, Render, ScrollHandle, SharedString, Window, div, px, relative,
 };
-use tape_app::{AppShell, AppViewModel, LibraryViewQuery, TrackSortAttribute};
+use tape_app::{AppShell, AppViewModel, LibraryGroupBy, LibraryViewQuery, TrackSortAttribute};
 
 use crate::components::scrollbar::{ScrollbarDrag, new_scrollbar_drag};
 
@@ -409,6 +409,8 @@ impl Render for TapeRoot {
         // TODO(ui-maint): the root view still mixes command dispatch, transient UI state and
         // service-backed state. Push more of this into `tape-app` as view models/commands.
         let t = theme();
+        let is_album_view = self.view_model.group_by() == LibraryGroupBy::Album;
+        let is_album_detail = is_album_view && self.view_model.selected_album_index.is_some();
         div()
             .id("tape-root")
             .key_context(if self.is_search_modal_open {
@@ -478,7 +480,15 @@ impl Render for TapeRoot {
                                                     )
                                                 },
                                             )
-                                            .child(self.render_track_list(cx)),
+                                            .when(is_album_detail, |this| {
+                                                this.child(self.render_album_detail(cx))
+                                            })
+                                            .when(is_album_view && !is_album_detail, |this| {
+                                                this.child(self.render_album_grid(cx))
+                                            })
+                                            .when(!is_album_view, |this| {
+                                                this.child(self.render_track_list(cx))
+                                            }),
                                     )
                                     .when(self.is_tracklist_panel_open, |this| {
                                         this.child(self.render_tracklist_panel(cx))

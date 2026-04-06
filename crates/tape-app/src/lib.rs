@@ -1,11 +1,15 @@
 use std::collections::BTreeMap;
 use std::fmt;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use lofty::picture::PictureType;
+use lofty::prelude::TaggedFileExt;
+use lofty::read_from_path;
 use tape_catalog::{CatalogEngine, CatalogError};
-use tape_core::{DeviceId, Track, TrackId, TrackSource};
+use tape_core::{AlbumId, BlobId, DeviceId, Track, TrackId, TrackSource};
 use tape_playback::{
     PlaybackError, PlaybackEvent, PlaybackService, PlaybackSnapshot, PlaybackStatus,
 };
@@ -96,6 +100,22 @@ impl TrackSortAttribute {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AlbumSortAttribute {
+    Name,
+    #[default]
+    Artist,
+}
+
+impl AlbumSortAttribute {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::Artist => "Artist",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrackAvailability {
     ReadyLocal,
@@ -114,6 +134,15 @@ pub struct TrackRowViewModel {
     pub availability: TrackAvailability,
     pub is_selected: bool,
     pub is_current: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumViewModel {
+    pub album_id: Option<AlbumId>,
+    pub album_title: String,
+    pub artist_name: String,
+    pub artwork_path: Option<PathBuf>,
+    pub track_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,6 +178,10 @@ pub struct AppViewModel {
     pub library_query: LibraryViewQuery,
     pub selected_track_id: Option<TrackId>,
     pub tracks: Vec<TrackRowViewModel>,
+    pub albums: Vec<AlbumViewModel>,
+    pub album_sort_attribute: AlbumSortAttribute,
+    pub album_sort_ascending: bool,
+    pub selected_album_index: Option<usize>,
     pub tracklist: Vec<TracklistEntryViewModel>,
     pub player: PlayerViewModel,
     pub last_error: Option<String>,
@@ -193,6 +226,9 @@ enum AppCommand {
     SetSearchQuery(String),
     SetGroupBy(LibraryGroupBy),
     ToggleSort(TrackSortAttribute),
+    ToggleAlbumSort(AlbumSortAttribute),
+    ViewAlbum(usize),
+    BackFromAlbum,
     SelectTrack(TrackId),
     ActivateTrackFromView {
         track_id: TrackId,
@@ -215,6 +251,10 @@ struct ProjectionState {
     library_query: LibraryViewQuery,
     selected_track_id: Option<TrackId>,
     library_rows: Vec<TrackRowViewModel>,
+    album_rows: Vec<AlbumViewModel>,
+    album_sort_attribute: AlbumSortAttribute,
+    album_sort_ascending: bool,
+    selected_album_index: Option<usize>,
     track_lookup: BTreeMap<TrackId, TrackMetadata>,
     tracklist_plan: Option<TracklistPlan>,
     tracklist_preview: Vec<TracklistEntryViewModel>,
@@ -263,6 +303,7 @@ struct AppController {
     playback_events: broadcast::Receiver<PlaybackEvent>,
     commands: mpsc::UnboundedReceiver<AppCommand>,
     view: watch::Sender<AppViewModel>,
+    artwork_cache_dir: PathBuf,
     state: ProjectionState,
     last_published: AppViewModel,
 }
@@ -290,6 +331,7 @@ impl AppShell {
             playback_events,
             command_rx,
             view_tx,
+            artwork_cache_dir_for_db(&config.db_path),
         ))?;
 
         runtime.spawn(async move {
@@ -395,6 +437,18 @@ impl AppShell {
         self.send(AppCommand::RefreshLibrary)
     }
 
+    pub fn toggle_album_sort(&self, attribute: AlbumSortAttribute) -> Result<(), AppError> {
+        self.send(AppCommand::ToggleAlbumSort(attribute))
+    }
+
+    pub fn view_album(&self, index: usize) -> Result<(), AppError> {
+        self.send(AppCommand::ViewAlbum(index))
+    }
+
+    pub fn back_from_album(&self) -> Result<(), AppError> {
+        self.send(AppCommand::BackFromAlbum)
+    }
+
     fn send(&self, command: AppCommand) -> Result<(), AppError> {
         self.inner
             .commands
@@ -410,6 +464,7 @@ impl AppController {
         playback_events: broadcast::Receiver<PlaybackEvent>,
         commands: mpsc::UnboundedReceiver<AppCommand>,
         view: watch::Sender<AppViewModel>,
+        artwork_cache_dir: PathBuf,
     ) -> Result<Self, AppError> {
         let mut this = Self {
             catalog,
@@ -417,12 +472,15 @@ impl AppController {
             playback_events,
             commands,
             view,
+            artwork_cache_dir,
             state: ProjectionState {
                 library_query: LibraryViewQuery {
                     sort_attribute: TrackSortAttribute::Artist,
                     sort_ascending: true,
                     ..LibraryViewQuery::default()
                 },
+                album_sort_attribute: AlbumSortAttribute::Artist,
+                album_sort_ascending: true,
                 ..ProjectionState::default()
             },
             last_published: AppViewModel::default(),
@@ -430,6 +488,7 @@ impl AppController {
 
         this.refresh_playback_state().await?;
         this.refresh_library_rows().await?;
+        this.refresh_album_rows().await?;
         this.publish_if_changed();
         Ok(this)
     }
@@ -480,11 +539,34 @@ impl AppController {
         let result = match command {
             AppCommand::SetSearchQuery(query) => {
                 self.state.library_query.search_query = query;
-                self.refresh_library_rows().await
+                self.state.selected_album_index = None;
+                let r = self.refresh_library_rows().await;
+                let r2 = self.refresh_album_rows().await;
+                r.and(r2)
             }
             AppCommand::SetGroupBy(group_by) => {
                 self.state.library_query.group_by = group_by;
-                self.refresh_tracklist_preview().await
+                self.state.selected_album_index = None;
+                let r = self.refresh_album_rows().await;
+                let r2 = self.refresh_tracklist_preview().await;
+                r.and(r2)
+            }
+            AppCommand::ToggleAlbumSort(attribute) => {
+                if self.state.album_sort_attribute == attribute {
+                    self.state.album_sort_ascending = !self.state.album_sort_ascending;
+                } else {
+                    self.state.album_sort_attribute = attribute;
+                    self.state.album_sort_ascending = true;
+                }
+                self.refresh_album_rows().await
+            }
+            AppCommand::ViewAlbum(index) => {
+                self.state.selected_album_index = Some(index);
+                Ok(())
+            }
+            AppCommand::BackFromAlbum => {
+                self.state.selected_album_index = None;
+                Ok(())
             }
             AppCommand::ToggleSort(attribute) => {
                 if self.state.library_query.sort_attribute == attribute {
@@ -585,10 +667,12 @@ impl AppController {
                 }
                 Err(error) => Err(AppError::from(error)),
             },
-            AppCommand::RefreshLibrary => match self.refresh_library_rows().await {
-                Ok(()) => self.refresh_tracklist_preview().await,
-                Err(error) => Err(error),
-            },
+            AppCommand::RefreshLibrary => {
+                let r1 = self.refresh_library_rows().await;
+                let r2 = self.refresh_album_rows().await;
+                let r3 = self.refresh_tracklist_preview().await;
+                r1.and(r2).and(r3)
+            }
         };
 
         self.capture_result(result);
@@ -744,6 +828,99 @@ impl AppController {
         Ok(())
     }
 
+    async fn refresh_album_rows(&mut self) -> Result<(), AppError> {
+        let tracks = self
+            .catalog
+            .search_tracks(&self.state.library_query.search_query)
+            .await?;
+
+        // Group tracks by album key
+        let mut album_map: BTreeMap<String, (Option<AlbumId>, String, String, Track, usize)> =
+            BTreeMap::new();
+        for track in &tracks {
+            let key = track
+                .album_id
+                .as_ref()
+                .map(|id| id.0.clone())
+                .unwrap_or_else(|| track.album_title.as_deref().unwrap_or("-").to_lowercase());
+
+            let entry = album_map.entry(key).or_insert_with(|| {
+                (
+                    track.album_id.clone(),
+                    track.album_title.clone().unwrap_or_else(|| "-".to_owned()),
+                    track.artist_name.clone(),
+                    track.clone(),
+                    0,
+                )
+            });
+            entry.4 += 1;
+        }
+
+        let mut albums = Vec::with_capacity(album_map.len());
+        for (_key, (album_id, album_title, artist_name, track, track_count)) in album_map {
+            let artwork_path = self.resolve_artwork_for_track(&track).await?;
+            albums.push(AlbumViewModel {
+                album_id,
+                album_title,
+                artist_name,
+                artwork_path,
+                track_count,
+            });
+        }
+
+        sort_albums(
+            &mut albums,
+            self.state.album_sort_attribute,
+            self.state.album_sort_ascending,
+        );
+
+        self.state.album_rows = albums;
+        // Reset selected album if it's out of bounds
+        if let Some(idx) = self.state.selected_album_index {
+            if idx >= self.state.album_rows.len() {
+                self.state.selected_album_index = None;
+            }
+        }
+        Ok(())
+    }
+
+    async fn resolve_artwork_for_track(&self, track: &Track) -> Result<Option<PathBuf>, AppError> {
+        if let Some(blob_id) = &track.cover_art {
+            let linked_cover_path = self
+                .catalog
+                .store()
+                .read_blob_entry(blob_id)
+                .await?
+                .and_then(|entry| entry.local_path)
+                .filter(|path| path.exists());
+
+            if linked_cover_path.is_some() {
+                return Ok(linked_cover_path);
+            }
+        }
+
+        let audio_path = self.local_track_path(track).await?;
+        Ok(audio_path.and_then(|path| {
+            resolve_track_artwork_path(&track.blob_id, &path, &self.artwork_cache_dir)
+        }))
+    }
+
+    async fn local_track_path(&self, track: &Track) -> Result<Option<PathBuf>, AppError> {
+        let local_path = match &track.source {
+            TrackSource::LocalFile { path } => Some(path.clone()),
+            TrackSource::CachedBlob { .. }
+            | TrackSource::RemoteBlob { .. }
+            | TrackSource::Missing => self
+                .catalog
+                .store()
+                .read_blob_entry(&track.blob_id)
+                .await?
+                .and_then(|entry| entry.local_path),
+        };
+
+        Ok(local_path.filter(|path| path.exists()))
+    }
+
     async fn refresh_tracklist_preview(&mut self) -> Result<(), AppError> {
         let Some(plan) = &self.state.tracklist_plan else {
             self.state.tracklist_preview.clear();
@@ -806,17 +983,7 @@ impl AppController {
             return Ok(());
         };
 
-        let Some(blob_id) = track.cover_art else {
-            self.state.artwork_path = None;
-            return Ok(());
-        };
-
-        self.state.artwork_path = self
-            .catalog
-            .store()
-            .read_blob_entry(&blob_id)
-            .await?
-            .and_then(|entry| entry.local_path);
+        self.state.artwork_path = self.resolve_artwork_for_track(&track).await?;
         Ok(())
     }
 
@@ -973,6 +1140,10 @@ impl AppController {
                     row
                 })
                 .collect(),
+            albums: self.state.album_rows.clone(),
+            album_sort_attribute: self.state.album_sort_attribute,
+            album_sort_ascending: self.state.album_sort_ascending,
+            selected_album_index: self.state.selected_album_index,
             tracklist: self.state.tracklist_preview.clone(),
             player: PlayerViewModel {
                 track_id: self
@@ -1033,6 +1204,31 @@ impl From<PlaybackError> for AppError {
     fn from(error: PlaybackError) -> Self {
         Self::new(error.message)
     }
+}
+
+fn sort_albums(albums: &mut [AlbumViewModel], attribute: AlbumSortAttribute, ascending: bool) {
+    albums.sort_by(|a, b| {
+        let ordering = match attribute {
+            AlbumSortAttribute::Name => a
+                .album_title
+                .to_lowercase()
+                .cmp(&b.album_title.to_lowercase()),
+            AlbumSortAttribute::Artist => a
+                .artist_name
+                .to_lowercase()
+                .cmp(&b.artist_name.to_lowercase())
+                .then_with(|| {
+                    a.album_title
+                        .to_lowercase()
+                        .cmp(&b.album_title.to_lowercase())
+                }),
+        };
+        if ascending {
+            ordering
+        } else {
+            ordering.reverse()
+        }
+    });
 }
 
 fn sort_tracks(tracks: &mut [Track], attribute: TrackSortAttribute, ascending: bool) {
@@ -1294,10 +1490,90 @@ fn format_seconds(value_seconds: u64) -> String {
     format!("{minutes:02}:{seconds:02}")
 }
 
+fn artwork_cache_dir_for_db(db_path: &Path) -> PathBuf {
+    let stem = db_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or("catalog");
+    db_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!("{stem}.artwork"))
+}
+
+fn resolve_track_artwork_path(
+    track_blob_id: &BlobId,
+    audio_path: &Path,
+    artwork_cache_dir: &Path,
+) -> Option<PathBuf> {
+    resolve_embedded_artwork_path(track_blob_id, audio_path, artwork_cache_dir)
+        .or_else(|| find_sidecar_artwork_path(audio_path))
+}
+
+fn resolve_embedded_artwork_path(
+    track_blob_id: &BlobId,
+    audio_path: &Path,
+    artwork_cache_dir: &Path,
+) -> Option<PathBuf> {
+    let tagged_file = read_from_path(audio_path).ok()?;
+    let tag = tagged_file
+        .primary_tag()
+        .or_else(|| tagged_file.first_tag())?;
+    let picture = tag
+        .get_picture_type(PictureType::CoverFront)
+        .or_else(|| tag.pictures().first())?;
+    let extension = picture
+        .mime_type()
+        .and_then(|mime_type| mime_type.ext())
+        .unwrap_or("img");
+
+    fs::create_dir_all(artwork_cache_dir).ok()?;
+
+    let cache_key = track_blob_id
+        .0
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .collect::<String>();
+    let cached_path = artwork_cache_dir.join(format!("{cache_key}.{extension}"));
+
+    if cached_path.exists() {
+        return Some(cached_path);
+    }
+
+    fs::write(&cached_path, picture.data()).ok()?;
+    Some(cached_path)
+}
+
+fn find_sidecar_artwork_path(audio_path: &Path) -> Option<PathBuf> {
+    let parent = audio_path.parent()?;
+    let candidates = ["folder", "cover", "front"];
+
+    for entry in fs::read_dir(parent).ok()? {
+        let entry = entry.ok()?;
+        if !entry.file_type().ok()?.is_file() {
+            continue;
+        }
+
+        let path = entry.path();
+        let stem = path.file_stem()?.to_str()?.to_ascii_lowercase();
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+
+        if candidates.contains(&stem.as_str())
+            && matches!(extension.as_str(), "jpg" | "jpeg" | "png")
+        {
+            return Some(path);
+        }
+    }
+
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tape_core::{ArtistId, BlobId, TrackSource};
+    use tempfile::tempdir;
 
     fn test_track(
         id: &str,
@@ -1440,5 +1716,17 @@ mod tests {
         assert!(ids.contains(&TrackId::from("a")));
         assert!(ids.contains(&TrackId::from("b")));
         assert!(ids.contains(&TrackId::from("c")));
+    }
+
+    #[test]
+    fn sidecar_artwork_lookup_is_case_insensitive() {
+        let directory = tempdir().unwrap();
+        let audio_path = directory.path().join("track.mp3");
+        let artwork_path = directory.path().join("Cover.JPEG");
+
+        fs::write(&audio_path, b"not-a-real-audio-file").unwrap();
+        fs::write(&artwork_path, b"not-a-real-image-file").unwrap();
+
+        assert_eq!(find_sidecar_artwork_path(&audio_path), Some(artwork_path));
     }
 }

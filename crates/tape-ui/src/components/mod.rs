@@ -1,3 +1,5 @@
+mod album_detail;
+mod album_grid;
 mod buttons;
 mod content;
 mod panels;

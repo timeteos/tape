@@ -6461,12 +6461,14 @@ dependencies = [
 name = "tape-app"
 version = "0.1.0"
 dependencies = [
+ "lofty",
  "rand 0.10.0",
  "tape-catalog",
  "tape-core",
  "tape-playback",
  "tape-replication",
  "tape-store",
+ "tempfile",
  "tokio",
 ]
 

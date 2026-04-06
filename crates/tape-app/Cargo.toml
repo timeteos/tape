@@ -4,6 +4,7 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+lofty.workspace = true
 rand.workspace = true
 tape-catalog = { path = "../tape-catalog" }
 tape-core = { path = "../tape-core" }
@@ -11,3 +12,6 @@ tape-playback = { path = "../tape-playback" }
 tape-replication = { path = "../tape-replication" }
 tape-store = { path = "../tape-store" }
 tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
