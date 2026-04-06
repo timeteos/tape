@@ -108,14 +108,20 @@ impl TapeRoot {
             .child(artwork_element)
             .child(album_info);
 
-        // -- Track list: filter tracks belonging to this album --
+        // -- Track list: filter tracks belonging to this album, sorted by disc/track number --
         let album_title = album.album_title.clone();
-        let album_tracks: Vec<_> = self
+        let mut album_tracks: Vec<_> = self
             .view_model
             .tracks
             .iter()
             .filter(|track| track.album == album_title)
             .collect();
+        album_tracks.sort_by(|a, b| {
+            a.disc_number
+                .unwrap_or(1)
+                .cmp(&b.disc_number.unwrap_or(1))
+                .then_with(|| a.track_number.cmp(&b.track_number))
+        });
 
         let track_rows =
             div()

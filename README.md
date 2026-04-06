@@ -34,6 +34,8 @@ Exemples de tags :
 - `♧ promenade au parc`
 - `🥦brocolis`
 
+**problème des tags** : si on introduit une relation d'ordre sur les morceaux dans un tag, impossible d'en avoir une sur une union/intersection de tags
+
 ## Architecture
 
 Chaque appareil exécute un unique binaire final qui embarque trois composants :
@@ -52,7 +54,6 @@ tape/
   Cargo.toml
   apps/
     tape/
-    tape-catalog-cli/
   crates/
     tape-app/
     tape-catalog/
@@ -82,18 +83,6 @@ Il n'y a pas de communication HTTP locale entre ces composants. Ils vivent dans 
 - le binaire ouvre maintenant une vraie fenêtre native ;
 - il utilise maintenant `GPUI` comme toolkit de rendu ;
 - il sait ouvrir la base locale, lister les morceaux, ouvrir un modal de recherche et piloter `play/pause` sur le player réel.
-
-### `apps/tape-catalog-cli`
-
-Petit projet séparé, non inclus dans l'exécutable final.
-
-Il sert à :
-- importer des morceaux ;
-- inspecter le catalogue ;
-- manipuler les tags ;
-- tester la persistance ;
-- tester la réplication et les opérations métier avant l'UI.
-- tester le player local sans UI, avec un backend audio réel par défaut.
 
 ### `tape-app`
 
@@ -181,21 +170,7 @@ Pour Tape, cela veut dire que `tape-playback` devra probablement être découpé
 
 ### `tape-ui`
 
-La UI desktop est maintenant réécrite sur `GPUI`.
-
-État actuel :
-- fenêtre native ouverte par `GPUI` ;
-- header de contenu avec tags, groupement et recherche ;
-- modal de recherche centré ;
-- liste des morceaux du catalogue local ;
-- lecture au clic avec construction d'une tracklist depuis la vue courante quand elle est vide ;
-- top panel de lecture avec `previous`, `play/pause`, `next`, progression scrubable à la souris, shuffle/repeat et ouverture du panneau queue ;
-- panneau tracklist branché sur la file applicative réelle ;
-- le panneau tracklist affiche seulement une fenêtre limitée ;
-- à l'ouverture, cette fenêtre place le morceau courant en haut une seule fois ;
-- le panneau tracklist peut être vidé explicitement ;
-- panneau tags encore placeholder.
-- dette technique actuelle : le code UI reste encore trop concentré dans un seul fichier, avec un input de recherche maison, aucune virtualisation de liste et aucune vraie couche de thème.
+La UI desktop sur `GPUI`.
 
 ### `tape-store`
 
@@ -225,55 +200,15 @@ Le protocole actuel est volontairement simple. À terme, la couche devra probabl
 - transfert de blobs ;
 - politique locale de téléchargement.
 
-### `tape-ui`
-
-L'interface graphique vient maintenant après le CLI, avec une première fenêtre native simple en `GPUI`.
-
-État actuel :
-- la crate ouvre une fenêtre native avec `GPUI` ;
-- elle liste les morceaux du catalogue local ;
-- elle permet de sélectionner un morceau puis de lancer `play/pause` ;
-- elle affiche l'état courant du player et la piste en cours ;
-- elle expose déjà le header de contenu, les panneaux latéraux placeholders et le modal de recherche.
-
-## Décisions de départ
-
-- Tags uniquement, pas de playlist comme primitive métier.
-- Un unique exécutable final par appareil.
-- Le catalog node, le player et la UI vivent dans le même process.
-- La réplication réseau a lieu entre appareils, pas entre composants locaux.
-- Modèle de merge dès le début.
-- Les changements synchronisés sont des opérations, pas de simples remplacements d'objets complets.
-- Les règles de merge dépendent du type de donnée :
-  - tags : ensemble répliqué ;
-  - compteurs d'écoute : compteurs par device ;
-  - champs éditables : politique explicite de conflit ;
-  - état purement local : non synchronisé.
-- CLI avant UI.
-- Réutiliser des bibliothèques et protocoles existants dès que cela réduit le risque.
-
-## Priorité actuelle
-
-Le socle catalogue + réplication + blobs + player est déjà en place.
-
-La priorité a donc changé :
-1. enrichir la base UI `GPUI` : navigation plus solide, import local, tags, vues de sync et downloads ;
-2. raffiner `tape-app` pour éviter que la UI pilote trop directement les services ;
-   ce point est maintenant partiellement traité avec un snapshot observable et des commandes non bloquantes, mais le découpage interne reste à faire.
-3. raffiner ensuite le player : volume, queue enrichie, contrôles système, pipeline audio plus fin ;
-4. améliorer la sync : réveil entre pairs, file de téléchargements, tests réseau déterministes.
 
 ## TODO
 
 - Raffiner la base `GPUI` actuelle : input texte plus complet, modaux plus riches, virtualisation de listes si nécessaire, et surfaces additionnelles pour import/tags/sync/download.
-- Déplacer plus de logique de présentation dans `tape-app` pour éviter que `tape-ui` fasse trop de coordination locale elle-même.
 - Enrichir la référence de vue envoyée à `tape-app` quand les vrais filtres tags arriveront, pour que la dérivation de tracklist reste correcte même avec chargement partiel.
-- Découper `tape-ui` en sous-modules stables : `window_header`, `player_bar`, `library_view`, `search_modal`, `theme`, `icons`.
 - Remplacer le polling de `sync watch` par un vrai mécanisme de réveil entre nœuds. Le bon modèle visé reste probablement `notify/wakeup + pull`, pas du push aveugle d'opérations.
 - Remplacer le transport TCP JSON actuel par une couche mieux structurée dès que le protocole cesse d'être expérimental. Le format actuel est acceptable pour valider la réplication, pas comme point final.
 - Ajouter une vraie file de transferts de blobs : priorités, reprise après interruption, limite de bande passante, état détaillé par téléchargement.
 - Ajouter des tests réseau déterministes avec `turmoil` pour couvrir partitions, reconnexions, doublons et réordonnancement.
-- Définir un vrai moteur de scan incrémental avec surveillance locale des dossiers. Le repo d'inspiration suggère `notify` pour ça.
 - Découper davantage le player actuel en couches plus nettes : décodage média, pipeline audio, devices de sortie, contrôleurs système, queue et session.
 - Évaluer explicitement les crates externes suivantes pour les prochaines phases :
   - décodage audio et backend plus fin : `symphonia`

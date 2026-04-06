@@ -131,6 +131,8 @@ pub struct TrackRowViewModel {
     pub album: String,
     pub artist: String,
     pub duration_label: String,
+    pub disc_number: Option<u32>,
+    pub track_number: Option<u32>,
     pub availability: TrackAvailability,
     pub is_selected: bool,
     pub is_current: bool,
@@ -814,6 +816,8 @@ impl AppController {
                 title: track.title,
                 album: track.album_title.unwrap_or_else(|| "-".to_owned()),
                 artist: track.artist_name,
+                disc_number: track.disc_number,
+                track_number: track.track_number,
                 duration_label: track
                     .duration_seconds
                     .map(|value| format_seconds(u64::from(value)))
