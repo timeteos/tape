@@ -1,5 +1,12 @@
+#![feature(slice_shift)]
+#![feature(vec_try_remove)]
+
+mod tracklist;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+
+// use crate::tracklist::Track;
 
 use serde::{Deserialize, Serialize};
 

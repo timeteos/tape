@@ -216,3 +216,12 @@ Le protocole actuel est volontairement simple. À terme, la couche devra probabl
   - resampling : `rubato`
   - surveillance filesystem : `notify`
   - checkpoints binaires légers hors base si nécessaire : `postcard`
+
+
+- tracklist
+- tags
+- import media modal
+- looks
+- media control button support
+- casting support (AirPlay, ChromeCast)
+- search (using SQLite fulltext search)
