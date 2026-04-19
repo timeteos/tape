@@ -12,6 +12,9 @@ use crate::theme::theme;
 impl TapeRoot {
     pub(crate) fn render_top_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
+        let Some(player) = self.player_view.as_ref() else {
+            return div().into_any_element();
+        };
 
         let Some(title) = self.current_track_title() else {
             return div().into_any_element();
@@ -23,9 +26,9 @@ impl TapeRoot {
 
         let progress = self.progress_ratio();
 
-        let duration_ms = self.view_model.player.duration_ms;
+        let duration_ms = player.duration_ms;
 
-        let play_icon = match self.view_model.player.status {
+        let play_icon = match player.status {
             PlaybackStatus::Playing => Icon::PlayerPause,
             PlaybackStatus::Paused | PlaybackStatus::Stopped => Icon::PlayerPlay,
         };
@@ -41,7 +44,7 @@ impl TapeRoot {
             .flex()
             .items_center()
             .gap_3()
-            .child(match &self.view_model.player.artwork_path {
+            .child(match &player.artwork_path {
                 Some(path) => div()
                     .w(px(56.))
                     .h_full()
@@ -117,7 +120,7 @@ impl TapeRoot {
                     .child(Self::icon_button(
                         "play-pause",
                         play_icon,
-                        matches!(self.view_model.player.status, PlaybackStatus::Playing),
+                        matches!(player.status, PlaybackStatus::Playing),
                         cx.listener(|this, _, _, cx| {
                             this.toggle_playback();
                             cx.notify();

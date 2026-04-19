@@ -1,14 +1,25 @@
 use gpui::prelude::*;
 use gpui::{Context, ObjectFit, div, img, px};
-use tape_app::AlbumSortAttribute;
+use tape_app::{AlbumData, AlbumSortAttribute, LibraryData};
 
 use crate::components::scrollbar::render_scrollbar;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
 impl TapeRoot {
+    fn album_data(&self) -> Option<&AlbumData> {
+        match &self.library_view.data {
+            LibraryData::Album(data) => Some(data),
+            _ => None,
+        }
+    }
+
     pub(crate) fn render_album_sort_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
+        let (sort_attribute, sort_ascending) = match self.album_data() {
+            Some(data) => (data.sort_attribute, data.sort_ascending),
+            None => (AlbumSortAttribute::Artist, true),
+        };
 
         div()
             .w_full()
@@ -23,12 +34,8 @@ impl TapeRoot {
                     .into_iter()
                     .enumerate()
                     .map(|(index, attribute)| {
-                        let suffix = if self.view_model.album_sort_attribute == attribute {
-                            if self.view_model.album_sort_ascending {
-                                " ↑"
-                            } else {
-                                " ↓"
-                            }
+                        let suffix = if sort_attribute == attribute {
+                            if sort_ascending { " ↑" } else { " ↓" }
                         } else {
                             ""
                         };
@@ -146,8 +153,11 @@ impl TapeRoot {
 
     pub(crate) fn render_album_grid(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
+        let Some(album_data) = self.album_data() else {
+            return div().into_any_element();
+        };
 
-        if self.view_model.albums.is_empty() {
+        if album_data.rows.is_empty() {
             return div()
                 .flex_1()
                 .flex()
@@ -170,7 +180,7 @@ impl TapeRoot {
                 div()
                     .text_sm()
                     .text_color(t.text_muted)
-                    .child(format!("{} albums", self.view_model.albums.len())),
+                    .child(format!("{} albums", album_data.total_count)),
             )
             .child(self.render_album_sort_header(cx))
             .child(
@@ -186,9 +196,9 @@ impl TapeRoot {
                             .track_scroll(&self.scroll_handle)
                             .child(
                                 div().w_full().p_3().flex().flex_wrap().gap_3().children(
-                                    self.view_model.albums.iter().enumerate().map(
-                                        |(index, album)| self.render_album_card(index, album, cx),
-                                    ),
+                                    album_data.rows.iter().enumerate().map(|(index, album)| {
+                                        self.render_album_card(index, album, cx)
+                                    }),
                                 ),
                             ),
                     )

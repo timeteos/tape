@@ -218,6 +218,12 @@ Le protocole actuel est volontairement simple. À terme, la couche devra probabl
   - checkpoints binaires légers hors base si nécessaire : `postcard`
 
 
+# ui
+
+
+
+## app
+
 - ✅ tracklist
 - ❌ tags (new tag, add tag to track, etc)
 - ❌ import media modal

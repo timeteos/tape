@@ -58,6 +58,7 @@ Inspirations concrètes retenues du repo observé :
 - elle affiche un header de contenu avec tags, groupement et recherche ;
 - elle ouvre un modal de recherche centré ;
 - elle liste les morceaux présents dans le catalogue local ;
+- elle consomme maintenant des subscriptions séparées par surface (`player`, `library`, `tracklist`, `search`, `status`) au lieu d'un snapshot applicatif unique ;
 - elle lance la lecture au clic avec une logique de tracklist dérivée de la vue courante ;
 - si une tracklist existe déjà, le clic change le morceau courant sans la réécrire ;
 - le panneau tracklist ne reçoit qu'une fenêtre limitée de cette file ;
@@ -78,11 +79,11 @@ TODO proche :
 Dette technique actuelle :
 - la crate est encore très concentrée dans `src/lib.rs` ;
 - le root view mélange encore chrome de fenêtre, player bar, liste de bibliothèque et modal de recherche ;
-- la vue dépend maintenant d'un snapshot applicatif observable, mais ce wiring reste encore local au root view ;
+- le wiring des subscriptions par surface vit encore au root view au lieu d'être encapsulé dans une couche dédiée ;
 - la recherche repose encore sur un input texte manuel ;
 - la liste de morceaux n'est pas virtualisée ;
 - le scrub player reste encore codé en dur dans le root view au lieu d'un composant dédié ;
-- la logique de clic sur morceau dépend encore d'une vue de référence simple (`LibraryViewQuery`) qu'il faudra enrichir quand les vrais filtres tags arriveront ;
+- la logique de clic sur morceau dépend encore d'un état de bibliothèque simplifié qu'il faudra enrichir quand les vrais filtres tags arriveront ;
 - la couche de style reste codée en dur dans les vues ;
 - les assets SVG demandent encore un redémarrage de l'app pour être repris proprement.
 

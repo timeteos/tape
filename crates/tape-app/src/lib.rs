@@ -1,6 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -152,6 +153,109 @@ pub struct AlbumViewModel {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistViewModel {
+    pub artist_id: tape_core::ArtistId,
+    pub artist_name: String,
+    pub album_count: usize,
+    pub track_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    Track { selected: bool },
+    Album { selected: bool },
+    Artist { selected: bool },
+}
+
+impl Group {
+    pub fn selected(self) -> bool {
+        match self {
+            Self::Track { selected } | Self::Album { selected } | Self::Artist { selected } => {
+                selected
+            }
+        }
+    }
+
+    pub fn kind(self) -> LibraryGroupBy {
+        match self {
+            Self::Track { .. } => LibraryGroupBy::Track,
+            Self::Album { .. } => LibraryGroupBy::Album,
+            Self::Artist { .. } => LibraryGroupBy::Artist,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryHeaderViewModel {
+    pub groups: [Group; 3],
+}
+
+impl Default for LibraryHeaderViewModel {
+    fn default() -> Self {
+        Self {
+            groups: [
+                Group::Track { selected: true },
+                Group::Album { selected: false },
+                Group::Artist { selected: false },
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TrackData {
+    pub total_count: usize,
+    pub visible_range: Range<usize>,
+    pub rows: Vec<TrackRowViewModel>,
+    pub sort_attribute: TrackSortAttribute,
+    pub sort_ascending: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AlbumData {
+    pub total_count: usize,
+    pub visible_range: Range<usize>,
+    pub rows: Vec<AlbumViewModel>,
+    pub sort_attribute: AlbumSortAttribute,
+    pub sort_ascending: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AlbumDetailViewModel {
+    pub album_index: usize,
+    pub album: Option<AlbumViewModel>,
+    pub tracks: Vec<TrackRowViewModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ArtistData {
+    pub total_count: usize,
+    pub visible_range: Range<usize>,
+    pub rows: Vec<ArtistViewModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LibraryData {
+    Track(TrackData),
+    Album(AlbumData),
+    AlbumDetail(AlbumDetailViewModel),
+    Artist(ArtistData),
+}
+
+impl Default for LibraryData {
+    fn default() -> Self {
+        Self::Track(TrackData::default())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LibraryViewModel {
+    pub header: LibraryHeaderViewModel,
+    pub selected_track_id: Option<TrackId>,
+    pub data: LibraryData,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TracklistEntryKind {
     Current,
     History,
@@ -172,6 +276,13 @@ impl TracklistEntryViewModel {
     pub fn is_current(&self) -> bool {
         self.kind == TracklistEntryKind::Current
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TracklistViewModel {
+    pub total_count: usize,
+    pub visible_range: Range<usize>,
+    pub rows: Vec<TracklistEntryViewModel>,
 }
 
 const TRACKLIST_PREVIEW_LEN: usize = 64;
@@ -198,39 +309,26 @@ impl PlayerViewModel {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct AppViewModel {
-    pub library_query: LibraryViewQuery,
-    pub selected_track_id: Option<TrackId>,
-    pub tracks: Vec<TrackRowViewModel>,
-    pub albums: Vec<AlbumViewModel>,
-    pub album_sort_attribute: AlbumSortAttribute,
-    pub album_sort_ascending: bool,
-    pub selected_album_index: Option<usize>,
-    pub tracklist: Vec<TracklistEntryViewModel>,
-    pub player: PlayerViewModel,
+pub struct SearchBarViewModel {
+    pub query: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TagsViewModel {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StatusViewModel {
     pub last_error: Option<String>,
 }
 
-impl AppViewModel {
-    pub fn track_count(&self) -> usize {
-        self.tracks.len()
-    }
-
-    pub fn search_query(&self) -> &str {
-        &self.library_query.search_query
-    }
-
-    pub fn group_by(&self) -> LibraryGroupBy {
-        self.library_query.group_by
-    }
-
-    pub fn sort_attribute(&self) -> TrackSortAttribute {
-        self.library_query.sort_attribute
-    }
-
-    pub fn sort_ascending(&self) -> bool {
-        self.library_query.sort_ascending
-    }
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AppViewModel {
+    pub player: Option<PlayerViewModel>,
+    pub library: LibraryViewModel,
+    pub tracklist: TracklistViewModel,
+    pub search: SearchBarViewModel,
+    pub tags: TagsViewModel,
+    pub status: StatusViewModel,
 }
 
 #[derive(Clone)]
@@ -242,7 +340,12 @@ struct AppShellInner {
     config: AppShellConfig,
     _runtime: Runtime,
     commands: mpsc::UnboundedSender<AppCommand>,
-    view: watch::Receiver<AppViewModel>,
+    player_view: watch::Receiver<Option<PlayerViewModel>>,
+    library_view: watch::Receiver<LibraryViewModel>,
+    tracklist_view: watch::Receiver<TracklistViewModel>,
+    search_view: watch::Receiver<SearchBarViewModel>,
+    tags_view: watch::Receiver<TagsViewModel>,
+    status_view: watch::Receiver<StatusViewModel>,
 }
 
 #[derive(Debug)]
@@ -254,11 +357,7 @@ enum AppCommand {
     ViewAlbum(usize),
     BackFromAlbum,
     SelectTrack(TrackId),
-    ActivateTrackFromView {
-        track_id: TrackId,
-        view: LibraryViewQuery,
-        shuffling: bool,
-    },
+    ActivateTrackFromView { track_id: TrackId, shuffling: bool },
     ActivateTracklistEntry(TrackListPosition),
     PlayTrack(TrackId),
     TogglePlayback,
@@ -277,6 +376,7 @@ struct ProjectionState {
     selected_track_id: Option<TrackId>,
     library_rows: Vec<TrackRowViewModel>,
     album_rows: Vec<AlbumViewModel>,
+    artist_rows: Vec<ArtistViewModel>,
     album_sort_attribute: AlbumSortAttribute,
     album_sort_ascending: bool,
     selected_album_index: Option<usize>,
@@ -322,10 +422,91 @@ struct AppController {
     playback: Arc<PlaybackService<CatalogEngine<LibsqlStore>>>,
     playback_events: broadcast::Receiver<PlaybackEvent>,
     commands: mpsc::UnboundedReceiver<AppCommand>,
-    view: watch::Sender<AppViewModel>,
+    player_view: watch::Sender<Option<PlayerViewModel>>,
+    library_view: watch::Sender<LibraryViewModel>,
+    tracklist_view: watch::Sender<TracklistViewModel>,
+    search_view: watch::Sender<SearchBarViewModel>,
+    tags_view: watch::Sender<TagsViewModel>,
+    status_view: watch::Sender<StatusViewModel>,
     artwork_cache_dir: PathBuf,
     state: ProjectionState,
-    last_published: AppViewModel,
+    last_player_view: Option<PlayerViewModel>,
+    last_library_view: LibraryViewModel,
+    last_tracklist_view: TracklistViewModel,
+    last_search_view: SearchBarViewModel,
+    last_tags_view: TagsViewModel,
+    last_status_view: StatusViewModel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct DirtyViews {
+    player: bool,
+    library: bool,
+    tracklist: bool,
+    search: bool,
+    tags: bool,
+    status: bool,
+}
+
+impl DirtyViews {
+    fn all() -> Self {
+        Self {
+            player: true,
+            library: true,
+            tracklist: true,
+            search: true,
+            tags: true,
+            status: true,
+        }
+    }
+
+    fn player() -> Self {
+        Self {
+            player: true,
+            ..Self::default()
+        }
+    }
+
+    fn library() -> Self {
+        Self {
+            library: true,
+            ..Self::default()
+        }
+    }
+
+    fn tracklist() -> Self {
+        Self {
+            tracklist: true,
+            ..Self::default()
+        }
+    }
+
+    fn status() -> Self {
+        Self {
+            status: true,
+            ..Self::default()
+        }
+    }
+
+    fn with_library(mut self) -> Self {
+        self.library = true;
+        self
+    }
+
+    fn with_tracklist(mut self) -> Self {
+        self.tracklist = true;
+        self
+    }
+
+    fn with_search(mut self) -> Self {
+        self.search = true;
+        self
+    }
+
+    fn with_status(mut self) -> Self {
+        self.status = true;
+        self
+    }
 }
 
 impl AppShell {
@@ -343,14 +524,24 @@ impl AppShell {
         let playback_events = playback.subscribe_events();
 
         let (commands, command_rx) = mpsc::unbounded_channel();
-        let (view_tx, view_rx) = watch::channel(AppViewModel::default());
+        let (player_view_tx, player_view_rx) = watch::channel(None);
+        let (library_view_tx, library_view_rx) = watch::channel(LibraryViewModel::default());
+        let (tracklist_view_tx, tracklist_view_rx) = watch::channel(TracklistViewModel::default());
+        let (search_view_tx, search_view_rx) = watch::channel(SearchBarViewModel::default());
+        let (tags_view_tx, tags_view_rx) = watch::channel(TagsViewModel::default());
+        let (status_view_tx, status_view_rx) = watch::channel(StatusViewModel::default());
 
         let controller = runtime.block_on(AppController::bootstrap(
             catalog.clone(),
             playback.clone(),
             playback_events,
             command_rx,
-            view_tx,
+            player_view_tx,
+            library_view_tx,
+            tracklist_view_tx,
+            search_view_tx,
+            tags_view_tx,
+            status_view_tx,
             artwork_cache_dir_for_db(&config.db_path),
         ))?;
 
@@ -363,7 +554,12 @@ impl AppShell {
                 config,
                 _runtime: runtime,
                 commands,
-                view: view_rx,
+                player_view: player_view_rx,
+                library_view: library_view_rx,
+                tracklist_view: tracklist_view_rx,
+                search_view: search_view_rx,
+                tags_view: tags_view_rx,
+                status_view: status_view_rx,
             }),
         })
     }
@@ -381,11 +577,62 @@ impl AppShell {
     }
 
     pub fn view(&self) -> AppViewModel {
-        self.inner.view.borrow().clone()
+        AppViewModel {
+            player: self.player_view(),
+            library: self.library_view(),
+            tracklist: self.tracklist_view(),
+            search: self.search_view(),
+            tags: self.tags_view(),
+            status: self.status_view(),
+        }
     }
 
-    pub fn subscribe(&self) -> watch::Receiver<AppViewModel> {
-        self.inner.view.clone()
+    pub fn player_view(&self) -> Option<PlayerViewModel> {
+        self.inner.player_view.borrow().clone()
+    }
+
+    pub fn subscribe_player(&self) -> watch::Receiver<Option<PlayerViewModel>> {
+        self.inner.player_view.clone()
+    }
+
+    pub fn library_view(&self) -> LibraryViewModel {
+        self.inner.library_view.borrow().clone()
+    }
+
+    pub fn subscribe_library(&self) -> watch::Receiver<LibraryViewModel> {
+        self.inner.library_view.clone()
+    }
+
+    pub fn tracklist_view(&self) -> TracklistViewModel {
+        self.inner.tracklist_view.borrow().clone()
+    }
+
+    pub fn subscribe_tracklist(&self) -> watch::Receiver<TracklistViewModel> {
+        self.inner.tracklist_view.clone()
+    }
+
+    pub fn search_view(&self) -> SearchBarViewModel {
+        self.inner.search_view.borrow().clone()
+    }
+
+    pub fn subscribe_search(&self) -> watch::Receiver<SearchBarViewModel> {
+        self.inner.search_view.clone()
+    }
+
+    pub fn tags_view(&self) -> TagsViewModel {
+        self.inner.tags_view.borrow().clone()
+    }
+
+    pub fn subscribe_tags(&self) -> watch::Receiver<TagsViewModel> {
+        self.inner.tags_view.clone()
+    }
+
+    pub fn status_view(&self) -> StatusViewModel {
+        self.inner.status_view.borrow().clone()
+    }
+
+    pub fn subscribe_status(&self) -> watch::Receiver<StatusViewModel> {
+        self.inner.status_view.clone()
     }
 
     pub fn set_search_query(&self, query: impl Into<String>) -> Result<(), AppError> {
@@ -411,12 +658,10 @@ impl AppShell {
     pub fn activate_track_from_view(
         &self,
         track_id: impl Into<TrackId>,
-        view: LibraryViewQuery,
         shuffling: bool,
     ) -> Result<(), AppError> {
         self.send(AppCommand::ActivateTrackFromView {
             track_id: track_id.into(),
-            view,
             shuffling,
         })
     }
@@ -503,7 +748,12 @@ impl AppController {
         playback: Arc<PlaybackService<CatalogEngine<LibsqlStore>>>,
         playback_events: broadcast::Receiver<PlaybackEvent>,
         commands: mpsc::UnboundedReceiver<AppCommand>,
-        view: watch::Sender<AppViewModel>,
+        player_view: watch::Sender<Option<PlayerViewModel>>,
+        library_view: watch::Sender<LibraryViewModel>,
+        tracklist_view: watch::Sender<TracklistViewModel>,
+        search_view: watch::Sender<SearchBarViewModel>,
+        tags_view: watch::Sender<TagsViewModel>,
+        status_view: watch::Sender<StatusViewModel>,
         artwork_cache_dir: PathBuf,
     ) -> Result<Self, AppError> {
         let mut this = Self {
@@ -511,7 +761,12 @@ impl AppController {
             playback,
             playback_events,
             commands,
-            view,
+            player_view,
+            library_view,
+            tracklist_view,
+            search_view,
+            tags_view,
+            status_view,
             artwork_cache_dir,
             state: ProjectionState {
                 library_query: LibraryViewQuery {
@@ -523,13 +778,19 @@ impl AppController {
                 album_sort_ascending: true,
                 ..ProjectionState::default()
             },
-            last_published: AppViewModel::default(),
+            last_player_view: None,
+            last_library_view: LibraryViewModel::default(),
+            last_tracklist_view: TracklistViewModel::default(),
+            last_search_view: SearchBarViewModel::default(),
+            last_tags_view: TagsViewModel::default(),
+            last_status_view: StatusViewModel::default(),
         };
 
         this.refresh_playback_state().await?;
         this.refresh_library_rows().await?;
         this.refresh_album_rows().await?;
-        this.publish_if_changed();
+        this.refresh_artist_rows().await?;
+        this.publish_if_changed(DirtyViews::all());
         Ok(this)
     }
 
@@ -546,50 +807,70 @@ impl AppController {
                     let Some(command) = command else {
                         break;
                     };
-                    self.handle_command(command).await;
+                    let dirty = self.handle_command(command).await;
+                    self.publish_if_changed(dirty);
                 }
                 _ = playback_tick.tick() => {
+                    let before = self.library_selection_signature();
                     let result = self.refresh_playback_state().await;
-                    self.capture_result(result);
+                    let mut dirty = DirtyViews::player();
+                    if self.library_selection_signature() != before {
+                        dirty = dirty.with_library();
+                    }
+                    if self.capture_result(result) {
+                        dirty = dirty.with_status();
+                    }
+                    self.publish_if_changed(dirty);
                 }
                 event = self.playback_events.recv() => {
                     match event {
                         Ok(event) => {
-                            let result = self.handle_playback_event(event).await;
-                            self.capture_result(result);
+                            let dirty = self.handle_playback_event(event).await;
+                            self.publish_if_changed(dirty);
                         }
                         Err(broadcast::error::RecvError::Lagged(_)) => {
+                            let before = self.library_selection_signature();
                             let result = self.refresh_playback_state().await;
-                            self.capture_result(result);
+                            let mut dirty = DirtyViews::player();
+                            if self.library_selection_signature() != before {
+                                dirty = dirty.with_library();
+                            }
+                            if self.capture_result(result) {
+                                dirty = dirty.with_status();
+                            }
+                            self.publish_if_changed(dirty);
                         }
                         Err(broadcast::error::RecvError::Closed) => break,
                     }
                 }
                 _ = library_tick.tick() => {
-                    let result = self.refresh_library_rows().await;
-                    self.capture_result(result);
+                    let result = self.refresh_active_library_projection().await;
+                    let mut dirty = DirtyViews::library();
+                    if self.capture_result(result) {
+                        dirty = dirty.with_status();
+                    }
+                    self.publish_if_changed(dirty);
                 }
             }
-
-            self.publish_if_changed();
         }
     }
 
-    async fn handle_command(&mut self, command: AppCommand) {
-        let result = match command {
+    async fn handle_command(&mut self, command: AppCommand) -> DirtyViews {
+        let (result, mut dirty) = match command {
             AppCommand::SetSearchQuery(query) => {
                 self.state.library_query.search_query = query;
                 self.state.selected_album_index = None;
                 let r = self.refresh_library_rows().await;
                 let r2 = self.refresh_album_rows().await;
-                r.and(r2)
+                let r3 = self.refresh_artist_rows().await;
+                (r.and(r2).and(r3), DirtyViews::library().with_search())
             }
             AppCommand::SetGroupBy(group_by) => {
                 self.state.library_query.group_by = group_by;
                 self.state.selected_album_index = None;
                 let r = self.refresh_album_rows().await;
-                let r2 = self.refresh_tracklist_preview().await;
-                r.and(r2)
+                let r2 = self.refresh_artist_rows().await;
+                (r.and(r2), DirtyViews::library())
             }
             AppCommand::ToggleAlbumSort(attribute) => {
                 if self.state.album_sort_attribute == attribute {
@@ -598,15 +879,15 @@ impl AppController {
                     self.state.album_sort_attribute = attribute;
                     self.state.album_sort_ascending = true;
                 }
-                self.refresh_album_rows().await
+                (self.refresh_album_rows().await, DirtyViews::library())
             }
             AppCommand::ViewAlbum(index) => {
                 self.state.selected_album_index = Some(index);
-                Ok(())
+                (Ok(()), DirtyViews::library())
             }
             AppCommand::BackFromAlbum => {
                 self.state.selected_album_index = None;
-                Ok(())
+                (Ok(()), DirtyViews::library())
             }
             AppCommand::ToggleSort(attribute) => {
                 if self.state.library_query.sort_attribute == attribute {
@@ -616,26 +897,26 @@ impl AppController {
                     self.state.library_query.sort_attribute = attribute;
                     self.state.library_query.sort_ascending = true;
                 }
-                self.refresh_library_rows().await
+                (self.refresh_library_rows().await, DirtyViews::library())
             }
             AppCommand::SelectTrack(track_id) => {
                 self.state.selected_track_id = Some(track_id);
-                Ok(())
+                (Ok(()), DirtyViews::library())
             }
             AppCommand::ActivateTrackFromView {
                 track_id,
-                view,
                 shuffling,
-            } => {
-                self.activate_track_from_view(track_id, view, shuffling)
-                    .await
-            }
-            AppCommand::ActivateTracklistEntry(position) => {
-                self.activate_tracklist_entry(position).await
-            }
+            } => (
+                self.activate_track_from_view(track_id, shuffling).await,
+                DirtyViews::player().with_library().with_tracklist(),
+            ),
+            AppCommand::ActivateTracklistEntry(position) => (
+                self.activate_tracklist_entry(position).await,
+                DirtyViews::player().with_library().with_tracklist(),
+            ),
             AppCommand::PlayTrack(track_id) => {
                 self.state.selected_track_id = Some(track_id.clone());
-                match self.playback.play_track(track_id).await {
+                let result = match self.playback.play_track(track_id).await {
                     Ok(snapshot) => {
                         self.state.playback_snapshot = snapshot;
                         self.sync_selection_to_playback();
@@ -645,96 +926,118 @@ impl AppController {
                         }
                     }
                     Err(error) => Err(AppError::from(error)),
-                }
+                };
+                (result, DirtyViews::player().with_library().with_tracklist())
             }
-            AppCommand::TogglePlayback => match self.toggle_playback().await {
-                Ok(snapshot) => {
-                    self.state.playback_snapshot = snapshot;
-                    self.sync_selection_to_playback();
-                    match self.refresh_artwork_path().await {
-                        Ok(()) => self.refresh_tracklist_preview().await,
-                        Err(error) => Err(error),
+            AppCommand::TogglePlayback => {
+                let result = match self.toggle_playback().await {
+                    Ok(snapshot) => {
+                        self.state.playback_snapshot = snapshot;
+                        self.sync_selection_to_playback();
+                        self.refresh_artwork_path().await
                     }
-                }
-                Err(error) => Err(error),
-            },
-            AppCommand::SnapTracklistToCurrent => self.snap_tracklist_to_current().await,
+                    Err(error) => Err(error),
+                };
+                (result, DirtyViews::player())
+            }
+            AppCommand::SnapTracklistToCurrent => (
+                self.snap_tracklist_to_current().await,
+                DirtyViews::tracklist(),
+            ),
             AppCommand::ClearTracklist => {
                 self.state.tracklist = None;
                 self.state.tracklist_preview_start = 0;
                 self.state.tracklist_preview.clear();
-                Ok(())
+                (Ok(()), DirtyViews::tracklist())
             }
-            AppCommand::Previous => self.previous_track().await,
-            AppCommand::Seek(position_ms) => match self.playback.seek(position_ms).await {
-                Ok(snapshot) => {
-                    self.state.playback_snapshot = snapshot;
-                    match self.refresh_artwork_path().await {
-                        Ok(()) => self.refresh_tracklist_preview().await,
-                        Err(error) => Err(error),
-                    }
-                }
-                Err(error) => Err(AppError::from(error)),
-            },
-            AppCommand::Skip => match self.advance_tracklist_cursor().await {
-                Ok(Some(next_track_id)) => match self.playback.play_track(next_track_id).await {
+            AppCommand::Previous => (
+                self.previous_track().await,
+                DirtyViews::player().with_library().with_tracklist(),
+            ),
+            AppCommand::Seek(position_ms) => {
+                let result = match self.playback.seek(position_ms).await {
                     Ok(snapshot) => {
                         self.state.playback_snapshot = snapshot;
-                        self.sync_selection_to_playback();
-                        match self.refresh_artwork_path().await {
-                            Ok(()) => self.refresh_tracklist_preview().await,
-                            Err(error) => Err(error),
-                        }
+                        self.refresh_artwork_path().await
                     }
                     Err(error) => Err(AppError::from(error)),
-                },
-                Ok(None) => match self.playback.skip().await {
+                };
+                (result, DirtyViews::player())
+            }
+            AppCommand::Skip => {
+                let result = match self.advance_tracklist_cursor().await {
+                    Ok(Some(next_track_id)) => {
+                        match self.playback.play_track(next_track_id).await {
+                            Ok(snapshot) => {
+                                self.state.playback_snapshot = snapshot;
+                                self.sync_selection_to_playback();
+                                match self.refresh_artwork_path().await {
+                                    Ok(()) => self.refresh_tracklist_preview().await,
+                                    Err(error) => Err(error),
+                                }
+                            }
+                            Err(error) => Err(AppError::from(error)),
+                        }
+                    }
+                    Ok(None) => match self.playback.skip().await {
+                        Ok(snapshot) => {
+                            self.state.playback_snapshot = snapshot;
+                            self.sync_selection_to_playback();
+                            self.refresh_artwork_path().await
+                        }
+                        Err(error) => Err(AppError::from(error)),
+                    },
+                    Err(error) => Err(error),
+                };
+                (result, DirtyViews::player().with_library().with_tracklist())
+            }
+            AppCommand::RestartCurrentTrack => {
+                let result = match self.playback.seek(0).await {
                     Ok(snapshot) => {
                         self.state.playback_snapshot = snapshot;
-                        self.sync_selection_to_playback();
-                        match self.refresh_artwork_path().await {
-                            Ok(()) => self.refresh_tracklist_preview().await,
-                            Err(error) => Err(error),
-                        }
+                        self.refresh_artwork_path().await
                     }
                     Err(error) => Err(AppError::from(error)),
-                },
-                Err(error) => Err(error),
-            },
-            AppCommand::RestartCurrentTrack => match self.playback.seek(0).await {
-                Ok(snapshot) => {
-                    self.state.playback_snapshot = snapshot;
-                    match self.refresh_artwork_path().await {
-                        Ok(()) => self.refresh_tracklist_preview().await,
-                        Err(error) => Err(error),
-                    }
-                }
-                Err(error) => Err(AppError::from(error)),
-            },
+                };
+                (result, DirtyViews::player())
+            }
             AppCommand::RefreshLibrary => {
                 let r1 = self.refresh_library_rows().await;
                 let r2 = self.refresh_album_rows().await;
-                let r3 = self.refresh_tracklist_preview().await;
-                r1.and(r2).and(r3)
+                let r3 = self.refresh_artist_rows().await;
+                let r4 = self.refresh_tracklist_preview().await;
+                (
+                    r1.and(r2).and(r3).and(r4),
+                    DirtyViews::library().with_tracklist(),
+                )
             }
         };
 
-        self.capture_result(result);
+        if self.capture_result(result) {
+            dirty = dirty.with_status();
+        }
+
+        dirty
     }
 
-    async fn handle_playback_event(&mut self, event: PlaybackEvent) -> Result<(), AppError> {
-        match event {
-            PlaybackEvent::Finished { .. } => {
-                if let Some(next_track_id) = self.advance_tracklist_cursor().await? {
-                    let snapshot = self.playback.play_track(next_track_id).await?;
-                    self.state.playback_snapshot = snapshot;
-                    self.sync_selection_to_playback();
-                    self.refresh_artwork_path().await?;
-                    self.refresh_tracklist_preview().await?;
-                } else {
-                    self.refresh_playback_state().await?;
+    async fn handle_playback_event(&mut self, event: PlaybackEvent) -> DirtyViews {
+        let before = self.library_selection_signature();
+        let (result, mut dirty) = match event {
+            PlaybackEvent::Finished { .. } => match self.advance_tracklist_cursor().await {
+                Ok(Some(next_track_id)) => {
+                    let result = async {
+                        let snapshot = self.playback.play_track(next_track_id).await?;
+                        self.state.playback_snapshot = snapshot;
+                        self.sync_selection_to_playback();
+                        self.refresh_artwork_path().await?;
+                        self.refresh_tracklist_preview().await
+                    }
+                    .await;
+                    (result, DirtyViews::player().with_library().with_tracklist())
                 }
-            }
+                Ok(None) => (self.refresh_playback_state().await, DirtyViews::player()),
+                Err(error) => (Err(error), DirtyViews::player().with_tracklist()),
+            },
             PlaybackEvent::Started { .. }
             | PlaybackEvent::Resumed { .. }
             | PlaybackEvent::Paused { .. }
@@ -743,15 +1046,21 @@ impl AppController {
             | PlaybackEvent::Stopped { .. }
             | PlaybackEvent::QueueReplaced { .. }
             | PlaybackEvent::MetricsRecorded { .. } => {
-                self.refresh_playback_state().await?;
-                self.refresh_tracklist_preview().await?;
+                (self.refresh_playback_state().await, DirtyViews::player())
             }
             PlaybackEvent::Error { message, .. } => {
                 self.state.last_error = Some(message);
+                (Ok(()), DirtyViews::status())
             }
-        }
+        };
 
-        Ok(())
+        if self.library_selection_signature() != before {
+            dirty = dirty.with_library();
+        }
+        if self.capture_result(result) {
+            dirty = dirty.with_status();
+        }
+        dirty
     }
 
     async fn previous_track(&mut self) -> Result<(), AppError> {
@@ -923,6 +1232,64 @@ impl AppController {
         Ok(())
     }
 
+    async fn refresh_artist_rows(&mut self) -> Result<(), AppError> {
+        let tracks = self
+            .catalog
+            .search_tracks(&self.state.library_query.search_query)
+            .await?;
+
+        let mut artist_map: BTreeMap<tape_core::ArtistId, (ArtistViewModel, BTreeSet<String>)> =
+            BTreeMap::new();
+        for track in tracks {
+            let entry = artist_map
+                .entry(track.artist_id.clone())
+                .or_insert_with(|| {
+                    (
+                        ArtistViewModel {
+                            artist_id: track.artist_id.clone(),
+                            artist_name: track.artist_name.clone(),
+                            album_count: 0,
+                            track_count: 0,
+                        },
+                        BTreeSet::new(),
+                    )
+                });
+
+            entry.0.track_count += 1;
+            if let Some(album_key) = track
+                .album_id
+                .as_ref()
+                .map(|id| id.0.clone())
+                .or_else(|| track.album_title.clone())
+            {
+                entry.1.insert(album_key);
+            }
+        }
+
+        let rows = artist_map.into_values().collect::<Vec<_>>();
+        let mut rows = rows
+            .into_iter()
+            .map(|(mut artist, albums)| {
+                artist.album_count = albums.len();
+                artist
+            })
+            .collect::<Vec<_>>();
+        rows.sort_by(|left, right| left.artist_name.cmp(&right.artist_name));
+        self.state.artist_rows = rows;
+        Ok(())
+    }
+
+    async fn refresh_active_library_projection(&mut self) -> Result<(), AppError> {
+        let tracks = self.refresh_library_rows().await;
+        let grouped = match self.state.library_query.group_by {
+            LibraryGroupBy::Track => Ok(()),
+            LibraryGroupBy::Album => self.refresh_album_rows().await,
+            LibraryGroupBy::Artist => self.refresh_artist_rows().await,
+        };
+
+        tracks.and(grouped)
+    }
+
     async fn resolve_artwork_for_track(&self, track: &Track) -> Result<Option<PathBuf>, AppError> {
         if let Some(blob_id) = &track.cover_art {
             let linked_cover_path = self
@@ -1044,7 +1411,6 @@ impl AppController {
     async fn activate_track_from_view(
         &mut self,
         track_id: TrackId,
-        view: LibraryViewQuery,
         shuffling: bool,
     ) -> Result<(), AppError> {
         let snapshot = self.playback.snapshot().await?;
@@ -1053,10 +1419,8 @@ impl AppController {
 
         match self.state.tracklist.as_mut() {
             None => {
-                self.state.tracklist = Some(
-                    self.build_tracklist_from_view(&track_id, &view, shuffling)
-                        .await?,
-                );
+                self.state.tracklist =
+                    Some(self.build_tracklist_from_view(&track_id, shuffling).await?);
                 self.state.tracklist_preview_start = self
                     .state
                     .tracklist
@@ -1106,17 +1470,23 @@ impl AppController {
     async fn build_tracklist_from_view(
         &mut self,
         track_id: &TrackId,
-        view: &LibraryViewQuery,
         shuffling: bool,
     ) -> Result<AppTrackList, AppError> {
-        let mut tracks = self.catalog.search_tracks(&view.search_query).await?;
-        sort_tracks(&mut tracks, view.sort_attribute, view.sort_ascending);
+        let mut tracks = self
+            .catalog
+            .search_tracks(&self.state.library_query.search_query)
+            .await?;
+        sort_tracks(
+            &mut tracks,
+            self.state.library_query.sort_attribute,
+            self.state.library_query.sort_ascending,
+        );
 
         build_tracklist_from_view(
             &tracks,
             &self.state.track_keys_by_id,
             track_id,
-            view,
+            &self.state.library_query,
             shuffling,
         )
         .ok_or_else(|| {
@@ -1145,77 +1515,181 @@ impl AppController {
             .transpose()
     }
 
-    fn publish_if_changed(&mut self) {
-        let view = self.build_view_model();
-        if view != self.last_published {
-            self.last_published = view.clone();
-            let _ = self.view.send(view);
+    fn publish_if_changed(&mut self, dirty: DirtyViews) {
+        if dirty.player {
+            let player_view = self.build_player_view_model();
+            if player_view != self.last_player_view {
+                self.last_player_view = player_view.clone();
+                let _ = self.player_view.send(player_view);
+            }
+        }
+
+        if dirty.library {
+            let library_view = self.build_library_view_model();
+            if library_view != self.last_library_view {
+                self.last_library_view = library_view.clone();
+                let _ = self.library_view.send(library_view);
+            }
+        }
+
+        if dirty.tracklist {
+            let tracklist_view = self.build_tracklist_view_model();
+            if tracklist_view != self.last_tracklist_view {
+                self.last_tracklist_view = tracklist_view.clone();
+                let _ = self.tracklist_view.send(tracklist_view);
+            }
+        }
+
+        if dirty.search {
+            let search_view = self.build_search_view_model();
+            if search_view != self.last_search_view {
+                self.last_search_view = search_view.clone();
+                let _ = self.search_view.send(search_view);
+            }
+        }
+
+        if dirty.tags {
+            let tags_view = self.build_tags_view_model();
+            if tags_view != self.last_tags_view {
+                self.last_tags_view = tags_view.clone();
+                let _ = self.tags_view.send(tags_view);
+            }
+        }
+
+        if dirty.status {
+            let status_view = self.build_status_view_model();
+            if status_view != self.last_status_view {
+                self.last_status_view = status_view.clone();
+                let _ = self.status_view.send(status_view);
+            }
         }
     }
 
-    fn build_view_model(&self) -> AppViewModel {
-        let current_track_id = self.state.playback_snapshot.selected_track_id.as_ref();
-        let selected_track_id = self.state.selected_track_id.as_ref();
+    fn build_player_view_model(&self) -> Option<PlayerViewModel> {
+        let current_track = self.state.playback_snapshot.current_track.as_ref()?;
 
-        AppViewModel {
-            library_query: self.state.library_query.clone(),
+        Some(PlayerViewModel {
+            track_id: Some(current_track.track_id.clone()),
+            title: current_track.title.clone(),
+            artist: current_track.artist_name.clone(),
+            status: self.state.playback_snapshot.status,
+            position_ms: self.state.playback_snapshot.position_ms,
+            duration_ms: current_track.duration_ms,
+            artwork_path: self.state.artwork_path.clone(),
+        })
+    }
+
+    fn build_library_view_model(&self) -> LibraryViewModel {
+        let tracks = self.build_library_track_rows();
+        let data = match self.state.library_query.group_by {
+            LibraryGroupBy::Track => LibraryData::Track(TrackData {
+                total_count: tracks.len(),
+                visible_range: 0..tracks.len(),
+                rows: tracks,
+                sort_attribute: self.state.library_query.sort_attribute,
+                sort_ascending: self.state.library_query.sort_ascending,
+            }),
+            LibraryGroupBy::Album => {
+                if let Some(album_index) = self.state.selected_album_index {
+                    let album = self.state.album_rows.get(album_index).cloned();
+                    let album_tracks = album
+                        .as_ref()
+                        .map(|album| {
+                            tracks
+                                .iter()
+                                .filter(|track| track.album == album.album_title)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+
+                    LibraryData::AlbumDetail(AlbumDetailViewModel {
+                        album_index,
+                        album,
+                        tracks: album_tracks,
+                    })
+                } else {
+                    LibraryData::Album(AlbumData {
+                        total_count: self.state.album_rows.len(),
+                        visible_range: 0..self.state.album_rows.len(),
+                        rows: self.state.album_rows.clone(),
+                        sort_attribute: self.state.album_sort_attribute,
+                        sort_ascending: self.state.album_sort_ascending,
+                    })
+                }
+            }
+            LibraryGroupBy::Artist => LibraryData::Artist(ArtistData {
+                total_count: self.state.artist_rows.len(),
+                visible_range: 0..self.state.artist_rows.len(),
+                rows: self.state.artist_rows.clone(),
+            }),
+        };
+
+        LibraryViewModel {
+            header: build_library_header(self.state.library_query.group_by),
             selected_track_id: self.state.selected_track_id.clone(),
-            tracks: self
-                .state
-                .library_rows
-                .iter()
-                .cloned()
-                .map(|mut row| {
-                    row.is_selected = selected_track_id.is_some_and(|track_id| *track_id == row.id);
-                    row.is_current = current_track_id.is_some_and(|track_id| *track_id == row.id);
-                    row
-                })
-                .collect(),
-            albums: self.state.album_rows.clone(),
-            album_sort_attribute: self.state.album_sort_attribute,
-            album_sort_ascending: self.state.album_sort_ascending,
-            selected_album_index: self.state.selected_album_index,
-            tracklist: self.state.tracklist_preview.clone(),
-            player: PlayerViewModel {
-                track_id: self
-                    .state
-                    .playback_snapshot
-                    .current_track
-                    .as_ref()
-                    .map(|track| track.track_id.clone()),
-                title: self
-                    .state
-                    .playback_snapshot
-                    .current_track
-                    .as_ref()
-                    .map(|track| track.title.clone())
-                    .unwrap_or_default(),
-                artist: self
-                    .state
-                    .playback_snapshot
-                    .current_track
-                    .as_ref()
-                    .map(|track| track.artist_name.clone())
-                    .unwrap_or_default(),
-                status: self.state.playback_snapshot.status,
-                position_ms: self.state.playback_snapshot.position_ms,
-                duration_ms: self
-                    .state
-                    .playback_snapshot
-                    .current_track
-                    .as_ref()
-                    .and_then(|track| track.duration_ms),
-                artwork_path: self.state.artwork_path.clone(),
-            },
+            data,
+        }
+    }
+
+    fn build_tracklist_view_model(&self) -> TracklistViewModel {
+        let total_count = self.state.tracklist.as_ref().map_or(0, TrackList::len);
+        let start = self.state.tracklist_preview_start.min(total_count);
+        let end = start.saturating_add(self.state.tracklist_preview.len());
+
+        TracklistViewModel {
+            total_count,
+            visible_range: start..end,
+            rows: self.state.tracklist_preview.clone(),
+        }
+    }
+
+    fn build_search_view_model(&self) -> SearchBarViewModel {
+        SearchBarViewModel {
+            query: self.state.library_query.search_query.clone(),
+        }
+    }
+
+    fn build_tags_view_model(&self) -> TagsViewModel {
+        TagsViewModel::default()
+    }
+
+    fn build_status_view_model(&self) -> StatusViewModel {
+        StatusViewModel {
             last_error: self.state.last_error.clone(),
         }
     }
 
-    fn capture_result(&mut self, result: Result<(), AppError>) {
+    fn build_library_track_rows(&self) -> Vec<TrackRowViewModel> {
+        let current_track_id = self.state.playback_snapshot.selected_track_id.as_ref();
+        let selected_track_id = self.state.selected_track_id.as_ref();
+
+        self.state
+            .library_rows
+            .iter()
+            .cloned()
+            .map(|mut row| {
+                row.is_selected = selected_track_id.is_some_and(|track_id| *track_id == row.id);
+                row.is_current = current_track_id.is_some_and(|track_id| *track_id == row.id);
+                row
+            })
+            .collect()
+    }
+
+    fn library_selection_signature(&self) -> (Option<TrackId>, Option<TrackId>) {
+        (
+            self.state.selected_track_id.clone(),
+            self.state.playback_snapshot.selected_track_id.clone(),
+        )
+    }
+
+    fn capture_result(&mut self, result: Result<(), AppError>) -> bool {
+        let previous = self.state.last_error.clone();
         match result {
             Ok(()) => self.state.last_error = None,
             Err(error) => self.state.last_error = Some(error.message),
         }
+        self.state.last_error != previous
     }
 
     fn track_metadata(&self, key: TrackKey) -> Option<&TrackMetadata> {
@@ -1318,6 +1792,22 @@ fn tracklist_entry_kind(position: Option<TrackListPosition>) -> TracklistEntryKi
         Some(TracklistAt::Added) => TracklistEntryKind::Manual,
         Some(TracklistAt::Generated) => TracklistEntryKind::Generated,
         None => TracklistEntryKind::Current,
+    }
+}
+
+fn build_library_header(group_by: LibraryGroupBy) -> LibraryHeaderViewModel {
+    LibraryHeaderViewModel {
+        groups: [
+            Group::Track {
+                selected: group_by == LibraryGroupBy::Track,
+            },
+            Group::Album {
+                selected: group_by == LibraryGroupBy::Album,
+            },
+            Group::Artist {
+                selected: group_by == LibraryGroupBy::Artist,
+            },
+        ],
     }
 }
 

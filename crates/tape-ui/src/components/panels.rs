@@ -32,7 +32,7 @@ impl TapeRoot {
 
     pub(crate) fn render_tracklist_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
-        let entries = self.view_model.tracklist.clone();
+        let entries = self.tracklist_view.rows.clone();
 
         div()
             .w(t.panel_width)

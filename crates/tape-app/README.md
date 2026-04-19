@@ -22,10 +22,11 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 État actuel :
 - la crate ouvre maintenant le store local `libsql` ;
 - elle construit le `catalog` et le `player` réels ;
-- elle maintient maintenant un snapshot applicatif observable pour la UI ;
+- elle publie maintenant des view models séparés par surface (`player`, `library`, `tracklist`, `search`, `status`) ;
+- le snapshot racine `AppViewModel` n'est plus le transport par défaut ; il n'existe plus que comme composition à la demande via `AppShell::view` ;
 - elle transforme les modèles métier en view models dédiés pour la liste et la barre player ;
 - elle porte maintenant aussi une tracklist applicative explicite, distincte de la queue interne du player ;
-- elle sait dériver cette tracklist depuis une référence de vue (`track_id` + groupement + recherche + tri) ;
+- elle sait dériver cette tracklist depuis l'état de vue courant (`track_id` + groupement + recherche + tri) sans que la UI lui renvoie toute la requête de bibliothèque ;
 - elle ne matérialise plus la tracklist complète dans l'état UI ; elle en projette seulement une fenêtre de `64` entrées à partir du morceau courant ;
 - cette fenêtre est maintenant ancrée explicitement ; elle ne se recale sur le morceau courant que quand la UI demande un snap à l'ouverture du panneau ;
 - en mode shuffle, l'ordre paresseux repose maintenant sur une permutation de type Feistel, pas sur un `Vec` mélangé complet ;
@@ -42,7 +43,18 @@ Interface actuelle concrète :
 - `AppShellConfig`
 - `AppShell::open`
 - `AppShell::view`
-- `AppShell::subscribe`
+- `AppShell::player_view`
+- `AppShell::library_view`
+- `AppShell::tracklist_view`
+- `AppShell::search_view`
+- `AppShell::tags_view`
+- `AppShell::status_view`
+- `AppShell::subscribe_player`
+- `AppShell::subscribe_library`
+- `AppShell::subscribe_tracklist`
+- `AppShell::subscribe_search`
+- `AppShell::subscribe_tags`
+- `AppShell::subscribe_status`
 - `AppShell::set_search_query`
 - `AppShell::clear_search`
 - `AppShell::set_group_by`
@@ -58,10 +70,17 @@ Interface actuelle concrète :
 - `AppShell::skip_playback`
 - `AppShell::restart_current_track`
 - `AppViewModel`
-- `LibraryViewQuery`
+- `LibraryViewModel`
+- `LibraryData`
 - `TrackRowViewModel`
+- `AlbumViewModel`
+- `ArtistViewModel`
+- `TracklistViewModel`
 - `TracklistEntryViewModel`
 - `PlayerViewModel`
+- `SearchBarViewModel`
+- `TagsViewModel`
+- `StatusViewModel`
 
 Découpage interne visé :
 - `commands`
@@ -91,7 +110,7 @@ Dette technique actuelle :
 - le contrôleur applicatif vit encore tout entier dans `src/lib.rs` ;
 - les tâches de fond player/catalog reposent encore sur des ticks périodiques ;
 - la gestion d'erreur reste très plate ;
-- la projection UI n'est pas encore découpée par surface (`library`, `player_bar`, `tracklist`, `downloads`, `sync_status`) ;
+- la publication est maintenant découpée par surface, mais l'invalidation reste encore codée à la main dans le contrôleur ;
 - la tracklist applicative n'est pas encore persistée ni synchronisée avec des futures vues `repeat`/`shuffle` plus riches ;
 - la projection tracklist re-résout encore le scope depuis le catalogue à chaque rafraîchissement utile ;
 - l'avance automatique au morceau suivant dépend encore du flux d'événements player actuel, pas d'une machine d'état dédiée.

@@ -1,5 +1,6 @@
 mod album_detail;
 mod album_grid;
+mod artist_list;
 mod buttons;
 mod content;
 mod panels;

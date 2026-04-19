@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, div, px, relative};
-use tape_app::{LibraryGroupBy, TrackSortAttribute};
+use tape_app::{LibraryData, LibraryGroupBy, TrackSortAttribute};
 
 use crate::icons::Icon;
 use crate::root::TapeRoot;
@@ -41,7 +41,7 @@ impl TapeRoot {
                         .enumerate()
                         .map(|(index, group_by)| {
                             let t = theme();
-                            let is_selected = self.view_model.group_by() == group_by;
+                            let is_selected = self.library_group_by() == group_by;
                             div()
                                 .id(("group-by", index))
                                 .cursor_pointer()
@@ -70,7 +70,7 @@ impl TapeRoot {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .when(!self.view_model.search_query().is_empty(), |this| {
+                    .when(!self.search_view.query.is_empty(), |this| {
                         let t = theme();
                         this.child(
                             div()
@@ -79,10 +79,10 @@ impl TapeRoot {
                                 .bg(t.bg_muted)
                                 .rounded_md()
                                 .text_sm()
-                                .child(format!("\"{}\"", self.view_model.search_query())),
+                                .child(format!("\"{}\"", self.search_view.query)),
                         )
                     })
-                    .when(!self.view_model.search_query().is_empty(), |this| {
+                    .when(!self.search_view.query.is_empty(), |this| {
                         this.child(Self::header_button(
                             "clear-search",
                             "Clear",
@@ -112,6 +112,10 @@ impl TapeRoot {
 
     pub(crate) fn render_sort_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
+        let (sort_attribute, sort_ascending) = match &self.library_view.data {
+            LibraryData::Track(data) => (data.sort_attribute, data.sort_ascending),
+            _ => (TrackSortAttribute::Artist, true),
+        };
         div()
             .w_full()
             .h(px(28.))
@@ -128,12 +132,8 @@ impl TapeRoot {
                 .into_iter()
                 .enumerate()
                 .map(|(index, (attribute, basis))| {
-                    let suffix = if self.view_model.sort_attribute() == attribute {
-                        if self.view_model.sort_ascending() {
-                            " ↑"
-                        } else {
-                            " ↓"
-                        }
+                    let suffix = if sort_attribute == attribute {
+                        if sort_ascending { " ↑" } else { " ↓" }
                     } else {
                         ""
                     };
@@ -162,12 +162,8 @@ impl TapeRoot {
                     .cursor_pointer()
                     .child(format!(
                         "Duration{}",
-                        if self.view_model.sort_attribute() == TrackSortAttribute::Duration {
-                            if self.view_model.sort_ascending() {
-                                " ↑"
-                            } else {
-                                " ↓"
-                            }
+                        if sort_attribute == TrackSortAttribute::Duration {
+                            if sort_ascending { " ↑" } else { " ↓" }
                         } else {
                             ""
                         }

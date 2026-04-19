@@ -3,7 +3,10 @@ use gpui::{
     App, Bounds, Context, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseMoveEvent,
     MouseUpEvent, Pixels, Render, ScrollHandle, SharedString, Window, div, px, relative,
 };
-use tape_app::{AppShell, AppViewModel, LibraryGroupBy, LibraryViewQuery, TrackSortAttribute};
+use tape_app::{
+    AppShell, LibraryData, LibraryGroupBy, LibraryViewModel, PlayerViewModel, SearchBarViewModel,
+    StatusViewModel, TagsViewModel, TrackSortAttribute, TracklistViewModel,
+};
 
 use crate::components::scrollbar::{ScrollbarDrag, new_scrollbar_drag};
 
@@ -15,7 +18,12 @@ use crate::{ClearSearch, OpenSearch, ToggleFilters, TogglePlayback, ToggleTrackl
 pub(crate) struct TapeRoot {
     pub(crate) app_shell: AppShell,
     pub(crate) focus_handle: FocusHandle,
-    pub(crate) view_model: AppViewModel,
+    pub(crate) player_view: Option<PlayerViewModel>,
+    pub(crate) library_view: LibraryViewModel,
+    pub(crate) tracklist_view: TracklistViewModel,
+    pub(crate) search_view: SearchBarViewModel,
+    pub(crate) tags_view: TagsViewModel,
+    pub(crate) status_view: StatusViewModel,
     pub(crate) search_query: String,
     pub(crate) search_draft: String,
     pub(crate) is_search_modal_open: bool,
@@ -38,13 +46,23 @@ pub(crate) enum ProgressInteractionState {
 
 impl TapeRoot {
     pub(crate) fn new(app_shell: AppShell, cx: &mut Context<Self>) -> Self {
-        let view_model = app_shell.view();
+        let player_view = app_shell.player_view();
+        let library_view = app_shell.library_view();
+        let tracklist_view = app_shell.tracklist_view();
+        let search_view = app_shell.search_view();
+        let tags_view = app_shell.tags_view();
+        let status_view = app_shell.status_view();
         let this = Self {
             app_shell,
             focus_handle: cx.focus_handle(),
-            search_query: view_model.search_query().to_owned(),
-            search_draft: view_model.search_query().to_owned(),
-            view_model,
+            player_view,
+            library_view,
+            tracklist_view,
+            search_query: search_view.query.clone(),
+            search_draft: search_view.query.clone(),
+            search_view,
+            tags_view,
+            status_view,
             is_search_modal_open: false,
             is_filter_panel_open: false,
             is_tracklist_panel_open: false,
@@ -57,20 +75,105 @@ impl TapeRoot {
             scrollbar_drag: new_scrollbar_drag(),
         };
 
-        let mut view_updates = this.app_shell.subscribe();
+        let mut player_updates = this.app_shell.subscribe_player();
         cx.spawn(async move |this, cx| {
             loop {
-                if view_updates.changed().await.is_err() {
+                if player_updates.changed().await.is_err() {
                     break;
                 }
 
-                let next_view = view_updates.borrow().clone();
+                let next_view = player_updates.borrow().clone();
                 let _ = this.update(cx, |this, cx| {
-                    this.search_query = next_view.search_query().to_owned();
+                    this.player_view = next_view;
+                    this.local_error = None;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+
+        let mut library_updates = this.app_shell.subscribe_library();
+        cx.spawn(async move |this, cx| {
+            loop {
+                if library_updates.changed().await.is_err() {
+                    break;
+                }
+
+                let next_view = library_updates.borrow().clone();
+                let _ = this.update(cx, |this, cx| {
+                    this.library_view = next_view;
+                    this.local_error = None;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+
+        let mut tracklist_updates = this.app_shell.subscribe_tracklist();
+        cx.spawn(async move |this, cx| {
+            loop {
+                if tracklist_updates.changed().await.is_err() {
+                    break;
+                }
+
+                let next_view = tracklist_updates.borrow().clone();
+                let _ = this.update(cx, |this, cx| {
+                    this.tracklist_view = next_view;
+                    this.local_error = None;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+
+        let mut search_updates = this.app_shell.subscribe_search();
+        cx.spawn(async move |this, cx| {
+            loop {
+                if search_updates.changed().await.is_err() {
+                    break;
+                }
+
+                let next_view = search_updates.borrow().clone();
+                let _ = this.update(cx, |this, cx| {
+                    this.search_query = next_view.query.clone();
                     if !this.is_search_modal_open {
-                        this.search_draft = next_view.search_query().to_owned();
+                        this.search_draft = next_view.query.clone();
                     }
-                    this.view_model = next_view;
+                    this.search_view = next_view;
+                    this.local_error = None;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+
+        let mut tags_updates = this.app_shell.subscribe_tags();
+        cx.spawn(async move |this, cx| {
+            loop {
+                if tags_updates.changed().await.is_err() {
+                    break;
+                }
+
+                let next_view = tags_updates.borrow().clone();
+                let _ = this.update(cx, |this, cx| {
+                    this.tags_view = next_view;
+                    this.local_error = None;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+
+        let mut status_updates = this.app_shell.subscribe_status();
+        cx.spawn(async move |this, cx| {
+            loop {
+                if status_updates.changed().await.is_err() {
+                    break;
+                }
+
+                let next_view = status_updates.borrow().clone();
+                let _ = this.update(cx, |this, cx| {
+                    this.status_view = next_view;
                     this.local_error = None;
                     cx.notify();
                 });
@@ -81,16 +184,11 @@ impl TapeRoot {
         this
     }
 
-    pub(crate) fn current_view_query(&self) -> LibraryViewQuery {
-        self.view_model.library_query.clone()
-    }
-
     pub(crate) fn activate_track_from_view(&mut self, track_id: impl Into<tape_core::TrackId>) {
-        if let Err(error) = self.app_shell.activate_track_from_view(
-            track_id.into(),
-            self.current_view_query(),
-            self.shuffle_enabled,
-        ) {
+        if let Err(error) = self
+            .app_shell
+            .activate_track_from_view(track_id.into(), self.shuffle_enabled)
+        {
             self.local_error = Some(error.message);
         }
     }
@@ -163,14 +261,18 @@ impl TapeRoot {
         match self.progress_interaction {
             ProgressInteractionState::Dragging { ratio } => ratio,
             ProgressInteractionState::Idle => self
-                .view_model
-                .player
-                .duration_ms
+                .player_view
+                .as_ref()
+                .and_then(|player| {
+                    player
+                        .duration_ms
+                        .map(|duration_ms| (player.position_ms, duration_ms))
+                })
                 .map(|duration_ms| {
-                    if duration_ms == 0 {
+                    if duration_ms.1 == 0 {
                         0.0
                     } else {
-                        self.view_model.player.position_ms as f32 / duration_ms as f32
+                        duration_ms.0 as f32 / duration_ms.1 as f32
                     }
                 })
                 .unwrap_or(0.0)
@@ -181,12 +283,19 @@ impl TapeRoot {
     pub(crate) fn progress_display_position_ms(&self) -> u64 {
         match self.progress_interaction {
             ProgressInteractionState::Dragging { ratio } => self
-                .view_model
-                .player
-                .duration_ms
+                .player_view
+                .as_ref()
+                .and_then(|player| player.duration_ms)
                 .map(|duration_ms| ((duration_ms as f32) * ratio.clamp(0.0, 1.0)).round() as u64)
-                .unwrap_or(self.view_model.player.position_ms),
-            ProgressInteractionState::Idle => self.view_model.player.position_ms,
+                .unwrap_or_else(|| {
+                    self.player_view
+                        .as_ref()
+                        .map_or(0, |player| player.position_ms)
+                }),
+            ProgressInteractionState::Idle => self
+                .player_view
+                .as_ref()
+                .map_or(0, |player| player.position_ms),
         }
     }
 
@@ -200,7 +309,12 @@ impl TapeRoot {
     }
 
     pub(crate) fn start_progress_drag(&mut self, position: gpui::Point<Pixels>) {
-        if self.view_model.player.duration_ms.is_none() {
+        if self
+            .player_view
+            .as_ref()
+            .and_then(|player| player.duration_ms)
+            .is_none()
+        {
             return;
         }
 
@@ -240,7 +354,11 @@ impl TapeRoot {
             return;
         };
 
-        let Some(duration_ms) = self.view_model.player.duration_ms else {
+        let Some(duration_ms) = self
+            .player_view
+            .as_ref()
+            .and_then(|player| player.duration_ms)
+        else {
             return;
         };
 
@@ -249,13 +367,25 @@ impl TapeRoot {
     }
 
     pub(crate) fn current_track_title(&self) -> Option<SharedString> {
-        (!self.view_model.player.title.is_empty())
-            .then(|| SharedString::from(self.view_model.player.title.clone()))
+        self.player_view
+            .as_ref()
+            .filter(|player| !player.title.is_empty())
+            .map(|player| SharedString::from(player.title.clone()))
     }
 
     pub(crate) fn current_track_artist(&self) -> Option<SharedString> {
-        (!self.view_model.player.artist.is_empty())
-            .then(|| SharedString::from(self.view_model.player.artist.clone()))
+        self.player_view
+            .as_ref()
+            .filter(|player| !player.artist.is_empty())
+            .map(|player| SharedString::from(player.artist.clone()))
+    }
+
+    pub(crate) fn library_group_by(&self) -> LibraryGroupBy {
+        match &self.library_view.data {
+            LibraryData::Track(_) => LibraryGroupBy::Track,
+            LibraryData::Album(_) | LibraryData::AlbumDetail(_) => LibraryGroupBy::Album,
+            LibraryData::Artist(_) => LibraryGroupBy::Artist,
+        }
     }
 
     pub(crate) fn handle_key_down(
@@ -409,8 +539,6 @@ impl Render for TapeRoot {
         // TODO(ui-maint): the root view still mixes command dispatch, transient UI state and
         // service-backed state. Push more of this into `tape-app` as view models/commands.
         let t = theme();
-        let is_album_view = self.view_model.group_by() == LibraryGroupBy::Album;
-        let is_album_detail = is_album_view && self.view_model.selected_album_index.is_some();
         div()
             .id("tape-root")
             .key_context(if self.is_search_modal_open {
@@ -447,7 +575,7 @@ impl Render for TapeRoot {
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .when(self.view_model.player.has_track(), |this| {
+                            .when(self.player_view.is_some(), |this| {
                                 this.child(self.render_top_panel(cx))
                             })
                             .child(
@@ -468,9 +596,9 @@ impl Render for TapeRoot {
                                             .gap_3()
                                             .child(self.render_content_header(cx))
                                             .when_some(
-                                                self.local_error
-                                                    .clone()
-                                                    .or_else(|| self.view_model.last_error.clone()),
+                                                self.local_error.clone().or_else(|| {
+                                                    self.status_view.last_error.clone()
+                                                }),
                                                 |this, error| {
                                                     this.child(
                                                         div()
@@ -480,14 +608,15 @@ impl Render for TapeRoot {
                                                     )
                                                 },
                                             )
-                                            .when(is_album_detail, |this| {
-                                                this.child(self.render_album_detail(cx))
-                                            })
-                                            .when(is_album_view && !is_album_detail, |this| {
-                                                this.child(self.render_album_grid(cx))
-                                            })
-                                            .when(!is_album_view, |this| {
-                                                this.child(self.render_track_list(cx))
+                                            .child(match &self.library_view.data {
+                                                LibraryData::AlbumDetail(_) => {
+                                                    self.render_album_detail(cx)
+                                                }
+                                                LibraryData::Album(_) => self.render_album_grid(cx),
+                                                LibraryData::Track(_) => self.render_track_list(cx),
+                                                LibraryData::Artist(_) => {
+                                                    self.render_artist_list(cx)
+                                                }
                                             }),
                                     )
                                     .when(self.is_tracklist_panel_open, |this| {

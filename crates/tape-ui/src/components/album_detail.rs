@@ -1,5 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, ObjectFit, div, img, px};
+use tape_app::LibraryData;
 
 use crate::root::TapeRoot;
 use crate::theme::theme;
@@ -8,13 +9,14 @@ impl TapeRoot {
     pub(crate) fn render_album_detail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
 
-        // Guard: if no album is selected or index is out of bounds, return empty.
-        let album_index = match self.view_model.selected_album_index {
-            Some(idx) if idx < self.view_model.albums.len() => idx,
+        let album_detail = match &self.library_view.data {
+            LibraryData::AlbumDetail(detail) => detail,
             _ => return div().into_any_element(),
         };
 
-        let album = &self.view_model.albums[album_index];
+        let Some(album) = &album_detail.album else {
+            return div().into_any_element();
+        };
 
         // -- Back button --
         let back_button = div()
@@ -108,14 +110,8 @@ impl TapeRoot {
             .child(artwork_element)
             .child(album_info);
 
-        // -- Track list: filter tracks belonging to this album, sorted by disc/track number --
-        let album_title = album.album_title.clone();
-        let mut album_tracks: Vec<_> = self
-            .view_model
-            .tracks
-            .iter()
-            .filter(|track| track.album == album_title)
-            .collect();
+        // -- Track list --
+        let mut album_tracks = album_detail.tracks.iter().collect::<Vec<_>>();
         album_tracks.sort_by(|a, b| {
             a.disc_number
                 .unwrap_or(1)

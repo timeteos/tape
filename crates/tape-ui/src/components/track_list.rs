@@ -1,12 +1,19 @@
 use gpui::prelude::*;
 use gpui::{Context, div, px, relative};
-use tape_app::TrackRowViewModel;
+use tape_app::{LibraryData, TrackData, TrackRowViewModel};
 
 use crate::components::scrollbar::render_scrollbar;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
 impl TapeRoot {
+    fn track_data(&self) -> Option<&TrackData> {
+        match &self.library_view.data {
+            LibraryData::Track(data) => Some(data),
+            _ => None,
+        }
+    }
+
     pub(crate) fn render_track_row(
         &self,
         index: usize,
@@ -86,8 +93,11 @@ impl TapeRoot {
 
     pub(crate) fn render_track_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
+        let Some(track_data) = self.track_data() else {
+            return div().into_any_element();
+        };
 
-        if self.view_model.tracks.is_empty() {
+        if track_data.rows.is_empty() {
             return div()
                 .flex_1()
                 .flex()
@@ -110,7 +120,7 @@ impl TapeRoot {
                 div()
                     .text_sm()
                     .text_color(t.text_muted)
-                    .child(format!("{} tracks", self.view_model.track_count())),
+                    .child(format!("{} tracks", track_data.total_count)),
             )
             .child(self.render_sort_header(cx))
             .child(
@@ -127,9 +137,9 @@ impl TapeRoot {
                             // TODO(ui-maint): virtualize this list before pointing it at large libraries.
                             .child(
                                 div().w_full().flex().flex_col().children(
-                                    self.view_model.tracks.iter().enumerate().map(
-                                        |(index, track)| self.render_track_row(index, track, cx),
-                                    ),
+                                    track_data.rows.iter().enumerate().map(|(index, track)| {
+                                        self.render_track_row(index, track, cx)
+                                    }),
                                 ),
                             ),
                     )
