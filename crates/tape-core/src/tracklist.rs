@@ -1,27 +1,36 @@
-#[derive(Copy, Clone)]
-pub struct Track;
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct Track(pub u64);
 
-struct FeistelTrackGenerator;
+struct FeistelTrackGenerator {
+    next_id: u64,
+}
 
 impl FeistelTrackGenerator {
+    fn new() -> Self {
+        Self { next_id: 10_000 }
+    }
+
     pub fn take(&mut self, n: usize) -> Vec<Track> {
-        todo!()
+        (0..n).filter_map(|_| self.next()).collect()
     }
 
     pub fn next(&mut self) -> Option<Track> {
-        todo!()
+        let track = Track(self.next_id);
+        self.next_id = self.next_id.saturating_add(1);
+        Some(track)
     }
 }
 
-struct TrackList {
+pub struct TrackList {
     playing: Option<Track>,
     history: Vec<Track>,
-    added: Vec<Track>, // carefull, its reversed
+    added: Vec<Track>,
     generated: Vec<Track>,
     generator: FeistelTrackGenerator,
 }
 
-enum At {
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum At {
     History,
     Added,
     Generated,
@@ -33,121 +42,213 @@ enum At {
 
 impl TrackList {
     pub fn new() -> Self {
-        let mut generator = FeistelTrackGenerator {};
+        let mut generator = FeistelTrackGenerator::new();
         let generated = generator.take(100);
         Self {
             playing: None,
             history: vec![],
             added: vec![],
-            generated: generated,
-            generator: generator,
+            generated,
+            generator,
         }
     }
 
-    pub fn move_track(&mut self, i: (usize, At), j: (usize, At)) {}
+    pub fn move_track(&mut self, _i: (usize, At), _j: (usize, At)) {}
 
     pub fn add_next(&mut self, added: Track) {
-        self.added.push(added);
-    }
-
-    pub fn add_later(&mut self, added: Track) {
         self.added.insert(0, added);
     }
 
+    pub fn add_later(&mut self, added: Track) {
+        self.added.push(added);
+    }
+
     pub fn next(&mut self) -> Option<Track> {
-        self.added.pop().or_else(|| match self.generator.next() {
-            Some(inserted) => {
-                let returned = self.generated.shift_left([inserted])[0];
-                match self.playing {
-                    Some(playing) => self.history.push(playing),
-                    None => (),
-                }
-                self.playing = Some(returned.clone());
-                Some(returned)
-            }
-            None => {
-                let returned = self.generated.try_remove(0);
-                match self.playing {
-                    Some(playing) => self.history.push(playing),
-                    None => (),
-                }
-                self.playing = returned.clone();
-                returned
-            }
-        })
+        let next_track = if !self.added.is_empty() {
+            Some(self.added.remove(0))
+        } else if !self.generated.is_empty() {
+            Some(self.generated.remove(0))
+        } else {
+            self.generator.next()
+        }?;
+
+        if let Some(playing) = self.playing.replace(next_track) {
+            self.history.push(playing);
+        }
+
+        Some(next_track)
     }
 
     pub fn previous(&mut self) -> Option<Track> {
-        todo!()
+        let previous = self.history.pop()?;
+
+        if let Some(current) = self.playing.replace(previous) {
+            self.added.insert(0, current);
+        }
+
+        Some(previous)
     }
 
     // when the user clicks on a track *inside the tracklist*
     pub fn click(&mut self, index: usize, at: At) {
         match at {
-            At::History => match self.history.as_slice() {
-                [] => panic!("can't click the history if it's empty"),
-                [one] => {
-                    assert_eq!(index, 0);
-                    self.added.push(
-                        self.playing
-                            .expect("you can't have an history if nothing's playing"),
-                    );
-                    self.playing = Some(*one);
-                }
-                [..] => {
-                    let mut new = self.history.split_off(index + 1);
-                    let playing = self.history.pop();
-                    self.added.push(
-                        self.playing
-                            .expect("you can't have an history if nothing's playing"),
-                    );
-                    new.reverse();
-                    self.added.extend_from_slice(&new);
-                    self.playing = playing;
-                }
-            },
+            At::History => {
+                assert!(
+                    self.playing.is_some(),
+                    "you can't click the history if nothing's playing"
+                );
+                assert!(index < self.history.len(), "history index out of bounds");
+
+                let mut after_selected = self.history.split_off(index + 1);
+                let selected = self.history.pop().expect("history index must exist");
+                let current = self.playing.take().expect("playing checked above");
+
+                after_selected.push(current);
+                after_selected.extend(self.added.drain(..));
+                self.added = after_selected;
+                self.playing = Some(selected);
+            }
             At::Added => {
-                if let Some(x) = self.playing {
-                    self.history.push(x);
+                assert!(index < self.added.len(), "added index out of bounds");
+
+                if let Some(current) = self.playing.take() {
+                    self.history.push(current);
                 }
-                match self.added.as_slice() {
-                    [] => panic!("can't click the history if it's empty"),
-                    [one] => {
-                        self.playing = Some(*one);
-                        self.added.clear();
-                    },
-                    [..] => {
-                        // index in param is the index in the UI, not the internal added vec
-                        // there is an index bug around here
-                        let index = self.added.len() - (index + 1);
-                        let mut before = self.added.split_off(index);
-                        self.playing = before.pop();
-                        self.history.extend_from_slice(&self.added);
-                    }
-                }
-                
+
+                self.history.extend(self.added.drain(..index));
+                let selected = self.added.remove(0);
+                self.playing = Some(selected);
             }
             At::Generated => {
-                if let Some(x) = self.playing {
-                    self.history.push(x);
+                assert!(index < self.generated.len(), "generated index out of bounds");
+
+                if let Some(current) = self.playing.take() {
+                    self.history.push(current);
                 }
-                self.history.extend_from_slice(&self.added);
-                self.added.clear();
-                let mut before = self.generated.split_off(index + 1);
-                self.playing = before.pop();
-                self.history.extend_from_slice(&before);
+
+                self.history.append(&mut self.added);
+                self.history.extend(self.generated.drain(..index));
+                let selected = self.generated.remove(0);
+                self.playing = Some(selected);
             }
         }
     }
 
     // this does not affect the tracklist
     pub fn play_now(&mut self, track: Track) {
-        match self.playing {
-            None => self.playing = Some(Track),
-            Some(current) => {
-                self.history.push(current);
-                self.playing = Some(track);
-            }
+        match self.playing.replace(track) {
+            None => {}
+            Some(current) => self.history.push(current),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{At, Track, TrackList};
+
+    fn track(id: u64) -> Track {
+        Track(id)
+    }
+
+    fn assert_nexts(tracklist: &mut TrackList, expected: &[Track]) {
+        for expected_track in expected {
+            assert_eq!(tracklist.next(), Some(*expected_track));
+        }
+    }
+
+    #[test]
+    fn add_next_inserts_directly_after_current_track() {
+        let mut tracklist = TrackList::new();
+        tracklist.play_now(track(1));
+        tracklist.add_later(track(4));
+        tracklist.add_later(track(5));
+        tracklist.add_next(track(2));
+        tracklist.add_next(track(3));
+
+        assert_nexts(&mut tracklist, &[track(3), track(2), track(4), track(5)]);
+    }
+
+    #[test]
+    fn add_later_preserves_append_order() {
+        let mut tracklist = TrackList::new();
+        tracklist.play_now(track(1));
+        tracklist.add_later(track(2));
+        tracklist.add_later(track(3));
+        tracklist.add_later(track(4));
+
+        assert_nexts(&mut tracklist, &[track(2), track(3), track(4)]);
+    }
+
+    #[test]
+    fn previous_moves_back_without_losing_the_current_track() {
+        let mut tracklist = TrackList::new();
+        tracklist.play_now(track(1));
+        tracklist.add_later(track(2));
+        tracklist.add_later(track(3));
+
+        assert_eq!(tracklist.next(), Some(track(2)));
+        assert_eq!(tracklist.previous(), Some(track(1)));
+        assert_nexts(&mut tracklist, &[track(2), track(3)]);
+    }
+
+    #[test]
+    fn clicking_history_rebuilds_future_as_one_contiguous_list() {
+        let mut tracklist = TrackList::new();
+        tracklist.play_now(track(1));
+        tracklist.add_later(track(2));
+        tracklist.add_later(track(3));
+        tracklist.add_later(track(4));
+
+        assert_eq!(tracklist.next(), Some(track(2)));
+        assert_eq!(tracklist.next(), Some(track(3)));
+        tracklist.click(0, At::History);
+
+        assert_nexts(&mut tracklist, &[track(2), track(3), track(4)]);
+    }
+
+    #[test]
+    fn clicking_added_skips_forward_and_keeps_the_rest_in_order() {
+        let mut tracklist = TrackList::new();
+        tracklist.play_now(track(1));
+        tracklist.add_later(track(2));
+        tracklist.add_later(track(3));
+        tracklist.add_later(track(4));
+        tracklist.click(1, At::Added);
+
+        assert_eq!(tracklist.previous(), Some(track(2)));
+        assert_eq!(tracklist.previous(), Some(track(1)));
+        assert_nexts(&mut tracklist, &[track(2), track(3), track(4)]);
+    }
+
+    #[test]
+    fn clicking_generated_puts_everything_before_it_into_history() {
+        let mut tracklist = TrackList::new();
+        tracklist.play_now(track(1));
+        tracklist.add_later(track(2));
+        tracklist.add_later(track(3));
+        tracklist.click(1, At::Generated);
+
+        assert_eq!(tracklist.previous(), Some(track(10_000)));
+        assert_eq!(tracklist.previous(), Some(track(3)));
+        assert_eq!(tracklist.previous(), Some(track(2)));
+        assert_eq!(tracklist.previous(), Some(track(1)));
+        assert_eq!(tracklist.next(), Some(track(2)));
+        assert_eq!(tracklist.next(), Some(track(3)));
+        assert_eq!(tracklist.next(), Some(track(10_000)));
+        assert_eq!(tracklist.next(), Some(track(10_001)));
+    }
+
+    #[test]
+    fn play_now_replaces_current_track_without_rewriting_future() {
+        let mut tracklist = TrackList::new();
+        tracklist.play_now(track(1));
+        tracklist.add_later(track(2));
+        tracklist.add_later(track(3));
+        tracklist.play_now(track(99));
+
+        assert_eq!(tracklist.previous(), Some(track(1)));
+        assert_eq!(tracklist.next(), Some(track(99)));
+        assert_nexts(&mut tracklist, &[track(2), track(3)]);
     }
 }
