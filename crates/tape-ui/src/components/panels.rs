@@ -1,5 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, div};
+use tape_app::TracklistEntryKind;
 
 use crate::root::TapeRoot;
 use crate::theme::theme;
@@ -84,40 +85,93 @@ impl TapeRoot {
                             .child(div().flex().flex_col().gap_1().children(
                                 entries.into_iter().enumerate().map(|(index, entry)| {
                                     let t = theme();
-                                    let track_id = entry.id.clone();
+                                    let position = entry.position;
+                                    let is_current = entry.is_current();
+                                    let row_bg = if is_current {
+                                        t.track_bg_current
+                                    } else if entry.kind == TracklistEntryKind::Manual {
+                                        t.bg_active
+                                    } else {
+                                        t.bg_panel
+                                    };
+                                    let badge = match entry.kind {
+                                        TracklistEntryKind::Current => None,
+                                        TracklistEntryKind::History => {
+                                            Some(("Played", t.bg_muted, t.text_faint))
+                                        }
+                                        TracklistEntryKind::Manual => {
+                                            Some(("Added", t.bg_muted, t.accent))
+                                        }
+                                        TracklistEntryKind::Generated => {
+                                            Some(("Generated", t.bg_muted, t.text_muted))
+                                        }
+                                    };
                                     div()
                                         .id(("tracklist-entry", index))
                                         .px_2()
                                         .py_2()
                                         .rounded_md()
-                                        .bg(if entry.is_current {
-                                            t.track_bg_current
-                                        } else {
-                                            t.bg_panel
-                                        })
+                                        .bg(row_bg)
                                         .hover(|style| style.bg(theme().track_bg_hover))
-                                        .cursor_pointer()
+                                        .when(position.is_some(), |this| this.cursor_pointer())
                                         .child(
                                             div()
-                                                .truncate()
-                                                .font_weight(if entry.is_current {
-                                                    gpui::FontWeight::SEMIBOLD
-                                                } else {
-                                                    gpui::FontWeight::NORMAL
-                                                })
-                                                .child(entry.title),
+                                                .flex()
+                                                .items_start()
+                                                .justify_between()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .truncate()
+                                                        .font_weight(if is_current {
+                                                            gpui::FontWeight::SEMIBOLD
+                                                        } else {
+                                                            gpui::FontWeight::NORMAL
+                                                        })
+                                                        .child(entry.title),
+                                                )
+                                                .when_some(
+                                                    badge,
+                                                    |this, (label, bg, text_color)| {
+                                                        this.child(
+                                                            div()
+                                                                .flex_none()
+                                                                .px_2()
+                                                                .py_1()
+                                                                .rounded_md()
+                                                                .bg(bg)
+                                                                .text_xs()
+                                                                .text_color(text_color)
+                                                                .child(label),
+                                                        )
+                                                    },
+                                                ),
                                         )
                                         .child(
                                             div()
                                                 .text_sm()
-                                                .text_color(t.text_muted)
+                                                .text_color(
+                                                    if entry.kind == TracklistEntryKind::History {
+                                                        t.text_faint
+                                                    } else {
+                                                        t.text_muted
+                                                    },
+                                                )
                                                 .truncate()
                                                 .child(entry.artist),
                                         )
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.activate_track_from_view(track_id.clone());
-                                            cx.notify();
-                                        }))
+                                        .when_some(position, |this, position| {
+                                            this.on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Err(error) = this
+                                                    .app_shell
+                                                    .activate_tracklist_entry(position)
+                                                {
+                                                    this.local_error = Some(error.message);
+                                                }
+                                                cx.notify();
+                                            }))
+                                        })
                                 }),
                             )),
                     ),

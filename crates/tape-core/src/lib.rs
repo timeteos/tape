@@ -1,7 +1,5 @@
-#![feature(slice_shift)]
-#![feature(vec_try_remove)]
-
-mod tracklist;
+pub mod feistel;
+pub mod tracklist;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
