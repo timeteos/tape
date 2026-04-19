@@ -219,7 +219,7 @@ Le protocole actuel est volontairement simple. À terme, la couche devra probabl
 
 
 - tracklist
-- tags
+- tags (new tag, add tag to track, etc)
 - import media modal
 - looks
 - media control button support
