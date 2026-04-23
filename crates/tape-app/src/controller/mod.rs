@@ -1,0 +1,158 @@
+mod artwork;
+mod commands;
+mod publish;
+mod refresh;
+mod state;
+mod tracklist;
+mod util;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tape_catalog::CatalogEngine;
+use tape_playback::{PlaybackEvent, PlaybackService};
+use tape_store::LibsqlStore;
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio::time::MissedTickBehavior;
+
+use crate::app_shell::AppCommand;
+use crate::{
+    AppError, LibraryViewModel, PlayerViewModel, SearchBarViewModel, StatusViewModel,
+    TagsViewModel, TracklistViewModel,
+};
+
+pub(crate) use artwork::artwork_cache_dir_for_db;
+#[cfg(test)]
+pub(crate) use artwork::find_sidecar_artwork_path;
+pub(crate) use state::{DirtyViews, ProjectionState, TrackMetadata};
+pub(crate) use tracklist::{
+    AppTrackList, TrackKey, build_track_lookup, build_tracklist_from_view, tracklist_entry_kind,
+};
+pub(crate) use util::build_library_header;
+
+pub(crate) struct AppController {
+    pub(crate) catalog: Arc<CatalogEngine<LibsqlStore>>,
+    pub(crate) playback: Arc<PlaybackService<CatalogEngine<LibsqlStore>>>,
+    pub(crate) playback_events: broadcast::Receiver<PlaybackEvent>,
+    pub(crate) commands: mpsc::UnboundedReceiver<AppCommand>,
+    pub(crate) player_view: watch::Sender<Option<PlayerViewModel>>,
+    pub(crate) library_view: watch::Sender<LibraryViewModel>,
+    pub(crate) tracklist_view: watch::Sender<TracklistViewModel>,
+    pub(crate) search_view: watch::Sender<SearchBarViewModel>,
+    pub(crate) tags_view: watch::Sender<TagsViewModel>,
+    pub(crate) status_view: watch::Sender<StatusViewModel>,
+    pub(crate) artwork_cache_dir: PathBuf,
+    pub(crate) state: ProjectionState,
+    pub(crate) last_player_view: Option<PlayerViewModel>,
+    pub(crate) last_library_view: LibraryViewModel,
+    pub(crate) last_tracklist_view: TracklistViewModel,
+    pub(crate) last_search_view: SearchBarViewModel,
+    pub(crate) last_tags_view: TagsViewModel,
+    pub(crate) last_status_view: StatusViewModel,
+}
+
+impl AppController {
+    pub(crate) async fn bootstrap(
+        catalog: Arc<CatalogEngine<LibsqlStore>>,
+        playback: Arc<PlaybackService<CatalogEngine<LibsqlStore>>>,
+        playback_events: broadcast::Receiver<PlaybackEvent>,
+        commands: mpsc::UnboundedReceiver<AppCommand>,
+        player_view: watch::Sender<Option<PlayerViewModel>>,
+        library_view: watch::Sender<LibraryViewModel>,
+        tracklist_view: watch::Sender<TracklistViewModel>,
+        search_view: watch::Sender<SearchBarViewModel>,
+        tags_view: watch::Sender<TagsViewModel>,
+        status_view: watch::Sender<StatusViewModel>,
+        artwork_cache_dir: PathBuf,
+    ) -> Result<Self, AppError> {
+        let mut this = Self {
+            catalog,
+            playback,
+            playback_events,
+            commands,
+            player_view,
+            library_view,
+            tracklist_view,
+            search_view,
+            tags_view,
+            status_view,
+            artwork_cache_dir,
+            state: ProjectionState::new(),
+            last_player_view: None,
+            last_library_view: LibraryViewModel::default(),
+            last_tracklist_view: TracklistViewModel::default(),
+            last_search_view: SearchBarViewModel::default(),
+            last_tags_view: TagsViewModel::default(),
+            last_status_view: StatusViewModel::default(),
+        };
+
+        this.refresh_playback_state().await?;
+        this.refresh_library_rows().await?;
+        this.refresh_album_rows().await?;
+        this.refresh_artist_rows().await?;
+        this.publish_if_changed(DirtyViews::all());
+        Ok(this)
+    }
+
+    pub(crate) async fn run(mut self) {
+        let mut playback_tick = tokio::time::interval(Duration::from_millis(500));
+        playback_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+        let mut library_tick = tokio::time::interval(Duration::from_secs(1));
+        library_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+        loop {
+            tokio::select! {
+                command = self.commands.recv() => {
+                    let Some(command) = command else {
+                        break;
+                    };
+                    let dirty = self.handle_command(command).await;
+                    self.publish_if_changed(dirty);
+                }
+                _ = playback_tick.tick() => {
+                    let before = self.library_selection_signature();
+                    let result = self.refresh_playback_state().await;
+                    let mut dirty = DirtyViews::player();
+                    if self.library_selection_signature() != before {
+                        dirty = dirty.with_library();
+                    }
+                    if self.capture_result(result) {
+                        dirty = dirty.with_status();
+                    }
+                    self.publish_if_changed(dirty);
+                }
+                event = self.playback_events.recv() => {
+                    match event {
+                        Ok(event) => {
+                            let dirty = self.handle_playback_event(event).await;
+                            self.publish_if_changed(dirty);
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            let before = self.library_selection_signature();
+                            let result = self.refresh_playback_state().await;
+                            let mut dirty = DirtyViews::player();
+                            if self.library_selection_signature() != before {
+                                dirty = dirty.with_library();
+                            }
+                            if self.capture_result(result) {
+                                dirty = dirty.with_status();
+                            }
+                            self.publish_if_changed(dirty);
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+                _ = library_tick.tick() => {
+                    let result = self.refresh_active_library_projection().await;
+                    let mut dirty = DirtyViews::library();
+                    if self.capture_result(result) {
+                        dirty = dirty.with_status();
+                    }
+                    self.publish_if_changed(dirty);
+                }
+            }
+        }
+    }
+}

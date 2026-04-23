@@ -7,8 +7,8 @@ mod theme;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Application, Bounds, Focusable, KeyBinding, TitlebarOptions, WindowBounds,
-    WindowDecorations, WindowOptions, actions, px, size,
+    App, Application, Bounds, Focusable, KeyBinding, TitlebarOptions, WindowBackgroundAppearance,
+    WindowBounds, WindowDecorations, WindowOptions, actions, px, size,
 };
 use tape_app::{AppError, AppShell};
 
@@ -66,6 +66,15 @@ pub fn run(app_shell: AppShell) -> Result<(), UiError> {
             ]);
 
             let bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);
+
+            // Client-side window chrome: we draw our own decorations (rounded corners,
+            // titlebar, window controls) instead of using the OS-provided ones.
+            // `WindowBackgroundAppearance::Transparent` is required so the compositor
+            // doesn't paint an opaque rectangle behind the window — without it the
+            // rounded corners would be invisible against a solid backdrop.
+            // The actual per-corner rounding is applied in root.rs and window_header.rs,
+            // driven by `window.window_decorations()` tiling state so corners go square
+            // when the window is maximized or tiled against a screen edge.
             cx.open_window(
                 WindowOptions {
                     focus: true,
@@ -76,6 +85,7 @@ pub fn run(app_shell: AppShell) -> Result<(), UiError> {
                         ..Default::default()
                     }),
                     window_decorations: Some(WindowDecorations::Client),
+                    window_background: WindowBackgroundAppearance::Transparent,
                     ..Default::default()
                 },
                 move |window, cx| {

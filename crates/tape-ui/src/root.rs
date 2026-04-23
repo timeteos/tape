@@ -1,7 +1,8 @@
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseMoveEvent,
-    MouseUpEvent, Pixels, Render, ScrollHandle, SharedString, Window, div, px, relative,
+    App, Bounds, Context, CursorStyle, FocusHandle, Focusable, HitboxBehavior, KeyDownEvent,
+    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Render, ResizeEdge, ScrollHandle,
+    SharedString, Tiling, Window, canvas, div, point, px, relative, transparent_black,
 };
 use tape_app::{
     AppShell, LibraryData, LibraryGroupBy, LibraryViewModel, PlayerViewModel, SearchBarViewModel,
@@ -15,6 +16,47 @@ use crate::{ClearSearch, OpenSearch, ToggleFilters, TogglePlayback, ToggleTrackl
 
 // TODO(ui-maint): split this monolithic root view into smaller modules once the surface
 // stabilizes. It currently owns window chrome, player controls, library list and modal state.
+
+/// Size of the invisible resize border around the window when using client-side
+/// decorations. The user can grab this area to resize the window. Matches the
+/// shadow/inset region so the resize handles sit in the transparent padding.
+const RESIZE_BORDER_PX: f32 = 6.0;
+
+/// Determine which resize edge (if any) the mouse is over, given the window
+/// size and current tiling state. Corners use a 2× hit zone for easier
+/// targeting.
+fn resize_edge(
+    pos: gpui::Point<Pixels>,
+    border: Pixels,
+    size: gpui::Size<Pixels>,
+    tiling: Tiling,
+) -> Option<ResizeEdge> {
+    let corner = border + border;
+    let edge = if pos.y < corner && pos.x < corner && !tiling.top && !tiling.left {
+        ResizeEdge::TopLeft
+    } else if pos.y < corner && pos.x > size.width - corner && !tiling.top && !tiling.right {
+        ResizeEdge::TopRight
+    } else if pos.y < border && !tiling.top {
+        ResizeEdge::Top
+    } else if pos.y > size.height - corner && pos.x < corner && !tiling.bottom && !tiling.left {
+        ResizeEdge::BottomLeft
+    } else if pos.y > size.height - corner
+        && pos.x > size.width - corner
+        && !tiling.bottom
+        && !tiling.right
+    {
+        ResizeEdge::BottomRight
+    } else if pos.y > size.height - border && !tiling.bottom {
+        ResizeEdge::Bottom
+    } else if pos.x < border && !tiling.left {
+        ResizeEdge::Left
+    } else if pos.x > size.width - border && !tiling.right {
+        ResizeEdge::Right
+    } else {
+        return None;
+    };
+    Some(edge)
+}
 pub(crate) struct TapeRoot {
     pub(crate) app_shell: AppShell,
     pub(crate) focus_handle: FocusHandle,
@@ -535,12 +577,109 @@ impl Focusable for TapeRoot {
 }
 
 impl Render for TapeRoot {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // TODO(ui-maint): the root view still mixes command dispatch, transient UI state and
         // service-backed state. Push more of this into `tape-app` as view models/commands.
         let t = theme();
-        div()
+        let decorations = window.window_decorations();
+        let rounding = px(8.);
+
+        // The outermost element is a transparent backdrop that provides an
+        // invisible resize border around the visible window. When using
+        // client-side decorations we call `set_client_inset` so the compositor
+        // knows the visible content is inset from the actual window edges.
+        // A full-window hitbox detects mouse position near the edges and sets
+        // the appropriate resize cursor, while mouse-down in that zone starts
+        // the platform resize operation.
+        //
+        // When the window is tiled/maximised the inset collapses to zero on
+        // the tiled sides so there is no dead space against screen edges.
+        let backdrop = div()
+            .id("window-backdrop")
+            .size_full()
+            .bg(transparent_black())
+            .flex()
+            .map(|d| match decorations {
+                gpui::Decorations::Server => d,
+                gpui::Decorations::Client { tiling } => {
+                    window.set_client_inset(px(RESIZE_BORDER_PX));
+                    d.child(
+                        canvas(
+                            |_bounds, window, _| {
+                                window.insert_hitbox(
+                                    Bounds::new(
+                                        point(px(0.0), px(0.0)),
+                                        window.window_bounds().get_bounds().size,
+                                    ),
+                                    HitboxBehavior::Normal,
+                                )
+                            },
+                            move |_bounds, hitbox, window, _| {
+                                let mouse = window.mouse_position();
+                                let size = window.window_bounds().get_bounds().size;
+                                let Some(edge) =
+                                    resize_edge(mouse, px(RESIZE_BORDER_PX), size, tiling)
+                                else {
+                                    return;
+                                };
+                                window.set_cursor_style(
+                                    match edge {
+                                        ResizeEdge::Top | ResizeEdge::Bottom => {
+                                            CursorStyle::ResizeUpDown
+                                        }
+                                        ResizeEdge::Left | ResizeEdge::Right => {
+                                            CursorStyle::ResizeLeftRight
+                                        }
+                                        ResizeEdge::TopLeft | ResizeEdge::BottomRight => {
+                                            CursorStyle::ResizeUpLeftDownRight
+                                        }
+                                        ResizeEdge::TopRight | ResizeEdge::BottomLeft => {
+                                            CursorStyle::ResizeUpRightDownLeft
+                                        }
+                                    },
+                                    &hitbox,
+                                );
+                            },
+                        )
+                        .size_full()
+                        .absolute(),
+                    )
+                    .when(!tiling.top, |d| d.pt(px(RESIZE_BORDER_PX)))
+                    .when(!tiling.bottom, |d| d.pb(px(RESIZE_BORDER_PX)))
+                    .when(!tiling.left, |d| d.pl(px(RESIZE_BORDER_PX)))
+                    .when(!tiling.right, |d| d.pr(px(RESIZE_BORDER_PX)))
+                    .when(!(tiling.top || tiling.left), |d| d.rounded_tl(rounding))
+                    .when(!(tiling.top || tiling.right), |d| d.rounded_tr(rounding))
+                    .when(!(tiling.bottom || tiling.left), |d| d.rounded_bl(rounding))
+                    .when(!(tiling.bottom || tiling.right), |d| d.rounded_br(rounding))
+                    .on_mouse_down(MouseButton::Left, move |e, window, _| {
+                        let size = window.window_bounds().get_bounds().size;
+                        if let Some(edge) =
+                            resize_edge(e.position, px(RESIZE_BORDER_PX), size, tiling)
+                        {
+                            window.start_window_resize(edge);
+                        }
+                    })
+                }
+            });
+
+        // The inner content div holds the actual visible window. It gets its
+        // own rounding + overflow_hidden so child elements are clipped to the
+        // rounded shape. The on_mouse_move stops propagation so that the
+        // backdrop's resize cursor doesn't bleed into the content area.
+        let content = div()
             .id("tape-root")
+            .on_mouse_move(|_e, _, cx| cx.stop_propagation())
+            .cursor(CursorStyle::Arrow)
+            .map(|d| match decorations {
+                gpui::Decorations::Server => d,
+                gpui::Decorations::Client { tiling } => d
+                    .when(!(tiling.top || tiling.left), |d| d.rounded_tl(rounding))
+                    .when(!(tiling.top || tiling.right), |d| d.rounded_tr(rounding))
+                    .when(!(tiling.bottom || tiling.left), |d| d.rounded_bl(rounding))
+                    .when(!(tiling.bottom || tiling.right), |d| d.rounded_br(rounding)),
+            })
+            .overflow_hidden()
             .key_context(if self.is_search_modal_open {
                 "TapeSearch"
             } else {
@@ -565,7 +704,7 @@ impl Render for TapeRoot {
                     .size_full()
                     .flex()
                     .flex_col()
-                    .child(self.render_window_header(cx))
+                    .child(self.render_window_header(window, cx))
                     .child(
                         div()
                             .flex_1()
@@ -625,6 +764,8 @@ impl Render for TapeRoot {
                             ),
                     ),
             )
-            .child(self.render_search_modal())
+            .child(self.render_search_modal());
+
+        backdrop.child(content)
     }
 }

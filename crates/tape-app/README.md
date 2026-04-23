@@ -24,6 +24,8 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 - elle construit le `catalog` et le `player` réels ;
 - elle publie maintenant des view models séparés par surface (`player`, `library`, `tracklist`, `search`, `status`) ;
 - le snapshot racine `AppViewModel` n'est plus le transport par défaut ; il n'existe plus que comme composition à la demande via `AppShell::view` ;
+- `src/lib.rs` est maintenant un simple point d'entrée qui ré-exporte l'API publique ;
+- le wiring shell / contrôleur / helpers est maintenant réparti en modules dédiés ;
 - elle transforme les modèles métier en view models dédiés pour la liste et la barre player ;
 - elle porte maintenant aussi une tracklist applicative explicite, distincte de la queue interne du player ;
 - elle sait dériver cette tracklist depuis l'état de vue courant (`track_id` + groupement + recherche + tri) sans que la UI lui renvoie toute la requête de bibliothèque ;
@@ -90,6 +92,22 @@ Découpage interne visé :
 - `services`
 - `background_tasks`
 
+Découpage interne actuel :
+- `src/lib.rs` : point d'entrée et ré-exports publics ;
+- `src/app_shell.rs` : API publique synchrone utilisée par `tape-ui` ;
+- `src/error.rs` : erreur applicative unifiée ;
+- `src/library.rs` : types de requête / tri / groupement pour la bibliothèque ;
+- `src/view_models/` : un fichier par view model publié ;
+- `src/controller/mod.rs` : bootstrap et boucle principale ;
+- `src/controller/commands.rs` : traitement des commandes UI et des événements player ;
+- `src/controller/refresh.rs` : rafraîchissement des projections depuis catalog/player ;
+- `src/controller/publish.rs` : construction et publication des surfaces UI ;
+- `src/controller/tracklist.rs` : glue applicative autour de la tracklist cœur ;
+- `src/controller/artwork.rs` : résolution / cache d'artworks ;
+- `src/controller/state.rs` : état projeté et invalidation par surface ;
+- `src/controller/util.rs` : helpers de tri, formatage et header library ;
+- `src/tests.rs` : tests crate-level sur les projections et la publication.
+
 Le repo d'inspiration suggère que cette crate portera probablement aussi :
 - les bridges entre modèles UI et services internes ;
 - les adaptateurs d'intégration OS qui ne doivent pas vivre dans `tape-ui` ;
@@ -102,12 +120,10 @@ Le repo d'inspiration suggère que cette crate portera probablement aussi :
 - contenir le rendu UI concret.
 
 TODO proche :
-- découper ce premier contrôleur en modules plus nets `commands`, `projection`, `background` ;
 - remplacer le polling générique par des subscriptions plus ciblées quand les couches inférieures les exposeront mieux ;
 - préparer les futures tâches locales de fond sans coupler la UI à `tokio`.
 
 Dette technique actuelle :
-- le contrôleur applicatif vit encore tout entier dans `src/lib.rs` ;
 - les tâches de fond player/catalog reposent encore sur des ticks périodiques ;
 - la gestion d'erreur reste très plate ;
 - la publication est maintenant découpée par surface, mais l'invalidation reste encore codée à la main dans le contrôleur ;

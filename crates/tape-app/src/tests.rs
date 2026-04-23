@@ -1,0 +1,670 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use tape_catalog::CatalogEngine;
+use tape_core::tracklist::{At as TracklistAt, TrackListPosition};
+use tape_core::{ArtistId, BlobId, DeviceId, Track, TrackId, TrackSource};
+use tape_playback::{DummyAudioBackend, PlaybackService, PlaybackSnapshot, PlaybackStatus};
+use tape_store::{LibsqlStore, LibsqlStoreConfig};
+use tempfile::{TempDir, tempdir};
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::{mpsc, watch};
+
+use crate::app_shell::{AppCommand, AppShellInner};
+use crate::controller::{
+    AppController, DirtyViews, TrackKey, TrackMetadata, build_track_lookup,
+    build_tracklist_from_view, find_sidecar_artwork_path, tracklist_entry_kind,
+};
+use crate::*;
+
+struct TestControllerHarness {
+    _tempdir: TempDir,
+    runtime: Runtime,
+    controller: AppController,
+    player_rx: watch::Receiver<Option<PlayerViewModel>>,
+    library_rx: watch::Receiver<LibraryViewModel>,
+    tracklist_rx: watch::Receiver<TracklistViewModel>,
+    search_rx: watch::Receiver<SearchBarViewModel>,
+    tags_rx: watch::Receiver<TagsViewModel>,
+    status_rx: watch::Receiver<StatusViewModel>,
+}
+
+impl TestControllerHarness {
+    fn new() -> Self {
+        let tempdir = tempdir().unwrap();
+        let db_path = tempdir.path().join("test.db");
+        let artwork_cache_dir = tempdir.path().join("artwork");
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        let store = runtime
+            .block_on(LibsqlStore::open(LibsqlStoreConfig::Local {
+                path: db_path,
+            }))
+            .unwrap();
+        let catalog = Arc::new(CatalogEngine::new(DeviceId::from("test-device"), store));
+        let playback = Arc::new(PlaybackService::with_backend(
+            catalog.clone(),
+            DummyAudioBackend::default(),
+        ));
+        let playback_events = playback.subscribe_events();
+        let (_commands_tx, commands_rx) = mpsc::unbounded_channel();
+        let (player_view_tx, player_view_rx) = watch::channel(None);
+        let (library_view_tx, library_view_rx) = watch::channel(LibraryViewModel::default());
+        let (tracklist_view_tx, tracklist_view_rx) = watch::channel(TracklistViewModel::default());
+        let (search_view_tx, search_view_rx) = watch::channel(SearchBarViewModel::default());
+        let (tags_view_tx, tags_view_rx) = watch::channel(TagsViewModel::default());
+        let (status_view_tx, status_view_rx) = watch::channel(StatusViewModel::default());
+
+        let controller = runtime
+            .block_on(AppController::bootstrap(
+                catalog,
+                playback,
+                playback_events,
+                commands_rx,
+                player_view_tx,
+                library_view_tx,
+                tracklist_view_tx,
+                search_view_tx,
+                tags_view_tx,
+                status_view_tx,
+                artwork_cache_dir,
+            ))
+            .unwrap();
+
+        Self {
+            _tempdir: tempdir,
+            runtime,
+            controller,
+            player_rx: player_view_rx,
+            library_rx: library_view_rx,
+            tracklist_rx: tracklist_view_rx,
+            search_rx: search_view_rx,
+            tags_rx: tags_view_rx,
+            status_rx: status_view_rx,
+        }
+    }
+
+    fn clear_updates(&mut self) {
+        let _ = self.player_rx.borrow_and_update();
+        let _ = self.library_rx.borrow_and_update();
+        let _ = self.tracklist_rx.borrow_and_update();
+        let _ = self.search_rx.borrow_and_update();
+        let _ = self.tags_rx.borrow_and_update();
+        let _ = self.status_rx.borrow_and_update();
+    }
+}
+
+fn track_index(tracks: &[Track]) -> (Vec<TrackMetadata>, BTreeMap<TrackId, TrackKey>) {
+    build_track_lookup(tracks)
+}
+
+fn key_for_id(track_keys_by_id: &BTreeMap<TrackId, TrackKey>, id: &str) -> TrackKey {
+    track_keys_by_id.get(&TrackId::from(id)).copied().unwrap()
+}
+
+fn id_for_key(track_catalog: &[TrackMetadata], key: TrackKey) -> TrackId {
+    track_catalog[key.0].id.clone()
+}
+
+fn test_track(
+    id: &str,
+    title: &str,
+    artist_id: &str,
+    artist_name: &str,
+    album_id: Option<&str>,
+    album_title: Option<&str>,
+) -> Track {
+    Track {
+        id: TrackId::from(id),
+        blob_id: BlobId::from(format!("blob-{id}")),
+        title: title.to_owned(),
+        album_id: album_id.map(Into::into),
+        album_title: album_title.map(str::to_owned),
+        artist_id: ArtistId::from(artist_id),
+        artist_name: artist_name.to_owned(),
+        track_number: None,
+        disc_number: None,
+        release_year: None,
+        duration_seconds: Some(180),
+        tags: Vec::new(),
+        source: TrackSource::Missing,
+        cover_art: None,
+        listen_count: 0,
+        listening_seconds: 0,
+    }
+}
+
+fn test_track_row(id: &str, title: &str, album: &str, artist: &str) -> TrackRowViewModel {
+    TrackRowViewModel {
+        id: TrackId::from(id),
+        title: title.to_owned(),
+        album: album.to_owned(),
+        artist: artist.to_owned(),
+        duration_label: "03:00".to_owned(),
+        disc_number: None,
+        track_number: None,
+        availability: TrackAvailability::ReadyLocal,
+        is_selected: false,
+        is_current: false,
+    }
+}
+
+fn test_album_row(
+    album_id: Option<&str>,
+    album_title: &str,
+    artist_name: &str,
+    track_count: usize,
+) -> AlbumViewModel {
+    AlbumViewModel {
+        album_id: album_id.map(Into::into),
+        album_title: album_title.to_owned(),
+        artist_name: artist_name.to_owned(),
+        artwork_path: None,
+        track_count,
+    }
+}
+
+fn test_artist_row(
+    artist_id: &str,
+    artist_name: &str,
+    album_count: usize,
+    track_count: usize,
+) -> ArtistViewModel {
+    ArtistViewModel {
+        artist_id: ArtistId::from(artist_id),
+        artist_name: artist_name.to_owned(),
+        album_count,
+        track_count,
+    }
+}
+
+#[test]
+fn non_shuffle_track_view_keeps_tracks_above_selection_in_history() {
+    let tracks = vec![
+        test_track("a", "A", "artist-1", "Artist 1", None, None),
+        test_track("b", "B", "artist-1", "Artist 1", None, None),
+        test_track("c", "C", "artist-2", "Artist 2", None, None),
+    ];
+    let (track_catalog, track_keys_by_id) = track_index(&tracks);
+
+    let mut tracklist = build_tracklist_from_view(
+        &tracks,
+        &track_keys_by_id,
+        &TrackId::from("b"),
+        &LibraryViewQuery {
+            group_by: LibraryGroupBy::Track,
+            ..LibraryViewQuery::default()
+        },
+        false,
+    )
+    .unwrap();
+
+    assert_eq!(
+        tracklist.current(),
+        Some(key_for_id(&track_keys_by_id, "b"))
+    );
+    assert_eq!(tracklist.current_flat_index(), Some(1));
+    assert_eq!(
+        tracklist
+            .previous()
+            .map(|key| id_for_key(&track_catalog, key)),
+        Some(TrackId::from("a"))
+    );
+    assert_eq!(
+        tracklist.next().map(|key| id_for_key(&track_catalog, key)),
+        Some(TrackId::from("b"))
+    );
+    assert_eq!(
+        tracklist.next().map(|key| id_for_key(&track_catalog, key)),
+        Some(TrackId::from("c"))
+    );
+}
+
+#[test]
+fn album_group_limits_tracklist_to_clicked_album() {
+    let tracks = vec![
+        test_track(
+            "a1",
+            "A1",
+            "artist-1",
+            "Artist 1",
+            Some("album-a"),
+            Some("Album A"),
+        ),
+        test_track(
+            "a2",
+            "A2",
+            "artist-1",
+            "Artist 1",
+            Some("album-a"),
+            Some("Album A"),
+        ),
+        test_track(
+            "b1",
+            "B1",
+            "artist-1",
+            "Artist 1",
+            Some("album-b"),
+            Some("Album B"),
+        ),
+    ];
+    let (track_catalog, track_keys_by_id) = track_index(&tracks);
+
+    let mut tracklist = build_tracklist_from_view(
+        &tracks,
+        &track_keys_by_id,
+        &TrackId::from("a1"),
+        &LibraryViewQuery {
+            group_by: LibraryGroupBy::Album,
+            ..LibraryViewQuery::default()
+        },
+        false,
+    )
+    .unwrap();
+
+    assert_eq!(
+        tracklist.current(),
+        Some(key_for_id(&track_keys_by_id, "a1"))
+    );
+    assert_eq!(tracklist.previous(), None);
+    assert_eq!(
+        tracklist.next().map(|key| id_for_key(&track_catalog, key)),
+        Some(TrackId::from("a2"))
+    );
+    assert_eq!(tracklist.next(), None);
+}
+
+#[test]
+fn shuffle_keeps_clicked_track_first() {
+    let tracks = vec![
+        test_track("a", "A", "artist-1", "Artist 1", None, None),
+        test_track("b", "B", "artist-1", "Artist 1", None, None),
+        test_track("c", "C", "artist-1", "Artist 1", None, None),
+    ];
+    let (track_catalog, track_keys_by_id) = track_index(&tracks);
+
+    let tracklist = build_tracklist_from_view(
+        &tracks,
+        &track_keys_by_id,
+        &TrackId::from("b"),
+        &LibraryViewQuery {
+            group_by: LibraryGroupBy::Track,
+            ..LibraryViewQuery::default()
+        },
+        true,
+    )
+    .unwrap();
+
+    let preview = tracklist.preview(0, 4);
+    let ids = preview
+        .iter()
+        .map(|entry| id_for_key(&track_catalog, entry.track))
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        tracklist.current(),
+        Some(key_for_id(&track_keys_by_id, "b"))
+    );
+    assert_eq!(ids.first().cloned(), Some(TrackId::from("b")));
+    assert_eq!(ids.len(), 3);
+    assert!(ids.contains(&TrackId::from("a")));
+    assert!(ids.contains(&TrackId::from("b")));
+    assert!(ids.contains(&TrackId::from("c")));
+}
+
+#[test]
+fn preview_marks_current_and_provides_click_targets() {
+    let tracks = vec![
+        test_track("a", "A", "artist-1", "Artist 1", None, None),
+        test_track("b", "B", "artist-1", "Artist 1", None, None),
+        test_track("c", "C", "artist-1", "Artist 1", None, None),
+    ];
+    let (track_catalog, track_keys_by_id) = track_index(&tracks);
+
+    let mut tracklist = build_tracklist_from_view(
+        &tracks,
+        &track_keys_by_id,
+        &TrackId::from("b"),
+        &LibraryViewQuery {
+            group_by: LibraryGroupBy::Track,
+            ..LibraryViewQuery::default()
+        },
+        false,
+    )
+    .unwrap();
+    tracklist.add_later(key_for_id(&track_keys_by_id, "a"));
+
+    let preview = tracklist.preview(0, 5);
+    assert_eq!(preview.len(), 4);
+    assert_eq!(
+        id_for_key(&track_catalog, preview[0].track),
+        TrackId::from("a")
+    );
+    assert_eq!(
+        preview[0].position,
+        Some(TrackListPosition {
+            at: TracklistAt::History,
+            index: 0
+        })
+    );
+    assert_eq!(
+        tracklist_entry_kind(preview[0].position),
+        TracklistEntryKind::History
+    );
+    assert_eq!(preview[1].position, None);
+    assert_eq!(
+        tracklist_entry_kind(preview[1].position),
+        TracklistEntryKind::Current
+    );
+    assert_eq!(
+        id_for_key(&track_catalog, preview[2].track),
+        TrackId::from("a")
+    );
+    assert_eq!(
+        preview[2].position,
+        Some(TrackListPosition {
+            at: TracklistAt::Added,
+            index: 0
+        })
+    );
+    assert_eq!(
+        tracklist_entry_kind(preview[2].position),
+        TracklistEntryKind::Manual
+    );
+    assert_eq!(
+        id_for_key(&track_catalog, preview[3].track),
+        TrackId::from("c")
+    );
+    assert_eq!(
+        preview[3].position,
+        Some(TrackListPosition {
+            at: TracklistAt::Generated,
+            index: 0
+        })
+    );
+    assert_eq!(
+        tracklist_entry_kind(preview[3].position),
+        TracklistEntryKind::Generated
+    );
+}
+
+#[test]
+fn tracklist_entry_view_model_derives_current_from_kind() {
+    let current = TracklistEntryViewModel {
+        id: TrackId::from("a"),
+        title: "A".to_owned(),
+        artist: "Artist 1".to_owned(),
+        kind: TracklistEntryKind::Current,
+        position: None,
+    };
+    let queued = TracklistEntryViewModel {
+        id: TrackId::from("b"),
+        title: "B".to_owned(),
+        artist: "Artist 1".to_owned(),
+        kind: TracklistEntryKind::Manual,
+        position: Some(TrackListPosition {
+            at: TracklistAt::Added,
+            index: 0,
+        }),
+    };
+
+    assert!(current.is_current());
+    assert!(!queued.is_current());
+}
+
+#[test]
+fn library_view_model_builds_track_data_for_track_group() {
+    let mut harness = TestControllerHarness::new();
+    let selected = TrackId::from("track-1");
+    let current = TrackId::from("track-2");
+    harness.controller.state.library_query.group_by = LibraryGroupBy::Track;
+    harness.controller.state.selected_track_id = Some(selected.clone());
+    harness.controller.state.playback_snapshot = PlaybackSnapshot {
+        selected_track_id: Some(current.clone()),
+        ..PlaybackSnapshot::default()
+    };
+    harness.controller.state.library_rows = vec![
+        test_track_row("track-1", "Alpha", "Album A", "Artist A"),
+        test_track_row("track-2", "Beta", "Album B", "Artist B"),
+    ];
+
+    let view = harness.controller.build_library_view_model();
+
+    assert_eq!(view.selected_track_id, Some(selected));
+    assert_eq!(
+        view.header.groups,
+        [
+            Group::Track { selected: true },
+            Group::Album { selected: false },
+            Group::Artist { selected: false },
+        ]
+    );
+
+    let LibraryData::Track(data) = view.data else {
+        panic!("expected track data");
+    };
+    assert_eq!(data.total_count, 2);
+    assert_eq!(data.visible_range, 0..2);
+    assert_eq!(data.rows.len(), 2);
+    assert!(data.rows[0].is_selected);
+    assert!(!data.rows[0].is_current);
+    assert!(!data.rows[1].is_selected);
+    assert!(data.rows[1].is_current);
+    assert_eq!(data.sort_attribute, TrackSortAttribute::Artist);
+    assert!(data.sort_ascending);
+}
+
+#[test]
+fn library_view_model_builds_album_and_album_detail_data() {
+    let mut harness = TestControllerHarness::new();
+    harness.controller.state.library_query.group_by = LibraryGroupBy::Album;
+    harness.controller.state.album_sort_attribute = AlbumSortAttribute::Name;
+    harness.controller.state.album_sort_ascending = false;
+    harness.controller.state.library_rows = vec![
+        test_track_row("track-1", "Alpha", "Album A", "Artist A"),
+        test_track_row("track-2", "Beta", "Album B", "Artist B"),
+        test_track_row("track-3", "Gamma", "Album B", "Artist B"),
+    ];
+    harness.controller.state.album_rows = vec![
+        test_album_row(Some("album-a"), "Album A", "Artist A", 1),
+        test_album_row(Some("album-b"), "Album B", "Artist B", 2),
+    ];
+
+    let album_view = harness.controller.build_library_view_model();
+    let LibraryData::Album(data) = album_view.data else {
+        panic!("expected album data");
+    };
+    assert_eq!(data.total_count, 2);
+    assert_eq!(data.visible_range, 0..2);
+    assert_eq!(data.rows, harness.controller.state.album_rows);
+    assert_eq!(data.sort_attribute, AlbumSortAttribute::Name);
+    assert!(!data.sort_ascending);
+
+    harness.controller.state.selected_album_index = Some(1);
+    let detail_view = harness.controller.build_library_view_model();
+    let LibraryData::AlbumDetail(detail) = detail_view.data else {
+        panic!("expected album detail data");
+    };
+    assert_eq!(detail.album_index, 1);
+    assert_eq!(
+        detail.album,
+        Some(test_album_row(Some("album-b"), "Album B", "Artist B", 2))
+    );
+    assert_eq!(detail.tracks.len(), 2);
+    assert!(detail.tracks.iter().all(|track| track.album == "Album B"));
+}
+
+#[test]
+fn library_view_model_builds_artist_data_for_artist_group() {
+    let mut harness = TestControllerHarness::new();
+    harness.controller.state.library_query.group_by = LibraryGroupBy::Artist;
+    harness.controller.state.artist_rows = vec![
+        test_artist_row("artist-a", "Artist A", 2, 10),
+        test_artist_row("artist-b", "Artist B", 1, 4),
+    ];
+
+    let view = harness.controller.build_library_view_model();
+
+    assert_eq!(
+        view.header.groups,
+        [
+            Group::Track { selected: false },
+            Group::Album { selected: false },
+            Group::Artist { selected: true },
+        ]
+    );
+
+    let LibraryData::Artist(data) = view.data else {
+        panic!("expected artist data");
+    };
+    assert_eq!(data.total_count, 2);
+    assert_eq!(data.visible_range, 0..2);
+    assert_eq!(data.rows, harness.controller.state.artist_rows);
+}
+
+#[test]
+fn publish_if_changed_only_republishes_dirty_surfaces() {
+    let mut harness = TestControllerHarness::new();
+    harness.clear_updates();
+    harness.controller.state.library_rows =
+        vec![test_track_row("track-1", "Alpha", "Album A", "Artist A")];
+    harness.controller.state.library_query.search_query = "alpha".to_owned();
+
+    harness
+        .controller
+        .publish_if_changed(DirtyViews::library().with_search());
+
+    assert!(harness.library_rx.has_changed().unwrap());
+    assert!(harness.search_rx.has_changed().unwrap());
+    assert!(!harness.player_rx.has_changed().unwrap());
+    assert!(!harness.tracklist_rx.has_changed().unwrap());
+    assert!(!harness.tags_rx.has_changed().unwrap());
+    assert!(!harness.status_rx.has_changed().unwrap());
+
+    let library = harness.library_rx.borrow_and_update().clone();
+    let search = harness.search_rx.borrow_and_update().clone();
+    assert_eq!(search.query, "alpha");
+    let LibraryData::Track(data) = library.data else {
+        panic!("expected track data");
+    };
+    assert_eq!(data.total_count, 1);
+    assert_eq!(data.rows[0].title, "Alpha");
+}
+
+#[test]
+fn publish_if_changed_skips_dirty_surfaces_when_view_is_unchanged() {
+    let mut harness = TestControllerHarness::new();
+    harness.clear_updates();
+
+    harness
+        .controller
+        .publish_if_changed(DirtyViews::library().with_search().with_status());
+
+    assert!(!harness.library_rx.has_changed().unwrap());
+    assert!(!harness.search_rx.has_changed().unwrap());
+    assert!(!harness.status_rx.has_changed().unwrap());
+    assert!(!harness.player_rx.has_changed().unwrap());
+    assert!(!harness.tracklist_rx.has_changed().unwrap());
+    assert!(!harness.tags_rx.has_changed().unwrap());
+}
+
+#[test]
+fn select_track_command_only_marks_library_dirty() {
+    let mut harness = TestControllerHarness::new();
+
+    let dirty = harness.runtime.block_on(
+        harness
+            .controller
+            .handle_command(AppCommand::SelectTrack(TrackId::from("track-1"))),
+    );
+
+    assert_eq!(dirty, DirtyViews::library());
+}
+
+#[test]
+fn app_shell_view_composes_current_surface_snapshots() {
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let (commands, _commands_rx) = mpsc::unbounded_channel();
+    let player = Some(PlayerViewModel {
+        track_id: Some(TrackId::from("track-1")),
+        title: "Alpha".to_owned(),
+        artist: "Artist A".to_owned(),
+        status: PlaybackStatus::Playing,
+        position_ms: 123,
+        duration_ms: Some(456),
+        artwork_path: None,
+    });
+    let library = LibraryViewModel {
+        header: crate::controller::build_library_header(LibraryGroupBy::Artist),
+        selected_track_id: Some(TrackId::from("track-1")),
+        data: LibraryData::Artist(ArtistData {
+            total_count: 1,
+            visible_range: 0..1,
+            rows: vec![test_artist_row("artist-a", "Artist A", 1, 1)],
+        }),
+    };
+    let tracklist = TracklistViewModel {
+        total_count: 1,
+        visible_range: 0..1,
+        rows: vec![TracklistEntryViewModel {
+            id: TrackId::from("track-1"),
+            title: "Alpha".to_owned(),
+            artist: "Artist A".to_owned(),
+            kind: TracklistEntryKind::Current,
+            position: None,
+        }],
+    };
+    let search = SearchBarViewModel {
+        query: "alpha".to_owned(),
+    };
+    let tags = TagsViewModel::default();
+    let status = StatusViewModel {
+        last_error: Some("boom".to_owned()),
+    };
+    let (player_tx, player_rx) = watch::channel(player.clone());
+    let (library_tx, library_rx) = watch::channel(library.clone());
+    let (tracklist_tx, tracklist_rx) = watch::channel(tracklist.clone());
+    let (search_tx, search_rx) = watch::channel(search.clone());
+    let (tags_tx, tags_rx) = watch::channel(tags.clone());
+    let (status_tx, status_rx) = watch::channel(status.clone());
+    let _ = player_tx.send(player.clone());
+    let _ = library_tx.send(library.clone());
+    let _ = tracklist_tx.send(tracklist.clone());
+    let _ = search_tx.send(search.clone());
+    let _ = tags_tx.send(tags.clone());
+    let _ = status_tx.send(status.clone());
+
+    let shell = AppShell {
+        inner: Arc::new(AppShellInner {
+            config: AppShellConfig::new("test-device", "/tmp/test.db"),
+            _runtime: runtime,
+            commands,
+            player_view: player_rx,
+            library_view: library_rx,
+            tracklist_view: tracklist_rx,
+            search_view: search_rx,
+            tags_view: tags_rx,
+            status_view: status_rx,
+        }),
+    };
+
+    let view = shell.view();
+
+    assert_eq!(view.player, player);
+    assert_eq!(view.library, library);
+    assert_eq!(view.tracklist, tracklist);
+    assert_eq!(view.search, search);
+    assert_eq!(view.tags, tags);
+    assert_eq!(view.status, status);
+}
+
+#[test]
+fn sidecar_artwork_lookup_is_case_insensitive() {
+    let directory = tempdir().unwrap();
+    let audio_path = directory.path().join("track.mp3");
+    let artwork_path = directory.path().join("Cover.JPEG");
+
+    std::fs::write(&audio_path, b"not-a-real-audio-file").unwrap();
+    std::fs::write(&artwork_path, b"not-a-real-image-file").unwrap();
+
+    assert_eq!(find_sidecar_artwork_path(&audio_path), Some(artwork_path));
+}
