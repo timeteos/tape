@@ -114,7 +114,6 @@ impl TapeRoot {
                             Some(path) => div()
                                 .w_full()
                                 .flex_1()
-                                .flex_none()
                                 .overflow_hidden()
                                 .child(
                                     img(path.clone())
@@ -138,7 +137,6 @@ impl TapeRoot {
                             None => div()
                                 .w_full()
                                 .flex_1()
-                                .flex_none()
                                 .bg(t.artwork_fallback_bg)
                                 .flex()
                                 .items_center()
@@ -202,6 +200,7 @@ impl TapeRoot {
                     },
                 )
                 .min_item_width(px(MIN_CARD_SIZE))
+                .item_extra_height(px(100.0))
                 .gap(px(CARD_GAP))
                 .py(px(GRID_PADDING_Y)),
             )

@@ -90,6 +90,11 @@ impl UniformGrid {
         self
     }
 
+    pub fn item_extra_height(mut self, height: Pixels) -> Self {
+        self.item_extra_height = height;
+        self
+    }
+
     /// When enabled, the grid sizes itself to fit all its content instead of filling its parent
     /// and scrolling internally.
     pub fn auto_height(mut self) -> Self {
