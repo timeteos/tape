@@ -6,9 +6,9 @@ use tape_core::{AlbumId, TrackId};
 
 use crate::{
     AlbumData, AlbumDetailViewModel, AlbumViewModel, ArtistAlbumViewModel, ArtistData,
-    ArtistDetailViewModel, ArtistSectionViewModel, LibraryData, LibraryGroupBy, LibraryViewModel,
-    PlayerViewModel, SearchBarViewModel, StatusViewModel, TagsViewModel, TrackData,
-    TrackRowViewModel, TracklistViewModel,
+    ArtistDetailViewModel, ArtistSectionViewModel, EmptyLibraryViewModel, LibraryData,
+    LibraryGroupBy, LibraryViewModel, PlayerViewModel, SearchBarViewModel, StatusViewModel,
+    TagsViewModel, TrackData, TrackRowViewModel, TracklistViewModel,
 };
 
 use super::{AppController, DirtyViews, build_library_header};
@@ -94,60 +94,64 @@ impl AppController {
 
     pub(crate) fn build_library_view_model(&self) -> LibraryViewModel {
         let tracks = self.build_library_track_rows();
-        let data = match self.state.library_query.group_by {
-            LibraryGroupBy::Track => LibraryData::Track(TrackData {
-                total_count: tracks.len(),
-                visible_range: 0..tracks.len(),
-                rows: tracks,
-                sort_attribute: self.state.library_query.sort_attribute,
-                sort_ascending: self.state.library_query.sort_ascending,
-            }),
-            LibraryGroupBy::Album => {
-                if let Some(album_index) = self.state.selected_album_index {
-                    let album = self.state.album_rows.get(album_index).cloned();
-                    let album_tracks = album
-                        .as_ref()
-                        .map(|album| {
-                            let mut album_tracks = tracks
-                                .iter()
-                                .filter(|track| track.album == album.album_title)
-                                .cloned()
-                                .collect::<Vec<_>>();
-                            album_tracks.sort_by(|left, right| {
-                                left.disc_number
-                                    .unwrap_or(1)
-                                    .cmp(&right.disc_number.unwrap_or(1))
-                                    .then_with(|| left.track_number.cmp(&right.track_number))
-                                    .then_with(|| left.title.cmp(&right.title))
-                            });
-                            album_tracks
-                        })
-                        .unwrap_or_default();
+        let data = if self.is_library_empty() {
+            LibraryData::Empty(EmptyLibraryViewModel)
+        } else {
+            match self.state.library_query.group_by {
+                LibraryGroupBy::Track => LibraryData::Track(TrackData {
+                    total_count: tracks.len(),
+                    visible_range: 0..tracks.len(),
+                    rows: tracks,
+                    sort_attribute: self.state.library_query.sort_attribute,
+                    sort_ascending: self.state.library_query.sort_ascending,
+                }),
+                LibraryGroupBy::Album => {
+                    if let Some(album_index) = self.state.selected_album_index {
+                        let album = self.state.album_rows.get(album_index).cloned();
+                        let album_tracks = album
+                            .as_ref()
+                            .map(|album| {
+                                let mut album_tracks = tracks
+                                    .iter()
+                                    .filter(|track| track.album == album.album_title)
+                                    .cloned()
+                                    .collect::<Vec<_>>();
+                                album_tracks.sort_by(|left, right| {
+                                    left.disc_number
+                                        .unwrap_or(1)
+                                        .cmp(&right.disc_number.unwrap_or(1))
+                                        .then_with(|| left.track_number.cmp(&right.track_number))
+                                        .then_with(|| left.title.cmp(&right.title))
+                                });
+                                album_tracks
+                            })
+                            .unwrap_or_default();
 
-                    LibraryData::AlbumDetail(AlbumDetailViewModel {
-                        album_index,
-                        album,
-                        tracks: album_tracks,
-                    })
-                } else {
-                    LibraryData::Album(AlbumData {
-                        total_count: self.state.album_rows.len(),
-                        visible_range: 0..self.state.album_rows.len(),
-                        rows: self.state.album_rows.clone(),
-                        sort_attribute: self.state.album_sort_attribute,
-                        sort_ascending: self.state.album_sort_ascending,
-                    })
+                        LibraryData::AlbumDetail(AlbumDetailViewModel {
+                            album_index,
+                            album,
+                            tracks: album_tracks,
+                        })
+                    } else {
+                        LibraryData::Album(AlbumData {
+                            total_count: self.state.album_rows.len(),
+                            visible_range: 0..self.state.album_rows.len(),
+                            rows: self.state.album_rows.clone(),
+                            sort_attribute: self.state.album_sort_attribute,
+                            sort_ascending: self.state.album_sort_ascending,
+                        })
+                    }
                 }
-            }
-            LibraryGroupBy::Artist => {
-                if let Some(artist_index) = self.state.selected_artist_index {
-                    LibraryData::ArtistDetail(self.build_artist_detail_view_model(artist_index))
-                } else {
-                    LibraryData::Artist(ArtistData {
-                        total_count: self.state.artist_rows.len(),
-                        visible_range: 0..self.state.artist_rows.len(),
-                        rows: self.state.artist_rows.clone(),
-                    })
+                LibraryGroupBy::Artist => {
+                    if let Some(artist_index) = self.state.selected_artist_index {
+                        LibraryData::ArtistDetail(self.build_artist_detail_view_model(artist_index))
+                    } else {
+                        LibraryData::Artist(ArtistData {
+                            total_count: self.state.artist_rows.len(),
+                            visible_range: 0..self.state.artist_rows.len(),
+                            rows: self.state.artist_rows.clone(),
+                        })
+                    }
                 }
             }
         };
@@ -157,6 +161,14 @@ impl AppController {
             selected_track_id: self.state.selected_track_id.clone(),
             data,
         }
+    }
+
+    fn is_library_empty(&self) -> bool {
+        self.state.track_catalog.is_empty()
+            && self.state.library_tracks.is_empty()
+            && self.state.library_rows.is_empty()
+            && self.state.album_rows.is_empty()
+            && self.state.artist_rows.is_empty()
     }
 
     pub(crate) fn build_tracklist_view_model(&self) -> TracklistViewModel {

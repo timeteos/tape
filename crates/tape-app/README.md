@@ -79,6 +79,7 @@ Interface actuelle concrète :
 - `AppViewModel`
 - `LibraryViewModel`
 - `LibraryData`
+- `EmptyLibraryViewModel`
 - `TrackRowViewModel`
 - `AlbumViewModel`
 - `ArtistViewModel`

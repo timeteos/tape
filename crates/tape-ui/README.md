@@ -59,6 +59,7 @@ Inspirations concrètes retenues du repo observé :
 - elle ouvre un modal de recherche centré ;
 - elle liste les morceaux présents dans le catalogue local ;
 - elle consomme maintenant des subscriptions séparées par surface (`player`, `library`, `tracklist`, `search`, `status`) au lieu d'un snapshot applicatif unique ;
+- elle affiche un écran de démarrage dédié quand la bibliothèque est vide, avec les entrées `import music` et `connect to an existing library` ;
 - elle lance la lecture au clic avec une logique de tracklist dérivée de la vue courante ;
 - si une tracklist existe déjà, le clic change le morceau courant sans la réécrire ;
 - le panneau tracklist ne reçoit qu'une fenêtre limitée de cette file ;
@@ -78,7 +79,7 @@ TODO proche :
 
 Dette technique actuelle :
 - la crate est encore très concentrée dans `src/lib.rs` ;
-- le root view mélange encore chrome de fenêtre, player bar, liste de bibliothèque et modal de recherche ;
+- le root view mélange encore chrome de fenêtre, player bar, liste de bibliothèque et modals locales ;
 - le wiring des subscriptions par surface vit encore au root view au lieu d'être encapsulé dans une couche dédiée ;
 - la recherche repose encore sur un input texte manuel ;
 - la liste de morceaux n'est pas virtualisée ;

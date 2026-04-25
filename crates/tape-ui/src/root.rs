@@ -69,6 +69,7 @@ pub(crate) struct TapeRoot {
     pub(crate) search_query: String,
     pub(crate) search_draft: String,
     pub(crate) is_search_modal_open: bool,
+    pub(crate) library_setup_modal: Option<LibrarySetupModal>,
     pub(crate) is_filter_panel_open: bool,
     pub(crate) is_tracklist_panel_open: bool,
     pub(crate) shuffle_enabled: bool,
@@ -78,6 +79,12 @@ pub(crate) struct TapeRoot {
     pub(crate) local_error: Option<String>,
     pub(crate) scroll_handle: ScrollHandle,
     pub(crate) scrollbar_drag: ScrollbarDrag,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LibrarySetupModal {
+    ImportMusic,
+    ConnectLibrary,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -106,6 +113,7 @@ impl TapeRoot {
             tags_view,
             status_view,
             is_search_modal_open: false,
+            library_setup_modal: None,
             is_filter_panel_open: false,
             is_tracklist_panel_open: false,
             shuffle_enabled: false,
@@ -285,6 +293,15 @@ impl TapeRoot {
         self.is_search_modal_open = false;
     }
 
+    pub(crate) fn open_library_setup_modal(&mut self, modal: LibrarySetupModal) {
+        self.close_search_modal();
+        self.library_setup_modal = Some(modal);
+    }
+
+    pub(crate) fn close_library_setup_modal(&mut self) {
+        self.library_setup_modal = None;
+    }
+
     pub(crate) fn apply_search(&mut self) {
         self.search_query = self.search_draft.trim().to_owned();
         if let Err(error) = self.app_shell.set_search_query(self.search_query.clone()) {
@@ -424,6 +441,7 @@ impl TapeRoot {
 
     pub(crate) fn library_group_by(&self) -> LibraryGroupBy {
         match &self.library_view.data {
+            LibraryData::Empty(_) => LibraryGroupBy::Track,
             LibraryData::Track(_) => LibraryGroupBy::Track,
             LibraryData::Album(_) | LibraryData::AlbumDetail(_) => LibraryGroupBy::Album,
             LibraryData::Artist(_) | LibraryData::ArtistDetail(_) => LibraryGroupBy::Artist,
@@ -438,6 +456,15 @@ impl TapeRoot {
     ) {
         // TODO(ui-maint): replace this manual text editing with a proper GPUI text input once
         // we need selection, IME, clipboard and richer search interactions.
+        if self.library_setup_modal.is_some() {
+            if event.keystroke.key.as_str() == "escape" {
+                self.close_library_setup_modal();
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+
         if !self.is_search_modal_open {
             return;
         }
@@ -680,11 +707,13 @@ impl Render for TapeRoot {
                     .when(!(tiling.bottom || tiling.right), |d| d.rounded_br(rounding)),
             })
             .overflow_hidden()
-            .key_context(if self.is_search_modal_open {
-                "TapeSearch"
-            } else {
-                "Tape"
-            })
+            .key_context(
+                if self.is_search_modal_open || self.library_setup_modal.is_some() {
+                    "TapeSearch"
+                } else {
+                    "Tape"
+                },
+            )
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::toggle_filters_action))
             .on_action(cx.listener(Self::toggle_tracklist_action))
@@ -733,7 +762,13 @@ impl Render for TapeRoot {
                                             .flex()
                                             .flex_col()
                                             .gap_3()
-                                            .child(self.render_content_header(cx))
+                                            .when(
+                                                !matches!(
+                                                    &self.library_view.data,
+                                                    LibraryData::Empty(_)
+                                                ),
+                                                |this| this.child(self.render_content_header(cx)),
+                                            )
                                             .when_some(
                                                 self.local_error.clone().or_else(|| {
                                                     self.status_view.last_error.clone()
@@ -748,6 +783,9 @@ impl Render for TapeRoot {
                                                 },
                                             )
                                             .child(match &self.library_view.data {
+                                                LibraryData::Empty(_) => {
+                                                    self.render_empty_library(cx)
+                                                }
                                                 LibraryData::AlbumDetail(_) => {
                                                     self.render_album_detail(cx)
                                                 }
@@ -767,7 +805,8 @@ impl Render for TapeRoot {
                             ),
                     ),
             )
-            .child(self.render_search_modal());
+            .child(self.render_search_modal())
+            .child(self.render_library_setup_modal(cx));
 
         backdrop.child(content)
     }

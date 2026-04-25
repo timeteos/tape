@@ -454,6 +454,30 @@ fn library_view_model_builds_track_data_for_track_group() {
 }
 
 #[test]
+fn library_view_model_distinguishes_empty_catalog_from_empty_results() {
+    let mut harness = TestControllerHarness::new();
+
+    let empty_view = harness.controller.build_library_view_model();
+    let LibraryData::Empty(_) = empty_view.data else {
+        panic!("expected empty library data");
+    };
+
+    harness.controller.state.track_catalog = vec![TrackMetadata {
+        id: TrackId::from("track-1"),
+        title: "Alpha".to_owned(),
+        artist: "Artist A".to_owned(),
+    }];
+    harness.controller.state.library_query.group_by = LibraryGroupBy::Track;
+
+    let filtered_view = harness.controller.build_library_view_model();
+    let LibraryData::Track(data) = filtered_view.data else {
+        panic!("expected empty track results for a non-empty catalog");
+    };
+    assert_eq!(data.total_count, 0);
+    assert!(data.rows.is_empty());
+}
+
+#[test]
 fn library_view_model_builds_album_and_album_detail_data() {
     let mut harness = TestControllerHarness::new();
     harness.controller.state.library_query.group_by = LibraryGroupBy::Album;

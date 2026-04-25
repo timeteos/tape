@@ -220,7 +220,7 @@ Le protocole actuel est volontairement simple. À terme, la couche devra probabl
 
 # ui
 
-
+- the onboarding should be cleaner : no box, simply text
 
 ## app
 

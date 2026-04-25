@@ -1,12 +1,13 @@
 use tape_core::TrackId;
 
 use crate::{
-    AlbumData, AlbumDetailViewModel, ArtistData, ArtistDetailViewModel, LibraryHeaderViewModel,
-    TrackData,
+    AlbumData, AlbumDetailViewModel, ArtistData, ArtistDetailViewModel, EmptyLibraryViewModel,
+    LibraryHeaderViewModel, TrackData,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LibraryData {
+    Empty(EmptyLibraryViewModel),
     Track(TrackData),
     Album(AlbumData),
     AlbumDetail(AlbumDetailViewModel),
@@ -16,7 +17,7 @@ pub enum LibraryData {
 
 impl Default for LibraryData {
     fn default() -> Self {
-        Self::Track(TrackData::default())
+        Self::Empty(EmptyLibraryViewModel)
     }
 }
 

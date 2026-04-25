@@ -4,6 +4,8 @@ mod artist_detail;
 mod artist_list;
 mod buttons;
 mod content;
+mod empty_library;
+mod library_setup_modal;
 mod panels;
 mod player_panel;
 pub(crate) mod scrollbar;
