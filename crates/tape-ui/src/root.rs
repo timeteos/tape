@@ -5,7 +5,7 @@ use gpui::{
     SharedString, Tiling, Window, canvas, div, point, px, relative, transparent_black,
 };
 use tape_app::{
-    AppShell, ConnectLibraryPhase, LibraryData, LibraryGroupBy, LibraryViewModel, PlayerViewModel,
+    AppShell, LibraryData, LibraryGroupBy, LibraryInfoViewModel, LibraryViewModel, PlayerViewModel,
     ReplicationViewModel, SearchBarViewModel, StatusViewModel, TagsViewModel, TrackSortAttribute,
     TracklistViewModel,
 };
@@ -68,9 +68,12 @@ pub(crate) struct TapeRoot {
     pub(crate) tags_view: TagsViewModel,
     pub(crate) status_view: StatusViewModel,
     pub(crate) replication_view: ReplicationViewModel,
+    pub(crate) library_info_view: LibraryInfoViewModel,
     pub(crate) search_query: String,
     pub(crate) search_draft: String,
     pub(crate) is_search_modal_open: bool,
+    pub(crate) is_settings_modal_open: bool,
+    pub(crate) is_library_info_modal_open: bool,
     pub(crate) library_setup_modal: Option<LibrarySetupModal>,
     pub(crate) connect_library_key: String,
     pub(crate) is_filter_panel_open: bool,
@@ -105,6 +108,7 @@ impl TapeRoot {
         let tags_view = app_shell.tags_view();
         let status_view = app_shell.status_view();
         let replication_view = app_shell.replication_view();
+        let library_info_view = app_shell.library_info_view();
         let this = Self {
             app_shell,
             focus_handle: cx.focus_handle(),
@@ -117,7 +121,10 @@ impl TapeRoot {
             tags_view,
             status_view,
             replication_view,
+            library_info_view,
             is_search_modal_open: false,
+            is_settings_modal_open: false,
+            is_library_info_modal_open: false,
             library_setup_modal: None,
             connect_library_key: String::new(),
             is_filter_panel_open: false,
@@ -254,6 +261,23 @@ impl TapeRoot {
         })
         .detach();
 
+        let mut library_info_updates = this.app_shell.subscribe_library_info();
+        cx.spawn(async move |this, cx| {
+            loop {
+                if library_info_updates.changed().await.is_err() {
+                    break;
+                }
+
+                let next_view = library_info_updates.borrow().clone();
+                let _ = this.update(cx, |this, cx| {
+                    this.library_info_view = next_view;
+                    this.local_error = None;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+
         this
     }
 
@@ -309,94 +333,13 @@ impl TapeRoot {
 
     pub(crate) fn open_search_modal(&mut self) {
         self.search_draft = self.search_query.clone();
+        self.is_settings_modal_open = false;
+        self.is_library_info_modal_open = false;
         self.is_search_modal_open = true;
     }
 
     pub(crate) fn close_search_modal(&mut self) {
         self.is_search_modal_open = false;
-    }
-
-    pub(crate) fn open_library_setup_modal(&mut self, modal: LibrarySetupModal) {
-        self.close_search_modal();
-        if modal == LibrarySetupModal::ConnectLibrary {
-            self.start_connect_library_scan();
-        }
-        self.library_setup_modal = Some(modal);
-    }
-
-    pub(crate) fn close_library_setup_modal(&mut self) {
-        if self.library_setup_modal == Some(LibrarySetupModal::ConnectLibrary) {
-            if let Err(error) = self.app_shell.stop_library_discovery() {
-                self.local_error = Some(error.message);
-            }
-        }
-        self.library_setup_modal = None;
-        self.connect_library_key.clear();
-    }
-
-    pub(crate) fn start_connect_library_scan(&mut self) {
-        self.connect_library_key.clear();
-        if let Err(error) = self.app_shell.start_library_discovery() {
-            self.local_error = Some(error.message);
-        }
-    }
-
-    pub(crate) fn submit_connect_library_key(&mut self) {
-        if let Err(error) = self
-            .app_shell
-            .submit_pairing_code(self.connect_library_key.clone())
-        {
-            self.local_error = Some(error.message);
-        }
-    }
-
-    fn handle_connect_library_key_down(&mut self, event: &KeyDownEvent) -> bool {
-        let key = event.keystroke.key.as_str();
-        let phase = self.replication_view.connect.phase;
-        match key {
-            "escape" => {
-                self.close_library_setup_modal();
-                true
-            }
-            "enter" if phase == ConnectLibraryPhase::PeerFound => {
-                self.submit_connect_library_key();
-                true
-            }
-            "backspace" if phase == ConnectLibraryPhase::PeerFound => {
-                self.connect_library_key.pop();
-                true
-            }
-            _ if phase == ConnectLibraryPhase::PeerFound => {
-                let modifiers = event.keystroke.modifiers;
-                let allows_text = !modifiers.control
-                    && !modifiers.alt
-                    && !modifiers.platform
-                    && !modifiers.function;
-
-                if !allows_text {
-                    return false;
-                }
-
-                let Some(text) = &event.keystroke.key_char else {
-                    return false;
-                };
-
-                let mut consumed = false;
-                for ch in text.chars() {
-                    if self.connect_library_key.len() >= self.replication_view.connect.code_len {
-                        break;
-                    }
-
-                    if ch.is_ascii_alphanumeric() {
-                        self.connect_library_key.push(ch.to_ascii_uppercase());
-                        consumed = true;
-                    }
-                }
-
-                consumed
-            }
-            _ => false,
-        }
     }
 
     pub(crate) fn apply_search(&mut self) {
@@ -561,6 +504,16 @@ impl TapeRoot {
     ) {
         // TODO(ui-maint): replace this manual text editing with a proper GPUI text input once
         // we need selection, IME, clipboard and richer search interactions.
+        if self.is_settings_modal_open || self.is_library_info_modal_open {
+            if event.keystroke.key.as_str() == "escape" {
+                self.close_settings_modal();
+                self.close_library_info_modal();
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+
         if self.library_setup_modal.is_some() {
             let consumed = match self.library_setup_modal {
                 Some(LibrarySetupModal::ConnectLibrary) => {
@@ -829,6 +782,8 @@ impl Render for TapeRoot {
             .key_context(
                 if self.is_search_modal_open || self.library_setup_modal.is_some() {
                     "TapeSearch"
+                } else if self.is_settings_modal_open || self.is_library_info_modal_open {
+                    "TapeSearch"
                 } else {
                     "Tape"
                 },
@@ -925,7 +880,9 @@ impl Render for TapeRoot {
                     ),
             )
             .child(self.render_search_modal())
-            .child(self.render_library_setup_modal(cx));
+            .child(self.render_library_setup_modal(cx))
+            .child(self.render_settings_modal(cx))
+            .child(self.render_library_info_modal(cx));
 
         backdrop.child(content)
     }

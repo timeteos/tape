@@ -1,0 +1,22 @@
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryInfoViewModel {
+    pub library_name: String,
+    pub is_main_node: bool,
+    pub local_storage_bytes: u64,
+    pub database_path: PathBuf,
+    pub files_path: PathBuf,
+}
+
+impl Default for LibraryInfoViewModel {
+    fn default() -> Self {
+        Self {
+            library_name: "Tape Library".to_owned(),
+            is_main_node: true,
+            local_storage_bytes: 0,
+            database_path: PathBuf::new(),
+            files_path: PathBuf::new(),
+        }
+    }
+}

@@ -22,7 +22,7 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 État actuel :
 - la crate ouvre maintenant le store local `libsql` ;
 - elle construit le `catalog` et le `player` réels ;
-- elle publie maintenant des view models séparés par surface (`player`, `library`, `tracklist`, `search`, `status`, `replication`) ;
+- elle publie maintenant des view models séparés par surface (`player`, `library`, `library_info`, `tracklist`, `search`, `status`, `replication`) ;
 - le snapshot racine `AppViewModel` n'est plus le transport par défaut ; il n'existe plus que comme composition à la demande via `AppShell::view` ;
 - `src/lib.rs` est maintenant un simple point d'entrée qui ré-exporte l'API publique ;
 - le wiring shell / contrôleur / helpers est maintenant réparti en modules dédiés ;
@@ -35,6 +35,7 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 - elle reçoit des commandes UI non bloquantes et exécute les appels async en tâche de fond ;
 - elle expose déjà les commandes applicatives de première tranche pour connecter une bibliothèque existante : démarrer/arrêter la découverte et soumettre une clé de pairing ;
 - elle garde la découverte active dans une tâche contrôleur et transforme les événements `PeerFound` / `PeerLost` de `tape-replication` en `ReplicationViewModel` ;
+- elle publie `LibraryInfoViewModel` pour le header et le modal d'information : nom, rôle main-node, taille locale, chemin DB et chemin fichiers ;
 - elle expose aussi les commandes applicatives prévues pour autoriser un nouveau device, synchroniser la metadata, télécharger des pistes distantes et rafraîchir l'état des pairs ; la découverte/pairing sont câblés, mais sync/download/status restent à relier au store/catalog côté manager ;
 - l'état de connexion/pairing vit dans `ReplicationViewModel`, pas dans `LibraryViewModel` ni dans `tape-ui` ;
 - elle continue de sonder player et catalogue en arrière-plan, mais ce polling a quitté `tape-ui` ;
@@ -56,6 +57,7 @@ Interface actuelle concrète :
 - `AppShell::tags_view`
 - `AppShell::status_view`
 - `AppShell::replication_view`
+- `AppShell::library_info_view`
 - `AppShell::subscribe_player`
 - `AppShell::subscribe_library`
 - `AppShell::subscribe_tracklist`
@@ -63,6 +65,7 @@ Interface actuelle concrète :
 - `AppShell::subscribe_tags`
 - `AppShell::subscribe_status`
 - `AppShell::subscribe_replication`
+- `AppShell::subscribe_library_info`
 - `AppShell::set_search_query`
 - `AppShell::clear_search`
 - `AppShell::set_group_by`
@@ -110,6 +113,7 @@ Interface actuelle concrète :
 - `SearchBarViewModel`
 - `TagsViewModel`
 - `StatusViewModel`
+- `LibraryInfoViewModel`
 - `ReplicationViewModel`
 - `ConnectLibraryViewModel`
 - `AllowConnectViewModel`

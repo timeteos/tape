@@ -36,6 +36,8 @@ pub(crate) struct ProjectionState {
     pub(crate) artwork_path: Option<PathBuf>,
     pub(crate) last_error: Option<String>,
     pub(crate) replication: ReplicationViewModel,
+    pub(crate) library_local_storage_bytes: u64,
+    pub(crate) is_main_node: bool,
 }
 
 impl ProjectionState {
@@ -48,6 +50,7 @@ impl ProjectionState {
             },
             album_sort_attribute: AlbumSortAttribute::Artist,
             album_sort_ascending: true,
+            is_main_node: true,
             ..Self::default()
         }
     }
@@ -69,6 +72,7 @@ pub(crate) struct DirtyViews {
     pub(crate) tags: bool,
     pub(crate) status: bool,
     pub(crate) replication: bool,
+    pub(crate) library_info: bool,
 }
 
 impl DirtyViews {
@@ -81,6 +85,7 @@ impl DirtyViews {
             tags: true,
             status: true,
             replication: true,
+            library_info: true,
         }
     }
 
@@ -136,6 +141,11 @@ impl DirtyViews {
 
     pub(crate) fn with_status(mut self) -> Self {
         self.status = true;
+        self
+    }
+
+    pub(crate) fn with_library_info(mut self) -> Self {
+        self.library_info = true;
         self
     }
 }

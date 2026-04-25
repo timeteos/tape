@@ -23,6 +23,8 @@ impl AppController {
 
     pub(crate) async fn refresh_library_rows(&mut self) -> Result<(), AppError> {
         let all_tracks = self.catalog.list_tracks().await?;
+        self.state.library_local_storage_bytes =
+            self.local_storage_size_for_tracks(&all_tracks).await?;
         let (track_catalog, track_keys_by_id) = build_track_lookup(&all_tracks);
         self.state.track_catalog = track_catalog;
         self.state.track_keys_by_id = track_keys_by_id;
@@ -228,6 +230,24 @@ impl AppController {
         };
 
         Ok(local_path.filter(|path| path.exists()))
+    }
+
+    async fn local_storage_size_for_tracks(&self, tracks: &[Track]) -> Result<u64, AppError> {
+        let mut total = 0_u64;
+        let mut seen_paths = BTreeSet::new();
+
+        for track in tracks {
+            let Some(path) = self.local_track_path(track).await? else {
+                continue;
+            };
+            if !seen_paths.insert(path.clone()) {
+                continue;
+            }
+            total =
+                total.saturating_add(path.metadata().map(|metadata| metadata.len()).unwrap_or(0));
+        }
+
+        Ok(total)
     }
 
     pub(crate) async fn refresh_tracklist_preview(&mut self) -> Result<(), AppError> {

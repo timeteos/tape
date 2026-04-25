@@ -1,0 +1,236 @@
+use gpui::prelude::*;
+use gpui::{Context, div, px};
+use tape_app::AllowConnectPhase;
+
+use crate::root::TapeRoot;
+use crate::theme::theme;
+
+impl TapeRoot {
+    pub(crate) fn open_settings_modal(&mut self) {
+        self.close_search_modal();
+        self.library_setup_modal = None;
+        self.is_library_info_modal_open = false;
+        self.is_settings_modal_open = true;
+    }
+
+    pub(crate) fn close_settings_modal(&mut self) {
+        self.is_settings_modal_open = false;
+    }
+
+    pub(crate) fn open_library_info_modal(&mut self) {
+        self.close_search_modal();
+        self.library_setup_modal = None;
+        self.is_settings_modal_open = false;
+        self.is_library_info_modal_open = true;
+    }
+
+    pub(crate) fn close_library_info_modal(&mut self) {
+        self.is_library_info_modal_open = false;
+    }
+
+    pub(crate) fn start_add_device_pairing(&mut self) {
+        if let Err(error) = self.app_shell.start_pairing_server() {
+            self.local_error = Some(error.message);
+        }
+    }
+
+    pub(crate) fn render_settings_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if !self.is_settings_modal_open {
+            return div().into_any_element();
+        }
+
+        self.render_header_modal(
+            "settings-modal",
+            "Settings",
+            vec![
+                div()
+                    .text_color(theme().text_muted)
+                    .child("Settings will live here.")
+                    .into_any_element(),
+            ],
+            cx.listener(|this, _, _, cx| {
+                this.close_settings_modal();
+                cx.notify();
+            }),
+        )
+    }
+
+    pub(crate) fn render_library_info_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if !self.is_library_info_modal_open {
+            return div().into_any_element();
+        }
+
+        let t = theme();
+        let info = &self.library_info_view;
+        let mut rows = vec![
+            self.render_library_info_row(
+                "Main node",
+                if info.is_main_node { "Yes" } else { "No" }.to_owned(),
+            ),
+            self.render_library_info_row("Stored locally", format_bytes(info.local_storage_bytes)),
+            self.render_library_info_row("Database path", info.database_path.display().to_string()),
+            self.render_library_info_row("Files path", info.files_path.display().to_string()),
+        ];
+
+        rows.push(
+            div()
+                .mt_2()
+                .border_t_1()
+                .border_color(t.border)
+                .pt_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(Self::header_button(
+                    "add-new-device",
+                    "Add new device",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.start_add_device_pairing();
+                        cx.notify();
+                    }),
+                ))
+                .child(self.render_pairing_code_state())
+                .into_any_element(),
+        );
+
+        self.render_header_modal(
+            "library-info-modal",
+            info.library_name.clone(),
+            rows,
+            cx.listener(|this, _, _, cx| {
+                this.close_library_info_modal();
+                cx.notify();
+            }),
+        )
+    }
+
+    fn render_header_modal(
+        &self,
+        id: &'static str,
+        title: impl Into<String>,
+        children: Vec<gpui::AnyElement>,
+        on_close: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    ) -> gpui::AnyElement {
+        let t = theme();
+        div()
+            .id(id)
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .bg(t.bg_overlay),
+            )
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .child(
+                        div()
+                            .w(px(520.))
+                            .px_4()
+                            .py_4()
+                            .bg(t.bg_surface)
+                            .border_1()
+                            .border_color(t.border_modal)
+                            .rounded_xl()
+                            .shadow_lg()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(title.into()),
+                            )
+                            .children(children)
+                            .child(div().flex().justify_end().child(Self::header_button(
+                                "close-header-modal",
+                                "Close",
+                                false,
+                                on_close,
+                            ))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_library_info_row(&self, label: &'static str, value: String) -> gpui::AnyElement {
+        let t = theme();
+        div()
+            .flex()
+            .gap_3()
+            .items_start()
+            .child(
+                div()
+                    .w(px(120.))
+                    .flex_none()
+                    .text_color(t.text_muted)
+                    .child(label),
+            )
+            .child(div().flex_1().text_color(t.text_primary).child(value))
+            .into_any_element()
+    }
+
+    fn render_pairing_code_state(&self) -> gpui::AnyElement {
+        let t = theme();
+        let allow = &self.replication_view.allow_connect;
+        match allow.phase {
+            AllowConnectPhase::Idle => div()
+                .text_sm()
+                .text_color(t.text_muted)
+                .child("Generate a fresh code when the other device is ready.")
+                .into_any_element(),
+            AllowConnectPhase::Advertising | AllowConnectPhase::Connecting => div()
+                .text_sm()
+                .text_color(t.text_muted)
+                .child("Preparing pairing...")
+                .into_any_element(),
+            AllowConnectPhase::AwaitingCode => div()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .bg(t.bg_input)
+                .border_1()
+                .border_color(t.border_input)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(allow.code.clone().unwrap_or_else(|| "------".to_owned()))
+                .into_any_element(),
+            AllowConnectPhase::Connected => div()
+                .text_sm()
+                .text_color(t.text_muted)
+                .child("A new device is connected.")
+                .into_any_element(),
+            AllowConnectPhase::Expired => div()
+                .text_sm()
+                .text_color(t.text_error)
+                .child("The code expired. Generate a new one.")
+                .into_any_element(),
+            AllowConnectPhase::Failed => div()
+                .text_sm()
+                .text_color(t.text_error)
+                .child(
+                    allow
+                        .message
+                        .clone()
+                        .unwrap_or_else(|| "Pairing failed.".to_owned()),
+                )
+                .into_any_element(),
+        }
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    let gib = bytes as f64 / 1024.0 / 1024.0 / 1024.0;
+    format!("{gib:.2} GB")
+}

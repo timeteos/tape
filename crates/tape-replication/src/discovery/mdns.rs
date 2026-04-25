@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
@@ -51,6 +51,10 @@ impl MdnsDiscovery {
     }
 
     pub fn browse(&self, local_node_id: NodeId) -> Result<Discovery, ReplicationError> {
+        eprintln!(
+            "[tape-replication] browsing mDNS service {}",
+            self.config.service_type
+        );
         let receiver = self
             .daemon
             .browse(&self.config.service_type)
@@ -64,8 +68,18 @@ impl MdnsDiscovery {
                 match event {
                     ServiceEvent::ServiceResolved(service) => {
                         let fullname = service.get_fullname().to_owned();
+                        eprintln!(
+                            "[tape-replication] resolved mDNS service {} addresses={:?} port={}",
+                            fullname,
+                            service.get_addresses(),
+                            service.get_port()
+                        );
                         if let Some(peer) = discovered_peer_from_service(&service) {
                             if peer.node_id != local_node_id {
+                                eprintln!(
+                                    "[tape-replication] discovered peer {} {} at {}",
+                                    peer.node_id.0, peer.device_name, peer.address
+                                );
                                 seen.insert(fullname, peer.node_id.clone());
                                 let _ = tx.send(DiscoveryEvent::PeerFound(peer));
                             }
@@ -73,6 +87,10 @@ impl MdnsDiscovery {
                     }
                     ServiceEvent::ServiceRemoved(_, fullname) => {
                         if let Some(node_id) = seen.remove(&fullname) {
+                            eprintln!(
+                                "[tape-replication] lost mDNS peer {} ({fullname})",
+                                node_id.0
+                            );
                             let _ = tx.send(DiscoveryEvent::PeerLost(node_id));
                         }
                     }
@@ -111,6 +129,7 @@ impl MdnsDiscovery {
         .enable_addr_auto();
         let fullname = service_info.get_fullname().to_owned();
         self.daemon.register(service_info).map_err(mdns_error)?;
+        eprintln!("[tape-replication] advertising pairing service {fullname} on port {port}");
 
         Ok(MdnsAdvertisement {
             daemon: self.daemon.clone(),
@@ -153,12 +172,74 @@ fn first_reachable_address(
     addresses: &HashSet<mdns_sd::ScopedIp>,
     port: u16,
 ) -> Option<SocketAddr> {
-    addresses
-        .iter()
-        .map(mdns_sd::ScopedIp::to_ip_addr)
-        .find(|address| !address.is_loopback() && !address.is_unspecified())
-        .or_else(|| addresses.iter().map(mdns_sd::ScopedIp::to_ip_addr).next())
-        .map(|address| SocketAddr::new(address, port))
+    let usable_addresses = || {
+        addresses
+            .iter()
+            .filter(|address| !address.to_ip_addr().is_unspecified())
+    };
+
+    usable_addresses()
+        .filter(|address| is_routable_ipv6(address.to_ip_addr()))
+        .chain(usable_addresses().filter(|address| is_routable_ipv4(address.to_ip_addr())))
+        .chain(usable_addresses().filter(|address| !address.is_loopback()))
+        .chain(usable_addresses())
+        .next()
+        .and_then(|address| scoped_to_socket_addr(address, port))
+}
+
+fn scoped_to_socket_addr(address: &mdns_sd::ScopedIp, port: u16) -> Option<SocketAddr> {
+    format!("[{address}]:{port}")
+        .parse()
+        .ok()
+        .or_else(|| Some(SocketAddr::new(address.to_ip_addr(), port)))
+}
+
+fn is_routable_ipv6(address: IpAddr) -> bool {
+    let IpAddr::V6(address) = address else {
+        return false;
+    };
+    !address.is_loopback() && !address.is_unspecified() && !address.is_unicast_link_local()
+}
+
+fn is_routable_ipv4(address: IpAddr) -> bool {
+    let IpAddr::V4(address) = address else {
+        return false;
+    };
+    !address.is_loopback() && !address.is_unspecified()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    use super::first_reachable_address;
+
+    #[test]
+    fn first_reachable_address_prefers_routable_ipv6() {
+        let addresses = HashSet::from([
+            mdns_sd::ScopedIp::from(IpAddr::V6(Ipv6Addr::from(0xfd00_u128 + 42))),
+            mdns_sd::ScopedIp::from(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 42))),
+        ]);
+
+        assert_eq!(
+            first_reachable_address(&addresses, 41_001),
+            Some(SocketAddr::new(
+                IpAddr::V6(Ipv6Addr::from(0xfd00_u128 + 42)),
+                41_001
+            ))
+        );
+    }
+
+    #[test]
+    fn first_reachable_address_keeps_ipv6_as_fallback() {
+        let addresses = HashSet::from([mdns_sd::ScopedIp::from(IpAddr::V6(Ipv6Addr::LOCALHOST))]);
+
+        assert_eq!(
+            first_reachable_address(&addresses, 41_001),
+            Some(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 41_001))
+        );
+    }
 }
 
 fn service_instance_name(node_id: &NodeId) -> String {

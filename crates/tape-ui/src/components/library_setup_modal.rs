@@ -1,11 +1,96 @@
 use gpui::prelude::*;
-use gpui::{Context, div, px};
+use gpui::{Context, KeyDownEvent, div, px};
 use tape_app::ConnectLibraryPhase;
 
 use crate::root::{LibrarySetupModal, TapeRoot};
 use crate::theme::theme;
 
 impl TapeRoot {
+    pub(crate) fn open_library_setup_modal(&mut self, modal: LibrarySetupModal) {
+        self.close_search_modal();
+        self.is_settings_modal_open = false;
+        self.is_library_info_modal_open = false;
+        if modal == LibrarySetupModal::ConnectLibrary {
+            self.start_connect_library_scan();
+        }
+        self.library_setup_modal = Some(modal);
+    }
+
+    pub(crate) fn close_library_setup_modal(&mut self) {
+        if self.library_setup_modal == Some(LibrarySetupModal::ConnectLibrary) {
+            if let Err(error) = self.app_shell.stop_library_discovery() {
+                self.local_error = Some(error.message);
+            }
+        }
+        self.library_setup_modal = None;
+        self.connect_library_key.clear();
+    }
+
+    pub(crate) fn start_connect_library_scan(&mut self) {
+        self.connect_library_key.clear();
+        if let Err(error) = self.app_shell.start_library_discovery() {
+            self.local_error = Some(error.message);
+        }
+    }
+
+    pub(crate) fn submit_connect_library_key(&mut self) {
+        if let Err(error) = self
+            .app_shell
+            .submit_pairing_code(self.connect_library_key.clone())
+        {
+            self.local_error = Some(error.message);
+        }
+    }
+
+    pub(crate) fn handle_connect_library_key_down(&mut self, event: &KeyDownEvent) -> bool {
+        let key = event.keystroke.key.as_str();
+        let phase = self.replication_view.connect.phase;
+        match key {
+            "escape" => {
+                self.close_library_setup_modal();
+                true
+            }
+            "enter" if phase == ConnectLibraryPhase::PeerFound => {
+                self.submit_connect_library_key();
+                true
+            }
+            "backspace" if phase == ConnectLibraryPhase::PeerFound => {
+                self.connect_library_key.pop();
+                true
+            }
+            _ if phase == ConnectLibraryPhase::PeerFound => {
+                let modifiers = event.keystroke.modifiers;
+                let allows_text = !modifiers.control
+                    && !modifiers.alt
+                    && !modifiers.platform
+                    && !modifiers.function;
+
+                if !allows_text {
+                    return false;
+                }
+
+                let Some(text) = &event.keystroke.key_char else {
+                    return false;
+                };
+
+                let mut consumed = false;
+                for ch in text.chars() {
+                    if self.connect_library_key.len() >= self.replication_view.connect.code_len {
+                        break;
+                    }
+
+                    if ch.is_ascii_alphanumeric() {
+                        self.connect_library_key.push(ch.to_ascii_uppercase());
+                        consumed = true;
+                    }
+                }
+
+                consumed
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn render_library_setup_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(modal) = self.library_setup_modal.as_ref() else {
             return div().into_any_element();

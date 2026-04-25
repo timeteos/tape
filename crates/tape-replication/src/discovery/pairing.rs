@@ -1,4 +1,5 @@
-use std::net::SocketAddr;
+use std::io::ErrorKind;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -24,15 +25,12 @@ pub struct PairingIdentity {
 pub struct PairingServer {
     pub session: PairingSession,
     pub address: SocketAddr,
-    task: JoinHandle<()>,
+    tasks: Vec<JoinHandle<()>>,
 }
 
 impl PairingServer {
     pub async fn start(identity: PairingIdentity) -> Result<Self, ReplicationError> {
-        let listener = TcpListener::bind("0.0.0.0:0")
-            .await
-            .map_err(pairing_io_error)?;
-        let address = listener.local_addr().map_err(pairing_io_error)?;
+        let bound = bind_pairing_listeners().await?;
         let session = PairingSession {
             code: PairingCode(generate_pairing_code()),
             expires_at_unix_ms: unix_time_ms() + DEFAULT_PAIRING_TTL.as_millis() as i64,
@@ -41,29 +39,30 @@ impl PairingServer {
             identity: Arc::new(identity),
             session: session.clone(),
         };
-        let task = tokio::spawn(async move {
-            loop {
-                let Ok((stream, remote_address)) = listener.accept().await else {
-                    break;
-                };
-                let server = server.clone();
-                tokio::spawn(async move {
-                    let _ = server.handle_connection(stream, remote_address).await;
-                });
-            }
-        });
+        let tasks = bound
+            .listeners
+            .into_iter()
+            .map(|listener| spawn_accept_loop(listener, server.clone()))
+            .collect();
+
+        eprintln!(
+            "[tape-replication] pairing server listening on port {} (ipv4={}, ipv6={})",
+            bound.port, bound.ipv4, bound.ipv6
+        );
 
         Ok(Self {
             session,
-            address,
-            task,
+            address: bound.loopback_address,
+            tasks,
         })
     }
 }
 
 impl Drop for PairingServer {
     fn drop(&mut self) {
-        self.task.abort();
+        for task in &self.tasks {
+            task.abort();
+        }
     }
 }
 
@@ -92,6 +91,10 @@ impl PairingAcceptor {
 
         let request = serde_json::from_str::<PairingRequest>(line.trim_end())
             .map_err(|error| ReplicationError::new(format!("invalid pairing request: {error}")))?;
+        eprintln!(
+            "[tape-replication] pairing request from {remote_address} node={} device={}",
+            request.node_id, request.device_id
+        );
         let response = self.handle_request(request, remote_address);
         let encoded = serde_json::to_string(&response)
             .map_err(|error| ReplicationError::new(format!("serde error: {error}")))?;
@@ -112,17 +115,20 @@ impl PairingAcceptor {
         remote_address: SocketAddr,
     ) -> PairingResponse {
         if unix_time_ms() > self.session.expires_at_unix_ms {
+            eprintln!("[tape-replication] pairing rejected for {remote_address}: code expired");
             return PairingResponse::Rejected {
                 message: "pairing code expired".to_owned(),
             };
         }
 
         if request.code != self.session.code.0 {
+            eprintln!("[tape-replication] pairing rejected for {remote_address}: invalid code");
             return PairingResponse::Rejected {
                 message: "invalid pairing code".to_owned(),
             };
         }
 
+        eprintln!("[tape-replication] pairing accepted for {remote_address}");
         let peer = PairedPeerPayload {
             node_id: self.identity.node_id.0.clone(),
             device_id: self.identity.device_id.0.clone(),
@@ -163,9 +169,13 @@ pub async fn submit_pairing_code(
     identity: PairingIdentity,
 ) -> Result<PairedPeer, ReplicationError> {
     let peer_address = peer.address;
-    let mut stream = TcpStream::connect(peer_address)
-        .await
-        .map_err(pairing_io_error)?;
+    eprintln!(
+        "[tape-replication] submitting pairing code to {} ({})",
+        peer.device_name, peer_address
+    );
+    let mut stream = TcpStream::connect(peer_address).await.map_err(|error| {
+        ReplicationError::new(format!("pairing connect to {peer_address} failed: {error}"))
+    })?;
     let request = PairingRequest {
         code: code.0,
         node_id: identity.node_id.0,
@@ -226,4 +236,86 @@ fn unix_time_ms() -> i64 {
 
 fn pairing_io_error(error: std::io::Error) -> ReplicationError {
     ReplicationError::new(format!("pairing io error: {error}"))
+}
+
+struct BoundPairingListeners {
+    listeners: Vec<TcpListener>,
+    port: u16,
+    ipv4: bool,
+    ipv6: bool,
+    loopback_address: SocketAddr,
+}
+
+async fn bind_pairing_listeners() -> Result<BoundPairingListeners, ReplicationError> {
+    let mut listeners = Vec::new();
+    let mut ipv4 = false;
+    let mut ipv6 = false;
+
+    match TcpListener::bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))).await {
+        Ok(listener) => {
+            let port = listener.local_addr().map_err(pairing_io_error)?.port();
+            listeners.push(listener);
+            ipv6 = true;
+
+            match TcpListener::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))).await {
+                Ok(listener) => {
+                    listeners.push(listener);
+                    ipv4 = true;
+                }
+                Err(error) if error.kind() == ErrorKind::AddrInUse => {
+                    // On dual-stack platforms the IPv6 wildcard listener also
+                    // accepts IPv4-mapped connections, so the IPv4 bind can be
+                    // legitimately unavailable.
+                    ipv4 = true;
+                }
+                Err(error) => {
+                    eprintln!(
+                        "[tape-replication] pairing IPv4 listener unavailable on port {port}: {error}"
+                    );
+                }
+            }
+
+            return Ok(BoundPairingListeners {
+                listeners,
+                port,
+                ipv4,
+                ipv6,
+                loopback_address: SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
+            });
+        }
+        Err(error) => {
+            eprintln!("[tape-replication] pairing IPv6 listener unavailable: {error}");
+        }
+    }
+
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
+        .await
+        .map_err(pairing_io_error)?;
+    let port = listener.local_addr().map_err(pairing_io_error)?.port();
+    listeners.push(listener);
+    ipv4 = true;
+
+    Ok(BoundPairingListeners {
+        listeners,
+        port,
+        ipv4,
+        ipv6,
+        loopback_address: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+    })
+}
+
+fn spawn_accept_loop(listener: TcpListener, server: PairingAcceptor) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, remote_address)) = listener.accept().await else {
+                break;
+            };
+            let server = server.clone();
+            tokio::spawn(async move {
+                if let Err(error) = server.handle_connection(stream, remote_address).await {
+                    eprintln!("[tape-replication] pairing connection error: {error}");
+                }
+            });
+        }
+    })
 }

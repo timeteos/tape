@@ -22,8 +22,8 @@ use tokio::time::MissedTickBehavior;
 
 use crate::app_shell::AppCommand;
 use crate::{
-    AppError, LibraryViewModel, PlayerViewModel, ReplicationViewModel, SearchBarViewModel,
-    StatusViewModel, TagsViewModel, TracklistViewModel,
+    AppError, LibraryInfoViewModel, LibraryViewModel, PlayerViewModel, ReplicationViewModel,
+    SearchBarViewModel, StatusViewModel, TagsViewModel, TracklistViewModel,
 };
 
 pub(crate) use artwork::artwork_cache_dir_for_db;
@@ -50,6 +50,10 @@ pub(crate) struct AppController {
     pub(crate) tags_view: watch::Sender<TagsViewModel>,
     pub(crate) status_view: watch::Sender<StatusViewModel>,
     pub(crate) replication_view: watch::Sender<ReplicationViewModel>,
+    pub(crate) library_info_view: watch::Sender<LibraryInfoViewModel>,
+    pub(crate) library_name: String,
+    pub(crate) db_path: PathBuf,
+    pub(crate) files_path: PathBuf,
     pub(crate) artwork_cache_dir: PathBuf,
     pub(crate) state: ProjectionState,
     pub(crate) last_player_view: Option<PlayerViewModel>,
@@ -59,6 +63,7 @@ pub(crate) struct AppController {
     pub(crate) last_tags_view: TagsViewModel,
     pub(crate) last_status_view: StatusViewModel,
     pub(crate) last_replication_view: ReplicationViewModel,
+    pub(crate) last_library_info_view: LibraryInfoViewModel,
     pub(crate) library_discovery_task: Option<JoinHandle<()>>,
 }
 
@@ -81,6 +86,10 @@ impl AppController {
         tags_view: watch::Sender<TagsViewModel>,
         status_view: watch::Sender<StatusViewModel>,
         replication_view: watch::Sender<ReplicationViewModel>,
+        library_info_view: watch::Sender<LibraryInfoViewModel>,
+        library_name: String,
+        db_path: PathBuf,
+        files_path: PathBuf,
         artwork_cache_dir: PathBuf,
     ) -> Result<Self, AppError> {
         let (replication_events_tx, replication_events) = mpsc::unbounded_channel();
@@ -99,6 +108,10 @@ impl AppController {
             tags_view,
             status_view,
             replication_view,
+            library_info_view,
+            library_name,
+            db_path,
+            files_path,
             artwork_cache_dir,
             state: ProjectionState::new(),
             last_player_view: None,
@@ -108,6 +121,7 @@ impl AppController {
             last_tags_view: TagsViewModel::default(),
             last_status_view: StatusViewModel::default(),
             last_replication_view: ReplicationViewModel::default(),
+            last_library_info_view: LibraryInfoViewModel::default(),
             library_discovery_task: None,
         };
 

@@ -221,6 +221,9 @@ Le protocole actuel est volontairement simple. À terme, la couche devra probabl
 # ui
 
 - the onboarding should be cleaner : no box, simply text
+- when a modal is open, corners goes back to squared and not rounded
+- when a modal is open, we still click through it
+
 
 ## app
 

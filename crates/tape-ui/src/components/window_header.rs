@@ -13,10 +13,12 @@ impl TapeRoot {
     pub(crate) fn render_window_header(
         &self,
         window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
         let decorations = window.window_decorations();
+        let library_name = self.library_info_view.library_name.clone();
+        let status = self.header_library_status();
 
         // The header is the topmost visual band of the window. Because we use
         // client-side decorations, it is responsible for:
@@ -49,6 +51,24 @@ impl TapeRoot {
             .items_center()
             .child(
                 div()
+                    .id("settings-menu-button")
+                    .flex_none()
+                    .w(px(32.))
+                    .h(px(32.))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(|style| style.bg(theme().bg_muted))
+                    .child(Self::icon_image(Icon::Menu, 20.))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_settings_modal();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
                     .id("window-drag-area")
                     .flex_1()
                     .h_full()
@@ -69,12 +89,31 @@ impl TapeRoot {
                             window.zoom_window();
                         }
                     })
+                    .child(div()),
+            )
+            .child(
+                div()
+                    .id("library-header-info")
+                    .flex_none()
+                    .h(px(30.))
+                    .px_3()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .hover(|style| style.bg(theme().bg_muted))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_library_info_modal();
+                        cx.notify();
+                    }))
                     .child(
                         div()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.text_primary)
-                            .child("Tape"),
-                    ),
+                            .child(library_name),
+                    )
+                    .child(div().text_sm().text_color(t.text_muted).child(status)),
             )
             .when(cfg!(not(target_os = "macos")), |this| {
                 this.child(
@@ -104,5 +143,21 @@ impl TapeRoot {
                 )
             })
             .into_any_element()
+    }
+
+    fn header_library_status(&self) -> String {
+        if self.status_view.last_error.is_some() || self.replication_view.last_error.is_some() {
+            return "Needs attention".to_owned();
+        }
+
+        if !self.replication_view.active_tasks.is_empty() {
+            return "Working".to_owned();
+        }
+
+        if !self.replication_view.peers.is_empty() {
+            return "Connected".to_owned();
+        }
+
+        "Local".to_owned()
     }
 }

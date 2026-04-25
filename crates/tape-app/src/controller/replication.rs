@@ -11,6 +11,7 @@ use super::{AppController, DirtyViews, ReplicationControllerEvent};
 
 impl AppController {
     pub(crate) async fn start_library_discovery(&mut self) -> Result<(), AppError> {
+        eprintln!("[tape-app] starting library discovery");
         self.stop_library_discovery_task();
         let mut discovery = self.replication.discover_peers().await?;
         let events = self.replication_events_tx.clone();
@@ -48,6 +49,7 @@ impl AppController {
     }
 
     pub(crate) fn stop_library_discovery(&mut self) {
+        eprintln!("[tape-app] stopping library discovery");
         self.stop_library_discovery_task();
         self.state.replication.connect = Default::default();
         self.state.replication.active_tasks.retain(|task| {
@@ -62,6 +64,10 @@ impl AppController {
     ) -> DirtyViews {
         match event {
             ReplicationControllerEvent::Discovery(DiscoveryEvent::PeerFound(peer)) => {
+                eprintln!(
+                    "[tape-app] library discovery found peer {} {} at {}",
+                    peer.node_id.0, peer.device_name, peer.address
+                );
                 self.state.replication.connect.phase = ConnectLibraryPhase::PeerFound;
                 self.state.replication.connect.peer = Some(DiscoveredPeerViewModel {
                     node_id: peer.node_id,
@@ -72,6 +78,7 @@ impl AppController {
                     Some("A Tape app was found on the local network.".to_owned());
             }
             ReplicationControllerEvent::Discovery(DiscoveryEvent::PeerLost(node_id)) => {
+                eprintln!("[tape-app] library discovery lost peer {}", node_id.0);
                 if self
                     .state
                     .replication
@@ -107,6 +114,10 @@ impl AppController {
         })?;
         self.state.replication.connect.phase = ConnectLibraryPhase::Pairing;
         self.state.replication.connect.message = Some("Sending pairing key...".to_owned());
+        eprintln!(
+            "[tape-app] submitting pairing code to peer {} at {}",
+            peer.node_id.0, address
+        );
 
         let paired_peer = self
             .replication
@@ -121,13 +132,23 @@ impl AppController {
             .await;
 
         match paired_peer {
-            Ok(_) => {
-                self.state.replication.connect.phase = ConnectLibraryPhase::Syncing;
+            Ok(peer) => {
+                eprintln!(
+                    "[tape-app] pairing accepted by peer {} {} at {}",
+                    peer.node_id.0, peer.device_name, peer.address
+                );
+                self.stop_library_discovery_task();
+                self.state.replication.active_tasks.retain(|task| {
+                    task.kind != ReplicationTaskKind::Discover
+                        || task.state != ReplicationTaskState::Running
+                });
+                self.state.replication.connect.phase = ConnectLibraryPhase::Connected;
                 self.state.replication.connect.message =
-                    Some("Pairing accepted. Metadata synchronization is starting.".to_owned());
+                    Some("Pairing accepted. Metadata sync is not wired yet.".to_owned());
                 self.state.replication.last_error = None;
             }
             Err(error) => {
+                eprintln!("[tape-app] pairing failed: {}", error.message);
                 self.fail_connect_library(error.message);
             }
         }
@@ -140,12 +161,17 @@ impl AppController {
     }
 
     pub(crate) async fn start_pairing_server(&mut self) -> Result<(), AppError> {
+        eprintln!("[tape-app] starting pairing server");
         self.state.replication.allow_connect.phase = AllowConnectPhase::Advertising;
         self.state.replication.allow_connect.message =
             Some("Preparing this library for pairing...".to_owned());
 
         match self.replication.start_pairing_server().await {
             Ok(session) => {
+                eprintln!(
+                    "[tape-app] pairing server ready, code={} expires_at={:?}",
+                    session.code.0, session.expires_at_unix_ms
+                );
                 self.state.replication.allow_connect.phase = AllowConnectPhase::AwaitingCode;
                 self.state.replication.allow_connect.code = Some(session.code.0);
                 self.state.replication.allow_connect.expires_at_unix_ms =
@@ -155,6 +181,7 @@ impl AppController {
                 self.state.replication.last_error = None;
             }
             Err(error) => {
+                eprintln!("[tape-app] pairing server failed: {}", error.message);
                 self.state.replication.allow_connect.phase = AllowConnectPhase::Failed;
                 self.state.replication.allow_connect.message = Some(error.message.clone());
                 self.state.replication.last_error = Some(error.message);

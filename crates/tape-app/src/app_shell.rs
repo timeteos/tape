@@ -13,22 +13,28 @@ use tokio::sync::{broadcast, mpsc, watch};
 use crate::PeerId;
 use crate::controller::{AppController, artwork_cache_dir_for_db};
 use crate::{
-    AlbumSortAttribute, AppError, AppViewModel, LibraryGroupBy, LibraryViewModel, PlayerViewModel,
-    ReplicationViewModel, SearchBarViewModel, StatusViewModel, TagsViewModel, TrackSortAttribute,
-    TracklistViewModel,
+    AlbumSortAttribute, AppError, AppViewModel, LibraryGroupBy, LibraryInfoViewModel,
+    LibraryViewModel, PlayerViewModel, ReplicationViewModel, SearchBarViewModel, StatusViewModel,
+    TagsViewModel, TrackSortAttribute, TracklistViewModel,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppShellConfig {
     pub device_id: DeviceId,
     pub db_path: PathBuf,
+    pub library_name: String,
+    pub files_path: PathBuf,
 }
 
 impl AppShellConfig {
     pub fn new(device_id: impl Into<DeviceId>, db_path: impl Into<PathBuf>) -> Self {
+        let db_path = db_path.into();
+        let files_path = default_files_path_for_db(&db_path);
         Self {
             device_id: device_id.into(),
-            db_path: db_path.into(),
+            db_path,
+            library_name: "Tape Library".to_owned(),
+            files_path,
         }
     }
 }
@@ -49,6 +55,7 @@ pub(crate) struct AppShellInner {
     pub(crate) tags_view: watch::Receiver<TagsViewModel>,
     pub(crate) status_view: watch::Receiver<StatusViewModel>,
     pub(crate) replication_view: watch::Receiver<ReplicationViewModel>,
+    pub(crate) library_info_view: watch::Receiver<LibraryInfoViewModel>,
 }
 
 #[derive(Debug)]
@@ -127,6 +134,8 @@ impl AppShell {
         let (status_view_tx, status_view_rx) = watch::channel(StatusViewModel::default());
         let (replication_view_tx, replication_view_rx) =
             watch::channel(ReplicationViewModel::default());
+        let (library_info_view_tx, library_info_view_rx) =
+            watch::channel(LibraryInfoViewModel::default());
 
         let controller = runtime.block_on(AppController::bootstrap(
             catalog.clone(),
@@ -141,6 +150,10 @@ impl AppShell {
             tags_view_tx,
             status_view_tx,
             replication_view_tx,
+            library_info_view_tx,
+            config.library_name.clone(),
+            config.db_path.clone(),
+            config.files_path.clone(),
             artwork_cache_dir_for_db(&config.db_path),
         ))?;
 
@@ -160,6 +173,7 @@ impl AppShell {
                 tags_view: tags_view_rx,
                 status_view: status_view_rx,
                 replication_view: replication_view_rx,
+                library_info_view: library_info_view_rx,
             }),
         })
     }
@@ -176,6 +190,10 @@ impl AppShell {
         &self.inner.config.db_path
     }
 
+    pub fn files_path(&self) -> &Path {
+        &self.inner.config.files_path
+    }
+
     pub fn view(&self) -> AppViewModel {
         AppViewModel {
             player: self.player_view(),
@@ -185,6 +203,7 @@ impl AppShell {
             tags: self.tags_view(),
             status: self.status_view(),
             replication: self.replication_view(),
+            library_info: self.library_info_view(),
         }
     }
 
@@ -242,6 +261,14 @@ impl AppShell {
 
     pub fn subscribe_replication(&self) -> watch::Receiver<ReplicationViewModel> {
         self.inner.replication_view.clone()
+    }
+
+    pub fn library_info_view(&self) -> LibraryInfoViewModel {
+        self.inner.library_info_view.borrow().clone()
+    }
+
+    pub fn subscribe_library_info(&self) -> watch::Receiver<LibraryInfoViewModel> {
+        self.inner.library_info_view.clone()
     }
 
     pub fn set_search_query(&self, query: impl Into<String>) -> Result<(), AppError> {
@@ -418,4 +445,11 @@ fn default_device_name() -> String {
         .ok()
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| "Tape".to_owned())
+}
+
+fn default_files_path_for_db(db_path: &Path) -> PathBuf {
+    db_path
+        .parent()
+        .map(|parent| parent.join("files"))
+        .unwrap_or_else(|| PathBuf::from("./files"))
 }

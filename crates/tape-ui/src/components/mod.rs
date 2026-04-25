@@ -5,6 +5,7 @@ mod artist_list;
 mod buttons;
 mod content;
 mod empty_library;
+mod library_info_modal;
 mod library_setup_modal;
 mod panels;
 mod player_panel;

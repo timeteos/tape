@@ -29,6 +29,7 @@ struct TestControllerHarness {
     tags_rx: watch::Receiver<TagsViewModel>,
     status_rx: watch::Receiver<StatusViewModel>,
     replication_rx: watch::Receiver<ReplicationViewModel>,
+    library_info_rx: watch::Receiver<LibraryInfoViewModel>,
 }
 
 impl TestControllerHarness {
@@ -58,6 +59,8 @@ impl TestControllerHarness {
         let (status_view_tx, status_view_rx) = watch::channel(StatusViewModel::default());
         let (replication_view_tx, replication_view_rx) =
             watch::channel(ReplicationViewModel::default());
+        let (library_info_view_tx, library_info_view_rx) =
+            watch::channel(LibraryInfoViewModel::default());
 
         let controller = runtime
             .block_on(AppController::bootstrap(
@@ -73,6 +76,10 @@ impl TestControllerHarness {
                 tags_view_tx,
                 status_view_tx,
                 replication_view_tx,
+                library_info_view_tx,
+                "Test Library".to_owned(),
+                tempdir.path().join("test.db"),
+                tempdir.path().join("files"),
                 artwork_cache_dir,
             ))
             .unwrap();
@@ -88,6 +95,7 @@ impl TestControllerHarness {
             tags_rx: tags_view_rx,
             status_rx: status_view_rx,
             replication_rx: replication_view_rx,
+            library_info_rx: library_info_view_rx,
         }
     }
 
@@ -99,6 +107,7 @@ impl TestControllerHarness {
         let _ = self.tags_rx.borrow_and_update();
         let _ = self.status_rx.borrow_and_update();
         let _ = self.replication_rx.borrow_and_update();
+        let _ = self.library_info_rx.borrow_and_update();
     }
 }
 
@@ -739,6 +748,12 @@ fn app_shell_view_composes_current_surface_snapshots() {
         },
         ..ReplicationViewModel::default()
     };
+    let library_info = LibraryInfoViewModel {
+        library_name: "Test Library".to_owned(),
+        database_path: "/tmp/test.db".into(),
+        files_path: "/tmp/files".into(),
+        ..LibraryInfoViewModel::default()
+    };
     let (player_tx, player_rx) = watch::channel(player.clone());
     let (library_tx, library_rx) = watch::channel(library.clone());
     let (tracklist_tx, tracklist_rx) = watch::channel(tracklist.clone());
@@ -746,6 +761,7 @@ fn app_shell_view_composes_current_surface_snapshots() {
     let (tags_tx, tags_rx) = watch::channel(tags.clone());
     let (status_tx, status_rx) = watch::channel(status.clone());
     let (replication_tx, replication_rx) = watch::channel(replication.clone());
+    let (library_info_tx, library_info_rx) = watch::channel(library_info.clone());
     let _ = player_tx.send(player.clone());
     let _ = library_tx.send(library.clone());
     let _ = tracklist_tx.send(tracklist.clone());
@@ -753,6 +769,7 @@ fn app_shell_view_composes_current_surface_snapshots() {
     let _ = tags_tx.send(tags.clone());
     let _ = status_tx.send(status.clone());
     let _ = replication_tx.send(replication.clone());
+    let _ = library_info_tx.send(library_info.clone());
 
     let shell = AppShell {
         inner: Arc::new(AppShellInner {
@@ -766,6 +783,7 @@ fn app_shell_view_composes_current_surface_snapshots() {
             tags_view: tags_rx,
             status_view: status_rx,
             replication_view: replication_rx,
+            library_info_view: library_info_rx,
         }),
     };
 
@@ -778,6 +796,7 @@ fn app_shell_view_composes_current_surface_snapshots() {
     assert_eq!(view.tags, tags);
     assert_eq!(view.status, status);
     assert_eq!(view.replication, replication);
+    assert_eq!(view.library_info, library_info);
 }
 
 #[test]

@@ -7,8 +7,8 @@ use tape_core::{AlbumId, TrackId};
 use crate::{
     AlbumData, AlbumDetailViewModel, AlbumViewModel, ArtistAlbumViewModel, ArtistData,
     ArtistDetailViewModel, ArtistSectionViewModel, EmptyLibraryViewModel, LibraryData,
-    LibraryGroupBy, LibraryViewModel, PlayerViewModel, SearchBarViewModel, StatusViewModel,
-    TagsViewModel, TrackData, TrackRowViewModel, TracklistViewModel,
+    LibraryGroupBy, LibraryInfoViewModel, LibraryViewModel, PlayerViewModel, SearchBarViewModel,
+    StatusViewModel, TagsViewModel, TrackData, TrackRowViewModel, TracklistViewModel,
 };
 
 use super::{AppController, DirtyViews, build_library_header};
@@ -29,6 +29,12 @@ struct ArtistAlbumAccumulator {
 
 impl AppController {
     pub(crate) fn publish_if_changed(&mut self, dirty: DirtyViews) {
+        let dirty = if dirty.library {
+            dirty.with_library_info()
+        } else {
+            dirty
+        };
+
         if dirty.player {
             let player_view = self.build_player_view_model();
             if player_view != self.last_player_view {
@@ -82,6 +88,14 @@ impl AppController {
             if replication_view != self.last_replication_view {
                 self.last_replication_view = replication_view.clone();
                 let _ = self.replication_view.send(replication_view);
+            }
+        }
+
+        if dirty.library_info {
+            let library_info_view = self.build_library_info_view_model();
+            if library_info_view != self.last_library_info_view {
+                self.last_library_info_view = library_info_view.clone();
+                let _ = self.library_info_view.send(library_info_view);
             }
         }
     }
@@ -215,6 +229,16 @@ impl AppController {
 
     pub(crate) fn build_replication_view_model(&self) -> crate::ReplicationViewModel {
         self.state.replication.clone()
+    }
+
+    pub(crate) fn build_library_info_view_model(&self) -> LibraryInfoViewModel {
+        LibraryInfoViewModel {
+            library_name: self.library_name.clone(),
+            is_main_node: self.state.is_main_node,
+            local_storage_bytes: self.state.library_local_storage_bytes,
+            database_path: self.db_path.clone(),
+            files_path: self.files_path.clone(),
+        }
     }
 
     fn build_library_track_rows(&self) -> Vec<TrackRowViewModel> {
