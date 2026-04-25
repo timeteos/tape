@@ -687,6 +687,7 @@ fn app_shell_view_composes_current_surface_snapshots() {
         track_id: Some(TrackId::from("track-1")),
         title: "Alpha".to_owned(),
         artist: "Artist A".to_owned(),
+        album: None,
         status: PlaybackStatus::Playing,
         position_ms: 123,
         duration_ms: Some(456),

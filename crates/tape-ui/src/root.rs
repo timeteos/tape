@@ -439,6 +439,14 @@ impl TapeRoot {
             .map(|player| SharedString::from(player.artist.clone()))
     }
 
+    pub(crate) fn current_track_album(&self) -> Option<SharedString> {
+        self.player_view
+            .as_ref()
+            .and_then(|player| player.album.as_ref())
+            .filter(|album| !album.is_empty())
+            .map(|album| SharedString::from(album.clone()))
+    }
+
     pub(crate) fn library_group_by(&self) -> LibraryGroupBy {
         match &self.library_view.data {
             LibraryData::Empty(_) => LibraryGroupBy::Track,
@@ -734,6 +742,9 @@ impl Render for TapeRoot {
                     .flex()
                     .flex_col()
                     .child(self.render_window_header(window, cx))
+                    .when(self.player_view.is_some(), |this| {
+                        this.child(self.render_top_panel(cx))
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -743,9 +754,6 @@ impl Render for TapeRoot {
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .when(self.player_view.is_some(), |this| {
-                                this.child(self.render_top_panel(cx))
-                            })
                             .child(
                                 div()
                                     .flex_1()

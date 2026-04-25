@@ -85,6 +85,12 @@ impl AppController {
             track_id: Some(current_track.track_id.clone()),
             title: current_track.title.clone(),
             artist: current_track.artist_name.clone(),
+            album: self
+                .state
+                .library_rows
+                .iter()
+                .find(|row| row.id == current_track.track_id)
+                .map(|row| row.album.clone()),
             status: self.state.playback_snapshot.status,
             position_ms: self.state.playback_snapshot.position_ms,
             duration_ms: current_track.duration_ms,

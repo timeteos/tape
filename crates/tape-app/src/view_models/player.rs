@@ -8,6 +8,7 @@ pub struct PlayerViewModel {
     pub track_id: Option<TrackId>,
     pub title: String,
     pub artist: String,
+    pub album: Option<String>,
     pub status: PlaybackStatus,
     pub position_ms: u64,
     pub duration_ms: Option<u64>,
