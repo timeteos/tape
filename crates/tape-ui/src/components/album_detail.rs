@@ -111,73 +111,71 @@ impl TapeRoot {
             .child(album_info);
 
         // -- Track list --
-        let mut album_tracks = album_detail.tracks.iter().collect::<Vec<_>>();
-        album_tracks.sort_by(|a, b| {
-            a.disc_number
-                .unwrap_or(1)
-                .cmp(&b.disc_number.unwrap_or(1))
-                .then_with(|| a.track_number.cmp(&b.track_number))
-        });
-
         let track_rows =
             div()
                 .w_full()
                 .flex()
                 .flex_col()
-                .children(album_tracks.iter().enumerate().map(|(index, track)| {
-                    let is_current = track.is_current;
-                    let is_selected = track.is_selected;
+                .children(
+                    album_detail
+                        .tracks
+                        .iter()
+                        .enumerate()
+                        .map(|(index, track)| {
+                            let is_current = track.is_current;
+                            let is_selected = track.is_selected;
 
-                    let bg = if is_selected {
-                        t.track_bg_selected
-                    } else if is_current {
-                        t.track_bg_current
-                    } else {
-                        t.track_bg
-                    };
+                            let bg = if is_selected {
+                                t.track_bg_selected
+                            } else if is_current {
+                                t.track_bg_current
+                            } else {
+                                t.track_bg
+                            };
 
-                    let track_id = track.id.clone();
+                            let track_id = track.id.clone();
 
-                    div()
-                        .id(("album-detail-track", index))
-                        .w_full()
-                        .min_h(px(32.))
-                        .px_3()
-                        .py_1()
-                        .bg(bg)
-                        .hover(|style| style.bg(theme().track_bg_hover))
-                        .border_b_1()
-                        .border_color(t.border)
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
                             div()
-                                .flex_grow()
-                                .truncate()
-                                .text_left()
-                                .font_weight(if is_current {
-                                    gpui::FontWeight::SEMIBOLD
-                                } else {
-                                    gpui::FontWeight::NORMAL
-                                })
-                                .child(track.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .w(t.duration_column_width)
-                                .flex_none()
-                                .truncate()
-                                .text_left()
-                                .text_color(t.text_muted)
-                                .child(track.duration_label.clone()),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.activate_track_from_view(track_id.clone());
-                            cx.notify();
-                        }))
-                }));
+                                .id(("album-detail-track", index))
+                                .w_full()
+                                .min_h(px(32.))
+                                .px_3()
+                                .py_1()
+                                .bg(bg)
+                                .hover(|style| style.bg(theme().track_bg_hover))
+                                .border_b_1()
+                                .border_color(t.border)
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_grow()
+                                        .truncate()
+                                        .text_left()
+                                        .font_weight(if is_current {
+                                            gpui::FontWeight::SEMIBOLD
+                                        } else {
+                                            gpui::FontWeight::NORMAL
+                                        })
+                                        .child(track.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .w(t.duration_column_width)
+                                        .flex_none()
+                                        .truncate()
+                                        .text_left()
+                                        .text_color(t.text_muted)
+                                        .child(track.duration_label.clone()),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.activate_track_from_view(track_id.clone());
+                                    cx.notify();
+                                }))
+                        }),
+                );
 
         // -- Assemble the full scrollable view --
         div()

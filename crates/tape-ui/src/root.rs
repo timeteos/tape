@@ -426,7 +426,7 @@ impl TapeRoot {
         match &self.library_view.data {
             LibraryData::Track(_) => LibraryGroupBy::Track,
             LibraryData::Album(_) | LibraryData::AlbumDetail(_) => LibraryGroupBy::Album,
-            LibraryData::Artist(_) => LibraryGroupBy::Artist,
+            LibraryData::Artist(_) | LibraryData::ArtistDetail(_) => LibraryGroupBy::Artist,
         }
     }
 
@@ -753,6 +753,9 @@ impl Render for TapeRoot {
                                                 }
                                                 LibraryData::Album(_) => self.render_album_grid(cx),
                                                 LibraryData::Track(_) => self.render_track_list(cx),
+                                                LibraryData::ArtistDetail(_) => {
+                                                    self.render_artist_detail(cx)
+                                                }
                                                 LibraryData::Artist(_) => {
                                                     self.render_artist_list(cx)
                                                 }

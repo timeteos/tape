@@ -459,11 +459,16 @@ fn library_view_model_builds_album_and_album_detail_data() {
     harness.controller.state.library_query.group_by = LibraryGroupBy::Album;
     harness.controller.state.album_sort_attribute = AlbumSortAttribute::Name;
     harness.controller.state.album_sort_ascending = false;
-    harness.controller.state.library_rows = vec![
-        test_track_row("track-1", "Alpha", "Album A", "Artist A"),
-        test_track_row("track-2", "Beta", "Album B", "Artist B"),
-        test_track_row("track-3", "Gamma", "Album B", "Artist B"),
-    ];
+    let mut late_track = test_track_row("track-2", "Beta", "Album B", "Artist B");
+    late_track.disc_number = Some(1);
+    late_track.track_number = Some(2);
+    let mut first_track = test_track_row("track-3", "Gamma", "Album B", "Artist B");
+    first_track.disc_number = Some(1);
+    first_track.track_number = Some(1);
+    let mut other_album = test_track_row("track-1", "Alpha", "Album A", "Artist A");
+    other_album.disc_number = Some(1);
+    other_album.track_number = Some(7);
+    harness.controller.state.library_rows = vec![other_album, late_track, first_track];
     harness.controller.state.album_rows = vec![
         test_album_row(Some("album-a"), "Album A", "Artist A", 1),
         test_album_row(Some("album-b"), "Album B", "Artist B", 2),
@@ -490,7 +495,14 @@ fn library_view_model_builds_album_and_album_detail_data() {
         Some(test_album_row(Some("album-b"), "Album B", "Artist B", 2))
     );
     assert_eq!(detail.tracks.len(), 2);
-    assert!(detail.tracks.iter().all(|track| track.album == "Album B"));
+    assert_eq!(
+        detail
+            .tracks
+            .iter()
+            .map(|track| track.id.clone())
+            .collect::<Vec<_>>(),
+        vec![TrackId::from("track-3"), TrackId::from("track-2")]
+    );
 }
 
 #[test]
@@ -519,6 +531,69 @@ fn library_view_model_builds_artist_data_for_artist_group() {
     assert_eq!(data.total_count, 2);
     assert_eq!(data.visible_range, 0..2);
     assert_eq!(data.rows, harness.controller.state.artist_rows);
+}
+
+#[test]
+fn library_view_model_builds_artist_detail_with_albums_and_loose_tracks() {
+    let mut harness = TestControllerHarness::new();
+    harness.controller.state.library_query.group_by = LibraryGroupBy::Artist;
+    harness.controller.state.selected_artist_index = Some(0);
+    harness.controller.state.artist_rows = vec![test_artist_row("artist-a", "Artist A", 1, 2)];
+    harness.controller.state.album_rows =
+        vec![test_album_row(Some("album-a"), "Album A", "Artist A", 1)];
+    harness.controller.state.library_tracks = vec![
+        test_track(
+            "album-track",
+            "Album Track",
+            "artist-a",
+            "Artist A",
+            Some("album-a"),
+            Some("Album A"),
+        ),
+        test_track(
+            "loose-track",
+            "Loose Track",
+            "artist-a",
+            "Artist A",
+            None,
+            None,
+        ),
+    ];
+    let mut album_row = test_track_row("album-track", "Album Track", "Album A", "Artist A");
+    album_row.disc_number = Some(1);
+    album_row.track_number = Some(1);
+    let loose_row = test_track_row("loose-track", "Loose Track", "-", "Artist A");
+    harness.controller.state.library_rows = vec![loose_row, album_row];
+
+    let view = harness.controller.build_library_view_model();
+
+    let LibraryData::ArtistDetail(detail) = view.data else {
+        panic!("expected artist detail data");
+    };
+    assert_eq!(detail.artist_index, 0);
+    assert_eq!(
+        detail.artist,
+        Some(test_artist_row("artist-a", "Artist A", 1, 2))
+    );
+    assert_eq!(detail.sections.albums.len(), 1);
+    assert_eq!(detail.sections.albums[0].album.album_title, "Album A");
+    assert_eq!(
+        detail.sections.albums[0]
+            .tracks
+            .iter()
+            .map(|track| track.id.clone())
+            .collect::<Vec<_>>(),
+        vec![TrackId::from("album-track")]
+    );
+    assert_eq!(
+        detail
+            .sections
+            .loose_tracks
+            .iter()
+            .map(|track| track.id.clone())
+            .collect::<Vec<_>>(),
+        vec![TrackId::from("loose-track")]
+    );
 }
 
 #[test]

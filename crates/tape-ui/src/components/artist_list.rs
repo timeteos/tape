@@ -6,7 +6,7 @@ use crate::root::TapeRoot;
 use crate::theme::theme;
 
 impl TapeRoot {
-    pub(crate) fn render_artist_list(&self, _cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(crate) fn render_artist_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
         let LibraryData::Artist(data) = &self.library_view.data else {
             return div().into_any_element();
@@ -66,6 +66,8 @@ impl TapeRoot {
                                     .bg(t.track_bg)
                                     .border_b_1()
                                     .border_color(t.border)
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(theme().track_bg_hover))
                                     .flex()
                                     .items_center()
                                     .justify_between()
@@ -83,6 +85,12 @@ impl TapeRoot {
                                             .text_color(t.text_muted)
                                             .child(format!("{album_label} · {track_label}")),
                                     )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Err(error) = this.app_shell.view_artist(index) {
+                                            this.local_error = Some(error.message);
+                                        }
+                                        cx.notify();
+                                    }))
                             })),
                     ),
             )

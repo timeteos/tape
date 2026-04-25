@@ -8,6 +8,7 @@ use crate::{
     AlbumSortAttribute, AlbumViewModel, ArtistViewModel, LibraryViewQuery, TrackRowViewModel,
     TrackSortAttribute, TracklistEntryViewModel,
 };
+use tape_core::Track;
 
 use super::tracklist::{AppTrackList, TrackKey};
 
@@ -18,12 +19,14 @@ pub(crate) const PREVIOUS_TRACK_THRESHOLD_MS: u64 = 2_000;
 pub(crate) struct ProjectionState {
     pub(crate) library_query: LibraryViewQuery,
     pub(crate) selected_track_id: Option<TrackId>,
+    pub(crate) library_tracks: Vec<Track>,
     pub(crate) library_rows: Vec<TrackRowViewModel>,
     pub(crate) album_rows: Vec<AlbumViewModel>,
     pub(crate) artist_rows: Vec<ArtistViewModel>,
     pub(crate) album_sort_attribute: AlbumSortAttribute,
     pub(crate) album_sort_ascending: bool,
     pub(crate) selected_album_index: Option<usize>,
+    pub(crate) selected_artist_index: Option<usize>,
     pub(crate) track_catalog: Vec<TrackMetadata>,
     pub(crate) track_keys_by_id: BTreeMap<TrackId, TrackKey>,
     pub(crate) tracklist: Option<AppTrackList>,

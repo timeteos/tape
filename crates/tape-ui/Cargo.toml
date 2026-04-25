@@ -5,6 +5,7 @@ version.workspace = true
 
 [dependencies]
 gpui.workspace = true
+smallvec = "1"
 tape-app = { path = "../tape-app" }
 tape-core = { path = "../tape-core" }
 tape-playback = { path = "../tape-playback" }

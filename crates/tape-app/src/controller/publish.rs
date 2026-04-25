@@ -1,13 +1,31 @@
-use tape_core::TrackId;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
 use tape_core::tracklist::TrackList;
+use tape_core::{AlbumId, TrackId};
 
 use crate::{
-    AlbumData, AlbumDetailViewModel, ArtistData, LibraryData, LibraryGroupBy, LibraryViewModel,
+    AlbumData, AlbumDetailViewModel, AlbumViewModel, ArtistAlbumViewModel, ArtistData,
+    ArtistDetailViewModel, ArtistSectionViewModel, LibraryData, LibraryGroupBy, LibraryViewModel,
     PlayerViewModel, SearchBarViewModel, StatusViewModel, TagsViewModel, TrackData,
     TrackRowViewModel, TracklistViewModel,
 };
 
 use super::{AppController, DirtyViews, build_library_header};
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct ArtistAlbumKey {
+    album_id: Option<AlbumId>,
+    album_title: Option<String>,
+}
+
+struct ArtistAlbumAccumulator {
+    album_id: Option<AlbumId>,
+    album_title: String,
+    artist_name: String,
+    artwork_path: Option<PathBuf>,
+    tracks: Vec<TrackRowViewModel>,
+}
 
 impl AppController {
     pub(crate) fn publish_if_changed(&mut self, dirty: DirtyViews) {
@@ -90,11 +108,19 @@ impl AppController {
                     let album_tracks = album
                         .as_ref()
                         .map(|album| {
-                            tracks
+                            let mut album_tracks = tracks
                                 .iter()
                                 .filter(|track| track.album == album.album_title)
                                 .cloned()
-                                .collect::<Vec<_>>()
+                                .collect::<Vec<_>>();
+                            album_tracks.sort_by(|left, right| {
+                                left.disc_number
+                                    .unwrap_or(1)
+                                    .cmp(&right.disc_number.unwrap_or(1))
+                                    .then_with(|| left.track_number.cmp(&right.track_number))
+                                    .then_with(|| left.title.cmp(&right.title))
+                            });
+                            album_tracks
                         })
                         .unwrap_or_default();
 
@@ -113,11 +139,17 @@ impl AppController {
                     })
                 }
             }
-            LibraryGroupBy::Artist => LibraryData::Artist(ArtistData {
-                total_count: self.state.artist_rows.len(),
-                visible_range: 0..self.state.artist_rows.len(),
-                rows: self.state.artist_rows.clone(),
-            }),
+            LibraryGroupBy::Artist => {
+                if let Some(artist_index) = self.state.selected_artist_index {
+                    LibraryData::ArtistDetail(self.build_artist_detail_view_model(artist_index))
+                } else {
+                    LibraryData::Artist(ArtistData {
+                        total_count: self.state.artist_rows.len(),
+                        visible_range: 0..self.state.artist_rows.len(),
+                        rows: self.state.artist_rows.clone(),
+                    })
+                }
+            }
         };
 
         LibraryViewModel {
@@ -171,6 +203,113 @@ impl AppController {
             .collect()
     }
 
+    fn build_artist_detail_view_model(&self, artist_index: usize) -> ArtistDetailViewModel {
+        let artist = self.state.artist_rows.get(artist_index).cloned();
+        let Some(artist_view) = artist.as_ref() else {
+            return ArtistDetailViewModel {
+                artist_index,
+                artist,
+                sections: ArtistSectionViewModel::default(),
+            };
+        };
+
+        let rows_by_id = self
+            .build_library_track_rows()
+            .into_iter()
+            .map(|row| (row.id.clone(), row))
+            .collect::<BTreeMap<_, _>>();
+        let mut album_sections = BTreeMap::<ArtistAlbumKey, ArtistAlbumAccumulator>::new();
+        let mut loose_tracks = Vec::new();
+
+        for track in self
+            .state
+            .library_tracks
+            .iter()
+            .filter(|track| track.artist_id == artist_view.artist_id)
+        {
+            let Some(row) = rows_by_id.get(&track.id).cloned() else {
+                continue;
+            };
+
+            let has_album = track.album_id.is_some() || track.album_title.is_some();
+            if !has_album {
+                loose_tracks.push(row);
+                continue;
+            }
+
+            let key = ArtistAlbumKey {
+                album_id: track.album_id.clone(),
+                album_title: track.album_title.clone(),
+            };
+            let entry = album_sections
+                .entry(key)
+                .or_insert_with(|| ArtistAlbumAccumulator {
+                    album_id: track.album_id.clone(),
+                    album_title: track
+                        .album_title
+                        .clone()
+                        .unwrap_or_else(|| "Unknown Album".to_owned()),
+                    artist_name: track.artist_name.clone(),
+                    artwork_path: self
+                        .find_album_view_for_track(
+                            track.album_id.as_ref(),
+                            track.album_title.as_deref(),
+                        )
+                        .and_then(|album| album.artwork_path.clone()),
+                    tracks: Vec::new(),
+                });
+            entry.tracks.push(row);
+        }
+
+        let mut albums = album_sections
+            .into_values()
+            .map(|mut section| {
+                sort_track_rows_for_album(&mut section.tracks);
+                let track_count = section.tracks.len();
+                ArtistAlbumViewModel {
+                    album: AlbumViewModel {
+                        album_id: section.album_id,
+                        album_title: section.album_title,
+                        artist_name: section.artist_name,
+                        artwork_path: section.artwork_path,
+                        track_count,
+                    },
+                    tracks: section.tracks,
+                }
+            })
+            .collect::<Vec<_>>();
+        albums.sort_by(|left, right| {
+            left.album
+                .album_title
+                .cmp(&right.album.album_title)
+                .then_with(|| left.album.artist_name.cmp(&right.album.artist_name))
+        });
+        sort_track_rows_for_album(&mut loose_tracks);
+
+        ArtistDetailViewModel {
+            artist_index,
+            artist,
+            sections: ArtistSectionViewModel {
+                albums,
+                loose_tracks,
+            },
+        }
+    }
+
+    fn find_album_view_for_track(
+        &self,
+        album_id: Option<&AlbumId>,
+        album_title: Option<&str>,
+    ) -> Option<&AlbumViewModel> {
+        self.state
+            .album_rows
+            .iter()
+            .find(|album| match (album.album_id.as_ref(), album_id) {
+                (Some(left), Some(right)) => left == right,
+                _ => album_title.is_some_and(|title| album.album_title == title),
+            })
+    }
+
     pub(crate) fn library_selection_signature(&self) -> (Option<TrackId>, Option<TrackId>) {
         (
             self.state.selected_track_id.clone(),
@@ -199,4 +338,14 @@ impl AppController {
             .map(|metadata| metadata.id.clone())
             .ok_or_else(|| crate::AppError::new(format!("unknown track key {}", key.0)))
     }
+}
+
+fn sort_track_rows_for_album(tracks: &mut [TrackRowViewModel]) {
+    tracks.sort_by(|left, right| {
+        left.disc_number
+            .unwrap_or(1)
+            .cmp(&right.disc_number.unwrap_or(1))
+            .then_with(|| left.track_number.cmp(&right.track_number))
+            .then_with(|| left.title.cmp(&right.title))
+    });
 }

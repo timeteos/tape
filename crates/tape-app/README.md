@@ -61,6 +61,11 @@ Interface actuelle concrète :
 - `AppShell::clear_search`
 - `AppShell::set_group_by`
 - `AppShell::toggle_sort`
+- `AppShell::toggle_album_sort`
+- `AppShell::view_album`
+- `AppShell::back_from_album`
+- `AppShell::view_artist`
+- `AppShell::back_from_artist`
 - `AppShell::select_track`
 - `AppShell::activate_track_from_view`
 - `AppShell::play_track`
@@ -77,6 +82,9 @@ Interface actuelle concrète :
 - `TrackRowViewModel`
 - `AlbumViewModel`
 - `ArtistViewModel`
+- `ArtistDetailViewModel`
+- `ArtistAlbumViewModel`
+- `ArtistSectionViewModel`
 - `TracklistViewModel`
 - `TracklistEntryViewModel`
 - `PlayerViewModel`

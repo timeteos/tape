@@ -47,6 +47,8 @@ impl AppController {
                 .filter(|track_id| tracks.iter().any(|track| track.id == *track_id)))
             .or_else(|| tracks.first().map(|track| track.id.clone()));
 
+        self.state.library_tracks = tracks.clone();
+
         let mut rows = Vec::with_capacity(tracks.len());
         for track in tracks {
             let availability = self.track_availability(&track).await?;
@@ -169,6 +171,11 @@ impl AppController {
             .collect::<Vec<_>>();
         rows.sort_by(|left, right| left.artist_name.cmp(&right.artist_name));
         self.state.artist_rows = rows;
+        if let Some(idx) = self.state.selected_artist_index {
+            if idx >= self.state.artist_rows.len() {
+                self.state.selected_artist_index = None;
+            }
+        }
         Ok(())
     }
 

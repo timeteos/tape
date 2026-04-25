@@ -1,5 +1,6 @@
 mod album_detail;
 mod album_grid;
+mod artist_detail;
 mod artist_list;
 mod buttons;
 mod content;
@@ -8,4 +9,5 @@ mod player_panel;
 pub(crate) mod scrollbar;
 mod search_modal;
 mod track_list;
+pub(crate) mod uniform_grid;
 mod window_header;

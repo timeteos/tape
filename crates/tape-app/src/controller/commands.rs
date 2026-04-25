@@ -14,6 +14,7 @@ impl AppController {
             AppCommand::SetSearchQuery(query) => {
                 self.state.library_query.search_query = query;
                 self.state.selected_album_index = None;
+                self.state.selected_artist_index = None;
                 let r = self.refresh_library_rows().await;
                 let r2 = self.refresh_album_rows().await;
                 let r3 = self.refresh_artist_rows().await;
@@ -22,6 +23,7 @@ impl AppController {
             AppCommand::SetGroupBy(group_by) => {
                 self.state.library_query.group_by = group_by;
                 self.state.selected_album_index = None;
+                self.state.selected_artist_index = None;
                 let r = self.refresh_album_rows().await;
                 let r2 = self.refresh_artist_rows().await;
                 (r.and(r2), DirtyViews::library())
@@ -41,6 +43,14 @@ impl AppController {
             }
             AppCommand::BackFromAlbum => {
                 self.state.selected_album_index = None;
+                (Ok(()), DirtyViews::library())
+            }
+            AppCommand::ViewArtist(index) => {
+                self.state.selected_artist_index = Some(index);
+                (Ok(()), DirtyViews::library())
+            }
+            AppCommand::BackFromArtist => {
+                self.state.selected_artist_index = None;
                 (Ok(()), DirtyViews::library())
             }
             AppCommand::ToggleSort(attribute) => {

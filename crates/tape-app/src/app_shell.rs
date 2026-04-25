@@ -55,6 +55,8 @@ pub(crate) enum AppCommand {
     ToggleAlbumSort(AlbumSortAttribute),
     ViewAlbum(usize),
     BackFromAlbum,
+    ViewArtist(usize),
+    BackFromArtist,
     SelectTrack(TrackId),
     ActivateTrackFromView { track_id: TrackId, shuffling: bool },
     ActivateTracklistEntry(TrackListPosition),
@@ -276,6 +278,14 @@ impl AppShell {
 
     pub fn back_from_album(&self) -> Result<(), AppError> {
         self.send(AppCommand::BackFromAlbum)
+    }
+
+    pub fn view_artist(&self, index: usize) -> Result<(), AppError> {
+        self.send(AppCommand::ViewArtist(index))
+    }
+
+    pub fn back_from_artist(&self) -> Result<(), AppError> {
+        self.send(AppCommand::BackFromArtist)
     }
 
     fn send(&self, command: AppCommand) -> Result<(), AppError> {
