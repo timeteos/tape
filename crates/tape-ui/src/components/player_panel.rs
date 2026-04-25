@@ -24,90 +24,56 @@ impl TapeRoot {
             .current_track_artist()
             .unwrap_or_else(|| SharedString::from(""));
 
-        let progress = self.progress_ratio();
+        let album = self
+            .current_track_album()
+            .unwrap_or_else(|| SharedString::from(""));
 
+        let artist_album = if artist.is_empty() && album.is_empty() {
+            SharedString::from("")
+        } else if album.is_empty() {
+            artist
+        } else if artist.is_empty() {
+            album
+        } else {
+            SharedString::from(format!("{} · {}", artist, album))
+        };
+
+        let progress = self.progress_ratio();
         let duration_ms = player.duration_ms;
+        let position_ms = self.progress_display_position_ms();
 
         let play_icon = match player.status {
             PlaybackStatus::Playing => Icon::PlayerPause,
             PlaybackStatus::Paused | PlaybackStatus::Stopped => Icon::PlayerPlay,
         };
 
+        let elapsed_label = format_millis(position_ms);
+        let total_label = duration_ms
+            .map(format_millis)
+            .unwrap_or_else(|| "--:--".to_owned());
+        let remaining_label = duration_ms
+            .map(|d| format_millis(d.saturating_sub(position_ms)))
+            .unwrap_or_else(|| "--:--".to_owned());
+
         div()
             .w_full()
-            .h(px(56.))
-            .px_3()
-            .mb_2()
+            .h(px(64.))
+            .flex_none()
+            .overflow_hidden()
             .bg(t.bg_header)
             .border_b_1()
             .border_color(t.border)
             .flex()
             .items_center()
             .gap_3()
-            .child(match &player.artwork_path {
-                Some(path) => div()
-                    .w(px(56.))
-                    .h_full()
+            // ── Music controls (previous, play/pause, next) ──
+            .child(
+                div()
                     .flex_none()
-                    .overflow_hidden()
-                    .rounded_md()
-                    .child(
-                        img(path.clone())
-                            .size_full()
-                            .object_fit(ObjectFit::Cover)
-                            .with_fallback(|| {
-                                let t = theme();
-                                div()
-                                    .size_full()
-                                    .bg(t.artwork_fallback_bg)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(t.artwork_fallback_text)
-                                    .child("♪")
-                                    .into_any_element()
-                            }),
-                    ),
-                None => div()
-                    .w(px(56.))
-                    .h_full()
-                    .flex_none()
-                    .bg(t.artwork_fallback_bg)
-                    .rounded_md()
+                    .pl_3()
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .text_color(t.artwork_fallback_text)
-                    .child("♪"),
-            })
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .flex_initial()
-                    .flex_basis(t.panel_width)
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(t.text_secondary)
-                            .truncate()
-                            .child(artist),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .gap_2()
+                    .gap_1()
                     .child(Self::icon_button(
                         "previous-track",
                         Icon::PlayerPrevious,
@@ -136,55 +102,104 @@ impl TapeRoot {
                         }),
                     )),
             )
+            // ── Album artwork (square, full height) ──
+            .child(match &player.artwork_path {
+                Some(path) => div()
+                    .w(px(64.))
+                    .h(px(64.))
+                    .flex_none()
+                    .overflow_hidden()
+                    .bg(t.artwork_fallback_bg)
+                    .child(
+                        img(path.clone())
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)
+                            .with_fallback(|| {
+                                let t = theme();
+                                div()
+                                    .size_full()
+                                    .bg(t.artwork_fallback_bg)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(t.artwork_fallback_text)
+                                    .child("♪")
+                                    .into_any_element()
+                            }),
+                    ),
+                None => div()
+                    .w(px(64.))
+                    .h(px(64.))
+                    .flex_none()
+                    .bg(t.artwork_fallback_bg)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(t.artwork_fallback_text)
+                    .child("♪"),
+            })
+            // ── Track info + progress bar (fills remaining space) ──
             .child(
                 div()
                     .flex_1()
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .gap_1()
                     .justify_center()
-                    .child(self.render_progress_bar(duration_ms, progress, cx))
-                    .child(div().text_xs().text_color(t.text_faint).child(format!(
-                            "{} / {}",
-                            format_millis(self.progress_display_position_ms()),
-                            duration_ms
-                                .map(format_millis)
-                                .unwrap_or_else(|| "--:--".to_owned())
-                        ))),
+                    .gap(px(2.))
+                    // Row 1: track title (bold)
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_sm()
+                            .truncate()
+                            .child(title),
+                    )
+                    // Row 2: artist · album
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(t.text_secondary)
+                            .truncate()
+                            .child(artist_album),
+                    )
+                    // Row 3: elapsed / total — progress bar — remaining
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(t.text_faint)
+                                    .child(format!("{} / {}", elapsed_label, total_label)),
+                            )
+                            .child(div().flex_1().child(self.render_progress_bar(
+                                duration_ms,
+                                progress,
+                                cx,
+                            )))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(t.text_faint)
+                                    .child(remaining_label),
+                            ),
+                    ),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .gap_2()
-                    .child(Self::icon_button(
-                        "shuffle-toggle",
-                        Icon::PlayerShuffle,
-                        self.shuffle_enabled,
-                        cx.listener(|this, _, _, cx| {
-                            this.shuffle_enabled = !this.shuffle_enabled;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(Self::icon_button(
-                        "repeat-toggle",
-                        Icon::PlayerRepeat,
-                        self.repeat_enabled,
-                        cx.listener(|this, _, _, cx| {
-                            this.repeat_enabled = !this.repeat_enabled;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(Self::icon_button(
-                        "queue-toggle",
-                        Icon::PanelTracklist,
-                        self.is_tracklist_panel_open,
-                        cx.listener(|this, _, _, cx| {
-                            this.toggle_tracklist_panel();
-                            cx.notify();
-                        }),
-                    )),
-            )
+            // ── Tracklist button ──
+            .child(div().flex_none().pr_3().child(Self::icon_button(
+                "queue-toggle",
+                Icon::PanelTracklist,
+                self.is_tracklist_panel_open,
+                cx.listener(|this, _, _, cx| {
+                    this.toggle_tracklist_panel();
+                    cx.notify();
+                }),
+            )))
             .into_any_element()
     }
 
@@ -199,9 +214,9 @@ impl TapeRoot {
         let Some(_duration_ms) = duration_ms.filter(|duration_ms| *duration_ms > 0) else {
             return div()
                 .w_full()
-                .h(px(8.))
+                .h(px(4.))
                 .bg(t.bg_muted)
-                .rounded_lg()
+                .rounded(px(2.))
                 .into_any_element();
         };
 
@@ -210,9 +225,9 @@ impl TapeRoot {
             .id("progress-bar")
             .relative()
             .w_full()
-            .h(px(8.))
+            .h(px(4.))
             .bg(t.bg_muted)
-            .rounded_lg()
+            .rounded(px(2.))
             .cursor_pointer()
             .overflow_hidden()
             .child(
@@ -222,7 +237,8 @@ impl TapeRoot {
                     .left_0()
                     .h_full()
                     .w(relative(progress.clamp(0.0, 1.0)))
-                    .bg(t.accent),
+                    .bg(t.accent)
+                    .rounded(px(2.)),
             )
             .child(
                 canvas(
