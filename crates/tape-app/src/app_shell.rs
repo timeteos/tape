@@ -3,16 +3,19 @@ use std::sync::Arc;
 
 use tape_catalog::CatalogEngine;
 use tape_core::tracklist::TrackListPosition;
-use tape_core::{DeviceId, TrackId};
+use tape_core::{DeviceId, NodeId, TagId, TrackId};
 use tape_playback::{PlaybackEvent, PlaybackService};
+use tape_replication::ReplicationManager;
 use tape_store::{LibsqlStore, LibsqlStoreConfig};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{broadcast, mpsc, watch};
 
+use crate::PeerId;
 use crate::controller::{AppController, artwork_cache_dir_for_db};
 use crate::{
     AlbumSortAttribute, AppError, AppViewModel, LibraryGroupBy, LibraryViewModel, PlayerViewModel,
-    SearchBarViewModel, StatusViewModel, TagsViewModel, TrackSortAttribute, TracklistViewModel,
+    ReplicationViewModel, SearchBarViewModel, StatusViewModel, TagsViewModel, TrackSortAttribute,
+    TracklistViewModel,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +48,7 @@ pub(crate) struct AppShellInner {
     pub(crate) search_view: watch::Receiver<SearchBarViewModel>,
     pub(crate) tags_view: watch::Receiver<TagsViewModel>,
     pub(crate) status_view: watch::Receiver<StatusViewModel>,
+    pub(crate) replication_view: watch::Receiver<ReplicationViewModel>,
 }
 
 #[derive(Debug)]
@@ -58,7 +62,10 @@ pub(crate) enum AppCommand {
     ViewArtist(usize),
     BackFromArtist,
     SelectTrack(TrackId),
-    ActivateTrackFromView { track_id: TrackId, shuffling: bool },
+    ActivateTrackFromView {
+        track_id: TrackId,
+        shuffling: bool,
+    },
     ActivateTracklistEntry(TrackListPosition),
     PlayTrack(TrackId),
     TogglePlayback,
@@ -69,6 +76,27 @@ pub(crate) enum AppCommand {
     Skip,
     RestartCurrentTrack,
     RefreshLibrary,
+    StartLibraryDiscovery,
+    StopLibraryDiscovery,
+    SubmitPairingCode(String),
+    StartPairingServer,
+    CancelPairingServer,
+    SyncLibrary(PeerId),
+    SyncAllLibraries,
+    DownloadTrack {
+        track_id: TrackId,
+        peer_id: PeerId,
+    },
+    DownloadTracks {
+        track_ids: Vec<TrackId>,
+        peer_id: PeerId,
+    },
+    DownloadTracksWithTag {
+        tag_id: TagId,
+        peer_id: PeerId,
+    },
+    RefreshPeerStatus(PeerId),
+    RefreshAllPeerStatuses,
 }
 
 impl AppShell {
@@ -83,6 +111,11 @@ impl AppShell {
         }))?;
         let catalog = Arc::new(CatalogEngine::new(config.device_id.clone(), store));
         let playback = Arc::new(PlaybackService::new(catalog.clone()).map_err(AppError::from)?);
+        let replication = Arc::new(ReplicationManager::<LibsqlStore>::with_identity(
+            NodeId::from(config.device_id.0.clone()),
+            config.device_id.clone(),
+            default_device_name(),
+        )?);
         let playback_events: broadcast::Receiver<PlaybackEvent> = playback.subscribe_events();
 
         let (commands, command_rx) = mpsc::unbounded_channel();
@@ -92,10 +125,13 @@ impl AppShell {
         let (search_view_tx, search_view_rx) = watch::channel(SearchBarViewModel::default());
         let (tags_view_tx, tags_view_rx) = watch::channel(TagsViewModel::default());
         let (status_view_tx, status_view_rx) = watch::channel(StatusViewModel::default());
+        let (replication_view_tx, replication_view_rx) =
+            watch::channel(ReplicationViewModel::default());
 
         let controller = runtime.block_on(AppController::bootstrap(
             catalog.clone(),
             playback.clone(),
+            replication.clone(),
             playback_events,
             command_rx,
             player_view_tx,
@@ -104,6 +140,7 @@ impl AppShell {
             search_view_tx,
             tags_view_tx,
             status_view_tx,
+            replication_view_tx,
             artwork_cache_dir_for_db(&config.db_path),
         ))?;
 
@@ -122,6 +159,7 @@ impl AppShell {
                 search_view: search_view_rx,
                 tags_view: tags_view_rx,
                 status_view: status_view_rx,
+                replication_view: replication_view_rx,
             }),
         })
     }
@@ -146,6 +184,7 @@ impl AppShell {
             search: self.search_view(),
             tags: self.tags_view(),
             status: self.status_view(),
+            replication: self.replication_view(),
         }
     }
 
@@ -195,6 +234,14 @@ impl AppShell {
 
     pub fn subscribe_status(&self) -> watch::Receiver<StatusViewModel> {
         self.inner.status_view.clone()
+    }
+
+    pub fn replication_view(&self) -> ReplicationViewModel {
+        self.inner.replication_view.borrow().clone()
+    }
+
+    pub fn subscribe_replication(&self) -> watch::Receiver<ReplicationViewModel> {
+        self.inner.replication_view.clone()
     }
 
     pub fn set_search_query(&self, query: impl Into<String>) -> Result<(), AppError> {
@@ -268,6 +315,75 @@ impl AppShell {
         self.send(AppCommand::RefreshLibrary)
     }
 
+    pub fn start_library_discovery(&self) -> Result<(), AppError> {
+        self.send(AppCommand::StartLibraryDiscovery)
+    }
+
+    pub fn stop_library_discovery(&self) -> Result<(), AppError> {
+        self.send(AppCommand::StopLibraryDiscovery)
+    }
+
+    pub fn submit_pairing_code(&self, code: impl Into<String>) -> Result<(), AppError> {
+        self.send(AppCommand::SubmitPairingCode(code.into()))
+    }
+
+    pub fn start_pairing_server(&self) -> Result<(), AppError> {
+        self.send(AppCommand::StartPairingServer)
+    }
+
+    pub fn cancel_pairing_server(&self) -> Result<(), AppError> {
+        self.send(AppCommand::CancelPairingServer)
+    }
+
+    pub fn sync_library(&self, peer_id: impl Into<PeerId>) -> Result<(), AppError> {
+        self.send(AppCommand::SyncLibrary(peer_id.into()))
+    }
+
+    pub fn sync_all_libraries(&self) -> Result<(), AppError> {
+        self.send(AppCommand::SyncAllLibraries)
+    }
+
+    pub fn download_track(
+        &self,
+        track_id: impl Into<TrackId>,
+        peer_id: impl Into<PeerId>,
+    ) -> Result<(), AppError> {
+        self.send(AppCommand::DownloadTrack {
+            track_id: track_id.into(),
+            peer_id: peer_id.into(),
+        })
+    }
+
+    pub fn download_tracks(
+        &self,
+        track_ids: Vec<TrackId>,
+        peer_id: impl Into<PeerId>,
+    ) -> Result<(), AppError> {
+        self.send(AppCommand::DownloadTracks {
+            track_ids,
+            peer_id: peer_id.into(),
+        })
+    }
+
+    pub fn download_tracks_with_tag(
+        &self,
+        tag_id: impl Into<TagId>,
+        peer_id: impl Into<PeerId>,
+    ) -> Result<(), AppError> {
+        self.send(AppCommand::DownloadTracksWithTag {
+            tag_id: tag_id.into(),
+            peer_id: peer_id.into(),
+        })
+    }
+
+    pub fn refresh_peer_status(&self, peer_id: impl Into<PeerId>) -> Result<(), AppError> {
+        self.send(AppCommand::RefreshPeerStatus(peer_id.into()))
+    }
+
+    pub fn refresh_all_peer_statuses(&self) -> Result<(), AppError> {
+        self.send(AppCommand::RefreshAllPeerStatuses)
+    }
+
     pub fn toggle_album_sort(&self, attribute: AlbumSortAttribute) -> Result<(), AppError> {
         self.send(AppCommand::ToggleAlbumSort(attribute))
     }
@@ -294,4 +410,12 @@ impl AppShell {
             .send(command)
             .map_err(|_| AppError::new("application controller is no longer running"))
     }
+}
+
+fn default_device_name() -> String {
+    std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "Tape".to_owned())
 }

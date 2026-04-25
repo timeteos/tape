@@ -5,6 +5,7 @@ use tape_catalog::CatalogEngine;
 use tape_core::tracklist::{At as TracklistAt, TrackListPosition};
 use tape_core::{ArtistId, BlobId, DeviceId, Track, TrackId, TrackSource};
 use tape_playback::{DummyAudioBackend, PlaybackService, PlaybackSnapshot, PlaybackStatus};
+use tape_replication::ReplicationManager;
 use tape_store::{LibsqlStore, LibsqlStoreConfig};
 use tempfile::{TempDir, tempdir};
 use tokio::runtime::{Builder, Runtime};
@@ -27,6 +28,7 @@ struct TestControllerHarness {
     search_rx: watch::Receiver<SearchBarViewModel>,
     tags_rx: watch::Receiver<TagsViewModel>,
     status_rx: watch::Receiver<StatusViewModel>,
+    replication_rx: watch::Receiver<ReplicationViewModel>,
 }
 
 impl TestControllerHarness {
@@ -45,6 +47,7 @@ impl TestControllerHarness {
             catalog.clone(),
             DummyAudioBackend::default(),
         ));
+        let replication = Arc::new(ReplicationManager::<LibsqlStore>::new());
         let playback_events = playback.subscribe_events();
         let (_commands_tx, commands_rx) = mpsc::unbounded_channel();
         let (player_view_tx, player_view_rx) = watch::channel(None);
@@ -53,11 +56,14 @@ impl TestControllerHarness {
         let (search_view_tx, search_view_rx) = watch::channel(SearchBarViewModel::default());
         let (tags_view_tx, tags_view_rx) = watch::channel(TagsViewModel::default());
         let (status_view_tx, status_view_rx) = watch::channel(StatusViewModel::default());
+        let (replication_view_tx, replication_view_rx) =
+            watch::channel(ReplicationViewModel::default());
 
         let controller = runtime
             .block_on(AppController::bootstrap(
                 catalog,
                 playback,
+                replication,
                 playback_events,
                 commands_rx,
                 player_view_tx,
@@ -66,6 +72,7 @@ impl TestControllerHarness {
                 search_view_tx,
                 tags_view_tx,
                 status_view_tx,
+                replication_view_tx,
                 artwork_cache_dir,
             ))
             .unwrap();
@@ -80,6 +87,7 @@ impl TestControllerHarness {
             search_rx: search_view_rx,
             tags_rx: tags_view_rx,
             status_rx: status_view_rx,
+            replication_rx: replication_view_rx,
         }
     }
 
@@ -90,6 +98,7 @@ impl TestControllerHarness {
         let _ = self.search_rx.borrow_and_update();
         let _ = self.tags_rx.borrow_and_update();
         let _ = self.status_rx.borrow_and_update();
+        let _ = self.replication_rx.borrow_and_update();
     }
 }
 
@@ -638,6 +647,7 @@ fn publish_if_changed_only_republishes_dirty_surfaces() {
     assert!(!harness.tracklist_rx.has_changed().unwrap());
     assert!(!harness.tags_rx.has_changed().unwrap());
     assert!(!harness.status_rx.has_changed().unwrap());
+    assert!(!harness.replication_rx.has_changed().unwrap());
 
     let library = harness.library_rx.borrow_and_update().clone();
     let search = harness.search_rx.borrow_and_update().clone();
@@ -664,6 +674,7 @@ fn publish_if_changed_skips_dirty_surfaces_when_view_is_unchanged() {
     assert!(!harness.player_rx.has_changed().unwrap());
     assert!(!harness.tracklist_rx.has_changed().unwrap());
     assert!(!harness.tags_rx.has_changed().unwrap());
+    assert!(!harness.replication_rx.has_changed().unwrap());
 }
 
 #[test]
@@ -720,18 +731,28 @@ fn app_shell_view_composes_current_surface_snapshots() {
     let status = StatusViewModel {
         last_error: Some("boom".to_owned()),
     };
+    let replication = ReplicationViewModel {
+        connect: ConnectLibraryViewModel {
+            phase: ConnectLibraryPhase::Scanning,
+            message: Some("Scanning".to_owned()),
+            ..ConnectLibraryViewModel::default()
+        },
+        ..ReplicationViewModel::default()
+    };
     let (player_tx, player_rx) = watch::channel(player.clone());
     let (library_tx, library_rx) = watch::channel(library.clone());
     let (tracklist_tx, tracklist_rx) = watch::channel(tracklist.clone());
     let (search_tx, search_rx) = watch::channel(search.clone());
     let (tags_tx, tags_rx) = watch::channel(tags.clone());
     let (status_tx, status_rx) = watch::channel(status.clone());
+    let (replication_tx, replication_rx) = watch::channel(replication.clone());
     let _ = player_tx.send(player.clone());
     let _ = library_tx.send(library.clone());
     let _ = tracklist_tx.send(tracklist.clone());
     let _ = search_tx.send(search.clone());
     let _ = tags_tx.send(tags.clone());
     let _ = status_tx.send(status.clone());
+    let _ = replication_tx.send(replication.clone());
 
     let shell = AppShell {
         inner: Arc::new(AppShellInner {
@@ -744,6 +765,7 @@ fn app_shell_view_composes_current_surface_snapshots() {
             search_view: search_rx,
             tags_view: tags_rx,
             status_view: status_rx,
+            replication_view: replication_rx,
         }),
     };
 
@@ -755,6 +777,80 @@ fn app_shell_view_composes_current_surface_snapshots() {
     assert_eq!(view.search, search);
     assert_eq!(view.tags, tags);
     assert_eq!(view.status, status);
+    assert_eq!(view.replication, replication);
+}
+
+#[test]
+fn start_library_discovery_publishes_replication_surface_only() {
+    let mut harness = TestControllerHarness::new();
+    harness.clear_updates();
+
+    let dirty = harness.runtime.block_on(
+        harness
+            .controller
+            .handle_command(AppCommand::StartLibraryDiscovery),
+    );
+    harness.controller.publish_if_changed(dirty);
+
+    assert_eq!(dirty, DirtyViews::replication());
+    assert!(harness.replication_rx.has_changed().unwrap());
+    assert!(!harness.library_rx.has_changed().unwrap());
+    assert!(!harness.player_rx.has_changed().unwrap());
+
+    let replication = harness.replication_rx.borrow_and_update().clone();
+    assert_eq!(replication.connect.phase, ConnectLibraryPhase::Scanning);
+    assert_eq!(replication.connect.peer, None);
+    assert_eq!(replication.active_tasks.len(), 1);
+    assert_eq!(
+        replication.active_tasks[0].kind,
+        ReplicationTaskKind::Discover
+    );
+    assert_eq!(
+        replication.active_tasks[0].state,
+        ReplicationTaskState::Running
+    );
+}
+
+#[test]
+fn stop_library_discovery_resets_connect_view() {
+    let mut harness = TestControllerHarness::new();
+    harness.runtime.block_on(
+        harness
+            .controller
+            .handle_command(AppCommand::StartLibraryDiscovery),
+    );
+    harness.clear_updates();
+
+    let dirty = harness.runtime.block_on(
+        harness
+            .controller
+            .handle_command(AppCommand::StopLibraryDiscovery),
+    );
+    harness.controller.publish_if_changed(dirty);
+
+    assert_eq!(dirty, DirtyViews::replication());
+    let replication = harness.replication_rx.borrow_and_update().clone();
+    assert_eq!(replication.connect, ConnectLibraryViewModel::default());
+    assert!(replication.active_tasks.is_empty());
+}
+
+#[test]
+fn submit_pairing_code_rejects_invalid_code_in_app_layer() {
+    let mut harness = TestControllerHarness::new();
+
+    let dirty = harness.runtime.block_on(
+        harness
+            .controller
+            .handle_command(AppCommand::SubmitPairingCode("abc".to_owned())),
+    );
+
+    assert_eq!(dirty, DirtyViews::replication());
+    let replication = harness.controller.build_replication_view_model();
+    assert_eq!(replication.connect.phase, ConnectLibraryPhase::Failed);
+    assert_eq!(
+        replication.connect.message.as_deref(),
+        Some("The key must contain 6 uppercase alphanumeric characters.")
+    );
 }
 
 #[test]

@@ -2,6 +2,7 @@ use std::fmt;
 
 use tape_catalog::CatalogError;
 use tape_playback::PlaybackError;
+use tape_replication::ReplicationError;
 use tape_store::StoreError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +40,12 @@ impl From<CatalogError> for AppError {
 
 impl From<PlaybackError> for AppError {
     fn from(error: PlaybackError) -> Self {
+        Self::new(error.message)
+    }
+}
+
+impl From<ReplicationError> for AppError {
+    fn from(error: ReplicationError) -> Self {
         Self::new(error.message)
     }
 }

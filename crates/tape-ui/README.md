@@ -58,8 +58,10 @@ Inspirations concrètes retenues du repo observé :
 - elle affiche un header de contenu avec tags, groupement et recherche ;
 - elle ouvre un modal de recherche centré ;
 - elle liste les morceaux présents dans le catalogue local ;
-- elle consomme maintenant des subscriptions séparées par surface (`player`, `library`, `tracklist`, `search`, `status`) au lieu d'un snapshot applicatif unique ;
+- elle consomme maintenant des subscriptions séparées par surface (`player`, `library`, `tracklist`, `search`, `status`, `replication`) au lieu d'un snapshot applicatif unique ;
 - elle affiche un écran de démarrage dédié quand la bibliothèque est vide, avec les entrées `import music` et `connect to an existing library` ;
+- le modal `connect to an existing library` lit maintenant les états de scan, pairing, sync et échec depuis `ReplicationViewModel` ;
+- la clé de pairing tapée reste locale à la UI, mais sa validation et sa soumission passent par `AppShell::submit_pairing_code` ;
 - elle lance la lecture au clic avec une logique de tracklist dérivée de la vue courante ;
 - si une tracklist existe déjà, le clic change le morceau courant sans la réécrire ;
 - le panneau tracklist ne reçoit qu'une fenêtre limitée de cette file ;
@@ -75,6 +77,8 @@ Inspirations concrètes retenues du repo observé :
 
 TODO proche :
 - ajouter import, tags, sync status et downloads ;
+- ajouter une surface UI pour `allow new device` afin d'afficher la clé de pairing générée par `tape-app` ;
+- brancher le succès de pairing à la persistence du peer et au démarrage de la sync metadata ;
 - travailler la navigation, l'input de recherche et les surfaces avant de discuter polish visuel sérieux.
 
 Dette technique actuelle :

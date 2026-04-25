@@ -22,7 +22,7 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 État actuel :
 - la crate ouvre maintenant le store local `libsql` ;
 - elle construit le `catalog` et le `player` réels ;
-- elle publie maintenant des view models séparés par surface (`player`, `library`, `tracklist`, `search`, `status`) ;
+- elle publie maintenant des view models séparés par surface (`player`, `library`, `tracklist`, `search`, `status`, `replication`) ;
 - le snapshot racine `AppViewModel` n'est plus le transport par défaut ; il n'existe plus que comme composition à la demande via `AppShell::view` ;
 - `src/lib.rs` est maintenant un simple point d'entrée qui ré-exporte l'API publique ;
 - le wiring shell / contrôleur / helpers est maintenant réparti en modules dédiés ;
@@ -33,6 +33,10 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 - cette fenêtre est maintenant ancrée explicitement ; elle ne se recale sur le morceau courant que quand la UI demande un snap à l'ouverture du panneau ;
 - en mode shuffle, l'ordre paresseux repose maintenant sur une permutation de type Feistel, pas sur un `Vec` mélangé complet ;
 - elle reçoit des commandes UI non bloquantes et exécute les appels async en tâche de fond ;
+- elle expose déjà les commandes applicatives de première tranche pour connecter une bibliothèque existante : démarrer/arrêter la découverte et soumettre une clé de pairing ;
+- elle garde la découverte active dans une tâche contrôleur et transforme les événements `PeerFound` / `PeerLost` de `tape-replication` en `ReplicationViewModel` ;
+- elle expose aussi les commandes applicatives prévues pour autoriser un nouveau device, synchroniser la metadata, télécharger des pistes distantes et rafraîchir l'état des pairs ; la découverte/pairing sont câblés, mais sync/download/status restent à relier au store/catalog côté manager ;
+- l'état de connexion/pairing vit dans `ReplicationViewModel`, pas dans `LibraryViewModel` ni dans `tape-ui` ;
 - elle continue de sonder player et catalogue en arrière-plan, mais ce polling a quitté `tape-ui` ;
 - le suivi de position player est actuellement rafraîchi toutes les `500ms`.
 
@@ -51,12 +55,14 @@ Interface actuelle concrète :
 - `AppShell::search_view`
 - `AppShell::tags_view`
 - `AppShell::status_view`
+- `AppShell::replication_view`
 - `AppShell::subscribe_player`
 - `AppShell::subscribe_library`
 - `AppShell::subscribe_tracklist`
 - `AppShell::subscribe_search`
 - `AppShell::subscribe_tags`
 - `AppShell::subscribe_status`
+- `AppShell::subscribe_replication`
 - `AppShell::set_search_query`
 - `AppShell::clear_search`
 - `AppShell::set_group_by`
@@ -76,6 +82,18 @@ Interface actuelle concrète :
 - `AppShell::seek_playback`
 - `AppShell::skip_playback`
 - `AppShell::restart_current_track`
+- `AppShell::start_library_discovery`
+- `AppShell::stop_library_discovery`
+- `AppShell::submit_pairing_code`
+- `AppShell::start_pairing_server`
+- `AppShell::cancel_pairing_server`
+- `AppShell::sync_library`
+- `AppShell::sync_all_libraries`
+- `AppShell::download_track`
+- `AppShell::download_tracks`
+- `AppShell::download_tracks_with_tag`
+- `AppShell::refresh_peer_status`
+- `AppShell::refresh_all_peer_statuses`
 - `AppViewModel`
 - `LibraryViewModel`
 - `LibraryData`
@@ -92,6 +110,11 @@ Interface actuelle concrète :
 - `SearchBarViewModel`
 - `TagsViewModel`
 - `StatusViewModel`
+- `ReplicationViewModel`
+- `ConnectLibraryViewModel`
+- `AllowConnectViewModel`
+- `PeerViewModel`
+- `ReplicationTaskViewModel`
 
 Découpage interne visé :
 - `commands`
@@ -139,3 +162,4 @@ Dette technique actuelle :
 - la tracklist applicative n'est pas encore persistée ni synchronisée avec des futures vues `repeat`/`shuffle` plus riches ;
 - la projection tracklist re-résout encore le scope depuis le catalogue à chaque rafraîchissement utile ;
 - l'avance automatique au morceau suivant dépend encore du flux d'événements player actuel, pas d'une machine d'état dédiée.
+- la découverte réseau réelle est câblée via mDNS, mais le succès de pairing ne déclenche pas encore automatiquement la persistence du peer ni la sync metadata initiale.

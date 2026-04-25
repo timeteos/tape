@@ -5,8 +5,8 @@ use tape_core::TrackId;
 use tape_playback::PlaybackSnapshot;
 
 use crate::{
-    AlbumSortAttribute, AlbumViewModel, ArtistViewModel, LibraryViewQuery, TrackRowViewModel,
-    TrackSortAttribute, TracklistEntryViewModel,
+    AlbumSortAttribute, AlbumViewModel, ArtistViewModel, LibraryViewQuery, ReplicationViewModel,
+    TrackRowViewModel, TrackSortAttribute, TracklistEntryViewModel,
 };
 use tape_core::Track;
 
@@ -35,6 +35,7 @@ pub(crate) struct ProjectionState {
     pub(crate) playback_snapshot: PlaybackSnapshot,
     pub(crate) artwork_path: Option<PathBuf>,
     pub(crate) last_error: Option<String>,
+    pub(crate) replication: ReplicationViewModel,
 }
 
 impl ProjectionState {
@@ -67,6 +68,7 @@ pub(crate) struct DirtyViews {
     pub(crate) search: bool,
     pub(crate) tags: bool,
     pub(crate) status: bool,
+    pub(crate) replication: bool,
 }
 
 impl DirtyViews {
@@ -78,6 +80,7 @@ impl DirtyViews {
             search: true,
             tags: true,
             status: true,
+            replication: true,
         }
     }
 
@@ -105,6 +108,13 @@ impl DirtyViews {
     pub(crate) fn status() -> Self {
         Self {
             status: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn replication() -> Self {
+        Self {
+            replication: true,
             ..Self::default()
         }
     }

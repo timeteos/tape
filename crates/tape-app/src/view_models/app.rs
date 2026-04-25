@@ -1,6 +1,6 @@
 use crate::{
-    LibraryViewModel, PlayerViewModel, SearchBarViewModel, StatusViewModel, TagsViewModel,
-    TracklistViewModel,
+    LibraryViewModel, PlayerViewModel, ReplicationViewModel, SearchBarViewModel, StatusViewModel,
+    TagsViewModel, TracklistViewModel,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -11,4 +11,5 @@ pub struct AppViewModel {
     pub search: SearchBarViewModel,
     pub tags: TagsViewModel,
     pub status: StatusViewModel,
+    pub replication: ReplicationViewModel,
 }

@@ -2,6 +2,7 @@ mod artwork;
 mod commands;
 mod publish;
 mod refresh;
+mod replication;
 mod state;
 mod tracklist;
 mod util;
@@ -12,14 +13,17 @@ use std::time::Duration;
 
 use tape_catalog::CatalogEngine;
 use tape_playback::{PlaybackEvent, PlaybackService};
+use tape_replication::DiscoveryEvent;
+use tape_replication::ReplicationManager;
 use tape_store::LibsqlStore;
 use tokio::sync::{broadcast, mpsc, watch};
+use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
 use crate::app_shell::AppCommand;
 use crate::{
-    AppError, LibraryViewModel, PlayerViewModel, SearchBarViewModel, StatusViewModel,
-    TagsViewModel, TracklistViewModel,
+    AppError, LibraryViewModel, PlayerViewModel, ReplicationViewModel, SearchBarViewModel,
+    StatusViewModel, TagsViewModel, TracklistViewModel,
 };
 
 pub(crate) use artwork::artwork_cache_dir_for_db;
@@ -34,14 +38,18 @@ pub(crate) use util::build_library_header;
 pub(crate) struct AppController {
     pub(crate) catalog: Arc<CatalogEngine<LibsqlStore>>,
     pub(crate) playback: Arc<PlaybackService<CatalogEngine<LibsqlStore>>>,
+    pub(crate) replication: Arc<ReplicationManager<LibsqlStore>>,
     pub(crate) playback_events: broadcast::Receiver<PlaybackEvent>,
     pub(crate) commands: mpsc::UnboundedReceiver<AppCommand>,
+    pub(crate) replication_events_tx: mpsc::UnboundedSender<ReplicationControllerEvent>,
+    pub(crate) replication_events: mpsc::UnboundedReceiver<ReplicationControllerEvent>,
     pub(crate) player_view: watch::Sender<Option<PlayerViewModel>>,
     pub(crate) library_view: watch::Sender<LibraryViewModel>,
     pub(crate) tracklist_view: watch::Sender<TracklistViewModel>,
     pub(crate) search_view: watch::Sender<SearchBarViewModel>,
     pub(crate) tags_view: watch::Sender<TagsViewModel>,
     pub(crate) status_view: watch::Sender<StatusViewModel>,
+    pub(crate) replication_view: watch::Sender<ReplicationViewModel>,
     pub(crate) artwork_cache_dir: PathBuf,
     pub(crate) state: ProjectionState,
     pub(crate) last_player_view: Option<PlayerViewModel>,
@@ -50,12 +58,20 @@ pub(crate) struct AppController {
     pub(crate) last_search_view: SearchBarViewModel,
     pub(crate) last_tags_view: TagsViewModel,
     pub(crate) last_status_view: StatusViewModel,
+    pub(crate) last_replication_view: ReplicationViewModel,
+    pub(crate) library_discovery_task: Option<JoinHandle<()>>,
+}
+
+#[derive(Debug)]
+pub(crate) enum ReplicationControllerEvent {
+    Discovery(DiscoveryEvent),
 }
 
 impl AppController {
     pub(crate) async fn bootstrap(
         catalog: Arc<CatalogEngine<LibsqlStore>>,
         playback: Arc<PlaybackService<CatalogEngine<LibsqlStore>>>,
+        replication: Arc<ReplicationManager<LibsqlStore>>,
         playback_events: broadcast::Receiver<PlaybackEvent>,
         commands: mpsc::UnboundedReceiver<AppCommand>,
         player_view: watch::Sender<Option<PlayerViewModel>>,
@@ -64,19 +80,25 @@ impl AppController {
         search_view: watch::Sender<SearchBarViewModel>,
         tags_view: watch::Sender<TagsViewModel>,
         status_view: watch::Sender<StatusViewModel>,
+        replication_view: watch::Sender<ReplicationViewModel>,
         artwork_cache_dir: PathBuf,
     ) -> Result<Self, AppError> {
+        let (replication_events_tx, replication_events) = mpsc::unbounded_channel();
         let mut this = Self {
             catalog,
             playback,
+            replication,
             playback_events,
             commands,
+            replication_events_tx,
+            replication_events,
             player_view,
             library_view,
             tracklist_view,
             search_view,
             tags_view,
             status_view,
+            replication_view,
             artwork_cache_dir,
             state: ProjectionState::new(),
             last_player_view: None,
@@ -85,6 +107,8 @@ impl AppController {
             last_search_view: SearchBarViewModel::default(),
             last_tags_view: TagsViewModel::default(),
             last_status_view: StatusViewModel::default(),
+            last_replication_view: ReplicationViewModel::default(),
+            library_discovery_task: None,
         };
 
         this.refresh_playback_state().await?;
@@ -109,6 +133,13 @@ impl AppController {
                         break;
                     };
                     let dirty = self.handle_command(command).await;
+                    self.publish_if_changed(dirty);
+                }
+                event = self.replication_events.recv() => {
+                    let Some(event) = event else {
+                        break;
+                    };
+                    let dirty = self.handle_replication_event(event);
                     self.publish_if_changed(dirty);
                 }
                 _ = playback_tick.tick() => {

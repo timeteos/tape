@@ -5,8 +5,9 @@ use gpui::{
     SharedString, Tiling, Window, canvas, div, point, px, relative, transparent_black,
 };
 use tape_app::{
-    AppShell, LibraryData, LibraryGroupBy, LibraryViewModel, PlayerViewModel, SearchBarViewModel,
-    StatusViewModel, TagsViewModel, TrackSortAttribute, TracklistViewModel,
+    AppShell, ConnectLibraryPhase, LibraryData, LibraryGroupBy, LibraryViewModel, PlayerViewModel,
+    ReplicationViewModel, SearchBarViewModel, StatusViewModel, TagsViewModel, TrackSortAttribute,
+    TracklistViewModel,
 };
 
 use crate::components::scrollbar::{ScrollbarDrag, new_scrollbar_drag};
@@ -66,10 +67,12 @@ pub(crate) struct TapeRoot {
     pub(crate) search_view: SearchBarViewModel,
     pub(crate) tags_view: TagsViewModel,
     pub(crate) status_view: StatusViewModel,
+    pub(crate) replication_view: ReplicationViewModel,
     pub(crate) search_query: String,
     pub(crate) search_draft: String,
     pub(crate) is_search_modal_open: bool,
     pub(crate) library_setup_modal: Option<LibrarySetupModal>,
+    pub(crate) connect_library_key: String,
     pub(crate) is_filter_panel_open: bool,
     pub(crate) is_tracklist_panel_open: bool,
     pub(crate) shuffle_enabled: bool,
@@ -101,6 +104,7 @@ impl TapeRoot {
         let search_view = app_shell.search_view();
         let tags_view = app_shell.tags_view();
         let status_view = app_shell.status_view();
+        let replication_view = app_shell.replication_view();
         let this = Self {
             app_shell,
             focus_handle: cx.focus_handle(),
@@ -112,8 +116,10 @@ impl TapeRoot {
             search_view,
             tags_view,
             status_view,
+            replication_view,
             is_search_modal_open: false,
             library_setup_modal: None,
+            connect_library_key: String::new(),
             is_filter_panel_open: false,
             is_tracklist_panel_open: false,
             shuffle_enabled: false,
@@ -231,6 +237,23 @@ impl TapeRoot {
         })
         .detach();
 
+        let mut replication_updates = this.app_shell.subscribe_replication();
+        cx.spawn(async move |this, cx| {
+            loop {
+                if replication_updates.changed().await.is_err() {
+                    break;
+                }
+
+                let next_view = replication_updates.borrow().clone();
+                let _ = this.update(cx, |this, cx| {
+                    this.replication_view = next_view;
+                    this.local_error = None;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+
         this
     }
 
@@ -295,11 +318,85 @@ impl TapeRoot {
 
     pub(crate) fn open_library_setup_modal(&mut self, modal: LibrarySetupModal) {
         self.close_search_modal();
+        if modal == LibrarySetupModal::ConnectLibrary {
+            self.start_connect_library_scan();
+        }
         self.library_setup_modal = Some(modal);
     }
 
     pub(crate) fn close_library_setup_modal(&mut self) {
+        if self.library_setup_modal == Some(LibrarySetupModal::ConnectLibrary) {
+            if let Err(error) = self.app_shell.stop_library_discovery() {
+                self.local_error = Some(error.message);
+            }
+        }
         self.library_setup_modal = None;
+        self.connect_library_key.clear();
+    }
+
+    pub(crate) fn start_connect_library_scan(&mut self) {
+        self.connect_library_key.clear();
+        if let Err(error) = self.app_shell.start_library_discovery() {
+            self.local_error = Some(error.message);
+        }
+    }
+
+    pub(crate) fn submit_connect_library_key(&mut self) {
+        if let Err(error) = self
+            .app_shell
+            .submit_pairing_code(self.connect_library_key.clone())
+        {
+            self.local_error = Some(error.message);
+        }
+    }
+
+    fn handle_connect_library_key_down(&mut self, event: &KeyDownEvent) -> bool {
+        let key = event.keystroke.key.as_str();
+        let phase = self.replication_view.connect.phase;
+        match key {
+            "escape" => {
+                self.close_library_setup_modal();
+                true
+            }
+            "enter" if phase == ConnectLibraryPhase::PeerFound => {
+                self.submit_connect_library_key();
+                true
+            }
+            "backspace" if phase == ConnectLibraryPhase::PeerFound => {
+                self.connect_library_key.pop();
+                true
+            }
+            _ if phase == ConnectLibraryPhase::PeerFound => {
+                let modifiers = event.keystroke.modifiers;
+                let allows_text = !modifiers.control
+                    && !modifiers.alt
+                    && !modifiers.platform
+                    && !modifiers.function;
+
+                if !allows_text {
+                    return false;
+                }
+
+                let Some(text) = &event.keystroke.key_char else {
+                    return false;
+                };
+
+                let mut consumed = false;
+                for ch in text.chars() {
+                    if self.connect_library_key.len() >= self.replication_view.connect.code_len {
+                        break;
+                    }
+
+                    if ch.is_ascii_alphanumeric() {
+                        self.connect_library_key.push(ch.to_ascii_uppercase());
+                        consumed = true;
+                    }
+                }
+
+                consumed
+            }
+            _ => false,
+        }
     }
 
     pub(crate) fn apply_search(&mut self) {
@@ -465,8 +562,22 @@ impl TapeRoot {
         // TODO(ui-maint): replace this manual text editing with a proper GPUI text input once
         // we need selection, IME, clipboard and richer search interactions.
         if self.library_setup_modal.is_some() {
-            if event.keystroke.key.as_str() == "escape" {
-                self.close_library_setup_modal();
+            let consumed = match self.library_setup_modal {
+                Some(LibrarySetupModal::ConnectLibrary) => {
+                    self.handle_connect_library_key_down(event)
+                }
+                Some(LibrarySetupModal::ImportMusic) => {
+                    if event.keystroke.key.as_str() == "escape" {
+                        self.close_library_setup_modal();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                None => false,
+            };
+
+            if consumed {
                 cx.stop_propagation();
                 cx.notify();
             }

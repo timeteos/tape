@@ -14,7 +14,9 @@ Cette crate orchestre le transport et les échanges, mais ne décide pas de la s
 - téléchargement de blob à la demande ;
 - déduplication par `op_id` et rattrapage ;
 - persistance de l'état de pair dans `tape-store` ;
-- serveur TCP JSON simple pour la phase 6.
+- serveur TCP JSON simple pour la phase 6 ;
+- découverte LAN via mDNS/DNS-SD pour les apps Tape qui acceptent un nouveau device ;
+- endpoint de pairing TCP court-vivant avec clé locale sur 6 caractères.
 
 Le protocole actuel est volontairement conservateur :
 - journal d'opérations comme source de vérité ;
@@ -25,15 +27,25 @@ Le protocole actuel est volontairement conservateur :
 ## Interfaces publiques
 
 - `ReplicationTransport`
+- `ReplicationManager`
+- `Discovery`
+- `DiscoveryEvent`
+- `DiscoveredPeer`
+- `PairingCode`
+- `PairingSession`
 - `Replicator`
 - `TcpJsonTransport`
 - `serve_tcp_listener`
+
+`ReplicationManager` est la frontière attendue par `tape-app` pour la découverte, le pairing, le probing, la sync metadata et les téléchargements explicites. La découverte mDNS et le pairing TCP sont câblés ; la sync metadata et les téléchargements passent encore par les primitives `Replicator`/`TcpJsonTransport` en attendant le wiring catalog/blob dans le manager.
 
 Découpage interne visé :
 - `handshake`
 - `sync`
 - `blob_transfer`
 - `peer_state`
+- `discovery`
+- `pairing`
 - `wakeup`
 
 Le repo d'inspiration rappelle aussi qu'il faut distinguer clairement les contrôleurs système locaux de la vraie réplication réseau. Ici, seule la communication inter-appareils doit vivre.
@@ -47,6 +59,10 @@ TODO :
 État actuel :
 - la réplication des opérations fonctionne ;
 - le téléchargement explicite de blobs fonctionne ;
+- `ReplicationManager::discover_peers` browse le service mDNS `_tape._tcp.local.` ;
+- `ReplicationManager::start_pairing_server` génère une clé, expose un endpoint TCP local et annonce le service via mDNS ;
+- `ReplicationManager::submit_pairing_code` envoie la clé au peer découvert et reçoit l'identité du peer si elle est acceptée ;
+- la frontière manager ne lance pas encore automatiquement la sync metadata après pairing ;
 - `sync watch` reste basé sur polling.
 
 ## Dépendances

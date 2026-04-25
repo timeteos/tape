@@ -175,6 +175,82 @@ impl AppController {
                     DirtyViews::library().with_tracklist(),
                 )
             }
+            AppCommand::StartLibraryDiscovery => (
+                self.start_library_discovery().await,
+                DirtyViews::replication(),
+            ),
+            AppCommand::StopLibraryDiscovery => {
+                self.stop_library_discovery();
+                (Ok(()), DirtyViews::replication())
+            }
+            AppCommand::SubmitPairingCode(code) => (
+                self.submit_pairing_code(code).await,
+                DirtyViews::replication(),
+            ),
+            AppCommand::StartPairingServer => {
+                (self.start_pairing_server().await, DirtyViews::replication())
+            }
+            AppCommand::CancelPairingServer => {
+                self.cancel_pairing_server();
+                (Ok(()), DirtyViews::replication())
+            }
+            AppCommand::SyncLibrary(peer_id) => {
+                self.fail_replication_for_peer(
+                    Some(peer_id),
+                    "Metadata sync is not available until peers are persisted.",
+                );
+                (Ok(()), DirtyViews::replication())
+            }
+            AppCommand::SyncAllLibraries => {
+                if self.state.replication.peers.is_empty() {
+                    self.fail_replication("No paired library peers are configured yet.");
+                } else {
+                    self.fail_replication("Metadata sync is not implemented yet.");
+                }
+                (Ok(()), DirtyViews::replication())
+            }
+            AppCommand::DownloadTrack { track_id, peer_id } => {
+                self.fail_replication_for_peer(
+                    Some(peer_id),
+                    format!("Track download for {} is not implemented yet.", track_id.0),
+                );
+                (Ok(()), DirtyViews::replication())
+            }
+            AppCommand::DownloadTracks { track_ids, peer_id } => {
+                self.fail_replication_for_peer(
+                    Some(peer_id),
+                    format!(
+                        "Track download for {} tracks is not implemented yet.",
+                        track_ids.len()
+                    ),
+                );
+                (Ok(()), DirtyViews::replication())
+            }
+            AppCommand::DownloadTracksWithTag { tag_id, peer_id } => {
+                self.fail_replication_for_peer(
+                    Some(peer_id),
+                    format!(
+                        "Track download for tag {} is not implemented yet.",
+                        tag_id.0
+                    ),
+                );
+                (Ok(()), DirtyViews::replication())
+            }
+            AppCommand::RefreshPeerStatus(peer_id) => {
+                self.fail_replication_for_peer(
+                    Some(peer_id),
+                    "Peer status checks are not available until peers are persisted.",
+                );
+                (Ok(()), DirtyViews::replication())
+            }
+            AppCommand::RefreshAllPeerStatuses => {
+                if self.state.replication.peers.is_empty() {
+                    self.fail_replication("No paired library peers are configured yet.");
+                } else {
+                    self.fail_replication("Peer status checks are not implemented yet.");
+                }
+                (Ok(()), DirtyViews::replication())
+            }
         };
 
         if self.capture_result(result) {

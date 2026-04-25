@@ -76,6 +76,14 @@ impl AppController {
                 let _ = self.status_view.send(status_view);
             }
         }
+
+        if dirty.replication {
+            let replication_view = self.build_replication_view_model();
+            if replication_view != self.last_replication_view {
+                self.last_replication_view = replication_view.clone();
+                let _ = self.replication_view.send(replication_view);
+            }
+        }
     }
 
     pub(crate) fn build_player_view_model(&self) -> Option<PlayerViewModel> {
@@ -203,6 +211,10 @@ impl AppController {
         StatusViewModel {
             last_error: self.state.last_error.clone(),
         }
+    }
+
+    pub(crate) fn build_replication_view_model(&self) -> crate::ReplicationViewModel {
+        self.state.replication.clone()
     }
 
     fn build_library_track_rows(&self) -> Vec<TrackRowViewModel> {
