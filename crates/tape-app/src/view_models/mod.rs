@@ -10,6 +10,7 @@ mod connect_library;
 mod discovered_peer;
 mod empty_library;
 mod library;
+mod library_error;
 mod library_header;
 mod library_info;
 mod peer;
@@ -36,6 +37,7 @@ pub use connect_library::{ConnectLibraryPhase, ConnectLibraryViewModel, PAIRING_
 pub use discovered_peer::DiscoveredPeerViewModel;
 pub use empty_library::EmptyLibraryViewModel;
 pub use library::{LibraryData, LibraryViewModel};
+pub use library_error::LibraryErrorViewModel;
 pub use library_header::{Group, LibraryHeaderViewModel};
 pub use library_info::LibraryInfoViewModel;
 pub use peer::{PeerId, PeerStatus, PeerViewModel};

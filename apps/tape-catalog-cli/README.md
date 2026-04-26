@@ -47,7 +47,6 @@ Commandes actuellement exposées :
 - `tape-import`
 - `tape-playback`
 - `tape-replication`
-- `tape-store`
 
 ## Non-objectifs
 

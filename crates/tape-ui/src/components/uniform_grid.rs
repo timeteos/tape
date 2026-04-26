@@ -95,14 +95,6 @@ impl UniformGrid {
         self
     }
 
-    /// When enabled, the grid sizes itself to fit all its content instead of filling its parent
-    /// and scrolling internally.
-    pub fn auto_height(mut self) -> Self {
-        self.auto_height = true;
-        self.interactivity.base_style.overflow.y = None;
-        self
-    }
-
     fn compute_metrics(&self, viewport_width: Pixels) -> GridMetrics {
         let width = viewport_width.max(px(0.0));
         let gap = self.gap.max(px(0.0));

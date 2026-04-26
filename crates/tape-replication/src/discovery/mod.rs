@@ -4,7 +4,7 @@ mod types;
 
 pub(crate) use mdns::MdnsAdvertisement;
 pub use mdns::{MdnsDiscovery, MdnsDiscoveryConfig};
-pub use pairing::PairingServer;
+pub use pairing::{PairingIdentity, PairingServer};
 pub use types::{
     DiscoveredPeer, Discovery, DiscoveryEvent, PairedPeer, PairingCode, PairingSession,
 };

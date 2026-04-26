@@ -48,5 +48,6 @@ pub struct PairedPeer {
     pub node_id: NodeId,
     pub device_id: DeviceId,
     pub device_name: String,
-    pub address: SocketAddr,
+    pub pairing_address: SocketAddr,
+    pub replication_address: SocketAddr,
 }

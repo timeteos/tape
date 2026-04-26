@@ -10,7 +10,7 @@ But :
 Cette couche correspond à ce que le repo d'inspiration sépare entre découverte de fichiers, décodage de métadonnées et écriture dans la base. C'est une bonne frontière à conserver.
 
 Interfaces :
-- `import_path(&CatalogEngine<_>, path)` pour lancer un import récursif sur un fichier ou dossier ;
+- `import_path(&Catalog, path)` pour lancer un import récursif sur un fichier ou dossier ;
 - `ImportSummary` pour inspecter ce qui a été importé, rafraîchi, ignoré, dupliqué ou en erreur ;
 - `ImportItemOutcome` pour comprendre le sort de chaque fichier audio reconnu.
 
@@ -30,7 +30,7 @@ Le repo d'inspiration est utile ici parce qu'il sépare aussi :
 Tape n'a pas besoin de recopier cette API, mais gagnera à garder cette séparation entre moteur d'import, politique locale de scan et remontée d'événements.
 
 Contraintes :
-- le chemin local reste dans `tape-store` via `BlobCacheEntry` ;
+- le chemin local reste dans le catalogue via `BlobCacheEntry` ;
 - l'identité de contenu repose sur `BlobId` et `TrackId` dérivés du hash BLAKE3 ;
 - les fichiers non audio sont ignorés explicitement plutôt que traités comme des erreurs.
 

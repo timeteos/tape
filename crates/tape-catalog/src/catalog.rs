@@ -1,0 +1,455 @@
+use std::sync::Arc;
+
+use libsql::{Builder, Connection, params_from_iter};
+use tape_core::{
+    Album, AlbumGroup, AlbumGroupQuery, AlbumId, AlbumQuery, Artist, ArtistId, ArtistQuery,
+    DeviceId, NodeId, OpId, Operation, OperationKind, Tag, TagId, TagQuery, Track, TrackFilter,
+    TrackId, TrackQuery, TrackRegistration, TrackSort, VersionVector,
+};
+use tokio::sync::Mutex;
+
+use crate::operation_log::{
+    current_clock, insert_operation, next_sequence, operation_exists, tx_operation_exists,
+};
+use crate::projection::apply_projection;
+use crate::read_models::{attach_track_tags, read_tracks};
+use crate::types::{AddTag, AddTrack, ApplyOutcome, ApplySummary, CatalogConfig};
+use crate::util::{append_limit_offset, create_parent_dir, i64_to_u32, now_ms, option_id};
+use crate::{CatalogError, migration, query_sql};
+
+#[derive(Clone)]
+pub struct Catalog {
+    pub(crate) inner: Arc<CatalogInner>,
+}
+
+pub(crate) struct CatalogInner {
+    pub(crate) device_id: DeviceId,
+    pub(crate) node_id: NodeId,
+    pub(crate) connection: Connection,
+    mutation_lock: Mutex<()>,
+}
+
+impl Catalog {
+    pub async fn open(config: CatalogConfig) -> Result<Self, CatalogError> {
+        create_parent_dir(&config.db_path)?;
+        let database = Builder::new_local(config.db_path).build().await?;
+        let connection = database.connect()?;
+        migration::migrate(&connection).await?;
+
+        Ok(Self {
+            inner: Arc::new(CatalogInner {
+                device_id: config.device_id,
+                node_id: config.node_id,
+                connection,
+                mutation_lock: Mutex::new(()),
+            }),
+        })
+    }
+
+    pub fn device_id(&self) -> &DeviceId {
+        &self.inner.device_id
+    }
+
+    pub fn node_id(&self) -> &NodeId {
+        &self.inner.node_id
+    }
+
+    pub async fn tracks(&self, query: TrackQuery) -> Result<Vec<Track>, CatalogError> {
+        let query = query_sql::tracks_query(query)?;
+        let mut rows = self
+            .inner
+            .connection
+            .query(&query.sql, params_from_iter(query.params))
+            .await?;
+        let mut tracks = read_tracks(&mut rows).await?;
+        attach_track_tags(&self.inner.connection, &mut tracks).await?;
+        Ok(tracks)
+    }
+
+    pub async fn list_tracks(&self) -> Result<Vec<Track>, CatalogError> {
+        self.tracks(TrackQuery::new()).await
+    }
+
+    pub async fn search_tracks(&self, query: &str) -> Result<Vec<Track>, CatalogError> {
+        let filter = if query.trim().is_empty() {
+            TrackFilter::All
+        } else {
+            TrackFilter::text(query)
+        };
+        self.tracks(TrackQuery::new().filter(filter)).await
+    }
+
+    pub async fn track(&self, id: &TrackId) -> Result<Option<Track>, CatalogError> {
+        Ok(self
+            .tracks(
+                TrackQuery::new()
+                    .filter(tape_core::TrackFilter::id(id.clone()))
+                    .limit(1),
+            )
+            .await?
+            .into_iter()
+            .next())
+    }
+
+    pub async fn albums(&self, query: AlbumQuery) -> Result<Vec<Album>, CatalogError> {
+        let mut sql = String::from(
+            "SELECT id, title, artist_id, year, cover_art_blob_id FROM albums ORDER BY title COLLATE NOCASE ASC, id ASC",
+        );
+        let mut values = Vec::new();
+        append_limit_offset(&mut sql, &mut values, query.limit, query.offset);
+        let mut rows = self
+            .inner
+            .connection
+            .query(&sql, params_from_iter(values))
+            .await?;
+        let mut albums = Vec::new();
+        while let Some(row) = rows.next().await? {
+            albums.push(Album {
+                id: AlbumId(row.get(0)?),
+                title: row.get(1)?,
+                artist_id: option_id(row.get::<Option<String>>(2)?),
+                year: row.get(3)?,
+                cover_art: option_id(row.get::<Option<String>>(4)?),
+            });
+        }
+        Ok(albums)
+    }
+
+    pub async fn album_groups(
+        &self,
+        query: AlbumGroupQuery,
+    ) -> Result<Vec<AlbumGroup>, CatalogError> {
+        let sql = query_sql::album_groups_query(
+            &query.track_filter,
+            &query.sort,
+            query.limit,
+            query.offset,
+        )?;
+        let mut rows = self
+            .inner
+            .connection
+            .query(&sql.sql, params_from_iter(sql.params))
+            .await?;
+        let mut groups = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let duration: Option<i64> = row.get(7)?;
+            groups.push(AlbumGroup {
+                album_id: option_id(row.get::<Option<String>>(0)?),
+                title: row.get(1)?,
+                artist_id: option_id(row.get::<Option<String>>(2)?),
+                artist_name: row.get(3)?,
+                year: row.get(4)?,
+                cover_art: option_id(row.get::<Option<String>>(5)?),
+                track_count: i64_to_u32(row.get(6)?, "track_count")?,
+                total_duration_seconds: duration
+                    .map(|value| i64_to_u32(value, "duration"))
+                    .transpose()?,
+            });
+        }
+        Ok(groups)
+    }
+
+    pub async fn artists(&self, query: ArtistQuery) -> Result<Vec<Artist>, CatalogError> {
+        let mut sql =
+            String::from("SELECT id, name, sort_name FROM artists ORDER BY sort_name ASC, id ASC");
+        let mut values = Vec::new();
+        append_limit_offset(&mut sql, &mut values, query.limit, query.offset);
+        let mut rows = self
+            .inner
+            .connection
+            .query(&sql, params_from_iter(values))
+            .await?;
+        let mut artists = Vec::new();
+        while let Some(row) = rows.next().await? {
+            artists.push(Artist {
+                id: ArtistId(row.get(0)?),
+                name: row.get(1)?,
+                sort_name: row.get(2)?,
+            });
+        }
+        Ok(artists)
+    }
+
+    pub async fn tags(&self, query: TagQuery) -> Result<Vec<Tag>, CatalogError> {
+        let mut sql = String::from("SELECT id, name FROM tags ORDER BY name COLLATE NOCASE ASC");
+        let mut values = Vec::new();
+        append_limit_offset(&mut sql, &mut values, query.limit, query.offset);
+        let mut rows = self
+            .inner
+            .connection
+            .query(&sql, params_from_iter(values))
+            .await?;
+        let mut tags = Vec::new();
+        while let Some(row) = rows.next().await? {
+            tags.push(Tag {
+                id: TagId(row.get(0)?),
+                name: row.get(1)?,
+            });
+        }
+        Ok(tags)
+    }
+
+    pub async fn list_tags(&self) -> Result<Vec<Tag>, CatalogError> {
+        self.tags(TagQuery::new()).await
+    }
+
+    pub async fn tag(&self, id: &TagId) -> Result<Option<Tag>, CatalogError> {
+        Ok(self
+            .tags(TagQuery::new())
+            .await?
+            .into_iter()
+            .find(|tag| tag.id == *id))
+    }
+
+    pub async fn add_track(&self, input: AddTrack) -> Result<TrackId, CatalogError> {
+        let id = input.track_id.clone();
+        self.apply_local(OperationKind::RegisterTrack {
+            track: input.into(),
+        })
+        .await?;
+        Ok(id)
+    }
+
+    pub async fn register_track(
+        &self,
+        track: TrackRegistration,
+    ) -> Result<ApplyOutcome, CatalogError> {
+        self.apply_local(OperationKind::RegisterTrack { track })
+            .await
+    }
+
+    pub async fn add_tag(&self, input: AddTag) -> Result<TagId, CatalogError> {
+        let id = input.tag_id.clone();
+        self.apply_local(OperationKind::RegisterTag {
+            tag: Tag {
+                id: input.tag_id,
+                name: input.name,
+            },
+        })
+        .await?;
+        Ok(id)
+    }
+
+    pub async fn register_tag(
+        &self,
+        tag_id: impl Into<TagId>,
+        name: impl Into<String>,
+    ) -> Result<ApplyOutcome, CatalogError> {
+        self.apply_local(OperationKind::RegisterTag {
+            tag: Tag {
+                id: tag_id.into(),
+                name: name.into(),
+            },
+        })
+        .await
+    }
+
+    pub async fn add_tag_to_track(
+        &self,
+        track_id: impl Into<TrackId>,
+        tag_id: impl Into<TagId>,
+    ) -> Result<ApplyOutcome, CatalogError> {
+        self.apply_local(OperationKind::AddTagToTrack {
+            track_id: track_id.into(),
+            tag_id: tag_id.into(),
+        })
+        .await
+    }
+
+    pub async fn remove_tag_from_track(
+        &self,
+        track_id: impl Into<TrackId>,
+        tag_id: impl Into<TagId>,
+    ) -> Result<ApplyOutcome, CatalogError> {
+        let track_id = track_id.into();
+        let tag_id = tag_id.into();
+        let removed_adds = self.observed_tag_adds(&track_id, &tag_id).await?;
+        self.apply_local(OperationKind::RemoveTagFromTrack {
+            track_id,
+            tag_id,
+            removed_adds,
+        })
+        .await
+    }
+
+    pub async fn rename_tag(
+        &self,
+        tag_id: impl Into<TagId>,
+        new_name: impl Into<String>,
+    ) -> Result<ApplyOutcome, CatalogError> {
+        self.apply_local(OperationKind::RenameTag {
+            tag_id: tag_id.into(),
+            new_name: new_name.into(),
+        })
+        .await
+    }
+
+    pub async fn record_listen(
+        &self,
+        track_id: impl Into<TrackId>,
+        count: u64,
+    ) -> Result<ApplyOutcome, CatalogError> {
+        self.apply_local(OperationKind::RecordListen {
+            track_id: track_id.into(),
+            count,
+        })
+        .await
+    }
+
+    pub async fn record_listening_time(
+        &self,
+        track_id: impl Into<TrackId>,
+        seconds: u64,
+    ) -> Result<ApplyOutcome, CatalogError> {
+        self.apply_local(OperationKind::RecordListeningTime {
+            track_id: track_id.into(),
+            seconds,
+        })
+        .await
+    }
+
+    pub async fn set_cover_art(
+        &self,
+        track_id: impl Into<TrackId>,
+        blob_id: impl Into<tape_core::BlobId>,
+    ) -> Result<ApplyOutcome, CatalogError> {
+        self.apply_local(OperationKind::SetCoverArt {
+            track_id: track_id.into(),
+            blob_id: blob_id.into(),
+        })
+        .await
+    }
+
+    pub async fn tracks_with_tag(&self, tag_id: &TagId) -> Result<Vec<Track>, CatalogError> {
+        self.tracks(
+            TrackQuery::new()
+                .filter(TrackFilter::has_tag(tag_id.clone()))
+                .sort([TrackSort::Artist, TrackSort::Album, TrackSort::TrackNumber]),
+        )
+        .await
+    }
+
+    pub async fn local_operations(&self) -> Result<Vec<Operation>, CatalogError> {
+        Ok(self
+            .all_operations()
+            .await?
+            .into_iter()
+            .filter(|operation| operation.id.device_id == self.inner.device_id)
+            .collect())
+    }
+
+    pub async fn all_operations(&self) -> Result<Vec<Operation>, CatalogError> {
+        let mut rows = self
+            .inner
+            .connection
+            .query(
+                "SELECT payload FROM operations ORDER BY device_id ASC, sequence ASC",
+                (),
+            )
+            .await?;
+        let mut operations = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let payload: String = row.get(0)?;
+            operations.push(serde_json::from_str(&payload)?);
+        }
+        Ok(operations)
+    }
+
+    pub async fn current_clock(&self) -> Result<VersionVector, CatalogError> {
+        current_clock(&self.inner.connection).await
+    }
+
+    pub async fn contains_operation(&self, op_id: &OpId) -> Result<bool, CatalogError> {
+        operation_exists(&self.inner.connection, op_id).await
+    }
+
+    pub async fn apply_remote_operation(
+        &self,
+        operation: Operation,
+    ) -> Result<ApplyOutcome, CatalogError> {
+        let summary = self.apply_remote_operations(vec![operation]).await?;
+        if summary.duplicates == 1 {
+            Ok(ApplyOutcome::Duplicate)
+        } else {
+            Ok(ApplyOutcome::Applied)
+        }
+    }
+
+    pub async fn apply(&self, operation: Operation) -> Result<ApplyOutcome, CatalogError> {
+        self.apply_remote_operation(operation).await
+    }
+
+    pub async fn apply_remote_operations(
+        &self,
+        operations: Vec<Operation>,
+    ) -> Result<ApplySummary, CatalogError> {
+        let _guard = self.inner.mutation_lock.lock().await;
+        let tx = self.inner.connection.transaction().await?;
+        let mut summary = ApplySummary::default();
+        for operation in operations {
+            operation.validate().map_err(CatalogError::Core)?;
+            if tx_operation_exists(&tx, &operation).await? {
+                summary.duplicates += 1;
+                continue;
+            }
+            insert_operation(&tx, &operation, now_ms()?).await?;
+            apply_projection(&tx, &operation, now_ms()?).await?;
+            summary.applied += 1;
+        }
+        tx.commit().await?;
+        Ok(summary)
+    }
+
+    async fn apply_local(&self, kind: OperationKind) -> Result<ApplyOutcome, CatalogError> {
+        let _guard = self.inner.mutation_lock.lock().await;
+        let operation = self.next_operation(kind).await?;
+        let tx = self.inner.connection.transaction().await?;
+        if tx_operation_exists(&tx, &operation).await? {
+            tx.rollback().await?;
+            return Ok(ApplyOutcome::Duplicate);
+        }
+        insert_operation(&tx, &operation, now_ms()?).await?;
+        apply_projection(&tx, &operation, now_ms()?).await?;
+        tx.commit().await?;
+        Ok(ApplyOutcome::Applied)
+    }
+
+    async fn next_operation(&self, kind: OperationKind) -> Result<Operation, CatalogError> {
+        let sequence = next_sequence(&self.inner.connection, &self.inner.device_id).await?;
+        let basis = current_clock(&self.inner.connection).await?;
+        Ok(Operation {
+            id: OpId::new(self.inner.device_id.clone(), sequence),
+            basis,
+            kind,
+        })
+    }
+
+    async fn observed_tag_adds(
+        &self,
+        track_id: &TrackId,
+        tag_id: &TagId,
+    ) -> Result<std::collections::BTreeSet<OpId>, CatalogError> {
+        let mut live_adds = std::collections::BTreeSet::new();
+        for operation in self.all_operations().await? {
+            match operation.kind {
+                OperationKind::AddTagToTrack {
+                    track_id: op_track_id,
+                    tag_id: op_tag_id,
+                } if op_track_id == *track_id && op_tag_id == *tag_id => {
+                    live_adds.insert(operation.id);
+                }
+                OperationKind::RemoveTagFromTrack {
+                    track_id: op_track_id,
+                    tag_id: op_tag_id,
+                    removed_adds,
+                } if op_track_id == *track_id && op_tag_id == *tag_id => {
+                    for removed_add in removed_adds {
+                        live_adds.remove(&removed_add);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(live_adds)
+    }
+}

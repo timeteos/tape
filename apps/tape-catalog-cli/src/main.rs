@@ -6,11 +6,10 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
-use tape_catalog::{ApplyOutcome, CatalogEngine};
+use tape_catalog::{ApplyOutcome, Catalog, CatalogConfig};
 use tape_core::{NodeId, OperationKind, TagId, TrackId};
 use tape_playback::{DummyAudioBackend, PlaybackEvent, PlaybackService, ResolvedPlaybackSource};
 use tape_replication::{Replicator, TcpJsonTransport};
-use tape_store::{CatalogStore, LibsqlStore, LibsqlStoreConfig};
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio::time::{Duration, sleep};
@@ -145,9 +144,13 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let cli = Cli::parse();
     let db_path = cli.db;
     let blob_dir = cli.blob_dir.unwrap_or_else(|| default_blob_dir(&db_path));
-    let store = LibsqlStore::open(LibsqlStoreConfig::Local { path: db_path }).await?;
-    let catalog = CatalogEngine::new(cli.device_id, store);
     let node_id = NodeId::from(cli.node_id);
+    let catalog = Catalog::open(CatalogConfig {
+        db_path,
+        device_id: cli.device_id.into(),
+        node_id: node_id.clone(),
+    })
+    .await?;
 
     match cli.command {
         Command::Import { path } => import_command(&catalog, path).await?,
@@ -164,10 +167,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-async fn import_command(
-    catalog: &CatalogEngine<LibsqlStore>,
-    path: PathBuf,
-) -> Result<(), Box<dyn Error>> {
+async fn import_command(catalog: &Catalog, path: PathBuf) -> Result<(), Box<dyn Error>> {
     let summary = tape_import::import_path(catalog, path).await?;
 
     println!("scanned files: {}", summary.scanned_files);
@@ -203,10 +203,7 @@ async fn import_command(
     Ok(())
 }
 
-async fn search_command(
-    catalog: &CatalogEngine<LibsqlStore>,
-    query: &str,
-) -> Result<(), Box<dyn Error>> {
+async fn search_command(catalog: &Catalog, query: &str) -> Result<(), Box<dyn Error>> {
     let tag_names_by_id = catalog
         .list_tags()
         .await
@@ -242,10 +239,7 @@ async fn search_command(
     Ok(())
 }
 
-async fn show_command(
-    catalog: &CatalogEngine<LibsqlStore>,
-    command: ShowCommand,
-) -> Result<(), Box<dyn Error>> {
+async fn show_command(catalog: &Catalog, command: ShowCommand) -> Result<(), Box<dyn Error>> {
     match command {
         ShowCommand::Track { track_id } => {
             let track_id = TrackId::from(track_id);
@@ -298,7 +292,7 @@ async fn show_command(
             println!("listening seconds: {}", track.listening_seconds);
         }
         ShowCommand::Ops => {
-            let operations = catalog.store().all_operations().await?;
+            let operations = catalog.all_operations().await?;
             if operations.is_empty() {
                 println!("no operations recorded");
                 return Ok(());
@@ -319,10 +313,7 @@ async fn show_command(
     Ok(())
 }
 
-async fn tag_command(
-    catalog: &CatalogEngine<LibsqlStore>,
-    command: TagCommand,
-) -> Result<(), Box<dyn Error>> {
+async fn tag_command(catalog: &Catalog, command: TagCommand) -> Result<(), Box<dyn Error>> {
     match command {
         TagCommand::Add {
             track_id,
@@ -383,7 +374,7 @@ async fn tag_command(
 }
 
 async fn download_command(
-    catalog: &CatalogEngine<LibsqlStore>,
+    catalog: &Catalog,
     node_id: NodeId,
     blob_dir: PathBuf,
     command: DownloadCommand,
@@ -407,7 +398,7 @@ async fn download_command(
 }
 
 async fn player_command(
-    catalog: Arc<CatalogEngine<LibsqlStore>>,
+    catalog: Arc<Catalog>,
     command: PlayerCommand,
 ) -> Result<(), Box<dyn Error>> {
     match command {
@@ -488,8 +479,8 @@ async fn player_command(
 }
 
 fn build_playback_service(
-    catalog: Arc<CatalogEngine<LibsqlStore>>,
-) -> Result<PlaybackService<CatalogEngine<LibsqlStore>>, Box<dyn Error>> {
+    catalog: Arc<Catalog>,
+) -> Result<PlaybackService<Catalog>, Box<dyn Error>> {
     match std::env::var("TAPE_PLAYBACK_BACKEND").ok().as_deref() {
         Some("dummy") => Ok(PlaybackService::with_backend(
             catalog,
@@ -500,13 +491,13 @@ fn build_playback_service(
 }
 
 async fn sync_command(
-    catalog: CatalogEngine<LibsqlStore>,
+    catalog: Catalog,
     node_id: NodeId,
     command: SyncCommand,
 ) -> Result<(), Box<dyn Error>> {
     match command {
         SyncCommand::Status => {
-            let states = catalog.store().list_replication_states().await?;
+            let states = catalog.list_replication_states().await?;
             if states.is_empty() {
                 println!("no peer replication state recorded");
                 return Ok(());

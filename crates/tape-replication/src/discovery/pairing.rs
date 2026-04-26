@@ -19,6 +19,7 @@ pub struct PairingIdentity {
     pub node_id: NodeId,
     pub device_id: DeviceId,
     pub device_name: String,
+    pub replication_port: u16,
 }
 
 #[derive(Debug)]
@@ -78,6 +79,7 @@ impl PairingAcceptor {
         stream: TcpStream,
         remote_address: SocketAddr,
     ) -> Result<(), ReplicationError> {
+        let local_address = stream.local_addr().map_err(pairing_io_error)?;
         let (read_half, mut write_half) = stream.into_split();
         let mut reader = BufReader::new(read_half);
         let mut line = String::new();
@@ -95,7 +97,7 @@ impl PairingAcceptor {
             "[tape-replication] pairing request from {remote_address} node={} device={}",
             request.node_id, request.device_id
         );
-        let response = self.handle_request(request, remote_address);
+        let response = self.handle_request(request, remote_address, local_address);
         let encoded = serde_json::to_string(&response)
             .map_err(|error| ReplicationError::new(format!("serde error: {error}")))?;
         write_half
@@ -113,6 +115,7 @@ impl PairingAcceptor {
         &self,
         request: PairingRequest,
         remote_address: SocketAddr,
+        local_address: SocketAddr,
     ) -> PairingResponse {
         if unix_time_ms() > self.session.expires_at_unix_ms {
             eprintln!("[tape-replication] pairing rejected for {remote_address}: code expired");
@@ -133,7 +136,11 @@ impl PairingAcceptor {
             node_id: self.identity.node_id.0.clone(),
             device_id: self.identity.device_id.0.clone(),
             device_name: self.identity.device_name.clone(),
-            address: remote_address.to_string(),
+            replication_address: SocketAddr::new(
+                local_address.ip(),
+                self.identity.replication_port,
+            )
+            .to_string(),
         };
 
         PairingResponse::Accepted { peer }
@@ -160,7 +167,7 @@ struct PairedPeerPayload {
     node_id: String,
     device_id: String,
     device_name: String,
-    address: String,
+    replication_address: String,
 }
 
 pub async fn submit_pairing_code(
@@ -210,7 +217,12 @@ pub async fn submit_pairing_code(
             node_id: NodeId(peer.node_id),
             device_id: DeviceId(peer.device_id),
             device_name: peer.device_name,
-            address: peer_address,
+            pairing_address: peer_address,
+            replication_address: peer.replication_address.parse().map_err(|error| {
+                ReplicationError::new(format!(
+                    "invalid replication address in pairing response: {error}"
+                ))
+            })?,
         }),
         PairingResponse::Rejected { message } => Err(ReplicationError::new(message)),
     }

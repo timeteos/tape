@@ -8,8 +8,7 @@ pub(crate) enum Icon {
     PlayerPause,
     PlayerPlay,
     PlayerPrevious,
-    PlayerRepeat,
-    PlayerShuffle,
+
     WindowClose,
     WindowMaximize,
     WindowMinimize,
@@ -26,8 +25,6 @@ impl Icon {
             Self::PlayerPause => "icons/player-pause.svg",
             Self::PlayerPlay => "icons/player-play.svg",
             Self::PlayerPrevious => "icons/player-previous.svg",
-            Self::PlayerRepeat => "icons/player-repeat.svg",
-            Self::PlayerShuffle => "icons/player-shuffle.svg",
             Self::WindowClose => "icons/window-close.svg",
             Self::WindowMaximize => "icons/window-maximize.svg",
             Self::WindowMinimize => "icons/window-minimize.svg",

@@ -16,17 +16,16 @@ Il constitue la frontière entre :
 - requêtes de recherche et de navigation ;
 - logique de tags et de merge ;
 - projection locale pour le player ;
-- prise en compte de la présence locale d'un blob dans le `store`.
+- prise en compte de la présence locale d'un blob dans les tables du catalogue.
 
 Concrètement, cette crate doit rester proche d'un "service applicatif du catalogue", pas d'un "ORM", pas d'un "transport", et pas d'une "UI model layer".
 
 ## Interfaces publiques
 
-- `CatalogEngine`
+- `Catalog`
 - API async orientée opérations et requêtes
-- dépend d'un `CatalogStore` pour la persistance
 - méthodes de commande locales : `register_track(TrackRegistration)`, `register_tag`, `add_tag_to_track`, `remove_tag_from_track`, `record_listen`, etc.
-- lecture : `snapshot`, `search_tracks`, `tracks_with_tag`, `track`, `tag`, `playback_view`
+- lecture : `tracks`, `search_tracks`, `tracks_with_tag`, `track`, `tag`, `playback_view`
 - intégration player : `resolved_playback_track` + implémentation de `PlaybackCatalog`
 
 Style d'interface visé :
@@ -37,7 +36,7 @@ Style d'interface visé :
 ## Dépendances
 
 - `tape-core`
-- `tape-store`
+- `tape-playback`
 
 ## Découpage interne visé
 

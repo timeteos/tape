@@ -10,7 +10,6 @@ tape-catalog = { path = "../tape-catalog" }
 tape-core = { path = "../tape-core" }
 tape-playback = { path = "../tape-playback" }
 tape-replication = { path = "../tape-replication" }
-tape-store = { path = "../tape-store" }
 tokio.workspace = true
 
 [dev-dependencies]

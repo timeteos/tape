@@ -183,10 +183,7 @@ impl AppController {
                 self.stop_library_discovery();
                 (Ok(()), DirtyViews::replication())
             }
-            AppCommand::SubmitPairingCode(code) => (
-                self.submit_pairing_code(code).await,
-                DirtyViews::replication(),
-            ),
+            AppCommand::SubmitPairingCode(code) => return self.submit_pairing_code(code).await,
             AppCommand::StartPairingServer => {
                 (self.start_pairing_server().await, DirtyViews::replication())
             }

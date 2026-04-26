@@ -13,20 +13,20 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 
-use tape_catalog::{ApplyOutcome, CatalogEngine};
+use tape_catalog::{ApplyOutcome, BlobCacheEntry, BlobCacheStatus, Catalog, PeerReplicationState};
 use tape_core::{BlobId, NodeId, OpId, TagId, VersionVector};
 use tape_protocol::{
     BlobPayload, FetchBlob, HelloRequest, PeerHello, PullOperations, PullOperationsResponse,
     PushOperations, PushOperationsAck, ReplicationRequest, ReplicationResponse,
 };
-use tape_store::{
-    BlobCacheEntry, BlobCacheStatus, BlobStore, CatalogStore, PeerReplicationState, StoreError,
-};
 
 pub use discovery::{
-    DiscoveredPeer, Discovery, DiscoveryEvent, PairedPeer, PairingCode, PairingSession,
+    DiscoveredPeer, Discovery, DiscoveryEvent, PairedPeer, PairingCode, PairingIdentity,
+    PairingServer, PairingSession,
 };
-pub use manager::{PeerReachability, ReplicationManager, ReplicationManagerConfig};
+pub use manager::{
+    PeerReachability, ReplicationManager, ReplicationManagerConfig, ReplicationServerHandle,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplicationError {
@@ -96,16 +96,9 @@ where
         }
     }
 
-    pub async fn sync_once<Store>(
-        &mut self,
-        catalog: &CatalogEngine<Store>,
-    ) -> Result<SyncSummary, ReplicationError>
-    where
-        Store: CatalogStore,
-    {
+    pub async fn sync_once(&mut self, catalog: &Catalog) -> Result<SyncSummary, ReplicationError> {
         let started_at = unix_time_ms();
-        let local_state_before = catalog.store().read_state().await.map_err(store_error)?;
-        let local_clock_before = local_state_before.clock.clone();
+        let local_clock_before = catalog.current_clock().await.map_err(catalog_error)?;
         let hello = self
             .transport
             .hello(HelloRequest {
@@ -117,10 +110,9 @@ where
 
         let sync_result = async {
             let outbound_operations = catalog
-                .store()
                 .all_operations()
                 .await
-                .map_err(store_error)?
+                .map_err(catalog_error)?
                 .into_iter()
                 .filter(|operation| !hello.current_clock.contains(&operation.id))
                 .collect::<Vec<_>>();
@@ -135,12 +127,7 @@ where
                 })
                 .await?;
 
-            let local_clock_before_pull = catalog
-                .store()
-                .read_state()
-                .await
-                .map_err(store_error)?
-                .clock;
+            let local_clock_before_pull = catalog.current_clock().await.map_err(catalog_error)?;
 
             let pull_response = self
                 .transport
@@ -154,7 +141,11 @@ where
 
             let mut pulled_operations = 0;
             for operation in pull_response.operations {
-                match catalog.apply(operation).await.map_err(catalog_error)? {
+                match catalog
+                    .apply_remote_operation(operation)
+                    .await
+                    .map_err(catalog_error)?
+                {
                     ApplyOutcome::Applied => pulled_operations += 1,
                     ApplyOutcome::Duplicate => {}
                 }
@@ -206,15 +197,12 @@ where
         }
     }
 
-    pub async fn download_tracks_with_tag<Store>(
+    pub async fn download_tracks_with_tag(
         &mut self,
-        catalog: &CatalogEngine<Store>,
+        catalog: &Catalog,
         tag_id: &TagId,
         blob_root: &Path,
-    ) -> Result<BlobDownloadSummary, ReplicationError>
-    where
-        Store: CatalogStore + BlobStore,
-    {
+    ) -> Result<BlobDownloadSummary, ReplicationError> {
         std::fs::create_dir_all(blob_root).map_err(|error| {
             ReplicationError::new(format!("failed to create blob directory: {error}"))
         })?;
@@ -229,10 +217,10 @@ where
             .map_err(catalog_error)?
         {
             if catalog
-                .store()
-                .has_blob(&track.blob_id)
+                .blob_entry(&track.blob_id)
                 .await
-                .map_err(store_error)?
+                .map_err(catalog_error)?
+                .is_some_and(|entry| entry.status == BlobCacheStatus::Present)
             {
                 already_present_tracks += 1;
                 continue;
@@ -369,14 +357,11 @@ impl ReplicationTransport for TcpJsonTransport {
     }
 }
 
-pub async fn serve_tcp_listener<Store>(
+pub async fn serve_tcp_listener(
     listener: TcpListener,
-    catalog: Arc<CatalogEngine<Store>>,
+    catalog: Arc<Catalog>,
     node_id: impl Into<NodeId>,
-) -> Result<(), ReplicationError>
-where
-    Store: CatalogStore + BlobStore + Send + Sync + 'static,
-{
+) -> Result<(), ReplicationError> {
     let service = Arc::new(ReplicationService {
         node_id: node_id.into(),
         catalog,
@@ -390,15 +375,12 @@ where
     }
 }
 
-struct ReplicationService<Store> {
+struct ReplicationService {
     node_id: NodeId,
-    catalog: Arc<CatalogEngine<Store>>,
+    catalog: Arc<Catalog>,
 }
 
-impl<Store> ReplicationService<Store>
-where
-    Store: CatalogStore + BlobStore + Send + Sync + 'static,
-{
+impl ReplicationService {
     async fn handle_connection(&self, stream: TcpStream) -> Result<(), ReplicationError> {
         let (read_half, mut write_half) = stream.into_split();
         let mut reader = BufReader::new(read_half);
@@ -451,13 +433,7 @@ where
                 )
                 .await?;
 
-                let local_clock = self
-                    .catalog
-                    .store()
-                    .read_state()
-                    .await
-                    .map_err(store_error)?
-                    .clock;
+                let local_clock = self.catalog.current_clock().await.map_err(catalog_error)?;
                 Ok(ReplicationResponse::Hello(PeerHello {
                     device_id: self.catalog.device_id().clone(),
                     node_id: self.node_id.clone(),
@@ -469,7 +445,7 @@ where
                 for operation in request.operations {
                     match self
                         .catalog
-                        .apply(operation.clone())
+                        .apply_remote_operation(operation.clone())
                         .await
                         .map_err(catalog_error)?
                     {
@@ -478,13 +454,7 @@ where
                     }
                 }
 
-                let local_clock = self
-                    .catalog
-                    .store()
-                    .read_state()
-                    .await
-                    .map_err(store_error)?
-                    .clock;
+                let local_clock = self.catalog.current_clock().await.map_err(catalog_error)?;
                 self.observe_peer(
                     request.sender_node_id,
                     request.sender_clock,
@@ -501,20 +471,13 @@ where
             ReplicationRequest::PullOperations(request) => {
                 let operations = self
                     .catalog
-                    .store()
                     .all_operations()
                     .await
-                    .map_err(store_error)?
+                    .map_err(catalog_error)?
                     .into_iter()
                     .filter(|operation| !request.known_clock.contains(&operation.id))
                     .collect::<Vec<_>>();
-                let local_clock = self
-                    .catalog
-                    .store()
-                    .read_state()
-                    .await
-                    .map_err(store_error)?
-                    .clock;
+                let local_clock = self.catalog.current_clock().await.map_err(catalog_error)?;
 
                 self.observe_peer(
                     request.sender_node_id,
@@ -532,7 +495,7 @@ where
                 ))
             }
             ReplicationRequest::FetchBlob(request) => {
-                let payload = read_blob_payload(self.catalog.store(), &request.blob_id).await?;
+                let payload = read_blob_payload(&self.catalog, &request.blob_id).await?;
                 Ok(ReplicationResponse::Blob(payload))
             }
         }
@@ -560,28 +523,21 @@ where
     }
 }
 
-async fn write_peer_state<Store>(
-    catalog: &CatalogEngine<Store>,
+async fn write_peer_state(
+    catalog: &Catalog,
     state: PeerReplicationState,
-) -> Result<(), ReplicationError>
-where
-    Store: CatalogStore,
-{
+) -> Result<(), ReplicationError> {
     catalog
-        .store()
         .write_replication_state(&state)
         .await
-        .map_err(store_error)
+        .map_err(catalog_error)
 }
 
-async fn read_blob_payload<Store>(
-    store: &Store,
+async fn read_blob_payload(
+    catalog: &Catalog,
     blob_id: &BlobId,
-) -> Result<BlobPayload, ReplicationError>
-where
-    Store: BlobStore,
-{
-    let Some(entry) = store.read_blob_entry(blob_id).await.map_err(store_error)? else {
+) -> Result<BlobPayload, ReplicationError> {
+    let Some(entry) = catalog.blob_entry(blob_id).await.map_err(catalog_error)? else {
         return Err(ReplicationError::new(format!("unknown blob {}", blob_id.0)));
     };
 
@@ -616,14 +572,11 @@ where
     })
 }
 
-async fn write_downloaded_blob<Store>(
-    catalog: &CatalogEngine<Store>,
+async fn write_downloaded_blob(
+    catalog: &Catalog,
     payload: &BlobPayload,
     blob_root: &Path,
-) -> Result<(), ReplicationError>
-where
-    Store: CatalogStore + BlobStore,
-{
+) -> Result<(), ReplicationError> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(payload.base64_data.as_bytes())
         .map_err(|error| {
@@ -650,15 +603,14 @@ where
         .map_err(|error| ReplicationError::new(format!("failed to commit blob file: {error}")))?;
 
     catalog
-        .store()
-        .upsert_blob_entry(&BlobCacheEntry {
+        .upsert_blob_entry(BlobCacheEntry {
             blob_id: payload.blob_id.clone(),
             status: BlobCacheStatus::Present,
             local_path: Some(target_path),
             size_bytes: Some(payload.size_bytes),
         })
         .await
-        .map_err(store_error)
+        .map_err(catalog_error)
 }
 
 fn verify_blob_hash(blob_id: &BlobId, bytes: &[u8]) -> Result<(), ReplicationError> {
@@ -695,10 +647,6 @@ fn unix_time_ms() -> i64 {
 
 fn io_error(error: std::io::Error) -> ReplicationError {
     ReplicationError::new(format!("io error: {error}"))
-}
-
-fn store_error(error: StoreError) -> ReplicationError {
-    ReplicationError::new(format!("store error: {error}"))
 }
 
 fn catalog_error(error: tape_catalog::CatalogError) -> ReplicationError {

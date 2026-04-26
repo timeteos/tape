@@ -11,11 +11,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tape_catalog::CatalogEngine;
+use tape_catalog::Catalog;
 use tape_playback::{PlaybackEvent, PlaybackService};
 use tape_replication::DiscoveryEvent;
-use tape_replication::ReplicationManager;
-use tape_store::LibsqlStore;
+use tape_replication::{ReplicationManager, ReplicationServerHandle};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
@@ -36,9 +35,9 @@ pub(crate) use tracklist::{
 pub(crate) use util::build_library_header;
 
 pub(crate) struct AppController {
-    pub(crate) catalog: Arc<CatalogEngine<LibsqlStore>>,
-    pub(crate) playback: Arc<PlaybackService<CatalogEngine<LibsqlStore>>>,
-    pub(crate) replication: Arc<ReplicationManager<LibsqlStore>>,
+    pub(crate) catalog: Arc<Catalog>,
+    pub(crate) playback: Arc<PlaybackService<Catalog>>,
+    pub(crate) replication: Arc<ReplicationManager>,
     pub(crate) playback_events: broadcast::Receiver<PlaybackEvent>,
     pub(crate) commands: mpsc::UnboundedReceiver<AppCommand>,
     pub(crate) replication_events_tx: mpsc::UnboundedSender<ReplicationControllerEvent>,
@@ -65,6 +64,7 @@ pub(crate) struct AppController {
     pub(crate) last_replication_view: ReplicationViewModel,
     pub(crate) last_library_info_view: LibraryInfoViewModel,
     pub(crate) library_discovery_task: Option<JoinHandle<()>>,
+    pub(crate) _replication_server: ReplicationServerHandle,
 }
 
 #[derive(Debug)]
@@ -74,9 +74,9 @@ pub(crate) enum ReplicationControllerEvent {
 
 impl AppController {
     pub(crate) async fn bootstrap(
-        catalog: Arc<CatalogEngine<LibsqlStore>>,
-        playback: Arc<PlaybackService<CatalogEngine<LibsqlStore>>>,
-        replication: Arc<ReplicationManager<LibsqlStore>>,
+        catalog: Arc<Catalog>,
+        playback: Arc<PlaybackService<Catalog>>,
+        replication: Arc<ReplicationManager>,
         playback_events: broadcast::Receiver<PlaybackEvent>,
         commands: mpsc::UnboundedReceiver<AppCommand>,
         player_view: watch::Sender<Option<PlayerViewModel>>,
@@ -93,6 +93,9 @@ impl AppController {
         artwork_cache_dir: PathBuf,
     ) -> Result<Self, AppError> {
         let (replication_events_tx, replication_events) = mpsc::unbounded_channel();
+        let replication_server = replication
+            .start_replication_server(catalog.clone())
+            .await?;
         let mut this = Self {
             catalog,
             playback,
@@ -123,6 +126,7 @@ impl AppController {
             last_replication_view: ReplicationViewModel::default(),
             last_library_info_view: LibraryInfoViewModel::default(),
             library_discovery_task: None,
+            _replication_server: replication_server,
         };
 
         this.refresh_playback_state().await?;

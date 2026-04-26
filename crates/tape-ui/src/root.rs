@@ -79,7 +79,7 @@ pub(crate) struct TapeRoot {
     pub(crate) is_filter_panel_open: bool,
     pub(crate) is_tracklist_panel_open: bool,
     pub(crate) shuffle_enabled: bool,
-    pub(crate) repeat_enabled: bool,
+
     pub(crate) progress_interaction: ProgressInteractionState,
     pub(crate) progress_bar_bounds: Option<Bounds<Pixels>>,
     pub(crate) local_error: Option<String>,
@@ -130,7 +130,6 @@ impl TapeRoot {
             is_filter_panel_open: false,
             is_tracklist_panel_open: false,
             shuffle_enabled: false,
-            repeat_enabled: false,
             progress_interaction: ProgressInteractionState::Idle,
             progress_bar_bounds: None,
             local_error: None,
@@ -490,6 +489,7 @@ impl TapeRoot {
     pub(crate) fn library_group_by(&self) -> LibraryGroupBy {
         match &self.library_view.data {
             LibraryData::Empty(_) => LibraryGroupBy::Track,
+            LibraryData::Error(_) => LibraryGroupBy::Track,
             LibraryData::Track(_) => LibraryGroupBy::Track,
             LibraryData::Album(_) | LibraryData::AlbumDetail(_) => LibraryGroupBy::Album,
             LibraryData::Artist(_) | LibraryData::ArtistDetail(_) => LibraryGroupBy::Artist,
@@ -839,7 +839,7 @@ impl Render for TapeRoot {
                                             .when(
                                                 !matches!(
                                                     &self.library_view.data,
-                                                    LibraryData::Empty(_)
+                                                    LibraryData::Empty(_) | LibraryData::Error(_)
                                                 ),
                                                 |this| this.child(self.render_content_header(cx)),
                                             )
@@ -859,6 +859,9 @@ impl Render for TapeRoot {
                                             .child(match &self.library_view.data {
                                                 LibraryData::Empty(_) => {
                                                     self.render_empty_library(cx)
+                                                }
+                                                LibraryData::Error(error) => {
+                                                    self.render_library_error(error)
                                                 }
                                                 LibraryData::AlbumDetail(_) => {
                                                     self.render_album_detail(cx)

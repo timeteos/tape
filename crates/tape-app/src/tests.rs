@@ -1,13 +1,17 @@
 use std::collections::BTreeMap;
+use std::net::Ipv6Addr;
 use std::sync::Arc;
 
-use tape_catalog::CatalogEngine;
+use tape_catalog::{Catalog, CatalogConfig};
 use tape_core::tracklist::{At as TracklistAt, TrackListPosition};
 use tape_core::{ArtistId, BlobId, DeviceId, Track, TrackId, TrackSource};
 use tape_playback::{DummyAudioBackend, PlaybackService, PlaybackSnapshot, PlaybackStatus};
-use tape_replication::ReplicationManager;
-use tape_store::{LibsqlStore, LibsqlStoreConfig};
+use tape_replication::{
+    DiscoveredPeer, DiscoveryEvent, PairingIdentity, PairingServer, ReplicationError,
+    ReplicationManager, serve_tcp_listener,
+};
 use tempfile::{TempDir, tempdir};
+use tokio::net::TcpListener;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{mpsc, watch};
 
@@ -38,17 +42,20 @@ impl TestControllerHarness {
         let db_path = tempdir.path().join("test.db");
         let artwork_cache_dir = tempdir.path().join("artwork");
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-        let store = runtime
-            .block_on(LibsqlStore::open(LibsqlStoreConfig::Local {
-                path: db_path,
-            }))
-            .unwrap();
-        let catalog = Arc::new(CatalogEngine::new(DeviceId::from("test-device"), store));
+        let catalog = Arc::new(
+            runtime
+                .block_on(Catalog::open(CatalogConfig {
+                    db_path: db_path.clone(),
+                    device_id: DeviceId::from("test-device"),
+                    node_id: "test-node".into(),
+                }))
+                .unwrap(),
+        );
         let playback = Arc::new(PlaybackService::with_backend(
             catalog.clone(),
             DummyAudioBackend::default(),
         ));
-        let replication = Arc::new(ReplicationManager::<LibsqlStore>::new());
+        let replication = Arc::new(ReplicationManager::new());
         let playback_events = playback.subscribe_events();
         let (_commands_tx, commands_rx) = mpsc::unbounded_channel();
         let (player_view_tx, player_view_rx) = watch::channel(None);
@@ -193,6 +200,74 @@ fn test_artist_row(
         album_count,
         track_count,
     }
+}
+
+struct RemotePeerFixture {
+    discovered_peer: DiscoveredPeer,
+    pairing_code: String,
+    _pairing_server: PairingServer,
+    _replication_server: tokio::task::JoinHandle<Result<(), ReplicationError>>,
+}
+
+fn spawn_remote_peer_with_track(
+    runtime: &Runtime,
+    track_id: &str,
+    title: &str,
+) -> RemotePeerFixture {
+    runtime.block_on(async move {
+        let catalog_dir = tempdir().unwrap();
+        let catalog = Arc::new(
+            Catalog::open(CatalogConfig {
+                db_path: catalog_dir.path().join("remote.db"),
+                device_id: "remote-device".into(),
+                node_id: "remote-node".into(),
+            })
+            .await
+            .unwrap(),
+        );
+        std::mem::forget(catalog_dir);
+        catalog
+            .register_track(tape_core::TrackRegistration::minimal(
+                track_id,
+                format!("blob-{track_id}"),
+                title,
+                "remote-artist",
+                "Remote Artist",
+                TrackSource::Missing,
+            ))
+            .await
+            .unwrap();
+
+        let listener = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await.unwrap();
+        let replication_address = listener.local_addr().unwrap();
+        let replication_server = tokio::spawn(serve_tcp_listener(listener, catalog, "remote-node"));
+        let pairing_server = PairingServer::start(PairingIdentity {
+            node_id: "remote-node".into(),
+            device_id: "remote-device".into(),
+            device_name: "Remote Tape".to_owned(),
+            replication_port: replication_address.port(),
+        })
+        .await
+        .unwrap();
+
+        RemotePeerFixture {
+            discovered_peer: DiscoveredPeer {
+                node_id: "remote-node".into(),
+                device_name: "Remote Tape".to_owned(),
+                address: pairing_server.address,
+            },
+            pairing_code: pairing_server.session.code.0.clone(),
+            _pairing_server: pairing_server,
+            _replication_server: replication_server,
+        }
+    })
+}
+
+fn unused_loopback_port(runtime: &Runtime) -> u16 {
+    runtime.block_on(async {
+        let listener = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await.unwrap();
+        listener.local_addr().unwrap().port()
+    })
 }
 
 #[test]
@@ -863,13 +938,131 @@ fn submit_pairing_code_rejects_invalid_code_in_app_layer() {
             .handle_command(AppCommand::SubmitPairingCode("abc".to_owned())),
     );
 
-    assert_eq!(dirty, DirtyViews::replication());
+    assert_eq!(
+        dirty,
+        DirtyViews {
+            status: true,
+            ..DirtyViews::replication()
+        }
+    );
     let replication = harness.controller.build_replication_view_model();
     assert_eq!(replication.connect.phase, ConnectLibraryPhase::Failed);
     assert_eq!(
         replication.connect.message.as_deref(),
         Some("The key must contain 6 uppercase alphanumeric characters.")
     );
+}
+
+#[test]
+fn submit_pairing_code_runs_metadata_sync_and_refreshes_views() {
+    let mut harness = TestControllerHarness::new();
+    let remote = spawn_remote_peer_with_track(&harness.runtime, "remote-track", "Remote Track");
+
+    let _ = harness.controller.handle_replication_event(
+        crate::controller::ReplicationControllerEvent::Discovery(DiscoveryEvent::PeerFound(
+            remote.discovered_peer,
+        )),
+    );
+    harness.controller.state.last_error = Some("stale error".to_owned());
+    harness.clear_updates();
+
+    let dirty = harness.runtime.block_on(
+        harness
+            .controller
+            .handle_command(AppCommand::SubmitPairingCode(remote.pairing_code)),
+    );
+    harness.controller.publish_if_changed(dirty);
+
+    assert!(dirty.library);
+    assert!(dirty.library_info);
+    assert!(dirty.replication);
+    assert!(dirty.tracklist);
+    assert!(dirty.status);
+
+    let replication = harness.replication_rx.borrow_and_update().clone();
+    assert_eq!(replication.connect.phase, ConnectLibraryPhase::Connected);
+    assert_eq!(
+        replication.connect.message.as_deref(),
+        Some("Library metadata synchronized. Pulled 1 operations.")
+    );
+    assert_eq!(replication.peers.len(), 1);
+    assert_eq!(replication.peers[0].status, PeerStatus::Available);
+    assert!(replication.peers[0].last_sync_started_at_unix_ms.is_some());
+    assert!(replication.peers[0].last_sync_finished_at_unix_ms.is_some());
+    assert_eq!(replication.active_tasks.len(), 1);
+    assert_eq!(
+        replication.active_tasks[0].kind,
+        ReplicationTaskKind::SyncMetadata
+    );
+    assert_eq!(
+        replication.active_tasks[0].state,
+        ReplicationTaskState::Completed
+    );
+
+    let library = harness.library_rx.borrow_and_update().clone();
+    let LibraryData::Track(data) = library.data else {
+        panic!("expected track library view");
+    };
+    assert_eq!(data.total_count, 1);
+    assert_eq!(data.rows[0].title, "Remote Track");
+    assert!(harness.library_info_rx.has_changed().unwrap());
+    assert!(!harness.library_info_rx.borrow_and_update().is_main_node);
+    assert_eq!(harness.status_rx.borrow_and_update().last_error, None);
+}
+
+#[test]
+fn submit_pairing_code_marks_failed_when_metadata_sync_fails() {
+    let mut harness = TestControllerHarness::new();
+    let replication_port = unused_loopback_port(&harness.runtime);
+    let pairing_server = harness
+        .runtime
+        .block_on(async {
+            PairingServer::start(PairingIdentity {
+                node_id: "remote-node".into(),
+                device_id: "remote-device".into(),
+                device_name: "Remote Tape".to_owned(),
+                replication_port,
+            })
+            .await
+        })
+        .unwrap();
+
+    let _ = harness.controller.handle_replication_event(
+        crate::controller::ReplicationControllerEvent::Discovery(DiscoveryEvent::PeerFound(
+            DiscoveredPeer {
+                node_id: "remote-node".into(),
+                device_name: "Remote Tape".to_owned(),
+                address: pairing_server.address,
+            },
+        )),
+    );
+
+    let dirty = harness.runtime.block_on(harness.controller.handle_command(
+        AppCommand::SubmitPairingCode(pairing_server.session.code.0.clone()),
+    ));
+    harness.controller.publish_if_changed(dirty);
+
+    let replication = harness.replication_rx.borrow_and_update().clone();
+    assert_eq!(replication.connect.phase, ConnectLibraryPhase::Failed);
+    assert_eq!(replication.peers.len(), 1);
+    assert_eq!(replication.peers[0].status, PeerStatus::Error);
+    assert_eq!(replication.active_tasks.len(), 1);
+    assert_eq!(
+        replication.active_tasks[0].kind,
+        ReplicationTaskKind::SyncMetadata
+    );
+    assert_eq!(
+        replication.active_tasks[0].state,
+        ReplicationTaskState::Failed
+    );
+    assert!(
+        replication
+            .last_error
+            .as_deref()
+            .unwrap()
+            .contains(&replication_port.to_string())
+    );
+    assert!(harness.status_rx.borrow_and_update().last_error.is_some());
 }
 
 #[test]

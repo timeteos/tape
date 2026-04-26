@@ -1,0 +1,233 @@
+use serde::{Deserialize, Serialize};
+
+use crate::{AlbumId, AlbumSort, ArtistId, ArtistSort, TagId, TrackId};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrackFilter {
+    All,
+    Id(TrackId),
+    HasTag(TagId),
+    HasAnyTag(Vec<TagId>),
+    HasAllTags(Vec<TagId>),
+    Album(AlbumId),
+    Artist(ArtistId),
+    Text(String),
+    And(Vec<TrackFilter>),
+    Or(Vec<TrackFilter>),
+}
+
+impl TrackFilter {
+    pub fn all() -> Self {
+        Self::All
+    }
+
+    pub fn id(id: impl Into<TrackId>) -> Self {
+        Self::Id(id.into())
+    }
+
+    pub fn has_tag(id: impl Into<TagId>) -> Self {
+        Self::HasTag(id.into())
+    }
+
+    pub fn has_any_tag(ids: Vec<TagId>) -> Self {
+        Self::HasAnyTag(ids)
+    }
+
+    pub fn has_all_tags(ids: Vec<TagId>) -> Self {
+        Self::HasAllTags(ids)
+    }
+
+    pub fn album(id: impl Into<AlbumId>) -> Self {
+        Self::Album(id.into())
+    }
+
+    pub fn artist(id: impl Into<ArtistId>) -> Self {
+        Self::Artist(id.into())
+    }
+
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text(text.into())
+    }
+
+    pub fn and(filters: Vec<TrackFilter>) -> Self {
+        Self::And(filters)
+    }
+
+    pub fn or(filters: Vec<TrackFilter>) -> Self {
+        Self::Or(filters)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TrackSort {
+    Title,
+    Album,
+    Artist,
+    TrackNumber,
+    RecentlyAdded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackQuery {
+    pub filter: TrackFilter,
+    pub sort: Vec<TrackSort>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+impl Default for TrackQuery {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TrackQuery {
+    pub fn new() -> Self {
+        Self {
+            filter: TrackFilter::All,
+            sort: Vec::new(),
+            limit: None,
+            offset: None,
+        }
+    }
+
+    pub fn filter(mut self, filter: TrackFilter) -> Self {
+        self.filter = filter;
+        self
+    }
+
+    pub fn sort(mut self, sort: impl IntoIterator<Item = TrackSort>) -> Self {
+        self.sort = sort.into_iter().collect();
+        self
+    }
+
+    pub fn limit(mut self, limit: u32) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    pub fn offset(mut self, offset: u32) -> Self {
+        self.offset = Some(offset);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlbumQuery {
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+impl Default for AlbumQuery {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AlbumQuery {
+    pub fn new() -> Self {
+        Self {
+            limit: None,
+            offset: None,
+        }
+    }
+
+    pub fn limit(mut self, limit: u32) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    pub fn offset(mut self, offset: u32) -> Self {
+        self.offset = Some(offset);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlbumGroupQuery {
+    pub track_filter: TrackFilter,
+    pub sort: Vec<AlbumSort>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+impl Default for AlbumGroupQuery {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AlbumGroupQuery {
+    pub fn new() -> Self {
+        Self {
+            track_filter: TrackFilter::All,
+            sort: Vec::new(),
+            limit: None,
+            offset: None,
+        }
+    }
+
+    pub fn tracks_matching(mut self, filter: TrackFilter) -> Self {
+        self.track_filter = filter;
+        self
+    }
+
+    pub fn sort(mut self, sort: impl IntoIterator<Item = AlbumSort>) -> Self {
+        self.sort = sort.into_iter().collect();
+        self
+    }
+
+    pub fn limit(mut self, limit: u32) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    pub fn offset(mut self, offset: u32) -> Self {
+        self.offset = Some(offset);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtistQuery {
+    pub sort: Vec<ArtistSort>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+impl Default for ArtistQuery {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ArtistQuery {
+    pub fn new() -> Self {
+        Self {
+            sort: Vec::new(),
+            limit: None,
+            offset: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagQuery {
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+impl Default for TagQuery {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TagQuery {
+    pub fn new() -> Self {
+        Self {
+            limit: None,
+            offset: None,
+        }
+    }
+}

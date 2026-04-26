@@ -1,21 +1,20 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tape_catalog::CatalogEngine;
+use tape_catalog::{Catalog, CatalogConfig};
 use tape_core::tracklist::TrackListPosition;
 use tape_core::{DeviceId, NodeId, TagId, TrackId};
 use tape_playback::{PlaybackEvent, PlaybackService};
 use tape_replication::ReplicationManager;
-use tape_store::{LibsqlStore, LibsqlStoreConfig};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::PeerId;
 use crate::controller::{AppController, artwork_cache_dir_for_db};
 use crate::{
-    AlbumSortAttribute, AppError, AppViewModel, LibraryGroupBy, LibraryInfoViewModel,
-    LibraryViewModel, PlayerViewModel, ReplicationViewModel, SearchBarViewModel, StatusViewModel,
-    TagsViewModel, TrackSortAttribute, TracklistViewModel,
+    AlbumSortAttribute, AppError, AppViewModel, LibraryData, LibraryErrorViewModel, LibraryGroupBy,
+    LibraryInfoViewModel, LibraryViewModel, PlayerViewModel, ReplicationViewModel,
+    SearchBarViewModel, StatusViewModel, TagsViewModel, TrackSortAttribute, TracklistViewModel,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,12 +112,16 @@ impl AppShell {
             .build()
             .map_err(|error| AppError::new(format!("failed to build tokio runtime: {error}")))?;
 
-        let store = runtime.block_on(LibsqlStore::open(LibsqlStoreConfig::Local {
-            path: config.db_path.clone(),
-        }))?;
-        let catalog = Arc::new(CatalogEngine::new(config.device_id.clone(), store));
+        let catalog = match runtime.block_on(Catalog::open(CatalogConfig {
+            db_path: config.db_path.clone(),
+            device_id: config.device_id.clone(),
+            node_id: NodeId::from(config.device_id.0.clone()),
+        })) {
+            Ok(catalog) => Arc::new(catalog),
+            Err(error) => return Ok(Self::unavailable(config, runtime, error.to_string())),
+        };
         let playback = Arc::new(PlaybackService::new(catalog.clone()).map_err(AppError::from)?);
-        let replication = Arc::new(ReplicationManager::<LibsqlStore>::with_identity(
+        let replication = Arc::new(ReplicationManager::with_identity(
             NodeId::from(config.device_id.0.clone()),
             config.device_id.clone(),
             default_device_name(),
@@ -137,7 +140,7 @@ impl AppShell {
         let (library_info_view_tx, library_info_view_rx) =
             watch::channel(LibraryInfoViewModel::default());
 
-        let controller = runtime.block_on(AppController::bootstrap(
+        let controller = match runtime.block_on(AppController::bootstrap(
             catalog.clone(),
             playback.clone(),
             replication.clone(),
@@ -155,7 +158,10 @@ impl AppShell {
             config.db_path.clone(),
             config.files_path.clone(),
             artwork_cache_dir_for_db(&config.db_path),
-        ))?;
+        )) {
+            Ok(controller) => controller,
+            Err(error) => return Ok(Self::unavailable(config, runtime, error.message)),
+        };
 
         runtime.spawn(async move {
             controller.run().await;
@@ -176,6 +182,45 @@ impl AppShell {
                 library_info_view: library_info_view_rx,
             }),
         })
+    }
+
+    fn unavailable(config: AppShellConfig, runtime: Runtime, message: String) -> Self {
+        let (commands, _command_rx) = mpsc::unbounded_channel();
+        let (_, player_view_rx) = watch::channel(None);
+        let (_, library_view_rx) = watch::channel(LibraryViewModel {
+            data: LibraryData::Error(LibraryErrorViewModel {
+                title: "Catalog unavailable".to_owned(),
+                message: format!("{}\n\nDatabase: {}", message, config.db_path.display()),
+            }),
+            ..LibraryViewModel::default()
+        });
+        let (_, tracklist_view_rx) = watch::channel(TracklistViewModel::default());
+        let (_, search_view_rx) = watch::channel(SearchBarViewModel::default());
+        let (_, tags_view_rx) = watch::channel(TagsViewModel::default());
+        let (_, status_view_rx) = watch::channel(StatusViewModel::default());
+        let (_, replication_view_rx) = watch::channel(ReplicationViewModel::default());
+        let (_, library_info_view_rx) = watch::channel(LibraryInfoViewModel {
+            library_name: config.library_name.clone(),
+            database_path: config.db_path.clone(),
+            files_path: config.files_path.clone(),
+            ..LibraryInfoViewModel::default()
+        });
+
+        Self {
+            inner: Arc::new(AppShellInner {
+                config,
+                _runtime: runtime,
+                commands,
+                player_view: player_view_rx,
+                library_view: library_view_rx,
+                tracklist_view: tracklist_view_rx,
+                search_view: search_view_rx,
+                tags_view: tags_view_rx,
+                status_view: status_view_rx,
+                replication_view: replication_view_rx,
+                library_info_view: library_info_view_rx,
+            }),
+        }
     }
 
     pub fn summary(&self) -> &'static str {

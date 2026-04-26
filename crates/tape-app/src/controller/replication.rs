@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use tape_replication::{DiscoveredPeer, DiscoveryEvent, PairingCode};
+use tape_replication::{DiscoveredPeer, DiscoveryEvent, PairedPeer, PairingCode, SyncSummary};
 
 use crate::{
     AllowConnectPhase, AppError, ConnectLibraryPhase, DiscoveredPeerViewModel, PeerId, PeerStatus,
@@ -98,20 +99,29 @@ impl AppController {
         DirtyViews::replication()
     }
 
-    pub(crate) async fn submit_pairing_code(&mut self, code: String) -> Result<(), AppError> {
+    pub(crate) async fn submit_pairing_code(&mut self, code: String) -> DirtyViews {
         if !is_pairing_code_valid(&code, self.state.replication.connect.code_len) {
             self.fail_connect_library("The key must contain 6 uppercase alphanumeric characters.");
-            return Ok(());
+            self.state.last_error =
+                Some("The key must contain 6 uppercase alphanumeric characters.".to_owned());
+            return DirtyViews::replication().with_status();
         }
 
         let Some(peer) = self.state.replication.connect.peer.clone() else {
             self.fail_connect_library("No Tape app has been discovered yet.");
-            return Ok(());
+            self.state.last_error = Some("No Tape app has been discovered yet.".to_owned());
+            return DirtyViews::replication().with_status();
         };
 
-        let address = peer.address.parse::<SocketAddr>().map_err(|error| {
-            AppError::new(format!("discovered peer has an invalid address: {error}"))
-        })?;
+        let address = match peer.address.parse::<SocketAddr>() {
+            Ok(address) => address,
+            Err(error) => {
+                let message = format!("discovered peer has an invalid address: {error}");
+                self.fail_connect_library(message.clone());
+                self.state.last_error = Some(message);
+                return DirtyViews::replication().with_status();
+            }
+        };
         self.state.replication.connect.phase = ConnectLibraryPhase::Pairing;
         self.state.replication.connect.message = Some("Sending pairing key...".to_owned());
         eprintln!(
@@ -134,26 +144,75 @@ impl AppController {
         match paired_peer {
             Ok(peer) => {
                 eprintln!(
-                    "[tape-app] pairing accepted by peer {} {} at {}",
-                    peer.node_id.0, peer.device_name, peer.address
+                    "[tape-app] pairing accepted by peer {} {} pairing={} replication={}",
+                    peer.node_id.0,
+                    peer.device_name,
+                    peer.pairing_address,
+                    peer.replication_address
                 );
                 self.stop_library_discovery_task();
                 self.state.replication.active_tasks.retain(|task| {
                     task.kind != ReplicationTaskKind::Discover
                         || task.state != ReplicationTaskState::Running
                 });
-                self.state.replication.connect.phase = ConnectLibraryPhase::Connected;
+                self.mark_peer_syncing(&peer);
+                self.state.replication.connect.phase = ConnectLibraryPhase::Syncing;
+                self.state.replication.connect.peer = Some(DiscoveredPeerViewModel {
+                    node_id: peer.node_id.clone(),
+                    device_name: peer.device_name.clone(),
+                    address: peer.replication_address.to_string(),
+                });
                 self.state.replication.connect.message =
-                    Some("Pairing accepted. Metadata sync is not wired yet.".to_owned());
+                    Some("Synchronizing metadata...".to_owned());
                 self.state.replication.last_error = None;
+
+                match self.replication.sync_metadata(&self.catalog, &peer).await {
+                    Ok(summary) => {
+                        if let Err(error) = self.refresh_after_metadata_sync().await {
+                            eprintln!(
+                                "[tape-app] refresh after metadata sync failed: {}",
+                                error.message
+                            );
+                            self.mark_peer_error(&peer, &error.message);
+                            self.fail_connect_library(error.message.clone());
+                            self.state.last_error = Some(error.message);
+                            return DirtyViews::replication().with_status();
+                        }
+
+                        self.mark_peer_available(&peer, &summary);
+                        self.state.is_main_node = false;
+                        self.state.replication.connect.phase = ConnectLibraryPhase::Connected;
+                        self.state.replication.connect.message = Some(format!(
+                            "Library metadata synchronized. Pulled {} operations.",
+                            summary.pulled_operations
+                        ));
+                        self.state.last_error = None;
+                        return DirtyViews::replication()
+                            .with_library()
+                            .with_library_info()
+                            .with_tracklist()
+                            .with_status();
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "[tape-app] metadata sync failed for peer {} at {}: {}",
+                            peer.node_id.0, peer.replication_address, error.message
+                        );
+                        self.mark_peer_error(&peer, &error.message);
+                        self.fail_connect_library(error.message.clone());
+                        self.state.last_error = Some(error.message);
+                        return DirtyViews::replication().with_status();
+                    }
+                }
             }
             Err(error) => {
                 eprintln!("[tape-app] pairing failed: {}", error.message);
-                self.fail_connect_library(error.message);
+                self.fail_connect_library(error.message.clone());
+                self.state.last_error = Some(error.message);
             }
         }
 
-        Ok(())
+        DirtyViews::replication().with_status()
     }
 
     pub(crate) fn cancel_pairing_server(&mut self) {
@@ -223,6 +282,160 @@ impl AppController {
         self.state.replication.last_error = Some(message);
     }
 
+    async fn refresh_after_metadata_sync(&mut self) -> Result<(), AppError> {
+        self.refresh_library_rows().await?;
+        self.refresh_album_rows().await?;
+        self.refresh_artist_rows().await?;
+        self.refresh_tracklist_preview().await
+    }
+
+    fn mark_peer_syncing(&mut self, peer: &PairedPeer) {
+        let now = unix_time_ms();
+        let peer_id = peer_id_for(peer);
+        self.state
+            .paired_peers
+            .insert(peer_id.clone(), peer.clone());
+        self.upsert_peer(peer, PeerStatus::Syncing);
+        if let Some(view) = self
+            .state
+            .replication
+            .peers
+            .iter_mut()
+            .find(|view| view.peer_id == peer_id)
+        {
+            view.last_sync_started_at_unix_ms = Some(now);
+            view.last_error = None;
+        }
+
+        self.upsert_task(
+            "sync-metadata",
+            ReplicationTaskKind::SyncMetadata,
+            ReplicationTaskState::Running,
+            Some(peer_id),
+            Some("Synchronizing metadata".to_owned()),
+        );
+    }
+
+    fn mark_peer_available(&mut self, peer: &PairedPeer, summary: &SyncSummary) {
+        let now = unix_time_ms();
+        let peer_id = peer_id_for(peer);
+        self.upsert_peer(peer, PeerStatus::Available);
+        if let Some(view) = self
+            .state
+            .replication
+            .peers
+            .iter_mut()
+            .find(|view| view.peer_id == peer_id)
+        {
+            view.last_sync_finished_at_unix_ms = Some(now);
+            view.last_error = None;
+        }
+
+        self.upsert_task(
+            "sync-metadata",
+            ReplicationTaskKind::SyncMetadata,
+            ReplicationTaskState::Completed,
+            Some(peer_id),
+            Some(format!(
+                "Metadata synchronized: pushed {}, pulled {}",
+                summary.pushed_operations, summary.pulled_operations
+            )),
+        );
+        self.state.replication.last_error = None;
+    }
+
+    fn mark_peer_error(&mut self, peer: &PairedPeer, message: &str) {
+        let now = unix_time_ms();
+        let peer_id = peer_id_for(peer);
+        self.upsert_peer(peer, PeerStatus::Error);
+        if let Some(view) = self
+            .state
+            .replication
+            .peers
+            .iter_mut()
+            .find(|view| view.peer_id == peer_id)
+        {
+            if view.last_sync_started_at_unix_ms.is_none() {
+                view.last_sync_started_at_unix_ms = Some(now);
+            }
+            view.last_sync_finished_at_unix_ms = Some(now);
+            view.last_error = Some(message.to_owned());
+        }
+
+        self.upsert_task(
+            "sync-metadata",
+            ReplicationTaskKind::SyncMetadata,
+            ReplicationTaskState::Failed,
+            Some(peer_id),
+            Some(message.to_owned()),
+        );
+        self.state.replication.last_error = Some(message.to_owned());
+    }
+
+    fn upsert_peer(&mut self, peer: &PairedPeer, status: PeerStatus) {
+        let peer_id = peer_id_for(peer);
+        match self
+            .state
+            .replication
+            .peers
+            .iter_mut()
+            .find(|view| view.peer_id == peer_id)
+        {
+            Some(view) => {
+                view.node_id = peer.node_id.clone();
+                view.device_name = peer.device_name.clone();
+                view.status = status;
+            }
+            None => self.state.replication.peers.push(crate::PeerViewModel {
+                peer_id,
+                node_id: peer.node_id.clone(),
+                device_name: peer.device_name.clone(),
+                status,
+                last_seen_unix_ms: Some(unix_time_ms()),
+                last_sync_started_at_unix_ms: None,
+                last_sync_finished_at_unix_ms: None,
+                last_error: None,
+            }),
+        }
+    }
+
+    fn upsert_task(
+        &mut self,
+        id: &str,
+        kind: ReplicationTaskKind,
+        state: ReplicationTaskState,
+        peer_id: Option<PeerId>,
+        message: Option<String>,
+    ) {
+        match self
+            .state
+            .replication
+            .active_tasks
+            .iter_mut()
+            .find(|task| task.id == id)
+        {
+            Some(task) => {
+                task.kind = kind;
+                task.state = state;
+                task.peer_id = peer_id;
+                task.message = message;
+                task.progress = None;
+            }
+            None => self
+                .state
+                .replication
+                .active_tasks
+                .push(ReplicationTaskViewModel {
+                    id: id.to_owned(),
+                    kind,
+                    state,
+                    peer_id,
+                    progress: None,
+                    message,
+                }),
+        }
+    }
+
     fn stop_library_discovery_task(&mut self) {
         if let Some(task) = self.library_discovery_task.take() {
             task.abort();
@@ -235,4 +448,15 @@ fn is_pairing_code_valid(code: &str, expected_len: usize) -> bool {
         && code
             .chars()
             .all(|character| character.is_ascii_uppercase() || character.is_ascii_digit())
+}
+
+fn peer_id_for(peer: &PairedPeer) -> PeerId {
+    PeerId::from(peer.node_id.0.clone())
+}
+
+fn unix_time_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or_default()
 }

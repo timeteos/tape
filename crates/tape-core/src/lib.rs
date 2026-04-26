@@ -1,5 +1,14 @@
+pub mod album;
+pub mod artist;
 pub mod feistel;
+pub mod query;
 pub mod tracklist;
+
+pub use album::{Album, AlbumGroup, AlbumSort};
+pub use artist::{Artist, ArtistSort};
+pub use query::{
+    AlbumGroupQuery, AlbumQuery, ArtistQuery, TagQuery, TrackFilter, TrackQuery, TrackSort,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -25,6 +34,12 @@ macro_rules! string_id {
         impl From<String> for $name {
             fn from(value: String) -> Self {
                 Self(value)
+            }
+        }
+
+        impl From<&$name> for $name {
+            fn from(value: &$name) -> Self {
+                value.clone()
             }
         }
     };

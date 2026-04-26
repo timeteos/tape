@@ -6504,7 +6504,6 @@ dependencies = [
  "tape-core",
  "tape-playback",
  "tape-replication",
- "tape-store",
  "tempfile",
  "tokio",
 ]
@@ -6513,9 +6512,11 @@ dependencies = [
 name = "tape-catalog"
 version = "0.1.0"
 dependencies = [
+ "libsql",
+ "serde",
+ "serde_json",
  "tape-core",
  "tape-playback",
- "tape-store",
  "tempfile",
  "tokio",
 ]
@@ -6532,7 +6533,6 @@ dependencies = [
  "tape-import",
  "tape-playback",
  "tape-replication",
- "tape-store",
  "tempfile",
  "tokio",
 ]
@@ -6552,7 +6552,6 @@ dependencies = [
  "lofty",
  "tape-catalog",
  "tape-core",
- "tape-store",
  "tempfile",
  "tokio",
  "walkdir",
@@ -6590,19 +6589,6 @@ dependencies = [
  "tape-core",
  "tape-import",
  "tape-protocol",
- "tape-store",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "tape-store"
-version = "0.1.0"
-dependencies = [
- "libsql",
- "serde",
- "serde_json",
- "tape-core",
  "tempfile",
  "tokio",
 ]

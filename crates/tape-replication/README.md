@@ -13,7 +13,7 @@ Cette crate orchestre le transport et les échanges, mais ne décide pas de la s
 - `push` / `pull` bidirectionnels ;
 - téléchargement de blob à la demande ;
 - déduplication par `op_id` et rattrapage ;
-- persistance de l'état de pair dans `tape-store` ;
+- persistance de l'état de pair dans `tape-catalog` ;
 - serveur TCP JSON simple pour la phase 6 ;
 - découverte LAN via mDNS/DNS-SD pour les apps Tape qui acceptent un nouveau device ;
 - endpoint de pairing TCP court-vivant avec clé locale sur 6 caractères.

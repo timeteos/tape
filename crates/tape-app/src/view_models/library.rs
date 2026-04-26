@@ -2,12 +2,13 @@ use tape_core::TrackId;
 
 use crate::{
     AlbumData, AlbumDetailViewModel, ArtistData, ArtistDetailViewModel, EmptyLibraryViewModel,
-    LibraryHeaderViewModel, TrackData,
+    LibraryErrorViewModel, LibraryHeaderViewModel, TrackData,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LibraryData {
     Empty(EmptyLibraryViewModel),
+    Error(LibraryErrorViewModel),
     Track(TrackData),
     Album(AlbumData),
     AlbumDetail(AlbumDetailViewModel),

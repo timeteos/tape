@@ -1,16 +1,15 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tape_catalog::CatalogEngine;
+use tape_catalog::{Catalog, CatalogConfig};
 use tape_core::{DeviceId, NodeId, OpId, TagId, TrackId, TrackRegistration, TrackSource};
 use tape_import::import_path;
-use tape_store::{BlobStore, CatalogStore, InMemoryStore};
 use tempfile::tempdir;
 use tokio::net::TcpListener;
 
 use crate::discovery::pairing::{PairingIdentity, PairingServer, submit_pairing_code};
 use crate::{DiscoveredPeer, PairingCode};
-use crate::{Replicator, TcpJsonTransport, serve_tcp_listener};
+use crate::{PairedPeer, ReplicationManager, Replicator, TcpJsonTransport, serve_tcp_listener};
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -21,17 +20,40 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
+async fn test_catalog(device_id: &str) -> Arc<Catalog> {
+    let dir = tempdir().unwrap();
+    let catalog = Catalog::open(CatalogConfig {
+        db_path: dir.path().join("catalog.db"),
+        device_id: device_id.into(),
+        node_id: format!("{device_id}-node").into(),
+    })
+    .await
+    .unwrap();
+    std::mem::forget(dir);
+    Arc::new(catalog)
+}
+
+async fn has_blob(catalog: &Catalog, blob_id: &tape_core::BlobId) -> bool {
+    catalog
+        .blob_entry(blob_id)
+        .await
+        .unwrap()
+        .is_some_and(|entry| entry.status == tape_catalog::BlobCacheStatus::Present)
+}
+
 #[tokio::test]
 async fn pairing_server_accepts_matching_code() {
     let identity_a = PairingIdentity {
         node_id: NodeId::from("node-a"),
         device_id: DeviceId::from("device-a"),
         device_name: "Device A".to_owned(),
+        replication_port: 4242,
     };
     let identity_b = PairingIdentity {
         node_id: NodeId::from("node-b"),
         device_id: DeviceId::from("device-b"),
         device_name: "Device B".to_owned(),
+        replication_port: 5252,
     };
     let server = PairingServer::start(identity_a.clone()).await.unwrap();
     let peer = DiscoveredPeer {
@@ -47,6 +69,9 @@ async fn pairing_server_accepts_matching_code() {
     assert_eq!(paired.node_id, NodeId::from("node-a"));
     assert_eq!(paired.device_id, DeviceId::from("device-a"));
     assert_eq!(paired.device_name, "Device A");
+    assert_eq!(paired.pairing_address, server.address);
+    assert_eq!(paired.replication_address.port(), 4242);
+    assert!(paired.replication_address.ip().is_loopback());
 }
 
 #[tokio::test]
@@ -55,11 +80,13 @@ async fn pairing_server_rejects_wrong_code() {
         node_id: NodeId::from("node-a"),
         device_id: DeviceId::from("device-a"),
         device_name: "Device A".to_owned(),
+        replication_port: 4242,
     };
     let identity_b = PairingIdentity {
         node_id: NodeId::from("node-b"),
         device_id: DeviceId::from("device-b"),
         device_name: "Device B".to_owned(),
+        replication_port: 5252,
     };
     let server = PairingServer::start(identity_a.clone()).await.unwrap();
     let peer = DiscoveredPeer {
@@ -76,11 +103,79 @@ async fn pairing_server_rejects_wrong_code() {
 }
 
 #[tokio::test]
+async fn replication_manager_sync_metadata_transfers_operations() {
+    let catalog_a = test_catalog("desktop-a").await;
+    let catalog_b = test_catalog("desktop-b").await;
+    catalog_a
+        .register_track(TrackRegistration::minimal(
+            "track-a",
+            "blob-a",
+            "Track A",
+            "artist-a",
+            "Artist A",
+            TrackSource::Missing,
+        ))
+        .await
+        .unwrap();
+
+    let manager_a = ReplicationManager::with_identity("node-a", "device-a", "Device A").unwrap();
+    let manager_b = ReplicationManager::with_identity("node-b", "device-b", "Device B").unwrap();
+    let _server_a = manager_a
+        .start_replication_server(catalog_a.clone())
+        .await
+        .unwrap();
+    let server_b = manager_b
+        .start_replication_server(catalog_b.clone())
+        .await
+        .unwrap();
+
+    let summary = manager_a
+        .sync_metadata(
+            &catalog_a,
+            &PairedPeer {
+                node_id: NodeId::from("node-b"),
+                device_id: DeviceId::from("device-b"),
+                device_name: "Device B".to_owned(),
+                pairing_address: server_b.address,
+                replication_address: server_b.address,
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(summary.peer_node_id, NodeId::from("node-b"));
+    assert_eq!(summary.pushed_operations, 1);
+    assert_eq!(catalog_b.list_tracks().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn replication_manager_sync_metadata_reports_target_address_on_connect_failure() {
+    let catalog = test_catalog("desktop-a").await;
+    let manager = ReplicationManager::with_identity("node-a", "device-a", "Device A").unwrap();
+
+    let error = manager
+        .sync_metadata(
+            &catalog,
+            &PairedPeer {
+                node_id: NodeId::from("node-b"),
+                device_id: DeviceId::from("device-b"),
+                device_name: "Device B".to_owned(),
+                pairing_address: "127.0.0.1:9".parse().unwrap(),
+                replication_address: "127.0.0.1:9".parse().unwrap(),
+            },
+        )
+        .await
+        .unwrap_err();
+
+    assert!(error.message.contains("127.0.0.1:9"));
+}
+
+#[tokio::test]
 async fn sync_once_transfers_tracks_to_the_peer() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let catalog_a = Arc::new(CatalogEngine::new("desktop-a", InMemoryStore::default()));
-            let catalog_b = Arc::new(CatalogEngine::new("desktop-b", InMemoryStore::default()));
+            let catalog_a = test_catalog("desktop-a").await;
+            let catalog_b = test_catalog("desktop-b").await;
             catalog_a
                 .register_track(TrackRegistration::minimal(
                     "track-a",
@@ -110,7 +205,6 @@ async fn sync_once_transfers_tracks_to_the_peer() {
             );
 
             let peer_state = catalog_a
-                .store()
                 .read_replication_state(&NodeId::from("node-b"))
                 .await
                 .unwrap()
@@ -126,8 +220,8 @@ async fn sync_once_transfers_tracks_to_the_peer() {
 async fn sync_once_is_bidirectional() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let catalog_a = Arc::new(CatalogEngine::new("desktop-a", InMemoryStore::default()));
-            let catalog_b = Arc::new(CatalogEngine::new("desktop-b", InMemoryStore::default()));
+            let catalog_a = test_catalog("desktop-a").await;
+            let catalog_b = test_catalog("desktop-b").await;
 
             catalog_a
                 .register_track(TrackRegistration::minimal(
@@ -181,7 +275,6 @@ async fn sync_once_is_bidirectional() {
             assert_eq!(pulled_track.tags, vec![TagId::from("tag-shared")]);
 
             let peer_state_on_b = catalog_b
-                .store()
                 .read_replication_state(&NodeId::from("node-a"))
                 .await
                 .unwrap()
@@ -202,8 +295,8 @@ async fn tagged_blob_downloads_flow_between_a_and_b() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let tag_id = TagId::from("tag-to-download");
-            let catalog_a = Arc::new(CatalogEngine::new("device-a", InMemoryStore::default()));
-            let catalog_b = Arc::new(CatalogEngine::new("device-b", InMemoryStore::default()));
+            let catalog_a = test_catalog("device-a").await;
+            let catalog_b = test_catalog("device-b").await;
             let blob_root_a = tempdir().unwrap();
             let blob_root_b = tempdir().unwrap();
 
@@ -263,11 +356,11 @@ async fn tagged_blob_downloads_flow_between_a_and_b() {
             assert_eq!(summary_b.pulled_operations, 4);
             assert_eq!(catalog_b.list_tracks().await.unwrap().len(), 2);
             assert!(
-                !catalog_b
-                    .store()
-                    .has_blob(&catalog_b.track(&dive_on_a).await.unwrap().unwrap().blob_id,)
-                    .await
-                    .unwrap()
+                !has_blob(
+                    &catalog_b,
+                    &catalog_b.track(&dive_on_a).await.unwrap().unwrap().blob_id
+                )
+                .await
             );
 
             let download_b_summary = {
@@ -283,18 +376,14 @@ async fn tagged_blob_downloads_flow_between_a_and_b() {
             assert_eq!(download_b_summary.missing_remote_blobs, 0);
 
             let dive_on_b = catalog_b.track(&dive_on_a).await.unwrap().unwrap();
-            assert!(catalog_b.store().has_blob(&dive_on_b.blob_id).await.unwrap());
+            assert!(has_blob(&catalog_b, &dive_on_b.blob_id).await);
             let introduction_on_b = catalog_b
                 .track(&introduction_on_a)
                 .await
                 .unwrap()
                 .unwrap();
             assert!(
-                !catalog_b
-                    .store()
-                    .has_blob(&introduction_on_b.blob_id)
-                    .await
-                    .unwrap()
+                !has_blob(&catalog_b, &introduction_on_b.blob_id).await
             );
 
             catalog_b
@@ -332,11 +421,7 @@ async fn tagged_blob_downloads_flow_between_a_and_b() {
 
             let intro_on_a = catalog_a.track(&intro_on_b).await.unwrap().unwrap();
             assert!(
-                !catalog_a
-                    .store()
-                    .has_blob(&intro_on_a.blob_id)
-                    .await
-                    .unwrap()
+                !has_blob(&catalog_a, &intro_on_a.blob_id).await
             );
 
             let download_a_summary = {
@@ -350,7 +435,7 @@ async fn tagged_blob_downloads_flow_between_a_and_b() {
             assert_eq!(download_a_summary.downloaded_tracks, 1);
             assert_eq!(download_a_summary.already_present_tracks, 1);
             assert_eq!(download_a_summary.missing_remote_blobs, 0);
-            assert!(catalog_a.store().has_blob(&intro_on_a.blob_id).await.unwrap());
+            assert!(has_blob(&catalog_a, &intro_on_a.blob_id).await);
 
             server_a.abort();
             server_b.abort();

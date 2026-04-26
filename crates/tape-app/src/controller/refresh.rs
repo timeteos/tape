@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use tape_catalog::BlobCacheStatus;
 use tape_core::{AlbumId, Track, TrackId, TrackSource};
-use tape_store::{BlobCacheStatus, BlobStore};
 
 use crate::{
     AlbumViewModel, AppError, ArtistViewModel, LibraryGroupBy, TrackAvailability,
@@ -199,8 +199,7 @@ impl AppController {
         if let Some(blob_id) = &track.cover_art {
             let linked_cover_path = self
                 .catalog
-                .store()
-                .read_blob_entry(blob_id)
+                .blob_entry(blob_id)
                 .await?
                 .and_then(|entry| entry.local_path)
                 .filter(|path| path.exists());
@@ -223,8 +222,7 @@ impl AppController {
             | TrackSource::RemoteBlob { .. }
             | TrackSource::Missing => self
                 .catalog
-                .store()
-                .read_blob_entry(&track.blob_id)
+                .blob_entry(&track.blob_id)
                 .await?
                 .and_then(|entry| entry.local_path),
         };
@@ -287,7 +285,7 @@ impl AppController {
     }
 
     async fn track_availability(&self, track: &Track) -> Result<TrackAvailability, AppError> {
-        let blob_entry = self.catalog.store().read_blob_entry(&track.blob_id).await?;
+        let blob_entry = self.catalog.blob_entry(&track.blob_id).await?;
 
         if let Some(entry) = blob_entry {
             return Ok(match entry.status {

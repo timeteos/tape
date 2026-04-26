@@ -9,7 +9,6 @@ members = [
     "crates/tape-playback",
     "crates/tape-protocol",
     "crates/tape-replication",
-    "crates/tape-store",
     "crates/tape-ui",
 ]
 resolver = "3"

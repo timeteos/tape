@@ -6,9 +6,8 @@ use std::path::{Path, PathBuf};
 use lofty::prelude::{Accessor, AudioFile, TaggedFileExt};
 use lofty::read_from_path;
 use lofty::tag::ItemKey;
-use tape_catalog::{ApplyOutcome, CatalogEngine};
+use tape_catalog::{ApplyOutcome, BlobCacheEntry, BlobCacheStatus, Catalog};
 use tape_core::{AlbumId, ArtistId, BlobId, TrackId, TrackRegistration, TrackSource};
-use tape_store::{BlobCacheEntry, BlobCacheStatus, BlobStore, CatalogStore, StoreError};
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,13 +77,10 @@ impl fmt::Display for ImportError {
 
 impl std::error::Error for ImportError {}
 
-pub async fn import_path<Store>(
-    catalog: &CatalogEngine<Store>,
+pub async fn import_path(
+    catalog: &Catalog,
     path: impl AsRef<Path>,
-) -> Result<ImportSummary, ImportError>
-where
-    Store: CatalogStore + BlobStore,
-{
+) -> Result<ImportSummary, ImportError> {
     let root = path.as_ref();
     let scan_paths = collect_scan_paths(root)?;
     let mut summary = ImportSummary {
@@ -129,13 +125,10 @@ where
     Ok(summary)
 }
 
-async fn import_audio_file<Store>(
-    catalog: &CatalogEngine<Store>,
+async fn import_audio_file(
+    catalog: &Catalog,
     path: &Path,
-) -> Result<ImportItemOutcome, ImportError>
-where
-    Store: CatalogStore + BlobStore,
-{
+) -> Result<ImportItemOutcome, ImportError> {
     let path = canonicalize_path(path)?;
     let inspected = inspect_audio_file(&path)?;
     let existing_track = catalog
@@ -143,10 +136,9 @@ where
         .await
         .map_err(catalog_error)?;
     let existing_blob_entry = catalog
-        .store()
-        .read_blob_entry(&inspected.track.blob_id)
+        .blob_entry(&inspected.track.blob_id)
         .await
-        .map_err(store_error)?;
+        .map_err(catalog_error)?;
 
     let kind = if existing_track.is_none() {
         match catalog
@@ -156,14 +148,13 @@ where
         {
             ApplyOutcome::Applied => {
                 catalog
-                    .store()
-                    .upsert_blob_entry(&blob_entry_for_present_file(
+                    .upsert_blob_entry(blob_entry_for_present_file(
                         &inspected.track.blob_id,
                         &path,
                         inspected.size_bytes,
                     ))
                     .await
-                    .map_err(store_error)?;
+                    .map_err(catalog_error)?;
                 ImportOutcomeKind::ImportedTrack
             }
             ApplyOutcome::Duplicate => {
@@ -183,25 +174,21 @@ where
     })
 }
 
-async fn classify_existing_blob<Store>(
-    catalog: &CatalogEngine<Store>,
+async fn classify_existing_blob(
+    catalog: &Catalog,
     path: &Path,
     inspected: &InspectedAudioFile,
     existing_blob_entry: Option<BlobCacheEntry>,
-) -> Result<ImportOutcomeKind, ImportError>
-where
-    Store: CatalogStore + BlobStore,
-{
+) -> Result<ImportOutcomeKind, ImportError> {
     let Some(existing_blob_entry) = existing_blob_entry else {
         catalog
-            .store()
-            .upsert_blob_entry(&blob_entry_for_present_file(
+            .upsert_blob_entry(blob_entry_for_present_file(
                 &inspected.track.blob_id,
                 path,
                 inspected.size_bytes,
             ))
             .await
-            .map_err(store_error)?;
+            .map_err(catalog_error)?;
         return Ok(ImportOutcomeKind::RefreshedLocalPath);
     };
 
@@ -219,14 +206,13 @@ where
     }
 
     catalog
-        .store()
-        .upsert_blob_entry(&blob_entry_for_present_file(
+        .upsert_blob_entry(blob_entry_for_present_file(
             &inspected.track.blob_id,
             path,
             inspected.size_bytes,
         ))
         .await
-        .map_err(store_error)?;
+        .map_err(catalog_error)?;
     Ok(ImportOutcomeKind::RefreshedLocalPath)
 }
 
@@ -402,16 +388,11 @@ fn catalog_error(error: tape_catalog::CatalogError) -> ImportError {
     ImportError::new(format!("catalog error: {error:?}"))
 }
 
-fn store_error(error: StoreError) -> ImportError {
-    ImportError::new(format!("store error: {error}"))
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
 
     use super::*;
-    use tape_store::InMemoryStore;
     use tempfile::tempdir;
 
     fn workspace_root() -> PathBuf {
@@ -423,9 +404,21 @@ mod tests {
             .to_path_buf()
     }
 
+    async fn test_catalog() -> (Catalog, tempfile::TempDir) {
+        let dir = tempdir().unwrap();
+        let catalog = Catalog::open(tape_catalog::CatalogConfig {
+            db_path: dir.path().join("catalog.db"),
+            device_id: "desktop".into(),
+            node_id: "desktop-node".into(),
+        })
+        .await
+        .unwrap();
+        (catalog, dir)
+    }
+
     #[tokio::test]
     async fn imports_single_track_from_testdata() {
-        let catalog = CatalogEngine::new("desktop", InMemoryStore::default());
+        let (catalog, _dir) = test_catalog().await;
         let path = workspace_root().join("testdata/simple_track/Hyper-Ballad.flac");
 
         let summary = import_path(&catalog, &path).await.unwrap();
@@ -444,19 +437,14 @@ mod tests {
         assert_eq!(track.release_year, Some(1995));
         assert!(track.duration_seconds.is_some());
 
-        let blob = catalog
-            .store()
-            .read_blob_entry(&track.blob_id)
-            .await
-            .unwrap()
-            .unwrap();
+        let blob = catalog.blob_entry(&track.blob_id).await.unwrap().unwrap();
         assert_eq!(blob.status, BlobCacheStatus::Present);
         assert_eq!(blob.local_path, Some(path.canonicalize().unwrap()));
     }
 
     #[tokio::test]
     async fn recursive_import_ignores_non_audio_files() {
-        let catalog = CatalogEngine::new("desktop", InMemoryStore::default());
+        let (catalog, _dir) = test_catalog().await;
         let path =
             workspace_root().join("testdata/full_albums/LCD Soundsystem - This Is Happening");
 
@@ -484,7 +472,7 @@ mod tests {
         )
         .unwrap();
 
-        let catalog = CatalogEngine::new("desktop", InMemoryStore::default());
+        let (catalog, _catalog_dir) = test_catalog().await;
         let first = import_path(&catalog, directory.path()).await.unwrap();
         assert_eq!(first.imported_tracks, 1);
 
@@ -496,12 +484,7 @@ mod tests {
         assert_eq!(second.duplicate_paths, 0);
 
         let track = catalog.list_tracks().await.unwrap().pop().unwrap();
-        let blob = catalog
-            .store()
-            .read_blob_entry(&track.blob_id)
-            .await
-            .unwrap()
-            .unwrap();
+        let blob = catalog.blob_entry(&track.blob_id).await.unwrap().unwrap();
         assert_eq!(blob.local_path, Some(renamed.canonicalize().unwrap()));
     }
 
@@ -521,7 +504,7 @@ mod tests {
         )
         .unwrap();
 
-        let catalog = CatalogEngine::new("desktop", InMemoryStore::default());
+        let (catalog, _catalog_dir) = test_catalog().await;
         let summary = import_path(&catalog, directory.path()).await.unwrap();
 
         assert_eq!(summary.imported_tracks, 1);

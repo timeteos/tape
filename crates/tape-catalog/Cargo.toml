@@ -4,9 +4,11 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+libsql.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tape-core = { path = "../tape-core" }
 tape-playback = { path = "../tape-playback" }
-tape-store = { path = "../tape-store" }
 tokio.workspace = true
 
 [dev-dependencies]

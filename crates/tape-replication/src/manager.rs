@@ -1,14 +1,17 @@
-use std::marker::PhantomData;
+use std::io::ErrorKind;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
+use tape_catalog::Catalog;
 use tape_core::{DeviceId, NodeId, TrackId};
 use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
 
 use crate::discovery::pairing::{self, PairingIdentity};
 use crate::discovery::{MdnsAdvertisement, MdnsDiscovery, MdnsDiscoveryConfig, PairingServer};
 use crate::{
     BlobDownloadSummary, DiscoveredPeer, Discovery, PairedPeer, PairingCode, PairingSession,
-    ReplicationError, SyncSummary, TcpJsonTransport,
+    ReplicationError, Replicator, SyncSummary, TcpJsonTransport, serve_tcp_listener,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,15 +39,21 @@ impl Default for ReplicationManagerConfig {
     }
 }
 
-pub struct ReplicationManager<Store> {
+pub struct ReplicationManager {
     inner: Arc<ReplicationManagerInner>,
-    _store: PhantomData<fn() -> Store>,
 }
 
 struct ReplicationManagerInner {
-    identity: PairingIdentity,
+    local_node_id: NodeId,
+    device_id: DeviceId,
+    device_name: String,
     mdns: MdnsDiscovery,
+    replication_server: Mutex<Option<ReplicationServerState>>,
     pairing: Mutex<Option<ActivePairing>>,
+}
+
+struct ReplicationServerState {
+    port: u16,
 }
 
 struct ActivePairing {
@@ -52,22 +61,35 @@ struct ActivePairing {
     _advertisement: MdnsAdvertisement,
 }
 
-impl<Store> Clone for ReplicationManager<Store> {
-    fn clone(&self) -> Self {
-        Self {
-            inner: self.inner.clone(),
-            _store: PhantomData,
+pub struct ReplicationServerHandle {
+    pub address: SocketAddr,
+    pub port: u16,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl Drop for ReplicationServerHandle {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
         }
     }
 }
 
-impl<Store> Default for ReplicationManager<Store> {
+impl Clone for ReplicationManager {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+impl Default for ReplicationManager {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<Store> ReplicationManager<Store> {
+impl ReplicationManager {
     pub fn new() -> Self {
         Self::with_config(ReplicationManagerConfig::default())
             .expect("default replication manager config must be valid")
@@ -89,28 +111,61 @@ impl<Store> ReplicationManager<Store> {
     pub fn with_config(config: ReplicationManagerConfig) -> Result<Self, ReplicationError> {
         Ok(Self {
             inner: Arc::new(ReplicationManagerInner {
-                identity: PairingIdentity {
-                    node_id: config.local_node_id,
-                    device_id: config.device_id,
-                    device_name: config.device_name,
-                },
+                local_node_id: config.local_node_id,
+                device_id: config.device_id,
+                device_name: config.device_name,
                 mdns: MdnsDiscovery::new(config.mdns)?,
+                replication_server: Mutex::new(None),
                 pairing: Mutex::new(None),
             }),
-            _store: PhantomData,
         })
     }
 
     pub async fn discover_peers(&self) -> Result<Discovery, ReplicationError> {
-        self.inner.mdns.browse(self.inner.identity.node_id.clone())
+        self.inner.mdns.browse(self.inner.local_node_id.clone())
+    }
+
+    pub async fn start_replication_server(
+        &self,
+        catalog: Arc<Catalog>,
+    ) -> Result<ReplicationServerHandle, ReplicationError> {
+        let bound = bind_replication_listeners().await?;
+        let tasks = bound
+            .listeners
+            .into_iter()
+            .map(|listener| {
+                let catalog = catalog.clone();
+                let node_id = self.inner.local_node_id.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = serve_tcp_listener(listener, catalog, node_id).await {
+                        eprintln!("[tape-replication] replication server stopped: {error}");
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+
+        eprintln!(
+            "[tape-replication] replication server listening on port {} (ipv4={}, ipv6={})",
+            bound.port, bound.ipv4, bound.ipv6
+        );
+
+        *self.inner.replication_server.lock().await =
+            Some(ReplicationServerState { port: bound.port });
+
+        Ok(ReplicationServerHandle {
+            address: bound.loopback_address,
+            port: bound.port,
+            tasks,
+        })
     }
 
     pub async fn start_pairing_server(&self) -> Result<PairingSession, ReplicationError> {
-        let server = PairingServer::start(self.inner.identity.clone()).await?;
+        let identity = self.pairing_identity().await?;
+        let server = PairingServer::start(identity.clone()).await?;
         let advertisement = self
             .inner
             .mdns
-            .advertise_pairing(&self.inner.identity, server.address.port())?;
+            .advertise_pairing(&identity, server.address.port())?;
         let session = server.session.clone();
         *self.inner.pairing.lock().await = Some(ActivePairing {
             _server: server,
@@ -124,23 +179,46 @@ impl<Store> ReplicationManager<Store> {
         peer: DiscoveredPeer,
         code: PairingCode,
     ) -> Result<PairedPeer, ReplicationError> {
-        pairing::submit_pairing_code(peer, code, self.inner.identity.clone()).await
+        pairing::submit_pairing_code(peer, code, self.pairing_identity().await?).await
     }
 
     pub async fn probe_peer(
         &self,
         peer: &PairedPeer,
     ) -> Result<PeerReachability, ReplicationError> {
-        match TcpJsonTransport::connect(peer.address).await {
+        match TcpJsonTransport::connect(peer.replication_address).await {
             Ok(_) => Ok(PeerReachability::Available),
             Err(_) => Ok(PeerReachability::Offline),
         }
     }
 
-    pub async fn sync_metadata(&self, _peer: &PairedPeer) -> Result<SyncSummary, ReplicationError> {
-        Err(ReplicationError::new(
-            "metadata sync through ReplicationManager needs catalog wiring",
-        ))
+    pub async fn sync_metadata(
+        &self,
+        catalog: &Catalog,
+        peer: &PairedPeer,
+    ) -> Result<SyncSummary, ReplicationError> {
+        eprintln!(
+            "[tape-replication] metadata sync starting with peer {} at {}",
+            peer.node_id.0, peer.replication_address
+        );
+        let transport = TcpJsonTransport::connect(peer.replication_address)
+            .await
+            .map_err(|error| {
+                ReplicationError::new(format!(
+                    "metadata sync connect to {} failed: {}",
+                    peer.replication_address, error.message
+                ))
+            })?;
+        let mut replicator = Replicator::new(self.inner.local_node_id.clone(), transport);
+        let summary = replicator.sync_once(catalog).await?;
+        eprintln!(
+            "[tape-replication] metadata sync succeeded with peer {} pushed={} accepted={} pulled={}",
+            summary.peer_node_id.0,
+            summary.pushed_operations,
+            summary.accepted_operations,
+            summary.pulled_operations
+        );
+        Ok(summary)
     }
 
     pub async fn download_tracks(
@@ -152,4 +230,97 @@ impl<Store> ReplicationManager<Store> {
             "track download through ReplicationManager needs catalog/blob wiring",
         ))
     }
+
+    async fn pairing_identity(&self) -> Result<PairingIdentity, ReplicationError> {
+        let replication_port = self
+            .inner
+            .replication_server
+            .lock()
+            .await
+            .as_ref()
+            .map(|server| server.port)
+            .ok_or_else(|| {
+                ReplicationError::new(
+                    "replication server must be started before pairing can be advertised",
+                )
+            })?;
+
+        Ok(PairingIdentity {
+            node_id: self.inner.local_node_id.clone(),
+            device_id: self.inner.device_id.clone(),
+            device_name: self.inner.device_name.clone(),
+            replication_port,
+        })
+    }
+}
+
+struct BoundReplicationListeners {
+    listeners: Vec<tokio::net::TcpListener>,
+    port: u16,
+    ipv4: bool,
+    ipv6: bool,
+    loopback_address: SocketAddr,
+}
+
+async fn bind_replication_listeners() -> Result<BoundReplicationListeners, ReplicationError> {
+    let mut listeners = Vec::new();
+    let mut ipv4 = false;
+    let mut ipv6 = false;
+
+    match tokio::net::TcpListener::bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))).await {
+        Ok(listener) => {
+            let port = listener
+                .local_addr()
+                .map_err(|error| ReplicationError::new(format!("replication io error: {error}")))?
+                .port();
+            listeners.push(listener);
+            ipv6 = true;
+
+            match tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))
+                .await
+            {
+                Ok(listener) => {
+                    listeners.push(listener);
+                    ipv4 = true;
+                }
+                Err(error) if error.kind() == ErrorKind::AddrInUse => {
+                    ipv4 = true;
+                }
+                Err(error) => {
+                    eprintln!(
+                        "[tape-replication] replication IPv4 listener unavailable on port {port}: {error}"
+                    );
+                }
+            }
+
+            return Ok(BoundReplicationListeners {
+                listeners,
+                port,
+                ipv4,
+                ipv6,
+                loopback_address: SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
+            });
+        }
+        Err(error) => {
+            eprintln!("[tape-replication] replication IPv6 listener unavailable: {error}");
+        }
+    }
+
+    let listener = tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
+        .await
+        .map_err(|error| ReplicationError::new(format!("replication io error: {error}")))?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| ReplicationError::new(format!("replication io error: {error}")))?
+        .port();
+    listeners.push(listener);
+    ipv4 = true;
+
+    Ok(BoundReplicationListeners {
+        listeners,
+        port,
+        ipv4,
+        ipv6,
+        loopback_address: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+    })
 }
