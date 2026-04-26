@@ -165,6 +165,18 @@ impl AppController {
                 };
                 (result, DirtyViews::player())
             }
+            AppCommand::ImportPath(path) => {
+                let result = tape_import::import_path(&self.catalog, &path).await;
+                match result {
+                    Ok(_summary) => {
+                        let r1 = self.refresh_library_rows().await;
+                        let r2 = self.refresh_album_rows().await;
+                        let r3 = self.refresh_artist_rows().await;
+                        (r1.and(r2).and(r3), DirtyViews::library().with_status())
+                    }
+                    Err(error) => (Err(AppError::new(error.to_string())), DirtyViews::status()),
+                }
+            }
             AppCommand::RefreshLibrary => {
                 let r1 = self.refresh_library_rows().await;
                 let r2 = self.refresh_album_rows().await;

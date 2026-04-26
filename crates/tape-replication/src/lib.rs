@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -270,6 +270,75 @@ impl TcpJsonTransport {
         })
     }
 
+    pub async fn fetch_database(
+        &mut self,
+        destination: &std::path::Path,
+        on_progress: impl Fn(u64, u64),
+    ) -> Result<u64, ReplicationError> {
+        let request = ReplicationRequest::FetchDatabase;
+        let encoded = serde_json::to_string(&request)
+            .map_err(|error| ReplicationError::new(format!("serde error: {error}")))?;
+        self.writer
+            .write_all(encoded.as_bytes())
+            .await
+            .map_err(io_error)?;
+        self.writer.write_all(b"\n").await.map_err(io_error)?;
+        self.writer.flush().await.map_err(io_error)?;
+
+        let mut line = String::new();
+        let bytes = self.reader.read_line(&mut line).await.map_err(io_error)?;
+        if bytes == 0 {
+            return Err(ReplicationError::new(
+                "peer closed the connection before responding",
+            ));
+        }
+
+        let response: ReplicationResponse =
+            serde_json::from_str(line.trim_end()).map_err(|error| {
+                ReplicationError::new(format!("failed to decode peer response: {error}"))
+            })?;
+
+        let total_bytes = match response {
+            ReplicationResponse::DatabaseHeader { size_bytes } => size_bytes,
+            ReplicationResponse::Error { message } => return Err(ReplicationError::new(message)),
+            other => {
+                return Err(ReplicationError::new(format!(
+                    "unexpected response: {other:?}"
+                )));
+            }
+        };
+
+        if let Some(parent) = destination.parent() {
+            tokio::fs::create_dir_all(parent).await.map_err(io_error)?;
+        }
+
+        let mut file = tokio::fs::File::create(destination)
+            .await
+            .map_err(io_error)?;
+        let mut received: u64 = 0;
+        let mut buf = [0u8; 64 * 1024];
+
+        while received < total_bytes {
+            let to_read = std::cmp::min(buf.len() as u64, total_bytes - received) as usize;
+            let n = self
+                .reader
+                .read(&mut buf[..to_read])
+                .await
+                .map_err(io_error)?;
+            if n == 0 {
+                return Err(ReplicationError::new(
+                    "connection closed during database transfer",
+                ));
+            }
+            file.write_all(&buf[..n]).await.map_err(io_error)?;
+            received += n as u64;
+            on_progress(received, total_bytes);
+        }
+
+        file.flush().await.map_err(io_error)?;
+        Ok(total_bytes)
+    }
+
     async fn send_request(
         &mut self,
         request: ReplicationRequest,
@@ -407,6 +476,16 @@ impl ReplicationService {
                 .map_err(io_error)?;
             write_half.write_all(b"\n").await.map_err(io_error)?;
             write_half.flush().await.map_err(io_error)?;
+
+            if let ReplicationResponse::DatabaseHeader { size_bytes: _ } = &response {
+                let db_path = self.catalog.db_path().to_owned();
+                let mut file = tokio::fs::File::open(&db_path).await.map_err(io_error)?;
+                tokio::io::copy(&mut file, &mut write_half)
+                    .await
+                    .map_err(io_error)?;
+                write_half.flush().await.map_err(io_error)?;
+                return Ok(());
+            }
         }
     }
 
@@ -497,6 +576,13 @@ impl ReplicationService {
             ReplicationRequest::FetchBlob(request) => {
                 let payload = read_blob_payload(&self.catalog, &request.blob_id).await?;
                 Ok(ReplicationResponse::Blob(payload))
+            }
+            ReplicationRequest::FetchDatabase => {
+                let db_path = self.catalog.db_path();
+                let metadata = tokio::fs::metadata(db_path).await.map_err(io_error)?;
+                Ok(ReplicationResponse::DatabaseHeader {
+                    size_bytes: metadata.len(),
+                })
             }
         }
     }

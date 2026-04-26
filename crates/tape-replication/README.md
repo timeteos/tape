@@ -16,7 +16,8 @@ Cette crate orchestre le transport et les échanges, mais ne décide pas de la s
 - persistance de l'état de pair dans `tape-catalog` ;
 - serveur TCP JSON simple pour la phase 6 ;
 - découverte LAN via mDNS/DNS-SD pour les apps Tape qui acceptent un nouveau device ;
-- endpoint de pairing TCP court-vivant avec clé locale sur 6 caractères.
+- endpoint de pairing TCP court-vivant avec clé locale sur 6 caractères ;
+- transfert du fichier .db complet pour le bootstrap initial d'un nouvel appareil (FetchDatabase) ;
 
 Le protocole actuel est volontairement conservateur :
 - journal d'opérations comme source de vérité ;
@@ -36,6 +37,8 @@ Le protocole actuel est volontairement conservateur :
 - `Replicator`
 - `TcpJsonTransport`
 - `serve_tcp_listener`
+- `ReplicationManager::fetch_database` — télécharge le fichier .db du pair distant vers un chemin local avec callback de progression (bytes reçus / total)
+- `TcpJsonTransport::fetch_database` — implémentation bas niveau du transfert : envoi d'une requête `FetchDatabase`, réception d'un header JSON avec la taille, puis streaming des bytes bruts du fichier
 
 `ReplicationManager` est la frontière attendue par `tape-app` pour la découverte, le pairing, le probing, la sync metadata et les téléchargements explicites. La découverte mDNS et le pairing TCP sont câblés ; la sync metadata et les téléchargements passent encore par les primitives `Replicator`/`TcpJsonTransport` en attendant le wiring catalog/blob dans le manager.
 
@@ -62,7 +65,8 @@ TODO :
 - `ReplicationManager::discover_peers` browse le service mDNS `_tape._tcp.local.` ;
 - `ReplicationManager::start_pairing_server` génère une clé, expose un endpoint TCP local et annonce le service via mDNS ;
 - `ReplicationManager::submit_pairing_code` envoie la clé au peer découvert et reçoit l'identité du peer si elle est acceptée ;
-- la frontière manager ne lance pas encore automatiquement la sync metadata après pairing ;
+- le setup initial d'un nouvel appareil passe maintenant par un transfert direct du fichier .db du pair source, sans échange d'opérations ; le protocole envoie un header JSON avec la taille puis stream les bytes bruts du fichier ;
+- après pairing, le manager télécharge le .db du pair source et l'ingère dans le catalogue local via tape-catalog::ingest_database ;
 - `sync watch` reste basé sur polling.
 
 ## Dépendances

@@ -203,6 +203,8 @@ pub struct Track {
 pub struct CatalogSnapshot {
     pub tracks: Vec<Track>,
     pub tags: Vec<Tag>,
+    pub albums: Vec<Album>,
+    pub artists: Vec<Artist>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -425,6 +427,8 @@ impl CatalogState {
                 .map(TrackRecord::into_track)
                 .collect(),
             tags: self.tags.values().cloned().collect(),
+            albums: Vec::new(),
+            artists: Vec::new(),
         }
     }
 

@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tape_replication::{DiscoveredPeer, DiscoveryEvent, PairedPeer, PairingCode, SyncSummary};
+use tape_replication::{DiscoveredPeer, DiscoveryEvent, PairedPeer, PairingCode};
 
 use crate::{
     AllowConnectPhase, AppError, ConnectLibraryPhase, DiscoveredPeerViewModel, PeerId, PeerStatus,
@@ -163,14 +163,40 @@ impl AppController {
                     address: peer.replication_address.to_string(),
                 });
                 self.state.replication.connect.message =
-                    Some("Synchronizing metadata...".to_owned());
+                    Some("Downloading library database...".to_owned());
                 self.state.replication.last_error = None;
 
-                match self.replication.sync_metadata(&self.catalog, &peer).await {
-                    Ok(summary) => {
+                // Fetch the peer's database file to a temporary location,
+                // then ingest it into our (empty) catalog.
+                let temp_path = self.catalog.db_path().with_extension("incoming.db");
+                match self
+                    .replication
+                    .fetch_database(&peer, &temp_path, |_received, _total| {})
+                    .await
+                {
+                    Ok(size_bytes) => {
+                        eprintln!(
+                            "[tape-app] database downloaded from peer {} ({} bytes)",
+                            peer.node_id.0, size_bytes
+                        );
+                        self.state.replication.connect.message =
+                            Some("Importing library data...".to_owned());
+
+                        if let Err(error) = self.catalog.ingest_database(&temp_path).await {
+                            let message = format!("failed to ingest database: {error}");
+                            eprintln!("[tape-app] {message}");
+                            self.mark_peer_error(&peer, &message);
+                            self.fail_connect_library(message.clone());
+                            self.state.last_error = Some(message);
+                            let _ = tokio::fs::remove_file(&temp_path).await;
+                            return DirtyViews::replication().with_status();
+                        }
+
+                        let _ = tokio::fs::remove_file(&temp_path).await;
+
                         if let Err(error) = self.refresh_after_metadata_sync().await {
                             eprintln!(
-                                "[tape-app] refresh after metadata sync failed: {}",
+                                "[tape-app] refresh after database ingest failed: {}",
                                 error.message
                             );
                             self.mark_peer_error(&peer, &error.message);
@@ -179,12 +205,16 @@ impl AppController {
                             return DirtyViews::replication().with_status();
                         }
 
-                        self.mark_peer_available(&peer, &summary);
+                        self.state.replication.active_tasks.retain(|task| {
+                            task.kind != ReplicationTaskKind::SyncMetadata
+                                || task.state != ReplicationTaskState::Running
+                        });
+                        self.upsert_peer(&peer, PeerStatus::Available);
                         self.state.is_main_node = false;
                         self.state.replication.connect.phase = ConnectLibraryPhase::Connected;
                         self.state.replication.connect.message = Some(format!(
-                            "Library metadata synchronized. Pulled {} operations.",
-                            summary.pulled_operations
+                            "Library imported from peer ({} bytes).",
+                            size_bytes
                         ));
                         self.state.last_error = None;
                         return DirtyViews::replication()
@@ -195,9 +225,10 @@ impl AppController {
                     }
                     Err(error) => {
                         eprintln!(
-                            "[tape-app] metadata sync failed for peer {} at {}: {}",
+                            "[tape-app] database fetch failed for peer {} at {}: {}",
                             peer.node_id.0, peer.replication_address, error.message
                         );
+                        let _ = tokio::fs::remove_file(&temp_path).await;
                         self.mark_peer_error(&peer, &error.message);
                         self.fail_connect_library(error.message.clone());
                         self.state.last_error = Some(error.message);
@@ -314,34 +345,6 @@ impl AppController {
             Some(peer_id),
             Some("Synchronizing metadata".to_owned()),
         );
-    }
-
-    fn mark_peer_available(&mut self, peer: &PairedPeer, summary: &SyncSummary) {
-        let now = unix_time_ms();
-        let peer_id = peer_id_for(peer);
-        self.upsert_peer(peer, PeerStatus::Available);
-        if let Some(view) = self
-            .state
-            .replication
-            .peers
-            .iter_mut()
-            .find(|view| view.peer_id == peer_id)
-        {
-            view.last_sync_finished_at_unix_ms = Some(now);
-            view.last_error = None;
-        }
-
-        self.upsert_task(
-            "sync-metadata",
-            ReplicationTaskKind::SyncMetadata,
-            ReplicationTaskState::Completed,
-            Some(peer_id),
-            Some(format!(
-                "Metadata synchronized: pushed {}, pulled {}",
-                summary.pushed_operations, summary.pulled_operations
-            )),
-        );
-        self.state.replication.last_error = None;
     }
 
     fn mark_peer_error(&mut self, peer: &PairedPeer, message: &str) {

@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use libsql::{Builder, Connection, params_from_iter};
@@ -26,12 +27,14 @@ pub(crate) struct CatalogInner {
     pub(crate) device_id: DeviceId,
     pub(crate) node_id: NodeId,
     pub(crate) connection: Connection,
+    pub(crate) db_path: PathBuf,
     mutation_lock: Mutex<()>,
 }
 
 impl Catalog {
     pub async fn open(config: CatalogConfig) -> Result<Self, CatalogError> {
         create_parent_dir(&config.db_path)?;
+        let db_path = config.db_path.clone();
         let database = Builder::new_local(config.db_path).build().await?;
         let connection = database.connect()?;
         migration::migrate(&connection).await?;
@@ -41,6 +44,7 @@ impl Catalog {
                 device_id: config.device_id,
                 node_id: config.node_id,
                 connection,
+                db_path,
                 mutation_lock: Mutex::new(()),
             }),
         })
@@ -52,6 +56,10 @@ impl Catalog {
 
     pub fn node_id(&self) -> &NodeId {
         &self.inner.node_id
+    }
+
+    pub fn db_path(&self) -> &std::path::Path {
+        &self.inner.db_path
     }
 
     pub async fn tracks(&self, query: TrackQuery) -> Result<Vec<Track>, CatalogError> {
@@ -451,5 +459,124 @@ impl Catalog {
             }
         }
         Ok(live_adds)
+    }
+
+    /// Copies all projection tables (artists, albums, tags, tracks, track_tags)
+    /// from a source database file into this catalog. This is used for initial
+    /// device setup: the source device sends its .db file, and the new device
+    /// ingests it into its (empty) catalog.
+    ///
+    /// No operations are created — this only populates the projection tables.
+    pub async fn ingest_database(&self, source_path: &std::path::Path) -> Result<(), CatalogError> {
+        let source_db = Builder::new_local(source_path).build().await?;
+        let source = source_db.connect()?;
+
+        let _guard = self.inner.mutation_lock.lock().await;
+        let tx = self.inner.connection.transaction().await?;
+        let now = now_ms()?;
+
+        // -- artists --
+        {
+            let mut rows = source
+                .query("SELECT id, name, sort_name FROM artists", ())
+                .await?;
+            while let Some(row) = rows.next().await? {
+                let id: String = row.get(0)?;
+                let name: String = row.get(1)?;
+                let sort_name: String = row.get(2)?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO artists (id, name, sort_name, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    libsql::params![id, name, sort_name, now, now],
+                ).await?;
+            }
+        }
+
+        // -- albums --
+        {
+            let mut rows = source
+                .query(
+                    "SELECT id, title, artist_id, year, cover_art_blob_id FROM albums",
+                    (),
+                )
+                .await?;
+            while let Some(row) = rows.next().await? {
+                let id: String = row.get(0)?;
+                let title: String = row.get(1)?;
+                let artist_id: Option<String> = row.get(2)?;
+                let year: Option<i32> = row.get(3)?;
+                let cover_art: Option<String> = row.get(4)?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO albums (id, title, artist_id, year, cover_art_blob_id, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    libsql::params![id, title, artist_id, year, cover_art, now, now],
+                ).await?;
+            }
+        }
+
+        // -- tags --
+        {
+            let mut rows = source
+                .query("SELECT id, name, sort_by FROM tags", ())
+                .await?;
+            while let Some(row) = rows.next().await? {
+                let id: String = row.get(0)?;
+                let name: String = row.get(1)?;
+                let sort_by: String = row.get(2)?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO tags (id, name, sort_by, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    libsql::params![id, name, sort_by, now, now],
+                ).await?;
+            }
+        }
+
+        // -- tracks --
+        {
+            let mut rows = source
+                .query(
+                    "SELECT id, blob_id, file_path, title, artist_id, artist_name, album_id, album_title, track_number, disc_number, duration_seconds, release_year, cover_art_blob_id, source_kind, source_payload, listen_count, listening_seconds FROM tracks",
+                    (),
+                )
+                .await?;
+            while let Some(row) = rows.next().await? {
+                let id: String = row.get(0)?;
+                let blob_id: Option<String> = row.get(1)?;
+                let file_path: Option<String> = row.get(2)?;
+                let title: String = row.get(3)?;
+                let artist_id: Option<String> = row.get(4)?;
+                let artist_name: String = row.get(5)?;
+                let album_id: Option<String> = row.get(6)?;
+                let album_title: Option<String> = row.get(7)?;
+                let track_number: Option<i64> = row.get(8)?;
+                let disc_number: Option<i64> = row.get(9)?;
+                let duration_seconds: Option<i64> = row.get(10)?;
+                let release_year: Option<i32> = row.get(11)?;
+                let cover_art: Option<String> = row.get(12)?;
+                let source_kind: String = row.get(13)?;
+                let source_payload: Option<String> = row.get(14)?;
+                let listen_count: i64 = row.get(15)?;
+                let listening_seconds: i64 = row.get(16)?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO tracks (id, blob_id, file_path, title, artist_id, artist_name, album_id, album_title, track_number, disc_number, duration_seconds, release_year, cover_art_blob_id, source_kind, source_payload, listen_count, listening_seconds, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                    libsql::params![id, blob_id, file_path, title, artist_id, artist_name, album_id, album_title, track_number, disc_number, duration_seconds, release_year, cover_art, source_kind, source_payload, listen_count, listening_seconds, now, now],
+                ).await?;
+            }
+        }
+
+        // -- track_tags --
+        {
+            let mut rows = source
+                .query("SELECT track_id, tag_id FROM track_tags", ())
+                .await?;
+            while let Some(row) = rows.next().await? {
+                let track_id: String = row.get(0)?;
+                let tag_id: String = row.get(1)?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO track_tags (track_id, tag_id, created_at_ms) VALUES (?1, ?2, ?3)",
+                    libsql::params![track_id, tag_id, now],
+                ).await?;
+            }
+        }
+
+        tx.commit().await?;
+        Ok(())
     }
 }

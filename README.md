@@ -190,7 +190,8 @@ La réplication n'intervient qu'entre appareils.
 Elle synchronise :
 - le journal d'opérations ;
 - l'état de convergence ;
-- les demandes et statuts de transfert.
+- les demandes et statuts de transfert ;
+- le fichier .db complet pour le setup initial d'un nouvel appareil.
 
 Elle ne sert pas d'interface locale entre la UI et le catalog node.
 
@@ -220,19 +221,23 @@ Le protocole actuel est volontairement simple. À terme, la couche devra probabl
 
 # ui
 
-- the onboarding should be cleaner : no box, simply text
-- when a modal is open, corners goes back to squared and not rounded
-- when a modal is open, we still click through it
-
+- ❌ the onboarding should be cleaner : no box, simply text
+- ❌ when a modal is open, corners goes back to squared and not rounded
+- ❌ when a modal is open, we still click through it
+- ❌ add a download button and status
+- ❌ make all text fields selectable
 
 ## app
 
 - ✅ tracklist
+- ✅ import media modal
+- ✅ make the import process report on its progress (static progress bar, auto-close on completion)
+- ❌ benchmark some data view (how fast can I display tracks)
 - ❌ tags (new tag, add tag to track, etc)
-- ❌ import media modal
-- ❌ looks
 - ❌ media control button support
+- ❌ connection status is not implemented (it should show if the main node is available for sync/download)
 - ❌ search (using SQLite fulltext search)
 - ❌ build binaries in CI
 - ❌ install script
 - ❌ casting support (AirPlay, ChromeCast)
+- ✅ initial device setup via database file transfer (pairing + .db download + ingest)

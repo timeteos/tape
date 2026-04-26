@@ -204,7 +204,7 @@ async fn upsert_album_from_track(
     Ok(())
 }
 
-fn source_to_row(source: &TrackSource) -> Result<(&'static str, String), CatalogError> {
+pub(crate) fn source_to_row(source: &TrackSource) -> Result<(&'static str, String), CatalogError> {
     let kind = match source {
         TrackSource::LocalFile { .. } => "local_file",
         TrackSource::CachedBlob { .. } => "cached_blob",

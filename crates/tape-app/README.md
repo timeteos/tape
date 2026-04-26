@@ -36,6 +36,7 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 - elle expose déjà les commandes applicatives de première tranche pour connecter une bibliothèque existante : démarrer/arrêter la découverte et soumettre une clé de pairing ;
 - elle garde la découverte active dans une tâche contrôleur et transforme les événements `PeerFound` / `PeerLost` de `tape-replication` en `ReplicationViewModel` ;
 - elle publie `LibraryInfoViewModel` pour le header et le modal d'information : nom, rôle main-node, taille locale, chemin DB et chemin fichiers ;
+- le setup initial d'un nouvel appareil (via pairing) déclenche maintenant le téléchargement du fichier .db du pair source, suivi de l'ingestion dans le catalogue local, au lieu d'un échange d'opérations ;
 - elle expose aussi les commandes applicatives prévues pour autoriser un nouveau device, synchroniser la metadata, télécharger des pistes distantes et rafraîchir l'état des pairs ; la découverte/pairing sont câblés, mais sync/download/status restent à relier au store/catalog côté manager ;
 - l'état de connexion/pairing vit dans `ReplicationViewModel`, pas dans `LibraryViewModel` ni dans `tape-ui` ;
 - elle continue de sonder player et catalogue en arrière-plan, mais ce polling a quitté `tape-ui` ;
@@ -97,6 +98,7 @@ Interface actuelle concrète :
 - `AppShell::download_tracks_with_tag`
 - `AppShell::refresh_peer_status`
 - `AppShell::refresh_all_peer_statuses`
+- `AppShell::import_path`
 - `AppViewModel`
 - `LibraryViewModel`
 - `LibraryData`
@@ -166,4 +168,4 @@ Dette technique actuelle :
 - la tracklist applicative n'est pas encore persistée ni synchronisée avec des futures vues `repeat`/`shuffle` plus riches ;
 - la projection tracklist re-résout encore le scope depuis le catalogue à chaque rafraîchissement utile ;
 - l'avance automatique au morceau suivant dépend encore du flux d'événements player actuel, pas d'une machine d'état dédiée.
-- la découverte réseau réelle est câblée via mDNS, mais le succès de pairing ne déclenche pas encore automatiquement la persistence du peer ni la sync metadata initiale.
+- la découverte réseau réelle est câblée via mDNS ; le succès de pairing déclenche maintenant le téléchargement et l'ingestion du .db distant, mais la persistance du peer reste à affiner.

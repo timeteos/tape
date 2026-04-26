@@ -221,6 +221,20 @@ impl ReplicationManager {
         Ok(summary)
     }
 
+    pub async fn fetch_database(
+        &self,
+        peer: &PairedPeer,
+        destination: &std::path::Path,
+        on_progress: impl Fn(u64, u64),
+    ) -> Result<u64, ReplicationError> {
+        eprintln!(
+            "[tape-replication] fetching database from peer {} at {}",
+            peer.node_id.0, peer.replication_address
+        );
+        let mut transport = TcpJsonTransport::connect(peer.replication_address).await?;
+        transport.fetch_database(destination, on_progress).await
+    }
+
     pub async fn download_tracks(
         &self,
         _peer: &PairedPeer,

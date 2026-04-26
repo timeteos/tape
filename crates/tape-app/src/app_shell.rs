@@ -81,6 +81,7 @@ pub(crate) enum AppCommand {
     Seek(u64),
     Skip,
     RestartCurrentTrack,
+    ImportPath(std::path::PathBuf),
     RefreshLibrary,
     StartLibraryDiscovery,
     StopLibraryDiscovery,
@@ -381,6 +382,10 @@ impl AppShell {
 
     pub fn restart_current_track(&self) -> Result<(), AppError> {
         self.send(AppCommand::RestartCurrentTrack)
+    }
+
+    pub fn import_path(&self, path: std::path::PathBuf) -> Result<(), AppError> {
+        self.send(AppCommand::ImportPath(path))
     }
 
     pub fn refresh_library(&self) -> Result<(), AppError> {

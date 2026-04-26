@@ -62,6 +62,7 @@ pub enum ReplicationRequest {
     PushOperations(PushOperations),
     PullOperations(PullOperations),
     FetchBlob(FetchBlob),
+    FetchDatabase,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,5 +71,6 @@ pub enum ReplicationResponse {
     PushOperationsAck(PushOperationsAck),
     PullOperations(PullOperationsResponse),
     Blob(BlobPayload),
+    DatabaseHeader { size_bytes: u64 },
     Error { message: String },
 }

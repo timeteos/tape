@@ -8,6 +8,7 @@ lofty.workspace = true
 rand.workspace = true
 tape-catalog = { path = "../tape-catalog" }
 tape-core = { path = "../tape-core" }
+tape-import = { path = "../tape-import" }
 tape-playback = { path = "../tape-playback" }
 tape-replication = { path = "../tape-replication" }
 tokio.workspace = true

@@ -16,7 +16,8 @@ Il constitue la frontière entre :
 - requêtes de recherche et de navigation ;
 - logique de tags et de merge ;
 - projection locale pour le player ;
-- prise en compte de la présence locale d'un blob dans les tables du catalogue.
+- prise en compte de la présence locale d'un blob dans les tables du catalogue ;
+- ingestion d'une base distante pour le setup initial d'un nouvel appareil (ingest_database) ;
 
 Concrètement, cette crate doit rester proche d'un "service applicatif du catalogue", pas d'un "ORM", pas d'un "transport", et pas d'une "UI model layer".
 
@@ -26,7 +27,9 @@ Concrètement, cette crate doit rester proche d'un "service applicatif du catalo
 - API async orientée opérations et requêtes
 - méthodes de commande locales : `register_track(TrackRegistration)`, `register_tag`, `add_tag_to_track`, `remove_tag_from_track`, `record_listen`, etc.
 - lecture : `tracks`, `search_tracks`, `tracks_with_tag`, `track`, `tag`, `playback_view`
+- accès : `db_path` — accès au chemin du fichier de base de données local
 - intégration player : `resolved_playback_track` + implémentation de `PlaybackCatalog`
+- bootstrap : `ingest_database(source_path)` — copie toutes les tables de projection (artists, albums, tags, tracks, track_tags) depuis un fichier `.db` source dans le catalogue courant, sans créer d'opérations. Utilisé pour le bootstrap initial d'un nouvel appareil.
 
 Style d'interface visé :
 - commandes explicites en entrée ;
@@ -70,6 +73,7 @@ Il ne doit pas absorber :
 - Exposer une vraie politique de sélection locale "tracks to download" sans faire dépendre le modèle métier d'un appareil précis.
 - Préparer les hooks nécessaires à l'enrichissement automatique sans écraser silencieusement les éditions manuelles.
 - Exposer l'état utile aux autres couches pour remplacer progressivement les conventions temporaires du CLI, notamment autour du téléchargement et du suivi de réplication.
+- La méthode ingest_database permet maintenant le bootstrap initial d'un nouvel appareil par transfert direct du fichier .db, sans passer par le journal d'opérations.
 - Garder séparés le modèle synchronisé et les préoccupations locales de wakeup/transport : le catalogue doit savoir quoi synchroniser, pas comment réveiller un pair.
 
 ## Ne doit pas faire

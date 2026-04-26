@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, Context, CursorStyle, FocusHandle, Focusable, HitboxBehavior, KeyDownEvent,
@@ -80,6 +82,8 @@ pub(crate) struct TapeRoot {
     pub(crate) is_tracklist_panel_open: bool,
     pub(crate) shuffle_enabled: bool,
 
+    pub(crate) import_state: ImportState,
+
     pub(crate) progress_interaction: ProgressInteractionState,
     pub(crate) progress_bar_bounds: Option<Bounds<Pixels>>,
     pub(crate) local_error: Option<String>,
@@ -91,6 +95,24 @@ pub(crate) struct TapeRoot {
 pub(crate) enum LibrarySetupModal {
     ImportMusic,
     ConnectLibrary,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum ImportState {
+    /// Waiting for the user to pick a path.
+    Idle,
+    /// The system file picker is open.
+    PickingPath,
+    /// Scanning the selected path to build a preview.
+    Scanning { path: PathBuf },
+    /// Preview of what will be imported.
+    Preview {
+        path: PathBuf,
+        audio_files: usize,
+        ignored_files: usize,
+    },
+    /// Import is running.
+    Importing { path: PathBuf },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -130,6 +152,7 @@ impl TapeRoot {
             is_filter_panel_open: false,
             is_tracklist_panel_open: false,
             shuffle_enabled: false,
+            import_state: ImportState::Idle,
             progress_interaction: ProgressInteractionState::Idle,
             progress_bar_bounds: None,
             local_error: None,
@@ -165,6 +188,15 @@ impl TapeRoot {
                 let _ = this.update(cx, |this, cx| {
                     this.library_view = next_view;
                     this.local_error = None;
+
+                    // If an import was in progress, close the modal now that
+                    // the library has been refreshed by the controller.
+                    if matches!(this.import_state, ImportState::Importing { .. }) {
+                        this.import_state = ImportState::Idle;
+                        this.library_setup_modal = None;
+                        this.connect_library_key.clear();
+                    }
+
                     cx.notify();
                 });
             }

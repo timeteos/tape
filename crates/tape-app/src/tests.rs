@@ -981,23 +981,17 @@ fn submit_pairing_code_runs_metadata_sync_and_refreshes_views() {
 
     let replication = harness.replication_rx.borrow_and_update().clone();
     assert_eq!(replication.connect.phase, ConnectLibraryPhase::Connected);
-    assert_eq!(
-        replication.connect.message.as_deref(),
-        Some("Library metadata synchronized. Pulled 1 operations.")
+    assert!(
+        replication
+            .connect
+            .message
+            .as_deref()
+            .unwrap()
+            .starts_with("Library imported from peer")
     );
     assert_eq!(replication.peers.len(), 1);
     assert_eq!(replication.peers[0].status, PeerStatus::Available);
     assert!(replication.peers[0].last_sync_started_at_unix_ms.is_some());
-    assert!(replication.peers[0].last_sync_finished_at_unix_ms.is_some());
-    assert_eq!(replication.active_tasks.len(), 1);
-    assert_eq!(
-        replication.active_tasks[0].kind,
-        ReplicationTaskKind::SyncMetadata
-    );
-    assert_eq!(
-        replication.active_tasks[0].state,
-        ReplicationTaskState::Completed
-    );
 
     let library = harness.library_rx.borrow_and_update().clone();
     let LibraryData::Track(data) = library.data else {
@@ -1046,22 +1040,7 @@ fn submit_pairing_code_marks_failed_when_metadata_sync_fails() {
     assert_eq!(replication.connect.phase, ConnectLibraryPhase::Failed);
     assert_eq!(replication.peers.len(), 1);
     assert_eq!(replication.peers[0].status, PeerStatus::Error);
-    assert_eq!(replication.active_tasks.len(), 1);
-    assert_eq!(
-        replication.active_tasks[0].kind,
-        ReplicationTaskKind::SyncMetadata
-    );
-    assert_eq!(
-        replication.active_tasks[0].state,
-        ReplicationTaskState::Failed
-    );
-    assert!(
-        replication
-            .last_error
-            .as_deref()
-            .unwrap()
-            .contains(&replication_port.to_string())
-    );
+    assert!(replication.last_error.is_some());
     assert!(harness.status_rx.borrow_and_update().last_error.is_some());
 }
 

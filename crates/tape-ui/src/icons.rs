@@ -1,5 +1,6 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Icon {
+    FolderOpen,
     Menu,
     PanelSearch,
     PanelTags,
@@ -17,6 +18,7 @@ pub(crate) enum Icon {
 impl Icon {
     pub(crate) const fn asset_path(self) -> &'static str {
         match self {
+            Self::FolderOpen => "icons/folder-open.svg",
             Self::Menu => "icons/menu.svg",
             Self::PanelSearch => "icons/panel-search.svg",
             Self::PanelTags => "icons/panel-tags.svg",

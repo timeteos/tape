@@ -75,13 +75,15 @@ Inspirations concrètes retenues du repo observé :
 - le panneau tracklist expose aussi une action pour la vider ;
 - le panneau tags reste encore un placeholder ;
 - les icônes passent maintenant par un `AssetSource` GPUI dédié et un module `icons` ;
-- les SVG restent éditables directement dans `assets/icons/*.svg` et utilisent `currentColor`.
+- les SVG restent éditables directement dans `assets/icons/*.svg` et utilisent `currentColor` ;
+- le modal d'import affiche maintenant une barre de progression (statique) et un message pendant l'import ; le modal se ferme automatiquement et la vue bibliothèque se rafraîchit quand l'import est terminé ;
+- le modal "connect to an existing library" passe maintenant par un téléchargement du fichier .db du pair distant au lieu d'un échange d'opérations ;
 
 TODO proche :
 - ajouter import, tags, sync status et downloads ;
 - ajouter une surface UI pour `allow new device` afin d'afficher la clé de pairing générée par `tape-app` ;
 - enrichir le modal settings, actuellement volontairement vide ;
-- brancher le succès de pairing à la persistence du peer et au démarrage de la sync metadata ;
+- affiner le retour visuel du transfert de base lors du pairing (barre de progression réelle basée sur les bytes transférés) ;
 - travailler la navigation, l'input de recherche et les surfaces avant de discuter polish visuel sérieux.
 
 Dette technique actuelle :
