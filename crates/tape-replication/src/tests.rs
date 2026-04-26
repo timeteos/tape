@@ -26,6 +26,8 @@ async fn test_catalog(device_id: &str) -> Arc<Catalog> {
         db_path: dir.path().join("catalog.db"),
         device_id: device_id.into(),
         node_id: format!("{device_id}-node").into(),
+        device_name: "Test Device".to_owned(),
+        library_name: "Test Library".to_owned(),
     })
     .await
     .unwrap();

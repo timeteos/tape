@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use tape_catalog::KnownPeer;
 use tape_replication::{DiscoveredPeer, DiscoveryEvent, PairedPeer, PairingCode};
 
 use crate::{
@@ -11,7 +12,83 @@ use crate::{
 use super::{AppController, DirtyViews, ReplicationControllerEvent};
 
 impl AppController {
+    pub(crate) async fn restore_known_peers_from_catalog(&mut self) -> Result<(), AppError> {
+        let library_info = self.catalog.library_info().await?;
+        self.state.is_main_node = library_info.main_node_id == self.catalog.node_id().clone();
+        self.library_name = library_info.library_name;
+        self.state.paired_peers.clear();
+        self.state.replication.peers.clear();
+
+        for peer in self.catalog.known_peers().await? {
+            self.restore_known_peer_from_catalog(peer);
+        }
+
+        Ok(())
+    }
+
+    fn restore_known_peer_from_catalog(&mut self, peer: KnownPeer) {
+        let peer_id = PeerId::from(peer.node_id.0.clone());
+        let replication_address = peer
+            .last_replication_address
+            .as_deref()
+            .and_then(|address| address.parse::<SocketAddr>().ok());
+
+        if let Some(replication_address) = replication_address {
+            let pairing_address = peer
+                .last_pairing_address
+                .as_deref()
+                .and_then(|address| address.parse::<SocketAddr>().ok())
+                .unwrap_or(replication_address);
+
+            let paired_peer = PairedPeer {
+                node_id: peer.node_id.clone(),
+                device_id: peer.device_id.clone(),
+                device_name: peer.last_device_name.clone(),
+                pairing_address,
+                replication_address,
+            };
+
+            self.state
+                .paired_peers
+                .insert(peer_id.clone(), paired_peer.clone());
+            self.upsert_peer(&paired_peer, PeerStatus::Offline);
+        } else if !self
+            .state
+            .replication
+            .peers
+            .iter()
+            .any(|view| view.peer_id == peer_id)
+        {
+            self.state.replication.peers.push(crate::PeerViewModel {
+                peer_id: peer_id.clone(),
+                node_id: peer.node_id.clone(),
+                device_name: peer.last_device_name.clone(),
+                status: PeerStatus::Offline,
+                last_seen_unix_ms: peer.last_seen_at_ms,
+                last_sync_started_at_unix_ms: None,
+                last_sync_finished_at_unix_ms: peer.last_reachable_at_ms,
+                last_error: peer.last_error.clone(),
+            });
+        }
+
+        if let Some(view) = self
+            .state
+            .replication
+            .peers
+            .iter_mut()
+            .find(|view| view.peer_id == peer_id)
+        {
+            view.node_id = peer.node_id;
+            view.device_name = peer.last_device_name;
+            view.status = PeerStatus::Offline;
+            view.last_seen_unix_ms = peer.last_seen_at_ms;
+            view.last_sync_finished_at_unix_ms = peer.last_reachable_at_ms;
+            view.last_error = peer.last_error;
+        }
+    }
+
     pub(crate) async fn start_library_discovery(&mut self) -> Result<(), AppError> {
+        self.restore_known_peers_from_catalog().await?;
         eprintln!("[tape-app] starting library discovery");
         self.stop_library_discovery_task();
         let mut discovery = self.replication.discover_peers().await?;
@@ -286,6 +363,31 @@ impl AppController {
 
                         let _ = tokio::fs::remove_file(&temp_path).await;
 
+                        let now = unix_time_ms();
+                        if let Err(error) = self
+                            .catalog
+                            .upsert_known_peer(&KnownPeer {
+                                node_id: peer.node_id.clone(),
+                                device_id: peer.device_id.clone(),
+                                last_device_name: peer.device_name.clone(),
+                                last_replication_address: Some(
+                                    peer.replication_address.to_string(),
+                                ),
+                                last_pairing_address: Some(peer.pairing_address.to_string()),
+                                last_seen_at_ms: Some(now),
+                                last_reachable_at_ms: Some(now),
+                                last_error: None,
+                            })
+                            .await
+                        {
+                            let message = format!("failed to persist main node peer: {error}");
+                            eprintln!("[tape-app] {message}");
+                            self.mark_peer_error(&peer, &message);
+                            self.fail_connect_library(message.clone());
+                            self.state.last_error = Some(message);
+                            return DirtyViews::replication().with_status();
+                        }
+
                         if let Err(error) = self.refresh_after_metadata_sync().await {
                             eprintln!(
                                 "[tape-app] refresh after database ingest failed: {}",
@@ -302,7 +404,22 @@ impl AppController {
                                 || task.state != ReplicationTaskState::Running
                         });
                         self.upsert_peer(&peer, PeerStatus::Available);
-                        self.state.is_main_node = false;
+                        match self.catalog.library_info().await {
+                            Ok(library_info) => {
+                                self.state.is_main_node =
+                                    library_info.main_node_id == self.catalog.node_id().clone();
+                                self.library_name = library_info.library_name;
+                            }
+                            Err(error) => {
+                                let message =
+                                    format!("failed to read imported library identity: {error}");
+                                eprintln!("[tape-app] {message}");
+                                self.mark_peer_error(&peer, &message);
+                                self.fail_connect_library(message.clone());
+                                self.state.last_error = Some(message);
+                                return DirtyViews::replication().with_status();
+                            }
+                        }
                         self.state.replication.connect.phase = ConnectLibraryPhase::Connected;
                         self.state.replication.connect.message = Some(format!(
                             "Library imported from peer ({} bytes).",

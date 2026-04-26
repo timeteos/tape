@@ -72,27 +72,29 @@ impl TapeRoot {
             self.render_library_info_row("Files path", info.files_path.display().to_string()),
         ];
 
-        rows.push(
-            div()
-                .mt_2()
-                .border_t_1()
-                .border_color(t.border)
-                .pt_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(Self::header_button(
-                    "add-new-device",
-                    "Add new device",
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.start_add_device_pairing();
-                        cx.notify();
-                    }),
-                ))
-                .child(self.render_pairing_code_state())
-                .into_any_element(),
-        );
+        if info.is_main_node {
+            rows.push(
+                div()
+                    .mt_2()
+                    .border_t_1()
+                    .border_color(t.border)
+                    .pt_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(Self::header_button(
+                        "add-new-device",
+                        "Add new device",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.start_add_device_pairing();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.render_pairing_code_state())
+                    .into_any_element(),
+            );
+        }
 
         self.render_header_modal(
             "library-info-modal",

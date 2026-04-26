@@ -49,6 +49,8 @@ impl TestControllerHarness {
                     db_path: db_path.clone(),
                     device_id: DeviceId::from("test-device"),
                     node_id: "test-node".into(),
+                    device_name: "Test Device".to_owned(),
+                    library_name: "Test Library".to_owned(),
                 }))
                 .unwrap(),
         );
@@ -224,6 +226,8 @@ fn spawn_remote_peer_with_track(
                 db_path: catalog_dir.path().join("remote.db"),
                 device_id: "remote-device".into(),
                 node_id: "remote-node".into(),
+                device_name: "Remote Test Device".to_owned(),
+                library_name: "Remote Test Library".to_owned(),
             })
             .await
             .unwrap(),

@@ -8,9 +8,9 @@ use gpui::{
     SharedString, Tiling, Window, canvas, div, point, px, relative, transparent_black,
 };
 use tape_app::{
-    AppShell, LibraryData, LibraryGroupBy, LibraryInfoViewModel, LibraryViewModel, PlayerViewModel,
-    ReplicationViewModel, SearchBarViewModel, StatusViewModel, TagsViewModel, TrackSortAttribute,
-    TracklistViewModel,
+    AppShell, LibraryData, LibraryGroupBy, LibraryInfoViewModel, LibraryViewModel, PeerStatus,
+    PlayerViewModel, ReplicationViewModel, SearchBarViewModel, StatusViewModel, TagsViewModel,
+    TrackAvailability, TrackSortAttribute, TracklistViewModel,
 };
 
 use crate::components::scrollbar::{ScrollbarDrag, new_scrollbar_drag};
@@ -78,6 +78,7 @@ pub(crate) struct TapeRoot {
     pub(crate) is_settings_modal_open: bool,
     pub(crate) is_library_info_modal_open: bool,
     pub(crate) library_setup_modal: Option<LibrarySetupModal>,
+    pub(crate) download_prompt: Option<DownloadPrompt>,
     pub(crate) connect_library_key: String,
     pub(crate) is_filter_panel_open: bool,
     pub(crate) is_tracklist_panel_open: bool,
@@ -96,6 +97,17 @@ pub(crate) struct TapeRoot {
 pub(crate) enum LibrarySetupModal {
     ImportMusic,
     ConnectLibrary,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum DownloadPrompt {
+    MainNodeUnavailable {
+        track_title: String,
+    },
+    ConfirmDownload {
+        track_id: tape_core::TrackId,
+        track_title: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -149,6 +161,7 @@ impl TapeRoot {
             is_settings_modal_open: false,
             is_library_info_modal_open: false,
             library_setup_modal: None,
+            download_prompt: None,
             connect_library_key: String::new(),
             is_filter_panel_open: false,
             is_tracklist_panel_open: false,
@@ -314,12 +327,191 @@ impl TapeRoot {
     }
 
     pub(crate) fn activate_track_from_view(&mut self, track_id: impl Into<tape_core::TrackId>) {
+        let track_id = track_id.into();
+
+        if let Some((track_title, availability)) = self.track_download_prompt_data(&track_id) {
+            if availability.can_start_download() {
+                self.download_prompt = Some(if self.main_node_available_for_download() {
+                    DownloadPrompt::ConfirmDownload {
+                        track_id,
+                        track_title,
+                    }
+                } else {
+                    DownloadPrompt::MainNodeUnavailable { track_title }
+                });
+                return;
+            }
+        }
+
         if let Err(error) = self
             .app_shell
-            .activate_track_from_view(track_id.into(), self.shuffle_enabled)
+            .activate_track_from_view(track_id, self.shuffle_enabled)
         {
             self.local_error = Some(error.message);
         }
+    }
+
+    fn main_node_available_for_download(&self) -> bool {
+        !self.library_info_view.is_main_node
+            && self
+                .replication_view
+                .peers
+                .iter()
+                .any(|peer| peer.status == PeerStatus::Available)
+    }
+
+    fn track_download_prompt_data(
+        &self,
+        track_id: &tape_core::TrackId,
+    ) -> Option<(String, TrackAvailability)> {
+        match &self.library_view.data {
+            LibraryData::Track(data) => data
+                .rows
+                .iter()
+                .find(|track| track.id == *track_id)
+                .map(|track| (track.title.clone(), track.availability)),
+            LibraryData::AlbumDetail(detail) => detail
+                .tracks
+                .iter()
+                .find(|track| track.id == *track_id)
+                .map(|track| (track.title.clone(), track.availability)),
+            LibraryData::ArtistDetail(detail) => detail
+                .sections
+                .loose_tracks
+                .iter()
+                .chain(
+                    detail
+                        .sections
+                        .albums
+                        .iter()
+                        .flat_map(|album| album.tracks.iter()),
+                )
+                .find(|track| track.id == *track_id)
+                .map(|track| (track.title.clone(), track.availability)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn render_download_prompt(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(prompt) = self.download_prompt.clone() else {
+            return div().into_any_element();
+        };
+
+        let t = theme();
+        let content = match prompt {
+            DownloadPrompt::MainNodeUnavailable { track_title } => div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child("Main node unavailable"),
+                )
+                .child(
+                    div()
+                        .text_color(t.text_muted)
+                        .child(format!(
+                            "\"{track_title}\" is not downloaded locally, and the main node is not currently available for download."
+                        )),
+                )
+                .child(div().flex().justify_end().child(Self::header_button(
+                    "close-download-unavailable",
+                    "OK",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.download_prompt = None;
+                        cx.notify();
+                    }),
+                )))
+                .into_any_element(),
+            DownloadPrompt::ConfirmDownload {
+                track_id,
+                track_title,
+            } => div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child("Download track?"),
+                )
+                .child(
+                    div()
+                        .text_color(t.text_muted)
+                        .child(format!(
+                            "\"{track_title}\" is not downloaded locally. Do you want to download it from the main node?"
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(Self::header_button(
+                            "cancel-download-prompt",
+                            "No",
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.download_prompt = None;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(Self::header_button(
+                            "confirm-download-prompt",
+                            "Yes",
+                            false,
+                            cx.listener(move |this, _, _, cx| {
+                                if let Err(error) =
+                                    this.app_shell.download_track_from_main_node(track_id.clone())
+                                {
+                                    this.local_error = Some(error.message);
+                                }
+                                this.download_prompt = None;
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .into_any_element(),
+        };
+
+        div()
+            .id("download-prompt-modal")
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .bg(t.bg_overlay),
+            )
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .child(
+                        div()
+                            .w(px(460.))
+                            .px_4()
+                            .py_4()
+                            .bg(t.bg_surface)
+                            .border_1()
+                            .border_color(t.border_modal)
+                            .rounded_xl()
+                            .shadow_lg()
+                            .child(content),
+                    ),
+            )
+            .into_any_element()
     }
 
     pub(crate) fn toggle_playback(&mut self) {
@@ -814,7 +1006,10 @@ impl Render for TapeRoot {
             })
             .overflow_hidden()
             .key_context(
-                if self.is_search_modal_open || self.library_setup_modal.is_some() {
+                if self.is_search_modal_open
+                    || self.library_setup_modal.is_some()
+                    || self.download_prompt.is_some()
+                {
                     "TapeSearch"
                 } else if self.is_settings_modal_open || self.is_library_info_modal_open {
                     "TapeSearch"
@@ -919,7 +1114,8 @@ impl Render for TapeRoot {
             .child(self.render_search_modal())
             .child(self.render_library_setup_modal(cx))
             .child(self.render_settings_modal(cx))
-            .child(self.render_library_info_modal(cx));
+            .child(self.render_library_info_modal(cx))
+            .child(self.render_download_prompt(cx));
 
         let frame_elapsed = frame_start.elapsed();
         if frame_elapsed.as_millis() > 2 {

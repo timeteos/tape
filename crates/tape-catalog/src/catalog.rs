@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use libsql::{Builder, Connection, params_from_iter};
+use libsql::{Builder, Connection, params, params_from_iter};
 use tape_core::{
     Album, AlbumGroup, AlbumGroupQuery, AlbumId, AlbumQuery, Artist, ArtistId, ArtistQuery,
     DeviceId, NodeId, OpId, Operation, OperationKind, Tag, TagId, TagQuery, Track, TrackFilter,
@@ -14,7 +14,10 @@ use crate::operation_log::{
 };
 use crate::projection::apply_projection;
 use crate::read_models::{attach_track_tags, read_tracks};
-use crate::types::{AddTag, AddTrack, ApplyOutcome, ApplySummary, CatalogConfig};
+use crate::types::{
+    AddTag, AddTrack, ApplyOutcome, ApplySummary, CatalogConfig, KnownDevice, KnownPeer,
+    LibraryInfo, LocalDeviceInfo,
+};
 use crate::util::{append_limit_offset, create_parent_dir, i64_to_u32, now_ms, option_id};
 use crate::{CatalogError, migration, query_sql};
 
@@ -35,14 +38,26 @@ impl Catalog {
     pub async fn open(config: CatalogConfig) -> Result<Self, CatalogError> {
         create_parent_dir(&config.db_path)?;
         let db_path = config.db_path.clone();
+        let device_id = config.device_id;
+        let node_id = config.node_id;
+        let device_name = config.device_name;
+        let library_name = config.library_name;
         let database = Builder::new_local(config.db_path).build().await?;
         let connection = database.connect()?;
         migration::migrate(&connection).await?;
+        ensure_catalog_identity(
+            &connection,
+            &device_id,
+            &node_id,
+            &device_name,
+            &library_name,
+        )
+        .await?;
 
         Ok(Self {
             inner: Arc::new(CatalogInner {
-                device_id: config.device_id,
-                node_id: config.node_id,
+                device_id,
+                node_id,
                 connection,
                 db_path,
                 mutation_lock: Mutex::new(()),
@@ -60,6 +75,133 @@ impl Catalog {
 
     pub fn db_path(&self) -> &std::path::Path {
         &self.inner.db_path
+    }
+
+    pub async fn library_info(&self) -> Result<LibraryInfo, CatalogError> {
+        read_library_info(&self.inner.connection).await
+    }
+
+    pub async fn local_device_info(&self) -> Result<LocalDeviceInfo, CatalogError> {
+        read_local_device_info(&self.inner.connection).await
+    }
+
+    pub async fn is_main_node(&self) -> Result<bool, CatalogError> {
+        Ok(self.library_info().await?.main_node_id == self.inner.node_id)
+    }
+
+    pub async fn known_devices(&self) -> Result<Vec<KnownDevice>, CatalogError> {
+        let mut rows = self
+            .inner
+            .connection
+            .query(
+                "SELECT device_id, node_id, display_name, added_at_ms, updated_at_ms FROM devices ORDER BY display_name COLLATE NOCASE ASC, node_id ASC",
+                (),
+            )
+            .await?;
+
+        let mut devices = Vec::new();
+        while let Some(row) = rows.next().await? {
+            devices.push(KnownDevice {
+                device_id: DeviceId(row.get(0)?),
+                node_id: NodeId(row.get(1)?),
+                display_name: row.get(2)?,
+                added_at_ms: row.get(3)?,
+                updated_at_ms: row.get(4)?,
+            });
+        }
+        Ok(devices)
+    }
+
+    pub async fn known_peer(&self, node_id: &NodeId) -> Result<Option<KnownPeer>, CatalogError> {
+        let mut rows = self
+            .inner
+            .connection
+            .query(
+                "SELECT node_id, device_id, last_device_name, last_replication_address, last_pairing_address, last_seen_at_ms, last_reachable_at_ms, last_error FROM known_peers WHERE node_id = ?1 LIMIT 1",
+                params![node_id.0.as_str()],
+            )
+            .await?;
+
+        let Some(row) = rows.next().await? else {
+            return Ok(None);
+        };
+
+        Ok(Some(KnownPeer {
+            node_id: NodeId(row.get(0)?),
+            device_id: DeviceId(row.get(1)?),
+            last_device_name: row.get(2)?,
+            last_replication_address: row.get(3)?,
+            last_pairing_address: row.get(4)?,
+            last_seen_at_ms: row.get(5)?,
+            last_reachable_at_ms: row.get(6)?,
+            last_error: row.get(7)?,
+        }))
+    }
+
+    pub async fn known_peers(&self) -> Result<Vec<KnownPeer>, CatalogError> {
+        let mut rows = self
+            .inner
+            .connection
+            .query(
+                "SELECT node_id, device_id, last_device_name, last_replication_address, last_pairing_address, last_seen_at_ms, last_reachable_at_ms, last_error FROM known_peers ORDER BY last_device_name COLLATE NOCASE ASC, node_id ASC",
+                (),
+            )
+            .await?;
+
+        let mut peers = Vec::new();
+        while let Some(row) = rows.next().await? {
+            peers.push(KnownPeer {
+                node_id: NodeId(row.get(0)?),
+                device_id: DeviceId(row.get(1)?),
+                last_device_name: row.get(2)?,
+                last_replication_address: row.get(3)?,
+                last_pairing_address: row.get(4)?,
+                last_seen_at_ms: row.get(5)?,
+                last_reachable_at_ms: row.get(6)?,
+                last_error: row.get(7)?,
+            });
+        }
+        Ok(peers)
+    }
+
+    pub async fn upsert_known_peer(&self, peer: &KnownPeer) -> Result<(), CatalogError> {
+        self.inner
+            .connection
+            .execute(
+                r#"
+                INSERT INTO known_peers (
+                    node_id,
+                    device_id,
+                    last_device_name,
+                    last_replication_address,
+                    last_pairing_address,
+                    last_seen_at_ms,
+                    last_reachable_at_ms,
+                    last_error
+                )
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                ON CONFLICT(node_id) DO UPDATE SET
+                    device_id = excluded.device_id,
+                    last_device_name = excluded.last_device_name,
+                    last_replication_address = excluded.last_replication_address,
+                    last_pairing_address = excluded.last_pairing_address,
+                    last_seen_at_ms = excluded.last_seen_at_ms,
+                    last_reachable_at_ms = excluded.last_reachable_at_ms,
+                    last_error = excluded.last_error
+                "#,
+                params![
+                    peer.node_id.0.as_str(),
+                    peer.device_id.0.as_str(),
+                    peer.last_device_name.as_str(),
+                    peer.last_replication_address.as_deref(),
+                    peer.last_pairing_address.as_deref(),
+                    peer.last_seen_at_ms,
+                    peer.last_reachable_at_ms,
+                    peer.last_error.as_deref(),
+                ],
+            )
+            .await?;
+        Ok(())
     }
 
     pub async fn tracks(&self, query: TrackQuery) -> Result<Vec<Track>, CatalogError> {
@@ -475,6 +617,59 @@ impl Catalog {
         let tx = self.inner.connection.transaction().await?;
         let now = now_ms()?;
 
+        // -- library_info --
+        {
+            let mut rows = source
+                .query(
+                    "SELECT library_id, library_name, main_node_id, created_at_ms, updated_at_ms FROM library_info WHERE id = 1",
+                    (),
+                )
+                .await?;
+            if let Some(row) = rows.next().await? {
+                let library_id: String = row.get(0)?;
+                let library_name: String = row.get(1)?;
+                let main_node_id: String = row.get(2)?;
+                let created_at_ms: i64 = row.get(3)?;
+                let updated_at_ms: i64 = row.get(4)?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO library_info (id, library_id, library_name, main_node_id, created_at_ms, updated_at_ms) VALUES (1, ?1, ?2, ?3, ?4, ?5)",
+                    params![library_id, library_name, main_node_id, created_at_ms, updated_at_ms],
+                )
+                .await?;
+            }
+        }
+
+        // -- devices --
+        {
+            let mut rows = source
+                .query(
+                    "SELECT device_id, node_id, display_name, added_at_ms, updated_at_ms FROM devices",
+                    (),
+                )
+                .await?;
+            while let Some(row) = rows.next().await? {
+                let device_id: String = row.get(0)?;
+                let node_id: String = row.get(1)?;
+                let display_name: String = row.get(2)?;
+                let added_at_ms: i64 = row.get(3)?;
+                let updated_at_ms: i64 = row.get(4)?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO devices (device_id, node_id, display_name, added_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![device_id, node_id, display_name, added_at_ms, updated_at_ms],
+                )
+                .await?;
+            }
+        }
+
+        tx.execute(
+            r#"
+            INSERT OR REPLACE INTO devices (device_id, node_id, display_name, added_at_ms, updated_at_ms)
+            SELECT device_id, node_id, device_name, ?1, ?1 FROM local_device WHERE id = 1
+            "#,
+            params![now],
+        )
+        .await?;
+
         // -- artists --
         {
             let mut rows = source
@@ -579,4 +774,134 @@ impl Catalog {
         tx.commit().await?;
         Ok(())
     }
+}
+
+async fn ensure_catalog_identity(
+    connection: &Connection,
+    device_id: &DeviceId,
+    node_id: &NodeId,
+    device_name: &str,
+    library_name: &str,
+) -> Result<(), CatalogError> {
+    let now = now_ms()?;
+    let library_id = format!("library:{}:{now}", node_id.0);
+
+    connection
+        .execute(
+            r#"
+            INSERT OR IGNORE INTO library_info (
+                id,
+                library_id,
+                library_name,
+                main_node_id,
+                created_at_ms,
+                updated_at_ms
+            )
+            VALUES (1, ?1, ?2, ?3, ?4, ?4)
+            "#,
+            params![library_id, library_name, node_id.0.as_str(), now],
+        )
+        .await?;
+
+    let existing_created_at = read_local_device_info(connection)
+        .await
+        .ok()
+        .map(|device| device.created_at_ms)
+        .unwrap_or(now);
+
+    connection
+        .execute(
+            r#"
+            INSERT INTO local_device (
+                id,
+                device_id,
+                node_id,
+                device_name,
+                created_at_ms,
+                updated_at_ms
+            )
+            VALUES (1, ?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(id) DO UPDATE SET
+                device_id = excluded.device_id,
+                node_id = excluded.node_id,
+                device_name = excluded.device_name,
+                updated_at_ms = excluded.updated_at_ms
+            "#,
+            params![
+                device_id.0.as_str(),
+                node_id.0.as_str(),
+                device_name,
+                existing_created_at,
+                now,
+            ],
+        )
+        .await?;
+
+    connection
+        .execute(
+            r#"
+            INSERT INTO devices (device_id, node_id, display_name, added_at_ms, updated_at_ms)
+            VALUES (?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(device_id) DO UPDATE SET
+                node_id = excluded.node_id,
+                display_name = excluded.display_name,
+                updated_at_ms = excluded.updated_at_ms
+            "#,
+            params![
+                device_id.0.as_str(),
+                node_id.0.as_str(),
+                device_name,
+                existing_created_at,
+                now,
+            ],
+        )
+        .await?;
+
+    Ok(())
+}
+
+async fn read_library_info(connection: &Connection) -> Result<LibraryInfo, CatalogError> {
+    let mut rows = connection
+        .query(
+            "SELECT library_id, library_name, main_node_id, created_at_ms, updated_at_ms FROM library_info WHERE id = 1 LIMIT 1",
+            (),
+        )
+        .await?;
+
+    let Some(row) = rows.next().await? else {
+        return Err(CatalogError::Database(
+            "catalog is missing library_info row".to_owned(),
+        ));
+    };
+
+    Ok(LibraryInfo {
+        library_id: row.get(0)?,
+        library_name: row.get(1)?,
+        main_node_id: NodeId(row.get(2)?),
+        created_at_ms: row.get(3)?,
+        updated_at_ms: row.get(4)?,
+    })
+}
+
+async fn read_local_device_info(connection: &Connection) -> Result<LocalDeviceInfo, CatalogError> {
+    let mut rows = connection
+        .query(
+            "SELECT device_id, node_id, device_name, created_at_ms, updated_at_ms FROM local_device WHERE id = 1 LIMIT 1",
+            (),
+        )
+        .await?;
+
+    let Some(row) = rows.next().await? else {
+        return Err(CatalogError::Database(
+            "catalog is missing local_device row".to_owned(),
+        ));
+    };
+
+    Ok(LocalDeviceInfo {
+        device_id: DeviceId(row.get(0)?),
+        node_id: NodeId(row.get(1)?),
+        device_name: row.get(2)?,
+        created_at_ms: row.get(3)?,
+        updated_at_ms: row.get(4)?,
+    })
 }

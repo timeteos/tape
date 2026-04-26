@@ -11,6 +11,47 @@ pub struct CatalogConfig {
     pub db_path: PathBuf,
     pub device_id: DeviceId,
     pub node_id: NodeId,
+    pub device_name: String,
+    pub library_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryInfo {
+    pub library_id: String,
+    pub library_name: String,
+    pub main_node_id: NodeId,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalDeviceInfo {
+    pub device_id: DeviceId,
+    pub node_id: NodeId,
+    pub device_name: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownDevice {
+    pub device_id: DeviceId,
+    pub node_id: NodeId,
+    pub display_name: String,
+    pub added_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownPeer {
+    pub node_id: NodeId,
+    pub device_id: DeviceId,
+    pub last_device_name: String,
+    pub last_replication_address: Option<String>,
+    pub last_pairing_address: Option<String>,
+    pub last_seen_at_ms: Option<i64>,
+    pub last_reachable_at_ms: Option<i64>,
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -136,6 +136,8 @@ impl AppController {
             _replication_server: replication_server,
         };
 
+        this.restore_known_peers_from_catalog().await?;
+        this.refresh_all_peer_statuses().await?;
         this.refresh_playback_state().await?;
         this.refresh_library_rows().await?;
         this.refresh_album_rows().await?;

@@ -410,6 +410,8 @@ mod tests {
             db_path: dir.path().join("catalog.db"),
             device_id: "desktop".into(),
             node_id: "desktop-node".into(),
+            device_name: "Import Test Device".to_owned(),
+            library_name: "Import Test Library".to_owned(),
         })
         .await
         .unwrap();

@@ -2,6 +2,7 @@ use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tape_catalog::Catalog;
 use tape_core::{DeviceId, NodeId, TrackId};
@@ -187,9 +188,14 @@ impl ReplicationManager {
         &self,
         peer: &PairedPeer,
     ) -> Result<PeerReachability, ReplicationError> {
-        match TcpJsonTransport::connect(peer.replication_address).await {
-            Ok(_) => Ok(PeerReachability::Available),
-            Err(_) => Ok(PeerReachability::Offline),
+        match tokio::time::timeout(
+            Duration::from_secs(2),
+            TcpJsonTransport::connect(peer.replication_address),
+        )
+        .await
+        {
+            Ok(Ok(_)) => Ok(PeerReachability::Available),
+            Ok(Err(_)) | Err(_) => Ok(PeerReachability::Offline),
         }
     }
 

@@ -149,6 +149,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
         db_path,
         device_id: cli.device_id.into(),
         node_id: node_id.clone(),
+        device_name: "Tape CLI".to_owned(),
+        library_name: "Tape Library".to_owned(),
     })
     .await?;
 

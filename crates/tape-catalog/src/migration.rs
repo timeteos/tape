@@ -18,6 +18,43 @@ pub async fn migrate(connection: &Connection) -> Result<(), CatalogError> {
             INSERT OR IGNORE INTO schema_meta (key, value)
             VALUES ('catalog_schema_version', '0');
 
+            CREATE TABLE IF NOT EXISTS library_info (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                library_id TEXT NOT NULL,
+                library_name TEXT NOT NULL,
+                main_node_id TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS local_device (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                device_id TEXT NOT NULL,
+                node_id TEXT NOT NULL,
+                device_name TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS devices (
+                device_id TEXT PRIMARY KEY,
+                node_id TEXT NOT NULL UNIQUE,
+                display_name TEXT NOT NULL,
+                added_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS known_peers (
+                node_id TEXT PRIMARY KEY,
+                device_id TEXT NOT NULL,
+                last_device_name TEXT NOT NULL,
+                last_replication_address TEXT,
+                last_pairing_address TEXT,
+                last_seen_at_ms INTEGER,
+                last_reachable_at_ms INTEGER,
+                last_error TEXT
+            );
+
             CREATE TABLE IF NOT EXISTS operations (
                 device_id TEXT NOT NULL,
                 sequence INTEGER NOT NULL,
@@ -96,6 +133,8 @@ pub async fn migrate(connection: &Connection) -> Result<(), CatalogError> {
                 payload TEXT NOT NULL
             );
 
+            CREATE INDEX IF NOT EXISTS idx_devices_node ON devices(node_id);
+            CREATE INDEX IF NOT EXISTS idx_known_peers_device ON known_peers(device_id);
             CREATE INDEX IF NOT EXISTS idx_track_tags_tag_track ON track_tags(tag_id, track_id);
             CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album_id);
             CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist_id);

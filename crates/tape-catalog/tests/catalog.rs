@@ -13,6 +13,8 @@ async fn test_catalog() -> Catalog {
         db_path: path,
         device_id: DeviceId::from("desktop"),
         node_id: NodeId::from("node-a"),
+        device_name: "Test Desktop".to_owned(),
+        library_name: "Test Library".to_owned(),
     })
     .await
     .unwrap();
@@ -261,6 +263,8 @@ async fn legacy_json_state_database_is_rejected_with_migration_error() {
         db_path: path,
         device_id: DeviceId::from("desktop"),
         node_id: NodeId::from("node-a"),
+        device_name: "Test Desktop".to_owned(),
+        library_name: "Test Library".to_owned(),
     })
     .await
     {

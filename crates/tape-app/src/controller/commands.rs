@@ -1,11 +1,11 @@
-use tape_catalog::{BlobCacheEntry, BlobCacheStatus};
+use tape_catalog::{BlobCacheEntry, BlobCacheStatus, KnownPeer};
 use tape_core::TrackId;
 use tape_core::tracklist::{TrackList, TrackListPosition};
 use tape_playback::{PlaybackEvent, PlaybackSnapshot, PlaybackStatus};
 
 use crate::app_shell::AppCommand;
 use crate::{
-    AppError, PeerStatus, ReplicationProgress, ReplicationTaskKind, ReplicationTaskState,
+    AppError, PeerId, PeerStatus, ReplicationProgress, ReplicationTaskKind, ReplicationTaskState,
     ReplicationTaskViewModel,
 };
 
@@ -279,21 +279,14 @@ impl AppController {
                 );
                 (Ok(()), DirtyViews::replication())
             }
-            AppCommand::RefreshPeerStatus(peer_id) => {
-                self.fail_replication_for_peer(
-                    Some(peer_id),
-                    "Peer status checks are not available until peers are persisted.",
-                );
-                (Ok(()), DirtyViews::replication())
-            }
-            AppCommand::RefreshAllPeerStatuses => {
-                if self.state.replication.peers.is_empty() {
-                    self.fail_replication("No paired library peers are configured yet.");
-                } else {
-                    self.fail_replication("Peer status checks are not implemented yet.");
-                }
-                (Ok(()), DirtyViews::replication())
-            }
+            AppCommand::RefreshPeerStatus(peer_id) => (
+                self.refresh_peer_status(peer_id).await,
+                DirtyViews::replication().with_status(),
+            ),
+            AppCommand::RefreshAllPeerStatuses => (
+                self.refresh_all_peer_statuses().await,
+                DirtyViews::replication().with_status(),
+            ),
         };
 
         if self.capture_result(result) {
@@ -428,6 +421,109 @@ impl AppController {
                 })
                 .await?;
         }
+
+        Ok(())
+    }
+
+    pub(crate) async fn refresh_all_peer_statuses(&mut self) -> Result<(), AppError> {
+        self.restore_known_peers_from_catalog().await?;
+
+        let peer_ids = self
+            .state
+            .replication
+            .peers
+            .iter()
+            .map(|peer| peer.peer_id.clone())
+            .collect::<Vec<_>>();
+
+        if peer_ids.is_empty() {
+            return Ok(());
+        }
+
+        for peer_id in peer_ids {
+            self.refresh_peer_status(peer_id).await?;
+        }
+
+        Ok(())
+    }
+
+    async fn refresh_peer_status(&mut self, peer_id: PeerId) -> Result<(), AppError> {
+        self.restore_known_peers_from_catalog().await?;
+
+        let Some(peer) = self.state.paired_peers.get(&peer_id).cloned() else {
+            if let Some(peer_view) = self
+                .state
+                .replication
+                .peers
+                .iter_mut()
+                .find(|peer| peer.peer_id == peer_id)
+            {
+                peer_view.status = PeerStatus::Offline;
+                peer_view.last_error =
+                    Some("No persisted replication address is available for this peer.".to_owned());
+            }
+
+            return Err(AppError::new(
+                "No persisted replication address is available for this peer.",
+            ));
+        };
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as i64)
+            .unwrap_or_default();
+
+        let reachability = self.replication.probe_peer(&peer).await?;
+        let is_available = matches!(reachability, tape_replication::PeerReachability::Available);
+
+        if let Some(peer_view) = self
+            .state
+            .replication
+            .peers
+            .iter_mut()
+            .find(|peer_view| peer_view.peer_id == peer_id)
+        {
+            peer_view.status = if is_available {
+                PeerStatus::Available
+            } else {
+                PeerStatus::Offline
+            };
+            peer_view.last_seen_unix_ms = Some(now);
+            peer_view.last_sync_finished_at_unix_ms = if is_available {
+                Some(now)
+            } else {
+                peer_view.last_sync_finished_at_unix_ms
+            };
+            peer_view.last_error = if is_available {
+                None
+            } else {
+                Some("Peer is offline.".to_owned())
+            };
+        }
+
+        let existing = self.catalog.known_peer(&peer.node_id).await?;
+        self.catalog
+            .upsert_known_peer(&KnownPeer {
+                node_id: peer.node_id,
+                device_id: peer.device_id,
+                last_device_name: peer.device_name,
+                last_replication_address: Some(peer.replication_address.to_string()),
+                last_pairing_address: Some(peer.pairing_address.to_string()),
+                last_seen_at_ms: Some(now),
+                last_reachable_at_ms: if is_available {
+                    Some(now)
+                } else {
+                    existing
+                        .as_ref()
+                        .and_then(|known_peer| known_peer.last_reachable_at_ms)
+                },
+                last_error: if is_available {
+                    None
+                } else {
+                    Some("Peer is offline.".to_owned())
+                },
+            })
+            .await?;
 
         Ok(())
     }

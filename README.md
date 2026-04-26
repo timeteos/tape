@@ -232,6 +232,7 @@ Le protocole actuel est volontairement simple. À terme, la couche devra probabl
 - ✅ tracklist
 - ✅ import media modal
 - ❌ tags (new tag, add tag to track, etc)
+- ❌ make library and device names editable by the user 
 - ❌ make the download processes (import too) report on there progress
 - ❌ benchmark some data view (how fast can I display tracks)
 - ❌ media control button support

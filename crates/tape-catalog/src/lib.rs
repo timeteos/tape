@@ -14,7 +14,7 @@ pub use catalog::Catalog;
 pub use error::CatalogError;
 pub use types::{
     AddTag, AddTrack, ApplyOutcome, ApplySummary, BlobCacheEntry, BlobCacheStatus, CatalogConfig,
-    ImportSummary, PeerReplicationState,
+    ImportSummary, KnownDevice, KnownPeer, LibraryInfo, LocalDeviceInfo, PeerReplicationState,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

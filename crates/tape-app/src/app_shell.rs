@@ -123,6 +123,8 @@ impl AppShell {
             db_path: config.db_path.clone(),
             device_id: config.device_id.clone(),
             node_id: NodeId::from(config.device_id.0.clone()),
+            device_name: default_device_name(),
+            library_name: config.library_name.clone(),
         })) {
             Ok(catalog) => Arc::new(catalog),
             Err(error) => return Ok(Self::unavailable(config, runtime, error.to_string())),
