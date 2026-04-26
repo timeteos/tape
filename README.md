@@ -231,9 +231,9 @@ Le protocole actuel est volontairement simple. À terme, la couche devra probabl
 
 - ✅ tracklist
 - ✅ import media modal
-- ✅ make the import process report on its progress (static progress bar, auto-close on completion)
-- ❌ benchmark some data view (how fast can I display tracks)
 - ❌ tags (new tag, add tag to track, etc)
+- ❌ make the download processes (import too) report on there progress
+- ❌ benchmark some data view (how fast can I display tracks)
 - ❌ media control button support
 - ❌ connection status is not implemented (it should show if the main node is available for sync/download)
 - ❌ search (using SQLite fulltext search)

@@ -7,7 +7,8 @@ mod view_models;
 pub use app_shell::{AppShell, AppShellConfig};
 pub use error::AppError;
 pub use library::{
-    AlbumSortAttribute, LibraryGroupBy, LibraryViewQuery, TrackAvailability, TrackSortAttribute,
+    AlbumDownloadStatus, AlbumSortAttribute, LibraryGroupBy, LibraryViewQuery, TrackAvailability,
+    TrackSortAttribute,
 };
 pub use view_models::*;
 

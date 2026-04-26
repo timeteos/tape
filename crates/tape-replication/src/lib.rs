@@ -14,7 +14,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 
 use tape_catalog::{ApplyOutcome, BlobCacheEntry, BlobCacheStatus, Catalog, PeerReplicationState};
-use tape_core::{BlobId, NodeId, OpId, TagId, VersionVector};
+use tape_core::{BlobId, NodeId, OpId, TagId, TrackId, VersionVector};
 use tape_protocol::{
     BlobPayload, FetchBlob, HelloRequest, PeerHello, PullOperations, PullOperationsResponse,
     PushOperations, PushOperationsAck, ReplicationRequest, ReplicationResponse,
@@ -79,7 +79,8 @@ pub struct SyncSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlobDownloadSummary {
-    pub tag_id: TagId,
+    pub tag_id: Option<TagId>,
+    pub requested_tracks: usize,
     pub downloaded_tracks: usize,
     pub already_present_tracks: usize,
     pub missing_remote_blobs: usize,
@@ -197,10 +198,39 @@ where
         }
     }
 
+    pub async fn download_tracks(
+        &mut self,
+        catalog: &Catalog,
+        track_ids: &[TrackId],
+        blob_root: &Path,
+    ) -> Result<BlobDownloadSummary, ReplicationError> {
+        self.download_track_blobs(catalog, None, track_ids, blob_root)
+            .await
+    }
+
     pub async fn download_tracks_with_tag(
         &mut self,
         catalog: &Catalog,
         tag_id: &TagId,
+        blob_root: &Path,
+    ) -> Result<BlobDownloadSummary, ReplicationError> {
+        let tracks = catalog
+            .tracks_with_tag(tag_id)
+            .await
+            .map_err(catalog_error)?
+            .into_iter()
+            .map(|track| track.id)
+            .collect::<Vec<_>>();
+
+        self.download_track_blobs(catalog, Some(tag_id.clone()), &tracks, blob_root)
+            .await
+    }
+
+    async fn download_track_blobs(
+        &mut self,
+        catalog: &Catalog,
+        tag_id: Option<TagId>,
+        track_ids: &[TrackId],
         blob_root: &Path,
     ) -> Result<BlobDownloadSummary, ReplicationError> {
         std::fs::create_dir_all(blob_root).map_err(|error| {
@@ -211,11 +241,12 @@ where
         let mut already_present_tracks = 0;
         let mut missing_remote_blobs = 0;
 
-        for track in catalog
-            .tracks_with_tag(tag_id)
-            .await
-            .map_err(catalog_error)?
-        {
+        for track_id in track_ids {
+            let Some(track) = catalog.track(track_id).await.map_err(catalog_error)? else {
+                missing_remote_blobs += 1;
+                continue;
+            };
+
             if catalog
                 .blob_entry(&track.blob_id)
                 .await
@@ -225,6 +256,16 @@ where
                 already_present_tracks += 1;
                 continue;
             }
+
+            catalog
+                .upsert_blob_entry(BlobCacheEntry {
+                    blob_id: track.blob_id.clone(),
+                    status: BlobCacheStatus::Downloading,
+                    local_path: None,
+                    size_bytes: None,
+                })
+                .await
+                .map_err(catalog_error)?;
 
             match self
                 .transport
@@ -239,13 +280,34 @@ where
                 }
                 Err(error) if error.message.contains("unknown blob") => {
                     missing_remote_blobs += 1;
+                    catalog
+                        .upsert_blob_entry(BlobCacheEntry {
+                            blob_id: track.blob_id.clone(),
+                            status: BlobCacheStatus::Missing,
+                            local_path: None,
+                            size_bytes: None,
+                        })
+                        .await
+                        .map_err(catalog_error)?;
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    catalog
+                        .upsert_blob_entry(BlobCacheEntry {
+                            blob_id: track.blob_id.clone(),
+                            status: BlobCacheStatus::Missing,
+                            local_path: None,
+                            size_bytes: None,
+                        })
+                        .await
+                        .map_err(catalog_error)?;
+                    return Err(error);
+                }
             }
         }
 
         Ok(BlobDownloadSummary {
-            tag_id: tag_id.clone(),
+            tag_id,
+            requested_tracks: track_ids.len(),
             downloaded_tracks,
             already_present_tracks,
             missing_remote_blobs,

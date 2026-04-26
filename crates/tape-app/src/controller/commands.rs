@@ -1,12 +1,16 @@
+use tape_catalog::{BlobCacheEntry, BlobCacheStatus};
 use tape_core::TrackId;
 use tape_core::tracklist::{TrackList, TrackListPosition};
 use tape_playback::{PlaybackEvent, PlaybackSnapshot, PlaybackStatus};
 
-use crate::AppError;
 use crate::app_shell::AppCommand;
+use crate::{
+    AppError, PeerStatus, ReplicationProgress, ReplicationTaskKind, ReplicationTaskState,
+    ReplicationTaskViewModel,
+};
 
 use super::state::PREVIOUS_TRACK_THRESHOLD_MS;
-use super::{AppController, DirtyViews, build_tracklist_from_view};
+use super::{AppController, DirtyViews, ReplicationControllerEvent, build_tracklist_from_view};
 
 impl AppController {
     pub(crate) async fn handle_command(&mut self, command: AppCommand) -> DirtyViews {
@@ -218,6 +222,36 @@ impl AppController {
                 }
                 (Ok(()), DirtyViews::replication())
             }
+            AppCommand::DownloadTrackFromMainNode { track_id } => {
+                let result = self.start_download_from_main_node(vec![track_id]).await;
+                let refresh = self.refresh_active_library_projection().await;
+                (
+                    result.and(refresh),
+                    DirtyViews {
+                        library: true,
+                        tracklist: true,
+                        status: true,
+                        replication: true,
+                        library_info: true,
+                        ..DirtyViews::default()
+                    },
+                )
+            }
+            AppCommand::DownloadTracksFromMainNode { track_ids } => {
+                let result = self.start_download_from_main_node(track_ids).await;
+                let refresh = self.refresh_active_library_projection().await;
+                (
+                    result.and(refresh),
+                    DirtyViews {
+                        library: true,
+                        tracklist: true,
+                        status: true,
+                        replication: true,
+                        library_info: true,
+                        ..DirtyViews::default()
+                    },
+                )
+            }
             AppCommand::DownloadTrack { track_id, peer_id } => {
                 self.fail_replication_for_peer(
                     Some(peer_id),
@@ -267,6 +301,135 @@ impl AppController {
         }
 
         dirty
+    }
+
+    async fn start_download_from_main_node(
+        &mut self,
+        track_ids: Vec<TrackId>,
+    ) -> Result<(), AppError> {
+        if track_ids.is_empty() {
+            return Ok(());
+        }
+
+        if self.state.is_main_node {
+            return Err(AppError::new(
+                "This device is the main node; tracks are expected to already be local here.",
+            ));
+        }
+
+        let Some((peer_id, peer)) = self
+            .state
+            .paired_peers
+            .iter()
+            .next()
+            .map(|(peer_id, peer)| (peer_id.clone(), peer.clone()))
+        else {
+            return Err(AppError::new(
+                "No main node is paired yet. Connect this library to a main node first.",
+            ));
+        };
+
+        self.mark_tracks_as_downloading(&track_ids).await?;
+
+        if let Some(peer_view) = self
+            .state
+            .replication
+            .peers
+            .iter_mut()
+            .find(|peer_view| peer_view.peer_id == peer_id)
+        {
+            peer_view.status = PeerStatus::Syncing;
+            peer_view.last_error = None;
+        }
+
+        let task_id = format!("download-tracks-{}", peer_id.0);
+        self.state
+            .replication
+            .active_tasks
+            .retain(|task| task.id != task_id);
+        self.state
+            .replication
+            .active_tasks
+            .push(ReplicationTaskViewModel {
+                id: task_id,
+                kind: ReplicationTaskKind::DownloadTracks,
+                state: ReplicationTaskState::Running,
+                peer_id: Some(peer_id.clone()),
+                progress: Some(ReplicationProgress {
+                    completed: 0,
+                    total: Some(track_ids.len()),
+                }),
+                message: Some(format!("Downloading {} track(s)", track_ids.len())),
+            });
+
+        let catalog = self.catalog.clone();
+        let replication = self.replication.clone();
+        let files_path = self.files_path.clone();
+        let events = self.replication_events_tx.clone();
+        let event_peer_id = peer_id;
+        let event_track_ids = track_ids.clone();
+        tokio::spawn(async move {
+            let result = replication
+                .download_tracks(&catalog, &peer, track_ids, &files_path)
+                .await;
+
+            match &result {
+                Ok(summary) => {
+                    eprintln!(
+                        "[tape-app] track download completed from peer {} downloaded={} already_present={} missing={}",
+                        peer.node_id.0,
+                        summary.downloaded_tracks,
+                        summary.already_present_tracks,
+                        summary.missing_remote_blobs
+                    );
+                }
+                Err(error) => {
+                    eprintln!(
+                        "[tape-app] track download failed from peer {}: {}",
+                        peer.node_id.0, error.message
+                    );
+                }
+            }
+
+            let _ = events.send(ReplicationControllerEvent::DownloadTracksFinished {
+                peer_id: event_peer_id,
+                track_ids: event_track_ids,
+                result,
+            });
+        });
+
+        Ok(())
+    }
+
+    async fn mark_tracks_as_downloading(&self, track_ids: &[TrackId]) -> Result<(), AppError> {
+        for track_id in track_ids {
+            let Some(track) = self.catalog.track(track_id).await? else {
+                continue;
+            };
+
+            if self
+                .catalog
+                .blob_entry(&track.blob_id)
+                .await?
+                .is_some_and(|entry| {
+                    entry.status == BlobCacheStatus::Present
+                        && entry.local_path.is_some_and(|path| path.exists())
+                })
+            {
+                continue;
+            }
+
+            self.catalog
+                .upsert_blob_entry(BlobCacheEntry {
+                    blob_id: track.blob_id,
+                    status: BlobCacheStatus::Downloading,
+                    local_path: None,
+                    size_bytes: None,
+                })
+                .await?;
+        }
+
+        Ok(())
     }
 
     pub(crate) async fn handle_playback_event(&mut self, event: PlaybackEvent) -> DirtyViews {

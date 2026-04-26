@@ -90,6 +90,12 @@ pub(crate) enum AppCommand {
     CancelPairingServer,
     SyncLibrary(PeerId),
     SyncAllLibraries,
+    DownloadTrackFromMainNode {
+        track_id: TrackId,
+    },
+    DownloadTracksFromMainNode {
+        track_ids: Vec<TrackId>,
+    },
     DownloadTrack {
         track_id: TrackId,
         peer_id: PeerId,
@@ -418,6 +424,19 @@ impl AppShell {
 
     pub fn sync_all_libraries(&self) -> Result<(), AppError> {
         self.send(AppCommand::SyncAllLibraries)
+    }
+
+    pub fn download_track_from_main_node(
+        &self,
+        track_id: impl Into<TrackId>,
+    ) -> Result<(), AppError> {
+        self.send(AppCommand::DownloadTrackFromMainNode {
+            track_id: track_id.into(),
+        })
+    }
+
+    pub fn download_tracks_from_main_node(&self, track_ids: Vec<TrackId>) -> Result<(), AppError> {
+        self.send(AppCommand::DownloadTracksFromMainNode { track_ids })
     }
 
     pub fn download_track(

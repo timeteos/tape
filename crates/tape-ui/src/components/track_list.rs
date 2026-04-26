@@ -33,6 +33,8 @@ impl TapeRoot {
         };
 
         let track_id = track.id.clone();
+        let download_track_id = track.id.clone();
+        let availability = track.availability;
         div()
             .id(("track-row", index))
             .w_full()
@@ -76,6 +78,22 @@ impl TapeRoot {
                     .text_left()
                     .child(track.artist.clone()),
             )
+            .child(Self::download_status_button(
+                ("track-download", index),
+                availability,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if availability.can_start_download() {
+                        if let Err(error) = this
+                            .app_shell
+                            .download_track_from_main_node(download_track_id.clone())
+                        {
+                            this.local_error = Some(error.message);
+                        }
+                    }
+                    cx.notify();
+                }),
+            ))
             .child(
                 div()
                     .w(t.duration_column_width)

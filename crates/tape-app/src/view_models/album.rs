@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use tape_core::AlbumId;
+use tape_core::{AlbumId, TrackId};
+
+use crate::AlbumDownloadStatus;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlbumViewModel {
@@ -9,4 +11,6 @@ pub struct AlbumViewModel {
     pub artist_name: String,
     pub artwork_path: Option<PathBuf>,
     pub track_count: usize,
+    pub track_ids: Vec<TrackId>,
+    pub download_status: AlbumDownloadStatus,
 }

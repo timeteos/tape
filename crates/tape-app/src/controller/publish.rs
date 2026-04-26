@@ -320,6 +320,14 @@ impl AppController {
             .map(|mut section| {
                 sort_track_rows_for_album(&mut section.tracks);
                 let track_count = section.tracks.len();
+                let track_ids = section
+                    .tracks
+                    .iter()
+                    .map(|track| track.id.clone())
+                    .collect::<Vec<_>>();
+                let download_status = crate::AlbumDownloadStatus::from_track_availabilities(
+                    section.tracks.iter().map(|track| track.availability),
+                );
                 ArtistAlbumViewModel {
                     album: AlbumViewModel {
                         album_id: section.album_id,
@@ -327,6 +335,8 @@ impl AppController {
                         artist_name: section.artist_name,
                         artwork_path: section.artwork_path,
                         track_count,
+                        track_ids,
+                        download_status,
                     },
                     tracks: section.tracks,
                 }

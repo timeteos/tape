@@ -108,7 +108,10 @@ impl TapeRoot {
                         let artist_name = album.artist_name.clone();
                         let artwork_path = album.artwork_path.clone();
                         let track_count = album.track_count;
+                        let track_ids = album.track_ids.clone();
+                        let download_status = album.download_status;
                         let entity = entity.clone();
+                        let download_entity = entity.clone();
 
                         let artwork_element = match &artwork_path {
                             Some(path) => div()
@@ -186,7 +189,26 @@ impl TapeRoot {
                                     )
                                     .child(
                                         div().text_xs().text_color(t.text_muted).child(track_label),
-                                    ),
+                                    )
+                                    .child(Self::download_status_button(
+                                        ("album-download", index),
+                                        download_status,
+                                        move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            if download_status.can_start_download() {
+                                                let track_ids = track_ids.clone();
+                                                download_entity.update(cx, |this, cx| {
+                                                    if let Err(error) = this
+                                                        .app_shell
+                                                        .download_tracks_from_main_node(track_ids)
+                                                    {
+                                                        this.local_error = Some(error.message);
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }
+                                        },
+                                    )),
                             )
                             .on_click(move |_, _, cx| {
                                 entity.update(cx, |this, cx| {

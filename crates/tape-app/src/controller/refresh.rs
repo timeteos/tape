@@ -5,8 +5,8 @@ use tape_catalog::BlobCacheStatus;
 use tape_core::{AlbumId, Track, TrackId, TrackSource};
 
 use crate::{
-    AlbumViewModel, AppError, ArtistViewModel, LibraryGroupBy, TrackAvailability,
-    TrackRowViewModel, TracklistEntryViewModel,
+    AlbumDownloadStatus, AlbumViewModel, AppError, ArtistViewModel, LibraryGroupBy,
+    TrackAvailability, TrackRowViewModel, TracklistEntryViewModel,
 };
 
 use super::artwork::resolve_track_artwork_path;
@@ -81,8 +81,18 @@ impl AppController {
             .search_tracks(&self.state.library_query.search_query)
             .await?;
 
-        let mut album_map: BTreeMap<String, (Option<AlbumId>, String, String, Track, usize)> =
-            BTreeMap::new();
+        let mut album_map: BTreeMap<
+            String,
+            (
+                Option<AlbumId>,
+                String,
+                String,
+                Track,
+                usize,
+                Vec<TrackId>,
+                Vec<TrackAvailability>,
+            ),
+        > = BTreeMap::new();
         for track in &tracks {
             let key = track
                 .album_id
@@ -97,13 +107,29 @@ impl AppController {
                     track.artist_name.clone(),
                     track.clone(),
                     0,
+                    Vec::new(),
+                    Vec::new(),
                 )
             });
             entry.4 += 1;
+            entry.5.push(track.id.clone());
+            entry.6.push(self.track_availability(track).await?);
         }
 
         let mut albums = Vec::with_capacity(album_map.len());
-        for (_key, (album_id, album_title, artist_name, track, track_count)) in album_map {
+        for (
+            _key,
+            (
+                album_id,
+                album_title,
+                artist_name,
+                track,
+                track_count,
+                track_ids,
+                track_availabilities,
+            ),
+        ) in album_map
+        {
             let artwork_path = self.resolve_artwork_for_track(&track).await?;
             albums.push(AlbumViewModel {
                 album_id,
@@ -111,6 +137,10 @@ impl AppController {
                 artist_name,
                 artwork_path,
                 track_count,
+                track_ids,
+                download_status: AlbumDownloadStatus::from_track_availabilities(
+                    track_availabilities,
+                ),
             });
         }
 
@@ -289,14 +319,21 @@ impl AppController {
 
         if let Some(entry) = blob_entry {
             return Ok(match entry.status {
-                BlobCacheStatus::Present => TrackAvailability::ReadyLocal,
+                BlobCacheStatus::Present => {
+                    if self.local_track_path(track).await?.is_some() {
+                        TrackAvailability::ReadyLocal
+                    } else {
+                        TrackAvailability::Missing
+                    }
+                }
                 BlobCacheStatus::Downloading => TrackAvailability::Downloading,
                 BlobCacheStatus::Missing => TrackAvailability::Missing,
             });
         }
 
-        Ok(match track.source {
-            TrackSource::LocalFile { .. } => TrackAvailability::ReadyLocal,
+        Ok(match &track.source {
+            TrackSource::LocalFile { path } if path.exists() => TrackAvailability::ReadyLocal,
+            TrackSource::LocalFile { .. } => TrackAvailability::Missing,
             TrackSource::RemoteBlob { .. } => TrackAvailability::RemoteOnly,
             TrackSource::CachedBlob { .. } | TrackSource::Missing => TrackAvailability::Missing,
         })

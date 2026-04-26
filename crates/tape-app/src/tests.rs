@@ -1,3 +1,4 @@
+use crate::AlbumDownloadStatus;
 use std::collections::BTreeMap;
 use std::net::Ipv6Addr;
 use std::sync::Arc;
@@ -185,6 +186,8 @@ fn test_album_row(
         artist_name: artist_name.to_owned(),
         artwork_path: None,
         track_count,
+        track_ids: Vec::new(),
+        download_status: AlbumDownloadStatus::Downloaded,
     }
 }
 
@@ -958,11 +961,13 @@ fn submit_pairing_code_runs_metadata_sync_and_refreshes_views() {
     let mut harness = TestControllerHarness::new();
     let remote = spawn_remote_peer_with_track(&harness.runtime, "remote-track", "Remote Track");
 
-    let _ = harness.controller.handle_replication_event(
-        crate::controller::ReplicationControllerEvent::Discovery(DiscoveryEvent::PeerFound(
-            remote.discovered_peer,
-        )),
-    );
+    let _ = harness
+        .runtime
+        .block_on(harness.controller.handle_replication_event(
+            crate::controller::ReplicationControllerEvent::Discovery(DiscoveryEvent::PeerFound(
+                remote.discovered_peer,
+            )),
+        ));
     harness.controller.state.last_error = Some("stale error".to_owned());
     harness.clear_updates();
 
@@ -1021,15 +1026,17 @@ fn submit_pairing_code_marks_failed_when_metadata_sync_fails() {
         })
         .unwrap();
 
-    let _ = harness.controller.handle_replication_event(
-        crate::controller::ReplicationControllerEvent::Discovery(DiscoveryEvent::PeerFound(
-            DiscoveredPeer {
-                node_id: "remote-node".into(),
-                device_name: "Remote Tape".to_owned(),
-                address: pairing_server.address,
-            },
-        )),
-    );
+    let _ = harness
+        .runtime
+        .block_on(harness.controller.handle_replication_event(
+            crate::controller::ReplicationControllerEvent::Discovery(DiscoveryEvent::PeerFound(
+                DiscoveredPeer {
+                    node_id: "remote-node".into(),
+                    device_name: "Remote Tape".to_owned(),
+                    address: pairing_server.address,
+                },
+            )),
+        ));
 
     let dirty = harness.runtime.block_on(harness.controller.handle_command(
         AppCommand::SubmitPairingCode(pairing_server.session.code.0.clone()),

@@ -14,7 +14,9 @@ use std::time::Duration;
 use tape_catalog::Catalog;
 use tape_playback::{PlaybackEvent, PlaybackService};
 use tape_replication::DiscoveryEvent;
-use tape_replication::{ReplicationManager, ReplicationServerHandle};
+use tape_replication::{
+    BlobDownloadSummary, ReplicationError, ReplicationManager, ReplicationServerHandle,
+};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
@@ -70,6 +72,11 @@ pub(crate) struct AppController {
 #[derive(Debug)]
 pub(crate) enum ReplicationControllerEvent {
     Discovery(DiscoveryEvent),
+    DownloadTracksFinished {
+        peer_id: crate::PeerId,
+        track_ids: Vec<tape_core::TrackId>,
+        result: Result<BlobDownloadSummary, ReplicationError>,
+    },
 }
 
 impl AppController {
@@ -157,7 +164,7 @@ impl AppController {
                     let Some(event) = event else {
                         break;
                     };
-                    let dirty = self.handle_replication_event(event);
+                    let dirty = self.handle_replication_event(event).await;
                     self.publish_if_changed(dirty);
                 }
                 _ = playback_tick.tick() => {

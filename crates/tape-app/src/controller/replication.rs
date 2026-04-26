@@ -59,7 +59,7 @@ impl AppController {
         });
     }
 
-    pub(crate) fn handle_replication_event(
+    pub(crate) async fn handle_replication_event(
         &mut self,
         event: ReplicationControllerEvent,
     ) -> DirtyViews {
@@ -77,6 +77,7 @@ impl AppController {
                 });
                 self.state.replication.connect.message =
                     Some("A Tape app was found on the local network.".to_owned());
+                DirtyViews::replication()
             }
             ReplicationControllerEvent::Discovery(DiscoveryEvent::PeerLost(node_id)) => {
                 eprintln!("[tape-app] library discovery lost peer {}", node_id.0);
@@ -93,10 +94,101 @@ impl AppController {
                     self.state.replication.connect.message =
                         Some("The discovered Tape app disappeared. Scanning again...".to_owned());
                 }
+                DirtyViews::replication()
+            }
+            ReplicationControllerEvent::DownloadTracksFinished {
+                peer_id,
+                track_ids,
+                result,
+            } => {
+                let mut dirty = DirtyViews::replication()
+                    .with_library()
+                    .with_library_info()
+                    .with_tracklist()
+                    .with_status();
+
+                match result {
+                    Ok(summary) => {
+                        if let Some(peer) = self
+                            .state
+                            .replication
+                            .peers
+                            .iter_mut()
+                            .find(|peer| peer.peer_id == peer_id)
+                        {
+                            peer.status = PeerStatus::Available;
+                            peer.last_sync_finished_at_unix_ms = Some(unix_time_ms());
+                            peer.last_error = None;
+                        }
+
+                        for task in self
+                            .state
+                            .replication
+                            .active_tasks
+                            .iter_mut()
+                            .filter(|task| {
+                                task.kind == ReplicationTaskKind::DownloadTracks
+                                    && task.peer_id.as_ref() == Some(&peer_id)
+                                    && task.state == ReplicationTaskState::Running
+                            })
+                        {
+                            task.state = ReplicationTaskState::Completed;
+                            task.progress = Some(crate::ReplicationProgress {
+                                completed: track_ids.len(),
+                                total: Some(track_ids.len()),
+                            });
+                            task.message = Some(format!(
+                                "Downloaded {} track(s), {} already present, {} missing on the main node",
+                                summary.downloaded_tracks,
+                                summary.already_present_tracks,
+                                summary.missing_remote_blobs
+                            ));
+                        }
+
+                        self.state.last_error = None;
+                        self.state.replication.last_error = None;
+                    }
+                    Err(error) => {
+                        if let Some(peer) = self
+                            .state
+                            .replication
+                            .peers
+                            .iter_mut()
+                            .find(|peer| peer.peer_id == peer_id)
+                        {
+                            peer.status = PeerStatus::Error;
+                            peer.last_sync_finished_at_unix_ms = Some(unix_time_ms());
+                            peer.last_error = Some(error.message.clone());
+                        }
+
+                        for task in self
+                            .state
+                            .replication
+                            .active_tasks
+                            .iter_mut()
+                            .filter(|task| {
+                                task.kind == ReplicationTaskKind::DownloadTracks
+                                    && task.peer_id.as_ref() == Some(&peer_id)
+                                    && task.state == ReplicationTaskState::Running
+                            })
+                        {
+                            task.state = ReplicationTaskState::Failed;
+                            task.message = Some(error.message.clone());
+                        }
+
+                        self.state.last_error = Some(error.message.clone());
+                        self.state.replication.last_error = Some(error.message);
+                    }
+                }
+
+                let refresh_result = self.refresh_after_metadata_sync().await;
+                if self.capture_result(refresh_result) {
+                    dirty = dirty.with_status();
+                }
+
+                dirty
             }
         }
-
-        DirtyViews::replication()
     }
 
     pub(crate) async fn submit_pairing_code(&mut self, code: String) -> DirtyViews {

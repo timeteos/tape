@@ -82,6 +82,8 @@ impl TapeRoot {
             format!("{} tracks", album.track_count)
         };
 
+        let album_track_ids = album.track_ids.clone();
+        let album_download_status = album.download_status;
         let album_info = div()
             .flex()
             .flex_col()
@@ -100,7 +102,23 @@ impl TapeRoot {
                     .text_color(t.text_secondary)
                     .child(album.artist_name.clone()),
             )
-            .child(div().text_sm().text_color(t.text_muted).child(track_label));
+            .child(div().text_sm().text_color(t.text_muted).child(track_label))
+            .child(Self::download_status_button(
+                ("album-detail-download", album_detail.album_index),
+                album_download_status,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if album_download_status.can_start_download() {
+                        if let Err(error) = this
+                            .app_shell
+                            .download_tracks_from_main_node(album_track_ids.clone())
+                        {
+                            this.local_error = Some(error.message);
+                        }
+                    }
+                    cx.notify();
+                }),
+            ));
 
         // -- Album header row --
         let album_header = div()
@@ -134,6 +152,8 @@ impl TapeRoot {
                             };
 
                             let track_id = track.id.clone();
+                            let download_track_id = track.id.clone();
+                            let availability = track.availability;
 
                             div()
                                 .id(("album-detail-track", index))
@@ -161,6 +181,23 @@ impl TapeRoot {
                                         })
                                         .child(track.title.clone()),
                                 )
+                                .child(Self::download_status_button(
+                                    ("album-detail-track-download", index),
+                                    availability,
+                                    cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if availability.can_start_download() {
+                                            if let Err(error) =
+                                                this.app_shell.download_track_from_main_node(
+                                                    download_track_id.clone(),
+                                                )
+                                            {
+                                                this.local_error = Some(error.message);
+                                            }
+                                        }
+                                        cx.notify();
+                                    }),
+                                ))
                                 .child(
                                     div()
                                         .w(t.duration_column_width)

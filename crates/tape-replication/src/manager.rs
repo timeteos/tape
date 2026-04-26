@@ -1,5 +1,6 @@
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::Path;
 use std::sync::Arc;
 
 use tape_catalog::Catalog;
@@ -237,12 +238,40 @@ impl ReplicationManager {
 
     pub async fn download_tracks(
         &self,
-        _peer: &PairedPeer,
-        _tracks: Vec<TrackId>,
+        catalog: &Catalog,
+        peer: &PairedPeer,
+        tracks: Vec<TrackId>,
+        blob_root: &Path,
     ) -> Result<BlobDownloadSummary, ReplicationError> {
-        Err(ReplicationError::new(
-            "track download through ReplicationManager needs catalog/blob wiring",
-        ))
+        eprintln!(
+            "[tape-replication] track download starting with peer {} at {} tracks={}",
+            peer.node_id.0,
+            peer.replication_address,
+            tracks.len()
+        );
+
+        let transport = TcpJsonTransport::connect(peer.replication_address)
+            .await
+            .map_err(|error| {
+                ReplicationError::new(format!(
+                    "track download connect to {} failed: {}",
+                    peer.replication_address, error.message
+                ))
+            })?;
+        let mut replicator = Replicator::new(self.inner.local_node_id.clone(), transport);
+        let summary = replicator
+            .download_tracks(catalog, &tracks, blob_root)
+            .await?;
+
+        eprintln!(
+            "[tape-replication] track download finished with peer {} downloaded={} already_present={} missing={}",
+            peer.node_id.0,
+            summary.downloaded_tracks,
+            summary.already_present_tracks,
+            summary.missing_remote_blobs
+        );
+
+        Ok(summary)
     }
 
     async fn pairing_identity(&self) -> Result<PairingIdentity, ReplicationError> {

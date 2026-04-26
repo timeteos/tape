@@ -155,6 +155,26 @@ impl TapeRoot {
                         ),
                 ),
             )
+            .child(Self::download_status_button(
+                ("artist-album-download", index),
+                album.album.download_status,
+                {
+                    let track_ids = album.album.track_ids.clone();
+                    let download_status = album.album.download_status;
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        if download_status.can_start_download() {
+                            if let Err(error) = this
+                                .app_shell
+                                .download_tracks_from_main_node(track_ids.clone())
+                            {
+                                this.local_error = Some(error.message);
+                            }
+                        }
+                        cx.notify();
+                    })
+                },
+            ))
             .child(self.render_artist_track_rows(&album.tracks, cx))
             .into_any_element()
     }
@@ -201,6 +221,9 @@ impl TapeRoot {
                     t.track_bg
                 };
 
+                let download_track_id = track.id.clone();
+                let availability = track.availability;
+
                 div()
                     .id(("artist-detail-track", index))
                     .w_full()
@@ -216,6 +239,22 @@ impl TapeRoot {
                     .items_center()
                     .gap_2()
                     .child(div().flex_grow().truncate().child(track.title.clone()))
+                    .child(Self::download_status_button(
+                        ("artist-detail-track-download", index),
+                        availability,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if availability.can_start_download() {
+                                if let Err(error) = this
+                                    .app_shell
+                                    .download_track_from_main_node(download_track_id.clone())
+                                {
+                                    this.local_error = Some(error.message);
+                                }
+                            }
+                            cx.notify();
+                        }),
+                    ))
                     .child(
                         div()
                             .w(t.duration_column_width)

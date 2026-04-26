@@ -386,7 +386,10 @@ async fn download_command(
             let summary = replicator
                 .download_tracks_with_tag(catalog, &TagId::from(tag), &blob_dir)
                 .await?;
-            println!("tag: {}", summary.tag_id.0);
+            match &summary.tag_id {
+                Some(tag_id) => println!("tag: {}", tag_id.0),
+                None => println!("tag: <none>"),
+            }
             println!("downloaded tracks: {}", summary.downloaded_tracks);
             println!("already present tracks: {}", summary.already_present_tracks);
             println!("missing remote blobs: {}", summary.missing_remote_blobs);
