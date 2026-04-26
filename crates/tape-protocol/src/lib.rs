@@ -49,6 +49,11 @@ pub struct FetchBlob {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchTrackArtwork {
+    pub track_id: tape_core::TrackId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlobPayload {
     pub blob_id: tape_core::BlobId,
     pub size_bytes: u64,
@@ -62,6 +67,7 @@ pub enum ReplicationRequest {
     PushOperations(PushOperations),
     PullOperations(PullOperations),
     FetchBlob(FetchBlob),
+    FetchTrackArtwork(FetchTrackArtwork),
     FetchDatabase,
 }
 

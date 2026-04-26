@@ -176,7 +176,11 @@ impl AppController {
                         let r1 = self.refresh_library_rows().await;
                         let r2 = self.refresh_album_rows().await;
                         let r3 = self.refresh_artist_rows().await;
-                        (r1.and(r2).and(r3), DirtyViews::library().with_status())
+                        let r4 = self.start_missing_album_artwork_downloads().await;
+                        (
+                            r1.and(r2).and(r3).and(r4),
+                            DirtyViews::library().with_status(),
+                        )
                     }
                     Err(error) => (Err(AppError::new(error.to_string())), DirtyViews::status()),
                 }
@@ -186,8 +190,9 @@ impl AppController {
                 let r2 = self.refresh_album_rows().await;
                 let r3 = self.refresh_artist_rows().await;
                 let r4 = self.refresh_tracklist_preview().await;
+                let r5 = self.start_missing_album_artwork_downloads().await;
                 (
-                    r1.and(r2).and(r3).and(r4),
+                    r1.and(r2).and(r3).and(r4).and(r5),
                     DirtyViews::library().with_tracklist(),
                 )
             }
@@ -505,6 +510,32 @@ impl AppController {
         let is_available = matches!(reachability, tape_replication::PeerReachability::Available);
 
         if !is_available {
+            let mut rediscovered_peer = None;
+            let mut discovery = self.replication.discover_peers().await?;
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+
+            while tokio::time::Instant::now() < deadline {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                match tokio::time::timeout(remaining, discovery.next_event()).await {
+                    Ok(Some(tape_replication::DiscoveryEvent::PeerFound(discovered)))
+                        if discovered.node_id == peer.node_id
+                            && discovered.service
+                                == tape_replication::DiscoveredPeerService::Replication =>
+                    {
+                        rediscovered_peer = Some(discovered);
+                        break;
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) | Err(_) => break,
+                }
+            }
+
+            if let Some(discovered_peer) = rediscovered_peer {
+                self.refresh_discovered_replication_peer(discovered_peer)
+                    .await;
+                return Ok(());
+            }
+
             self.catalog.reset_downloading_blobs_to_missing().await?;
             self.refresh_active_library_projection().await?;
             self.refresh_tracklist_preview().await?;

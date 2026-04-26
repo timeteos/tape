@@ -8,12 +8,13 @@ use tokio::sync::mpsc;
 
 use crate::discovery::TAPE_SERVICE_TYPE;
 use crate::discovery::pairing::PairingIdentity;
-use crate::{DiscoveredPeer, Discovery, DiscoveryEvent, ReplicationError};
+use crate::{DiscoveredPeer, DiscoveredPeerService, Discovery, DiscoveryEvent, ReplicationError};
 
 const TXT_NODE_ID: &str = "node_id";
 const TXT_DEVICE_ID: &str = "device_id";
 const TXT_DEVICE_NAME: &str = "device_name";
 const TXT_PAIRING: &str = "pairing";
+const TXT_REPLICATION: &str = "replication";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MdnsDiscoveryConfig {
@@ -109,7 +110,7 @@ impl MdnsDiscovery {
         identity: &PairingIdentity,
         port: u16,
     ) -> Result<MdnsAdvertisement, ReplicationError> {
-        let instance_name = service_instance_name(&identity.node_id);
+        let instance_name = service_instance_name(&identity.node_id, "pairing");
         let host_name = format!("{}.local.", sanitize_label(&instance_name));
         let properties = [
             (TXT_NODE_ID, identity.node_id.0.as_str()),
@@ -136,6 +137,39 @@ impl MdnsDiscovery {
             fullname,
         })
     }
+
+    pub fn advertise_replication(
+        &self,
+        identity: &PairingIdentity,
+        port: u16,
+    ) -> Result<MdnsAdvertisement, ReplicationError> {
+        let instance_name = service_instance_name(&identity.node_id, "replication");
+        let host_name = format!("{}.local.", sanitize_label(&instance_name));
+        let properties = [
+            (TXT_NODE_ID, identity.node_id.0.as_str()),
+            (TXT_DEVICE_ID, identity.device_id.0.as_str()),
+            (TXT_DEVICE_NAME, identity.device_name.as_str()),
+            (TXT_REPLICATION, "1"),
+        ];
+        let service_info = ServiceInfo::new(
+            &self.config.service_type,
+            &instance_name,
+            &host_name,
+            (),
+            port,
+            &properties[..],
+        )
+        .map_err(mdns_error)?
+        .enable_addr_auto();
+        let fullname = service_info.get_fullname().to_owned();
+        self.daemon.register(service_info).map_err(mdns_error)?;
+        eprintln!("[tape-replication] advertising replication service {fullname} on port {port}");
+
+        Ok(MdnsAdvertisement {
+            daemon: self.daemon.clone(),
+            fullname,
+        })
+    }
 }
 
 pub struct MdnsAdvertisement {
@@ -150,9 +184,13 @@ impl Drop for MdnsAdvertisement {
 }
 
 fn discovered_peer_from_service(service: &mdns_sd::ResolvedService) -> Option<DiscoveredPeer> {
-    if service.get_property_val_str(TXT_PAIRING) != Some("1") {
+    let service_kind = if service.get_property_val_str(TXT_PAIRING) == Some("1") {
+        DiscoveredPeerService::Pairing
+    } else if service.get_property_val_str(TXT_REPLICATION) == Some("1") {
+        DiscoveredPeerService::Replication
+    } else {
         return None;
-    }
+    };
 
     let node_id = service.get_property_val_str(TXT_NODE_ID)?;
     let device_name = service
@@ -165,6 +203,7 @@ fn discovered_peer_from_service(service: &mdns_sd::ResolvedService) -> Option<Di
         node_id: NodeId(node_id.to_owned()),
         device_name,
         address,
+        service: service_kind,
     })
 }
 
@@ -242,9 +281,9 @@ mod tests {
     }
 }
 
-fn service_instance_name(node_id: &NodeId) -> String {
+fn service_instance_name(node_id: &NodeId, role: &str) -> String {
     let suffix = node_id.0.chars().take(8).collect::<String>();
-    sanitize_label(&format!("Tape-{suffix}"))
+    sanitize_label(&format!("Tape-{role}-{suffix}"))
 }
 
 fn sanitize_label(value: &str) -> String {

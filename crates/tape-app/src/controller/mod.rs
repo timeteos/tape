@@ -77,6 +77,10 @@ pub(crate) enum ReplicationControllerEvent {
         track_ids: Vec<tape_core::TrackId>,
         result: Result<BlobDownloadSummary, ReplicationError>,
     },
+    DownloadAlbumArtworkFinished {
+        peer_id: crate::PeerId,
+        result: Result<BlobDownloadSummary, ReplicationError>,
+    },
 }
 
 impl AppController {
@@ -138,6 +142,9 @@ impl AppController {
 
         this.restore_known_peers_from_catalog().await?;
         this.refresh_all_peer_statuses().await?;
+        if let Err(error) = this.start_missing_album_artwork_downloads().await {
+            this.state.last_error = Some(error.message);
+        }
         this.refresh_playback_state().await?;
         this.refresh_library_rows().await?;
         this.refresh_album_rows().await?;

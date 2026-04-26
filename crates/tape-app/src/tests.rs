@@ -8,8 +8,8 @@ use tape_core::tracklist::{At as TracklistAt, TrackListPosition};
 use tape_core::{ArtistId, BlobId, DeviceId, Track, TrackId, TrackSource};
 use tape_playback::{DummyAudioBackend, PlaybackService, PlaybackSnapshot, PlaybackStatus};
 use tape_replication::{
-    DiscoveredPeer, DiscoveryEvent, PairingIdentity, PairingServer, ReplicationError,
-    ReplicationManager, serve_tcp_listener,
+    DiscoveredPeer, DiscoveredPeerService, DiscoveryEvent, PairingIdentity, PairingServer,
+    ReplicationError, ReplicationManager, serve_tcp_listener,
 };
 use tempfile::{TempDir, tempdir};
 use tokio::net::TcpListener;
@@ -262,6 +262,7 @@ fn spawn_remote_peer_with_track(
                 node_id: "remote-node".into(),
                 device_name: "Remote Tape".to_owned(),
                 address: pairing_server.address,
+                service: DiscoveredPeerService::Pairing,
             },
             pairing_code: pairing_server.session.code.0.clone(),
             _pairing_server: pairing_server,
@@ -1038,6 +1039,7 @@ fn submit_pairing_code_marks_failed_when_metadata_sync_fails() {
                     node_id: "remote-node".into(),
                     device_name: "Remote Tape".to_owned(),
                     address: pairing_server.address,
+                    service: DiscoveredPeerService::Pairing,
                 },
             )),
         ));

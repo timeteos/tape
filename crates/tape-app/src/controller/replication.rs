@@ -1,8 +1,11 @@
 use std::net::SocketAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tape_catalog::KnownPeer;
-use tape_replication::{DiscoveredPeer, DiscoveryEvent, PairedPeer, PairingCode};
+use tape_catalog::{BlobCacheStatus, KnownPeer};
+
+use tape_replication::{
+    DiscoveredPeer, DiscoveredPeerService, DiscoveryEvent, PairedPeer, PairingCode,
+};
 
 use crate::{
     AllowConnectPhase, AppError, ConnectLibraryPhase, DiscoveredPeerViewModel, PeerId, PeerStatus,
@@ -87,6 +90,80 @@ impl AppController {
         }
     }
 
+    pub(crate) async fn start_missing_album_artwork_downloads(&mut self) -> Result<(), AppError> {
+        if self.state.is_main_node {
+            return Ok(());
+        }
+
+        let Some((peer_id, peer)) =
+            self.state
+                .paired_peers
+                .iter()
+                .find(|(peer_id, _)| {
+                    self.state.replication.peers.iter().any(|view| {
+                        &view.peer_id == *peer_id && view.status == PeerStatus::Available
+                    })
+                })
+                .map(|(peer_id, peer)| (peer_id.clone(), peer.clone()))
+        else {
+            return Ok(());
+        };
+
+        let mut missing_artwork_track_ids = Vec::new();
+
+        for track in self.catalog.list_tracks().await? {
+            let needs_artwork = match track.cover_art.as_ref() {
+                Some(blob_id) => !self
+                    .catalog
+                    .blob_entry(blob_id)
+                    .await?
+                    .is_some_and(|entry| {
+                        entry.status == BlobCacheStatus::Present
+                            && entry.local_path.as_ref().is_some_and(|path| path.exists())
+                    }),
+                None => true,
+            };
+
+            if needs_artwork && !missing_artwork_track_ids.contains(&track.id) {
+                missing_artwork_track_ids.push(track.id);
+            }
+        }
+
+        if missing_artwork_track_ids.is_empty() {
+            return Ok(());
+        }
+
+        if self.state.replication.active_tasks.iter().any(|task| {
+            task.id == "download-album-artwork" && task.state == ReplicationTaskState::Running
+        }) {
+            return Ok(());
+        }
+
+        let artwork_count = missing_artwork_track_ids.len();
+        self.upsert_task(
+            "download-album-artwork",
+            ReplicationTaskKind::DownloadTracks,
+            ReplicationTaskState::Running,
+            Some(peer_id.clone()),
+            Some(format!("Downloading artwork for {artwork_count} album(s)")),
+        );
+
+        let catalog = self.catalog.clone();
+        let replication = self.replication.clone();
+        let files_path = self.files_path.clone();
+        let events = self.replication_events_tx.clone();
+        tokio::spawn(async move {
+            let result = replication
+                .download_track_artwork(&catalog, &peer, missing_artwork_track_ids, &files_path)
+                .await;
+
+            let _ = events
+                .send(ReplicationControllerEvent::DownloadAlbumArtworkFinished { peer_id, result });
+        });
+
+        Ok(())
+    }
+
     pub(crate) async fn start_library_discovery(&mut self) -> Result<(), AppError> {
         self.restore_known_peers_from_catalog().await?;
         eprintln!("[tape-app] starting library discovery");
@@ -143,18 +220,27 @@ impl AppController {
         match event {
             ReplicationControllerEvent::Discovery(DiscoveryEvent::PeerFound(peer)) => {
                 eprintln!(
-                    "[tape-app] library discovery found peer {} {} at {}",
-                    peer.node_id.0, peer.device_name, peer.address
+                    "[tape-app] library discovery found peer {} {} at {} ({:?})",
+                    peer.node_id.0, peer.device_name, peer.address, peer.service
                 );
-                self.state.replication.connect.phase = ConnectLibraryPhase::PeerFound;
-                self.state.replication.connect.peer = Some(DiscoveredPeerViewModel {
-                    node_id: peer.node_id,
-                    device_name: peer.device_name,
-                    address: peer.address.to_string(),
-                });
-                self.state.replication.connect.message =
-                    Some("A Tape app was found on the local network.".to_owned());
-                DirtyViews::replication()
+
+                match peer.service {
+                    DiscoveredPeerService::Pairing => {
+                        self.state.replication.connect.phase = ConnectLibraryPhase::PeerFound;
+                        self.state.replication.connect.peer = Some(DiscoveredPeerViewModel {
+                            node_id: peer.node_id,
+                            device_name: peer.device_name,
+                            address: peer.address.to_string(),
+                        });
+                        self.state.replication.connect.message =
+                            Some("A Tape app was found on the local network.".to_owned());
+                    }
+                    DiscoveredPeerService::Replication => {
+                        self.refresh_discovered_replication_peer(peer).await;
+                    }
+                }
+
+                DirtyViews::replication().with_status()
             }
             ReplicationControllerEvent::Discovery(DiscoveryEvent::PeerLost(node_id)) => {
                 eprintln!("[tape-app] library discovery lost peer {}", node_id.0);
@@ -265,6 +351,156 @@ impl AppController {
 
                 dirty
             }
+            ReplicationControllerEvent::DownloadAlbumArtworkFinished { peer_id, result } => {
+                let mut dirty = DirtyViews::replication()
+                    .with_library()
+                    .with_library_info()
+                    .with_status();
+
+                match result {
+                    Ok(summary) => {
+                        if let Some(peer) = self
+                            .state
+                            .replication
+                            .peers
+                            .iter_mut()
+                            .find(|peer| peer.peer_id == peer_id)
+                        {
+                            peer.status = PeerStatus::Available;
+                            peer.last_sync_finished_at_unix_ms = Some(unix_time_ms());
+                            peer.last_error = None;
+                        }
+
+                        for task in self
+                            .state
+                            .replication
+                            .active_tasks
+                            .iter_mut()
+                            .filter(|task| {
+                                task.id == "download-album-artwork"
+                                    && task.peer_id.as_ref() == Some(&peer_id)
+                                    && task.state == ReplicationTaskState::Running
+                            })
+                        {
+                            task.state = ReplicationTaskState::Completed;
+                            task.progress = Some(crate::ReplicationProgress {
+                                completed: summary.downloaded_tracks
+                                    + summary.already_present_tracks
+                                    + summary.missing_remote_blobs,
+                                total: Some(summary.requested_tracks),
+                            });
+                            task.message = Some(format!(
+                                "Downloaded {} artwork blob(s), {} already present, {} missing on the main node",
+                                summary.downloaded_tracks,
+                                summary.already_present_tracks,
+                                summary.missing_remote_blobs
+                            ));
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "[tape-app] background album artwork download failed for peer {}: {}",
+                            peer_id.0, error.message
+                        );
+
+                        if let Some(peer) = self
+                            .state
+                            .replication
+                            .peers
+                            .iter_mut()
+                            .find(|peer| peer.peer_id == peer_id)
+                        {
+                            peer.status = PeerStatus::Available;
+                            peer.last_sync_finished_at_unix_ms = Some(unix_time_ms());
+                            peer.last_error = None;
+                        }
+
+                        for task in self
+                            .state
+                            .replication
+                            .active_tasks
+                            .iter_mut()
+                            .filter(|task| {
+                                task.id == "download-album-artwork"
+                                    && task.peer_id.as_ref() == Some(&peer_id)
+                                    && task.state == ReplicationTaskState::Running
+                            })
+                        {
+                            task.state = ReplicationTaskState::Failed;
+                            task.message = Some(format!(
+                                "Artwork download failed without changing main-node connectivity: {}",
+                                error.message
+                            ));
+                        }
+                    }
+                }
+
+                let refresh_result = async {
+                    self.refresh_album_rows().await?;
+                    self.refresh_artist_rows().await
+                }
+                .await;
+
+                if self.capture_result(refresh_result) {
+                    dirty = dirty.with_status();
+                }
+
+                dirty
+            }
+        }
+    }
+
+    pub(crate) async fn refresh_discovered_replication_peer(&mut self, peer: DiscoveredPeer) {
+        let peer_id = PeerId::from(peer.node_id.0.clone());
+        let Some(existing_peer) = self.state.paired_peers.get(&peer_id).cloned() else {
+            return;
+        };
+
+        let now = unix_time_ms();
+        let refreshed_peer = PairedPeer {
+            node_id: existing_peer.node_id.clone(),
+            device_id: existing_peer.device_id.clone(),
+            device_name: peer.device_name.clone(),
+            pairing_address: existing_peer.pairing_address,
+            replication_address: peer.address,
+        };
+
+        self.state
+            .paired_peers
+            .insert(peer_id.clone(), refreshed_peer.clone());
+        self.upsert_peer(&refreshed_peer, PeerStatus::Available);
+
+        if let Some(view) = self
+            .state
+            .replication
+            .peers
+            .iter_mut()
+            .find(|view| view.peer_id == peer_id)
+        {
+            view.last_seen_unix_ms = Some(now);
+            view.last_sync_finished_at_unix_ms = Some(now);
+            view.last_error = None;
+        }
+
+        if let Err(error) = self
+            .catalog
+            .upsert_known_peer(&KnownPeer {
+                node_id: refreshed_peer.node_id,
+                device_id: refreshed_peer.device_id,
+                last_device_name: refreshed_peer.device_name,
+                last_replication_address: Some(refreshed_peer.replication_address.to_string()),
+                last_pairing_address: Some(refreshed_peer.pairing_address.to_string()),
+                last_seen_at_ms: Some(now),
+                last_reachable_at_ms: Some(now),
+                last_error: None,
+            })
+            .await
+        {
+            self.state.last_error = Some(format!("failed to persist discovered peer: {error}"));
+        }
+
+        if let Err(error) = self.start_missing_album_artwork_downloads().await {
+            self.state.last_error = Some(error.message);
         }
     }
 
@@ -305,6 +541,7 @@ impl AppController {
                     node_id: peer.node_id,
                     device_name: peer.device_name,
                     address,
+                    service: DiscoveredPeerService::Pairing,
                 },
                 PairingCode(code),
             )
@@ -320,6 +557,7 @@ impl AppController {
                     peer.replication_address
                 );
                 self.stop_library_discovery_task();
+
                 self.state.replication.active_tasks.retain(|task| {
                     task.kind != ReplicationTaskKind::Discover
                         || task.state != ReplicationTaskState::Running
@@ -425,7 +663,15 @@ impl AppController {
                             "Library imported from peer ({} bytes).",
                             size_bytes
                         ));
-                        self.state.last_error = None;
+                        if let Err(error) = self.start_missing_album_artwork_downloads().await {
+                            eprintln!(
+                                "[tape-app] album artwork download scheduling failed: {}",
+                                error.message
+                            );
+                            self.state.last_error = Some(error.message);
+                        } else {
+                            self.state.last_error = None;
+                        }
                         return DirtyViews::replication()
                             .with_library()
                             .with_library_info()

@@ -62,6 +62,7 @@ async fn pairing_server_accepts_matching_code() {
         node_id: identity_a.node_id.clone(),
         device_name: identity_a.device_name.clone(),
         address: server.address,
+        service: crate::DiscoveredPeerService::Pairing,
     };
 
     let paired = submit_pairing_code(peer, server.session.code.clone(), identity_b)
@@ -95,6 +96,7 @@ async fn pairing_server_rejects_wrong_code() {
         node_id: identity_a.node_id.clone(),
         device_name: identity_a.device_name.clone(),
         address: server.address,
+        service: crate::DiscoveredPeerService::Pairing,
     };
 
     let error = submit_pairing_code(peer, PairingCode("BADKEY".to_owned()), identity_b)

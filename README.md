@@ -236,7 +236,7 @@ Le protocole actuel est volontairement simple. À terme, la couche devra probabl
 - ❌ make the download processes (import too) report on there progress
 - ❌ benchmark some data view (how fast can I display tracks)
 - ❌ media control button support
-- ❌ connection status is not implemented (it should show if the main node is available for sync/download)
+- ✅ connection status is not implemented (it should show if the main node is available for sync/download)
 - ❌ search (using SQLite fulltext search)
 - ❌ build binaries in CI
 - ❌ install script

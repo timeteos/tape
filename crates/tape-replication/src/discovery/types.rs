@@ -4,11 +4,18 @@ use tape_core::{DeviceId, NodeId};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiscoveredPeerService {
+    Pairing,
+    Replication,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredPeer {
     pub node_id: NodeId,
     pub device_name: String,
     pub address: SocketAddr,
+    pub service: DiscoveredPeerService,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

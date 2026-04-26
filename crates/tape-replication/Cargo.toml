@@ -9,6 +9,7 @@ blake3.workspace = true
 mdns-sd.workspace = true
 rand.workspace = true
 serde.workspace = true
+lofty.workspace = true
 tape-catalog = { path = "../tape-catalog" }
 tape-core = { path = "../tape-core" }
 tape-protocol = { path = "../tape-protocol" }

@@ -4,9 +4,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tape_catalog::Catalog;
-use tape_core::{DeviceId, NodeId, TrackId, VersionVector};
-use tape_protocol::HelloRequest;
+use tape_catalog::{BlobCacheStatus, Catalog};
+use tape_core::{BlobId, DeviceId, NodeId, TrackId, VersionVector};
+use tape_protocol::{FetchBlob, FetchTrackArtwork, HelloRequest};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
@@ -15,7 +15,7 @@ use crate::discovery::{MdnsAdvertisement, MdnsDiscovery, MdnsDiscoveryConfig, Pa
 use crate::{
     BlobDownloadSummary, DiscoveredPeer, Discovery, PairedPeer, PairingCode, PairingSession,
     ReplicationError, ReplicationTransport, Replicator, SyncSummary, TcpJsonTransport,
-    serve_tcp_listener,
+    catalog_error, serve_tcp_listener, write_downloaded_blob,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +58,7 @@ struct ReplicationManagerInner {
 
 struct ReplicationServerState {
     port: u16,
+    _advertisement: MdnsAdvertisement,
 }
 
 struct ActivePairing {
@@ -153,8 +154,21 @@ impl ReplicationManager {
             bound.port, bound.ipv4, bound.ipv6
         );
 
-        *self.inner.replication_server.lock().await =
-            Some(ReplicationServerState { port: bound.port });
+        let identity = PairingIdentity {
+            node_id: self.inner.local_node_id.clone(),
+            device_id: self.inner.device_id.clone(),
+            device_name: self.inner.device_name.clone(),
+            replication_port: bound.port,
+        };
+        let advertisement = self
+            .inner
+            .mdns
+            .advertise_replication(&identity, bound.port)?;
+
+        *self.inner.replication_server.lock().await = Some(ReplicationServerState {
+            port: bound.port,
+            _advertisement: advertisement,
+        });
 
         Ok(ReplicationServerHandle {
             address: bound.loopback_address,
@@ -254,6 +268,184 @@ impl ReplicationManager {
         );
         let mut transport = TcpJsonTransport::connect(peer.replication_address).await?;
         transport.fetch_database(destination, on_progress).await
+    }
+
+    pub async fn download_blobs(
+        &self,
+        catalog: &Catalog,
+        peer: &PairedPeer,
+        blob_ids: Vec<BlobId>,
+        blob_root: &Path,
+    ) -> Result<BlobDownloadSummary, ReplicationError> {
+        eprintln!(
+            "[tape-replication] blob download starting with peer {} at {} blobs={}",
+            peer.node_id.0,
+            peer.replication_address,
+            blob_ids.len()
+        );
+
+        std::fs::create_dir_all(blob_root).map_err(|error| {
+            ReplicationError::new(format!("failed to create blob directory: {error}"))
+        })?;
+
+        let mut transport = TcpJsonTransport::connect(peer.replication_address)
+            .await
+            .map_err(|error| {
+                ReplicationError::new(format!(
+                    "blob download connect to {} failed: {}",
+                    peer.replication_address, error.message
+                ))
+            })?;
+
+        let mut downloaded_tracks = 0;
+        let mut already_present_tracks = 0;
+        let mut missing_remote_blobs = 0;
+
+        for blob_id in &blob_ids {
+            if catalog
+                .blob_entry(blob_id)
+                .await
+                .map_err(catalog_error)?
+                .is_some_and(|entry| {
+                    entry.status == BlobCacheStatus::Present
+                        && entry.local_path.as_ref().is_some_and(|path| path.exists())
+                })
+            {
+                already_present_tracks += 1;
+                continue;
+            }
+
+            match transport
+                .fetch_blob(FetchBlob {
+                    blob_id: blob_id.clone(),
+                })
+                .await
+            {
+                Ok(payload) => {
+                    write_downloaded_blob(catalog, &payload, blob_root).await?;
+                    downloaded_tracks += 1;
+                }
+                Err(error)
+                    if error.message.contains("unknown blob")
+                        || error.message.contains("not available locally")
+                        || error.message.contains("has no local path") =>
+                {
+                    missing_remote_blobs += 1;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+
+        eprintln!(
+            "[tape-replication] blob download finished with peer {} downloaded={} already_present={} missing={}",
+            peer.node_id.0, downloaded_tracks, already_present_tracks, missing_remote_blobs
+        );
+
+        Ok(BlobDownloadSummary {
+            tag_id: None,
+            requested_tracks: blob_ids.len(),
+            downloaded_tracks,
+            already_present_tracks,
+            missing_remote_blobs,
+        })
+    }
+
+    pub async fn download_track_artwork(
+        &self,
+        catalog: &Catalog,
+        peer: &PairedPeer,
+        track_ids: Vec<TrackId>,
+        blob_root: &Path,
+    ) -> Result<BlobDownloadSummary, ReplicationError> {
+        eprintln!(
+            "[tape-replication] track artwork download starting with peer {} at {} tracks={}",
+            peer.node_id.0,
+            peer.replication_address,
+            track_ids.len()
+        );
+
+        std::fs::create_dir_all(blob_root).map_err(|error| {
+            ReplicationError::new(format!("failed to create blob directory: {error}"))
+        })?;
+
+        let mut transport = TcpJsonTransport::connect(peer.replication_address)
+            .await
+            .map_err(|error| {
+                ReplicationError::new(format!(
+                    "track artwork download connect to {} failed: {}",
+                    peer.replication_address, error.message
+                ))
+            })?;
+
+        let mut downloaded_tracks = 0;
+        let mut already_present_tracks = 0;
+        let mut missing_remote_blobs = 0;
+
+        for track_id in &track_ids {
+            if let Some(track) = catalog.track(track_id).await.map_err(catalog_error)? {
+                if let Some(blob_id) = track.cover_art.as_ref() {
+                    if catalog
+                        .blob_entry(blob_id)
+                        .await
+                        .map_err(catalog_error)?
+                        .is_some_and(|entry| {
+                            entry.status == BlobCacheStatus::Present
+                                && entry.local_path.as_ref().is_some_and(|path| path.exists())
+                        })
+                    {
+                        already_present_tracks += 1;
+                        continue;
+                    }
+                }
+            }
+
+            match transport
+                .fetch_track_artwork(FetchTrackArtwork {
+                    track_id: track_id.clone(),
+                })
+                .await
+            {
+                Ok(payload) => {
+                    write_downloaded_blob(catalog, &payload, blob_root).await?;
+                    catalog
+                        .set_cover_art(track_id.clone(), payload.blob_id.clone())
+                        .await
+                        .map_err(catalog_error)?;
+                    downloaded_tracks += 1;
+                }
+                Err(error)
+                    if error.message.contains("unknown track")
+                        || error.message.contains("has no artwork blob")
+                        || error.message.contains("unknown blob")
+                        || error.message.contains("not available locally")
+                        || error.message.contains("has no local path")
+                        || error
+                            .message
+                            .contains("has no local audio file to extract artwork from")
+                        || error.message.contains("failed to read artwork metadata")
+                        || error.message.contains("has no metadata tag")
+                        || error.message.contains("has no embedded artwork")
+                        || error.message.contains("has no embedded or sidecar artwork")
+                        || error.message.contains("failed to read sidecar artwork") =>
+                {
+                    missing_remote_blobs += 1;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+
+        eprintln!(
+            "[tape-replication] track artwork download finished with peer {} downloaded={} already_present={} missing={}",
+            peer.node_id.0, downloaded_tracks, already_present_tracks, missing_remote_blobs
+        );
+
+        Ok(BlobDownloadSummary {
+            tag_id: None,
+            requested_tracks: track_ids.len(),
+            downloaded_tracks,
+            already_present_tracks,
+            missing_remote_blobs,
+        })
     }
 
     pub async fn download_tracks(

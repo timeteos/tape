@@ -8,21 +8,26 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use lofty::picture::PictureType;
+use lofty::prelude::TaggedFileExt;
+use lofty::read_from_path;
+
 use base64::Engine;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 
 use tape_catalog::{ApplyOutcome, BlobCacheEntry, BlobCacheStatus, Catalog, PeerReplicationState};
-use tape_core::{BlobId, NodeId, OpId, TagId, TrackId, VersionVector};
+use tape_core::{BlobId, NodeId, OpId, TagId, TrackId, TrackSource, VersionVector};
 use tape_protocol::{
-    BlobPayload, FetchBlob, HelloRequest, PeerHello, PullOperations, PullOperationsResponse,
-    PushOperations, PushOperationsAck, ReplicationRequest, ReplicationResponse,
+    BlobPayload, FetchBlob, FetchTrackArtwork, HelloRequest, PeerHello, PullOperations,
+    PullOperationsResponse, PushOperations, PushOperationsAck, ReplicationRequest,
+    ReplicationResponse,
 };
 
 pub use discovery::{
-    DiscoveredPeer, Discovery, DiscoveryEvent, PairedPeer, PairingCode, PairingIdentity,
-    PairingServer, PairingSession,
+    DiscoveredPeer, DiscoveredPeerService, Discovery, DiscoveryEvent, PairedPeer, PairingCode,
+    PairingIdentity, PairingServer, PairingSession,
 };
 pub use manager::{
     PeerReachability, ReplicationManager, ReplicationManagerConfig, ReplicationServerHandle,
@@ -60,6 +65,10 @@ pub trait ReplicationTransport {
         request: PullOperations,
     ) -> Result<PullOperationsResponse, ReplicationError>;
     async fn fetch_blob(&mut self, request: FetchBlob) -> Result<BlobPayload, ReplicationError>;
+    async fn fetch_track_artwork(
+        &mut self,
+        request: FetchTrackArtwork,
+    ) -> Result<BlobPayload, ReplicationError>;
 }
 
 pub struct Replicator<T> {
@@ -486,6 +495,22 @@ impl ReplicationTransport for TcpJsonTransport {
             ))),
         }
     }
+
+    async fn fetch_track_artwork(
+        &mut self,
+        request: FetchTrackArtwork,
+    ) -> Result<BlobPayload, ReplicationError> {
+        match self
+            .send_request(ReplicationRequest::FetchTrackArtwork(request))
+            .await?
+        {
+            ReplicationResponse::Blob(response) => Ok(response),
+            ReplicationResponse::Error { message } => Err(ReplicationError::new(message)),
+            other => Err(ReplicationError::new(format!(
+                "unexpected track artwork response: {other:?}"
+            ))),
+        }
+    }
 }
 
 pub async fn serve_tcp_listener(
@@ -639,6 +664,10 @@ impl ReplicationService {
                 let payload = read_blob_payload(&self.catalog, &request.blob_id).await?;
                 Ok(ReplicationResponse::Blob(payload))
             }
+            ReplicationRequest::FetchTrackArtwork(request) => {
+                let payload = read_track_artwork_payload(&self.catalog, &request.track_id).await?;
+                Ok(ReplicationResponse::Blob(payload))
+            }
             ReplicationRequest::FetchDatabase => {
                 let db_path = self.catalog.db_path();
                 let metadata = tokio::fs::metadata(db_path).await.map_err(io_error)?;
@@ -718,6 +747,125 @@ async fn read_blob_payload(
         file_extension,
         base64_data: base64::engine::general_purpose::STANDARD.encode(bytes),
     })
+}
+
+async fn read_track_artwork_payload(
+    catalog: &Catalog,
+    track_id: &TrackId,
+) -> Result<BlobPayload, ReplicationError> {
+    let Some(track) = catalog.track(track_id).await.map_err(catalog_error)? else {
+        return Err(ReplicationError::new(format!(
+            "unknown track {}",
+            track_id.0
+        )));
+    };
+
+    if let Some(cover_art_blob_id) = &track.cover_art {
+        if let Ok(payload) = read_blob_payload(catalog, cover_art_blob_id).await {
+            return Ok(payload);
+        }
+    }
+
+    let audio_path = match &track.source {
+        TrackSource::LocalFile { path } => Some(path.clone()),
+        TrackSource::CachedBlob { blob_id } | TrackSource::RemoteBlob { blob_id, .. } => catalog
+            .blob_entry(blob_id)
+            .await
+            .map_err(catalog_error)?
+            .and_then(|entry| entry.local_path),
+        TrackSource::Missing => catalog
+            .blob_entry(&track.blob_id)
+            .await
+            .map_err(catalog_error)?
+            .and_then(|entry| entry.local_path),
+    }
+    .filter(|path| path.exists());
+
+    let Some(audio_path) = audio_path else {
+        return Err(ReplicationError::new(format!(
+            "track {} has no local audio file to extract artwork from",
+            track_id.0
+        )));
+    };
+
+    if let Ok(tagged_file) = read_from_path(&audio_path) {
+        if let Some(tag) = tagged_file
+            .primary_tag()
+            .or_else(|| tagged_file.first_tag())
+        {
+            if let Some(picture) = tag
+                .get_picture_type(PictureType::CoverFront)
+                .or_else(|| tag.pictures().first())
+            {
+                let file_extension = picture
+                    .mime_type()
+                    .and_then(|mime_type| mime_type.ext())
+                    .map(str::to_owned)
+                    .or_else(|| Some("img".to_owned()));
+
+                return Ok(blob_payload_from_artwork_bytes(
+                    picture.data().to_vec(),
+                    file_extension,
+                ));
+            }
+        }
+    }
+
+    let Some(sidecar_path) = find_sidecar_artwork_path(&audio_path) else {
+        return Err(ReplicationError::new(format!(
+            "track {} has no embedded or sidecar artwork",
+            track_id.0
+        )));
+    };
+
+    let bytes = std::fs::read(&sidecar_path).map_err(|error| {
+        ReplicationError::new(format!(
+            "failed to read sidecar artwork for track {}: {error}",
+            track_id.0
+        ))
+    })?;
+    let file_extension = sidecar_path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.to_ascii_lowercase())
+        .or_else(|| Some("img".to_owned()));
+
+    Ok(blob_payload_from_artwork_bytes(bytes, file_extension))
+}
+
+fn blob_payload_from_artwork_bytes(bytes: Vec<u8>, file_extension: Option<String>) -> BlobPayload {
+    let blob_id = BlobId(format!("blake3:{}", blake3::hash(&bytes).to_hex()));
+
+    BlobPayload {
+        blob_id,
+        size_bytes: bytes.len() as u64,
+        file_extension,
+        base64_data: base64::engine::general_purpose::STANDARD.encode(bytes),
+    }
+}
+
+fn find_sidecar_artwork_path(audio_path: &Path) -> Option<std::path::PathBuf> {
+    let parent = audio_path.parent()?;
+    let candidates = ["folder", "cover", "front"];
+
+    for entry in std::fs::read_dir(parent).ok()? {
+        let entry = entry.ok()?;
+        if !entry.file_type().ok()?.is_file() {
+            continue;
+        }
+
+        let path = entry.path();
+        let stem = path.file_stem()?.to_str()?.to_ascii_lowercase();
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+
+        if candidates.contains(&stem.as_str())
+            && matches!(extension.as_str(), "jpg" | "jpeg" | "png")
+        {
+            return Some(path);
+        }
+    }
+
+    None
 }
 
 async fn write_downloaded_blob(
