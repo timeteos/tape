@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
@@ -937,6 +938,7 @@ impl Focusable for TapeRoot {
 
 impl Render for TapeRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let frame_start = Instant::now();
         // TODO(ui-maint): the root view still mixes command dispatch, transient UI state and
         // service-backed state. Push more of this into `tape-app` as view models/commands.
         let t = theme();
@@ -1150,6 +1152,14 @@ impl Render for TapeRoot {
             .child(self.render_settings_modal(cx))
             .child(self.render_library_info_modal(cx))
             .child(self.render_download_prompt(cx));
+
+        let frame_elapsed = frame_start.elapsed();
+        if frame_elapsed.as_millis() > 2 {
+            eprintln!(
+                "[perf] TapeRoot::render total: {:.2}ms",
+                frame_elapsed.as_secs_f64() * 1000.0
+            );
+        }
 
         backdrop.child(content)
     }
