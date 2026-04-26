@@ -281,11 +281,19 @@ impl AppController {
             }
             AppCommand::RefreshPeerStatus(peer_id) => (
                 self.refresh_peer_status(peer_id).await,
-                DirtyViews::replication().with_status(),
+                DirtyViews::replication()
+                    .with_library()
+                    .with_tracklist()
+                    .with_library_info()
+                    .with_status(),
             ),
             AppCommand::RefreshAllPeerStatuses => (
                 self.refresh_all_peer_statuses().await,
-                DirtyViews::replication().with_status(),
+                DirtyViews::replication()
+                    .with_library()
+                    .with_tracklist()
+                    .with_library_info()
+                    .with_status(),
             ),
         };
 
@@ -321,6 +329,26 @@ impl AppController {
                 "No main node is paired yet. Connect this library to a main node first.",
             ));
         };
+
+        let reachability = self.replication.probe_peer(&peer).await?;
+        if !matches!(reachability, tape_replication::PeerReachability::Available) {
+            self.catalog.reset_downloading_blobs_to_missing().await?;
+            self.refresh_active_library_projection().await?;
+            self.refresh_tracklist_preview().await?;
+
+            if let Some(peer_view) = self
+                .state
+                .replication
+                .peers
+                .iter_mut()
+                .find(|peer_view| peer_view.peer_id == peer_id)
+            {
+                peer_view.status = PeerStatus::Offline;
+                peer_view.last_error = Some("Main node is unavailable for download.".to_owned());
+            }
+
+            return Err(AppError::new("Main node is unavailable for download."));
+        }
 
         self.mark_tracks_as_downloading(&track_ids).await?;
 
@@ -475,6 +503,12 @@ impl AppController {
 
         let reachability = self.replication.probe_peer(&peer).await?;
         let is_available = matches!(reachability, tape_replication::PeerReachability::Available);
+
+        if !is_available {
+            self.catalog.reset_downloading_blobs_to_missing().await?;
+            self.refresh_active_library_projection().await?;
+            self.refresh_tracklist_preview().await?;
+        }
 
         if let Some(peer_view) = self
             .state

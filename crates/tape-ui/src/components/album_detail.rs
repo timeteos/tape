@@ -109,12 +109,10 @@ impl TapeRoot {
                 cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     if album_download_status.can_start_download() {
-                        if let Err(error) = this
-                            .app_shell
-                            .download_tracks_from_main_node(album_track_ids.clone())
-                        {
-                            this.local_error = Some(error.message);
-                        }
+                        this.prompt_or_download_tracks(
+                            album_track_ids.clone(),
+                            "this album".to_owned(),
+                        );
                     }
                     cx.notify();
                 }),
@@ -153,6 +151,7 @@ impl TapeRoot {
 
                             let track_id = track.id.clone();
                             let download_track_id = track.id.clone();
+                            let download_track_title = track.title.clone();
                             let availability = track.availability;
 
                             div()
@@ -187,13 +186,10 @@ impl TapeRoot {
                                     cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         if availability.can_start_download() {
-                                            if let Err(error) =
-                                                this.app_shell.download_track_from_main_node(
-                                                    download_track_id.clone(),
-                                                )
-                                            {
-                                                this.local_error = Some(error.message);
-                                            }
+                                            this.prompt_or_download_track(
+                                                download_track_id.clone(),
+                                                download_track_title.clone(),
+                                            );
                                         }
                                         cx.notify();
                                     }),

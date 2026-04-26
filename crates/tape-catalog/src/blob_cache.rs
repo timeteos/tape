@@ -112,6 +112,27 @@ impl Catalog {
             .await?;
         Ok(())
     }
+
+    pub async fn reset_downloading_blobs_to_missing(&self) -> Result<u64, CatalogError> {
+        let changed = self
+            .inner
+            .connection
+            .execute(
+                r#"
+                UPDATE blob_cache
+                SET
+                    status = 'missing',
+                    local_path = NULL,
+                    size_bytes = NULL,
+                    updated_at_ms = ?1
+                WHERE status = 'downloading'
+                "#,
+                params![now_ms()?],
+            )
+            .await?;
+
+        Ok(changed)
+    }
 }
 
 impl PlaybackCatalog for Catalog {

@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tape_catalog::Catalog;
-use tape_core::{DeviceId, NodeId, TrackId};
+use tape_core::{DeviceId, NodeId, TrackId, VersionVector};
+use tape_protocol::HelloRequest;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
@@ -13,7 +14,8 @@ use crate::discovery::pairing::{self, PairingIdentity};
 use crate::discovery::{MdnsAdvertisement, MdnsDiscovery, MdnsDiscoveryConfig, PairingServer};
 use crate::{
     BlobDownloadSummary, DiscoveredPeer, Discovery, PairedPeer, PairingCode, PairingSession,
-    ReplicationError, Replicator, SyncSummary, TcpJsonTransport, serve_tcp_listener,
+    ReplicationError, ReplicationTransport, Replicator, SyncSummary, TcpJsonTransport,
+    serve_tcp_listener,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,13 +190,25 @@ impl ReplicationManager {
         &self,
         peer: &PairedPeer,
     ) -> Result<PeerReachability, ReplicationError> {
-        match tokio::time::timeout(
-            Duration::from_secs(2),
-            TcpJsonTransport::connect(peer.replication_address),
-        )
-        .await
-        {
-            Ok(Ok(_)) => Ok(PeerReachability::Available),
+        let probe = async {
+            let mut transport = TcpJsonTransport::connect(peer.replication_address).await?;
+            let hello = transport
+                .hello(HelloRequest {
+                    device_id: self.inner.device_id.clone(),
+                    node_id: self.inner.local_node_id.clone(),
+                    current_clock: VersionVector::default(),
+                })
+                .await?;
+
+            if hello.node_id == peer.node_id {
+                Ok::<PeerReachability, ReplicationError>(PeerReachability::Available)
+            } else {
+                Ok::<PeerReachability, ReplicationError>(PeerReachability::Offline)
+            }
+        };
+
+        match tokio::time::timeout(Duration::from_secs(2), probe).await {
+            Ok(Ok(reachability)) => Ok(reachability),
             Ok(Err(_)) | Err(_) => Ok(PeerReachability::Offline),
         }
     }

@@ -351,13 +351,42 @@ impl TapeRoot {
         }
     }
 
-    fn main_node_available_for_download(&self) -> bool {
+    pub(crate) fn main_node_available_for_download(&self) -> bool {
         !self.library_info_view.is_main_node
             && self
                 .replication_view
                 .peers
                 .iter()
                 .any(|peer| peer.status == PeerStatus::Available)
+    }
+
+    pub(crate) fn prompt_or_download_track(
+        &mut self,
+        track_id: tape_core::TrackId,
+        track_title: String,
+    ) {
+        if self.main_node_available_for_download() {
+            self.download_prompt = Some(DownloadPrompt::ConfirmDownload {
+                track_id,
+                track_title,
+            });
+        } else {
+            self.download_prompt = Some(DownloadPrompt::MainNodeUnavailable { track_title });
+        }
+    }
+
+    pub(crate) fn prompt_or_download_tracks(
+        &mut self,
+        track_ids: Vec<tape_core::TrackId>,
+        title: String,
+    ) {
+        if self.main_node_available_for_download() {
+            if let Err(error) = self.app_shell.download_tracks_from_main_node(track_ids) {
+                self.local_error = Some(error.message);
+            }
+        } else {
+            self.download_prompt = Some(DownloadPrompt::MainNodeUnavailable { track_title: title });
+        }
     }
 
     fn track_download_prompt_data(
@@ -420,6 +449,7 @@ impl TapeRoot {
                     "OK",
                     false,
                     cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
                         this.download_prompt = None;
                         cx.notify();
                     }),
@@ -454,6 +484,7 @@ impl TapeRoot {
                             "No",
                             false,
                             cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
                                 this.download_prompt = None;
                                 cx.notify();
                             }),
@@ -463,6 +494,7 @@ impl TapeRoot {
                             "Yes",
                             false,
                             cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
                                 if let Err(error) =
                                     this.app_shell.download_track_from_main_node(track_id.clone())
                                 {
@@ -478,6 +510,7 @@ impl TapeRoot {
 
         div()
             .id("download-prompt-modal")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .absolute()
             .top_0()
             .left_0()

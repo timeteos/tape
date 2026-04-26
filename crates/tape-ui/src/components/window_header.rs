@@ -1,5 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, Decorations, MouseButton, Window, WindowControlArea, div, px};
+use tape_app::PeerStatus;
 
 use crate::icons::Icon;
 use crate::root::TapeRoot;
@@ -154,8 +155,17 @@ impl TapeRoot {
             return "Working".to_owned();
         }
 
-        if !self.replication_view.peers.is_empty() {
+        if self
+            .replication_view
+            .peers
+            .iter()
+            .any(|peer| peer.status == PeerStatus::Available)
+        {
             return "Connected".to_owned();
+        }
+
+        if !self.replication_view.peers.is_empty() {
+            return "Offline".to_owned();
         }
 
         "Local".to_owned()

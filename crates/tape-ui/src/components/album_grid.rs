@@ -105,6 +105,7 @@ impl TapeRoot {
                         let album = &albums[index];
                         let t = theme();
                         let album_title = album.album_title.clone();
+                        let download_album_title = album_title.clone();
                         let artist_name = album.artist_name.clone();
                         let artwork_path = album.artwork_path.clone();
                         let track_count = album.track_count;
@@ -197,13 +198,12 @@ impl TapeRoot {
                                             cx.stop_propagation();
                                             if download_status.can_start_download() {
                                                 let track_ids = track_ids.clone();
+                                                let title =
+                                                    format!("album \"{}\"", download_album_title);
                                                 download_entity.update(cx, |this, cx| {
-                                                    if let Err(error) = this
-                                                        .app_shell
-                                                        .download_tracks_from_main_node(track_ids)
-                                                    {
-                                                        this.local_error = Some(error.message);
-                                                    }
+                                                    this.prompt_or_download_tracks(
+                                                        track_ids, title,
+                                                    );
                                                     cx.notify();
                                                 });
                                             }
