@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use gpui::prelude::*;
 use gpui::{Context, div, px, relative};
 use tape_app::{LibraryData, TrackData, TrackRowViewModel};
@@ -110,6 +112,7 @@ impl TapeRoot {
     }
 
     pub(crate) fn render_track_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let render_start = Instant::now();
         let t = theme();
         let Some(track_data) = self.track_data() else {
             return div().into_any_element();
@@ -128,7 +131,7 @@ impl TapeRoot {
 
         let notify_id = cx.entity().entity_id();
 
-        div()
+        let result = div()
             .flex_1()
             .flex()
             .flex_col()
@@ -153,20 +156,39 @@ impl TapeRoot {
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll_handle)
                             // TODO(ui-maint): virtualize this list before pointing it at large libraries.
-                            .child(
-                                div().w_full().flex().flex_col().children(
+                            .child({
+                                let rows_start = Instant::now();
+                                let row_count = track_data.rows.len();
+                                let children = div().w_full().flex().flex_col().children(
                                     track_data.rows.iter().enumerate().map(|(index, track)| {
                                         self.render_track_row(index, track, cx)
                                     }),
-                                ),
-                            ),
+                                );
+                                let rows_elapsed = rows_start.elapsed();
+                                if rows_elapsed.as_millis() > 2 {
+                                    eprintln!(
+                                        "[perf] render_track_rows: {row_count} rows in {:.2}ms",
+                                        rows_elapsed.as_secs_f64() * 1000.0
+                                    );
+                                }
+                                children
+                            }),
                     )
                     .child(render_scrollbar(
                         &self.scroll_handle,
                         &self.scrollbar_drag,
                         notify_id,
                     )),
-            )
-            .into_any_element()
+            );
+
+        let total_elapsed = render_start.elapsed();
+        if total_elapsed.as_millis() > 2 {
+            eprintln!(
+                "[perf] render_track_list total: {:.2}ms",
+                total_elapsed.as_secs_f64() * 1000.0
+            );
+        }
+
+        result.into_any_element()
     }
 }
