@@ -1,10 +1,9 @@
-use std::time::Instant;
-
 use gpui::prelude::*;
 use gpui::{Context, div, px, relative};
 use tape_app::{LibraryData, TrackData, TrackRowViewModel};
 
 use crate::components::scrollbar::render_scrollbar;
+use crate::components::uniform_list::uniform_list;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
@@ -41,7 +40,7 @@ impl TapeRoot {
         div()
             .id(("track-row", index))
             .w_full()
-            .min_h(px(32.))
+            .h(px(32.))
             .px_3()
             .py_1()
             .bg(bg)
@@ -111,7 +110,6 @@ impl TapeRoot {
     }
 
     pub(crate) fn render_track_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let render_start = Instant::now();
         let t = theme();
         let Some(track_data) = self.track_data() else {
             return div().into_any_element();
@@ -129,8 +127,11 @@ impl TapeRoot {
         }
 
         let notify_id = cx.entity().entity_id();
+        let rows = track_data.rows.clone();
+        let entity = cx.entity().clone();
+        let base_handle = self.track_scroll_handle.0.borrow().base_handle.clone();
 
-        let result = div()
+        div()
             .flex_1()
             .flex()
             .flex_col()
@@ -148,46 +149,23 @@ impl TapeRoot {
                     .flex_1()
                     .relative()
                     .overflow_hidden()
-                    .child(
-                        div()
-                            .id("track-scroll")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll_handle)
-                            // TODO(ui-maint): virtualize this list before pointing it at large libraries.
-                            .child({
-                                let rows_start = Instant::now();
-                                let row_count = track_data.rows.len();
-                                let children = div().w_full().flex().flex_col().children(
-                                    track_data.rows.iter().enumerate().map(|(index, track)| {
-                                        self.render_track_row(index, track, cx)
-                                    }),
-                                );
-                                let rows_elapsed = rows_start.elapsed();
-                                if rows_elapsed.as_millis() > 2 {
-                                    eprintln!(
-                                        "[perf] render_track_rows: {row_count} rows in {:.2}ms",
-                                        rows_elapsed.as_secs_f64() * 1000.0
-                                    );
-                                }
-                                children
-                            }),
-                    )
+                    .child(uniform_list(
+                        "track-scroll",
+                        rows.len(),
+                        px(32.),
+                        self.track_scroll_handle.clone(),
+                        move |index, _window, cx| {
+                            entity.update(cx, |this, cx| {
+                                this.render_track_row(index, &rows[index], cx)
+                            })
+                        },
+                    ))
                     .child(render_scrollbar(
-                        &self.scroll_handle,
+                        &base_handle,
                         &self.scrollbar_drag,
                         notify_id,
                     )),
-            );
-
-        let total_elapsed = render_start.elapsed();
-        if total_elapsed.as_millis() > 2 {
-            eprintln!(
-                "[perf] render_track_list total: {:.2}ms",
-                total_elapsed.as_secs_f64() * 1000.0
-            );
-        }
-
-        result.into_any_element()
+            )
+            .into_any_element()
     }
 }
