@@ -12,6 +12,7 @@ Cette crate orchestre le transport et les échanges, mais ne décide pas de la s
 - handshake `hello` ;
 - `push` / `pull` bidirectionnels ;
 - téléchargement de blob à la demande ;
+- téléchargement de pochette par piste, en lisant un blob de pochette déjà connu ou en extrayant artwork embarqué/sidecar depuis le fichier audio local du pair ;
 - déduplication par `op_id` et rattrapage ;
 - persistance de l'état de pair dans `tape-catalog` ;
 - serveur TCP JSON simple pour la phase 6 ;
@@ -23,6 +24,7 @@ Le protocole actuel est volontairement conservateur :
 - journal d'opérations comme source de vérité ;
 - transport requête/réponse simple ;
 - téléchargement explicite des blobs ;
+- bootstrap initial par transfert du fichier `.db`, puis ingestion côté catalogue ;
 - pas encore de `pub/sub` ni de réveil temps réel.
 
 ## Interfaces publiques
@@ -38,9 +40,12 @@ Le protocole actuel est volontairement conservateur :
 - `TcpJsonTransport`
 - `serve_tcp_listener`
 - `ReplicationManager::fetch_database` — télécharge le fichier .db du pair distant vers un chemin local avec callback de progression (bytes reçus / total)
+- `ReplicationManager::download_tracks` — télécharge les blobs audio de pistes explicites depuis un pair pairé
+- `ReplicationManager::download_blobs` — télécharge une liste de blobs explicites
+- `ReplicationManager::download_track_artwork` — télécharge ou extrait les pochettes d'une liste de pistes
 - `TcpJsonTransport::fetch_database` — implémentation bas niveau du transfert : envoi d'une requête `FetchDatabase`, réception d'un header JSON avec la taille, puis streaming des bytes bruts du fichier
 
-`ReplicationManager` est la frontière attendue par `tape-app` pour la découverte, le pairing, le probing, la sync metadata et les téléchargements explicites. La découverte mDNS et le pairing TCP sont câblés ; la sync metadata et les téléchargements passent encore par les primitives `Replicator`/`TcpJsonTransport` en attendant le wiring catalog/blob dans le manager.
+`ReplicationManager` est la frontière attendue par `tape-app` pour la découverte, le pairing, le probing, la sync metadata, le bootstrap `.db`, les téléchargements explicites et les pochettes. La découverte mDNS, le pairing TCP, le probing, le transfert `.db`, les téléchargements de pistes depuis un pair et le téléchargement/extraction d'artwork sont câblés. Les commandes génériques "sync/download depuis n'importe quel peer" restent incomplètes côté `tape-app`, même si les primitives bas niveau existent ici.
 
 Découpage interne visé :
 - `handshake`
@@ -58,6 +63,7 @@ TODO :
 - ajouter une vraie file de téléchargement locale avec reprise, priorités et état détaillé ;
 - tester la convergence et les partitions avec `turmoil`.
 - remplacer le serveur TCP JSON actuel par un transport mieux cadré quand le protocole se stabilisera.
+- exposer proprement le téléchargement par tag dans `ReplicationManager` ou dans une couche app, car `Replicator::download_tracks_with_tag` existe déjà mais l'UI/app ne l'utilise pas encore.
 
 État actuel :
 - la réplication des opérations fonctionne ;
@@ -67,6 +73,7 @@ TODO :
 - `ReplicationManager::submit_pairing_code` envoie la clé au peer découvert et reçoit l'identité du peer si elle est acceptée ;
 - le setup initial d'un nouvel appareil passe maintenant par un transfert direct du fichier .db du pair source, sans échange d'opérations ; le protocole envoie un header JSON avec la taille puis stream les bytes bruts du fichier ;
 - après pairing, le manager télécharge le .db du pair source et l'ingère dans le catalogue local via tape-catalog::ingest_database ;
+- le manager sait télécharger les blobs audio de pistes explicites et les pochettes manquantes ;
 - `sync watch` reste basé sur polling.
 
 ## Dépendances

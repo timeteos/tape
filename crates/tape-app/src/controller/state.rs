@@ -7,7 +7,8 @@ use tape_replication::PairedPeer;
 
 use crate::{
     AlbumSortAttribute, AlbumViewModel, ArtistViewModel, LibraryViewQuery, PeerId,
-    ReplicationViewModel, TrackRowViewModel, TrackSortAttribute, TracklistEntryViewModel,
+    ReplicationViewModel, TagViewModel, TrackRowViewModel, TrackSortAttribute,
+    TracklistEntryViewModel,
 };
 use tape_core::Track;
 
@@ -22,6 +23,7 @@ pub(crate) struct ProjectionState {
     pub(crate) selected_track_id: Option<TrackId>,
     pub(crate) library_tracks: Vec<Track>,
     pub(crate) library_rows: Vec<TrackRowViewModel>,
+    pub(crate) tag_rows: Vec<TagViewModel>,
     pub(crate) album_rows: Vec<AlbumViewModel>,
     pub(crate) artist_rows: Vec<ArtistViewModel>,
     pub(crate) album_sort_attribute: AlbumSortAttribute,
@@ -143,6 +145,11 @@ impl DirtyViews {
 
     pub(crate) fn with_status(mut self) -> Self {
         self.status = true;
+        self
+    }
+
+    pub(crate) fn with_tags(mut self) -> Self {
+        self.tags = true;
         self
     }
 

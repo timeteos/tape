@@ -180,7 +180,7 @@ Cette commande :
 - récupère les blobs manquants depuis le pair ;
 - vérifie leur hash BLAKE3 ;
 - les écrit localement de façon atomique ;
-- met à jour le cache local des blobs dans le store.
+- met à jour le cache local des blobs dans la base de catalogue.
 
 ## Sync continue simple
 

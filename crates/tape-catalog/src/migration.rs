@@ -89,6 +89,7 @@ pub async fn migrate(connection: &Connection) -> Result<(), CatalogError> {
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
                 sort_by TEXT NOT NULL DEFAULT 'track',
+                last_used INTEGER NOT NULL DEFAULT 0,
                 created_at_ms INTEGER NOT NULL,
                 updated_at_ms INTEGER NOT NULL
             );

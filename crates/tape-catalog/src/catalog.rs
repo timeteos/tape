@@ -16,7 +16,7 @@ use crate::projection::apply_projection;
 use crate::read_models::{attach_track_tags, read_tracks};
 use crate::types::{
     AddTag, AddTrack, ApplyOutcome, ApplySummary, CatalogConfig, KnownDevice, KnownPeer,
-    LibraryInfo, LocalDeviceInfo,
+    LibraryInfo, LocalDeviceInfo, TagUsage,
 };
 use crate::util::{append_limit_offset, create_parent_dir, i64_to_u32, now_ms, option_id};
 use crate::{CatalogError, migration, query_sql};
@@ -321,7 +321,9 @@ impl Catalog {
     }
 
     pub async fn tags(&self, query: TagQuery) -> Result<Vec<Tag>, CatalogError> {
-        let mut sql = String::from("SELECT id, name FROM tags ORDER BY name COLLATE NOCASE ASC");
+        let mut sql = String::from(
+            "SELECT id, name FROM tags ORDER BY last_used DESC, name COLLATE NOCASE ASC, id ASC",
+        );
         let mut values = Vec::new();
         append_limit_offset(&mut sql, &mut values, query.limit, query.offset);
         let mut rows = self
@@ -341,6 +343,37 @@ impl Catalog {
 
     pub async fn list_tags(&self) -> Result<Vec<Tag>, CatalogError> {
         self.tags(TagQuery::new()).await
+    }
+
+    pub async fn tag_usage(&self, query: TagQuery) -> Result<Vec<TagUsage>, CatalogError> {
+        let mut sql = String::from(
+            r#"
+            SELECT tags.id, tags.name, tags.last_used, COUNT(track_tags.track_id) AS track_count
+            FROM tags
+            LEFT JOIN track_tags ON track_tags.tag_id = tags.id
+            GROUP BY tags.id, tags.name, tags.last_used
+            ORDER BY tags.last_used DESC, tags.name COLLATE NOCASE ASC, tags.id ASC
+            "#,
+        );
+        let mut values = Vec::new();
+        append_limit_offset(&mut sql, &mut values, query.limit, query.offset);
+        let mut rows = self
+            .inner
+            .connection
+            .query(&sql, params_from_iter(values))
+            .await?;
+        let mut tags = Vec::new();
+        while let Some(row) = rows.next().await? {
+            tags.push(TagUsage {
+                tag: Tag {
+                    id: TagId(row.get(0)?),
+                    name: row.get(1)?,
+                },
+                last_used: row.get::<i64>(2)? as u64,
+                track_count: i64_to_u32(row.get(3)?, "track_count")?,
+            });
+        }
+        Ok(tags)
     }
 
     pub async fn tag(&self, id: &TagId) -> Result<Option<Tag>, CatalogError> {

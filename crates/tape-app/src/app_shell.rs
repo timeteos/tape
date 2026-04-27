@@ -108,6 +108,14 @@ pub(crate) enum AppCommand {
         tag_id: TagId,
         peer_id: PeerId,
     },
+    ToggleTrackTag {
+        track_id: TrackId,
+        tag_id: TagId,
+    },
+    CreateTag {
+        name: String,
+        track_id: Option<TrackId>,
+    },
     RefreshPeerStatus(PeerId),
     RefreshAllPeerStatuses,
 }
@@ -471,6 +479,35 @@ impl AppShell {
         self.send(AppCommand::DownloadTracksWithTag {
             tag_id: tag_id.into(),
             peer_id: peer_id.into(),
+        })
+    }
+
+    pub fn toggle_track_tag(
+        &self,
+        track_id: impl Into<TrackId>,
+        tag_id: impl Into<TagId>,
+    ) -> Result<(), AppError> {
+        self.send(AppCommand::ToggleTrackTag {
+            track_id: track_id.into(),
+            tag_id: tag_id.into(),
+        })
+    }
+
+    pub fn create_tag(&self, name: impl Into<String>) -> Result<(), AppError> {
+        self.send(AppCommand::CreateTag {
+            name: name.into(),
+            track_id: None,
+        })
+    }
+
+    pub fn create_tag_for_track(
+        &self,
+        name: impl Into<String>,
+        track_id: impl Into<TrackId>,
+    ) -> Result<(), AppError> {
+        self.send(AppCommand::CreateTag {
+            name: name.into(),
+            track_id: Some(track_id.into()),
         })
     }
 

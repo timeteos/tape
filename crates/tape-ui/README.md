@@ -57,8 +57,9 @@ Inspirations concrètes retenues du repo observé :
 - cette crate ouvre maintenant une fenêtre native `GPUI` ;
 - elle affiche un header de contenu avec tags, groupement et recherche ;
 - elle ouvre un modal de recherche centré ;
-- elle liste les morceaux présents dans le catalogue local ;
-- elle consomme maintenant des subscriptions séparées par surface (`player`, `library`, `library_info`, `tracklist`, `search`, `status`, `replication`) au lieu d'un snapshot applicatif unique ;
+- elle affiche les vues pistes, albums, détail album, artistes et détail artiste ;
+- elle liste les morceaux présents dans le catalogue local, avec statut et bouton de téléchargement quand un main node est disponible ;
+- elle consomme maintenant des subscriptions séparées par surface (`player`, `library`, `library_info`, `tracklist`, `search`, `tags`, `status`, `replication`) au lieu d'un snapshot applicatif unique ;
 - le header de fenêtre expose maintenant un bouton settings à gauche, et le nom/statut de bibliothèque à droite ;
 - le clic sur le nom de bibliothèque ouvre un modal d'information avec rôle main-node, taille locale, chemins DB/fichiers et génération de code pour ajouter un device ;
 - elle affiche un écran de démarrage dédié quand la bibliothèque est vide, avec les entrées `import music` et `connect to an existing library` ;
@@ -73,15 +74,19 @@ Inspirations concrètes retenues du repo observé :
 - elle permet maintenant de scrubber la barre de progression à la souris avec `seek` au relâchement ;
 - le panneau tracklist affiche maintenant la file applicative réelle ;
 - le panneau tracklist expose aussi une action pour la vider ;
-- le panneau tags reste encore un placeholder ;
+- le panneau tags liste les tags connus avec leurs compteurs et expose une action `New tag` ;
+- la vue pistes expose un bouton tag par piste, avec un menu scrollable qui place les tags déjà assignés en tête et permet d'ajouter/retirer un tag ;
+- le menu tag de piste et le panneau tags peuvent ouvrir le modal `New tag` ;
 - les icônes passent maintenant par un `AssetSource` GPUI dédié et un module `icons` ;
 - les SVG restent éditables directement dans `assets/icons/*.svg` et utilisent `currentColor` ;
 - le modal d'import affiche maintenant une barre de progression (statique) et un message pendant l'import ; le modal se ferme automatiquement et la vue bibliothèque se rafraîchit quand l'import est terminé ;
 - le modal "connect to an existing library" passe maintenant par un téléchargement du fichier .db du pair distant au lieu d'un échange d'opérations ;
+- les vues album/artiste affichent les pochettes locales ou téléchargées depuis le main node, avec fallback visuel ;
+- les boutons de téléchargement existent sur les pistes, albums et sections artiste ; ils appellent les commandes main-node de `tape-app` ;
 
 TODO proche :
-- ajouter import, tags, sync status et downloads ;
-- ajouter une surface UI pour `allow new device` afin d'afficher la clé de pairing générée par `tape-app` ;
+- ajouter les filtres tags, le renommage et les interactions de téléchargement par tag ;
+- connecter l'action par tag à `AppShell::download_tracks_with_tag` quand la commande app sera implémentée ;
 - enrichir le modal settings, actuellement volontairement vide ;
 - affiner le retour visuel du transfert de base lors du pairing (barre de progression réelle basée sur les bytes transférés) ;
 - travailler la navigation, l'input de recherche et les surfaces avant de discuter polish visuel sérieux.
@@ -94,6 +99,7 @@ Dette technique actuelle :
 - la liste de morceaux n'est pas virtualisée ;
 - le scrub player reste encore codé en dur dans le root view au lieu d'un composant dédié ;
 - la logique de clic sur morceau dépend encore d'un état de bibliothèque simplifié qu'il faudra enrichir quand les vrais filtres tags arriveront ;
+- les inputs texte de recherche et création de tag reposent encore sur une édition clavier manuelle.
 - la couche de style reste codée en dur dans les vues ;
 - les assets SVG demandent encore un redémarrage de l'app pour être repris proprement.
 
@@ -102,6 +108,8 @@ Découpage à viser rapidement :
 - `player_bar`
 - `library_view`
 - `search_modal`
+- `tags_panel`
+- `download_prompt`
 - `theme`
 - `icons`
 

@@ -2,8 +2,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use tape_core::{
-    AlbumId, ArtistId, BlobId, DeviceId, NodeId, TagId, TrackId, TrackRegistration, TrackSource,
-    VersionVector,
+    AlbumId, ArtistId, BlobId, DeviceId, NodeId, Tag, TagId, TrackId, TrackRegistration,
+    TrackSource, VersionVector,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,6 +134,13 @@ impl From<AddTrack> for TrackRegistration {
 pub struct AddTag {
     pub tag_id: TagId,
     pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagUsage {
+    pub tag: Tag,
+    pub last_used: u64,
+    pub track_count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

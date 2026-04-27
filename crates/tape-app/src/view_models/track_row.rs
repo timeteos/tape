@@ -1,4 +1,4 @@
-use tape_core::TrackId;
+use tape_core::{TagId, TrackId};
 
 use crate::TrackAvailability;
 
@@ -12,6 +12,7 @@ pub struct TrackRowViewModel {
     pub disc_number: Option<u32>,
     pub track_number: Option<u32>,
     pub availability: TrackAvailability,
+    pub tags: Vec<TagId>,
     pub is_selected: bool,
     pub is_current: bool,
 }

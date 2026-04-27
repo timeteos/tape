@@ -1,9 +1,11 @@
 use gpui::prelude::*;
-use gpui::{Context, div, px, relative};
+use gpui::{Context, MouseButton, div, px, relative};
 use tape_app::{LibraryData, TrackData, TrackRowViewModel};
+use tape_core::TagId;
 
 use crate::components::scrollbar::render_scrollbar;
 use crate::components::uniform_list::uniform_list;
+use crate::icons::Icon;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
@@ -34,13 +36,18 @@ impl TapeRoot {
         };
 
         let track_id = track.id.clone();
+        let row_track_id = track.id.clone();
+        let tag_track_id = track.id.clone();
         let download_track_id = track.id.clone();
         let download_track_title = track.title.clone();
         let availability = track.availability;
+        let tag_menu_open = self.tag_menu_track_id.as_ref() == Some(&track.id);
+        let tagged = !track.tags.is_empty();
         div()
             .id(("track-row", index))
             .w_full()
             .h(px(32.))
+            .relative()
             .px_3()
             .py_1()
             .bg(bg)
@@ -85,6 +92,11 @@ impl TapeRoot {
                 availability,
                 cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
+                    eprintln!(
+                        "[tape-ui] track download button click track_id={} can_start_download={}",
+                        download_track_id.0,
+                        availability.can_start_download()
+                    );
                     if availability.can_start_download() {
                         this.prompt_or_download_track(
                             download_track_id.clone(),
@@ -96,6 +108,44 @@ impl TapeRoot {
             ))
             .child(
                 div()
+                    .id(("track-tags", index))
+                    .w(px(28.))
+                    .h(px(28.))
+                    .flex_none()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(if tag_menu_open || tagged {
+                        t.bg_active
+                    } else {
+                        t.bg_base
+                    })
+                    .hover(|style| style.bg(theme().bg_muted))
+                    .child(Self::icon_image(Icon::PanelTags, 16.))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let was_open = this.tag_menu_track_id.as_ref() == Some(&tag_track_id);
+                            this.tag_menu_track_id = if was_open {
+                                None
+                            } else {
+                                Some(tag_track_id.clone())
+                            };
+                            eprintln!(
+                                "[tape-ui] track tag icon mouse_down track_id={} was_open={} now_open={}",
+                                tag_track_id.0,
+                                was_open,
+                                !was_open
+                            );
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(
+                div()
                     .w(t.duration_column_width)
                     .flex_none()
                     .truncate()
@@ -103,7 +153,130 @@ impl TapeRoot {
                     .child(track.duration_label.clone()),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
+                eprintln!(
+                    "[tape-ui] track row click track_id={} closing_tag_menu={}",
+                    row_track_id.0,
+                    this.tag_menu_track_id.is_some()
+                );
+                this.tag_menu_track_id = None;
                 this.activate_track_from_view(track_id.clone());
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    fn render_track_tag_menu(
+        &self,
+        index: usize,
+        track: &TrackRowViewModel,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = theme();
+        let selected = track.tags.clone();
+        let mut tags = self.tags_view.tags.clone();
+        tags.sort_by(|left, right| {
+            let left_selected = selected.iter().any(|id| id == &left.id);
+            let right_selected = selected.iter().any(|id| id == &right.id);
+            right_selected
+                .cmp(&left_selected)
+                .then_with(|| right.last_used.cmp(&left.last_used))
+                .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        let track_id_for_new = track.id.clone();
+
+        div()
+            .id(("track-tag-menu", index))
+            .absolute()
+            .right(px(132.))
+            .top(px(148.))
+            .w(px(260.))
+            .max_h(px(340.))
+            .overflow_y_scroll()
+            .bg(t.bg_surface)
+            .border_1()
+            .border_color(t.border_modal)
+            .rounded_md()
+            .shadow_lg()
+            .py_1()
+            .on_click(|_, _, cx| {
+                eprintln!("[tape-ui] track tag menu container click");
+                cx.stop_propagation();
+            })
+            .child(
+                div()
+                    .id(("track-tag-menu-new", index))
+                    .px_3()
+                    .py_2()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme().bg_muted))
+                    .child("New tag")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        eprintln!(
+                            "[tape-ui] track tag menu new-tag click track_id={}",
+                            track_id_for_new.0
+                        );
+                        this.open_new_tag_modal(Some(track_id_for_new.clone()));
+                        cx.notify();
+                    })),
+            )
+            .children(tags.into_iter().enumerate().map(|(tag_index, tag)| {
+                let track_id = track.id.clone();
+                let tag_id = tag.id.clone();
+                let checked = selected.iter().any(|id| id == &tag.id);
+                Self::render_track_tag_menu_item(
+                    index, tag_index, track_id, tag_id, tag.name, checked, cx,
+                )
+            }))
+            .into_any_element()
+    }
+
+    fn render_track_tag_menu_item(
+        row_index: usize,
+        tag_index: usize,
+        track_id: tape_core::TrackId,
+        tag_id: TagId,
+        name: String,
+        checked: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = theme();
+        div()
+            .id((
+                "track-tag-menu-item",
+                row_index.saturating_mul(10_000) + tag_index,
+            ))
+            .px_3()
+            .py_2()
+            .cursor_pointer()
+            .hover(|style| style.bg(theme().bg_muted))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(18.))
+                            .flex_none()
+                            .text_color(t.accent)
+                            .child(if checked { "✓" } else { "" }),
+                    )
+                    .child(div().truncate().child(name)),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                eprintln!(
+                    "[tape-ui] track tag menu item click track_id={} tag_id={} checked_before={}",
+                    track_id.0, tag_id.0, checked
+                );
+                if let Err(error) = this
+                    .app_shell
+                    .toggle_track_tag(track_id.clone(), tag_id.clone())
+                {
+                    this.local_error = Some(error.message);
+                }
                 cx.notify();
             }))
             .into_any_element()
@@ -128,6 +301,7 @@ impl TapeRoot {
 
         let notify_id = cx.entity().entity_id();
         let rows = track_data.rows.clone();
+        let list_rows = rows.clone();
         let entity = cx.entity().clone();
         let base_handle = self.track_scroll_handle.0.borrow().base_handle.clone();
 
@@ -156,7 +330,7 @@ impl TapeRoot {
                         self.track_scroll_handle.clone(),
                         move |index, _window, cx| {
                             entity.update(cx, |this, cx| {
-                                this.render_track_row(index, &rows[index], cx)
+                                this.render_track_row(index, &list_rows[index], cx)
                             })
                         },
                     ))
@@ -167,5 +341,25 @@ impl TapeRoot {
                     )),
             )
             .into_any_element()
+    }
+
+    pub(crate) fn render_track_tag_menu_overlay(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(track_id) = self.tag_menu_track_id.as_ref() else {
+            return div().into_any_element();
+        };
+        let Some((index, track)) = self.track_data().and_then(|data| {
+            data.rows
+                .iter()
+                .enumerate()
+                .find(|(_, track)| track.id == *track_id)
+        }) else {
+            return div().into_any_element();
+        };
+
+        eprintln!(
+            "[tape-ui] rendering root track tag menu track_id={} row_index={}",
+            track.id.0, index
+        );
+        self.render_track_tag_menu(index, track, cx)
     }
 }

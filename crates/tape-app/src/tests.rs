@@ -3,9 +3,11 @@ use std::collections::BTreeMap;
 use std::net::Ipv6Addr;
 use std::sync::Arc;
 
-use tape_catalog::{Catalog, CatalogConfig};
+use tape_catalog::{AddTag, Catalog, CatalogConfig};
 use tape_core::tracklist::{At as TracklistAt, TrackListPosition};
-use tape_core::{ArtistId, BlobId, DeviceId, Track, TrackId, TrackSource};
+use tape_core::{
+    ArtistId, BlobId, DeviceId, TagId, Track, TrackId, TrackRegistration, TrackSource,
+};
 use tape_playback::{DummyAudioBackend, PlaybackService, PlaybackSnapshot, PlaybackStatus};
 use tape_replication::{
     DiscoveredPeer, DiscoveredPeerService, DiscoveryEvent, PairingIdentity, PairingServer,
@@ -171,6 +173,7 @@ fn test_track_row(id: &str, title: &str, album: &str, artist: &str) -> TrackRowV
         disc_number: None,
         track_number: None,
         availability: TrackAvailability::ReadyLocal,
+        tags: Vec::new(),
         is_selected: false,
         is_current: false,
     }
@@ -780,6 +783,113 @@ fn select_track_command_only_marks_library_dirty() {
     );
 
     assert_eq!(dirty, DirtyViews::library());
+}
+
+#[test]
+fn tag_commands_update_track_rows_and_tags_view() {
+    let mut harness = TestControllerHarness::new();
+    harness.runtime.block_on(async {
+        harness
+            .controller
+            .catalog
+            .register_track(TrackRegistration::minimal(
+                "track-1",
+                "blob-track-1",
+                "Alpha",
+                "artist-a",
+                "Artist A",
+                TrackSource::Missing,
+            ))
+            .await
+            .unwrap();
+        harness
+            .controller
+            .catalog
+            .add_tag(AddTag {
+                tag_id: TagId::from("tag-favorite"),
+                name: "Favorite".to_owned(),
+            })
+            .await
+            .unwrap();
+    });
+
+    let dirty = harness.runtime.block_on(harness.controller.handle_command(
+        AppCommand::ToggleTrackTag {
+            track_id: TrackId::from("track-1"),
+            tag_id: TagId::from("tag-favorite"),
+        },
+    ));
+
+    assert_eq!(dirty, DirtyViews::library().with_tags());
+    let view = harness.controller.build_library_view_model();
+    let LibraryData::Track(data) = view.data else {
+        panic!("expected track data");
+    };
+    assert_eq!(data.rows[0].tags, vec![TagId::from("tag-favorite")]);
+
+    let tags = harness.controller.build_tags_view_model();
+    assert_eq!(tags.tags.len(), 1);
+    assert_eq!(tags.tags[0].id, TagId::from("tag-favorite"));
+    assert_eq!(tags.tags[0].last_used, 1);
+    assert_eq!(tags.tags[0].track_count, 1);
+
+    harness.runtime.block_on(
+        harness
+            .controller
+            .handle_command(AppCommand::ToggleTrackTag {
+                track_id: TrackId::from("track-1"),
+                tag_id: TagId::from("tag-favorite"),
+            }),
+    );
+
+    let view = harness.controller.build_library_view_model();
+    let LibraryData::Track(data) = view.data else {
+        panic!("expected track data");
+    };
+    assert!(data.rows[0].tags.is_empty());
+    let tags = harness.controller.build_tags_view_model();
+    assert_eq!(tags.tags[0].last_used, 1);
+    assert_eq!(tags.tags[0].track_count, 0);
+}
+
+#[test]
+fn create_tag_for_track_registers_and_assigns_tag() {
+    let mut harness = TestControllerHarness::new();
+    harness.runtime.block_on(async {
+        harness
+            .controller
+            .catalog
+            .register_track(TrackRegistration::minimal(
+                "track-1",
+                "blob-track-1",
+                "Alpha",
+                "artist-a",
+                "Artist A",
+                TrackSource::Missing,
+            ))
+            .await
+            .unwrap();
+    });
+
+    let dirty =
+        harness
+            .runtime
+            .block_on(harness.controller.handle_command(AppCommand::CreateTag {
+                name: "Road Trip".to_owned(),
+                track_id: Some(TrackId::from("track-1")),
+            }));
+
+    assert_eq!(dirty, DirtyViews::library().with_tags());
+    let tags = harness.controller.build_tags_view_model();
+    assert_eq!(tags.tags.len(), 1);
+    assert_eq!(tags.tags[0].name, "Road Trip");
+    assert_eq!(tags.tags[0].last_used, 1);
+
+    let view = harness.controller.build_library_view_model();
+    let LibraryData::Track(data) = view.data else {
+        panic!("expected track data");
+    };
+    assert_eq!(data.rows[0].tags, vec![tags.tags[0].id.clone()]);
 }
 
 #[test]

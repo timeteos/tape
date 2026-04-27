@@ -48,7 +48,7 @@ pub use replication_task::{
 };
 pub use search_bar::SearchBarViewModel;
 pub use status::StatusViewModel;
-pub use tags::TagsViewModel;
+pub use tags::{TagViewModel, TagsViewModel};
 pub use track_data::TrackData;
 pub use track_row::TrackRowViewModel;
 pub use tracklist::TracklistViewModel;

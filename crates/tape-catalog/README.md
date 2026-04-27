@@ -17,6 +17,8 @@ Il constitue la frontière entre :
 - logique de tags et de merge ;
 - projection locale pour le player ;
 - prise en compte de la présence locale d'un blob dans les tables du catalogue ;
+- persistance de l'identité de bibliothèque, de l'appareil local et des pairs connus ;
+- projections albums/artistes et métadonnées de pochette ;
 - ingestion d'une base distante pour le setup initial d'un nouvel appareil (ingest_database) ;
 
 Concrètement, cette crate doit rester proche d'un "service applicatif du catalogue", pas d'un "ORM", pas d'un "transport", et pas d'une "UI model layer".
@@ -25,8 +27,9 @@ Concrètement, cette crate doit rester proche d'un "service applicatif du catalo
 
 - `Catalog`
 - API async orientée opérations et requêtes
-- méthodes de commande locales : `register_track(TrackRegistration)`, `register_tag`, `add_tag_to_track`, `remove_tag_from_track`, `record_listen`, etc.
-- lecture : `tracks`, `search_tracks`, `tracks_with_tag`, `track`, `tag`, `playback_view`
+- méthodes de commande locales : `register_track(TrackRegistration)`, `register_tag`, `add_tag_to_track`, `remove_tag_from_track`, `rename_tag`, `record_listen`, `record_listening_time`, `set_cover_art`, etc.
+- lecture : `tracks`, `search_tracks`, `tracks_with_tag`, `track`, `tags`, `tag_usage`, `tag`, `albums`, `album_groups`, `artists`, `playback_view`
+- identité/peers : `library_info`, `local_device_info`, `known_devices`, `known_peers`, `upsert_known_peer`
 - accès : `db_path` — accès au chemin du fichier de base de données local
 - intégration player : `resolved_playback_track` + implémentation de `PlaybackCatalog`
 - bootstrap : `ingest_database(source_path)` — copie toutes les tables de projection (artists, albums, tags, tracks, track_tags) depuis un fichier `.db` source dans le catalogue courant, sans créer d'opérations. Utilisé pour le bootstrap initial d'un nouvel appareil.
@@ -59,6 +62,10 @@ Pour Tape, `tape-catalog` doit donc rester centré sur :
 État actuel :
 - le catalogue sait déjà fournir une piste résolue pour le player ;
 - il enregistre aussi les métriques d'écoute produites par `tape-playback`.
+- les tags sont déjà des opérations synchronisées et des projections SQL (`tags`, `track_tags`) ;
+- la projection `tags` porte maintenant un compteur local `last_used`, incrémenté à chaque ajout de tag à une piste, et `tag_usage` expose aussi le nombre de pistes par tag ;
+- les requêtes peuvent filtrer par un tag, un ensemble "any" ou un ensemble "all" via `TrackFilter` ;
+- la partie manquante pour la prochaine phase est l'intégration des filtres tags dans la vue bibliothèque/tracklist et les commandes UI de renommage.
 
 Il ne doit pas absorber :
 - le scan de dossiers ;
@@ -68,12 +75,11 @@ Il ne doit pas absorber :
 
 ## TODO
 
-- Ajouter des projections plus riches pour la UI : regroupements par artiste, album, tags et vues "downloadable/offline".
+- Ajouter les projections/commandes nécessaires aux filtres composables, à la sélection active et à l'état de téléchargement par tag.
 - Définir plus finement les politiques de merge des champs éditables au-delà du seul titre.
 - Exposer une vraie politique de sélection locale "tracks to download" sans faire dépendre le modèle métier d'un appareil précis.
 - Préparer les hooks nécessaires à l'enrichissement automatique sans écraser silencieusement les éditions manuelles.
 - Exposer l'état utile aux autres couches pour remplacer progressivement les conventions temporaires du CLI, notamment autour du téléchargement et du suivi de réplication.
-- La méthode ingest_database permet maintenant le bootstrap initial d'un nouvel appareil par transfert direct du fichier .db, sans passer par le journal d'opérations.
 - Garder séparés le modèle synchronisé et les préoccupations locales de wakeup/transport : le catalogue doit savoir quoi synchroniser, pas comment réveiller un pair.
 
 ## Ne doit pas faire

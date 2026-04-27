@@ -1,6 +1,6 @@
-use tape_catalog::{BlobCacheEntry, BlobCacheStatus, KnownPeer};
-use tape_core::TrackId;
+use tape_catalog::{AddTag, BlobCacheEntry, BlobCacheStatus, KnownPeer};
 use tape_core::tracklist::{TrackList, TrackListPosition};
+use tape_core::{TagId, TrackId};
 use tape_playback::{PlaybackEvent, PlaybackSnapshot, PlaybackStatus};
 
 use crate::app_shell::AppCommand;
@@ -177,9 +177,10 @@ impl AppController {
                         let r2 = self.refresh_album_rows().await;
                         let r3 = self.refresh_artist_rows().await;
                         let r4 = self.start_missing_album_artwork_downloads().await;
+                        let r5 = self.refresh_tags().await;
                         (
-                            r1.and(r2).and(r3).and(r4),
-                            DirtyViews::library().with_status(),
+                            r1.and(r2).and(r3).and(r4).and(r5),
+                            DirtyViews::library().with_status().with_tags(),
                         )
                     }
                     Err(error) => (Err(AppError::new(error.to_string())), DirtyViews::status()),
@@ -191,9 +192,10 @@ impl AppController {
                 let r3 = self.refresh_artist_rows().await;
                 let r4 = self.refresh_tracklist_preview().await;
                 let r5 = self.start_missing_album_artwork_downloads().await;
+                let r6 = self.refresh_tags().await;
                 (
-                    r1.and(r2).and(r3).and(r4).and(r5),
-                    DirtyViews::library().with_tracklist(),
+                    r1.and(r2).and(r3).and(r4).and(r5).and(r6),
+                    DirtyViews::library().with_tracklist().with_tags(),
                 )
             }
             AppCommand::StartLibraryDiscovery => (
@@ -284,6 +286,24 @@ impl AppController {
                 );
                 (Ok(()), DirtyViews::replication())
             }
+            AppCommand::ToggleTrackTag { track_id, tag_id } => {
+                let result = self.toggle_track_tag(track_id, tag_id).await;
+                let refresh = self.refresh_active_library_projection().await;
+                let tags = self.refresh_tags().await;
+                (
+                    result.and(refresh).and(tags),
+                    DirtyViews::library().with_tags(),
+                )
+            }
+            AppCommand::CreateTag { name, track_id } => {
+                let result = self.create_tag(name, track_id).await;
+                let refresh = self.refresh_active_library_projection().await;
+                let tags = self.refresh_tags().await;
+                (
+                    result.and(refresh).and(tags),
+                    DirtyViews::library().with_tags(),
+                )
+            }
             AppCommand::RefreshPeerStatus(peer_id) => (
                 self.refresh_peer_status(peer_id).await,
                 DirtyViews::replication()
@@ -307,6 +327,59 @@ impl AppController {
         }
 
         dirty
+    }
+
+    async fn toggle_track_tag(&mut self, track_id: TrackId, tag_id: TagId) -> Result<(), AppError> {
+        let Some(track) = self.catalog.track(&track_id).await? else {
+            return Err(AppError::new(format!(
+                "Track {} was not found.",
+                track_id.0
+            )));
+        };
+
+        if track.tags.iter().any(|id| *id == tag_id) {
+            self.catalog.remove_tag_from_track(track_id, tag_id).await?;
+        } else {
+            self.catalog.add_tag_to_track(track_id, tag_id).await?;
+        }
+        Ok(())
+    }
+
+    async fn create_tag(
+        &mut self,
+        name: String,
+        track_id: Option<TrackId>,
+    ) -> Result<(), AppError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(AppError::new("Tag name cannot be empty."));
+        }
+
+        let tag_id = self.unused_tag_id(name).await?;
+        self.catalog
+            .add_tag(AddTag {
+                tag_id: tag_id.clone(),
+                name: name.to_owned(),
+            })
+            .await?;
+
+        if let Some(track_id) = track_id {
+            self.catalog.add_tag_to_track(track_id, tag_id).await?;
+        }
+
+        Ok(())
+    }
+
+    async fn unused_tag_id(&self, name: &str) -> Result<TagId, AppError> {
+        let slug = tag_slug(name);
+        for _ in 0..16 {
+            let tag_id = TagId::from(format!("tag-{slug}-{:016x}", rand::random::<u64>()));
+            if self.catalog.tag(&tag_id).await?.is_none() {
+                return Ok(tag_id);
+            }
+        }
+
+        Err(AppError::new("Could not allocate a unique tag id."))
     }
 
     async fn start_download_from_main_node(
@@ -798,5 +871,30 @@ impl AppController {
             .and_then(TrackList::previous)
             .map(|track_key| self.track_id_for_key(track_key))
             .transpose()
+    }
+}
+
+fn tag_slug(name: &str) -> String {
+    let mut slug = String::new();
+    let mut last_was_dash = false;
+
+    for ch in name.chars().flat_map(char::to_lowercase) {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch);
+            last_was_dash = false;
+        } else if !last_was_dash && !slug.is_empty() {
+            slug.push('-');
+            last_was_dash = true;
+        }
+    }
+
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+
+    if slug.is_empty() {
+        "tag".to_owned()
+    } else {
+        slug
     }
 }

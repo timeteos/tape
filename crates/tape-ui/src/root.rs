@@ -13,6 +13,7 @@ use tape_app::{
     PlayerViewModel, ReplicationViewModel, SearchBarViewModel, StatusViewModel, TagsViewModel,
     TrackAvailability, TrackSortAttribute, TracklistViewModel,
 };
+use tape_core::TrackId;
 
 use crate::components::scrollbar::{ScrollbarDrag, new_scrollbar_drag};
 
@@ -80,6 +81,9 @@ pub(crate) struct TapeRoot {
     pub(crate) is_library_info_modal_open: bool,
     pub(crate) library_setup_modal: Option<LibrarySetupModal>,
     pub(crate) download_prompt: Option<DownloadPrompt>,
+    pub(crate) new_tag_modal: Option<NewTagContext>,
+    pub(crate) new_tag_draft: String,
+    pub(crate) tag_menu_track_id: Option<TrackId>,
     pub(crate) connect_library_key: String,
     pub(crate) is_filter_panel_open: bool,
     pub(crate) is_tracklist_panel_open: bool,
@@ -109,6 +113,11 @@ pub(crate) enum DownloadPrompt {
         track_id: tape_core::TrackId,
         track_title: String,
     },
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct NewTagContext {
+    pub(crate) track_id: Option<TrackId>,
 }
 
 #[derive(Debug, Clone)]
@@ -163,6 +172,9 @@ impl TapeRoot {
             is_library_info_modal_open: false,
             library_setup_modal: None,
             download_prompt: None,
+            new_tag_modal: None,
+            new_tag_draft: String::new(),
+            tag_menu_track_id: None,
             connect_library_key: String::new(),
             is_filter_panel_open: false,
             is_tracklist_panel_open: false,
@@ -602,6 +614,42 @@ impl TapeRoot {
         self.is_search_modal_open = false;
     }
 
+    pub(crate) fn open_new_tag_modal(&mut self, track_id: Option<TrackId>) {
+        self.new_tag_modal = Some(NewTagContext { track_id });
+        self.new_tag_draft.clear();
+        self.tag_menu_track_id = None;
+        self.is_search_modal_open = false;
+        self.is_settings_modal_open = false;
+        self.is_library_info_modal_open = false;
+    }
+
+    pub(crate) fn close_new_tag_modal(&mut self) {
+        self.new_tag_modal = None;
+        self.new_tag_draft.clear();
+    }
+
+    pub(crate) fn apply_new_tag(&mut self) {
+        let name = self.new_tag_draft.trim().to_owned();
+        if name.is_empty() {
+            self.local_error = Some("Tag name cannot be empty.".to_owned());
+            return;
+        }
+
+        let track_id = self
+            .new_tag_modal
+            .as_ref()
+            .and_then(|context| context.track_id.clone());
+        let result = if let Some(track_id) = track_id {
+            self.app_shell.create_tag_for_track(name, track_id)
+        } else {
+            self.app_shell.create_tag(name)
+        };
+        if let Err(error) = result {
+            self.local_error = Some(error.message);
+        }
+        self.close_new_tag_modal();
+    }
+
     pub(crate) fn apply_search(&mut self) {
         self.search_query = self.search_draft.trim().to_owned();
         if let Err(error) = self.app_shell.set_search_query(self.search_query.clone()) {
@@ -771,6 +819,45 @@ impl TapeRoot {
                 self.close_library_info_modal();
                 cx.stop_propagation();
                 cx.notify();
+            }
+            return;
+        }
+
+        if self.new_tag_modal.is_some() {
+            let key = event.keystroke.key.as_str();
+            match key {
+                "escape" => {
+                    self.close_new_tag_modal();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                "enter" => {
+                    self.apply_new_tag();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                "backspace" => {
+                    self.new_tag_draft.pop();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                _ => {
+                    let modifiers = event.keystroke.modifiers;
+                    let allows_text = !modifiers.control
+                        && !modifiers.alt
+                        && !modifiers.platform
+                        && !modifiers.function;
+
+                    if allows_text {
+                        if let Some(text) = &event.keystroke.key_char {
+                            if !text.chars().any(char::is_control) {
+                                self.new_tag_draft.push_str(text);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        }
+                    }
+                }
             }
             return;
         }
@@ -1045,6 +1132,7 @@ impl Render for TapeRoot {
                 if self.is_search_modal_open
                     || self.library_setup_modal.is_some()
                     || self.download_prompt.is_some()
+                    || self.new_tag_modal.is_some()
                 {
                     "TapeSearch"
                 } else if self.is_settings_modal_open || self.is_library_info_modal_open {
@@ -1091,7 +1179,7 @@ impl Render for TapeRoot {
                                     .flex()
                                     .overflow_hidden()
                                     .when(self.is_filter_panel_open, |this| {
-                                        this.child(self.render_filter_panel())
+                                        this.child(self.render_filter_panel(cx))
                                     })
                                     .child(
                                         div()
@@ -1148,10 +1236,12 @@ impl Render for TapeRoot {
                     ),
             )
             .child(self.render_search_modal())
+            .child(self.render_track_tag_menu_overlay(cx))
             .child(self.render_library_setup_modal(cx))
             .child(self.render_settings_modal(cx))
             .child(self.render_library_info_modal(cx))
-            .child(self.render_download_prompt(cx));
+            .child(self.render_download_prompt(cx))
+            .child(self.render_new_tag_modal(cx));
 
         let frame_elapsed = frame_start.elapsed();
         if frame_elapsed.as_millis() > 2 {

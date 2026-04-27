@@ -9,20 +9,25 @@ Cette crate doit être la partie la plus difficile à déplacer plus tard. Elle 
 ## Possède
 
 - identifiants métier ;
-- `Track`, `TrackRegistration`, `Tag`, `TrackSource` ;
+- `Track`, `TrackRegistration`, `Tag`, `TrackSource`, `Album`, `Artist` ;
 - `OpId`, `VersionVector`, `CatalogState` ;
 - `Operation` ;
-- OR-Set des tags et compteurs par device ;
+- filtres/requêtes de lecture (`TrackFilter`, `TrackQuery`, `AlbumGroupQuery`, `TagQuery`, etc.) ;
+- tracklist applicative paresseuse, dont l'ordre shuffle repose sur une permutation Feistel ;
+- OR-Set des tags et compteurs d'écoute par device ;
 - identité de contenu stable via `BlobId`.
 
 État actuel :
 - cette crate porte déjà le modèle convergent réellement utilisé par le catalogue, la réplication, l'import et le player.
+- les opérations tags synchronisées existent déjà : `RegisterTag`, `AddTagToTrack`, `RemoveTagFromTrack`, `RenameTag`, `MergeTags`.
+- les filtres de piste supportent déjà `HasTag`, `HasAnyTag` et `HasAllTags`; l'interaction UI autour de ces filtres reste à construire dans `tape-app` / `tape-ui`.
 
 ## Interfaces publiques
 
 - structs et enums purs ;
 - logique de validation et d'application des opérations ;
-- matérialisation d'un `CatalogSnapshot` depuis `CatalogState`.
+- matérialisation d'un `CatalogSnapshot` depuis `CatalogState` ;
+- construction de requêtes/filtres stables consommés par `tape-catalog`.
 - aucune dépendance au réseau, à l'UI ou au backend de stockage.
 
 ## Évolution probable

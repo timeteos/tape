@@ -151,6 +151,59 @@ async fn track_queries_filter_sort_and_page_in_sql() {
 }
 
 #[tokio::test]
+async fn tag_usage_orders_by_last_used_and_counts_tracks() {
+    let catalog = test_catalog().await;
+    catalog
+        .add_track(track("track-1", "One More Time", None, None, 1))
+        .await
+        .unwrap();
+    catalog
+        .add_track(track("track-2", "Digital Love", None, None, 2))
+        .await
+        .unwrap();
+    catalog
+        .add_tag(AddTag {
+            tag_id: TagId::from("tag-first"),
+            name: "first".to_owned(),
+        })
+        .await
+        .unwrap();
+    catalog
+        .add_tag(AddTag {
+            tag_id: TagId::from("tag-second"),
+            name: "second".to_owned(),
+        })
+        .await
+        .unwrap();
+
+    catalog
+        .add_tag_to_track("track-1", "tag-first")
+        .await
+        .unwrap();
+    catalog
+        .add_tag_to_track("track-1", "tag-second")
+        .await
+        .unwrap();
+    catalog
+        .add_tag_to_track("track-2", "tag-second")
+        .await
+        .unwrap();
+
+    let usage = catalog.tag_usage(TagQuery::new()).await.unwrap();
+    assert_eq!(
+        usage
+            .iter()
+            .map(|tag| tag.tag.id.0.as_str())
+            .collect::<Vec<_>>(),
+        vec!["tag-second", "tag-first"]
+    );
+    assert_eq!(usage[0].last_used, 2);
+    assert_eq!(usage[0].track_count, 2);
+    assert_eq!(usage[1].last_used, 1);
+    assert_eq!(usage[1].track_count, 1);
+}
+
+#[tokio::test]
 async fn album_groups_count_tracks_and_honor_track_filters() {
     let catalog = test_catalog().await;
     catalog

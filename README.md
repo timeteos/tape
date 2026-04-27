@@ -45,7 +45,7 @@ Chaque appareil exécute un unique binaire final qui embarque trois composants :
 
 Le `catalog node` est la couche qui maintient le catalogue musical local, applique les opérations métier, matérialise l'état courant et se réplique sur le réseau quand une connexion utile est disponible.
 
-Le projet sera organisé en workspace Rust.
+Le projet est organisé en workspace Rust.
 
 ### Vue d'ensemble
 
@@ -54,6 +54,7 @@ tape/
   Cargo.toml
   apps/
     tape/
+    tape-catalog-cli/
   crates/
     tape-app/
     tape-catalog/
@@ -62,7 +63,6 @@ tape/
     tape-playback/
     tape-protocol/
     tape-replication/
-    tape-store/
     tape-ui/
 ```
 
@@ -82,21 +82,25 @@ Il n'y a pas de communication HTTP locale entre ces composants. Ils vivent dans 
 État actuel :
 - le binaire ouvre maintenant une vraie fenêtre native ;
 - il utilise maintenant `GPUI` comme toolkit de rendu ;
-- il sait ouvrir la base locale, lister les morceaux, ouvrir un modal de recherche et piloter `play/pause` sur le player réel.
+- il sait ouvrir la base locale, importer des fichiers, lister les morceaux par pistes/albums/artistes, rechercher, afficher une tracklist applicative et piloter le player réel ;
+- il expose le setup initial d'un nouvel appareil par découverte mDNS, pairing court et transfert direct du fichier `.db` du main node.
 
 ### `tape-app`
 
 Couche d'orchestration interne du binaire final. Elle assemble la UI, le player, le catalog node, le stockage et la réplication.
 
 État actuel :
-- la crate ouvre maintenant le store local ;
+- la crate ouvre maintenant le catalogue local `libsql` ;
 - elle instancie le `catalog` et le `player` ;
-- elle expose maintenant des commandes UI non bloquantes et un snapshot applicatif observable ;
-- elle prépare des view models dédiés pour la liste de morceaux et la barre player ;
+- elle expose maintenant des commandes UI non bloquantes et des subscriptions séparées par surface (`player`, `library`, `tracklist`, `search`, `tags`, `status`, `replication`, `library_info`) ;
+- elle prépare des view models dédiés pour les pistes, albums, artistes, la barre player, la réplication et l'information de bibliothèque ;
 - elle porte maintenant une tracklist applicative explicite, calculée depuis la vue courante au clic ;
 - cette tracklist n'est plus entièrement envoyée à la UI ; seule une fenêtre utile de `64` entrées est projetée ;
+- elle sait télécharger des pistes et albums depuis le main node pairé, avec statut local `Downloaded` / `Downloading` / `Download` ;
+- elle restaure les pairs connus depuis le catalogue et peut lancer le téléchargement de pochettes d'album manquantes en arrière-plan ;
+- elle expose les tags à la UI, permet de créer un tag et d'ajouter/retirer un tag sur une piste ;
 - le suivi de position player y est actuellement rafraîchi toutes les `500ms` ;
-- dette technique actuelle : cette surface doit encore être découpée et sortir d'un polling générique vers des subscriptions plus ciblées.
+- dette technique actuelle : le filtrage/renommage des tags et le téléchargement par tag ne sont pas encore branchés dans la UI.
 
 ### `tape-catalog`
 
@@ -107,11 +111,12 @@ Cette couche :
 - maintient le journal d'opérations ;
 - matérialise l'état courant du catalogue ;
 - expose recherche, filtrage et navigation ;
+- persiste l'identité de bibliothèque, les appareils connus, les pairs, le cache local des blobs et les projections de lecture dans la base `libsql` ;
 - prépare les changements à répliquer.
 
 Le terme `catalog` remplace ici `library`, trop ambigu en Rust, et `node`, trop centré sur le réseau. Le `node` est une instance embarquée de ce moteur de catalogue plus sa couche de réplication.
 
-L'identité d'une piste importée repose sur son contenu, pas sur son chemin local. Les chemins observés sur un appareil vivent dans `tape-store` avec l'état local des blobs.
+L'identité d'une piste importée repose sur son contenu, pas sur son chemin local. Les chemins observés sur un appareil vivent dans le cache local des blobs (`blob_cache`) et restent une préoccupation locale, distincte du journal métier répliqué.
 
 ### `tape-import`
 
@@ -131,22 +136,33 @@ Cette séparation est volontaire : le catalogue reste le moteur métier répliqu
 
 Le player ne doit pas recevoir un morceau comme un gros bloc de bytes en mémoire. Il consomme une source audio résolue par le catalogue et le stockage.
 
-Exemple d'API plus réaliste :
+Forme actuelle du modèle métier résolu par le catalogue :
 
 ```rust
 pub struct Track {
     pub id: TrackId,
+    pub blob_id: BlobId,
     pub title: String,
     pub album_id: Option<AlbumId>,
+    pub album_title: Option<String>,
     pub artist_id: ArtistId,
+    pub artist_name: String,
+    pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
+    pub release_year: Option<i32>,
+    pub duration_seconds: Option<u32>,
     pub tags: Vec<TagId>,
     pub source: TrackSource,
+    pub cover_art: Option<BlobId>,
+    pub listen_count: u64,
+    pub listening_seconds: u64,
 }
 
 pub enum TrackSource {
     LocalFile { path: PathBuf },
     CachedBlob { blob_id: BlobId },
     RemoteBlob { blob_id: BlobId, node: NodeId },
+    Missing,
 }
 ```
 
@@ -172,16 +188,11 @@ Pour Tape, cela veut dire que `tape-playback` devra probablement être découpé
 
 La UI desktop sur `GPUI`.
 
-### `tape-store`
-
-Le stockage local persiste :
-- les métadonnées ;
-- le journal d'opérations ;
-- l'état de réplication ;
-- la présence locale des fichiers ;
-- les blobs audio.
-
-Le choix cible est l'écosystème Turso. La frontière du stockage doit donc rester assez étroite pour accueillir l'implémentation réelle sans contaminer le reste de l'architecture.
+État actuel :
+- elle affiche les vues pistes, albums, détail album, artistes et détail artiste ;
+- elle propose un onboarding vide avec import local ou connexion à une bibliothèque existante ;
+- elle affiche la recherche, les contrôles player, le panneau tracklist, les statuts de téléchargement et les modaux de pairing/import/download ;
+- elle affiche les tags, permet d'en créer depuis le panneau tags ou depuis une piste, et expose un menu de tags par piste.
 
 ### `tape-replication`
 
@@ -191,7 +202,9 @@ Elle synchronise :
 - le journal d'opérations ;
 - l'état de convergence ;
 - les demandes et statuts de transfert ;
-- le fichier .db complet pour le setup initial d'un nouvel appareil.
+- les blobs audio explicites ;
+- les pochettes d'album par piste ;
+- le fichier `.db` complet pour le setup initial d'un nouvel appareil.
 
 Elle ne sert pas d'interface locale entre la UI et le catalog node.
 
@@ -211,6 +224,7 @@ Le protocole actuel est volontairement simple. À terme, la couche devra probabl
 - Ajouter une vraie file de transferts de blobs : priorités, reprise après interruption, limite de bande passante, état détaillé par téléchargement.
 - Ajouter des tests réseau déterministes avec `turmoil` pour couvrir partitions, reconnexions, doublons et réordonnancement.
 - Découper davantage le player actuel en couches plus nettes : décodage média, pipeline audio, devices de sortie, contrôleurs système, queue et session.
+- Implémenter l'interaction tags dans `tape-app` et `tape-ui` : liste des tags, sélection de filtres, création/renommage, ajout/retrait sur piste, puis intégration à la dérivation de tracklist.
 - Évaluer explicitement les crates externes suivantes pour les prochaines phases :
   - décodage audio et backend plus fin : `symphonia`
   - sortie audio bas niveau si `rodio` devient trop limitant : `cpal`
@@ -219,26 +233,20 @@ Le protocole actuel est volontairement simple. À terme, la couche devra probabl
   - checkpoints binaires légers hors base si nécessaire : `postcard`
 
 
-# ui
+## TODO UI proche
 
-- ❌ the onboarding should be cleaner : no box, simply text
-- ❌ when a modal is open, corners goes back to squared and not rounded
-- ❌ when a modal is open, we still click through it
-- ❌ add a download button and status
-- ❌ make all text fields selectable
+- Nettoyer l'onboarding visuellement.
+- Vérifier les coins de fenêtre et le blocage des clics quand un modal est ouvert.
+- Rendre les champs texte réellement sélectionnables.
+- Remplacer le placeholder settings par une surface utile.
 
-## app
+## TODO app proche
 
-- ✅ tracklist
-- ✅ import media modal
-- ❌ tags (new tag, add tag to track, etc)
-- ❌ make library and device names editable by the user 
-- ❌ make the download processes (import too) report on there progress
-- ❌ benchmark some data view (how fast can I display tracks)
-- ❌ media control button support
-- ✅ connection status is not implemented (it should show if the main node is available for sync/download)
-- ❌ search (using SQLite fulltext search)
-- ❌ build binaries in CI
-- ❌ install script
-- ❌ casting support (AirPlay, ChromeCast)
-- ✅ initial device setup via database file transfer (pairing + .db download + ingest)
+- Tags : renommage, filtres de bibliothèque et téléchargement par tag depuis la UI.
+- Rendre les noms de bibliothèque et d'appareil éditables.
+- Donner une progression réelle aux imports, transferts `.db`, téléchargements de pistes et téléchargements de pochettes.
+- Benchmarker les vues de données avec une bibliothèque volumineuse.
+- Ajouter les contrôles média système.
+- Passer la recherche sur une vraie stratégie SQLite FTS.
+- Construire les binaires en CI et ajouter un script d'installation.
+- Évaluer le casting AirPlay/ChromeCast plus tard.

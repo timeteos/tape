@@ -218,7 +218,9 @@ impl AppController {
     }
 
     pub(crate) fn build_tags_view_model(&self) -> TagsViewModel {
-        TagsViewModel::default()
+        TagsViewModel {
+            tags: self.state.tag_rows.clone(),
+        }
     }
 
     pub(crate) fn build_status_view_model(&self) -> StatusViewModel {

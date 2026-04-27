@@ -6,8 +6,9 @@ use crate::root::TapeRoot;
 use crate::theme::theme;
 
 impl TapeRoot {
-    pub(crate) fn render_filter_panel(&self) -> gpui::AnyElement {
+    pub(crate) fn render_filter_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
+        let tags = self.tags_view.tags.clone();
         div()
             .w(t.panel_width)
             .h_full()
@@ -21,12 +22,53 @@ impl TapeRoot {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Tags"))
             .child(
                 div()
-                    .text_color(t.text_muted)
-                    .child("Tag filters will appear here."),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Tags")),
             )
+            .child(
+                div()
+                    .id("tag-panel-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(div().flex().flex_col().gap_1().children(
+                        tags.into_iter().enumerate().map(|(index, tag)| {
+                            div()
+                                .id(("tag-panel-row", index))
+                                .px_2()
+                                .py_2()
+                                .rounded_md()
+                                .bg(t.bg_panel)
+                                .hover(|style| style.bg(theme().bg_muted))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(div().truncate().child(tag.name))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(t.text_muted)
+                                                .child(tag.track_count.to_string()),
+                                        ),
+                                )
+                        }),
+                    )),
+            )
+            .child(Self::header_button(
+                "new-tag-panel-button",
+                "New tag",
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.open_new_tag_modal(None);
+                    cx.notify();
+                }),
+            ))
             .into_any_element()
     }
 

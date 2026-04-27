@@ -13,8 +13,8 @@ pub(crate) async fn apply_projection(
         OperationKind::RegisterTag { tag } => {
             tx.execute(
                 r#"
-                INSERT INTO tags (id, name, sort_by, created_at_ms, updated_at_ms)
-                VALUES (?1, ?2, 'track', ?3, ?3)
+                INSERT INTO tags (id, name, sort_by, last_used, created_at_ms, updated_at_ms)
+                VALUES (?1, ?2, 'track', 0, ?3, ?3)
                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at_ms = excluded.updated_at_ms
                 "#,
                 params![tag.id.0.as_str(), tag.name.as_str(), timestamp_ms],
@@ -76,6 +76,11 @@ pub(crate) async fn apply_projection(
                 VALUES (?1, ?2, ?3)
                 "#,
                 params![track_id.0.as_str(), tag_id.0.as_str(), timestamp_ms],
+            )
+            .await?;
+            tx.execute(
+                "UPDATE tags SET last_used = last_used + 1, updated_at_ms = ?1 WHERE id = ?2",
+                params![timestamp_ms, tag_id.0.as_str()],
             )
             .await?;
         }

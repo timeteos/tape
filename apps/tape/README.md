@@ -25,7 +25,7 @@ Le repo d'inspiration confirme qu'un binaire final propre doit faire peu de chos
 
 Responsabilités concrètes visées :
 - initialiser le runtime async ;
-- ouvrir le store local ;
+- ouvrir le catalogue local ;
 - construire `tape-app` ;
 - brancher `tape-ui` ;
 - démarrer les tâches locales nécessaires sans exposer de protocole local entre composants.
@@ -33,7 +33,8 @@ Responsabilités concrètes visées :
 État actuel :
 - cette crate parse maintenant les arguments `--db` et `--device-id` ;
 - elle choisit une base locale par défaut dans le dossier de données utilisateur ;
-- elle ouvre `AppShell` puis lance la vraie fenêtre native fournie par `tape-ui` sur `GPUI`.
+- elle ouvre `AppShell` puis lance la vraie fenêtre native fournie par `tape-ui` sur `GPUI` ;
+- elle délègue entièrement import, playback, pairing, réplication et téléchargements aux crates `tape-app` / `tape-ui`.
 
 Point de vigilance actuel :
 - le binaire reste simple comme prévu ;

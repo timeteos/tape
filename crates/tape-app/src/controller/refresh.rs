@@ -2,10 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use tape_catalog::BlobCacheStatus;
-use tape_core::{AlbumId, Track, TrackId, TrackSource};
+use tape_core::{AlbumId, TagQuery, Track, TrackFilter, TrackId, TrackQuery, TrackSource};
 
 use crate::{
-    AlbumDownloadStatus, AlbumViewModel, AppError, ArtistViewModel, LibraryGroupBy,
+    AlbumDownloadStatus, AlbumViewModel, AppError, ArtistViewModel, LibraryGroupBy, TagViewModel,
     TrackAvailability, TrackRowViewModel, TracklistEntryViewModel,
 };
 
@@ -29,10 +29,7 @@ impl AppController {
         self.state.track_catalog = track_catalog;
         self.state.track_keys_by_id = track_keys_by_id;
 
-        let mut tracks = self
-            .catalog
-            .search_tracks(&self.state.library_query.search_query)
-            .await?;
+        let mut tracks = self.query_library_tracks().await?;
         sort_tracks(
             &mut tracks,
             self.state.library_query.sort_attribute,
@@ -66,6 +63,7 @@ impl AppController {
                     .map(|value| format_seconds(u64::from(value)))
                     .unwrap_or_else(|| "--:--".to_owned()),
                 availability,
+                tags: track.tags,
                 is_selected: false,
                 is_current: false,
             });
@@ -76,10 +74,7 @@ impl AppController {
     }
 
     pub(crate) async fn refresh_album_rows(&mut self) -> Result<(), AppError> {
-        let tracks = self
-            .catalog
-            .search_tracks(&self.state.library_query.search_query)
-            .await?;
+        let tracks = self.query_library_tracks().await?;
 
         let mut album_map: BTreeMap<
             String,
@@ -160,10 +155,7 @@ impl AppController {
     }
 
     pub(crate) async fn refresh_artist_rows(&mut self) -> Result<(), AppError> {
-        let tracks = self
-            .catalog
-            .search_tracks(&self.state.library_query.search_query)
-            .await?;
+        let tracks = self.query_library_tracks().await?;
 
         let mut artist_map: BTreeMap<tape_core::ArtistId, (ArtistViewModel, BTreeSet<String>)> =
             BTreeMap::new();
@@ -220,6 +212,34 @@ impl AppController {
         };
 
         tracks.and(grouped)
+    }
+
+    pub(crate) async fn refresh_tags(&mut self) -> Result<(), AppError> {
+        self.state.tag_rows = self
+            .catalog
+            .tag_usage(TagQuery::new())
+            .await?
+            .into_iter()
+            .map(|usage| TagViewModel {
+                id: usage.tag.id,
+                name: usage.tag.name,
+                last_used: usage.last_used,
+                track_count: usage.track_count,
+            })
+            .collect();
+        Ok(())
+    }
+
+    async fn query_library_tracks(&self) -> Result<Vec<Track>, AppError> {
+        let filter = if self.state.library_query.search_query.trim().is_empty() {
+            TrackFilter::All
+        } else {
+            TrackFilter::text(&self.state.library_query.search_query)
+        };
+        Ok(self
+            .catalog
+            .tracks(TrackQuery::new().filter(filter))
+            .await?)
     }
 
     pub(crate) async fn resolve_artwork_for_track(

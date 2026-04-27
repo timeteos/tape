@@ -16,13 +16,13 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 
 - composition des composants ;
 - flux de commandes de haut niveau ;
-- diffusion des événements applicatifs.
+- diffusion des événements applicatifs ;
 - coordination des tâches de fond locales : sync watch, téléchargements, import incrémental, contrôleurs système.
 
 État actuel :
-- la crate ouvre maintenant le store local `libsql` ;
+- la crate ouvre maintenant le catalogue local `libsql` ;
 - elle construit le `catalog` et le `player` réels ;
-- elle publie maintenant des view models séparés par surface (`player`, `library`, `library_info`, `tracklist`, `search`, `status`, `replication`) ;
+- elle publie maintenant des view models séparés par surface (`player`, `library`, `library_info`, `tracklist`, `search`, `tags`, `status`, `replication`) ;
 - le snapshot racine `AppViewModel` n'est plus le transport par défaut ; il n'existe plus que comme composition à la demande via `AppShell::view` ;
 - `src/lib.rs` est maintenant un simple point d'entrée qui ré-exporte l'API publique ;
 - le wiring shell / contrôleur / helpers est maintenant réparti en modules dédiés ;
@@ -37,7 +37,11 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 - elle garde la découverte active dans une tâche contrôleur et transforme les événements `PeerFound` / `PeerLost` de `tape-replication` en `ReplicationViewModel` ;
 - elle publie `LibraryInfoViewModel` pour le header et le modal d'information : nom, rôle main-node, taille locale, chemin DB et chemin fichiers ;
 - le setup initial d'un nouvel appareil (via pairing) déclenche maintenant le téléchargement du fichier .db du pair source, suivi de l'ingestion dans le catalogue local, au lieu d'un échange d'opérations ;
-- elle expose aussi les commandes applicatives prévues pour autoriser un nouveau device, synchroniser la metadata, télécharger des pistes distantes et rafraîchir l'état des pairs ; la découverte/pairing sont câblés, mais sync/download/status restent à relier au store/catalog côté manager ;
+- elle expose aussi les commandes applicatives prévues pour autoriser un nouveau device, synchroniser la metadata, télécharger des pistes distantes et rafraîchir l'état des pairs ;
+- le téléchargement de pistes et d'albums depuis le main node pairé est câblé : l'app vérifie la disponibilité du pair, marque les blobs `Downloading`, déclenche `ReplicationManager::download_tracks`, puis republie bibliothèque/tracklist/status ;
+- les commandes génériques `download_track`, `download_tracks` et `download_tracks_with_tag` avec un peer explicite restent des stubs côté contrôleur ;
+- les tags sont projetés dans `TagsViewModel`, chaque `TrackRowViewModel` porte ses `TagId`, et les commandes de création / ajout / retrait de tag sur une piste sont câblées ;
+- elle déclenche un téléchargement en arrière-plan des pochettes d'album manquantes depuis le main node quand un pair disponible est connu ;
 - l'état de connexion/pairing vit dans `ReplicationViewModel`, pas dans `LibraryViewModel` ni dans `tape-ui` ;
 - elle continue de sonder player et catalogue en arrière-plan, mais ce polling a quitté `tape-ui` ;
 - le suivi de position player est actuellement rafraîchi toutes les `500ms`.
@@ -51,6 +55,10 @@ Interface actuelle concrète :
 - `AppShellConfig`
 - `AppShell::open`
 - `AppShell::view`
+- `AppShell::summary`
+- `AppShell::device_id`
+- `AppShell::db_path`
+- `AppShell::files_path`
 - `AppShell::player_view`
 - `AppShell::library_view`
 - `AppShell::tracklist_view`
@@ -78,6 +86,7 @@ Interface actuelle concrète :
 - `AppShell::back_from_artist`
 - `AppShell::select_track`
 - `AppShell::activate_track_from_view`
+- `AppShell::activate_tracklist_entry`
 - `AppShell::play_track`
 - `AppShell::toggle_playback`
 - `AppShell::snap_tracklist_to_current`
@@ -86,6 +95,7 @@ Interface actuelle concrète :
 - `AppShell::seek_playback`
 - `AppShell::skip_playback`
 - `AppShell::restart_current_track`
+- `AppShell::refresh_library`
 - `AppShell::start_library_discovery`
 - `AppShell::stop_library_discovery`
 - `AppShell::submit_pairing_code`
@@ -93,9 +103,14 @@ Interface actuelle concrète :
 - `AppShell::cancel_pairing_server`
 - `AppShell::sync_library`
 - `AppShell::sync_all_libraries`
+- `AppShell::download_track_from_main_node`
+- `AppShell::download_tracks_from_main_node`
 - `AppShell::download_track`
 - `AppShell::download_tracks`
 - `AppShell::download_tracks_with_tag`
+- `AppShell::toggle_track_tag`
+- `AppShell::create_tag`
+- `AppShell::create_tag_for_track`
 - `AppShell::refresh_peer_status`
 - `AppShell::refresh_all_peer_statuses`
 - `AppShell::import_path`
@@ -169,3 +184,5 @@ Dette technique actuelle :
 - la projection tracklist re-résout encore le scope depuis le catalogue à chaque rafraîchissement utile ;
 - l'avance automatique au morceau suivant dépend encore du flux d'événements player actuel, pas d'une machine d'état dédiée.
 - la découverte réseau réelle est câblée via mDNS ; le succès de pairing déclenche maintenant le téléchargement et l'ingestion du .db distant, mais la persistance du peer reste à affiner.
+- les filtres tags ne sont pas encore intégrés à `LibraryViewQuery` ni à la dérivation de tracklist.
+- les commandes de renommage et téléchargement par tag existent plus bas dans le domaine/catalogue, mais ne sont pas encore exposées comme interaction UI.
