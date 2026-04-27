@@ -63,6 +63,11 @@ fn resize_edge(
     };
     Some(edge)
 }
+pub(crate) struct TagMenuState {
+    pub(crate) track_id: TrackId,
+    pub(crate) position: gpui::Point<gpui::Pixels>,
+}
+
 pub(crate) struct TapeRoot {
     pub(crate) app_shell: AppShell,
     pub(crate) focus_handle: FocusHandle,
@@ -83,7 +88,7 @@ pub(crate) struct TapeRoot {
     pub(crate) download_prompt: Option<DownloadPrompt>,
     pub(crate) new_tag_modal: Option<NewTagContext>,
     pub(crate) new_tag_draft: String,
-    pub(crate) tag_menu_track_id: Option<TrackId>,
+    pub(crate) tag_menu: Option<TagMenuState>,
     pub(crate) connect_library_key: String,
     pub(crate) is_filter_panel_open: bool,
     pub(crate) is_tracklist_panel_open: bool,
@@ -174,7 +179,7 @@ impl TapeRoot {
             download_prompt: None,
             new_tag_modal: None,
             new_tag_draft: String::new(),
-            tag_menu_track_id: None,
+            tag_menu: None,
             connect_library_key: String::new(),
             is_filter_panel_open: false,
             is_tracklist_panel_open: false,
@@ -617,7 +622,7 @@ impl TapeRoot {
     pub(crate) fn open_new_tag_modal(&mut self, track_id: Option<TrackId>) {
         self.new_tag_modal = Some(NewTagContext { track_id });
         self.new_tag_draft.clear();
-        self.tag_menu_track_id = None;
+        self.tag_menu = None;
         self.is_search_modal_open = false;
         self.is_settings_modal_open = false;
         self.is_library_info_modal_open = false;

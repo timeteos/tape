@@ -1,12 +1,12 @@
 use gpui::prelude::*;
-use gpui::{Context, MouseButton, div, px, relative};
+use gpui::{Context, MouseButton, MouseDownEvent, ScrollWheelEvent, div, px, relative};
 use tape_app::{LibraryData, TrackData, TrackRowViewModel};
 use tape_core::TagId;
 
 use crate::components::scrollbar::render_scrollbar;
 use crate::components::uniform_list::uniform_list;
 use crate::icons::Icon;
-use crate::root::TapeRoot;
+use crate::root::{TagMenuState, TapeRoot};
 use crate::theme::theme;
 
 impl TapeRoot {
@@ -41,7 +41,7 @@ impl TapeRoot {
         let download_track_id = track.id.clone();
         let download_track_title = track.title.clone();
         let availability = track.availability;
-        let tag_menu_open = self.tag_menu_track_id.as_ref() == Some(&track.id);
+        let tag_menu_open = self.tag_menu.as_ref().map(|m| &m.track_id) == Some(&track.id);
         let tagged = !track.tags.is_empty();
         div()
             .id(("track-row", index))
@@ -126,13 +126,16 @@ impl TapeRoot {
                     .child(Self::icon_image(Icon::PanelTags, 16.))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            let was_open = this.tag_menu_track_id.as_ref() == Some(&tag_track_id);
-                            this.tag_menu_track_id = if was_open {
+                            let was_open = this.tag_menu.as_ref().map(|m| &m.track_id) == Some(&tag_track_id);
+                            this.tag_menu = if was_open {
                                 None
                             } else {
-                                Some(tag_track_id.clone())
+                                Some(TagMenuState {
+                                    track_id: tag_track_id.clone(),
+                                    position: event.position,
+                                })
                             };
                             eprintln!(
                                 "[tape-ui] track tag icon mouse_down track_id={} was_open={} now_open={}",
@@ -156,9 +159,9 @@ impl TapeRoot {
                 eprintln!(
                     "[tape-ui] track row click track_id={} closing_tag_menu={}",
                     row_track_id.0,
-                    this.tag_menu_track_id.is_some()
+                    this.tag_menu.is_some()
                 );
-                this.tag_menu_track_id = None;
+                this.tag_menu = None;
                 this.activate_track_from_view(track_id.clone());
                 cx.notify();
             }))
@@ -169,6 +172,7 @@ impl TapeRoot {
         &self,
         index: usize,
         track: &TrackRowViewModel,
+        position: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
@@ -188,8 +192,8 @@ impl TapeRoot {
         div()
             .id(("track-tag-menu", index))
             .absolute()
-            .right(px(132.))
-            .top(px(148.))
+            .left(position.x - px(270.))
+            .top(position.y)
             .w(px(260.))
             .max_h(px(340.))
             .overflow_y_scroll()
@@ -344,14 +348,14 @@ impl TapeRoot {
     }
 
     pub(crate) fn render_track_tag_menu_overlay(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let Some(track_id) = self.tag_menu_track_id.as_ref() else {
+        let Some(tag_menu) = self.tag_menu.as_ref() else {
             return div().into_any_element();
         };
         let Some((index, track)) = self.track_data().and_then(|data| {
             data.rows
                 .iter()
                 .enumerate()
-                .find(|(_, track)| track.id == *track_id)
+                .find(|(_, track)| track.id == tag_menu.track_id)
         }) else {
             return div().into_any_element();
         };
@@ -360,6 +364,25 @@ impl TapeRoot {
             "[tape-ui] rendering root track tag menu track_id={} row_index={}",
             track.id.0, index
         );
-        self.render_track_tag_menu(index, track, cx)
+
+        let position = tag_menu.position;
+
+        div()
+            .id("tag-menu-overlay")
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.tag_menu = None;
+                cx.notify();
+            }))
+            .on_scroll_wheel(cx.listener(|_, _: &ScrollWheelEvent, _, cx| {
+                cx.stop_propagation();
+            }))
+            .child(self.render_track_tag_menu(index, track, position, cx))
+            .into_any_element()
     }
 }
