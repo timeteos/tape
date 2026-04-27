@@ -743,15 +743,16 @@ impl Catalog {
         // -- tags --
         {
             let mut rows = source
-                .query("SELECT id, name, sort_by FROM tags", ())
+                .query("SELECT id, name, sort_by, last_used FROM tags", ())
                 .await?;
             while let Some(row) = rows.next().await? {
                 let id: String = row.get(0)?;
                 let name: String = row.get(1)?;
                 let sort_by: String = row.get(2)?;
+                let last_used: i64 = row.get(3)?;
                 tx.execute(
-                    "INSERT OR REPLACE INTO tags (id, name, sort_by, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    libsql::params![id, name, sort_by, now, now],
+                    "INSERT OR REPLACE INTO tags (id, name, sort_by, last_used, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    libsql::params![id, name, sort_by, last_used, now, now],
                 ).await?;
             }
         }

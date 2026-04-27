@@ -14,7 +14,14 @@ pub(crate) async fn apply_projection(
             tx.execute(
                 r#"
                 INSERT INTO tags (id, name, sort_by, last_used, created_at_ms, updated_at_ms)
-                VALUES (?1, ?2, 'track', 0, ?3, ?3)
+                VALUES (
+                    ?1,
+                    ?2,
+                    'track',
+                    COALESCE((SELECT MAX(last_used) FROM tags), 0) + 1,
+                    ?3,
+                    ?3
+                )
                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at_ms = excluded.updated_at_ms
                 "#,
                 params![tag.id.0.as_str(), tag.name.as_str(), timestamp_ms],

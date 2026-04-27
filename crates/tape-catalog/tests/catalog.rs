@@ -176,6 +176,15 @@ async fn tag_usage_orders_by_last_used_and_counts_tracks() {
         .await
         .unwrap();
 
+    let usage = catalog.tag_usage(TagQuery::new()).await.unwrap();
+    assert_eq!(
+        usage
+            .iter()
+            .map(|tag| (tag.tag.id.0.as_str(), tag.last_used, tag.track_count))
+            .collect::<Vec<_>>(),
+        vec![("tag-second", 2, 0), ("tag-first", 1, 0)]
+    );
+
     catalog
         .add_tag_to_track("track-1", "tag-first")
         .await
@@ -197,9 +206,9 @@ async fn tag_usage_orders_by_last_used_and_counts_tracks() {
             .collect::<Vec<_>>(),
         vec!["tag-second", "tag-first"]
     );
-    assert_eq!(usage[0].last_used, 2);
+    assert_eq!(usage[0].last_used, 4);
     assert_eq!(usage[0].track_count, 2);
-    assert_eq!(usage[1].last_used, 1);
+    assert_eq!(usage[1].last_used, 2);
     assert_eq!(usage[1].track_count, 1);
 }
 

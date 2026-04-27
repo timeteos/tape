@@ -830,7 +830,7 @@ fn tag_commands_update_track_rows_and_tags_view() {
     let tags = harness.controller.build_tags_view_model();
     assert_eq!(tags.tags.len(), 1);
     assert_eq!(tags.tags[0].id, TagId::from("tag-favorite"));
-    assert_eq!(tags.tags[0].last_used, 1);
+    assert_eq!(tags.tags[0].last_used, 2);
     assert_eq!(tags.tags[0].track_count, 1);
 
     harness.runtime.block_on(
@@ -848,7 +848,7 @@ fn tag_commands_update_track_rows_and_tags_view() {
     };
     assert!(data.rows[0].tags.is_empty());
     let tags = harness.controller.build_tags_view_model();
-    assert_eq!(tags.tags[0].last_used, 1);
+    assert_eq!(tags.tags[0].last_used, 2);
     assert_eq!(tags.tags[0].track_count, 0);
 }
 
@@ -883,7 +883,7 @@ fn create_tag_for_track_registers_and_assigns_tag() {
     let tags = harness.controller.build_tags_view_model();
     assert_eq!(tags.tags.len(), 1);
     assert_eq!(tags.tags[0].name, "Road Trip");
-    assert_eq!(tags.tags[0].last_used, 1);
+    assert_eq!(tags.tags[0].last_used, 2);
 
     let view = harness.controller.build_library_view_model();
     let LibraryData::Track(data) = view.data else {
