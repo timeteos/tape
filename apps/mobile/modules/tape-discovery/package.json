@@ -1,0 +1,7 @@
+{
+  "name": "tape-discovery",
+  "version": "0.1.0",
+  "description": "Tape mDNS/NSD discovery module",
+  "main": "src/index.ts",
+  "author": "timo"
+}
