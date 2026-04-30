@@ -4,3 +4,6 @@
 
 .tape/
 inspiration/
+
+node_modules
+.vscode

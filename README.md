@@ -66,6 +66,13 @@ tape/
     tape-ui/
 ```
 
+On a fresh install, to build it I need (on latest ubuntu) :
+- apt install pkg-config
+- apt-get install libasound2-dev
+and even though I don't really target X11 I have to
+- apt-get install libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+
+
 ### `apps/tape`
 
 Le binaire final par appareil.
