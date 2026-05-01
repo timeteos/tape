@@ -769,6 +769,7 @@ impl AppController {
     }
 
     async fn refresh_after_metadata_sync(&mut self) -> Result<(), AppError> {
+        self.state.library_track_buffer.clear();
         self.refresh_library_rows().await?;
         self.refresh_album_rows().await?;
         self.refresh_artist_rows().await?;

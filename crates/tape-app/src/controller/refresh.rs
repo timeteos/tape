@@ -13,9 +13,7 @@ use crate::{
 };
 
 use super::artwork::resolve_track_artwork_path;
-use super::state::{
-    LIBRARY_TRACK_BUFFER_LEN, LIBRARY_TRACK_PUBLISH_LEN, TRACKLIST_PREVIEW_LEN, TrackRowBuffer,
-};
+use super::state::{LIBRARY_TRACK_BUFFER_LEN, LIBRARY_TRACK_PUBLISH_LEN, TRACKLIST_PREVIEW_LEN};
 use super::util::{format_seconds, sort_albums};
 use super::{AppController, tracklist_entry_kind};
 
@@ -29,35 +27,55 @@ impl AppController {
     pub(crate) async fn refresh_library_rows(&mut self) -> Result<(), AppError> {
         let filter = self.library_track_filter();
         let total_count = self.catalog.count_tracks(filter.clone()).await?;
-        let loaded_range = self.library_track_buffer_range(total_count);
         let requested_range = self.state.requested_track_range.clone();
         let publish_range = self.library_track_publish_range(total_count);
+        let page_len = self.library_track_page_len(&publish_range);
+        let max_pages = self.library_track_max_pages(page_len);
+        self.state
+            .library_track_buffer
+            .configure(total_count, page_len, max_pages);
+        self.state
+            .library_track_buffer
+            .record_request(requested_range.clone());
+        let desired_page_ranges = self
+            .state
+            .library_track_buffer
+            .desired_page_ranges(&publish_range);
+        let missing_page_ranges = self
+            .state
+            .library_track_buffer
+            .missing_page_ranges(&desired_page_ranges);
         eprintln!(
-            "[tape-app] library track buffer load requested={}..{} publish={}..{} load={}..{} total={} sort={:?} asc={}",
+            "[tape-app] library track buffer load requested={}..{} publish={}..{} missing={} pages={} total={} sort={:?} asc={}",
             requested_range.start,
             requested_range.end,
             publish_range.start,
             publish_range.end,
-            loaded_range.start,
-            loaded_range.end,
+            format_ranges(&missing_page_ranges),
+            format_ranges(&self.state.library_track_buffer.page_ranges()),
             total_count,
             self.state.library_query.sort_attribute,
             self.state.library_query.sort_ascending
         );
-        let tracks = if loaded_range.is_empty() {
-            Vec::new()
-        } else {
-            self.catalog
+
+        for page_range in missing_page_ranges {
+            let tracks = self
+                .catalog
                 .tracks(
                     TrackQuery::new()
                         .filter(filter.clone())
                         .sort(self.library_track_sort())
                         .sort_ascending(self.state.library_query.sort_ascending)
-                        .limit(range_len_u32(&loaded_range)?)
-                        .offset(range_start_u32(&loaded_range)?),
+                        .limit(range_len_u32(&page_range)?)
+                        .offset(range_start_u32(&page_range)?),
                 )
-                .await?
-        };
+                .await?;
+            let rows = self.build_track_rows(tracks).await?;
+            self.state
+                .library_track_buffer
+                .insert_page(page_range, rows);
+        }
+        self.state.library_track_buffer.prune_around(&publish_range);
 
         if total_count == 0 {
             self.state.selected_track_id = None;
@@ -75,18 +93,18 @@ impl AppController {
             {
                 Some(track_id)
             } else {
-                tracks.first().map(|track| track.id.clone())
+                self.state
+                    .library_track_buffer
+                    .rows_for_range(&publish_range)
+                    .and_then(|rows| rows.first().map(|row| row.id.clone()))
             };
         }
 
-        let rows = self.build_track_rows(tracks).await?;
-
-        self.state.library_track_buffer = TrackRowBuffer {
-            total_count,
-            loaded_range,
-            rows,
-        };
-        self.state.library_rows = self.state.library_track_buffer.rows.clone();
+        self.state.library_rows = self
+            .state
+            .library_track_buffer
+            .rows_for_range(&publish_range)
+            .unwrap_or_default();
         Ok(())
     }
 
@@ -254,19 +272,30 @@ impl AppController {
         self.state.requested_track_range = normalize_range(range);
         let publish_range =
             self.library_track_publish_range(self.state.library_track_buffer.total_count);
+        self.state
+            .library_track_buffer
+            .record_request(self.state.requested_track_range.clone());
+        let desired_page_ranges = self
+            .state
+            .library_track_buffer
+            .desired_page_ranges(&publish_range);
+        let missing_page_ranges = self
+            .state
+            .library_track_buffer
+            .missing_page_ranges(&desired_page_ranges);
         let buffer_hit = self.state.library_track_buffer.total_count > 0
-            && range_contains(
-                &self.state.library_track_buffer.loaded_range,
-                &publish_range,
-            );
+            && self.state.library_track_buffer.has_range(&publish_range)
+            && missing_page_ranges.is_empty();
+        let loaded_range = self.state.library_track_buffer.covered_range();
         eprintln!(
-            "[tape-app] library track range request requested={}..{} publish={}..{} loaded={}..{} total={} buffer_hit={}",
+            "[tape-app] library track range request requested={}..{} publish={}..{} loaded={}..{} pages={} total={} buffer_hit={}",
             self.state.requested_track_range.start,
             self.state.requested_track_range.end,
             publish_range.start,
             publish_range.end,
-            self.state.library_track_buffer.loaded_range.start,
-            self.state.library_track_buffer.loaded_range.end,
+            loaded_range.start,
+            loaded_range.end,
+            format_ranges(&self.state.library_track_buffer.page_ranges()),
             self.state.library_track_buffer.total_count,
             buffer_hit
         );
@@ -331,21 +360,6 @@ impl AppController {
         }
     }
 
-    fn library_track_buffer_range(&self, total_count: usize) -> Range<usize> {
-        let publish_range = self.library_track_publish_range(total_count);
-        if publish_range.is_empty() {
-            return 0..0;
-        }
-
-        let buffer_len = LIBRARY_TRACK_BUFFER_LEN.max(publish_range.len());
-        let extra = buffer_len.saturating_sub(publish_range.len());
-        let mut start = publish_range.start.saturating_sub(extra / 2);
-        let max_start = total_count.saturating_sub(buffer_len);
-        start = start.min(max_start);
-        let end = start.saturating_add(buffer_len).min(total_count);
-        start..end
-    }
-
     pub(crate) fn library_track_publish_range(&self, total_count: usize) -> Range<usize> {
         let requested = normalize_range(self.state.requested_track_range.clone());
         if total_count == 0 {
@@ -367,6 +381,14 @@ impl AppController {
         start = start.min(total_count.saturating_sub(publish_len));
         let end = start.saturating_add(publish_len).min(total_count);
         start..end
+    }
+
+    fn library_track_page_len(&self, publish_range: &Range<usize>) -> usize {
+        LIBRARY_TRACK_PUBLISH_LEN.max(publish_range.len()).max(1)
+    }
+
+    fn library_track_max_pages(&self, page_len: usize) -> usize {
+        LIBRARY_TRACK_BUFFER_LEN.div_ceil(page_len).max(2)
     }
 
     async fn build_track_row(&self, track: Track) -> Result<TrackRowViewModel, AppError> {
@@ -550,14 +572,26 @@ fn normalize_range(range: Range<usize>) -> Range<usize> {
     range.start.min(range.end)..range.end.max(range.start)
 }
 
-fn range_contains(outer: &Range<usize>, inner: &Range<usize>) -> bool {
-    inner.start >= outer.start && inner.end <= outer.end
-}
-
 fn range_len_u32(range: &Range<usize>) -> Result<u32, AppError> {
     u32::try_from(range.len()).map_err(|_| AppError::new("track range is too large"))
 }
 
 fn range_start_u32(range: &Range<usize>) -> Result<u32, AppError> {
     u32::try_from(range.start).map_err(|_| AppError::new("track range offset is too large"))
+}
+
+fn format_ranges(ranges: &[Range<usize>]) -> String {
+    if ranges.is_empty() {
+        return "[]".to_owned();
+    }
+
+    let mut formatted = String::from("[");
+    for (index, range) in ranges.iter().enumerate() {
+        if index > 0 {
+            formatted.push_str(", ");
+        }
+        formatted.push_str(&format!("{}..{}", range.start, range.end));
+    }
+    formatted.push(']');
+    formatted
 }

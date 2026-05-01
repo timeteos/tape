@@ -13,6 +13,7 @@ use crate::{
 };
 use tape_core::Track;
 
+use super::row_buffer::WindowedRowBuffer;
 use super::tracklist::{AppTrackList, TrackKey};
 
 // Number of rows copied into derived tracklist previews such as queue/view snapshots.
@@ -21,12 +22,12 @@ use super::tracklist::{AppTrackList, TrackKey};
 pub(crate) const TRACKLIST_PREVIEW_LEN: usize = 64;
 pub(crate) const PREVIOUS_TRACK_THRESHOLD_MS: u64 = 2_000;
 
-// Number of library track rows fetched from the catalog and kept in the app buffer.
+// Target number of library track rows kept in the app cache.
 // Higher values reduce catalog round-trips while scrolling, at the cost of more row
 // view-model construction and memory. Lower values are useful for stress-testing
-// window boundaries, but can make fast scrolling hit the catalog more often. When
-// this is smaller than the publish window, the actual fetch is raised to cover the
-// publish window, so values below LIBRARY_TRACK_PUBLISH_LEN have no caching benefit.
+// window boundaries, but can make fast scrolling hit the catalog more often. The
+// cache stores aligned pages and keeps at least two pages, so values below
+// LIBRARY_TRACK_PUBLISH_LEN still work but leave less read-ahead headroom.
 pub(crate) const LIBRARY_TRACK_BUFFER_LEN: usize = 1024;
 
 // Minimum number of library track rows published to the UI in TrackData.rows.
@@ -35,12 +36,7 @@ pub(crate) const LIBRARY_TRACK_BUFFER_LEN: usize = 1024;
 // and make boundary bugs easier to reproduce during testing.
 pub(crate) const LIBRARY_TRACK_PUBLISH_LEN: usize = 128;
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct TrackRowBuffer {
-    pub(crate) total_count: usize,
-    pub(crate) loaded_range: Range<usize>,
-    pub(crate) rows: Vec<TrackRowViewModel>,
-}
+pub(crate) type TrackRowBuffer = WindowedRowBuffer<TrackRowViewModel>;
 
 #[derive(Debug, Default)]
 pub(crate) struct ProjectionState {

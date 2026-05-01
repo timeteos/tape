@@ -3,6 +3,7 @@ mod commands;
 mod publish;
 mod refresh;
 mod replication;
+mod row_buffer;
 mod state;
 mod tracklist;
 mod util;

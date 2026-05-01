@@ -616,8 +616,12 @@ fn library_track_projection_publishes_bounded_window() {
         1500
     );
     assert_eq!(
-        harness.controller.state.library_track_buffer.rows.len(),
-        LIBRARY_TRACK_BUFFER_LEN.max(LIBRARY_TRACK_PUBLISH_LEN)
+        harness.controller.state.library_track_buffer.row_count(),
+        LIBRARY_TRACK_PUBLISH_LEN * 2
+    );
+    assert!(
+        harness.controller.state.library_track_buffer.row_count()
+            <= LIBRARY_TRACK_BUFFER_LEN.max(LIBRARY_TRACK_PUBLISH_LEN * 2)
     );
 
     let view = harness.controller.build_library_view_model();
@@ -657,12 +661,7 @@ fn library_track_projection_reuses_buffer_for_nearby_ranges() {
             .unwrap();
     });
 
-    let loaded_range = harness
-        .controller
-        .state
-        .library_track_buffer
-        .loaded_range
-        .clone();
+    let loaded_pages = harness.controller.state.library_track_buffer.page_ranges();
     let view = harness.controller.build_library_view_model();
     let LibraryData::Track(data) = view.data else {
         panic!("expected track data");
@@ -679,8 +678,8 @@ fn library_track_projection_reuses_buffer_for_nearby_ranges() {
             .unwrap();
     });
     assert_eq!(
-        harness.controller.state.library_track_buffer.loaded_range,
-        loaded_range
+        harness.controller.state.library_track_buffer.page_ranges(),
+        loaded_pages
     );
 
     harness.runtime.block_on(async {
@@ -691,9 +690,62 @@ fn library_track_projection_reuses_buffer_for_nearby_ranges() {
             .unwrap();
     });
     assert_ne!(
-        harness.controller.state.library_track_buffer.loaded_range,
-        loaded_range
+        harness.controller.state.library_track_buffer.page_ranges(),
+        loaded_pages
     );
+}
+
+#[test]
+fn library_track_projection_uses_read_ahead_pages_at_publish_boundary() {
+    let mut harness = TestControllerHarness::new();
+    harness.runtime.block_on(async {
+        for index in 0..355 {
+            harness
+                .controller
+                .catalog
+                .register_track(TrackRegistration::minimal(
+                    format!("track-{index:04}"),
+                    format!("blob-track-{index:04}"),
+                    format!("Track {index:04}"),
+                    "artist-a",
+                    "Artist A",
+                    TrackSource::Missing,
+                ))
+                .await
+                .unwrap();
+        }
+
+        harness
+            .controller
+            .set_library_track_visible_range(106..128)
+            .await
+            .unwrap();
+    });
+
+    assert_eq!(
+        harness.controller.state.library_track_buffer.page_ranges(),
+        vec![0..128, 128..256]
+    );
+
+    harness.runtime.block_on(async {
+        harness
+            .controller
+            .set_library_track_visible_range(107..129)
+            .await
+            .unwrap();
+    });
+
+    assert_eq!(
+        harness.controller.state.library_track_buffer.page_ranges(),
+        vec![0..128, 128..256]
+    );
+    let view = harness.controller.build_library_view_model();
+    let LibraryData::Track(data) = view.data else {
+        panic!("expected track data");
+    };
+    assert_eq!(data.visible_range, 1..129);
+    assert_eq!(data.rows.len(), 128);
+    assert_eq!(data.rows[127].title, "Track 0128");
 }
 
 #[test]

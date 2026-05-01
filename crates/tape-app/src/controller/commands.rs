@@ -18,6 +18,7 @@ impl AppController {
             AppCommand::SetSearchQuery(query) => {
                 self.state.library_query.search_query = query;
                 self.state.requested_track_range = 0..0;
+                self.state.library_track_buffer.clear();
                 self.state.selected_album_id = None;
                 self.state.selected_artist_id = None;
                 let r = self.refresh_library_rows().await;
@@ -71,6 +72,7 @@ impl AppController {
                     self.state.library_query.sort_ascending = true;
                 }
                 self.state.requested_track_range = 0..0;
+                self.state.library_track_buffer.clear();
                 (self.refresh_library_rows().await, DirtyViews::library())
             }
             AppCommand::SelectTrack(track_id) => {
@@ -179,6 +181,7 @@ impl AppController {
                 let result = tape_import::import_path(&self.catalog, &path).await;
                 match result {
                     Ok(_summary) => {
+                        self.state.library_track_buffer.clear();
                         let r1 = self.refresh_library_rows().await;
                         let r2 = self.refresh_album_rows().await;
                         let r3 = self.refresh_artist_rows().await;
@@ -193,6 +196,7 @@ impl AppController {
                 }
             }
             AppCommand::RefreshLibrary => {
+                self.state.library_track_buffer.clear();
                 let r1 = self.refresh_library_rows().await;
                 let r2 = self.refresh_album_rows().await;
                 let r3 = self.refresh_artist_rows().await;
@@ -294,6 +298,7 @@ impl AppController {
             }
             AppCommand::ToggleTrackTag { track_id, tag_id } => {
                 let result = self.toggle_track_tag(track_id, tag_id).await;
+                self.state.library_track_buffer.clear();
                 let refresh = self.refresh_active_library_projection().await;
                 let tags = self.refresh_tags().await;
                 (
@@ -303,6 +308,7 @@ impl AppController {
             }
             AppCommand::CreateTag { name, track_id } => {
                 let result = self.create_tag(name, track_id).await;
+                self.state.library_track_buffer.clear();
                 let refresh = self.refresh_active_library_projection().await;
                 let tags = self.refresh_tags().await;
                 (

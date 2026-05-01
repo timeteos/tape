@@ -131,13 +131,14 @@ impl AppController {
                     visible_range: {
                         let visible_range = self.library_track_visible_range();
                         eprintln!(
-                            "[tape-app] publish library track data visible={}..{} rows={} total={} loaded={}..{}",
+                            "[tape-app] publish library track data visible={}..{} rows={} total={} loaded={}..{} pages={:?}",
                             visible_range.start,
                             visible_range.end,
                             tracks.len(),
                             self.library_track_total_count(),
-                            self.state.library_track_buffer.loaded_range.start,
-                            self.state.library_track_buffer.loaded_range.end
+                            self.state.library_track_buffer.covered_range().start,
+                            self.state.library_track_buffer.covered_range().end,
+                            self.state.library_track_buffer.page_ranges()
                         );
                         visible_range
                     },
@@ -265,27 +266,23 @@ impl AppController {
         let current_track_id = self.state.playback_snapshot.selected_track_id.as_ref();
         let selected_track_id = self.state.selected_track_id.as_ref();
         let publish_range = self.library_track_visible_range();
-        let loaded_range = &self.state.library_track_buffer.loaded_range;
 
         let rows = if self.state.library_query.group_by != LibraryGroupBy::Track
             && !self.state.library_rows.is_empty()
         {
-            self.state.library_rows.as_slice()
-        } else if self.state.library_track_buffer.rows.is_empty()
+            self.state.library_rows.clone()
+        } else if self.state.library_track_buffer.total_count == 0
             && !self.state.library_rows.is_empty()
         {
-            self.state.library_rows.as_slice()
-        } else if publish_range.start >= loaded_range.start && publish_range.end <= loaded_range.end
-        {
-            let start = publish_range.start - loaded_range.start;
-            let end = publish_range.end - loaded_range.start;
-            &self.state.library_track_buffer.rows[start..end]
+            self.state.library_rows.clone()
         } else {
-            &[]
+            self.state
+                .library_track_buffer
+                .rows_for_range(&publish_range)
+                .unwrap_or_default()
         };
 
-        rows.iter()
-            .cloned()
+        rows.into_iter()
             .map(|mut row| {
                 row.is_selected = selected_track_id.is_some_and(|track_id| *track_id == row.id);
                 row.is_current = current_track_id.is_some_and(|track_id| *track_id == row.id);
