@@ -88,18 +88,29 @@ impl PairingAcceptor {
             .await
             .map_err(pairing_io_error)?;
         if bytes == 0 {
+            eprintln!(
+                "[tape-replication] pairing connection from {remote_address} closed before request bytes were received"
+            );
             return Ok(());
         }
 
-        let request = serde_json::from_str::<PairingRequest>(line.trim_end())
-            .map_err(|error| ReplicationError::new(format!("invalid pairing request: {error}")))?;
+        let raw_request = line.trim_end();
         eprintln!(
-            "[tape-replication] pairing request from {remote_address} node={} device={}",
-            request.node_id, request.device_id
+            "[tape-replication] raw pairing request from {remote_address} to {local_address}: {raw_request}"
+        );
+        let request = serde_json::from_str::<PairingRequest>(raw_request).map_err(|error| {
+            ReplicationError::new(format!(
+                "invalid pairing request: {error}; payload={raw_request}"
+            ))
+        })?;
+        eprintln!(
+            "[tape-replication] pairing request from {remote_address} node={} device={} device_name={}",
+            request.node_id, request.device_id, request.device_name
         );
         let response = self.handle_request(request, remote_address, local_address);
         let encoded = serde_json::to_string(&response)
             .map_err(|error| ReplicationError::new(format!("serde error: {error}")))?;
+        eprintln!("[tape-replication] raw pairing response to {remote_address}: {encoded}");
         write_half
             .write_all(encoded.as_bytes())
             .await
@@ -191,6 +202,7 @@ pub async fn submit_pairing_code(
     };
     let encoded = serde_json::to_string(&request)
         .map_err(|error| ReplicationError::new(format!("serde error: {error}")))?;
+    eprintln!("[tape-replication] raw outgoing pairing request to {peer_address}: {encoded}");
     stream
         .write_all(encoded.as_bytes())
         .await
@@ -210,9 +222,16 @@ pub async fn submit_pairing_code(
         ));
     }
 
-    match serde_json::from_str::<PairingResponse>(line.trim_end())
-        .map_err(|error| ReplicationError::new(format!("invalid pairing response: {error}")))?
-    {
+    let raw_response = line.trim_end();
+    eprintln!(
+        "[tape-replication] raw incoming pairing response from {peer_address}: {raw_response}"
+    );
+
+    match serde_json::from_str::<PairingResponse>(raw_response).map_err(|error| {
+        ReplicationError::new(format!(
+            "invalid pairing response: {error}; payload={raw_response}"
+        ))
+    })? {
         PairingResponse::Accepted { peer } => Ok(PairedPeer {
             node_id: NodeId(peer.node_id),
             device_id: DeviceId(peer.device_id),

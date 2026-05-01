@@ -658,8 +658,34 @@ impl Catalog {
     ///
     /// No operations are created — this only populates the projection tables.
     pub async fn ingest_database(&self, source_path: &std::path::Path) -> Result<(), CatalogError> {
-        let source_db = Builder::new_local(source_path).build().await?;
-        let source = source_db.connect()?;
+        let metadata = tokio::fs::metadata(source_path).await.map_err(|error| {
+            CatalogError::Database(format!(
+                "failed to stat incoming database {}: {error}",
+                source_path.display()
+            ))
+        })?;
+        eprintln!(
+            "[tape-catalog] ingest_database source={} len={} readonly={}",
+            source_path.display(),
+            metadata.len(),
+            metadata.permissions().readonly()
+        );
+
+        let source_db = Builder::new_local(source_path)
+            .build()
+            .await
+            .map_err(|error| {
+                CatalogError::Database(format!(
+                    "failed to open incoming database {}: {error}",
+                    source_path.display()
+                ))
+            })?;
+        let source = source_db.connect().map_err(|error| {
+            CatalogError::Database(format!(
+                "failed to connect incoming database {}: {error}",
+                source_path.display()
+            ))
+        })?;
 
         let _guard = self.inner.mutation_lock.lock().await;
         let tx = self.inner.connection.transaction().await?;

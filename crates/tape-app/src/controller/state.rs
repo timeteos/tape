@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use tape_core::{AlbumId, ArtistId, TrackId};
 use tape_playback::PlaybackSnapshot;
-use tape_replication::PairedPeer;
+use tape_replication::{DiscoveredPeer, PairedPeer};
 
 use crate::{
     AlbumSortAttribute, AlbumViewModel, ArtistViewModel, LibraryViewQuery, PeerId,
@@ -62,6 +62,7 @@ pub(crate) struct ProjectionState {
     pub(crate) artwork_path: Option<PathBuf>,
     pub(crate) last_error: Option<String>,
     pub(crate) replication: ReplicationViewModel,
+    pub(crate) discovered_pairing_peer: Option<DiscoveredPeer>,
     pub(crate) paired_peers: BTreeMap<PeerId, PairedPeer>,
     pub(crate) library_local_storage_bytes: u64,
     pub(crate) is_main_node: bool,

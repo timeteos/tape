@@ -334,6 +334,12 @@ impl TcpJsonTransport {
         address: impl tokio::net::ToSocketAddrs,
     ) -> Result<Self, ReplicationError> {
         let stream = TcpStream::connect(address).await.map_err(io_error)?;
+        let local_address = stream.local_addr().map_err(io_error)?;
+        let peer_address = stream.peer_addr().map_err(io_error)?;
+        eprintln!(
+            "[tape-replication] opened replication transport local={} peer={}",
+            local_address, peer_address
+        );
         let (read_half, write_half) = stream.into_split();
         Ok(Self {
             reader: BufReader::new(read_half),
@@ -349,6 +355,7 @@ impl TcpJsonTransport {
         let request = ReplicationRequest::FetchDatabase;
         let encoded = serde_json::to_string(&request)
             .map_err(|error| ReplicationError::new(format!("serde error: {error}")))?;
+        eprintln!("[tape-replication] raw outgoing database request: {encoded}");
         self.writer
             .write_all(encoded.as_bytes())
             .await
@@ -364,9 +371,13 @@ impl TcpJsonTransport {
             ));
         }
 
+        let raw_response = line.trim_end();
+        eprintln!("[tape-replication] raw incoming database response header: {raw_response}");
         let response: ReplicationResponse =
-            serde_json::from_str(line.trim_end()).map_err(|error| {
-                ReplicationError::new(format!("failed to decode peer response: {error}"))
+            serde_json::from_str(raw_response).map_err(|error| {
+                ReplicationError::new(format!(
+                    "failed to decode peer response: {error}; payload={raw_response}"
+                ))
             })?;
 
         let total_bytes = match response {
@@ -407,6 +418,7 @@ impl TcpJsonTransport {
         }
 
         file.flush().await.map_err(io_error)?;
+        drop(file);
         Ok(total_bytes)
     }
 
@@ -416,6 +428,7 @@ impl TcpJsonTransport {
     ) -> Result<ReplicationResponse, ReplicationError> {
         let encoded = serde_json::to_string(&request)
             .map_err(|error| ReplicationError::new(format!("serde error: {error}")))?;
+        eprintln!("[tape-replication] raw outgoing replication request: {encoded}");
         self.writer
             .write_all(encoded.as_bytes())
             .await

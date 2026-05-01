@@ -181,6 +181,7 @@ impl AppController {
             }
         }));
         self.state.replication.connect.phase = ConnectLibraryPhase::Scanning;
+        self.state.discovered_pairing_peer = None;
         self.state.replication.connect.peer = None;
         self.state.replication.connect.message =
             Some("Scanning the local network for a running Tape app...".to_owned());
@@ -206,6 +207,7 @@ impl AppController {
     pub(crate) fn stop_library_discovery(&mut self) {
         eprintln!("[tape-app] stopping library discovery");
         self.stop_library_discovery_task();
+        self.state.discovered_pairing_peer = None;
         self.state.replication.connect = Default::default();
         self.state.replication.active_tasks.retain(|task| {
             task.kind != ReplicationTaskKind::Discover
@@ -226,6 +228,7 @@ impl AppController {
 
                 match peer.service {
                     DiscoveredPeerService::Pairing => {
+                        self.state.discovered_pairing_peer = Some(peer.clone());
                         self.state.replication.connect.phase = ConnectLibraryPhase::PeerFound;
                         self.state.replication.connect.peer = Some(DiscoveredPeerViewModel {
                             node_id: peer.node_id,
@@ -253,6 +256,7 @@ impl AppController {
                     .is_some_and(|peer| peer.node_id == node_id)
                 {
                     self.state.replication.connect.phase = ConnectLibraryPhase::Scanning;
+                    self.state.discovered_pairing_peer = None;
                     self.state.replication.connect.peer = None;
                     self.state.replication.connect.message =
                         Some("The discovered Tape app disappeared. Scanning again...".to_owned());
@@ -512,21 +516,13 @@ impl AppController {
             return DirtyViews::replication().with_status();
         }
 
-        let Some(peer) = self.state.replication.connect.peer.clone() else {
+        let Some(peer) = self.state.discovered_pairing_peer.clone() else {
             self.fail_connect_library("No Tape app has been discovered yet.");
             self.state.last_error = Some("No Tape app has been discovered yet.".to_owned());
             return DirtyViews::replication().with_status();
         };
 
-        let address = match peer.address.parse::<SocketAddr>() {
-            Ok(address) => address,
-            Err(error) => {
-                let message = format!("discovered peer has an invalid address: {error}");
-                self.fail_connect_library(message.clone());
-                self.state.last_error = Some(message);
-                return DirtyViews::replication().with_status();
-            }
-        };
+        let address = peer.address;
         self.state.replication.connect.phase = ConnectLibraryPhase::Pairing;
         self.state.replication.connect.message = Some("Sending pairing key...".to_owned());
         eprintln!(
@@ -546,6 +542,13 @@ impl AppController {
                 PairingCode(code),
             )
             .await;
+
+        if let Err(error) = &paired_peer {
+            eprintln!(
+                "[tape-app] pairing failed for peer at {}: {}",
+                address, error.message
+            );
+        }
 
         match paired_peer {
             Ok(peer) => {
@@ -583,11 +586,22 @@ impl AppController {
                 {
                     Ok(size_bytes) => {
                         eprintln!(
-                            "[tape-app] database downloaded from peer {} ({} bytes)",
-                            peer.node_id.0, size_bytes
+                            "[tape-app] database downloaded from peer {} ({} bytes) to {}",
+                            peer.node_id.0,
+                            size_bytes,
+                            temp_path.display()
                         );
+                        if let Ok(metadata) = tokio::fs::metadata(&temp_path).await {
+                            eprintln!(
+                                "[tape-app] downloaded database file metadata len={} readonly={}",
+                                metadata.len(),
+                                metadata.permissions().readonly()
+                            );
+                        }
                         self.state.replication.connect.message =
                             Some("Importing library data...".to_owned());
+
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
                         if let Err(error) = self.catalog.ingest_database(&temp_path).await {
                             let message = format!("failed to ingest database: {error}");
