@@ -1,0 +1,7 @@
+{
+  "name": "tape-mobile-bridge",
+  "version": "0.1.0",
+  "description": "Tape Rust app bridge module",
+  "main": "src/index.ts",
+  "author": "timo"
+}

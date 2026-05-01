@@ -4,6 +4,8 @@ use std::sync::Arc;
 use tape_catalog::{Catalog, CatalogConfig};
 use tape_core::tracklist::TrackListPosition;
 use tape_core::{AlbumId, ArtistId, DeviceId, NodeId, TagId, TrackId};
+#[cfg(target_os = "android")]
+use tape_playback::DummyAudioBackend;
 use tape_playback::{PlaybackEvent, PlaybackService as RustPlaybackService};
 use tape_replication::ReplicationManager;
 use tokio::runtime::{Builder, Runtime};
@@ -142,6 +144,12 @@ impl AppShell {
             Ok(catalog) => Arc::new(catalog),
             Err(error) => return Ok(Self::unavailable(config, runtime, error.to_string())),
         };
+        #[cfg(target_os = "android")]
+        let playback = Arc::new(RustPlaybackService::with_backend(
+            catalog.clone(),
+            DummyAudioBackend::default(),
+        ));
+        #[cfg(not(target_os = "android"))]
         let playback = Arc::new(RustPlaybackService::new(catalog.clone()).map_err(AppError::from)?);
         let replication = Arc::new(ReplicationManager::with_identity(
             NodeId::from(config.device_id.0.clone()),

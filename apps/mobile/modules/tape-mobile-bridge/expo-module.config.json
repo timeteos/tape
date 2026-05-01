@@ -1,0 +1,9 @@
+{
+  "platforms": ["android", "apple"],
+  "android": {
+    "modules": ["expo.modules.tapemobilebridge.TapeMobileBridgeModule"]
+  },
+  "apple": {
+    "modules": ["TapeMobileBridgeModule"]
+  }
+}

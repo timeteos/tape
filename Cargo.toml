@@ -4,6 +4,7 @@ members = [
     "apps/tape-catalog-cli",
     "crates/tape-app",
     "crates/tape-catalog",
+    "crates/tape-mobile-bridge",
     "crates/tape-core",
     "crates/tape-import",
     "crates/tape-playback",

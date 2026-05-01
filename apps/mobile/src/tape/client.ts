@@ -1,0 +1,111 @@
+import type { AppDto, LibraryGroupByDto } from "./types";
+import * as TapeMobileBridge from "tape-mobile-bridge";
+
+export interface TapeMobileClient {
+  getSnapshot(): Promise<AppDto>;
+  setSearchQuery(query: string): Promise<void>;
+  setLibraryGroupBy(groupBy: LibraryGroupByDto): Promise<void>;
+  setLibraryTrackVisibleRange(start: number, end: number): Promise<void>;
+  selectTrack(trackId: string): Promise<void>;
+  playTrack(trackId: string): Promise<void>;
+  togglePlayback(): Promise<void>;
+  seekPlayback(positionMs: number): Promise<void>;
+  downloadTrackFromMainNode(trackId: string): Promise<void>;
+  startLibraryDiscovery(): Promise<void>;
+  submitPairingCode(code: string): Promise<void>;
+}
+
+export class UnimplementedTapeMobileClient implements TapeMobileClient {
+  async getSnapshot(): Promise<AppDto> {
+    throw new Error("Tape mobile bridge is not connected yet");
+  }
+
+  async setSearchQuery(_query: string): Promise<void> {
+    throw new Error("Tape mobile bridge is not connected yet");
+  }
+
+  async setLibraryGroupBy(_groupBy: LibraryGroupByDto): Promise<void> {
+    throw new Error("Tape mobile bridge is not connected yet");
+  }
+
+  async setLibraryTrackVisibleRange(_start: number, _end: number): Promise<void> {
+    throw new Error("Tape mobile bridge is not connected yet");
+  }
+
+  async selectTrack(_trackId: string): Promise<void> {
+    throw new Error("Tape mobile bridge is not connected yet");
+  }
+
+  async playTrack(_trackId: string): Promise<void> {
+    throw new Error("Tape mobile bridge is not connected yet");
+  }
+
+  async togglePlayback(): Promise<void> {
+    throw new Error("Tape mobile bridge is not connected yet");
+  }
+
+  async seekPlayback(_positionMs: number): Promise<void> {
+    throw new Error("Tape mobile bridge is not connected yet");
+  }
+
+  async downloadTrackFromMainNode(_trackId: string): Promise<void> {
+    throw new Error("Tape mobile bridge is not connected yet");
+  }
+
+  async startLibraryDiscovery(): Promise<void> {
+    throw new Error("Tape mobile bridge is not connected yet");
+  }
+
+  async submitPairingCode(_code: string): Promise<void> {
+    throw new Error("Tape mobile bridge is not connected yet");
+  }
+}
+
+class NativeTapeMobileClient implements TapeMobileClient {
+  async getSnapshot(): Promise<AppDto> {
+    const json = await TapeMobileBridge.getSnapshotJson();
+    return JSON.parse(json) as AppDto;
+  }
+
+  async setSearchQuery(query: string): Promise<void> {
+    await TapeMobileBridge.setSearchQuery(query);
+  }
+
+  async setLibraryGroupBy(groupBy: LibraryGroupByDto): Promise<void> {
+    await TapeMobileBridge.setLibraryGroupBy(groupBy);
+  }
+
+  async setLibraryTrackVisibleRange(start: number, end: number): Promise<void> {
+    await TapeMobileBridge.setLibraryTrackVisibleRange(start, end);
+  }
+
+  async selectTrack(trackId: string): Promise<void> {
+    await TapeMobileBridge.selectTrack(trackId);
+  }
+
+  async playTrack(trackId: string): Promise<void> {
+    await TapeMobileBridge.playTrack(trackId);
+  }
+
+  async togglePlayback(): Promise<void> {
+    await TapeMobileBridge.togglePlayback();
+  }
+
+  async seekPlayback(positionMs: number): Promise<void> {
+    await TapeMobileBridge.seekPlayback(positionMs);
+  }
+
+  async downloadTrackFromMainNode(trackId: string): Promise<void> {
+    await TapeMobileBridge.downloadTrackFromMainNode(trackId);
+  }
+
+  async startLibraryDiscovery(): Promise<void> {
+    await TapeMobileBridge.startLibraryDiscovery();
+  }
+
+  async submitPairingCode(code: string): Promise<void> {
+    await TapeMobileBridge.submitPairingCode(code);
+  }
+}
+
+export const tapeMobileClient: TapeMobileClient = new NativeTapeMobileClient();

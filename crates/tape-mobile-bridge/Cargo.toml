@@ -1,0 +1,17 @@
+[package]
+name = "tape-mobile-bridge"
+edition.workspace = true
+version.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+serde_json.workspace = true
+serde.workspace = true
+tape-app = { path = "../tape-app" }
+tape-core = { path = "../tape-core" }
+tape-playback = { path = "../tape-playback" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"

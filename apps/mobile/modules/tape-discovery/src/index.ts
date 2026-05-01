@@ -1,7 +1,7 @@
-import { requireNativeModule, EventEmitter, type EventSubscription } from "expo";
+import { requireNativeModule } from "expo";
+import type { EventSubscription } from "expo-modules-core";
 
 const TapeDiscoveryModule = requireNativeModule("TapeDiscovery");
-const emitter = new EventEmitter(TapeDiscoveryModule);
 
 export interface DiscoveredPeer {
   nodeId: string;
@@ -9,6 +9,20 @@ export interface DiscoveredPeer {
   address: string;
   port: number;
 }
+
+type TapeDiscoveryEvents = {
+  onPeerFound: (peer: DiscoveredPeer) => void;
+  onPeerLost: (event: { nodeId: string }) => void;
+};
+
+type TapeDiscoveryEmitter = {
+  addListener<EventName extends keyof TapeDiscoveryEvents>(
+    eventName: EventName,
+    listener: TapeDiscoveryEvents[EventName],
+  ): EventSubscription;
+};
+
+const emitter = TapeDiscoveryModule as TapeDiscoveryEmitter;
 
 export function startDiscovery(): void {
   TapeDiscoveryModule.startDiscovery();

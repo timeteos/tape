@@ -1,0 +1,47 @@
+import { requireNativeModule } from "expo";
+
+const TapeMobileBridgeModule = requireNativeModule("TapeMobileBridge");
+
+export async function getSnapshotJson(): Promise<string> {
+  return TapeMobileBridgeModule.getSnapshot();
+}
+
+export async function setSearchQuery(query: string): Promise<void> {
+  await TapeMobileBridgeModule.setSearchQuery(query);
+}
+
+export async function setLibraryGroupBy(groupBy: string): Promise<void> {
+  await TapeMobileBridgeModule.setLibraryGroupBy(groupBy);
+}
+
+export async function setLibraryTrackVisibleRange(start: number, end: number): Promise<void> {
+  await TapeMobileBridgeModule.setLibraryTrackVisibleRange(start, end);
+}
+
+export async function selectTrack(trackId: string): Promise<void> {
+  await TapeMobileBridgeModule.selectTrack(trackId);
+}
+
+export async function playTrack(trackId: string): Promise<void> {
+  await TapeMobileBridgeModule.playTrack(trackId);
+}
+
+export async function togglePlayback(): Promise<void> {
+  await TapeMobileBridgeModule.togglePlayback();
+}
+
+export async function seekPlayback(positionMs: number): Promise<void> {
+  await TapeMobileBridgeModule.seekPlayback(positionMs);
+}
+
+export async function downloadTrackFromMainNode(trackId: string): Promise<void> {
+  await TapeMobileBridgeModule.downloadTrackFromMainNode(trackId);
+}
+
+export async function startLibraryDiscovery(): Promise<void> {
+  await TapeMobileBridgeModule.startLibraryDiscovery();
+}
+
+export async function submitPairingCode(code: string): Promise<void> {
+  await TapeMobileBridgeModule.submitPairingCode(code);
+}

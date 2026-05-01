@@ -6559,6 +6559,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tape-mobile-bridge"
+version = "0.1.0"
+dependencies = [
+ "jni",
+ "serde",
+ "serde_json",
+ "tape-app",
+ "tape-core",
+ "tape-playback",
+]
+
+[[package]]
 name = "tape-playback"
 version = "0.1.0"
 dependencies = [

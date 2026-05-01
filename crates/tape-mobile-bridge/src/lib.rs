@@ -1,0 +1,54 @@
+pub mod commands;
+pub mod dto;
+
+#[cfg(target_os = "android")]
+mod android;
+
+use std::num::TryFromIntError;
+
+pub use commands::MobileBridge;
+pub use dto::AppDto;
+use tape_app::{AppError, AppShell, AppShellConfig};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MobileBridgeError {
+    message: String,
+}
+
+impl MobileBridgeError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl std::fmt::Display for MobileBridgeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for MobileBridgeError {}
+
+impl From<AppError> for MobileBridgeError {
+    fn from(value: AppError) -> Self {
+        Self::new(value.message)
+    }
+}
+
+impl From<TryFromIntError> for MobileBridgeError {
+    fn from(value: TryFromIntError) -> Self {
+        Self::new(format!("integer conversion failed: {value}"))
+    }
+}
+
+pub type MobileBridgeResult<T> = Result<T, MobileBridgeError>;
+
+pub fn open_app_shell(config: AppShellConfig) -> MobileBridgeResult<MobileBridge> {
+    Ok(MobileBridge::new(AppShell::open(config)?))
+}

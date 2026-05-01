@@ -33,16 +33,11 @@ This is an **Expo** (React Native) app that shares business logic with the deskt
 ```
 apps/mobile/
   app/                    # File-based routing (Expo Router)
-    (tabs)/               # Tab navigator
-      index.tsx           # Discovery screen (scan for Tape nodes)
-      explore.tsx         # Placeholder
+    index.tsx             # Tape mobile screen
     _layout.tsx           # Root layout
-    modal.tsx             # Modal route
   modules/                # Local Expo native modules
     tape-discovery/       # mDNS/NSD discovery module
-  components/             # Shared React Native components
-  constants/              # Theme, config
-  hooks/                  # Custom hooks
+    tape-mobile-bridge/   # Rust-backed app shell bridge
   assets/                 # Images, fonts
 ```
 
@@ -73,25 +68,38 @@ Uses Android's **NsdManager** to browse for `_tape._tcp.` services on the local 
 
 iOS implementation is stubbed (Network.framework `NWBrowser`).
 
+### `modules/tape-mobile-bridge/`
+
+Thin Expo module around `crates/tape-mobile-bridge`.
+
+On Android it:
+- compiles the Rust crate as `libtape_mobile_bridge.so` for Android ABIs;
+- loads the shared library from Kotlin;
+- opens the `tape-app` `AppShell` with app-private storage paths;
+- exposes snapshot and command methods to React Native.
+
+The React Native UI calls this through `src/tape/client.ts`.
+
+iOS is currently an explicit stub and still needs a native Rust build/link path.
+
 ---
 
 ## Relationship to Desktop Crates
 
-The mobile app will eventually bridge into these Rust crates from the workspace:
+The mobile app bridges into these Rust crates from the workspace:
 
 | Crate | Role | Status |
 |-------|------|--------|
-| `tape-core` | Shared types (NodeId, DeviceId, TrackId, etc.) | Not yet linked |
-| `tape-catalog` | Business logic, operations journal, materialized state | Not yet linked |
-| `tape-protocol` | Replication request/response types | Not yet linked (discovery reimplemented natively) |
-| `tape-replication` | Sync engine, blob transfer | Not yet linked |
+| `tape-mobile-bridge` | Mobile DTO facade and Android JNI exports | Linked on Android |
+| `tape-app` | AppShell, commands, subscriptions, view models | Linked on Android |
+| `tape-core` | Shared types (NodeId, DeviceId, TrackId, etc.) | Linked through Rust bridge |
+| `tape-catalog` | Business logic, operations journal, materialized state | Linked through Rust bridge |
+| `tape-protocol` | Replication request/response types | Linked through Rust bridge |
+| `tape-replication` | Sync engine, blob transfer | Linked through Rust bridge |
 
-The plan is to create a `crates/tape-mobile-ffi` crate that exposes a C FFI (or UniFFI) from these crates, compiled via `cargo-ndk` for Android and standard cross-compilation for iOS. The Expo module Kotlin/Swift code would call into this library via JNI / C bridge.
+`crates/tape-mobile-bridge` is compiled as both an `rlib` and an Android `cdylib`. The Expo module Kotlin code calls it through JNI.
 
-For now, **discovery is implemented natively** in Kotlin (Android NsdManager) rather than through Rust, because:
-- `mdns-sd` crate uses multicast sockets that Android restricts
-- NsdManager is the platform-blessed API with proper lifecycle handling
-- It's simpler for a first iteration
+The standalone `tape-discovery` module remains available for platform-native discovery experiments, but the main mobile app UI talks to the Rust-backed app bridge.
 
 ---
 
