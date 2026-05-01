@@ -104,6 +104,7 @@ impl TapeRoot {
                     move |index, _window, _cx| {
                         let album = &albums[index];
                         let t = theme();
+                        let album_id = album.album_id.clone();
                         let album_title = album.album_title.clone();
                         let download_album_title = album_title.clone();
                         let artist_name = album.artist_name.clone();
@@ -212,8 +213,18 @@ impl TapeRoot {
                             )
                             .on_click(move |_, _, cx| {
                                 entity.update(cx, |this, cx| {
-                                    if let Err(error) = this.app_shell.view_album(index) {
-                                        this.local_error = Some(error.message);
+                                    match album_id.clone() {
+                                        Some(album_id) => {
+                                            if let Err(error) = this.app_shell.view_album(album_id)
+                                            {
+                                                this.local_error = Some(error.message);
+                                            }
+                                        }
+                                        None => {
+                                            this.local_error = Some(
+                                                "This album does not have a stable id.".to_owned(),
+                                            );
+                                        }
                                     }
                                     cx.notify();
                                 });

@@ -7,3 +7,5 @@ inspiration/
 
 node_modules
 .vscode
+
+*.db

@@ -46,6 +46,7 @@ impl TapeRoot {
                                     .child(format!("{} artists", data.total_count)),
                             )
                             .children(data.rows.iter().enumerate().map(|(index, artist)| {
+                                let artist_id = artist.artist_id.clone();
                                 let album_label = if artist.album_count == 1 {
                                     "1 album".to_owned()
                                 } else {
@@ -86,7 +87,9 @@ impl TapeRoot {
                                             .child(format!("{album_label} · {track_label}")),
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Err(error) = this.app_shell.view_artist(index) {
+                                        if let Err(error) =
+                                            this.app_shell.view_artist(artist_id.clone())
+                                        {
                                             this.local_error = Some(error.message);
                                         }
                                         cx.notify();

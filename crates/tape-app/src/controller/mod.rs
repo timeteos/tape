@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tape_catalog::Catalog;
-use tape_playback::{PlaybackEvent, PlaybackService};
+use tape_playback::PlaybackEvent;
 use tape_replication::DiscoveryEvent;
 use tape_replication::{
     BlobDownloadSummary, ReplicationError, ReplicationManager, ReplicationServerHandle,
@@ -22,6 +22,7 @@ use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
 use crate::app_shell::AppCommand;
+use crate::components::{BlobTransferService, PlaybackService};
 use crate::{
     AppError, LibraryInfoViewModel, LibraryViewModel, PlayerViewModel, ReplicationViewModel,
     SearchBarViewModel, StatusViewModel, TagsViewModel, TracklistViewModel,
@@ -40,7 +41,8 @@ pub(crate) use util::build_library_header;
 
 pub(crate) struct AppController {
     pub(crate) catalog: Arc<Catalog>,
-    pub(crate) playback: Arc<PlaybackService<Catalog>>,
+    pub(crate) playback: Arc<dyn PlaybackService>,
+    pub(crate) blob_transfer: Arc<dyn BlobTransferService>,
     pub(crate) replication: Arc<ReplicationManager>,
     pub(crate) playback_events: broadcast::Receiver<PlaybackEvent>,
     pub(crate) commands: mpsc::UnboundedReceiver<AppCommand>,
@@ -88,7 +90,8 @@ pub(crate) enum ReplicationControllerEvent {
 impl AppController {
     pub(crate) async fn bootstrap(
         catalog: Arc<Catalog>,
-        playback: Arc<PlaybackService<Catalog>>,
+        playback: Arc<dyn PlaybackService>,
+        blob_transfer: Arc<dyn BlobTransferService>,
         replication: Arc<ReplicationManager>,
         playback_events: broadcast::Receiver<PlaybackEvent>,
         commands: mpsc::UnboundedReceiver<AppCommand>,
@@ -112,6 +115,7 @@ impl AppController {
         let mut this = Self {
             catalog,
             playback,
+            blob_transfer,
             replication,
             playback_events,
             commands,

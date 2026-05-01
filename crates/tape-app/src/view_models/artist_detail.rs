@@ -1,3 +1,5 @@
+use tape_core::ArtistId;
+
 use crate::{AlbumViewModel, ArtistViewModel, TrackRowViewModel};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -14,7 +16,7 @@ pub struct ArtistAlbumViewModel {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ArtistDetailViewModel {
-    pub artist_index: usize,
+    pub artist_id: Option<ArtistId>,
     pub artist: Option<ArtistViewModel>,
     pub sections: ArtistSectionViewModel,
 }

@@ -104,7 +104,7 @@ impl TapeRoot {
             )
             .child(div().text_sm().text_color(t.text_muted).child(track_label))
             .child(Self::download_status_button(
-                ("album-detail-download", album_detail.album_index),
+                "album-detail-download",
                 album_download_status,
                 cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();

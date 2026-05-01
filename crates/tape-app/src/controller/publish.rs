@@ -146,8 +146,13 @@ impl AppController {
                     sort_ascending: self.state.library_query.sort_ascending,
                 }),
                 LibraryGroupBy::Album => {
-                    if let Some(album_index) = self.state.selected_album_index {
-                        let album = self.state.album_rows.get(album_index).cloned();
+                    if let Some(album_id) = self.state.selected_album_id.as_ref() {
+                        let album = self
+                            .state
+                            .album_rows
+                            .iter()
+                            .find(|album| album.album_id.as_ref() == Some(album_id))
+                            .cloned();
                         let album_tracks = album
                             .as_ref()
                             .map(|album| {
@@ -168,7 +173,7 @@ impl AppController {
                             .unwrap_or_default();
 
                         LibraryData::AlbumDetail(AlbumDetailViewModel {
-                            album_index,
+                            album_id: Some(album_id.clone()),
                             album,
                             tracks: album_tracks,
                         })
@@ -183,8 +188,8 @@ impl AppController {
                     }
                 }
                 LibraryGroupBy::Artist => {
-                    if let Some(artist_index) = self.state.selected_artist_index {
-                        LibraryData::ArtistDetail(self.build_artist_detail_view_model(artist_index))
+                    if let Some(artist_id) = self.state.selected_artist_id.as_ref() {
+                        LibraryData::ArtistDetail(self.build_artist_detail_view_model(artist_id))
                     } else {
                         LibraryData::Artist(ArtistData {
                             total_count: self.state.artist_rows.len(),
@@ -305,11 +310,19 @@ impl AppController {
         }
     }
 
-    fn build_artist_detail_view_model(&self, artist_index: usize) -> ArtistDetailViewModel {
-        let artist = self.state.artist_rows.get(artist_index).cloned();
+    fn build_artist_detail_view_model(
+        &self,
+        artist_id: &tape_core::ArtistId,
+    ) -> ArtistDetailViewModel {
+        let artist = self
+            .state
+            .artist_rows
+            .iter()
+            .find(|artist| &artist.artist_id == artist_id)
+            .cloned();
         let Some(artist_view) = artist.as_ref() else {
             return ArtistDetailViewModel {
-                artist_index,
+                artist_id: Some(artist_id.clone()),
                 artist,
                 sections: ArtistSectionViewModel::default(),
             };
@@ -399,7 +412,7 @@ impl AppController {
         sort_track_rows_for_album(&mut loose_tracks);
 
         ArtistDetailViewModel {
-            artist_index,
+            artist_id: Some(artist_id.clone()),
             artist,
             sections: ArtistSectionViewModel {
                 albums,

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
 
-use tape_core::TrackId;
+use tape_core::{AlbumId, ArtistId, TrackId};
 use tape_playback::PlaybackSnapshot;
 use tape_replication::PairedPeer;
 
@@ -55,8 +55,8 @@ pub(crate) struct ProjectionState {
     pub(crate) artist_rows: Vec<ArtistViewModel>,
     pub(crate) album_sort_attribute: AlbumSortAttribute,
     pub(crate) album_sort_ascending: bool,
-    pub(crate) selected_album_index: Option<usize>,
-    pub(crate) selected_artist_index: Option<usize>,
+    pub(crate) selected_album_id: Option<AlbumId>,
+    pub(crate) selected_artist_id: Option<ArtistId>,
     pub(crate) track_catalog: Vec<TrackMetadata>,
     pub(crate) track_keys_by_id: BTreeMap<TrackId, TrackKey>,
     pub(crate) tracklist: Option<AppTrackList>,

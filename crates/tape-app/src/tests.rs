@@ -19,6 +19,7 @@ use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{mpsc, watch};
 
 use crate::app_shell::{AppCommand, AppShellInner};
+use crate::components::RustBlobTransferService;
 use crate::controller::{
     AppController, DirtyViews, LIBRARY_TRACK_BUFFER_LEN, LIBRARY_TRACK_PUBLISH_LEN, TrackKey,
     TrackMetadata, build_track_lookup, build_tracklist_from_view, find_sidecar_artwork_path,
@@ -62,6 +63,10 @@ impl TestControllerHarness {
             DummyAudioBackend::default(),
         ));
         let replication = Arc::new(ReplicationManager::new());
+        let blob_transfer = Arc::new(RustBlobTransferService::new(
+            catalog.clone(),
+            replication.clone(),
+        ));
         let playback_events = playback.subscribe_events();
         let (_commands_tx, commands_rx) = mpsc::unbounded_channel();
         let (player_view_tx, player_view_rx) = watch::channel(None);
@@ -79,6 +84,7 @@ impl TestControllerHarness {
             .block_on(AppController::bootstrap(
                 catalog,
                 playback,
+                blob_transfer,
                 replication,
                 playback_events,
                 commands_rx,
@@ -862,12 +868,12 @@ fn library_view_model_builds_album_and_album_detail_data() {
     assert_eq!(data.sort_attribute, AlbumSortAttribute::Name);
     assert!(!data.sort_ascending);
 
-    harness.controller.state.selected_album_index = Some(1);
+    harness.controller.state.selected_album_id = Some("album-b".into());
     let detail_view = harness.controller.build_library_view_model();
     let LibraryData::AlbumDetail(detail) = detail_view.data else {
         panic!("expected album detail data");
     };
-    assert_eq!(detail.album_index, 1);
+    assert_eq!(detail.album_id, Some("album-b".into()));
     assert_eq!(
         detail.album,
         Some(test_album_row(Some("album-b"), "Album B", "Artist B", 2))
@@ -915,7 +921,7 @@ fn library_view_model_builds_artist_data_for_artist_group() {
 fn library_view_model_builds_artist_detail_with_albums_and_loose_tracks() {
     let mut harness = TestControllerHarness::new();
     harness.controller.state.library_query.group_by = LibraryGroupBy::Artist;
-    harness.controller.state.selected_artist_index = Some(0);
+    harness.controller.state.selected_artist_id = Some("artist-a".into());
     harness.controller.state.artist_rows = vec![test_artist_row("artist-a", "Artist A", 1, 2)];
     harness.controller.state.album_rows =
         vec![test_album_row(Some("album-a"), "Album A", "Artist A", 1)];
@@ -948,7 +954,7 @@ fn library_view_model_builds_artist_detail_with_albums_and_loose_tracks() {
     let LibraryData::ArtistDetail(detail) = view.data else {
         panic!("expected artist detail data");
     };
-    assert_eq!(detail.artist_index, 0);
+    assert_eq!(detail.artist_id, Some("artist-a".into()));
     assert_eq!(
         detail.artist,
         Some(test_artist_row("artist-a", "Artist A", 1, 2))

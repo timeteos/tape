@@ -167,10 +167,14 @@ impl AppController {
         );
 
         self.state.album_rows = albums;
-        if let Some(idx) = self.state.selected_album_index {
-            if idx >= self.state.album_rows.len() {
-                self.state.selected_album_index = None;
-            }
+        if let Some(selected_album_id) = self.state.selected_album_id.as_ref()
+            && !self
+                .state
+                .album_rows
+                .iter()
+                .any(|album| album.album_id.as_ref() == Some(selected_album_id))
+        {
+            self.state.selected_album_id = None;
         }
         Ok(())
     }
@@ -220,10 +224,14 @@ impl AppController {
             .collect::<Vec<_>>();
         rows.sort_by(|left, right| left.artist_name.cmp(&right.artist_name));
         self.state.artist_rows = rows;
-        if let Some(idx) = self.state.selected_artist_index {
-            if idx >= self.state.artist_rows.len() {
-                self.state.selected_artist_index = None;
-            }
+        if let Some(selected_artist_id) = self.state.selected_artist_id.as_ref()
+            && !self
+                .state
+                .artist_rows
+                .iter()
+                .any(|artist| &artist.artist_id == selected_artist_id)
+        {
+            self.state.selected_artist_id = None;
         }
         Ok(())
     }

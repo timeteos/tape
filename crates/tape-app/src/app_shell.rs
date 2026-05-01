@@ -3,13 +3,14 @@ use std::sync::Arc;
 
 use tape_catalog::{Catalog, CatalogConfig};
 use tape_core::tracklist::TrackListPosition;
-use tape_core::{DeviceId, NodeId, TagId, TrackId};
-use tape_playback::{PlaybackEvent, PlaybackService};
+use tape_core::{AlbumId, ArtistId, DeviceId, NodeId, TagId, TrackId};
+use tape_playback::{PlaybackEvent, PlaybackService as RustPlaybackService};
 use tape_replication::ReplicationManager;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::PeerId;
+use crate::components::RustBlobTransferService;
 use crate::controller::{AppController, artwork_cache_dir_for_db};
 use crate::{
     AlbumSortAttribute, AppError, AppViewModel, LibraryData, LibraryErrorViewModel, LibraryGroupBy,
@@ -67,9 +68,9 @@ pub(crate) enum AppCommand {
     },
     ToggleSort(TrackSortAttribute),
     ToggleAlbumSort(AlbumSortAttribute),
-    ViewAlbum(usize),
+    ViewAlbum(AlbumId),
     BackFromAlbum,
-    ViewArtist(usize),
+    ViewArtist(ArtistId),
     BackFromArtist,
     SelectTrack(TrackId),
     ActivateTrackFromView {
@@ -141,12 +142,16 @@ impl AppShell {
             Ok(catalog) => Arc::new(catalog),
             Err(error) => return Ok(Self::unavailable(config, runtime, error.to_string())),
         };
-        let playback = Arc::new(PlaybackService::new(catalog.clone()).map_err(AppError::from)?);
+        let playback = Arc::new(RustPlaybackService::new(catalog.clone()).map_err(AppError::from)?);
         let replication = Arc::new(ReplicationManager::with_identity(
             NodeId::from(config.device_id.0.clone()),
             config.device_id.clone(),
             default_device_name(),
         )?);
+        let blob_transfer = Arc::new(RustBlobTransferService::new(
+            catalog.clone(),
+            replication.clone(),
+        ));
         let playback_events: broadcast::Receiver<PlaybackEvent> = playback.subscribe_events();
 
         let (commands, command_rx) = mpsc::unbounded_channel();
@@ -164,6 +169,7 @@ impl AppShell {
         let controller = match runtime.block_on(AppController::bootstrap(
             catalog.clone(),
             playback.clone(),
+            blob_transfer,
             replication.clone(),
             playback_events,
             command_rx,
@@ -535,16 +541,16 @@ impl AppShell {
         self.send(AppCommand::ToggleAlbumSort(attribute))
     }
 
-    pub fn view_album(&self, index: usize) -> Result<(), AppError> {
-        self.send(AppCommand::ViewAlbum(index))
+    pub fn view_album(&self, album_id: impl Into<AlbumId>) -> Result<(), AppError> {
+        self.send(AppCommand::ViewAlbum(album_id.into()))
     }
 
     pub fn back_from_album(&self) -> Result<(), AppError> {
         self.send(AppCommand::BackFromAlbum)
     }
 
-    pub fn view_artist(&self, index: usize) -> Result<(), AppError> {
-        self.send(AppCommand::ViewArtist(index))
+    pub fn view_artist(&self, artist_id: impl Into<ArtistId>) -> Result<(), AppError> {
+        self.send(AppCommand::ViewArtist(artist_id.into()))
     }
 
     pub fn back_from_artist(&self) -> Result<(), AppError> {

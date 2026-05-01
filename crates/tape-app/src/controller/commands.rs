@@ -18,8 +18,8 @@ impl AppController {
             AppCommand::SetSearchQuery(query) => {
                 self.state.library_query.search_query = query;
                 self.state.requested_track_range = 0..0;
-                self.state.selected_album_index = None;
-                self.state.selected_artist_index = None;
+                self.state.selected_album_id = None;
+                self.state.selected_artist_id = None;
                 let r = self.refresh_library_rows().await;
                 let r2 = self.refresh_album_rows().await;
                 let r3 = self.refresh_artist_rows().await;
@@ -27,8 +27,8 @@ impl AppController {
             }
             AppCommand::SetGroupBy(group_by) => {
                 self.state.library_query.group_by = group_by;
-                self.state.selected_album_index = None;
-                self.state.selected_artist_index = None;
+                self.state.selected_album_id = None;
+                self.state.selected_artist_id = None;
                 let r = self.refresh_album_rows().await;
                 let r2 = self.refresh_artist_rows().await;
                 (r.and(r2), DirtyViews::library())
@@ -46,20 +46,20 @@ impl AppController {
                 }
                 (self.refresh_album_rows().await, DirtyViews::library())
             }
-            AppCommand::ViewAlbum(index) => {
-                self.state.selected_album_index = Some(index);
+            AppCommand::ViewAlbum(album_id) => {
+                self.state.selected_album_id = Some(album_id);
                 (Ok(()), DirtyViews::library())
             }
             AppCommand::BackFromAlbum => {
-                self.state.selected_album_index = None;
+                self.state.selected_album_id = None;
                 (Ok(()), DirtyViews::library())
             }
-            AppCommand::ViewArtist(index) => {
-                self.state.selected_artist_index = Some(index);
+            AppCommand::ViewArtist(artist_id) => {
+                self.state.selected_artist_id = Some(artist_id);
                 (Ok(()), DirtyViews::library())
             }
             AppCommand::BackFromArtist => {
-                self.state.selected_artist_index = None;
+                self.state.selected_artist_id = None;
                 (Ok(()), DirtyViews::library())
             }
             AppCommand::ToggleSort(attribute) => {
@@ -467,15 +467,18 @@ impl AppController {
                 message: Some(format!("Downloading {} track(s)", track_ids.len())),
             });
 
-        let catalog = self.catalog.clone();
-        let replication = self.replication.clone();
+        let blob_transfer = self.blob_transfer.clone();
         let files_path = self.files_path.clone();
         let events = self.replication_events_tx.clone();
         let event_peer_id = peer_id;
         let event_track_ids = track_ids.clone();
         tokio::spawn(async move {
-            let result = replication
-                .download_tracks(&catalog, &peer, track_ids, &files_path)
+            let result = blob_transfer
+                .request_download(crate::BlobDownloadRequest {
+                    peer: peer.clone(),
+                    track_ids,
+                    blob_root: files_path,
+                })
                 .await;
 
             match &result {
@@ -499,7 +502,9 @@ impl AppController {
             let _ = events.send(ReplicationControllerEvent::DownloadTracksFinished {
                 peer_id: event_peer_id,
                 track_ids: event_track_ids,
-                result,
+                result: result.map_err(|error| tape_replication::ReplicationError {
+                    message: error.message,
+                }),
             });
         });
 

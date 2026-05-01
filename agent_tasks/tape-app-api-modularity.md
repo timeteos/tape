@@ -201,7 +201,7 @@ Avoid forcing a mobile screen to infer local state only from a global `last_erro
 The first required injectable components are:
 
 - playback;
-- storage/download management.
+- platform blob transfer/storage execution.
 
 Likely future injectable components:
 
@@ -245,7 +245,16 @@ The trait shape is illustrative. The important part is that `tape-app` should is
 
 Background downloads are a requirement. Mobile platforms heavily constrain background execution, so downloads/storage cannot be assumed to be a simple foreground Rust task on every platform.
 
-`tape-app` should accept a storage/download component that owns platform-specific transfer execution and local blob persistence.
+The database/catalog boundary must remain explicit:
+
+- `tape-catalog` owns catalog database access and blob-cache metadata;
+- `tape-replication` may keep using `tape-catalog` for shared replication/catalog protocol work;
+- both crates are shared Rust code and can be used on desktop and mobile;
+- platform injection should not hide catalog database access behind a broad storage service.
+
+The part that needs compartmentalization is blob handling that depends on platform execution and OS storage constraints.
+
+`tape-app` should accept a focused platform blob component that owns platform-specific transfer execution and local blob persistence mechanics, while `tape-app` continues to use `tape-catalog` for app-facing catalog state and blob-cache status records.
 
 Desktop can wire a Rust implementation.
 
@@ -258,8 +267,9 @@ The shared app layer should still own product intent:
 - user requested tag download;
 - track is available locally/remotely/missing/downloading;
 - download progress should be reflected in view models.
+- blob-cache metadata is read/written through `tape-catalog`.
 
-The platform download component should own OS execution details:
+The platform blob component should own OS execution details:
 
 - background transfer scheduling;
 - storage location;
@@ -268,18 +278,45 @@ The platform download component should own OS execution details:
 - lifecycle integration;
 - final local file/blob handoff.
 
+The platform component should not be a generic database-backed blob store. It should not become the place where product/catalog queries live. `tape-app` can query `tape-catalog`, decide what blobs/tracks need work, update blob-cache status through `tape-catalog`, and ask the platform component to execute the blob transfer/storage work.
+
 Sketch:
 
 ```rust
-trait BlobStoreService {
-    async fn local_status(&self, blob_id: &BlobId) -> Result<BlobLocalStatus, AppError>;
-    async fn request_download(&self, request: BlobDownloadRequest) -> Result<OperationId, AppError>;
+trait BlobTransferService {
+    async fn request_blob_download(&self, request: BlobDownloadRequest) -> Result<OperationId, AppError>;
     async fn cancel_download(&self, operation_id: OperationId) -> Result<(), AppError>;
-    fn subscribe(&self) -> BlobStoreEventStream;
+    fn subscribe(&self) -> BlobTransferEventStream;
+}
+
+struct BlobDownloadRequest {
+    blob_id: BlobId,
+    source: BlobDownloadSource,
+    expected_size_bytes: Option<u64>,
+    file_extension: Option<String>,
+}
+
+enum BlobTransferEvent {
+    Progress {
+        operation_id: OperationId,
+        blob_id: BlobId,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+    },
+    Completed {
+        operation_id: OperationId,
+        blob_id: BlobId,
+        local_path: PathBuf,
+    },
+    Failed {
+        operation_id: OperationId,
+        blob_id: BlobId,
+        message: String,
+    },
 }
 ```
 
-Again, the trait shape is illustrative. The key architectural point is that download execution is replaceable while app-level download intent remains shared.
+Again, the trait shape is illustrative. The key architectural point is that platform blob execution is replaceable while catalog/database access remains in `tape-catalog` and app-level download intent remains shared in `tape-app`.
 
 ## Discovery And Networking
 
@@ -337,7 +374,9 @@ Agents can maintain this bridge layer. It should not dictate the core app model.
 - View models remain derived snapshots and do not own UI/platform state.
 - Selection/current playback state is represented by IDs in app state.
 - `tape-app` can be constructed with a playback implementation supplied by the shell.
-- `tape-app` can be constructed with a storage/download implementation supplied by the shell.
+- `tape-app` can be constructed with a platform blob transfer/storage execution implementation supplied by the shell.
+- Catalog database access and blob-cache metadata remain in `tape-catalog`, not behind a generic platform storage service.
+- Shared replication/catalog protocol database access remains in `tape-replication` and `tape-catalog`.
 - Desktop can keep using Rust playback and Rust storage/download implementations.
 - Mobile can use native playback and native background download/storage implementations.
 - Native discovery can feed discovered/lost peers into `tape-app`.
