@@ -20,8 +20,9 @@ use tokio::sync::{mpsc, watch};
 
 use crate::app_shell::{AppCommand, AppShellInner};
 use crate::controller::{
-    AppController, DirtyViews, TrackKey, TrackMetadata, build_track_lookup,
-    build_tracklist_from_view, find_sidecar_artwork_path, tracklist_entry_kind,
+    AppController, DirtyViews, LIBRARY_TRACK_BUFFER_LEN, LIBRARY_TRACK_PUBLISH_LEN, TrackKey,
+    TrackMetadata, build_track_lookup, build_tracklist_from_view, find_sidecar_artwork_path,
+    tracklist_entry_kind,
 };
 use crate::*;
 
@@ -579,6 +580,255 @@ fn library_view_model_distinguishes_empty_catalog_from_empty_results() {
     };
     assert_eq!(data.total_count, 0);
     assert!(data.rows.is_empty());
+}
+
+#[test]
+fn library_track_projection_publishes_bounded_window() {
+    let mut harness = TestControllerHarness::new();
+    harness.runtime.block_on(async {
+        for index in 0..1500 {
+            harness
+                .controller
+                .catalog
+                .register_track(TrackRegistration::minimal(
+                    format!("track-{index:04}"),
+                    format!("blob-track-{index:04}"),
+                    format!("Track {index:04}"),
+                    "artist-a",
+                    "Artist A",
+                    TrackSource::Missing,
+                ))
+                .await
+                .unwrap();
+        }
+
+        harness.controller.refresh_library_rows().await.unwrap();
+    });
+
+    assert_eq!(
+        harness.controller.state.library_track_buffer.total_count,
+        1500
+    );
+    assert_eq!(
+        harness.controller.state.library_track_buffer.rows.len(),
+        LIBRARY_TRACK_BUFFER_LEN.max(LIBRARY_TRACK_PUBLISH_LEN)
+    );
+
+    let view = harness.controller.build_library_view_model();
+    let LibraryData::Track(data) = view.data else {
+        panic!("expected track data");
+    };
+    assert_eq!(data.total_count, 1500);
+    assert_eq!(data.visible_range, 0..128);
+    assert_eq!(data.rows.len(), 128);
+    assert_eq!(data.rows[0].title, "Track 0000");
+}
+
+#[test]
+fn library_track_projection_reuses_buffer_for_nearby_ranges() {
+    let mut harness = TestControllerHarness::new();
+    harness.runtime.block_on(async {
+        for index in 0..3000 {
+            harness
+                .controller
+                .catalog
+                .register_track(TrackRegistration::minimal(
+                    format!("track-{index:04}"),
+                    format!("blob-track-{index:04}"),
+                    format!("Track {index:04}"),
+                    "artist-a",
+                    "Artist A",
+                    TrackSource::Missing,
+                ))
+                .await
+                .unwrap();
+        }
+
+        harness
+            .controller
+            .set_library_track_visible_range(1200..1240)
+            .await
+            .unwrap();
+    });
+
+    let loaded_range = harness
+        .controller
+        .state
+        .library_track_buffer
+        .loaded_range
+        .clone();
+    let view = harness.controller.build_library_view_model();
+    let LibraryData::Track(data) = view.data else {
+        panic!("expected track data");
+    };
+    assert_eq!(data.visible_range, 1152..1280);
+    assert_eq!(data.rows.len(), 128);
+    assert_eq!(data.rows[0].title, "Track 1152");
+
+    harness.runtime.block_on(async {
+        harness
+            .controller
+            .set_library_track_visible_range(1230..1270)
+            .await
+            .unwrap();
+    });
+    assert_eq!(
+        harness.controller.state.library_track_buffer.loaded_range,
+        loaded_range
+    );
+
+    harness.runtime.block_on(async {
+        harness
+            .controller
+            .set_library_track_visible_range(2900..2920)
+            .await
+            .unwrap();
+    });
+    assert_ne!(
+        harness.controller.state.library_track_buffer.loaded_range,
+        loaded_range
+    );
+}
+
+#[test]
+fn library_track_projection_publish_range_covers_requested_viewport() {
+    let mut harness = TestControllerHarness::new();
+    harness.runtime.block_on(async {
+        for index in 0..355 {
+            harness
+                .controller
+                .catalog
+                .register_track(TrackRegistration::minimal(
+                    format!("track-{index:04}"),
+                    format!("blob-track-{index:04}"),
+                    format!("Track {index:04}"),
+                    "artist-a",
+                    "Artist A",
+                    TrackSource::Missing,
+                ))
+                .await
+                .unwrap();
+        }
+
+        harness
+            .controller
+            .set_library_track_visible_range(252..273)
+            .await
+            .unwrap();
+    });
+
+    let view = harness.controller.build_library_view_model();
+    let LibraryData::Track(data) = view.data else {
+        panic!("expected track data");
+    };
+
+    assert!(data.visible_range.start <= 252);
+    assert!(data.visible_range.end >= 273);
+    assert_eq!(data.visible_range, 145..273);
+    assert_eq!(data.rows.len(), 128);
+    assert_eq!(data.rows[107].title, "Track 0252");
+    assert_eq!(data.rows[127].title, "Track 0272");
+}
+
+#[test]
+fn library_track_projection_publish_range_expands_for_large_viewport() {
+    let mut harness = TestControllerHarness::new();
+    harness.runtime.block_on(async {
+        for index in 0..400 {
+            harness
+                .controller
+                .catalog
+                .register_track(TrackRegistration::minimal(
+                    format!("track-{index:04}"),
+                    format!("blob-track-{index:04}"),
+                    format!("Track {index:04}"),
+                    "artist-a",
+                    "Artist A",
+                    TrackSource::Missing,
+                ))
+                .await
+                .unwrap();
+        }
+
+        harness
+            .controller
+            .set_library_track_visible_range(120..290)
+            .await
+            .unwrap();
+    });
+
+    let view = harness.controller.build_library_view_model();
+    let LibraryData::Track(data) = view.data else {
+        panic!("expected track data");
+    };
+
+    assert_eq!(data.visible_range, 120..290);
+    assert_eq!(data.rows.len(), 170);
+    assert_eq!(data.rows[0].title, "Track 0120");
+    assert_eq!(data.rows[169].title, "Track 0289");
+}
+
+#[test]
+fn library_track_projection_search_and_sort_reset_window() {
+    let mut harness = TestControllerHarness::new();
+    harness.runtime.block_on(async {
+        for index in 0..300 {
+            harness
+                .controller
+                .catalog
+                .register_track(TrackRegistration::minimal(
+                    format!("track-{index:04}"),
+                    format!("blob-track-{index:04}"),
+                    format!("Track {index:04}"),
+                    "artist-a",
+                    "Artist A",
+                    TrackSource::Missing,
+                ))
+                .await
+                .unwrap();
+        }
+
+        harness
+            .controller
+            .set_library_track_visible_range(240..260)
+            .await
+            .unwrap();
+    });
+
+    harness.runtime.block_on(
+        harness
+            .controller
+            .handle_command(AppCommand::SetSearchQuery("Track 0299".to_owned())),
+    );
+    let view = harness.controller.build_library_view_model();
+    let LibraryData::Track(data) = view.data else {
+        panic!("expected track data");
+    };
+    assert_eq!(data.total_count, 1);
+    assert_eq!(data.visible_range, 0..1);
+    assert_eq!(data.rows[0].title, "Track 0299");
+
+    harness.runtime.block_on(
+        harness
+            .controller
+            .handle_command(AppCommand::SetSearchQuery(String::new())),
+    );
+    harness.runtime.block_on(
+        harness
+            .controller
+            .handle_command(AppCommand::ToggleSort(TrackSortAttribute::Title)),
+    );
+    harness.runtime.block_on(
+        harness
+            .controller
+            .handle_command(AppCommand::ToggleSort(TrackSortAttribute::Title)),
+    );
+    let view = harness.controller.build_library_view_model();
+    let LibraryData::Track(data) = view.data else {
+        panic!("expected track data");
+    };
+    assert_eq!(data.visible_range, 0..128);
+    assert_eq!(data.rows[0].title, "Track 0299");
 }
 
 #[test]

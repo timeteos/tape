@@ -216,6 +216,21 @@ impl Catalog {
         Ok(tracks)
     }
 
+    pub async fn count_tracks(&self, filter: TrackFilter) -> Result<usize, CatalogError> {
+        let query = query_sql::track_count_query(filter)?;
+        let mut rows = self
+            .inner
+            .connection
+            .query(&query.sql, params_from_iter(query.params))
+            .await?;
+        let Some(row) = rows.next().await? else {
+            return Ok(0);
+        };
+        let count: i64 = row.get(0)?;
+        usize::try_from(count)
+            .map_err(|_| CatalogError::Database(format!("invalid track count {count}")))
+    }
+
     pub async fn list_tracks(&self) -> Result<Vec<Track>, CatalogError> {
         self.tracks(TrackQuery::new()).await
     }

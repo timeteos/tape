@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -101,6 +102,7 @@ pub(crate) struct TapeRoot {
     pub(crate) local_error: Option<String>,
     pub(crate) track_scroll_handle: UniformListScrollHandle,
     pub(crate) scrollbar_drag: ScrollbarDrag,
+    pub(crate) last_library_track_request: Option<Range<usize>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,6 +192,7 @@ impl TapeRoot {
             local_error: None,
             track_scroll_handle: UniformListScrollHandle::default(),
             scrollbar_drag: new_scrollbar_drag(),
+            last_library_track_request: None,
         };
 
         let mut player_updates = this.app_shell.subscribe_player();
@@ -218,10 +221,16 @@ impl TapeRoot {
 
                 let next_view = library_updates.borrow().clone();
                 let _ = this.update(cx, |this, cx| {
+                    let should_keep_scroll = matches!(
+                        &next_view.data,
+                        LibraryData::Track(data) if data.visible_range.start > 0
+                    );
                     this.library_view = next_view;
                     this.local_error = None;
-                    this.track_scroll_handle
-                        .scroll_to_item(0, ScrollStrategy::Top);
+                    if !should_keep_scroll {
+                        this.track_scroll_handle
+                            .scroll_to_item(0, ScrollStrategy::Top);
+                    }
 
                     // If an import was in progress, close the modal now that
                     // the library has been refreshed by the controller.

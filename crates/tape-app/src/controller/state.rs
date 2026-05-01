@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::path::PathBuf;
 
 use tape_core::TrackId;
@@ -14,8 +15,32 @@ use tape_core::Track;
 
 use super::tracklist::{AppTrackList, TrackKey};
 
+// Number of rows copied into derived tracklist previews such as queue/view snapshots.
+// Lower values reduce preview work but make those summaries shorter; this does not
+// control library scrolling.
 pub(crate) const TRACKLIST_PREVIEW_LEN: usize = 64;
 pub(crate) const PREVIOUS_TRACK_THRESHOLD_MS: u64 = 2_000;
+
+// Number of library track rows fetched from the catalog and kept in the app buffer.
+// Higher values reduce catalog round-trips while scrolling, at the cost of more row
+// view-model construction and memory. Lower values are useful for stress-testing
+// window boundaries, but can make fast scrolling hit the catalog more often. When
+// this is smaller than the publish window, the actual fetch is raised to cover the
+// publish window, so values below LIBRARY_TRACK_PUBLISH_LEN have no caching benefit.
+pub(crate) const LIBRARY_TRACK_BUFFER_LEN: usize = 1024;
+
+// Minimum number of library track rows published to the UI in TrackData.rows.
+// The app may publish more when the UI's requested viewport is larger than this.
+// Higher values reduce UI/app request churn; lower values reduce per-publish cloning
+// and make boundary bugs easier to reproduce during testing.
+pub(crate) const LIBRARY_TRACK_PUBLISH_LEN: usize = 128;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct TrackRowBuffer {
+    pub(crate) total_count: usize,
+    pub(crate) loaded_range: Range<usize>,
+    pub(crate) rows: Vec<TrackRowViewModel>,
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct ProjectionState {
@@ -23,6 +48,8 @@ pub(crate) struct ProjectionState {
     pub(crate) selected_track_id: Option<TrackId>,
     pub(crate) library_tracks: Vec<Track>,
     pub(crate) library_rows: Vec<TrackRowViewModel>,
+    pub(crate) library_track_buffer: TrackRowBuffer,
+    pub(crate) requested_track_range: Range<usize>,
     pub(crate) tag_rows: Vec<TagViewModel>,
     pub(crate) album_rows: Vec<AlbumViewModel>,
     pub(crate) artist_rows: Vec<ArtistViewModel>,

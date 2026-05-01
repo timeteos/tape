@@ -306,7 +306,12 @@ impl TapeRoot {
         let notify_id = cx.entity().entity_id();
         let rows = track_data.rows.clone();
         let list_rows = rows.clone();
+        let published_row_count = rows.len();
+        let total_count = track_data.total_count;
+        let visible_start = track_data.visible_range.start;
+        let visible_end = track_data.visible_range.end;
         let entity = cx.entity().clone();
+        let range_entity = cx.entity().clone();
         let base_handle = self.track_scroll_handle.0.borrow().base_handle.clone();
 
         div()
@@ -327,17 +332,60 @@ impl TapeRoot {
                     .flex_1()
                     .relative()
                     .overflow_hidden()
-                    .child(uniform_list(
-                        "track-scroll",
-                        rows.len(),
-                        px(32.),
-                        self.track_scroll_handle.clone(),
-                        move |index, _window, cx| {
-                            entity.update(cx, |this, cx| {
-                                this.render_track_row(index, &list_rows[index], cx)
-                            })
-                        },
-                    ))
+                    .child(
+                        uniform_list(
+                            "track-scroll",
+                            total_count,
+                            px(32.),
+                            self.track_scroll_handle.clone(),
+                            move |index, _window, cx| {
+                                entity.update(cx, |this, cx| {
+                                    let row_index = index.saturating_sub(visible_start);
+                                    if (visible_start..visible_end).contains(&index)
+                                        && row_index < list_rows.len()
+                                    {
+                                        this.render_track_row(index, &list_rows[row_index], cx)
+                                    } else {
+                                        div()
+                                            .id(("track-row-placeholder", index))
+                                            .w_full()
+                                            .h(px(32.))
+                                            .border_b_1()
+                                            .border_color(theme().border)
+                                            .into_any_element()
+                                    }
+                                })
+                            },
+                        )
+                        .on_visible_range(move |range, _window, cx| {
+                            let _ = range_entity.update(cx, |this, _cx| {
+                                let covered =
+                                    range.start >= visible_start && range.end <= visible_end;
+                                if this.last_library_track_request.as_ref() == Some(&range)
+                                    && covered
+                                {
+                                    return;
+                                }
+                                eprintln!(
+                                    "[tape-ui] library track viewport request range={}..{} published={}..{} rows={} total={} covered={}",
+                                    range.start,
+                                    range.end,
+                                    visible_start,
+                                    visible_end,
+                                    published_row_count,
+                                    total_count,
+                                    covered
+                                );
+                                this.last_library_track_request = Some(range.clone());
+                                if let Err(error) = this
+                                    .app_shell
+                                    .set_library_track_visible_range(range.start, range.end)
+                                {
+                                    this.local_error = Some(error.message);
+                                }
+                            });
+                        }),
+                    )
                     .child(render_scrollbar(
                         &base_handle,
                         &self.scrollbar_drag,

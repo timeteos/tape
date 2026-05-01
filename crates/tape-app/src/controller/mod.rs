@@ -31,6 +31,8 @@ pub(crate) use artwork::artwork_cache_dir_for_db;
 #[cfg(test)]
 pub(crate) use artwork::find_sidecar_artwork_path;
 pub(crate) use state::{DirtyViews, ProjectionState, TrackMetadata};
+#[cfg(test)]
+pub(crate) use state::{LIBRARY_TRACK_BUFFER_LEN, LIBRARY_TRACK_PUBLISH_LEN};
 pub(crate) use tracklist::{
     AppTrackList, TrackKey, build_track_lookup, build_tracklist_from_view, tracklist_entry_kind,
 };
@@ -158,9 +160,6 @@ impl AppController {
         let mut playback_tick = tokio::time::interval(Duration::from_millis(500));
         playback_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
-        let mut library_tick = tokio::time::interval(Duration::from_secs(1));
-        library_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-
         loop {
             tokio::select! {
                 command = self.commands.recv() => {
@@ -209,14 +208,6 @@ impl AppController {
                         }
                         Err(broadcast::error::RecvError::Closed) => break,
                     }
-                }
-                _ = library_tick.tick() => {
-                    let result = self.refresh_active_library_projection().await;
-                    let mut dirty = DirtyViews::library();
-                    if self.capture_result(result) {
-                        dirty = dirty.with_status();
-                    }
-                    self.publish_if_changed(dirty);
                 }
             }
         }

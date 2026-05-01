@@ -14,6 +14,7 @@ pub struct UniformList {
     item_height: Pixels,
     scroll_handle: Option<UniformListScrollHandle>,
     overscan: usize,
+    on_visible_range: Option<Rc<dyn Fn(std::ops::Range<usize>, &mut Window, &mut App)>>,
     interactivity: Interactivity,
     render_item: Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>,
 }
@@ -39,6 +40,7 @@ impl UniformList {
             item_height,
             scroll_handle,
             overscan: DEFAULT_OVERSCAN,
+            on_visible_range: None,
             interactivity,
             render_item: Rc::new(render_item),
         };
@@ -54,6 +56,14 @@ impl UniformList {
     #[allow(dead_code)]
     pub fn overscan(mut self, overscan: usize) -> Self {
         self.overscan = overscan;
+        self
+    }
+
+    pub fn on_visible_range(
+        mut self,
+        callback: impl Fn(std::ops::Range<usize>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_visible_range = Some(Rc::new(callback));
         self
     }
 
@@ -135,6 +145,7 @@ impl Element for UniformList {
         let item_height = self.item_height;
         let overscan = self.overscan;
         let render_item = self.render_item.clone();
+        let on_visible_range = self.on_visible_range.clone();
         let content_height = self.content_height();
         let content_size = size(bounds.size.width, content_height);
         let scroll_handle = self.scroll_handle.clone();
@@ -184,6 +195,9 @@ impl Element for UniformList {
 
                 let start = first_visible.saturating_sub(overscan);
                 let end = cmp::min(last_visible + overscan, item_count);
+                if let Some(callback) = on_visible_range.as_ref() {
+                    callback(start..end, window, cx);
+                }
 
                 let content_mask = ContentMask { bounds };
                 window.with_content_mask(Some(content_mask), |window| {

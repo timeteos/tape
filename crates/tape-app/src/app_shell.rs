@@ -61,6 +61,10 @@ pub(crate) struct AppShellInner {
 pub(crate) enum AppCommand {
     SetSearchQuery(String),
     SetGroupBy(LibraryGroupBy),
+    SetLibraryTrackVisibleRange {
+        start: usize,
+        end: usize,
+    },
     ToggleSort(TrackSortAttribute),
     ToggleAlbumSort(AlbumSortAttribute),
     ViewAlbum(usize),
@@ -343,6 +347,14 @@ impl AppShell {
 
     pub fn set_group_by(&self, group_by: LibraryGroupBy) -> Result<(), AppError> {
         self.send(AppCommand::SetGroupBy(group_by))
+    }
+
+    pub fn set_library_track_visible_range(
+        &self,
+        start: usize,
+        end: usize,
+    ) -> Result<(), AppError> {
+        self.send(AppCommand::SetLibraryTrackVisibleRange { start, end })
     }
 
     pub fn toggle_sort(&self, attribute: TrackSortAttribute) -> Result<(), AppError> {

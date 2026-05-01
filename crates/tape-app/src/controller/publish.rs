@@ -127,8 +127,20 @@ impl AppController {
         } else {
             match self.state.library_query.group_by {
                 LibraryGroupBy::Track => LibraryData::Track(TrackData {
-                    total_count: tracks.len(),
-                    visible_range: 0..tracks.len(),
+                    total_count: self.library_track_total_count(),
+                    visible_range: {
+                        let visible_range = self.library_track_visible_range();
+                        eprintln!(
+                            "[tape-app] publish library track data visible={}..{} rows={} total={} loaded={}..{}",
+                            visible_range.start,
+                            visible_range.end,
+                            tracks.len(),
+                            self.library_track_total_count(),
+                            self.state.library_track_buffer.loaded_range.start,
+                            self.state.library_track_buffer.loaded_range.end
+                        );
+                        visible_range
+                    },
                     rows: tracks,
                     sort_attribute: self.state.library_query.sort_attribute,
                     sort_ascending: self.state.library_query.sort_ascending,
@@ -195,6 +207,7 @@ impl AppController {
         self.state.track_catalog.is_empty()
             && self.state.library_tracks.is_empty()
             && self.state.library_rows.is_empty()
+            && self.state.library_track_buffer.total_count == 0
             && self.state.album_rows.is_empty()
             && self.state.artist_rows.is_empty()
     }
@@ -246,10 +259,27 @@ impl AppController {
     fn build_library_track_rows(&self) -> Vec<TrackRowViewModel> {
         let current_track_id = self.state.playback_snapshot.selected_track_id.as_ref();
         let selected_track_id = self.state.selected_track_id.as_ref();
+        let publish_range = self.library_track_visible_range();
+        let loaded_range = &self.state.library_track_buffer.loaded_range;
 
-        self.state
-            .library_rows
-            .iter()
+        let rows = if self.state.library_query.group_by != LibraryGroupBy::Track
+            && !self.state.library_rows.is_empty()
+        {
+            self.state.library_rows.as_slice()
+        } else if self.state.library_track_buffer.rows.is_empty()
+            && !self.state.library_rows.is_empty()
+        {
+            self.state.library_rows.as_slice()
+        } else if publish_range.start >= loaded_range.start && publish_range.end <= loaded_range.end
+        {
+            let start = publish_range.start - loaded_range.start;
+            let end = publish_range.end - loaded_range.start;
+            &self.state.library_track_buffer.rows[start..end]
+        } else {
+            &[]
+        };
+
+        rows.iter()
             .cloned()
             .map(|mut row| {
                 row.is_selected = selected_track_id.is_some_and(|track_id| *track_id == row.id);
@@ -257,6 +287,22 @@ impl AppController {
                 row
             })
             .collect()
+    }
+
+    fn library_track_total_count(&self) -> usize {
+        if self.state.library_track_buffer.total_count == 0 && !self.state.library_rows.is_empty() {
+            self.state.library_rows.len()
+        } else {
+            self.state.library_track_buffer.total_count
+        }
+    }
+
+    fn library_track_visible_range(&self) -> std::ops::Range<usize> {
+        if self.state.library_track_buffer.total_count == 0 && !self.state.library_rows.is_empty() {
+            0..self.state.library_rows.len()
+        } else {
+            self.library_track_publish_range(self.state.library_track_buffer.total_count)
+        }
     }
 
     fn build_artist_detail_view_model(&self, artist_index: usize) -> ArtistDetailViewModel {

@@ -26,8 +26,24 @@ pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
         sql.push_str(&where_sql);
     }
 
-    sql.push_str(&track_order_by(&query.sort));
+    sql.push_str(&track_order_by(&query.sort, query.sort_ascending));
     append_pagination(&mut sql, &mut builder.params, query.limit, query.offset);
+
+    Ok(SqlQuery {
+        sql,
+        params: builder.params,
+    })
+}
+
+pub fn track_count_query(filter: TrackFilter) -> Result<SqlQuery, CatalogError> {
+    let mut builder = SqlBuilder::default();
+    let where_sql = builder.track_filter(&filter, "tracks")?;
+    let mut sql = String::from("SELECT COUNT(*) FROM tracks");
+
+    if let Some(where_sql) = where_sql {
+        sql.push_str(" WHERE ");
+        sql.push_str(&where_sql);
+    }
 
     Ok(SqlQuery {
         sql,
@@ -168,25 +184,31 @@ impl SqlBuilder {
     }
 }
 
-fn track_order_by(sort: &[TrackSort]) -> String {
+fn track_order_by(sort: &[TrackSort], ascending: bool) -> String {
     let mut fields = Vec::new();
+    let direction = if ascending { "ASC" } else { "DESC" };
     for sort in sort {
         match sort {
-            TrackSort::Title => fields.push("tracks.title COLLATE NOCASE ASC"),
-            TrackSort::Album => fields.push("tracks.album_title COLLATE NOCASE ASC"),
-            TrackSort::Artist => fields.push("tracks.artist_name COLLATE NOCASE ASC"),
-            TrackSort::TrackNumber => {
-                fields.push("tracks.disc_number ASC");
-                fields.push("tracks.track_number ASC");
+            TrackSort::Title => fields.push(format!("tracks.title COLLATE NOCASE {direction}")),
+            TrackSort::Album => {
+                fields.push(format!("tracks.album_title COLLATE NOCASE {direction}"))
             }
-            TrackSort::RecentlyAdded => fields.push("tracks.created_at_ms DESC"),
+            TrackSort::Artist => {
+                fields.push(format!("tracks.artist_name COLLATE NOCASE {direction}"))
+            }
+            TrackSort::Duration => fields.push(format!("tracks.duration_seconds {direction}")),
+            TrackSort::TrackNumber => {
+                fields.push(format!("tracks.disc_number {direction}"));
+                fields.push(format!("tracks.track_number {direction}"));
+            }
+            TrackSort::RecentlyAdded => fields.push("tracks.created_at_ms DESC".to_owned()),
         }
     }
 
     if fields.is_empty() {
-        fields.push("tracks.title COLLATE NOCASE ASC");
+        fields.push("tracks.title COLLATE NOCASE ASC".to_owned());
     }
-    fields.push("tracks.id ASC");
+    fields.push("tracks.id ASC".to_owned());
 
     format!(" ORDER BY {}", fields.join(", "))
 }

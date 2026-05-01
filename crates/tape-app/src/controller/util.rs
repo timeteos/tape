@@ -34,6 +34,7 @@ pub(crate) fn sort_albums(
     });
 }
 
+#[allow(dead_code)]
 pub(crate) fn sort_tracks(tracks: &mut [Track], attribute: TrackSortAttribute, ascending: bool) {
     tracks.sort_by(|left, right| {
         let order = match attribute {

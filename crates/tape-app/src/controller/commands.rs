@@ -17,6 +17,7 @@ impl AppController {
         let (result, mut dirty) = match command {
             AppCommand::SetSearchQuery(query) => {
                 self.state.library_query.search_query = query;
+                self.state.requested_track_range = 0..0;
                 self.state.selected_album_index = None;
                 self.state.selected_artist_index = None;
                 let r = self.refresh_library_rows().await;
@@ -32,6 +33,10 @@ impl AppController {
                 let r2 = self.refresh_artist_rows().await;
                 (r.and(r2), DirtyViews::library())
             }
+            AppCommand::SetLibraryTrackVisibleRange { start, end } => (
+                self.set_library_track_visible_range(start..end).await,
+                DirtyViews::library(),
+            ),
             AppCommand::ToggleAlbumSort(attribute) => {
                 if self.state.album_sort_attribute == attribute {
                     self.state.album_sort_ascending = !self.state.album_sort_ascending;
@@ -65,6 +70,7 @@ impl AppController {
                     self.state.library_query.sort_attribute = attribute;
                     self.state.library_query.sort_ascending = true;
                 }
+                self.state.requested_track_range = 0..0;
                 (self.refresh_library_rows().await, DirtyViews::library())
             }
             AppCommand::SelectTrack(track_id) => {
@@ -830,15 +836,23 @@ impl AppController {
         track_id: &TrackId,
         shuffling: bool,
     ) -> Result<super::AppTrackList, AppError> {
-        let mut tracks = self
+        let filter = if self.state.library_query.search_query.trim().is_empty() {
+            tape_core::TrackFilter::All
+        } else {
+            tape_core::TrackFilter::text(&self.state.library_query.search_query)
+        };
+        let tracks = self
             .catalog
-            .search_tracks(&self.state.library_query.search_query)
+            .tracks(
+                tape_core::TrackQuery::new()
+                    .filter(filter)
+                    .sort(self.library_track_sort())
+                    .sort_ascending(self.state.library_query.sort_ascending),
+            )
             .await?;
-        super::util::sort_tracks(
-            &mut tracks,
-            self.state.library_query.sort_attribute,
-            self.state.library_query.sort_ascending,
-        );
+        let (track_catalog, track_keys_by_id) = super::build_track_lookup(&tracks);
+        self.state.track_catalog = track_catalog;
+        self.state.track_keys_by_id = track_keys_by_id;
 
         build_tracklist_from_view(
             &tracks,

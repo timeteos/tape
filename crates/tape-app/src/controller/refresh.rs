@@ -1,8 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::path::PathBuf;
 
 use tape_catalog::BlobCacheStatus;
-use tape_core::{AlbumId, TagQuery, Track, TrackFilter, TrackId, TrackQuery, TrackSource};
+use tape_core::{
+    AlbumId, TagQuery, Track, TrackFilter, TrackId, TrackQuery, TrackSort, TrackSource,
+};
 
 use crate::{
     AlbumDownloadStatus, AlbumViewModel, AppError, ArtistViewModel, LibraryGroupBy, TagViewModel,
@@ -10,9 +13,11 @@ use crate::{
 };
 
 use super::artwork::resolve_track_artwork_path;
-use super::state::TRACKLIST_PREVIEW_LEN;
-use super::util::{format_seconds, sort_albums, sort_tracks};
-use super::{AppController, build_track_lookup, tracklist_entry_kind};
+use super::state::{
+    LIBRARY_TRACK_BUFFER_LEN, LIBRARY_TRACK_PUBLISH_LEN, TRACKLIST_PREVIEW_LEN, TrackRowBuffer,
+};
+use super::util::{format_seconds, sort_albums};
+use super::{AppController, tracklist_entry_kind};
 
 impl AppController {
     pub(crate) async fn refresh_playback_state(&mut self) -> Result<(), AppError> {
@@ -22,59 +27,75 @@ impl AppController {
     }
 
     pub(crate) async fn refresh_library_rows(&mut self) -> Result<(), AppError> {
-        let all_tracks = self.catalog.list_tracks().await?;
-        self.state.library_local_storage_bytes =
-            self.local_storage_size_for_tracks(&all_tracks).await?;
-        let (track_catalog, track_keys_by_id) = build_track_lookup(&all_tracks);
-        self.state.track_catalog = track_catalog;
-        self.state.track_keys_by_id = track_keys_by_id;
-
-        let mut tracks = self.query_library_tracks().await?;
-        sort_tracks(
-            &mut tracks,
+        let filter = self.library_track_filter();
+        let total_count = self.catalog.count_tracks(filter.clone()).await?;
+        let loaded_range = self.library_track_buffer_range(total_count);
+        let requested_range = self.state.requested_track_range.clone();
+        let publish_range = self.library_track_publish_range(total_count);
+        eprintln!(
+            "[tape-app] library track buffer load requested={}..{} publish={}..{} load={}..{} total={} sort={:?} asc={}",
+            requested_range.start,
+            requested_range.end,
+            publish_range.start,
+            publish_range.end,
+            loaded_range.start,
+            loaded_range.end,
+            total_count,
             self.state.library_query.sort_attribute,
-            self.state.library_query.sort_ascending,
+            self.state.library_query.sort_ascending
         );
+        let tracks = if loaded_range.is_empty() {
+            Vec::new()
+        } else {
+            self.catalog
+                .tracks(
+                    TrackQuery::new()
+                        .filter(filter.clone())
+                        .sort(self.library_track_sort())
+                        .sort_ascending(self.state.library_query.sort_ascending)
+                        .limit(range_len_u32(&loaded_range)?)
+                        .offset(range_start_u32(&loaded_range)?),
+                )
+                .await?
+        };
 
-        let playback_selected = self.state.playback_snapshot.selected_track_id.clone();
-        self.state.selected_track_id = self
-            .state
-            .selected_track_id
-            .clone()
-            .filter(|track_id| tracks.iter().any(|track| track.id == *track_id))
-            .or(playback_selected
-                .filter(|track_id| tracks.iter().any(|track| track.id == *track_id)))
-            .or_else(|| tracks.first().map(|track| track.id.clone()));
-
-        self.state.library_tracks = tracks.clone();
-
-        let mut rows = Vec::with_capacity(tracks.len());
-        for track in tracks {
-            let availability = self.track_availability(&track).await?;
-            rows.push(TrackRowViewModel {
-                id: track.id,
-                title: track.title,
-                album: track.album_title.unwrap_or_else(|| "-".to_owned()),
-                artist: track.artist_name,
-                disc_number: track.disc_number,
-                track_number: track.track_number,
-                duration_label: track
-                    .duration_seconds
-                    .map(|value| format_seconds(u64::from(value)))
-                    .unwrap_or_else(|| "--:--".to_owned()),
-                availability,
-                tags: track.tags,
-                is_selected: false,
-                is_current: false,
-            });
+        if total_count == 0 {
+            self.state.selected_track_id = None;
+        } else if let Some(selected_track_id) = self.state.selected_track_id.clone()
+            && self
+                .library_track_contains_id(filter.clone(), selected_track_id)
+                .await?
+        {
+        } else {
+            let playback_selected = self.state.playback_snapshot.selected_track_id.clone();
+            self.state.selected_track_id = if let Some(track_id) = playback_selected
+                && self
+                    .library_track_contains_id(filter.clone(), track_id.clone())
+                    .await?
+            {
+                Some(track_id)
+            } else {
+                tracks.first().map(|track| track.id.clone())
+            };
         }
 
-        self.state.library_rows = rows;
+        let rows = self.build_track_rows(tracks).await?;
+
+        self.state.library_track_buffer = TrackRowBuffer {
+            total_count,
+            loaded_range,
+            rows,
+        };
+        self.state.library_rows = self.state.library_track_buffer.rows.clone();
         Ok(())
     }
 
     pub(crate) async fn refresh_album_rows(&mut self) -> Result<(), AppError> {
         let tracks = self.query_library_tracks().await?;
+        if self.state.library_query.group_by == LibraryGroupBy::Album {
+            self.state.library_rows = self.build_track_rows(tracks.clone()).await?;
+            self.state.library_tracks = tracks.clone();
+        }
 
         let mut album_map: BTreeMap<
             String,
@@ -156,6 +177,10 @@ impl AppController {
 
     pub(crate) async fn refresh_artist_rows(&mut self) -> Result<(), AppError> {
         let tracks = self.query_library_tracks().await?;
+        if self.state.library_query.group_by == LibraryGroupBy::Artist {
+            self.state.library_rows = self.build_track_rows(tracks.clone()).await?;
+            self.state.library_tracks = tracks.clone();
+        }
 
         let mut artist_map: BTreeMap<tape_core::ArtistId, (ArtistViewModel, BTreeSet<String>)> =
             BTreeMap::new();
@@ -214,6 +239,36 @@ impl AppController {
         tracks.and(grouped)
     }
 
+    pub(crate) async fn set_library_track_visible_range(
+        &mut self,
+        range: Range<usize>,
+    ) -> Result<(), AppError> {
+        self.state.requested_track_range = normalize_range(range);
+        let publish_range =
+            self.library_track_publish_range(self.state.library_track_buffer.total_count);
+        let buffer_hit = self.state.library_track_buffer.total_count > 0
+            && range_contains(
+                &self.state.library_track_buffer.loaded_range,
+                &publish_range,
+            );
+        eprintln!(
+            "[tape-app] library track range request requested={}..{} publish={}..{} loaded={}..{} total={} buffer_hit={}",
+            self.state.requested_track_range.start,
+            self.state.requested_track_range.end,
+            publish_range.start,
+            publish_range.end,
+            self.state.library_track_buffer.loaded_range.start,
+            self.state.library_track_buffer.loaded_range.end,
+            self.state.library_track_buffer.total_count,
+            buffer_hit
+        );
+        if buffer_hit {
+            return Ok(());
+        }
+
+        self.refresh_library_rows().await
+    }
+
     pub(crate) async fn refresh_tags(&mut self) -> Result<(), AppError> {
         self.state.tag_rows = self
             .catalog
@@ -231,15 +286,110 @@ impl AppController {
     }
 
     async fn query_library_tracks(&self) -> Result<Vec<Track>, AppError> {
-        let filter = if self.state.library_query.search_query.trim().is_empty() {
+        Ok(self
+            .catalog
+            .tracks(TrackQuery::new().filter(self.library_track_filter()))
+            .await?)
+    }
+
+    fn library_track_filter(&self) -> TrackFilter {
+        if self.state.library_query.search_query.trim().is_empty() {
             TrackFilter::All
         } else {
             TrackFilter::text(&self.state.library_query.search_query)
-        };
+        }
+    }
+
+    async fn library_track_contains_id(
+        &self,
+        filter: TrackFilter,
+        track_id: TrackId,
+    ) -> Result<bool, AppError> {
         Ok(self
             .catalog
-            .tracks(TrackQuery::new().filter(filter))
-            .await?)
+            .count_tracks(TrackFilter::and(vec![filter, TrackFilter::id(track_id)]))
+            .await?
+            > 0)
+    }
+
+    pub(crate) fn library_track_sort(&self) -> Vec<TrackSort> {
+        match self.state.library_query.sort_attribute {
+            crate::TrackSortAttribute::Title => vec![TrackSort::Title],
+            crate::TrackSortAttribute::Album => vec![TrackSort::Album, TrackSort::TrackNumber],
+            crate::TrackSortAttribute::Artist => {
+                vec![TrackSort::Artist, TrackSort::Album, TrackSort::TrackNumber]
+            }
+            crate::TrackSortAttribute::Duration => vec![TrackSort::Duration],
+        }
+    }
+
+    fn library_track_buffer_range(&self, total_count: usize) -> Range<usize> {
+        let publish_range = self.library_track_publish_range(total_count);
+        if publish_range.is_empty() {
+            return 0..0;
+        }
+
+        let buffer_len = LIBRARY_TRACK_BUFFER_LEN.max(publish_range.len());
+        let extra = buffer_len.saturating_sub(publish_range.len());
+        let mut start = publish_range.start.saturating_sub(extra / 2);
+        let max_start = total_count.saturating_sub(buffer_len);
+        start = start.min(max_start);
+        let end = start.saturating_add(buffer_len).min(total_count);
+        start..end
+    }
+
+    pub(crate) fn library_track_publish_range(&self, total_count: usize) -> Range<usize> {
+        let requested = normalize_range(self.state.requested_track_range.clone());
+        if total_count == 0 {
+            return 0..0;
+        }
+
+        let requested_start = requested.start.min(total_count.saturating_sub(1));
+        let requested_end = requested
+            .end
+            .max(requested_start.saturating_add(1))
+            .min(total_count);
+        let publish_len = LIBRARY_TRACK_PUBLISH_LEN
+            .max(requested_end.saturating_sub(requested_start))
+            .min(total_count);
+        let mut start = (requested_start / LIBRARY_TRACK_PUBLISH_LEN) * LIBRARY_TRACK_PUBLISH_LEN;
+        if start.saturating_add(publish_len) < requested_end {
+            start = requested_end.saturating_sub(publish_len);
+        }
+        start = start.min(total_count.saturating_sub(publish_len));
+        let end = start.saturating_add(publish_len).min(total_count);
+        start..end
+    }
+
+    async fn build_track_row(&self, track: Track) -> Result<TrackRowViewModel, AppError> {
+        let availability = self.track_availability(&track).await?;
+        Ok(TrackRowViewModel {
+            id: track.id,
+            title: track.title,
+            album: track.album_title.unwrap_or_else(|| "-".to_owned()),
+            artist: track.artist_name,
+            disc_number: track.disc_number,
+            track_number: track.track_number,
+            duration_label: track
+                .duration_seconds
+                .map(|value| format_seconds(u64::from(value)))
+                .unwrap_or_else(|| "--:--".to_owned()),
+            availability,
+            tags: track.tags,
+            is_selected: false,
+            is_current: false,
+        })
+    }
+
+    async fn build_track_rows(
+        &self,
+        tracks: Vec<Track>,
+    ) -> Result<Vec<TrackRowViewModel>, AppError> {
+        let mut rows = Vec::with_capacity(tracks.len());
+        for track in tracks {
+            rows.push(self.build_track_row(track).await?);
+        }
+        Ok(rows)
     }
 
     pub(crate) async fn resolve_artwork_for_track(
@@ -280,6 +430,7 @@ impl AppController {
         Ok(local_path.filter(|path| path.exists()))
     }
 
+    #[allow(dead_code)]
     async fn local_storage_size_for_tracks(&self, tracks: &[Track]) -> Result<u64, AppError> {
         let mut total = 0_u64;
         let mut seen_paths = BTreeSet::new();
@@ -385,4 +536,20 @@ impl AppController {
             self.state.selected_track_id = Some(track_id.clone());
         }
     }
+}
+
+fn normalize_range(range: Range<usize>) -> Range<usize> {
+    range.start.min(range.end)..range.end.max(range.start)
+}
+
+fn range_contains(outer: &Range<usize>, inner: &Range<usize>) -> bool {
+    inner.start >= outer.start && inner.end <= outer.end
+}
+
+fn range_len_u32(range: &Range<usize>) -> Result<u32, AppError> {
+    u32::try_from(range.len()).map_err(|_| AppError::new("track range is too large"))
+}
+
+fn range_start_u32(range: &Range<usize>) -> Result<u32, AppError> {
+    u32::try_from(range.start).map_err(|_| AppError::new("track range offset is too large"))
 }

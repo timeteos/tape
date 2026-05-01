@@ -120,6 +120,14 @@ async fn track_queries_filter_sort_and_page_in_sql() {
         .unwrap();
     assert_eq!(tagged.len(), 1);
     assert_eq!(tagged[0].tags, vec![tag_id]);
+    assert_eq!(
+        catalog
+            .count_tracks(TrackFilter::text("digital"))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(catalog.count_tracks(TrackFilter::All).await.unwrap(), 3);
 
     let discovery = catalog
         .tracks(
