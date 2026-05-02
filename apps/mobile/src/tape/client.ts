@@ -6,9 +6,11 @@ export interface TapeMobileClient {
   setSearchQuery(query: string): Promise<void>;
   setLibraryGroupBy(groupBy: LibraryGroupByDto): Promise<void>;
   setLibraryTrackVisibleRange(start: number, end: number): Promise<void>;
+  setSelectedTags(selectedTagIds: string[] | null): Promise<void>;
   refreshLibrary(): Promise<void>;
   selectTrack(trackId: string): Promise<void>;
   playTrack(trackId: string): Promise<void>;
+  activateTrackFromView(trackId: string, shuffling: boolean): Promise<void>;
   togglePlayback(): Promise<void>;
   seekPlayback(positionMs: number): Promise<void>;
   downloadTrackFromMainNode(trackId: string): Promise<void>;
@@ -33,6 +35,10 @@ export class UnimplementedTapeMobileClient implements TapeMobileClient {
     throw new Error("Tape mobile bridge is not connected yet");
   }
 
+  async setSelectedTags(_selectedTagIds: string[] | null): Promise<void> {
+    throw new Error("Tape mobile bridge is not connected yet");
+  }
+
   async refreshLibrary(): Promise<void> {
     throw new Error("Tape mobile bridge is not connected yet");
   }
@@ -42,6 +48,13 @@ export class UnimplementedTapeMobileClient implements TapeMobileClient {
   }
 
   async playTrack(_trackId: string): Promise<void> {
+    throw new Error("Tape mobile bridge is not connected yet");
+  }
+
+  async activateTrackFromView(
+    _trackId: string,
+    _shuffling: boolean,
+  ): Promise<void> {
     throw new Error("Tape mobile bridge is not connected yet");
   }
 
@@ -84,6 +97,10 @@ class NativeTapeMobileClient implements TapeMobileClient {
     await TapeMobileBridge.setLibraryTrackVisibleRange(start, end);
   }
 
+  async setSelectedTags(selectedTagIds: string[] | null): Promise<void> {
+    await TapeMobileBridge.setSelectedTags(selectedTagIds);
+  }
+
   async refreshLibrary(): Promise<void> {
     await TapeMobileBridge.refreshLibrary();
   }
@@ -94,6 +111,13 @@ class NativeTapeMobileClient implements TapeMobileClient {
 
   async playTrack(trackId: string): Promise<void> {
     await TapeMobileBridge.playTrack(trackId);
+  }
+
+  async activateTrackFromView(
+    trackId: string,
+    shuffling: boolean,
+  ): Promise<void> {
+    await TapeMobileBridge.activateTrackFromView(trackId, shuffling);
   }
 
   async togglePlayback(): Promise<void> {

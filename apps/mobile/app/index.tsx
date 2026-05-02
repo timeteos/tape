@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Svg, { Path } from "react-native-svg";
 import {
   ActivityIndicator,
   Alert,
   Image,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from "react-native";
+import type { GestureResponderEvent } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useEvent } from "expo";
 
@@ -18,9 +22,15 @@ import { TapeMobileBridgeNativeModule } from "tape-mobile-bridge";
 import VirtualizedTrackList from "@/src/components/VirtualizedTrackList";
 import { tapeMobileClient } from "@/src/tape/client";
 import type {
+  AlbumDataDto,
+  AlbumRowDto,
   AppDto,
   ConnectLibraryDto,
+  LibraryDataDto,
+  LibraryGroupByDto,
   PlayerDto,
+  TagDto,
+  TrackDataDto,
   TrackRowDto,
 } from "@/src/tape/types";
 
@@ -86,21 +96,23 @@ export default function TapeMobileScreen() {
     data != null && data.kind !== "empty" && data.kind !== "error";
   const trackData = data?.kind === "track" ? data : null;
   const player = snapshot?.player ?? null;
+  const albumData = data?.kind === "album" ? data : null;
+  const tags = snapshot?.tags ?? { tags: [], hasActiveFilter: false };
+  const [tagsVisible, setTagsVisible] = useState(false);
+  const [viewSelectorVisible, setViewSelectorVisible] = useState(false);
+  const currentGroupBy = useMemo<LibraryGroupByDto>(() => {
+    const selected = snapshot?.library.header.groups.find(
+      (group) => group.selected,
+    )?.kind;
+    if (selected === "album") {
+      return "album";
+    }
+    return "track";
+  }, [snapshot?.library.header.groups]);
   const hasActiveTrackDownload =
     pendingAction?.startsWith("download:") === true ||
     trackData?.rows.some((track) => track.availability === "downloading") ===
       true;
-
-  useEffect(() => {
-    if (!isConnected || trackData != null) {
-      return;
-    }
-
-    tapeMobileClient
-      .setLibraryGroupBy("track")
-      .then(refreshSnapshot)
-      .catch((error) => setBridgeError(errorMessage(error)));
-  }, [isConnected, refreshSnapshot, trackData]);
 
   // When track data first loads, request the full range if it fits in the buffer.
   // This eliminates placeholders entirely for small-to-medium libraries.
@@ -115,7 +127,7 @@ export default function TapeMobileScreen() {
         .catch((error) => setBridgeError(errorMessage(error)));
       lastRequestedRange.current = { start: 0, end: trackData.totalCount };
     }
-  }, [trackData?.totalCount]);
+  }, [trackData]);
 
   useEffect(() => {
     if (trackData == null) {
@@ -220,6 +232,41 @@ export default function TapeMobileScreen() {
     runAction("toggle-playback", () => tapeMobileClient.togglePlayback());
   }, [runAction]);
 
+  const setLibraryGroupBy = useCallback(
+    (groupBy: LibraryGroupByDto) => {
+      setViewSelectorVisible(false);
+      if (groupBy === currentGroupBy) {
+        return;
+      }
+      runAction(`view:${groupBy}`, () =>
+        tapeMobileClient.setLibraryGroupBy(groupBy),
+      );
+    },
+    [currentGroupBy, runAction],
+  );
+
+  const setSelectedTags = useCallback(
+    (selectedTagIds: string[] | null) => {
+      runAction("tags", () => tapeMobileClient.setSelectedTags(selectedTagIds));
+    },
+    [runAction],
+  );
+
+  const playFirstVisibleTrack = useCallback(
+    (shuffling: boolean) => {
+      const trackId = firstPlayableTrackId(trackData, albumData);
+      if (trackId == null) {
+        setBridgeError("No visible tracks to play.");
+        return;
+      }
+
+      runAction(shuffling ? "random" : "play-view", () =>
+        tapeMobileClient.activateTrackFromView(trackId, shuffling),
+      );
+    },
+    [albumData, runAction, trackData],
+  );
+
   const handleVisibleRangeChange = useCallback(
     (start: number, end: number) => {
       if (trackData == null) return;
@@ -275,6 +322,8 @@ export default function TapeMobileScreen() {
     return `${trackData.totalCount} tracks`;
   }, [trackData]);
 
+  const downloadStatus = currentViewDownloadStatus(data);
+
   if (loadState === "loading" && snapshot == null) {
     return (
       <SafeAreaView style={styles.screen}>
@@ -323,8 +372,58 @@ export default function TapeMobileScreen() {
   return (
     <SafeAreaView style={styles.screen}>
       <View style={styles.libraryHeader}>
+        <View style={styles.topControlRow}>
+          <HeaderButton
+            icon="tag"
+            label="Tags"
+            onPress={() => setTagsVisible(true)}
+          />
+          <View style={styles.headerSpacer} />
+          <HeaderButton
+            icon="folder"
+            label={currentGroupBy === "album" ? "Albums" : "Titles"}
+            onPress={() => setViewSelectorVisible(true)}
+          />
+          <Pressable
+            accessibilityLabel={downloadStatus.label}
+            style={styles.downloadDot}
+          >
+            <IconSave
+              size={18}
+              color={downloadStatus.complete ? "#4ADE80" : "#7E8895"}
+            />
+          </Pressable>
+        </View>
+        <View style={styles.playControlRow}>
+          <Pressable
+            disabled={pendingAction === "play-view"}
+            onPress={() => playFirstVisibleTrack(false)}
+            style={({ pressed }) => [
+              styles.playButton,
+              pressed ? styles.pressed : null,
+              pendingAction === "play-view" ? styles.disabled : null,
+            ]}
+          >
+            <IconPlay size={16} color="#F4F7F5" />
+            <Text style={styles.playButtonText}>Play</Text>
+          </Pressable>
+          <Pressable
+            disabled={pendingAction === "random"}
+            onPress={() => playFirstVisibleTrack(true)}
+            style={({ pressed }) => [
+              styles.playButton,
+              pressed ? styles.pressed : null,
+              pendingAction === "random" ? styles.disabled : null,
+            ]}
+          >
+            <IconShuffle size={16} color="#F4F7F5" />
+            <Text style={styles.playButtonText}>Random</Text>
+          </Pressable>
+        </View>
         <View style={styles.headerTitleBlock}>
-          <Text style={styles.libraryName}>{libraryTitle}</Text>
+          <Text numberOfLines={1} style={styles.libraryName}>
+            {libraryTitle}
+          </Text>
           {trackCountLabel ? (
             <Text style={styles.mutedText}>{trackCountLabel}</Text>
           ) : null}
@@ -334,12 +433,7 @@ export default function TapeMobileScreen() {
         ) : null}
       </View>
 
-      {trackData == null ? (
-        <View style={styles.centered}>
-          <ActivityIndicator color="#F4F7F5" />
-          <Text style={styles.mutedText}>Loading tracks</Text>
-        </View>
-      ) : (
+      {trackData != null ? (
         <VirtualizedTrackList
           trackData={trackData}
           pendingAction={pendingAction}
@@ -348,6 +442,13 @@ export default function TapeMobileScreen() {
           onSelect={selectTrack}
           onVisibleRangeChange={handleVisibleRangeChange}
         />
+      ) : albumData != null ? (
+        <AlbumList albumData={albumData} />
+      ) : (
+        <View style={styles.centered}>
+          <ActivityIndicator color="#F4F7F5" />
+          <Text style={styles.mutedText}>Loading library</Text>
+        </View>
       )}
 
       <PlayerBar
@@ -359,6 +460,20 @@ export default function TapeMobileScreen() {
       {bridgeError ? (
         <Text style={styles.footerError}>{bridgeError}</Text>
       ) : null}
+
+      <TagsMenu
+        tags={tags.tags}
+        hasActiveFilter={tags.hasActiveFilter}
+        visible={tagsVisible}
+        onClose={() => setTagsVisible(false)}
+        onSetSelectedTags={setSelectedTags}
+      />
+      <ViewSelectorMenu
+        currentGroupBy={currentGroupBy}
+        visible={viewSelectorVisible}
+        onClose={() => setViewSelectorVisible(false)}
+        onSelect={setLibraryGroupBy}
+      />
     </SafeAreaView>
   );
 }
@@ -372,6 +487,295 @@ type DisconnectedLibraryProps = {
   onStartDiscovery: () => void;
   onSubmitPairingCode: () => void;
 };
+
+function IconTag({ size = 20, color = "#F4F7F5" }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M2 4a2 2 0 0 1 2-2h5.586a2 2 0 0 1 1.414.586l9.414 9.414a2 2 0 0 1 0 2.828l-5.586 5.586a2 2 0 0 1-2.828 0L2.586 11A2 2 0 0 1 2 9.586V4Z"
+        stroke={color}
+        strokeWidth={2}
+      />
+      <Path d="M7 7h.01" stroke={color} strokeWidth={2} strokeLinecap="round" />
+    </Svg>
+  );
+}
+
+function IconFolder({ size = 20, color = "#F4F7F5" }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M3 6a2 2 0 0 1 2-2h3.93a2 2 0 0 1 1.664.89L12 7h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Z"
+        stroke={color}
+        strokeWidth={2}
+      />
+    </Svg>
+  );
+}
+
+function IconSave({ size = 20, color = "#F4F7F5" }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"
+        stroke={color}
+        strokeWidth={2}
+      />
+      <Path d="M17 21v-8H7v8M7 3v5h8" stroke={color} strokeWidth={2} />
+    </Svg>
+  );
+}
+
+function IconPlay({ size = 20, color = "#F4F7F5" }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path d="M5 3l14 9-14 9V3Z" fill={color} />
+    </Svg>
+  );
+}
+
+function IconShuffle({ size = 20, color = "#F4F7F5" }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"
+        stroke={color}
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
+
+function HeaderButton({
+  disabled,
+  icon,
+  label,
+  onPress,
+}: {
+  disabled?: boolean;
+  icon?: "tag" | "folder";
+  label: string;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.headerButton,
+        pressed ? styles.pressed : null,
+        disabled ? styles.disabled : null,
+      ]}
+    >
+      {icon === "tag" ? <IconTag size={16} color="#A8B0BA" /> : null}
+      {icon === "folder" ? <IconFolder size={16} color="#A8B0BA" /> : null}
+      <Text numberOfLines={1} style={styles.headerButtonText}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+function TagsMenu({
+  tags,
+  hasActiveFilter,
+  visible,
+  onClose,
+  onSetSelectedTags,
+}: {
+  tags: TagDto[];
+  hasActiveFilter: boolean;
+  visible: boolean;
+  onClose: () => void;
+  onSetSelectedTags: (selectedTagIds: string[] | null) => void;
+}) {
+  const selectedCount = hasActiveFilter
+    ? tags.filter((tag) => tag.selected).length
+    : 0;
+
+  const setTagFromRow = (tag: TagDto) => {
+    const multiselect = selectedCount > 1;
+    if (!hasActiveFilter) {
+      onSetSelectedTags([tag.id]);
+      return;
+    }
+    if (!multiselect && tag.selected) {
+      onSetSelectedTags(null);
+      return;
+    }
+    if (!multiselect && !tag.selected) {
+      onSetSelectedTags([tag.id]);
+      return;
+    }
+
+    const selected = tags
+      .filter((candidate) =>
+        tag.selected
+          ? candidate.selected && candidate.id !== tag.id
+          : candidate.selected || candidate.id === tag.id,
+      )
+      .map((candidate) => candidate.id);
+    onSetSelectedTags(selected);
+  };
+
+  const toggleTagFromDot = (tag: TagDto) => {
+    const selected = tags
+      .filter((candidate) =>
+        tag.selected
+          ? candidate.selected && candidate.id !== tag.id
+          : candidate.selected || candidate.id === tag.id,
+      )
+      .map((candidate) => candidate.id);
+    onSetSelectedTags(selected);
+  };
+
+  return (
+    <Modal animationType="slide" transparent visible={visible}>
+      <View style={styles.modalBackdrop}>
+        <View style={styles.sheet}>
+          <View style={styles.sheetHeader}>
+            <Text style={styles.sheetTitle}>Tags</Text>
+            <View style={styles.sheetActions}>
+              {hasActiveFilter ? (
+                <HeaderButton
+                  label="Select all"
+                  onPress={() => onSetSelectedTags(tags.map((tag) => tag.id))}
+                />
+              ) : null}
+              <HeaderButton
+                label="Reset"
+                onPress={() => onSetSelectedTags(null)}
+              />
+              <HeaderButton label="Close" onPress={onClose} />
+            </View>
+          </View>
+          <ScrollView contentContainerStyle={styles.tagsList}>
+            {tags.map((tag) => (
+              <Pressable
+                key={tag.id}
+                onPress={() => setTagFromRow(tag)}
+                style={({ pressed }) => [
+                  styles.tagRow,
+                  tag.selected && hasActiveFilter
+                    ? styles.tagRowSelected
+                    : null,
+                  pressed ? styles.pressed : null,
+                ]}
+              >
+                {hasActiveFilter ? (
+                  <Pressable
+                    onPress={(event: GestureResponderEvent) => {
+                      event.stopPropagation();
+                      toggleTagFromDot(tag);
+                    }}
+                    style={[
+                      styles.tagDot,
+                      tag.selected ? styles.tagDotSelected : styles.tagDotOff,
+                    ]}
+                  />
+                ) : null}
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    styles.tagName,
+                    hasActiveFilter && !tag.selected
+                      ? styles.tagNameMuted
+                      : null,
+                  ]}
+                >
+                  {tag.name}
+                </Text>
+                <Text style={styles.tagCount}>{tag.trackCount}</Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+function ViewSelectorMenu({
+  currentGroupBy,
+  visible,
+  onClose,
+  onSelect,
+}: {
+  currentGroupBy: LibraryGroupByDto;
+  visible: boolean;
+  onClose: () => void;
+  onSelect: (groupBy: LibraryGroupByDto) => void;
+}) {
+  return (
+    <Modal animationType="fade" transparent visible={visible}>
+      <Pressable onPress={onClose} style={styles.modalBackdrop}>
+        <View style={styles.viewMenu}>
+          {(["track", "album"] as const).map((groupBy) => (
+            <Pressable
+              key={groupBy}
+              onPress={() => onSelect(groupBy)}
+              style={({ pressed }) => [
+                styles.viewMenuRow,
+                currentGroupBy === groupBy ? styles.viewMenuRowSelected : null,
+                pressed ? styles.pressed : null,
+              ]}
+            >
+              <Text style={styles.viewMenuText}>
+                {groupBy === "album" ? "Albums" : "Titles"}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      </Pressable>
+    </Modal>
+  );
+}
+
+function AlbumList({ albumData }: { albumData: AlbumDataDto }) {
+  return (
+    <ScrollView contentContainerStyle={styles.albumListContent}>
+      {albumData.rows.map((album) => (
+        <AlbumRow
+          key={album.albumId ?? `${album.artistName}:${album.albumTitle}`}
+          album={album}
+        />
+      ))}
+    </ScrollView>
+  );
+}
+
+function AlbumRow({ album }: { album: AlbumRowDto }) {
+  return (
+    <View style={styles.albumRow}>
+      {album.artworkPath ? (
+        <Image
+          source={{ uri: imageUri(album.artworkPath) }}
+          style={styles.albumArtwork}
+        />
+      ) : (
+        <View style={styles.albumArtworkFallback}>
+          <Text style={styles.artworkFallbackText}>A</Text>
+        </View>
+      )}
+      <View style={styles.albumTextBlock}>
+        <Text numberOfLines={1} style={styles.trackTitle}>
+          {album.albumTitle}
+        </Text>
+        <Text numberOfLines={1} style={styles.trackSubtitle}>
+          {album.artistName}
+        </Text>
+      </View>
+      <View style={styles.trackMeta}>
+        <Text style={styles.duration}>{album.trackCount} tracks</Text>
+        <Text style={styles.availabilityText}>
+          {albumDownloadStatusLabel(album.downloadStatus)}
+        </Text>
+      </View>
+    </View>
+  );
+}
 
 function DisconnectedLibrary({
   bridgeError,
@@ -578,6 +982,62 @@ function imageUri(path: string) {
   return `file://${path}`;
 }
 
+function firstPlayableTrackId(
+  trackData: (TrackDataDto & { kind: "track" }) | null,
+  albumData: AlbumDataDto | null,
+) {
+  if (trackData != null) {
+    return trackData.rows[0]?.id ?? null;
+  }
+
+  return (
+    albumData?.rows.find((album) => album.trackIds.length > 0)?.trackIds[0] ??
+    null
+  );
+}
+
+function currentViewDownloadStatus(data: LibraryDataDto | null | undefined) {
+  if (data?.kind === "track") {
+    const complete =
+      data.rows.length > 0 &&
+      data.rows.every((track) => track.availability === "readyLocal");
+    return {
+      complete,
+      label: complete
+        ? "Visible titles downloaded"
+        : "Some visible titles are not downloaded",
+    };
+  }
+
+  if (data?.kind === "album") {
+    const complete =
+      data.rows.length > 0 &&
+      data.rows.every((album) => album.downloadStatus === "downloaded");
+    return {
+      complete,
+      label: complete ? "Albums downloaded" : "Some albums are not downloaded",
+    };
+  }
+
+  return { complete: false, label: "Download status unavailable" };
+}
+
+function albumDownloadStatusLabel(status: AlbumRowDto["downloadStatus"]) {
+  switch (status) {
+    case "downloaded":
+      return "Downloaded";
+    case "downloading":
+      return "Downloading";
+    case "partial":
+      return "Partial";
+    case "notDownloaded":
+      return "Remote";
+    case "empty":
+    default:
+      return "Empty";
+  }
+}
+
 function errorMessage(error: unknown) {
   if (error instanceof Error) {
     return error.message;
@@ -616,6 +1076,63 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 18,
     paddingVertical: 14,
+  },
+  topControlRow: {
+    alignItems: "center",
+    flexDirection: "row",
+    gap: 8,
+  },
+  playControlRow: {
+    flexDirection: "row",
+    gap: 10,
+  },
+  playButton: {
+    alignItems: "center",
+    backgroundColor: "#20262D",
+    borderRadius: 8,
+    flex: 1,
+    flexDirection: "row",
+    gap: 8,
+    justifyContent: "center",
+    minHeight: 42,
+    paddingVertical: 10,
+  },
+  playButtonText: {
+    color: "#F4F7F5",
+    fontSize: 14,
+    fontWeight: "700",
+  },
+  downloadDot: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 6,
+  },
+  headerSpacer: {
+    flex: 1,
+  },
+  headerButton: {
+    alignItems: "center",
+    flexDirection: "row",
+    gap: 6,
+    justifyContent: "center",
+    minHeight: 38,
+    paddingHorizontal: 8,
+    paddingVertical: 8,
+  },
+  headerButtonText: {
+    color: "#F4F7F5",
+    fontSize: 14,
+    fontWeight: "700",
+  },
+  downloadIndicator: {
+    color: "#7E8895",
+    fontSize: 22,
+    lineHeight: 28,
+    minWidth: 30,
+    textAlign: "right",
+  },
+  downloadIndicatorComplete: {
+    color: "#38D6B4",
   },
   headerTitleBlock: {
     gap: 2,
@@ -729,6 +1246,36 @@ const styles = StyleSheet.create({
   trackListContent: {
     paddingBottom: 112,
   },
+  albumListContent: {
+    paddingBottom: 112,
+  },
+  albumRow: {
+    alignItems: "center",
+    backgroundColor: "#101214",
+    flexDirection: "row",
+    gap: 12,
+    minHeight: 74,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  albumArtwork: {
+    backgroundColor: "#20262D",
+    borderRadius: 8,
+    height: 52,
+    width: 52,
+  },
+  albumArtworkFallback: {
+    alignItems: "center",
+    backgroundColor: "#20262D",
+    borderRadius: 8,
+    height: 52,
+    justifyContent: "center",
+    width: 52,
+  },
+  albumTextBlock: {
+    flex: 1,
+    minWidth: 0,
+  },
   trackRow: {
     alignItems: "center",
     backgroundColor: "#101214",
@@ -743,21 +1290,6 @@ const styles = StyleSheet.create({
   },
   currentTrackRow: {
     backgroundColor: "#1B3330",
-  },
-  playButton: {
-    alignItems: "center",
-    backgroundColor: "#202731",
-    borderColor: "#2B333C",
-    borderRadius: 22,
-    borderWidth: 1,
-    height: 44,
-    justifyContent: "center",
-    width: 44,
-  },
-  playButtonText: {
-    color: "#F4F7F5",
-    fontSize: 15,
-    fontWeight: "800",
   },
   trackTextBlock: {
     flex: 1,
@@ -878,5 +1410,103 @@ const styles = StyleSheet.create({
     color: "#061311",
     fontSize: 14,
     fontWeight: "800",
+  },
+  modalBackdrop: {
+    backgroundColor: "rgba(0, 0, 0, 0.52)",
+    flex: 1,
+    justifyContent: "flex-start",
+  },
+  sheet: {
+    backgroundColor: "#171B20",
+    borderColor: "#2C3440",
+    borderTopLeftRadius: 0,
+    borderTopRightRadius: 0,
+    borderTopWidth: 0,
+    flex: 1,
+    padding: 14,
+    paddingTop: 48,
+  },
+  sheetHeader: {
+    gap: 12,
+    marginBottom: 12,
+  },
+  sheetTitle: {
+    color: "#F4F7F5",
+    fontSize: 20,
+    fontWeight: "800",
+  },
+  sheetActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+  },
+  tagsList: {
+    gap: 6,
+    paddingBottom: 18,
+  },
+  tagRow: {
+    alignItems: "center",
+    backgroundColor: "#101214",
+    borderRadius: 8,
+    flexDirection: "row",
+    gap: 10,
+    minHeight: 48,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  tagRowSelected: {
+    backgroundColor: "#1B3330",
+  },
+  tagDot: {
+    borderRadius: 7,
+    height: 14,
+    width: 14,
+  },
+  tagDotSelected: {
+    backgroundColor: "#4ADE80",
+  },
+  tagDotOff: {
+    backgroundColor: "#F87171",
+    borderColor: "rgba(0, 0, 0, 0.25)",
+    borderWidth: 1,
+  },
+  tagName: {
+    color: "#F4F7F5",
+    flex: 1,
+    fontSize: 15,
+    fontWeight: "700",
+    minWidth: 0,
+  },
+  tagNameMuted: {
+    color: "#7E8895",
+  },
+  tagCount: {
+    color: "#A8B0BA",
+    fontSize: 13,
+    minWidth: 30,
+    textAlign: "right",
+  },
+  viewMenu: {
+    backgroundColor: "#171B20",
+    borderColor: "#39424D",
+    borderRadius: 8,
+    borderWidth: 1,
+    marginTop: 100,
+    alignSelf: "center",
+    minWidth: 200,
+    overflow: "hidden",
+  },
+  viewMenuRow: {
+    minHeight: 48,
+    justifyContent: "center",
+    paddingHorizontal: 14,
+  },
+  viewMenuRowSelected: {
+    backgroundColor: "#1B3330",
+  },
+  viewMenuText: {
+    color: "#F4F7F5",
+    fontSize: 16,
+    fontWeight: "700",
   },
 });

@@ -24,6 +24,14 @@ export async function setLibraryTrackVisibleRange(
   await TapeMobileBridgeModule.setLibraryTrackVisibleRange(start, end);
 }
 
+export async function setSelectedTags(
+  selectedTagIds: string[] | null,
+): Promise<void> {
+  await TapeMobileBridgeModule.setSelectedTags(
+    selectedTagIds == null ? null : JSON.stringify(selectedTagIds),
+  );
+}
+
 export async function refreshLibrary(): Promise<void> {
   await TapeMobileBridgeModule.refreshLibrary();
 }
@@ -34,6 +42,13 @@ export async function selectTrack(trackId: string): Promise<void> {
 
 export async function playTrack(trackId: string): Promise<void> {
   await TapeMobileBridgeModule.playTrack(trackId);
+}
+
+export async function activateTrackFromView(
+  trackId: string,
+  shuffling: boolean,
+): Promise<void> {
+  await TapeMobileBridgeModule.activateTrackFromView(trackId, shuffling);
 }
 
 export async function togglePlayback(): Promise<void> {

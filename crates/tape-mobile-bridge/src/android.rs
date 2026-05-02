@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use jni::JNIEnv;
 use jni::JavaVM;
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
-use jni::sys::jstring;
+use jni::sys::{jboolean, jstring};
 use tape_app::{AppShellConfig, LibraryGroupBy};
 
 use crate::{MobileBridge, MobileBridgeError, MobileBridgeResult, open_android_app_shell};
@@ -119,6 +119,27 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativeSetSelectedTags(
+    mut env: JNIEnv,
+    _class: JClass,
+    tag_ids_json: JObject,
+) {
+    let result = run_catching("nativeSetSelectedTags", || {
+        let tag_ids = java_optional_string(&mut env, tag_ids_json)?.map(|json| {
+            serde_json::from_str::<Vec<String>>(&json).map_err(|error| {
+                MobileBridgeError::new(format!("parse selected tag ids failed: {error}"))
+            })
+        });
+        let tag_ids = match tag_ids {
+            Some(result) => Some(result?),
+            None => None,
+        };
+        with_bridge(|bridge| bridge.set_selected_tags(tag_ids))
+    });
+    throw_if_err(&mut env, result);
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativeRefreshLibrary(
     mut env: JNIEnv,
     _class: JClass,
@@ -151,6 +172,20 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
     let result = run_catching("nativePlayTrack", || {
         let track_id = java_string(&mut env, &track_id)?;
         with_bridge(|bridge| bridge.play_track(track_id))
+    });
+    throw_if_err(&mut env, result);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativeActivateTrackFromView(
+    mut env: JNIEnv,
+    _class: JClass,
+    track_id: JString,
+    shuffling: jboolean,
+) {
+    let result = run_catching("nativeActivateTrackFromView", || {
+        let track_id = java_string(&mut env, &track_id)?;
+        with_bridge(|bridge| bridge.activate_track_from_view(track_id, shuffling != 0))
     });
     throw_if_err(&mut env, result);
 }
@@ -322,6 +357,15 @@ fn java_string(env: &mut JNIEnv, value: &JString) -> MobileBridgeResult<String> 
     env.get_string(value)
         .map(|value| value.into())
         .map_err(|error| MobileBridgeError::new(format!("read Java string failed: {error}")))
+}
+
+fn java_optional_string(env: &mut JNIEnv, value: JObject) -> MobileBridgeResult<Option<String>> {
+    if value.is_null() {
+        return Ok(None);
+    }
+
+    let value = JString::from(value);
+    java_string(env, &value).map(Some)
 }
 
 fn parse_group_by(value: String) -> MobileBridgeResult<LibraryGroupBy> {

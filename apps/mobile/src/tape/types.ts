@@ -272,10 +272,12 @@ export type TagDto = {
   name: string;
   lastUsed: number;
   trackCount: number;
+  selected: boolean;
 };
 
 export type TagsDto = {
   tags: TagDto[];
+  hasActiveFilter: boolean;
 };
 
 export type AppDto = {

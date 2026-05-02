@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tape_app::{AppShell, LibraryGroupBy};
+use tape_core::TagId;
 
 use crate::{MobileBridgeResult, dto::AppDto};
 
@@ -48,6 +49,11 @@ impl MobileBridge {
             .set_library_track_visible_range(start as usize, end as usize)?)
     }
 
+    pub fn set_selected_tags(&self, tag_ids: Option<Vec<String>>) -> MobileBridgeResult<()> {
+        let tags = tag_ids.map(|ids| ids.into_iter().map(TagId::from).collect());
+        Ok(self.shell.set_selected_tags(tags)?)
+    }
+
     pub fn refresh_library(&self) -> MobileBridgeResult<()> {
         Ok(self.shell.refresh_library()?)
     }
@@ -58,6 +64,16 @@ impl MobileBridge {
 
     pub fn play_track(&self, track_id: impl Into<String>) -> MobileBridgeResult<()> {
         Ok(self.shell.play_track(track_id.into())?)
+    }
+
+    pub fn activate_track_from_view(
+        &self,
+        track_id: impl Into<String>,
+        shuffling: bool,
+    ) -> MobileBridgeResult<()> {
+        Ok(self
+            .shell
+            .activate_track_from_view(track_id.into(), shuffling)?)
     }
 
     pub fn toggle_playback(&self) -> MobileBridgeResult<()> {

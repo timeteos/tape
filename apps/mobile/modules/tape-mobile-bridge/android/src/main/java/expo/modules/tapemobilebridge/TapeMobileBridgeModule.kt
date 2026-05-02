@@ -55,6 +55,11 @@ class TapeMobileBridgeModule : Module() {
             nativeSetLibraryTrackVisibleRange(start, end)
         }
 
+        AsyncFunction("setSelectedTags") { selectedTagIdsJson: String? ->
+            ensureOpen()
+            nativeSetSelectedTags(selectedTagIdsJson)
+        }
+
         AsyncFunction("refreshLibrary") {
             ensureOpen()
             nativeRefreshLibrary()
@@ -68,6 +73,11 @@ class TapeMobileBridgeModule : Module() {
         AsyncFunction("playTrack") { trackId: String ->
             ensureOpen()
             nativePlayTrack(trackId)
+        }
+
+        AsyncFunction("activateTrackFromView") { trackId: String, shuffling: Boolean ->
+            ensureOpen()
+            nativeActivateTrackFromView(trackId, shuffling)
         }
 
         AsyncFunction("togglePlayback") {
@@ -191,9 +201,11 @@ class TapeMobileBridgeModule : Module() {
     private external fun nativeSetSearchQuery(query: String)
     private external fun nativeSetLibraryGroupBy(groupBy: String)
     private external fun nativeSetLibraryTrackVisibleRange(start: Int, end: Int)
+    private external fun nativeSetSelectedTags(selectedTagIdsJson: String?)
     private external fun nativeRefreshLibrary()
     private external fun nativeSelectTrack(trackId: String)
     private external fun nativePlayTrack(trackId: String)
+    private external fun nativeActivateTrackFromView(trackId: String, shuffling: Boolean)
     private external fun nativeTogglePlayback()
     private external fun nativeSeekPlayback(positionMs: Double)
     private external fun nativeDownloadTrackFromMainNode(trackId: String)
