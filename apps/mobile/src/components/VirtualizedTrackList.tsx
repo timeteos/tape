@@ -12,6 +12,7 @@ import {
   Text,
   View,
 } from "react-native";
+import Svg, { Path } from "react-native-svg";
 import { FlashList } from "@shopify/flash-list";
 import type { TrackDataDto, TrackRowDto } from "@/src/tape/types";
 
@@ -77,7 +78,15 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto }>(
         onLongPress={() => ctx.onSelectRef.current(track.id)}
       >
         <View style={styles.playButton}>
-          <Text style={styles.playButtonText}>{isCurrent ? "||" : ">"}</Text>
+          {isCurrent ? (
+            <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
+              <Path d="M6 4h4v16H6zM14 4h4v16h-4z" fill="#4ADE80" />
+            </Svg>
+          ) : (
+            <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
+              <Path d="M5 3l14 9-14 9V3Z" fill="#8A9B8E" />
+            </Svg>
+          )}
         </View>
 
         <View style={styles.trackInfo}>
@@ -95,13 +104,29 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto }>(
           {isPending ? (
             <ActivityIndicator size="small" color={styles.mutedText.color} />
           ) : track.availability === "readyLocal" ? (
-            <Text style={styles.trackDuration}>Local</Text>
+            <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
+              <Path
+                d="M5 12l5 5L20 7"
+                stroke="#4ADE80"
+                strokeWidth={2.5}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </Svg>
           ) : (
             <Pressable
               style={styles.downloadButton}
               onPress={() => ctx.onDownloadRef.current(track)}
             >
-              <Text style={styles.downloadButtonText}>Download</Text>
+              <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
+                <Path
+                  d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"
+                  stroke="#F4F7F5"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </Svg>
             </Pressable>
           )}
         </View>

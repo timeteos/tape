@@ -15,7 +15,6 @@ import {
   View,
 } from "react-native";
 import type { GestureResponderEvent } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
 import { useEvent } from "expo";
 
 import { TapeMobileBridgeNativeModule } from "tape-mobile-bridge";
@@ -326,17 +325,17 @@ export default function TapeMobileScreen() {
 
   if (loadState === "loading" && snapshot == null) {
     return (
-      <SafeAreaView style={styles.screen}>
+      <View style={styles.screen}>
         <View style={styles.centered}>
           <ActivityIndicator color="#F4F7F5" />
         </View>
-      </SafeAreaView>
+      </View>
     );
   }
 
   if (data?.kind === "error") {
     return (
-      <SafeAreaView style={styles.screen}>
+      <View style={styles.screen}>
         <View style={styles.centered}>
           <Text style={styles.errorTitle}>{data.title}</Text>
           <Text style={styles.mutedText}>{data.message}</Text>
@@ -344,7 +343,7 @@ export default function TapeMobileScreen() {
             <Text style={styles.bridgeError}>{bridgeError}</Text>
           ) : null}
         </View>
-      </SafeAreaView>
+      </View>
     );
   }
 
@@ -354,7 +353,7 @@ export default function TapeMobileScreen() {
         behavior={Platform.select({ ios: "padding", default: undefined })}
         style={styles.screen}
       >
-        <SafeAreaView style={styles.screen}>
+        <View style={styles.screen}>
           <DisconnectedLibrary
             bridgeError={bridgeError}
             connect={snapshot?.replication.connect ?? null}
@@ -364,13 +363,13 @@ export default function TapeMobileScreen() {
             onStartDiscovery={startDiscovery}
             onSubmitPairingCode={submitPairingCode}
           />
-        </SafeAreaView>
+        </View>
       </KeyboardAvoidingView>
     );
   }
 
   return (
-    <SafeAreaView style={styles.screen}>
+    <View style={styles.screen}>
       <View style={styles.libraryHeader}>
         <View style={styles.topControlRow}>
           <HeaderButton
@@ -474,7 +473,7 @@ export default function TapeMobileScreen() {
         onClose={() => setViewSelectorVisible(false)}
         onSelect={setLibraryGroupBy}
       />
-    </SafeAreaView>
+    </View>
   );
 }
 
