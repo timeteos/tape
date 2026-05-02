@@ -247,13 +247,14 @@ Le protocole actuel est volontairement simple. À terme, la couche devra probabl
 - Rendre les champs texte réellement sélectionnables.
 - Remplacer le placeholder settings par une surface utile.
 
-## TODO app proche
+## TODO
 
 - Tags : renommage, filtres de bibliothèque et téléchargement par tag depuis la UI.
+- ajouter un champ `file_size` pour chaque morceaux, et ainsi pouvoir indiquer à l'utilisateur le total téléchargé
 - Rendre les noms de bibliothèque et d'appareil éditables.
 - Donner une progression réelle aux imports, transferts `.db`, téléchargements de pistes et téléchargements de pochettes.
 - Benchmarker les vues de données avec une bibliothèque volumineuse.
-- Ajouter les contrôles média système.
+- Ajouter les contrôles média système (dans tape-ui).
 - Passer la recherche sur une vraie stratégie SQLite FTS.
 - Construire les binaires en CI et ajouter un script d'installation.
 - Évaluer le casting AirPlay/ChromeCast plus tard.
