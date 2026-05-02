@@ -307,16 +307,24 @@ impl AppController {
     }
 
     pub(crate) async fn refresh_tags(&mut self) -> Result<(), AppError> {
+        let selected = &self.state.library_query.selected_tags;
         self.state.tag_rows = self
             .catalog
             .tag_usage(TagQuery::new())
             .await?
             .into_iter()
-            .map(|usage| TagViewModel {
-                id: usage.tag.id,
-                name: usage.tag.name,
-                last_used: usage.last_used,
-                track_count: usage.track_count,
+            .map(|usage| {
+                let is_selected = match selected {
+                    None => true,
+                    Some(set) => set.contains(&usage.tag.id),
+                };
+                TagViewModel {
+                    id: usage.tag.id,
+                    name: usage.tag.name,
+                    last_used: usage.last_used,
+                    track_count: usage.track_count,
+                    selected: is_selected,
+                }
             })
             .collect();
         Ok(())
@@ -330,10 +338,25 @@ impl AppController {
     }
 
     fn library_track_filter(&self) -> TrackFilter {
-        if self.state.library_query.search_query.trim().is_empty() {
-            TrackFilter::All
+        let text_filter = if self.state.library_query.search_query.trim().is_empty() {
+            None
         } else {
-            TrackFilter::text(&self.state.library_query.search_query)
+            Some(TrackFilter::text(&self.state.library_query.search_query))
+        };
+
+        let tag_filter = match &self.state.library_query.selected_tags {
+            None => None,
+            Some(set) if set.is_empty() => Some(TrackFilter::HasNoTags),
+            Some(set) if set.len() == 1 => {
+                Some(TrackFilter::HasTag(set.iter().next().unwrap().clone()))
+            }
+            Some(set) => Some(TrackFilter::HasAnyTag(set.iter().cloned().collect())),
+        };
+
+        match (text_filter, tag_filter) {
+            (None, None) => TrackFilter::All,
+            (Some(f), None) | (None, Some(f)) => f,
+            (Some(a), Some(b)) => TrackFilter::And(vec![a, b]),
         }
     }
 

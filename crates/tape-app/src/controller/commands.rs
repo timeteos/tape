@@ -316,6 +316,18 @@ impl AppController {
                     DirtyViews::library().with_tags(),
                 )
             }
+            AppCommand::SetSelectedTags(tags) => {
+                self.state.library_query.selected_tags = tags;
+                self.state.requested_track_range = 0..0;
+                self.state.library_track_buffer.clear();
+                self.state.selected_album_id = None;
+                self.state.selected_artist_id = None;
+                let r = self.refresh_library_rows().await;
+                let r2 = self.refresh_album_rows().await;
+                let r3 = self.refresh_artist_rows().await;
+                let r4 = self.refresh_tags().await;
+                (r.and(r2).and(r3).and(r4), DirtyViews::library().with_tags())
+            }
             AppCommand::RefreshPeerStatus(peer_id) => (
                 self.refresh_peer_status(peer_id).await,
                 DirtyViews::replication()

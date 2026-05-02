@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+use tape_core::TagId;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LibraryGroupBy {
     #[default]
@@ -22,6 +25,7 @@ pub struct LibraryViewQuery {
     pub group_by: LibraryGroupBy,
     pub sort_attribute: TrackSortAttribute,
     pub sort_ascending: bool,
+    pub selected_tags: Option<HashSet<TagId>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

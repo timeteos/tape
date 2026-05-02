@@ -132,6 +132,7 @@ pub(crate) enum AppCommand {
         name: String,
         track_id: Option<TrackId>,
     },
+    SetSelectedTags(Option<std::collections::HashSet<TagId>>),
     RefreshPeerStatus(PeerId),
     RefreshAllPeerStatuses,
 }
@@ -540,6 +541,13 @@ impl AppShell {
             name: name.into(),
             track_id: Some(track_id.into()),
         })
+    }
+
+    pub fn set_selected_tags(
+        &self,
+        tags: Option<std::collections::HashSet<TagId>>,
+    ) -> Result<(), AppError> {
+        self.send(AppCommand::SetSelectedTags(tags))
     }
 
     pub fn refresh_peer_status(&self, peer_id: impl Into<PeerId>) -> Result<(), AppError> {

@@ -9,6 +9,7 @@ pub enum TrackFilter {
     HasTag(TagId),
     HasAnyTag(Vec<TagId>),
     HasAllTags(Vec<TagId>),
+    HasNoTags,
     Album(AlbumId),
     Artist(ArtistId),
     Text(String),
@@ -35,6 +36,10 @@ impl TrackFilter {
 
     pub fn has_all_tags(ids: Vec<TagId>) -> Self {
         Self::HasAllTags(ids)
+    }
+
+    pub fn has_no_tags() -> Self {
+        Self::HasNoTags
     }
 
     pub fn album(id: impl Into<AlbumId>) -> Self {
