@@ -37,7 +37,8 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 - elle expose déjà les commandes applicatives de première tranche pour connecter une bibliothèque existante : démarrer/arrêter la découverte et soumettre une clé de pairing ;
 - elle garde la découverte active dans une tâche contrôleur et transforme les événements `PeerFound` / `PeerLost` de `tape-replication` en `ReplicationViewModel` ;
 - elle publie `LibraryInfoViewModel` pour le header et le modal d'information : nom, rôle main-node, taille locale, chemin DB et chemin fichiers ;
-- le setup initial d'un nouvel appareil (via pairing) déclenche maintenant le téléchargement du fichier .db du pair source, suivi de l'ingestion dans le catalogue local, au lieu d'un échange d'opérations ;
+- le setup initial d'un nouvel appareil (via pairing) déclenche maintenant le téléchargement d'un snapshot SQLite du pair source, suivi de l'ingestion dans le catalogue local, au lieu d'un échange d'opérations ;
+- l'ingestion du snapshot se fait dans `tape-catalog` via `ATTACH DATABASE ... AS incoming_catalog` puis `INSERT ... SELECT` dans la connexion SQLite du catalogue local ; cette forme est requise sur Android, où l'ancienne copie ligne-par-ligne depuis une seconde connexion libsql échouait avec `SQLite failure: disk I/O error` malgré des fichiers DB valides ;
 - elle expose aussi les commandes applicatives prévues pour autoriser un nouveau device, synchroniser la metadata, télécharger des pistes distantes et rafraîchir l'état des pairs ;
 - le téléchargement de pistes et d'albums depuis le main node pairé est câblé : l'app vérifie la disponibilité du pair, marque les blobs `Downloading`, déclenche `ReplicationManager::download_tracks`, puis republie bibliothèque/tracklist/status ;
 - les commandes génériques `download_track`, `download_tracks` et `download_tracks_with_tag` avec un peer explicite restent des stubs côté contrôleur ;

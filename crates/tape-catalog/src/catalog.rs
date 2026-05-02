@@ -734,6 +734,13 @@ impl Catalog {
         let copy_result: Result<(), CatalogError> = async {
             let _guard = self.inner.mutation_lock.lock().await;
             let source_sql = sql_string_literal(source_path);
+            // Android/libsql returned "disk I/O error" when ingest opened the
+            // downloaded database through a second libsql connection and copied
+            // rows through Rust into the local catalog transaction. Keep the
+            // whole import inside the destination SQLite connection instead:
+            // attach the incoming snapshot and copy with INSERT ... SELECT.
+            // This also makes failures table-specific and avoids relying on
+            // cross-connection file access behavior on Android app storage.
             self.inner
                 .connection
                 .execute(&format!("ATTACH DATABASE {source_sql} AS incoming_catalog"), ())

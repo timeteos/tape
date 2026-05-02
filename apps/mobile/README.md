@@ -92,7 +92,8 @@ Native filesystem APIs:
 3. Kotlin resolves Android app-private paths:
    - database: `<context.filesDir>/tape/tape.db`
    - blobs/media: `<context.filesDir>/tape/files`
-   - cache/staging/artwork: `<context.cacheDir>/tape`
+   - artwork/cache root: `<context.cacheDir>/tape`
+   - database import staging: `<context.filesDir>/tape/database-imports`
 4. Kotlin calls JNI `nativeOpen(deviceId, dbPath, filesPath, cachePath)`.
 5. `crates/tape-mobile-bridge` builds the Android service bundle:
    - `PlaybackService` currently uses the Rust dummy backend until an Android audio backend exists.
@@ -104,6 +105,29 @@ The important boundary is that `tape-app` does not decide whether it is running 
 It receives `PlaybackService` and `AppStorage` implementations from the platform entrypoint.
 Android-specific code lives in the Android Expo module/JNI bridge, and desktop-specific code
 lives in the desktop binary entrypoint.
+
+#### Pairing database import on Android
+
+Initial pairing transfers a catalog database snapshot from the main node, then ingests it into
+Android's local catalog. The path is intentionally split into three steps:
+
+1. The main node exports a stable SQLite snapshot before streaming it. `tape-catalog` runs
+   `PRAGMA wal_checkpoint(TRUNCATE)`, copies the catalog DB to a temporary transfer file, fsyncs it,
+   and `tape-replication` streams that snapshot instead of the live DB file. This avoids sending a
+   main database file whose current contents still depend on WAL sidecar state.
+2. Android downloads and promotes the snapshot through `AndroidAppStorage`. The incoming and
+   import-ready files live under `<context.filesDir>/tape/database-imports`, next to the real catalog
+   DB, not under `cacheDir`. The promoted file is fsynced before libsql opens it.
+3. `tape-catalog::Catalog::ingest_database` attaches the downloaded snapshot to the existing local
+   catalog connection with `ATTACH DATABASE ... AS incoming_catalog` and copies rows using
+   `INSERT ... SELECT` statements inside one destination transaction.
+
+The third step is important. Android/libsql produced `SQLite failure: disk I/O error` when the app
+opened the downloaded DB through a second libsql connection and copied rows through Rust into the
+local catalog transaction. Both files were valid SQLite databases and device storage was available,
+but writes into `<context.filesDir>/tape/tape.db` failed during the cross-connection row copy. Keeping
+the import inside the destination SQLite connection fixed the failure and gives table-specific errors
+(`copy tracks failed`, `copy albums failed`, etc.) if a future import breaks.
 
 ---
 
