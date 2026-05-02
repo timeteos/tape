@@ -6,18 +6,6 @@ use lofty::prelude::TaggedFileExt;
 use lofty::read_from_path;
 use tape_core::BlobId;
 
-pub(crate) fn artwork_cache_dir_for_db(db_path: &Path) -> PathBuf {
-    let stem = db_path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .filter(|stem| !stem.is_empty())
-        .unwrap_or("catalog");
-    db_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join(format!("{stem}.artwork"))
-}
-
 pub(crate) fn resolve_track_artwork_path(
     track_blob_id: &BlobId,
     audio_path: &Path,

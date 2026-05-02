@@ -150,11 +150,11 @@ impl AppController {
 
         let catalog = self.catalog.clone();
         let replication = self.replication.clone();
-        let files_path = self.files_path.clone();
+        let blob_root = self.storage.blob_root();
         let events = self.replication_events_tx.clone();
         tokio::spawn(async move {
             let result = replication
-                .download_track_artwork(&catalog, &peer, missing_artwork_track_ids, &files_path)
+                .download_track_artwork(&catalog, &peer, missing_artwork_track_ids, &blob_root)
                 .await;
 
             let _ = events
@@ -576,9 +576,21 @@ impl AppController {
                     Some("Downloading library database...".to_owned());
                 self.state.replication.last_error = None;
 
-                // Fetch the peer's database file to a temporary location,
-                // then ingest it into our (empty) catalog.
-                let temp_path = self.catalog.db_path().with_extension("incoming.db");
+                // Fetch the peer's database file through app storage staging,
+                // then ingest a stable import-ready copy into our empty catalog.
+                let temp_path = match self.storage.incoming_database_download_path().await {
+                    Ok(path) => path,
+                    Err(error) => {
+                        eprintln!(
+                            "[tape-app] database staging setup failed for peer {}: {}",
+                            peer.node_id.0, error.message
+                        );
+                        self.mark_peer_error(&peer, &error.message);
+                        self.fail_connect_library(error.message.clone());
+                        self.state.last_error = Some(error.message);
+                        return DirtyViews::replication().with_status();
+                    }
+                };
                 match self
                     .replication
                     .fetch_database(&peer, &temp_path, |_received, _total| {})
@@ -603,17 +615,60 @@ impl AppController {
 
                         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
-                        if let Err(error) = self.catalog.ingest_database(&temp_path).await {
-                            let message = format!("failed to ingest database: {error}");
+                        let import = match self
+                            .storage
+                            .promote_incoming_database_for_import(temp_path.clone())
+                            .await
+                        {
+                            Ok(import) => import,
+                            Err(error) => {
+                                eprintln!(
+                                    "[tape-app] database staging promotion failed: {}",
+                                    error.message
+                                );
+                                self.mark_peer_error(&peer, &error.message);
+                                self.fail_connect_library(error.message.clone());
+                                self.state.last_error = Some(error.message);
+                                let _ = self
+                                    .storage
+                                    .cleanup_temporary_database_artifacts(vec![temp_path])
+                                    .await;
+                                return DirtyViews::replication().with_status();
+                            }
+                        };
+
+                        if let Some(metadata) = &import.metadata {
+                            eprintln!(
+                                "[tape-app] import-ready database metadata len={} readonly={}",
+                                metadata.len, metadata.readonly
+                            );
+                        }
+
+                        if let Err(error) = self.catalog.ingest_database(&import.import_path).await
+                        {
+                            let message = format!(
+                                "failed to ingest database: {error}; {}",
+                                import.describe()
+                            );
                             eprintln!("[tape-app] {message}");
                             self.mark_peer_error(&peer, &message);
                             self.fail_connect_library(message.clone());
                             self.state.last_error = Some(message);
-                            let _ = tokio::fs::remove_file(&temp_path).await;
+                            eprintln!(
+                                "[tape-app] preserving failed database import artifacts incoming={} import={}",
+                                import.incoming_path.display(),
+                                import.import_path.display()
+                            );
                             return DirtyViews::replication().with_status();
                         }
 
-                        let _ = tokio::fs::remove_file(&temp_path).await;
+                        let _ = self
+                            .storage
+                            .cleanup_temporary_database_artifacts(vec![
+                                import.incoming_path,
+                                import.import_path,
+                            ])
+                            .await;
 
                         let now = unix_time_ms();
                         if let Err(error) = self
@@ -697,7 +752,10 @@ impl AppController {
                             "[tape-app] database fetch failed for peer {} at {}: {}",
                             peer.node_id.0, peer.replication_address, error.message
                         );
-                        let _ = tokio::fs::remove_file(&temp_path).await;
+                        let _ = self
+                            .storage
+                            .cleanup_temporary_database_artifacts(vec![temp_path])
+                            .await;
                         self.mark_peer_error(&peer, &error.message);
                         self.fail_connect_library(error.message.clone());
                         self.state.last_error = Some(error.message);

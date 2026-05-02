@@ -441,7 +441,8 @@ impl AppController {
 
         let audio_path = self.local_track_path(track).await?;
         Ok(audio_path.and_then(|path| {
-            resolve_track_artwork_path(&track.blob_id, &path, &self.artwork_cache_dir)
+            let artwork_cache_dir = self.storage.artwork_cache_dir();
+            resolve_track_artwork_path(&track.blob_id, &path, &artwork_cache_dir)
         }))
     }
 

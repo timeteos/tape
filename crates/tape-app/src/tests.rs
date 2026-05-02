@@ -19,7 +19,7 @@ use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{mpsc, watch};
 
 use crate::app_shell::{AppCommand, AppShellInner};
-use crate::components::RustBlobTransferService;
+use crate::components::{NativeAppStorage, RustBlobTransferService};
 use crate::controller::{
     AppController, DirtyViews, LIBRARY_TRACK_BUFFER_LEN, LIBRARY_TRACK_PUBLISH_LEN, TrackKey,
     TrackMetadata, build_track_lookup, build_tracklist_from_view, find_sidecar_artwork_path,
@@ -63,9 +63,15 @@ impl TestControllerHarness {
             DummyAudioBackend::default(),
         ));
         let replication = Arc::new(ReplicationManager::new());
+        let storage = Arc::new(NativeAppStorage::new(
+            db_path.clone(),
+            tempdir.path().join("files"),
+            artwork_cache_dir,
+        ));
         let blob_transfer = Arc::new(RustBlobTransferService::new(
             catalog.clone(),
             replication.clone(),
+            storage.clone(),
         ));
         let playback_events = playback.subscribe_events();
         let (_commands_tx, commands_rx) = mpsc::unbounded_channel();
@@ -86,6 +92,7 @@ impl TestControllerHarness {
                 playback,
                 blob_transfer,
                 replication,
+                storage,
                 playback_events,
                 commands_rx,
                 player_view_tx,
@@ -97,9 +104,6 @@ impl TestControllerHarness {
                 replication_view_tx,
                 library_info_view_tx,
                 "Test Library".to_owned(),
-                tempdir.path().join("test.db"),
-                tempdir.path().join("files"),
-                artwork_cache_dir,
             ))
             .unwrap();
 

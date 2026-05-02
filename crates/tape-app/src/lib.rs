@@ -5,10 +5,11 @@ mod error;
 mod library;
 mod view_models;
 
-pub use app_shell::{AppShell, AppShellConfig};
+pub use app_shell::{AppShell, AppShellConfig, AppShellServices};
 pub use components::{
-    AppFuture, BlobDownloadRequest, BlobTransferService, PlaybackEventStream, PlaybackService,
-    RustBlobTransferService,
+    AppFuture, AppStorage, BlobDownloadRequest, BlobTransferService, ImportReadyDatabase,
+    NativeAppStorage, PlaybackEventStream, PlaybackService, RustBlobTransferService,
+    StorageFileMetadata,
 };
 pub use error::AppError;
 pub use library::{

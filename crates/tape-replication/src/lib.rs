@@ -418,6 +418,12 @@ impl TcpJsonTransport {
         }
 
         file.flush().await.map_err(io_error)?;
+        file.sync_all().await.map_err(|error| {
+            ReplicationError::new(format!(
+                "replication io error syncing downloaded database {}: {error}",
+                destination.display()
+            ))
+        })?;
         drop(file);
         Ok(total_bytes)
     }
@@ -562,6 +568,10 @@ impl ReplicationService {
             }
 
             let response = match serde_json::from_str::<ReplicationRequest>(line.trim_end()) {
+                Ok(ReplicationRequest::FetchDatabase) => {
+                    self.write_database_snapshot(&mut write_half).await?;
+                    return Ok(());
+                }
                 Ok(request) => self.handle_request(request).await,
                 Err(error) => ReplicationResponse::Error {
                     message: format!("invalid request: {error}"),
@@ -576,17 +586,48 @@ impl ReplicationService {
                 .map_err(io_error)?;
             write_half.write_all(b"\n").await.map_err(io_error)?;
             write_half.flush().await.map_err(io_error)?;
-
-            if let ReplicationResponse::DatabaseHeader { size_bytes: _ } = &response {
-                let db_path = self.catalog.db_path().to_owned();
-                let mut file = tokio::fs::File::open(&db_path).await.map_err(io_error)?;
-                tokio::io::copy(&mut file, &mut write_half)
-                    .await
-                    .map_err(io_error)?;
-                write_half.flush().await.map_err(io_error)?;
-                return Ok(());
-            }
         }
+    }
+
+    async fn write_database_snapshot(
+        &self,
+        write_half: &mut OwnedWriteHalf,
+    ) -> Result<(), ReplicationError> {
+        let db_path = self.catalog.db_path().to_owned();
+        let snapshot_path = transfer_snapshot_path(&db_path)?;
+        let snapshot = match self
+            .catalog
+            .export_database_snapshot(&snapshot_path)
+            .await
+            .map_err(|error| ReplicationError::new(error.to_string()))
+        {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&snapshot_path).await;
+                return Err(error);
+            }
+        };
+        let response = ReplicationResponse::DatabaseHeader {
+            size_bytes: snapshot.size_bytes,
+        };
+        let encoded = serde_json::to_string(&response)
+            .map_err(|error| ReplicationError::new(format!("serde error: {error}")))?;
+        write_half
+            .write_all(encoded.as_bytes())
+            .await
+            .map_err(io_error)?;
+        write_half.write_all(b"\n").await.map_err(io_error)?;
+        write_half.flush().await.map_err(io_error)?;
+
+        let mut file = tokio::fs::File::open(&snapshot.path)
+            .await
+            .map_err(io_error)?;
+        tokio::io::copy(&mut file, write_half)
+            .await
+            .map_err(io_error)?;
+        write_half.flush().await.map_err(io_error)?;
+        let _ = tokio::fs::remove_file(&snapshot.path).await;
+        Ok(())
     }
 
     async fn handle_request(&self, request: ReplicationRequest) -> ReplicationResponse {
@@ -681,13 +722,9 @@ impl ReplicationService {
                 let payload = read_track_artwork_payload(&self.catalog, &request.track_id).await?;
                 Ok(ReplicationResponse::Blob(payload))
             }
-            ReplicationRequest::FetchDatabase => {
-                let db_path = self.catalog.db_path();
-                let metadata = tokio::fs::metadata(db_path).await.map_err(io_error)?;
-                Ok(ReplicationResponse::DatabaseHeader {
-                    size_bytes: metadata.len(),
-                })
-            }
+            ReplicationRequest::FetchDatabase => Err(ReplicationError::new(
+                "database fetch must be handled by the streaming path",
+            )),
         }
     }
 
@@ -711,6 +748,19 @@ impl ReplicationService {
         )
         .await
     }
+}
+
+fn transfer_snapshot_path(db_path: &Path) -> Result<std::path::PathBuf, ReplicationError> {
+    let parent = db_path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = db_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("catalog.db");
+    let suffix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| ReplicationError::new(format!("system clock before unix epoch: {error}")))?
+        .as_nanos();
+    Ok(parent.join(format!("{file_name}.transfer-{suffix}.db")))
 }
 
 async fn write_peer_state(

@@ -8,7 +8,6 @@ mod state;
 mod tracklist;
 mod util;
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,13 +22,12 @@ use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
 use crate::app_shell::AppCommand;
-use crate::components::{BlobTransferService, PlaybackService};
+use crate::components::{AppStorage, BlobTransferService, PlaybackService};
 use crate::{
     AppError, LibraryInfoViewModel, LibraryViewModel, PlayerViewModel, ReplicationViewModel,
     SearchBarViewModel, StatusViewModel, TagsViewModel, TracklistViewModel,
 };
 
-pub(crate) use artwork::artwork_cache_dir_for_db;
 #[cfg(test)]
 pub(crate) use artwork::find_sidecar_artwork_path;
 pub(crate) use state::{DirtyViews, ProjectionState, TrackMetadata};
@@ -44,6 +42,7 @@ pub(crate) struct AppController {
     pub(crate) catalog: Arc<Catalog>,
     pub(crate) playback: Arc<dyn PlaybackService>,
     pub(crate) blob_transfer: Arc<dyn BlobTransferService>,
+    pub(crate) storage: Arc<dyn AppStorage>,
     pub(crate) replication: Arc<ReplicationManager>,
     pub(crate) playback_events: broadcast::Receiver<PlaybackEvent>,
     pub(crate) commands: mpsc::UnboundedReceiver<AppCommand>,
@@ -58,9 +57,6 @@ pub(crate) struct AppController {
     pub(crate) replication_view: watch::Sender<ReplicationViewModel>,
     pub(crate) library_info_view: watch::Sender<LibraryInfoViewModel>,
     pub(crate) library_name: String,
-    pub(crate) db_path: PathBuf,
-    pub(crate) files_path: PathBuf,
-    pub(crate) artwork_cache_dir: PathBuf,
     pub(crate) state: ProjectionState,
     pub(crate) last_player_view: Option<PlayerViewModel>,
     pub(crate) last_library_view: LibraryViewModel,
@@ -94,6 +90,7 @@ impl AppController {
         playback: Arc<dyn PlaybackService>,
         blob_transfer: Arc<dyn BlobTransferService>,
         replication: Arc<ReplicationManager>,
+        storage: Arc<dyn AppStorage>,
         playback_events: broadcast::Receiver<PlaybackEvent>,
         commands: mpsc::UnboundedReceiver<AppCommand>,
         player_view: watch::Sender<Option<PlayerViewModel>>,
@@ -105,9 +102,6 @@ impl AppController {
         replication_view: watch::Sender<ReplicationViewModel>,
         library_info_view: watch::Sender<LibraryInfoViewModel>,
         library_name: String,
-        db_path: PathBuf,
-        files_path: PathBuf,
-        artwork_cache_dir: PathBuf,
     ) -> Result<Self, AppError> {
         let (replication_events_tx, replication_events) = mpsc::unbounded_channel();
         let replication_server = replication
@@ -117,6 +111,7 @@ impl AppController {
             catalog,
             playback,
             blob_transfer,
+            storage,
             replication,
             playback_events,
             commands,
@@ -131,9 +126,6 @@ impl AppController {
             replication_view,
             library_info_view,
             library_name,
-            db_path,
-            files_path,
-            artwork_cache_dir,
             state: ProjectionState::new(),
             last_player_view: None,
             last_library_view: LibraryViewModel::default(),

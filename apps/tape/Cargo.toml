@@ -7,4 +7,5 @@ version.workspace = true
 clap.workspace = true
 directories.workspace = true
 tape-app = { path = "../../crates/tape-app" }
+tape-playback = { path = "../../crates/tape-playback" }
 tape-ui = { path = "../../crates/tape-ui" }

@@ -234,3 +234,43 @@ If time permits, add or outline tests for:
 - cleanup behavior
 - fake storage implementation in controller-level tests
 - future Android-specific staging promotion flow
+
+---
+
+## Implemented design note
+
+The storage abstraction boundary is app-owned filesystem policy, not transport. `AppStorage`
+in `crates/tape-app/src/components.rs` exposes the persistent catalog database path, the
+persistent blob/media root, the artwork cache root, replicated-database staging paths,
+promotion from an incoming download to an import-ready database file, temporary cleanup, and
+lightweight file metadata. It intentionally stays small and path/lifecycle oriented rather
+than becoming a general virtual filesystem.
+
+`tape-app` owns this abstraction because these decisions depend on application storage
+layout and platform-native filesystem behavior. `tape-replication` remains responsible for
+network protocol operations such as pairing, fetching a database into a caller-provided
+path, and downloading blobs into a caller-provided root. The low-level replication crate
+does not choose app roots or staging lifecycles.
+
+This is not part of Expo or JS because Android, iOS, Linux, and macOS need the same Rust-side
+contract even when their native path providers differ. Expo or platform bridge code may pass
+configured roots into a Rust/native storage implementation, but the controller and replication
+bootstrap path should not depend on JS runtime filesystem APIs.
+
+`BlobTransferService` remains separate from storage because it is a transfer/network
+concern. The implemented relationship is dependency-based: `RustBlobTransferService`
+depends on `AppStorage` only to resolve the platform-safe blob root before invoking
+`tape-replication`. The controller also owns the same storage service for database bootstrap
+and artwork roots. This makes the relationship explicit without merging unrelated transfer
+and storage responsibilities.
+
+The desktop implementation is `NativeAppStorage`, initialized from the existing catalog DB
+path, files/blob path, and artwork cache path. It centralizes staging under a `.tape-staging`
+directory next to the catalog DB by default, creates a fresh incoming database path, promotes
+that incoming file to a stable import-ready copy, and cleans up both artifacts after ingest.
+
+Android uses a separate `AndroidAppStorage` implementation in `crates/tape-mobile-bridge`.
+The Kotlin bridge resolves Android app-private roots from `Context` and passes files/cache
+paths over JNI. `AndroidAppStorage` keeps persistent database/blob files under the files
+root, while artwork and replicated-database staging live under the Android cache root. iOS
+can add its own bridge-local implementation later while preserving the same controller flow.

@@ -257,8 +257,8 @@ impl AppController {
             library_name: self.library_name.clone(),
             is_main_node: self.state.is_main_node,
             local_storage_bytes: self.state.library_local_storage_bytes,
-            database_path: self.db_path.clone(),
-            files_path: self.files_path.clone(),
+            database_path: self.storage.catalog_db_path(),
+            files_path: self.storage.blob_root(),
         }
     }
 

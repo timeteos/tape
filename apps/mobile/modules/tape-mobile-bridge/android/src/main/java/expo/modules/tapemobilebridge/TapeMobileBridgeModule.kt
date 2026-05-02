@@ -75,19 +75,23 @@ class TapeMobileBridgeModule : Module() {
             ?: throw IllegalStateException("React context is not available")
         val baseDir = File(context.filesDir, "tape")
         val filesDir = File(baseDir, "files")
+        val cacheDir = File(context.cacheDir, "tape")
         if (!filesDir.exists() && !filesDir.mkdirs()) {
             throw IllegalStateException("Could not create Tape files directory: ${filesDir.absolutePath}")
+        }
+        if (!cacheDir.exists() && !cacheDir.mkdirs()) {
+            throw IllegalStateException("Could not create Tape cache directory: ${cacheDir.absolutePath}")
         }
 
         val androidId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
         val deviceId = "android-${androidId ?: "unknown"}"
         val dbPath = File(baseDir, "tape.db").absolutePath
 
-        nativeOpen(deviceId, dbPath, filesDir.absolutePath)
+        nativeOpen(deviceId, dbPath, filesDir.absolutePath, cacheDir.absolutePath)
         isOpen = true
     }
 
-    private external fun nativeOpen(deviceId: String, dbPath: String, filesPath: String)
+    private external fun nativeOpen(deviceId: String, dbPath: String, filesPath: String, cachePath: String)
     private external fun nativeGetSnapshot(): String
     private external fun nativeSetSearchQuery(query: String)
     private external fun nativeSetLibraryGroupBy(groupBy: String)

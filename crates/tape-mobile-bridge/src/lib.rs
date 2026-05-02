@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod dto;
+pub mod storage;
 
 #[cfg(target_os = "android")]
 mod android;
@@ -8,7 +9,8 @@ use std::num::TryFromIntError;
 
 pub use commands::MobileBridge;
 pub use dto::AppDto;
-use tape_app::{AppError, AppShell, AppShellConfig};
+pub use storage::AndroidAppStorage;
+use tape_app::{AppError, AppShell, AppShellConfig, AppShellServices};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MobileBridgeError {
@@ -49,6 +51,24 @@ impl From<TryFromIntError> for MobileBridgeError {
 
 pub type MobileBridgeResult<T> = Result<T, MobileBridgeError>;
 
-pub fn open_app_shell(config: AppShellConfig) -> MobileBridgeResult<MobileBridge> {
-    Ok(MobileBridge::new(AppShell::open(config)?))
+pub fn open_android_app_shell(
+    config: AppShellConfig,
+    cache_root: impl Into<std::path::PathBuf>,
+) -> MobileBridgeResult<MobileBridge> {
+    let cache_root = cache_root.into();
+    Ok(MobileBridge::new(AppShell::open(
+        config.clone(),
+        |catalog| {
+            let playback = std::sync::Arc::new(tape_playback::PlaybackService::with_backend(
+                catalog,
+                tape_playback::DummyAudioBackend::default(),
+            ));
+            let storage = std::sync::Arc::new(AndroidAppStorage::new(
+                config.db_path.clone(),
+                config.files_path.clone(),
+                cache_root,
+            ));
+            Ok(AppShellServices::new(playback, storage))
+        },
+    )?))
 }

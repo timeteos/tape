@@ -75,12 +75,35 @@ Thin Expo module around `crates/tape-mobile-bridge`.
 On Android it:
 - compiles the Rust crate as `libtape_mobile_bridge.so` for Android ABIs;
 - loads the shared library from Kotlin;
-- opens the `tape-app` `AppShell` with app-private storage paths;
+- opens the `tape-app` `AppShell` with Android-provided services and app-private storage paths;
 - exposes snapshot and command methods to React Native.
 
 The React Native UI calls this through `src/tape/client.ts`.
 
 iOS is currently an explicit stub and still needs a native Rust build/link path.
+
+#### Android startup path
+
+The Android app starts the Rust app lazily from the Expo native module, not from React
+Native filesystem APIs:
+
+1. React Native calls a method on `tape-mobile-bridge` through `src/tape/client.ts`.
+2. `TapeMobileBridgeModule.ensureOpen()` runs in Kotlin before the native command.
+3. Kotlin resolves Android app-private paths:
+   - database: `<context.filesDir>/tape/tape.db`
+   - blobs/media: `<context.filesDir>/tape/files`
+   - cache/staging/artwork: `<context.cacheDir>/tape`
+4. Kotlin calls JNI `nativeOpen(deviceId, dbPath, filesPath, cachePath)`.
+5. `crates/tape-mobile-bridge` builds the Android service bundle:
+   - `PlaybackService` currently uses the Rust dummy backend until an Android audio backend exists.
+   - `AndroidAppStorage` receives Android app-private files/cache paths from Kotlin.
+6. The bridge calls `tape_app::AppShell::open(config, build_services)` and stores the resulting
+   `MobileBridge` in a process-global slot.
+
+The important boundary is that `tape-app` does not decide whether it is running on Android.
+It receives `PlaybackService` and `AppStorage` implementations from the platform entrypoint.
+Android-specific code lives in the Android Expo module/JNI bridge, and desktop-specific code
+lives in the desktop binary entrypoint.
 
 ---
 

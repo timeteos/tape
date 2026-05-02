@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use libsql::{Builder, Connection, params, params_from_iter};
@@ -24,6 +24,12 @@ use crate::{CatalogError, migration, query_sql};
 #[derive(Clone)]
 pub struct Catalog {
     pub(crate) inner: Arc<CatalogInner>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseSnapshot {
+    pub path: PathBuf,
+    pub size_bytes: u64,
 }
 
 pub(crate) struct CatalogInner {
@@ -75,6 +81,60 @@ impl Catalog {
 
     pub fn db_path(&self) -> &std::path::Path {
         &self.inner.db_path
+    }
+
+    pub async fn export_database_snapshot(
+        &self,
+        destination: &Path,
+    ) -> Result<DatabaseSnapshot, CatalogError> {
+        create_parent_dir(destination)?;
+
+        let _guard = self.inner.mutation_lock.lock().await;
+        let _ = std::fs::remove_file(destination);
+        let mut checkpoint_rows = self
+            .inner
+            .connection
+            .query("PRAGMA wal_checkpoint(TRUNCATE)", ())
+            .await?;
+        while checkpoint_rows.next().await?.is_some() {}
+        std::fs::copy(&self.inner.db_path, destination).map_err(|error| {
+            CatalogError::Database(format!(
+                "failed to copy catalog database snapshot from {} to {}: {error}",
+                self.inner.db_path.display(),
+                destination.display()
+            ))
+        })?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .open(destination)
+            .map_err(|error| {
+                CatalogError::Database(format!(
+                    "failed to open catalog database snapshot {} for sync: {error}",
+                    destination.display()
+                ))
+            })?;
+        file.sync_all().map_err(|error| {
+            CatalogError::Database(format!(
+                "failed to sync catalog database snapshot {}: {error}",
+                destination.display()
+            ))
+        })?;
+        let metadata = file.metadata().map_err(|error| {
+            CatalogError::Database(format!(
+                "failed to stat catalog database snapshot {}: {error}",
+                destination.display()
+            ))
+        })?;
+        eprintln!(
+            "[tape-catalog] exported database snapshot source={} destination={} len={}",
+            self.inner.db_path.display(),
+            destination.display(),
+            metadata.len()
+        );
+        Ok(DatabaseSnapshot {
+            path: destination.to_owned(),
+            size_bytes: metadata.len(),
+        })
     }
 
     pub async fn library_info(&self) -> Result<LibraryInfo, CatalogError> {
@@ -671,184 +731,160 @@ impl Catalog {
             metadata.permissions().readonly()
         );
 
-        let source_db = Builder::new_local(source_path)
-            .build()
+        let copy_result: Result<(), CatalogError> = async {
+            let _guard = self.inner.mutation_lock.lock().await;
+            let source_sql = sql_string_literal(source_path);
+            self.inner
+                .connection
+                .execute(&format!("ATTACH DATABASE {source_sql} AS incoming_catalog"), ())
+                .await
+                .map_err(|error| {
+                    CatalogError::Database(format!(
+                        "attach incoming database {} failed: {error}",
+                        source_path.display()
+                    ))
+                })?;
+
+            let tx = self.inner.connection.transaction().await?;
+            let now = now_ms()?;
+
+            tx.execute(
+                r#"
+                INSERT OR REPLACE INTO library_info (
+                    id, library_id, library_name, main_node_id, created_at_ms, updated_at_ms
+                )
+                SELECT 1, library_id, library_name, main_node_id, created_at_ms, updated_at_ms
+                FROM incoming_catalog.library_info
+                WHERE id = 1
+                "#,
+                (),
+            )
+            .await
+            .map_err(|error| CatalogError::Database(format!("copy library_info failed: {error}")))?;
+
+            tx.execute(
+                r#"
+                INSERT OR REPLACE INTO devices (
+                    device_id, node_id, display_name, added_at_ms, updated_at_ms
+                )
+                SELECT device_id, node_id, display_name, added_at_ms, updated_at_ms
+                FROM incoming_catalog.devices
+                "#,
+                (),
+            )
+            .await
+            .map_err(|error| CatalogError::Database(format!("copy devices failed: {error}")))?;
+
+            tx.execute(
+                r#"
+                INSERT OR REPLACE INTO devices (device_id, node_id, display_name, added_at_ms, updated_at_ms)
+                SELECT device_id, node_id, device_name, ?1, ?1 FROM incoming_catalog.local_device WHERE id = 1
+                "#,
+                params![now],
+            )
             .await
             .map_err(|error| {
-                CatalogError::Database(format!(
-                    "failed to open incoming database {}: {error}",
-                    source_path.display()
-                ))
+                CatalogError::Database(format!("copy source local_device into devices failed: {error}"))
             })?;
-        let source = source_db.connect().map_err(|error| {
+
+            tx.execute(
+                r#"
+                INSERT OR REPLACE INTO artists (id, name, sort_name, created_at_ms, updated_at_ms)
+                SELECT id, name, sort_name, ?1, ?1 FROM incoming_catalog.artists
+                "#,
+                params![now],
+            )
+            .await
+            .map_err(|error| CatalogError::Database(format!("copy artists failed: {error}")))?;
+
+            tx.execute(
+                r#"
+                INSERT OR REPLACE INTO albums (
+                    id, title, artist_id, year, cover_art_blob_id, created_at_ms, updated_at_ms
+                )
+                SELECT id, title, artist_id, year, cover_art_blob_id, ?1, ?1
+                FROM incoming_catalog.albums
+                "#,
+                params![now],
+            )
+            .await
+            .map_err(|error| CatalogError::Database(format!("copy albums failed: {error}")))?;
+
+            tx.execute(
+                r#"
+                INSERT OR REPLACE INTO tags (
+                    id, name, sort_by, last_used, created_at_ms, updated_at_ms
+                )
+                SELECT id, name, sort_by, last_used, ?1, ?1 FROM incoming_catalog.tags
+                "#,
+                params![now],
+            )
+            .await
+            .map_err(|error| CatalogError::Database(format!("copy tags failed: {error}")))?;
+
+            tx.execute(
+                r#"
+                INSERT OR REPLACE INTO tracks (
+                    id, blob_id, file_path, title, artist_id, artist_name, album_id,
+                    album_title, track_number, disc_number, duration_seconds, release_year,
+                    cover_art_blob_id, source_kind, source_payload, listen_count,
+                    listening_seconds, created_at_ms, updated_at_ms
+                )
+                SELECT
+                    id, blob_id, file_path, title, artist_id, artist_name, album_id,
+                    album_title, track_number, disc_number, duration_seconds, release_year,
+                    cover_art_blob_id, source_kind, source_payload, listen_count,
+                    listening_seconds, ?1, ?1
+                FROM incoming_catalog.tracks
+                "#,
+                params![now],
+            )
+            .await
+            .map_err(|error| CatalogError::Database(format!("copy tracks failed: {error}")))?;
+
+            tx.execute(
+                r#"
+                INSERT OR IGNORE INTO track_tags (track_id, tag_id, created_at_ms)
+                SELECT track_id, tag_id, ?1 FROM incoming_catalog.track_tags
+                "#,
+                params![now],
+            )
+            .await
+            .map_err(|error| CatalogError::Database(format!("copy track_tags failed: {error}")))?;
+
+            tx.commit().await?;
+            self.inner
+                .connection
+                .execute("DETACH DATABASE incoming_catalog", ())
+                .await
+                .map_err(|error| {
+                    CatalogError::Database(format!("detach incoming database failed: {error}"))
+                })?;
+            Ok(())
+        }
+        .await;
+
+        if copy_result.is_err() {
+            let _ = self
+                .inner
+                .connection
+                .execute("DETACH DATABASE incoming_catalog", ())
+                .await;
+        }
+
+        copy_result.map_err(|error| {
             CatalogError::Database(format!(
-                "failed to connect incoming database {}: {error}",
-                source_path.display()
+                "failed while copying incoming database rows from {} into {}: {error}",
+                source_path.display(),
+                self.inner.db_path.display()
             ))
-        })?;
-
-        let _guard = self.inner.mutation_lock.lock().await;
-        let tx = self.inner.connection.transaction().await?;
-        let now = now_ms()?;
-
-        // -- library_info --
-        {
-            let mut rows = source
-                .query(
-                    "SELECT library_id, library_name, main_node_id, created_at_ms, updated_at_ms FROM library_info WHERE id = 1",
-                    (),
-                )
-                .await?;
-            if let Some(row) = rows.next().await? {
-                let library_id: String = row.get(0)?;
-                let library_name: String = row.get(1)?;
-                let main_node_id: String = row.get(2)?;
-                let created_at_ms: i64 = row.get(3)?;
-                let updated_at_ms: i64 = row.get(4)?;
-                tx.execute(
-                    "INSERT OR REPLACE INTO library_info (id, library_id, library_name, main_node_id, created_at_ms, updated_at_ms) VALUES (1, ?1, ?2, ?3, ?4, ?5)",
-                    params![library_id, library_name, main_node_id, created_at_ms, updated_at_ms],
-                )
-                .await?;
-            }
-        }
-
-        // -- devices --
-        {
-            let mut rows = source
-                .query(
-                    "SELECT device_id, node_id, display_name, added_at_ms, updated_at_ms FROM devices",
-                    (),
-                )
-                .await?;
-            while let Some(row) = rows.next().await? {
-                let device_id: String = row.get(0)?;
-                let node_id: String = row.get(1)?;
-                let display_name: String = row.get(2)?;
-                let added_at_ms: i64 = row.get(3)?;
-                let updated_at_ms: i64 = row.get(4)?;
-                tx.execute(
-                    "INSERT OR REPLACE INTO devices (device_id, node_id, display_name, added_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![device_id, node_id, display_name, added_at_ms, updated_at_ms],
-                )
-                .await?;
-            }
-        }
-
-        tx.execute(
-            r#"
-            INSERT OR REPLACE INTO devices (device_id, node_id, display_name, added_at_ms, updated_at_ms)
-            SELECT device_id, node_id, device_name, ?1, ?1 FROM local_device WHERE id = 1
-            "#,
-            params![now],
-        )
-        .await?;
-
-        // -- artists --
-        {
-            let mut rows = source
-                .query("SELECT id, name, sort_name FROM artists", ())
-                .await?;
-            while let Some(row) = rows.next().await? {
-                let id: String = row.get(0)?;
-                let name: String = row.get(1)?;
-                let sort_name: String = row.get(2)?;
-                tx.execute(
-                    "INSERT OR REPLACE INTO artists (id, name, sort_name, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    libsql::params![id, name, sort_name, now, now],
-                ).await?;
-            }
-        }
-
-        // -- albums --
-        {
-            let mut rows = source
-                .query(
-                    "SELECT id, title, artist_id, year, cover_art_blob_id FROM albums",
-                    (),
-                )
-                .await?;
-            while let Some(row) = rows.next().await? {
-                let id: String = row.get(0)?;
-                let title: String = row.get(1)?;
-                let artist_id: Option<String> = row.get(2)?;
-                let year: Option<i32> = row.get(3)?;
-                let cover_art: Option<String> = row.get(4)?;
-                tx.execute(
-                    "INSERT OR REPLACE INTO albums (id, title, artist_id, year, cover_art_blob_id, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    libsql::params![id, title, artist_id, year, cover_art, now, now],
-                ).await?;
-            }
-        }
-
-        // -- tags --
-        {
-            let mut rows = source
-                .query("SELECT id, name, sort_by, last_used FROM tags", ())
-                .await?;
-            while let Some(row) = rows.next().await? {
-                let id: String = row.get(0)?;
-                let name: String = row.get(1)?;
-                let sort_by: String = row.get(2)?;
-                let last_used: i64 = row.get(3)?;
-                tx.execute(
-                    "INSERT OR REPLACE INTO tags (id, name, sort_by, last_used, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    libsql::params![id, name, sort_by, last_used, now, now],
-                ).await?;
-            }
-        }
-
-        // -- tracks --
-        {
-            let mut rows = source
-                .query(
-                    "SELECT id, blob_id, file_path, title, artist_id, artist_name, album_id, album_title, track_number, disc_number, duration_seconds, release_year, cover_art_blob_id, source_kind, source_payload, listen_count, listening_seconds FROM tracks",
-                    (),
-                )
-                .await?;
-            while let Some(row) = rows.next().await? {
-                let id: String = row.get(0)?;
-                let blob_id: Option<String> = row.get(1)?;
-                let file_path: Option<String> = row.get(2)?;
-                let title: String = row.get(3)?;
-                let artist_id: Option<String> = row.get(4)?;
-                let artist_name: String = row.get(5)?;
-                let album_id: Option<String> = row.get(6)?;
-                let album_title: Option<String> = row.get(7)?;
-                let track_number: Option<i64> = row.get(8)?;
-                let disc_number: Option<i64> = row.get(9)?;
-                let duration_seconds: Option<i64> = row.get(10)?;
-                let release_year: Option<i32> = row.get(11)?;
-                let cover_art: Option<String> = row.get(12)?;
-                let source_kind: String = row.get(13)?;
-                let source_payload: Option<String> = row.get(14)?;
-                let listen_count: i64 = row.get(15)?;
-                let listening_seconds: i64 = row.get(16)?;
-                tx.execute(
-                    "INSERT OR REPLACE INTO tracks (id, blob_id, file_path, title, artist_id, artist_name, album_id, album_title, track_number, disc_number, duration_seconds, release_year, cover_art_blob_id, source_kind, source_payload, listen_count, listening_seconds, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
-                    libsql::params![id, blob_id, file_path, title, artist_id, artist_name, album_id, album_title, track_number, disc_number, duration_seconds, release_year, cover_art, source_kind, source_payload, listen_count, listening_seconds, now, now],
-                ).await?;
-            }
-        }
-
-        // -- track_tags --
-        {
-            let mut rows = source
-                .query("SELECT track_id, tag_id FROM track_tags", ())
-                .await?;
-            while let Some(row) = rows.next().await? {
-                let track_id: String = row.get(0)?;
-                let tag_id: String = row.get(1)?;
-                tx.execute(
-                    "INSERT OR IGNORE INTO track_tags (track_id, tag_id, created_at_ms) VALUES (?1, ?2, ?3)",
-                    libsql::params![track_id, tag_id, now],
-                ).await?;
-            }
-        }
-
-        tx.commit().await?;
-        Ok(())
+        })
     }
+}
+
+fn sql_string_literal(path: &std::path::Path) -> String {
+    let escaped = path.to_string_lossy().replace('\'', "''");
+    format!("'{escaped}'")
 }
 
 async fn ensure_catalog_identity(

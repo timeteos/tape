@@ -1,4 +1,4 @@
-use tape_app::{AppShell, AppShellConfig, LibraryGroupBy};
+use tape_app::{AppShell, LibraryGroupBy};
 
 use crate::{MobileBridgeResult, dto::AppDto};
 
@@ -9,10 +9,6 @@ pub struct MobileBridge {
 impl MobileBridge {
     pub fn new(shell: AppShell) -> Self {
         Self { shell }
-    }
-
-    pub fn open(config: AppShellConfig) -> MobileBridgeResult<Self> {
-        Ok(Self::new(AppShell::open(config)?))
     }
 
     pub fn snapshot(&self) -> MobileBridgeResult<AppDto> {

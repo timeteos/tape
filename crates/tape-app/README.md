@@ -21,7 +21,8 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 
 État actuel :
 - la crate ouvre maintenant le catalogue local `libsql` ;
-- elle construit le `catalog` et le `player` réels ;
+- elle construit le `catalog` réel, mais reçoit les services dépendants de la plateforme
+  (`PlaybackService`, `AppStorage`) depuis le point d'entrée qui l'embarque ;
 - elle publie maintenant des view models séparés par surface (`player`, `library`, `library_info`, `tracklist`, `search`, `tags`, `status`, `replication`) ;
 - le snapshot racine `AppViewModel` n'est plus le transport par défaut ; il n'existe plus que comme composition à la demande via `AppShell::view` ;
 - `src/lib.rs` est maintenant un simple point d'entrée qui ré-exporte l'API publique ;
@@ -53,7 +54,8 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 
 Interface actuelle concrète :
 - `AppShellConfig`
-- `AppShell::open`
+- `AppShellServices`
+- `AppShell::open(config, build_services)`
 - `AppShell::view`
 - `AppShell::summary`
 - `AppShell::device_id`
@@ -165,6 +167,30 @@ Le repo d'inspiration suggère que cette crate portera probablement aussi :
 - les bridges entre modèles UI et services internes ;
 - les adaptateurs d'intégration OS qui ne doivent pas vivre dans `tape-ui` ;
 - le wiring des watchers locaux et du moteur de réplication.
+
+## Démarrage par plateforme
+
+`tape-app` ne choisit pas les implémentations Android, Linux ou macOS. La crate orchestre le
+catalogue, le contrôleur, les commandes et les view models, mais le point d'entrée qui
+l'embarque fournit les services dépendants de la plateforme.
+
+Sur desktop Ubuntu, `apps/tape/src/main.rs` :
+- calcule le chemin de base du catalogue ;
+- appelle `AppShell::open` ;
+- construit un `tape_playback::PlaybackService` avec le backend audio desktop ;
+- construit un `NativeAppStorage` avec les chemins desktop ;
+- démarre ensuite `tape-ui`.
+
+Sur Android, `apps/mobile/modules/tape-mobile-bridge` :
+- résout les chemins app-private côté Kotlin ;
+- appelle JNI `nativeOpen(deviceId, dbPath, filesPath, cachePath)` ;
+- construit un `PlaybackService` adapté au bridge Android actuel ;
+- construit un `AndroidAppStorage` dans `crates/tape-mobile-bridge` avec les chemins fournis par Kotlin ;
+- ouvre le même `AppShell`.
+
+Les branches `#[cfg(target_os = "...")]` doivent rester aux frontières de build ou dans les
+modules d'intégration plateforme. Le coeur `tape-app` doit dépendre de traits injectés plutôt
+que tester lui-même la plateforme courante.
 
 ## Ne doit pas faire
 

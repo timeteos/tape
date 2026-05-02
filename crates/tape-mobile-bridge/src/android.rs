@@ -7,7 +7,7 @@ use jni::objects::{JClass, JString};
 use jni::sys::jstring;
 use tape_app::{AppShellConfig, LibraryGroupBy};
 
-use crate::{MobileBridge, MobileBridgeError, MobileBridgeResult};
+use crate::{MobileBridge, MobileBridgeError, MobileBridgeResult, open_android_app_shell};
 
 static BRIDGE: OnceLock<Mutex<Option<MobileBridge>>> = OnceLock::new();
 
@@ -32,16 +32,19 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
     device_id: JString,
     db_path: JString,
     files_path: JString,
+    cache_path: JString,
 ) {
     let result = run_catching("nativeOpen", || {
         let device_id = java_string(&mut env, &device_id)?;
         let db_path = PathBuf::from(java_string(&mut env, &db_path)?);
         let files_path = PathBuf::from(java_string(&mut env, &files_path)?);
+        let cache_path = PathBuf::from(java_string(&mut env, &cache_path)?);
         eprintln!(
-            "[tape-mobile-bridge] nativeOpen device_id={} db_path={} files_path={}",
+            "[tape-mobile-bridge] nativeOpen device_id={} db_path={} files_path={} cache_path={}",
             device_id,
             db_path.display(),
-            files_path.display()
+            files_path.display(),
+            cache_path.display()
         );
 
         let mut slot = lock_bridge_slot();
@@ -49,7 +52,7 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
         if slot.is_none() {
             let mut config = AppShellConfig::new(device_id, db_path);
             config.files_path = files_path;
-            *slot = Some(MobileBridge::open(config)?);
+            *slot = Some(open_android_app_shell(config, cache_path)?);
             eprintln!("[tape-mobile-bridge] nativeOpen completed");
         } else {
             eprintln!("[tape-mobile-bridge] nativeOpen skipped because bridge is already open");

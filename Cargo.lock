@@ -6491,6 +6491,7 @@ dependencies = [
  "clap",
  "directories",
  "tape-app",
+ "tape-playback",
  "tape-ui",
 ]
 
@@ -6568,6 +6569,7 @@ dependencies = [
  "tape-app",
  "tape-core",
  "tape-playback",
+ "tokio",
 ]
 
 [[package]]

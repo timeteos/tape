@@ -474,7 +474,6 @@ impl AppController {
             });
 
         let blob_transfer = self.blob_transfer.clone();
-        let files_path = self.files_path.clone();
         let events = self.replication_events_tx.clone();
         let event_peer_id = peer_id;
         let event_track_ids = track_ids.clone();
@@ -483,7 +482,6 @@ impl AppController {
                 .request_download(crate::BlobDownloadRequest {
                     peer: peer.clone(),
                     track_ids,
-                    blob_root: files_path,
                 })
                 .await;
 

@@ -4,14 +4,14 @@ use std::sync::Arc;
 use tape_catalog::{Catalog, CatalogConfig};
 use tape_core::tracklist::TrackListPosition;
 use tape_core::{AlbumId, ArtistId, DeviceId, NodeId, TagId, TrackId};
-use tape_playback::{PlaybackEvent, PlaybackService as RustPlaybackService};
+use tape_playback::PlaybackEvent;
 use tape_replication::ReplicationManager;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::PeerId;
-use crate::components::RustBlobTransferService;
-use crate::controller::{AppController, artwork_cache_dir_for_db};
+use crate::components::{AppStorage, PlaybackService, RustBlobTransferService};
+use crate::controller::AppController;
 use crate::{
     AlbumSortAttribute, AppError, AppViewModel, LibraryData, LibraryErrorViewModel, LibraryGroupBy,
     LibraryInfoViewModel, LibraryViewModel, PlayerViewModel, ReplicationViewModel,
@@ -36,6 +36,17 @@ impl AppShellConfig {
             library_name: "Tape Library".to_owned(),
             files_path,
         }
+    }
+}
+
+pub struct AppShellServices {
+    pub playback: Arc<dyn PlaybackService>,
+    pub storage: Arc<dyn AppStorage>,
+}
+
+impl AppShellServices {
+    pub fn new(playback: Arc<dyn PlaybackService>, storage: Arc<dyn AppStorage>) -> Self {
+        Self { playback, storage }
     }
 }
 
@@ -126,7 +137,10 @@ pub(crate) enum AppCommand {
 }
 
 impl AppShell {
-    pub fn open(config: AppShellConfig) -> Result<Self, AppError> {
+    pub fn open(
+        config: AppShellConfig,
+        build_services: impl FnOnce(Arc<Catalog>) -> Result<AppShellServices, AppError>,
+    ) -> Result<Self, AppError> {
         let runtime = Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -142,7 +156,7 @@ impl AppShell {
             Ok(catalog) => Arc::new(catalog),
             Err(error) => return Ok(Self::unavailable(config, runtime, error.to_string())),
         };
-        let playback = Arc::new(build_playback_service(catalog.clone())?);
+        let AppShellServices { playback, storage } = build_services(catalog.clone())?;
         let replication = Arc::new(ReplicationManager::with_identity(
             NodeId::from(config.device_id.0.clone()),
             config.device_id.clone(),
@@ -151,8 +165,9 @@ impl AppShell {
         let blob_transfer = Arc::new(RustBlobTransferService::new(
             catalog.clone(),
             replication.clone(),
+            storage.clone(),
         ));
-        let playback_events: broadcast::Receiver<PlaybackEvent> = playback.subscribe_events();
+        let playback_events: broadcast::Receiver<PlaybackEvent> = playback.subscribe();
 
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (player_view_tx, player_view_rx) = watch::channel(None);
@@ -171,6 +186,7 @@ impl AppShell {
             playback.clone(),
             blob_transfer,
             replication.clone(),
+            storage,
             playback_events,
             command_rx,
             player_view_tx,
@@ -182,9 +198,6 @@ impl AppShell {
             replication_view_tx,
             library_info_view_tx,
             config.library_name.clone(),
-            config.db_path.clone(),
-            config.files_path.clone(),
-            artwork_cache_dir_for_db(&config.db_path),
         )) {
             Ok(controller) => controller,
             Err(error) => return Ok(Self::unavailable(config, runtime, error.message)),
@@ -562,21 +575,6 @@ impl AppShell {
             .commands
             .send(command)
             .map_err(|_| AppError::new("application controller is no longer running"))
-    }
-}
-
-fn build_playback_service(catalog: Arc<Catalog>) -> Result<RustPlaybackService<Catalog>, AppError> {
-    #[cfg(target_os = "android")]
-    {
-        return Ok(RustPlaybackService::with_backend(
-            catalog,
-            tape_playback::DummyAudioBackend::default(),
-        ));
-    }
-
-    #[cfg(not(target_os = "android"))]
-    {
-        Ok(RustPlaybackService::new(catalog).map_err(AppError::from)?)
     }
 }
 
