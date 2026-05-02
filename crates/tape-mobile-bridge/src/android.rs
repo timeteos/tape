@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use jni::JNIEnv;
-use jni::objects::{JClass, JString};
+use jni::objects::{JClass, JObject, JString};
 use jni::sys::jstring;
 use tape_app::{AppShellConfig, LibraryGroupBy};
 
@@ -28,13 +28,15 @@ fn lock_bridge_slot() -> MutexGuard<'static, Option<MobileBridge>> {
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativeOpen(
     mut env: JNIEnv,
-    _class: JClass,
+    module: JObject,
     device_id: JString,
     db_path: JString,
     files_path: JString,
     cache_path: JString,
 ) {
     let result = run_catching("nativeOpen", || {
+        crate::playback::install_android_media3_bridge(&mut env, module)
+            .map_err(MobileBridgeError::new)?;
         let device_id = java_string(&mut env, &device_id)?;
         let db_path = PathBuf::from(java_string(&mut env, &db_path)?);
         let files_path = PathBuf::from(java_string(&mut env, &files_path)?);
@@ -111,6 +113,17 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
     let result = run_catching("nativeSetLibraryTrackVisibleRange", || {
         let (start, end) = checked_range(start, end)?;
         with_bridge(|bridge| bridge.set_library_track_visible_range(start, end))
+    });
+    throw_if_err(&mut env, result);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativeRefreshLibrary(
+    mut env: JNIEnv,
+    _class: JClass,
+) {
+    let result = run_catching("nativeRefreshLibrary", || {
+        with_bridge(|bridge| bridge.refresh_library())
     });
     throw_if_err(&mut env, result);
 }

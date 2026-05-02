@@ -6,6 +6,7 @@ export interface TapeMobileClient {
   setSearchQuery(query: string): Promise<void>;
   setLibraryGroupBy(groupBy: LibraryGroupByDto): Promise<void>;
   setLibraryTrackVisibleRange(start: number, end: number): Promise<void>;
+  refreshLibrary(): Promise<void>;
   selectTrack(trackId: string): Promise<void>;
   playTrack(trackId: string): Promise<void>;
   togglePlayback(): Promise<void>;
@@ -29,6 +30,10 @@ export class UnimplementedTapeMobileClient implements TapeMobileClient {
   }
 
   async setLibraryTrackVisibleRange(_start: number, _end: number): Promise<void> {
+    throw new Error("Tape mobile bridge is not connected yet");
+  }
+
+  async refreshLibrary(): Promise<void> {
     throw new Error("Tape mobile bridge is not connected yet");
   }
 
@@ -77,6 +82,10 @@ class NativeTapeMobileClient implements TapeMobileClient {
 
   async setLibraryTrackVisibleRange(start: number, end: number): Promise<void> {
     await TapeMobileBridge.setLibraryTrackVisibleRange(start, end);
+  }
+
+  async refreshLibrary(): Promise<void> {
+    await TapeMobileBridge.refreshLibrary();
   }
 
   async selectTrack(trackId: string): Promise<void> {

@@ -18,6 +18,10 @@ export async function setLibraryTrackVisibleRange(start: number, end: number): P
   await TapeMobileBridgeModule.setLibraryTrackVisibleRange(start, end);
 }
 
+export async function refreshLibrary(): Promise<void> {
+  await TapeMobileBridgeModule.refreshLibrary();
+}
+
 export async function selectTrack(trackId: string): Promise<void> {
   await TapeMobileBridgeModule.selectTrack(trackId);
 }

@@ -29,6 +29,10 @@ impl MobileBridge {
             .set_library_track_visible_range(start as usize, end as usize)?)
     }
 
+    pub fn refresh_library(&self) -> MobileBridgeResult<()> {
+        Ok(self.shell.refresh_library()?)
+    }
+
     pub fn select_track(&self, track_id: impl Into<String>) -> MobileBridgeResult<()> {
         Ok(self.shell.select_track(track_id.into())?)
     }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   Image,
   KeyboardAvoidingView,
@@ -57,6 +58,9 @@ export default function TapeMobileScreen() {
   const isConnected = data != null && data.kind !== "empty" && data.kind !== "error";
   const trackData = data?.kind === "track" ? data : null;
   const player = snapshot?.player ?? null;
+  const hasActiveTrackDownload =
+    pendingAction?.startsWith("download:") === true ||
+    trackData?.rows.some((track) => track.availability === "downloading") === true;
 
   useEffect(() => {
     if (!isConnected || trackData != null) {
@@ -89,6 +93,25 @@ export default function TapeMobileScreen() {
       .catch((error) => setBridgeError(errorMessage(error)));
   }, [refreshSnapshot, trackData]);
 
+  useEffect(() => {
+    if (!hasActiveTrackDownload) {
+      return;
+    }
+
+    const refreshDownloadState = async () => {
+      try {
+        await tapeMobileClient.refreshLibrary();
+        await refreshSnapshot();
+      } catch (error) {
+        setBridgeError(errorMessage(error));
+      }
+    };
+
+    refreshDownloadState();
+    const interval = setInterval(refreshDownloadState, SNAPSHOT_INTERVAL_MS);
+    return () => clearInterval(interval);
+  }, [hasActiveTrackDownload, refreshSnapshot]);
+
   const runAction = useCallback(
     async (name: string, action: () => Promise<void>) => {
       setPendingAction(name);
@@ -117,11 +140,45 @@ export default function TapeMobileScreen() {
     runAction("pairing", () => tapeMobileClient.submitPairingCode(code));
   }, [pairingCode, runAction]);
 
-  const playTrack = useCallback(
+  const downloadTrack = useCallback(
     (trackId: string) => {
-      runAction(`play:${trackId}`, () => tapeMobileClient.playTrack(trackId));
+      runAction(`download:${trackId}`, async () => {
+        await tapeMobileClient.downloadTrackFromMainNode(trackId);
+        await tapeMobileClient.refreshLibrary();
+      });
     },
     [runAction],
+  );
+
+  const confirmDownloadTrack = useCallback(
+    (track: TrackRowDto) => {
+      Alert.alert(
+        "Download track?",
+        `"${track.title}" is not downloaded locally. Download it from the main node?`,
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: "Download", onPress: () => downloadTrack(track.id) },
+        ],
+      );
+    },
+    [downloadTrack],
+  );
+
+  const playTrack = useCallback(
+    (track: TrackRowDto) => {
+      if (track.availability === "readyLocal") {
+        runAction(`play:${track.id}`, () => tapeMobileClient.playTrack(track.id));
+        return;
+      }
+
+      if (track.availability === "remoteOnly" || track.availability === "missing") {
+        confirmDownloadTrack(track);
+        return;
+      }
+
+      setBridgeError(`"${track.title}" is not available on this device.`);
+    },
+    [confirmDownloadTrack, runAction],
   );
 
   const selectTrack = useCallback(
@@ -134,13 +191,6 @@ export default function TapeMobileScreen() {
   const togglePlayback = useCallback(() => {
     runAction("toggle-playback", () => tapeMobileClient.togglePlayback());
   }, [runAction]);
-
-  const downloadTrack = useCallback(
-    (trackId: string) => {
-      runAction(`download:${trackId}`, () => tapeMobileClient.downloadTrackFromMainNode(trackId));
-    },
-    [runAction],
-  );
 
   const requestNextTrackWindow = useCallback(() => {
     if (trackData == null || trackData.visibleEnd >= trackData.totalCount) {
@@ -242,7 +292,7 @@ export default function TapeMobileScreen() {
             <TrackRow
               pendingAction={pendingAction}
               track={item}
-              onDownload={downloadTrack}
+              onDownload={confirmDownloadTrack}
               onPlay={playTrack}
               onSelect={selectTrack}
             />
@@ -370,17 +420,17 @@ function TrackRow({
 }: {
   pendingAction: string | null;
   track: TrackRowDto;
-  onDownload: (trackId: string) => void;
-  onPlay: (trackId: string) => void;
+  onDownload: (track: TrackRowDto) => void;
+  onPlay: (track: TrackRowDto) => void;
   onSelect: (trackId: string) => void;
 }) {
   const isDownloading = pendingAction === `download:${track.id}` || track.availability === "downloading";
-  const canDownload = track.availability === "remoteOnly";
+  const canDownload = track.availability === "remoteOnly" || track.availability === "missing";
 
   return (
     <Pressable
-      onLongPress={() => onPlay(track.id)}
-      onPress={() => onSelect(track.id)}
+      onLongPress={() => onSelect(track.id)}
+      onPress={() => onPlay(track)}
       style={({ pressed }) => [
         styles.trackRow,
         track.isSelected ? styles.selectedTrackRow : null,
@@ -388,7 +438,7 @@ function TrackRow({
         pressed ? styles.pressed : null,
       ]}
     >
-      <Pressable onPress={() => onPlay(track.id)} style={styles.playButton}>
+      <Pressable onPress={() => onPlay(track)} style={styles.playButton}>
         <Text style={styles.playButtonText}>{track.isCurrent ? "||" : ">"}</Text>
       </Pressable>
       <View style={styles.trackTextBlock}>
@@ -406,7 +456,7 @@ function TrackRow({
           availability={track.availability}
           disabled={!canDownload || isDownloading}
           loading={isDownloading}
-          onPress={() => onDownload(track.id)}
+          onPress={() => onDownload(track)}
         />
       </View>
     </Pressable>
@@ -426,10 +476,6 @@ function AvailabilityButton({
 }) {
   if (availability === "readyLocal") {
     return <Text style={styles.availabilityText}>Local</Text>;
-  }
-
-  if (availability === "missing") {
-    return <Text style={styles.availabilityText}>Missing</Text>;
   }
 
   if (loading) {

@@ -1,5 +1,7 @@
 pub mod commands;
 pub mod dto;
+#[cfg(target_os = "android")]
+pub mod playback;
 pub mod storage;
 
 #[cfg(target_os = "android")]
@@ -59,6 +61,12 @@ pub fn open_android_app_shell(
     Ok(MobileBridge::new(AppShell::open(
         config.clone(),
         |catalog| {
+            #[cfg(target_os = "android")]
+            let playback = std::sync::Arc::new(tape_playback::PlaybackService::with_backend(
+                catalog,
+                playback::AndroidMedia3AudioBackend::new(),
+            ));
+            #[cfg(not(target_os = "android"))]
             let playback = std::sync::Arc::new(tape_playback::PlaybackService::with_backend(
                 catalog,
                 tape_playback::DummyAudioBackend::default(),
