@@ -12,6 +12,7 @@ serde.workspace = true
 tape-app = { path = "../tape-app" }
 tape-core = { path = "../tape-core" }
 tape-playback = { path = "../tape-playback" }
+tokio = { workspace = true, features = ["rt", "sync", "macros", "time"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"

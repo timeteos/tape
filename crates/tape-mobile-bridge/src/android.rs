@@ -1,9 +1,10 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use jni::JNIEnv;
-use jni::objects::{JClass, JObject, JString};
+use jni::JavaVM;
+use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::sys::jstring;
 use tape_app::{AppShellConfig, LibraryGroupBy};
 
@@ -211,6 +212,67 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
     let result = run_catching("nativeSubmitPairingCode", || {
         let code = java_string(&mut env, &code)?;
         with_bridge(|bridge| bridge.submit_pairing_code(code))
+    });
+    throw_if_err(&mut env, result);
+}
+
+static OBSERVER_JNI: OnceLock<ObserverJniHandle> = OnceLock::new();
+
+struct ObserverJniHandle {
+    vm: JavaVM,
+    module: GlobalRef,
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativeStartObserving(
+    mut env: JNIEnv,
+    module: JObject,
+) {
+    let result = run_catching("nativeStartObserving", || {
+        let vm = env
+            .get_java_vm()
+            .map_err(|e| MobileBridgeError::new(format!("failed to get Java VM: {e}")))?;
+        let module_ref = env
+            .new_global_ref(module)
+            .map_err(|e| MobileBridgeError::new(format!("failed to retain module ref: {e}")))?;
+        let _ = OBSERVER_JNI.set(ObserverJniHandle {
+            vm,
+            module: module_ref,
+        });
+
+        let callback: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {
+            let Some(handle) = OBSERVER_JNI.get() else {
+                return;
+            };
+            let Ok(mut env) = handle.vm.attach_current_thread() else {
+                eprintln!("[tape-mobile-bridge] observer: failed to attach JNI thread");
+                return;
+            };
+            if let Err(err) =
+                env.call_method(handle.module.as_obj(), "onSnapshotChanged", "()V", &[])
+            {
+                eprintln!("[tape-mobile-bridge] observer: onSnapshotChanged call failed: {err}");
+            }
+        });
+
+        with_bridge(|bridge| {
+            bridge.start_observing(callback);
+            Ok(())
+        })
+    });
+    throw_if_err(&mut env, result);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativeStopObserving(
+    mut env: JNIEnv,
+    _class: JClass,
+) {
+    let result = run_catching("nativeStopObserving", || {
+        with_bridge(|bridge| {
+            bridge.stop_observing();
+            Ok(())
+        })
     });
     throw_if_err(&mut env, result);
 }

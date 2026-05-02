@@ -1,14 +1,33 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
 use tape_app::{AppShell, LibraryGroupBy};
 
 use crate::{MobileBridgeResult, dto::AppDto};
 
+pub type SnapshotCallback = Arc<dyn Fn() + Send + Sync>;
+
+pub struct ObserverHandle {
+    stop: Arc<AtomicBool>,
+}
+
+impl ObserverHandle {
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 pub struct MobileBridge {
     shell: AppShell,
+    observer: Mutex<Option<ObserverHandle>>,
 }
 
 impl MobileBridge {
     pub fn new(shell: AppShell) -> Self {
-        Self { shell }
+        Self {
+            shell,
+            observer: Mutex::new(None),
+        }
     }
 
     pub fn snapshot(&self) -> MobileBridgeResult<AppDto> {
@@ -62,5 +81,86 @@ impl MobileBridge {
 
     pub fn submit_pairing_code(&self, code: impl Into<String>) -> MobileBridgeResult<()> {
         Ok(self.shell.submit_pairing_code(code.into())?)
+    }
+
+    /// Start watching all view model channels and call the provided callback whenever any changes.
+    /// The callback just notifies — the caller should fetch the snapshot separately.
+    pub fn start_observing(&self, callback: SnapshotCallback) {
+        // Stop any existing observer first.
+        self.stop_observing();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let handle = ObserverHandle {
+            stop: Arc::clone(&stop),
+        };
+
+        let mut rx_library = self.shell.subscribe_library();
+        let mut rx_player = self.shell.subscribe_player();
+        let mut rx_tracklist = self.shell.subscribe_tracklist();
+        let mut rx_search = self.shell.subscribe_search();
+        let mut rx_status = self.shell.subscribe_status();
+        let mut rx_replication = self.shell.subscribe_replication();
+        let mut rx_library_info = self.shell.subscribe_library_info();
+        let mut rx_tags = self.shell.subscribe_tags();
+
+        std::thread::Builder::new()
+            .name("snapshot-observer".into())
+            .spawn(move || {
+                let rt = match tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build()
+                {
+                    Ok(rt) => rt,
+                    Err(err) => {
+                        eprintln!("[tape-mobile-bridge] failed to create observer runtime: {err}");
+                        return;
+                    }
+                };
+
+                rt.block_on(async {
+                    loop {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+
+                        let changed = tokio::select! {
+                            r = rx_library.changed() => r.is_ok(),
+                            r = rx_player.changed() => r.is_ok(),
+                            r = rx_tracklist.changed() => r.is_ok(),
+                            r = rx_search.changed() => r.is_ok(),
+                            r = rx_status.changed() => r.is_ok(),
+                            r = rx_replication.changed() => r.is_ok(),
+                            r = rx_library_info.changed() => r.is_ok(),
+                            r = rx_tags.changed() => r.is_ok(),
+                        };
+
+                        if !changed {
+                            // All senders dropped — nothing left to watch.
+                            eprintln!(
+                                "[tape-mobile-bridge] all watch channels closed, observer exiting"
+                            );
+                            break;
+                        }
+
+                        callback();
+
+                        // Debounce: coalesce rapid changes.
+                        tokio::time::sleep(std::time::Duration::from_millis(16)).await;
+                    }
+                });
+
+                eprintln!("[tape-mobile-bridge] observer thread exiting");
+            })
+            .expect("failed to spawn observer thread");
+
+        *self.observer.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+    }
+
+    /// Stop the observer task if one is running.
+    pub fn stop_observing(&self) {
+        let mut slot = self.observer.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(handle) = slot.take() {
+            handle.stop();
+        }
     }
 }

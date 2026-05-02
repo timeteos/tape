@@ -13,6 +13,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.core.os.bundleOf
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
@@ -22,6 +23,17 @@ import java.util.concurrent.atomic.AtomicReference
 class TapeMobileBridgeModule : Module() {
     override fun definition() = ModuleDefinition {
         Name("TapeMobileBridge")
+
+        Events("onSnapshotChanged")
+
+        OnStartObserving {
+            ensureOpen()
+            nativeStartObserving()
+        }
+
+        OnStopObserving {
+            nativeStopObserving()
+        }
 
         AsyncFunction("getSnapshot") {
             ensureOpen()
@@ -166,6 +178,10 @@ class TapeMobileBridgeModule : Module() {
         TapeMedia3Playback.playerOrNull()?.playbackState == Player.STATE_ENDED
     }
 
+    fun onSnapshotChanged() {
+        sendEvent("onSnapshotChanged", bundleOf())
+    }
+
     private fun reactContext(): Context =
         appContext.reactContext
             ?: throw IllegalStateException("React context is not available")
@@ -183,6 +199,8 @@ class TapeMobileBridgeModule : Module() {
     private external fun nativeDownloadTrackFromMainNode(trackId: String)
     private external fun nativeStartLibraryDiscovery()
     private external fun nativeSubmitPairingCode(code: String)
+    private external fun nativeStartObserving()
+    private external fun nativeStopObserving()
 
     companion object {
         private var isOpen = false

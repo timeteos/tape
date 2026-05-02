@@ -2,6 +2,9 @@ import { requireNativeModule } from "expo";
 
 const TapeMobileBridgeModule = requireNativeModule("TapeMobileBridge");
 
+/** The native module instance — use with `useEvent` to subscribe to events. */
+export const TapeMobileBridgeNativeModule = TapeMobileBridgeModule;
+
 export async function getSnapshotJson(): Promise<string> {
   return TapeMobileBridgeModule.getSnapshot();
 }
@@ -14,7 +17,10 @@ export async function setLibraryGroupBy(groupBy: string): Promise<void> {
   await TapeMobileBridgeModule.setLibraryGroupBy(groupBy);
 }
 
-export async function setLibraryTrackVisibleRange(start: number, end: number): Promise<void> {
+export async function setLibraryTrackVisibleRange(
+  start: number,
+  end: number,
+): Promise<void> {
   await TapeMobileBridgeModule.setLibraryTrackVisibleRange(start, end);
 }
 
@@ -38,7 +44,9 @@ export async function seekPlayback(positionMs: number): Promise<void> {
   await TapeMobileBridgeModule.seekPlayback(positionMs);
 }
 
-export async function downloadTrackFromMainNode(trackId: string): Promise<void> {
+export async function downloadTrackFromMainNode(
+  trackId: string,
+): Promise<void> {
   await TapeMobileBridgeModule.downloadTrackFromMainNode(trackId);
 }
 

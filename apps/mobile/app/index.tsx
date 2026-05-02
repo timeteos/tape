@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
-  FlatList,
   Image,
   KeyboardAvoidingView,
   Platform,
@@ -13,18 +12,23 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { useEvent } from "expo";
 
+import { TapeMobileBridgeNativeModule } from "tape-mobile-bridge";
+import VirtualizedTrackList from "@/src/components/VirtualizedTrackList";
 import { tapeMobileClient } from "@/src/tape/client";
 import type {
   AppDto,
   ConnectLibraryDto,
   PlayerDto,
-  TrackAvailabilityDto,
   TrackRowDto,
 } from "@/src/tape/types";
 
+// Hermes profiling: shake device → "Start/Stop Profiling" in dev menu
+// Or use: npx react-native profile-hermes
+// The trace file goes to: /data/user/0/<package>/cache/
+
 const SNAPSHOT_INTERVAL_MS = 700;
-const TRACK_WINDOW_SIZE = 80;
 
 type LoadState = "loading" | "ready";
 
@@ -34,11 +38,22 @@ export default function TapeMobileScreen() {
   const [bridgeError, setBridgeError] = useState<string | null>(null);
   const [pairingCode, setPairingCode] = useState("");
   const [pendingAction, setPendingAction] = useState<string | null>(null);
-  const requestedTrackRange = useRef<string | null>(null);
+  const lastRequestedRange = useRef<{ start: number; end: number } | null>(
+    null,
+  );
 
   const refreshSnapshot = useCallback(async () => {
+    const t0 = Date.now();
     try {
       const nextSnapshot = await tapeMobileClient.getSnapshot();
+      const dt = Date.now() - t0;
+      const trackInfo =
+        nextSnapshot.library.data?.kind === "track"
+          ? ` rows=${nextSnapshot.library.data.rows.length} window=${nextSnapshot.library.data.visibleStart}-${nextSnapshot.library.data.visibleEnd}`
+          : "";
+      if (dt > 30) {
+        console.log(`[Perf] getSnapshot took ${dt}ms${trackInfo}`);
+      }
       setSnapshot(nextSnapshot);
       setBridgeError(null);
     } catch (error) {
@@ -48,19 +63,33 @@ export default function TapeMobileScreen() {
     }
   }, []);
 
+  // Subscribe to native push events — refresh snapshot whenever the Rust backend
+  // notifies us that any view model changed. Falls back to polling if events
+  // are unavailable (e.g. iOS where the bridge is stubbed).
+  const snapshotEvent = useEvent(
+    TapeMobileBridgeNativeModule,
+    "onSnapshotChanged",
+  );
   useEffect(() => {
     refreshSnapshot();
+  }, [refreshSnapshot, snapshotEvent]);
+
+  // Fallback polling for platforms without native event support (iOS stub)
+  useEffect(() => {
+    if (Platform.OS !== "ios") return;
     const interval = setInterval(refreshSnapshot, SNAPSHOT_INTERVAL_MS);
     return () => clearInterval(interval);
   }, [refreshSnapshot]);
 
   const data = snapshot?.library.data;
-  const isConnected = data != null && data.kind !== "empty" && data.kind !== "error";
+  const isConnected =
+    data != null && data.kind !== "empty" && data.kind !== "error";
   const trackData = data?.kind === "track" ? data : null;
   const player = snapshot?.player ?? null;
   const hasActiveTrackDownload =
     pendingAction?.startsWith("download:") === true ||
-    trackData?.rows.some((track) => track.availability === "downloading") === true;
+    trackData?.rows.some((track) => track.availability === "downloading") ===
+      true;
 
   useEffect(() => {
     if (!isConnected || trackData != null) {
@@ -73,44 +102,36 @@ export default function TapeMobileScreen() {
       .catch((error) => setBridgeError(errorMessage(error)));
   }, [isConnected, refreshSnapshot, trackData]);
 
+  // When track data first loads, request the full range if it fits in the buffer.
+  // This eliminates placeholders entirely for small-to-medium libraries.
+  useEffect(() => {
+    if (trackData == null) return;
+    if (
+      trackData.totalCount <= 1024 &&
+      trackData.visibleEnd < trackData.totalCount
+    ) {
+      tapeMobileClient
+        .setLibraryTrackVisibleRange(0, trackData.totalCount)
+        .catch((error) => setBridgeError(errorMessage(error)));
+      lastRequestedRange.current = { start: 0, end: trackData.totalCount };
+    }
+  }, [trackData?.totalCount]);
+
   useEffect(() => {
     if (trackData == null) {
-      requestedTrackRange.current = null;
-      return;
+      lastRequestedRange.current = null;
     }
-
-    const start = Math.max(0, trackData.visibleStart);
-    const end = Math.min(trackData.totalCount, Math.max(TRACK_WINDOW_SIZE, trackData.visibleEnd));
-    const key = `${start}:${end}`;
-    if (requestedTrackRange.current === key) {
-      return;
-    }
-
-    requestedTrackRange.current = key;
-    tapeMobileClient
-      .setLibraryTrackVisibleRange(start, end)
-      .then(refreshSnapshot)
-      .catch((error) => setBridgeError(errorMessage(error)));
-  }, [refreshSnapshot, trackData]);
+  }, [trackData]);
 
   useEffect(() => {
     if (!hasActiveTrackDownload) {
       return;
     }
 
-    const refreshDownloadState = async () => {
-      try {
-        await tapeMobileClient.refreshLibrary();
-        await refreshSnapshot();
-      } catch (error) {
-        setBridgeError(errorMessage(error));
-      }
-    };
-
-    refreshDownloadState();
-    const interval = setInterval(refreshDownloadState, SNAPSHOT_INTERVAL_MS);
-    return () => clearInterval(interval);
-  }, [hasActiveTrackDownload, refreshSnapshot]);
+    tapeMobileClient
+      .refreshLibrary()
+      .catch((error) => setBridgeError(errorMessage(error)));
+  }, [hasActiveTrackDownload]);
 
   const runAction = useCallback(
     async (name: string, action: () => Promise<void>) => {
@@ -167,11 +188,16 @@ export default function TapeMobileScreen() {
   const playTrack = useCallback(
     (track: TrackRowDto) => {
       if (track.availability === "readyLocal") {
-        runAction(`play:${track.id}`, () => tapeMobileClient.playTrack(track.id));
+        runAction(`play:${track.id}`, () =>
+          tapeMobileClient.playTrack(track.id),
+        );
         return;
       }
 
-      if (track.availability === "remoteOnly" || track.availability === "missing") {
+      if (
+        track.availability === "remoteOnly" ||
+        track.availability === "missing"
+      ) {
         confirmDownloadTrack(track);
         return;
       }
@@ -183,7 +209,9 @@ export default function TapeMobileScreen() {
 
   const selectTrack = useCallback(
     (trackId: string) => {
-      runAction(`select:${trackId}`, () => tapeMobileClient.selectTrack(trackId));
+      runAction(`select:${trackId}`, () =>
+        tapeMobileClient.selectTrack(trackId),
+      );
     },
     [runAction],
   );
@@ -192,24 +220,47 @@ export default function TapeMobileScreen() {
     runAction("toggle-playback", () => tapeMobileClient.togglePlayback());
   }, [runAction]);
 
-  const requestNextTrackWindow = useCallback(() => {
-    if (trackData == null || trackData.visibleEnd >= trackData.totalCount) {
-      return;
-    }
+  const handleVisibleRangeChange = useCallback(
+    (start: number, end: number) => {
+      if (trackData == null) return;
 
-    const start = trackData.visibleStart;
-    const end = Math.min(trackData.totalCount, trackData.visibleEnd + TRACK_WINDOW_SIZE);
-    const key = `${start}:${end}`;
-    if (requestedTrackRange.current === key) {
-      return;
-    }
+      // Clamp to actual data bounds
+      const clampedStart = Math.max(0, start);
+      const clampedEnd = Math.min(end, trackData.totalCount);
 
-    requestedTrackRange.current = key;
-    tapeMobileClient
-      .setLibraryTrackVisibleRange(start, end)
-      .then(refreshSnapshot)
-      .catch((error) => setBridgeError(errorMessage(error)));
-  }, [refreshSnapshot, trackData]);
+      // The "start" and "end" here already include overscan (±200).
+      // Only fire a new request if we're getting close to the edge of what
+      // we already have (either from the last request or the current backend window).
+      const margin = 50;
+
+      // Check against what we last requested
+      const last = lastRequestedRange.current;
+      if (
+        last != null &&
+        clampedStart >= last.start - margin &&
+        clampedEnd <= last.end + margin
+      ) {
+        return;
+      }
+
+      // Check against current backend window
+      if (
+        clampedStart >= trackData.visibleStart - margin &&
+        clampedEnd <= trackData.visibleEnd + margin
+      ) {
+        return;
+      }
+
+      lastRequestedRange.current = { start: clampedStart, end: clampedEnd };
+      console.log(
+        `[Tape] requesting range ${clampedStart}-${clampedEnd} (window was ${trackData.visibleStart}-${trackData.visibleEnd})`,
+      );
+      tapeMobileClient
+        .setLibraryTrackVisibleRange(clampedStart, clampedEnd)
+        .catch((error) => setBridgeError(errorMessage(error)));
+    },
+    [trackData],
+  );
 
   const libraryTitle = snapshot?.libraryInfo.libraryName?.trim() || "Tape";
   const trackCountLabel = useMemo(() => {
@@ -240,7 +291,9 @@ export default function TapeMobileScreen() {
         <View style={styles.centered}>
           <Text style={styles.errorTitle}>{data.title}</Text>
           <Text style={styles.mutedText}>{data.message}</Text>
-          {bridgeError ? <Text style={styles.bridgeError}>{bridgeError}</Text> : null}
+          {bridgeError ? (
+            <Text style={styles.bridgeError}>{bridgeError}</Text>
+          ) : null}
         </View>
       </SafeAreaView>
     );
@@ -272,7 +325,9 @@ export default function TapeMobileScreen() {
       <View style={styles.libraryHeader}>
         <View style={styles.headerTitleBlock}>
           <Text style={styles.libraryName}>{libraryTitle}</Text>
-          {trackCountLabel ? <Text style={styles.mutedText}>{trackCountLabel}</Text> : null}
+          {trackCountLabel ? (
+            <Text style={styles.mutedText}>{trackCountLabel}</Text>
+          ) : null}
         </View>
         {snapshot?.status.lastError ? (
           <Text style={styles.inlineError}>{snapshot.status.lastError}</Text>
@@ -285,23 +340,13 @@ export default function TapeMobileScreen() {
           <Text style={styles.mutedText}>Loading tracks</Text>
         </View>
       ) : (
-        <FlatList
-          data={trackData.rows}
-          keyExtractor={(item) => item.id}
-          renderItem={({ item }) => (
-            <TrackRow
-              pendingAction={pendingAction}
-              track={item}
-              onDownload={confirmDownloadTrack}
-              onPlay={playTrack}
-              onSelect={selectTrack}
-            />
-          )}
-          contentContainerStyle={styles.trackListContent}
-          ItemSeparatorComponent={TrackSeparator}
-          ListEmptyComponent={<EmptyTrackList />}
-          onEndReached={requestNextTrackWindow}
-          onEndReachedThreshold={0.55}
+        <VirtualizedTrackList
+          trackData={trackData}
+          pendingAction={pendingAction}
+          onPlay={playTrack}
+          onDownload={confirmDownloadTrack}
+          onSelect={selectTrack}
+          onVisibleRangeChange={handleVisibleRangeChange}
         />
       )}
 
@@ -311,7 +356,9 @@ export default function TapeMobileScreen() {
         onTogglePlayback={togglePlayback}
       />
 
-      {bridgeError ? <Text style={styles.footerError}>{bridgeError}</Text> : null}
+      {bridgeError ? (
+        <Text style={styles.footerError}>{bridgeError}</Text>
+      ) : null}
     </SafeAreaView>
   );
 }
@@ -350,7 +397,9 @@ function DisconnectedLibrary({
       <Text style={styles.title}>Not connected to any library</Text>
       <PrimaryButton
         disabled={isBusy}
-        label={phase === "scanning" ? "Searching" : "Connect to existing library"}
+        label={
+          phase === "scanning" ? "Searching" : "Connect to existing library"
+        }
         onPress={onStartDiscovery}
       />
 
@@ -380,7 +429,9 @@ function DisconnectedLibrary({
               style={({ pressed }) => [
                 styles.secondaryButton,
                 pressed ? styles.pressed : null,
-                pairingCode.length === 0 || pendingAction === "pairing" ? styles.disabled : null,
+                pairingCode.length === 0 || pendingAction === "pairing"
+                  ? styles.disabled
+                  : null,
               ]}
             >
               <Text style={styles.secondaryButtonText}>Pair</Text>
@@ -389,7 +440,9 @@ function DisconnectedLibrary({
         </View>
       ) : null}
 
-      {bridgeError ? <Text style={styles.bridgeError}>{bridgeError}</Text> : null}
+      {bridgeError ? (
+        <Text style={styles.bridgeError}>{bridgeError}</Text>
+      ) : null}
     </View>
   );
 }
@@ -408,84 +461,6 @@ function ConnectionStatus({ connect }: { connect: ConnectLibraryDto | null }) {
       ) : null}
       <Text style={styles.statusText}>{message}</Text>
     </View>
-  );
-}
-
-function TrackRow({
-  pendingAction,
-  track,
-  onDownload,
-  onPlay,
-  onSelect,
-}: {
-  pendingAction: string | null;
-  track: TrackRowDto;
-  onDownload: (track: TrackRowDto) => void;
-  onPlay: (track: TrackRowDto) => void;
-  onSelect: (trackId: string) => void;
-}) {
-  const isDownloading = pendingAction === `download:${track.id}` || track.availability === "downloading";
-  const canDownload = track.availability === "remoteOnly" || track.availability === "missing";
-
-  return (
-    <Pressable
-      onLongPress={() => onSelect(track.id)}
-      onPress={() => onPlay(track)}
-      style={({ pressed }) => [
-        styles.trackRow,
-        track.isSelected ? styles.selectedTrackRow : null,
-        track.isCurrent ? styles.currentTrackRow : null,
-        pressed ? styles.pressed : null,
-      ]}
-    >
-      <Pressable onPress={() => onPlay(track)} style={styles.playButton}>
-        <Text style={styles.playButtonText}>{track.isCurrent ? "||" : ">"}</Text>
-      </Pressable>
-      <View style={styles.trackTextBlock}>
-        <Text numberOfLines={1} style={styles.trackTitle}>
-          {track.title}
-        </Text>
-        <Text numberOfLines={1} style={styles.trackSubtitle}>
-          {track.artist}
-          {track.album ? ` - ${track.album}` : ""}
-        </Text>
-      </View>
-      <View style={styles.trackMeta}>
-        <Text style={styles.duration}>{track.durationLabel}</Text>
-        <AvailabilityButton
-          availability={track.availability}
-          disabled={!canDownload || isDownloading}
-          loading={isDownloading}
-          onPress={() => onDownload(track)}
-        />
-      </View>
-    </Pressable>
-  );
-}
-
-function AvailabilityButton({
-  availability,
-  disabled,
-  loading,
-  onPress,
-}: {
-  availability: TrackAvailabilityDto;
-  disabled: boolean;
-  loading: boolean;
-  onPress: () => void;
-}) {
-  if (availability === "readyLocal") {
-    return <Text style={styles.availabilityText}>Local</Text>;
-  }
-
-  if (loading) {
-    return <ActivityIndicator color="#F4F7F5" size="small" />;
-  }
-
-  return (
-    <Pressable disabled={disabled} onPress={onPress} style={styles.downloadButton}>
-      <Text style={styles.downloadButtonText}>Download</Text>
-    </Pressable>
   );
 }
 
@@ -508,7 +483,10 @@ function PlayerBar({
   return (
     <View style={styles.playerBar}>
       {player.artworkPath ? (
-        <Image source={{ uri: imageUri(player.artworkPath) }} style={styles.artwork} />
+        <Image
+          source={{ uri: imageUri(player.artworkPath) }}
+          style={styles.artwork}
+        />
       ) : (
         <View style={styles.artworkFallback}>
           <Text style={styles.artworkFallbackText}>T</Text>
@@ -522,11 +500,19 @@ function PlayerBar({
           {subtitle}
         </Text>
         <View style={styles.progressTrack}>
-          <View style={[styles.progressFill, { width: `${progress * 100}%` }]} />
+          <View
+            style={[styles.progressFill, { width: `${progress * 100}%` }]}
+          />
         </View>
       </View>
-      <Pressable disabled={pending} onPress={onTogglePlayback} style={styles.playerButton}>
-        <Text style={styles.playerButtonText}>{player.status === "playing" ? "Pause" : "Play"}</Text>
+      <Pressable
+        disabled={pending}
+        onPress={onTogglePlayback}
+        style={styles.playerButton}
+      >
+        <Text style={styles.playerButtonText}>
+          {player.status === "playing" ? "Pause" : "Play"}
+        </Text>
       </Pressable>
     </View>
   );
@@ -553,18 +539,6 @@ function PrimaryButton({
     >
       <Text style={styles.primaryButtonText}>{label}</Text>
     </Pressable>
-  );
-}
-
-function TrackSeparator() {
-  return <View style={styles.trackSeparator} />;
-}
-
-function EmptyTrackList() {
-  return (
-    <View style={styles.emptyTracks}>
-      <Text style={styles.mutedText}>No tracks found</Text>
-    </View>
   );
 }
 
