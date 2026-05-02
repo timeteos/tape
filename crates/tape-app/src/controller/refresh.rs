@@ -314,7 +314,10 @@ impl AppController {
             .await?
             .into_iter()
             .map(|usage| {
-                let is_selected = selected.is_empty() || selected.contains(&usage.tag.id);
+                let is_selected = match selected {
+                    None => true,
+                    Some(set) => set.contains(&usage.tag.id),
+                };
                 TagViewModel {
                     id: usage.tag.id,
                     name: usage.tag.name,
@@ -341,13 +344,13 @@ impl AppController {
             Some(TrackFilter::text(&self.state.library_query.search_query))
         };
 
-        let selected = &self.state.library_query.selected_tags;
-        let tag_filter = if selected.is_empty() {
-            None
-        } else if selected.len() == 1 {
-            Some(TrackFilter::HasTag(selected.iter().next().unwrap().clone()))
-        } else {
-            Some(TrackFilter::HasAnyTag(selected.iter().cloned().collect()))
+        let tag_filter = match &self.state.library_query.selected_tags {
+            None => None,
+            Some(set) if set.is_empty() => Some(TrackFilter::HasNoTags),
+            Some(set) if set.len() == 1 => {
+                Some(TrackFilter::HasTag(set.iter().next().unwrap().clone()))
+            }
+            Some(set) => Some(TrackFilter::HasAnyTag(set.iter().cloned().collect())),
         };
 
         match (text_filter, tag_filter) {

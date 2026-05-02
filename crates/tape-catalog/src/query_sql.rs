@@ -132,6 +132,9 @@ impl SqlBuilder {
                     )"
                 )))
             }
+            TrackFilter::HasNoTags => Ok(Some(format!(
+                "{track_alias}.id NOT IN (SELECT track_id FROM track_tags)"
+            ))),
             TrackFilter::Album(album_id) => {
                 self.params.push(Value::Text(album_id.0.clone()));
                 Ok(Some(format!("{track_alias}.album_id = ?")))

@@ -239,7 +239,7 @@ impl AppController {
     pub(crate) fn build_tags_view_model(&self) -> TagsViewModel {
         TagsViewModel {
             tags: self.state.tag_rows.clone(),
-            has_active_filter: !self.state.library_query.selected_tags.is_empty(),
+            has_active_filter: self.state.library_query.selected_tags.is_some(),
         }
     }
 

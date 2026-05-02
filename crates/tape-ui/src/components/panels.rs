@@ -56,7 +56,7 @@ impl TapeRoot {
                                             all.iter().map(|t| t.0.clone()).collect::<Vec<_>>(),
                                         );
                                         if let Err(error) =
-                                            this.app_shell.set_selected_tags(all)
+                                            this.app_shell.set_selected_tags(Some(all))
                                         {
                                             this.local_error = Some(error.message);
                                         }
@@ -71,7 +71,7 @@ impl TapeRoot {
                                         eprintln!("[tape-ui] tag reset sending selected_tags=[]");
                                         if let Err(error) = this
                                             .app_shell
-                                            .set_selected_tags(std::collections::HashSet::new())
+                                            .set_selected_tags(None)
                                         {
                                             this.local_error = Some(error.message);
                                         }
@@ -146,7 +146,7 @@ impl TapeRoot {
                                                                 })
                                                                 .map(|t| t.id.clone())
                                                                 .collect();
-                                                        selected
+                                                        Some(selected)
                                                     } else {
                                                         // Dot click on unselected tag: select it
                                                         let mut selected:
@@ -159,13 +159,13 @@ impl TapeRoot {
                                                                 .collect();
                                                         selected
                                                             .insert(tag_id_for_dot.clone());
-                                                        selected
+                                                        Some(selected)
                                                     };
                                                     eprintln!(
                                                         "[tape-ui] tag dot click tag_id={} is_selected={} sending selected_tags={:?}",
                                                         tag_id_for_dot.0,
                                                         is_selected,
-                                                        new_selection.iter().map(|t| t.0.clone()).collect::<Vec<_>>(),
+                                                        new_selection.as_ref().map(|s| s.iter().map(|t| t.0.clone()).collect::<Vec<_>>()),
                                                     );
                                                     if let Err(error) = this
                                                         .app_shell
@@ -199,13 +199,13 @@ impl TapeRoot {
                                     let multiselect = selected_count > 1;
                                     let new_selection = if !has_active_filter {
                                         // No filter: select just this tag
-                                        std::collections::HashSet::from([tag_id_for_text.clone()])
+                                        Some(std::collections::HashSet::from([tag_id_for_text.clone()]))
                                     } else if !multiselect && is_selected {
                                         // Single selected, clicking it: reset
-                                        std::collections::HashSet::new()
+                                        None
                                     } else if !multiselect && !is_selected {
                                         // Single selected, clicking another: select only it
-                                        std::collections::HashSet::from([tag_id_for_text.clone()])
+                                        Some(std::collections::HashSet::from([tag_id_for_text.clone()]))
                                     } else if is_selected {
                                         // Multiselect, clicking selected tag: remove it
                                         let selected: std::collections::HashSet<_> = this
@@ -215,7 +215,7 @@ impl TapeRoot {
                                             .filter(|t| t.selected && t.id != tag_id_for_text)
                                             .map(|t| t.id.clone())
                                             .collect();
-                                        selected
+                                        Some(selected)
                                     } else {
                                         // Multiselect, clicking unselected tag: add it
                                         let mut selected: std::collections::HashSet<_> = this
@@ -226,7 +226,7 @@ impl TapeRoot {
                                             .map(|t| t.id.clone())
                                             .collect();
                                         selected.insert(tag_id_for_text.clone());
-                                        selected
+                                        Some(selected)
                                     };
                                     eprintln!(
                                         "[tape-ui] tag text click tag_id={} is_selected={} has_active_filter={} selected_count={} sending selected_tags={:?}",
@@ -234,7 +234,7 @@ impl TapeRoot {
                                         is_selected,
                                         has_active_filter,
                                         selected_count,
-                                        new_selection.iter().map(|t| t.0.clone()).collect::<Vec<_>>(),
+                                        new_selection.as_ref().map(|s| s.iter().map(|t| t.0.clone()).collect::<Vec<_>>()),
                                     );
                                     if let Err(error) =
                                         this.app_shell.set_selected_tags(new_selection)

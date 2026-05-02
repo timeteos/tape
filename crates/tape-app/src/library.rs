@@ -25,7 +25,7 @@ pub struct LibraryViewQuery {
     pub group_by: LibraryGroupBy,
     pub sort_attribute: TrackSortAttribute,
     pub sort_ascending: bool,
-    pub selected_tags: HashSet<TagId>,
+    pub selected_tags: Option<HashSet<TagId>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
