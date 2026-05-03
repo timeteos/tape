@@ -6,16 +6,18 @@ Cross-platform mobile app (Android & iOS) for [Tape](../../README.md), a persona
 
 ```bash
 # Install dependencies
-npm install
+bun install --frozen-lockfile
 
 # Run on Android (requires connected device or emulator)
-export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
-export ANDROID_HOME=$HOME/Android/Sdk
 npx expo run:android
 
 # Regenerate native projects after adding native modules
 npx expo prebuild --platform android --clean
 ```
+
+The mobile app is pinned to `bun@1.3.13` via `packageManager` and `bun.lock`.
+Run Expo commands from `apps/mobile`, because this repository does not have a
+root Expo project.
 
 ### Wireless debugging (no USB cable)
 
@@ -46,7 +48,7 @@ apps/mobile/
 Native modules live in `modules/` and are linked as local dependencies in `package.json` (e.g. `"tape-discovery": "./modules/tape-discovery"`).
 
 After creating or modifying a native module:
-1. Run `npm install` (creates symlink in node_modules)
+1. Run `bun install --frozen-lockfile` (creates symlink in node_modules)
 2. Run `npx expo prebuild --platform android --clean` (regenerates native project)
 3. Rebuild with `npx expo run:android`
 

@@ -1,5 +1,6 @@
 import { Tabs } from "expo-router";
 import Svg, { Circle, Path } from "react-native-svg";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 function HomeIcon({ color, size }: { color: string; size: number }) {
   return (
@@ -42,6 +43,7 @@ function SearchIcon({ color, size }: { color: string; size: number }) {
 }
 
 export default function TabLayout() {
+  const insets = useSafeAreaInsets();
   return (
     <Tabs
       initialRouteName="index"
@@ -52,8 +54,8 @@ export default function TabLayout() {
           borderTopColor: "#2C3440",
           borderTopWidth: 1,
           paddingTop: 8,
-          paddingBottom: 8,
-          height: 56,
+          paddingBottom: 8 + insets.bottom,
+          height: 56 + insets.bottom,
         },
         tabBarActiveTintColor: "#F4F7F5",
         tabBarInactiveTintColor: "#7E8895",

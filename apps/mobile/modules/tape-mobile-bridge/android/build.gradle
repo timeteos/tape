@@ -6,6 +6,7 @@ version = '0.1.0'
 
 def repoRoot = file("${projectDir}/../../../../..")
 def generatedJniLibsDir = file("${buildDir}/generated/rustJniLibs")
+def cargoTargetDir = file("${buildDir}/cargo-target")
 
 android {
   namespace "expo.modules.tapemobilebridge"
@@ -63,6 +64,7 @@ tasks.register("buildRustBridge") {
   inputs.file(file("${repoRoot}/Cargo.toml"))
   inputs.file(file("${repoRoot}/Cargo.lock"))
   outputs.dir(generatedJniLibsDir)
+  outputs.dir(cargoTargetDir)
 
   doLast {
     def hostTag = org.gradle.internal.os.OperatingSystem.current().isMacOsX()
@@ -79,10 +81,17 @@ tasks.register("buildRustBridge") {
       }
 
       def processBuilder = new ProcessBuilder(
-        "cargo", "build", "-p", "tape-mobile-bridge", "--target", target.triple
+        "cargo", "build", "--locked", "-p", "tape-mobile-bridge", "--target", target.triple
       )
       processBuilder.directory(repoRoot)
       processBuilder.inheritIO()
+      def rustFlags = processBuilder.environment().get("RUSTFLAGS")
+      def reproducibleRustFlags = [
+        "--remap-path-prefix=${repoRoot.absolutePath}=.",
+        "--remap-path-prefix=${cargoTargetDir.absolutePath}=target",
+      ].join(" ")
+      processBuilder.environment().put("RUSTFLAGS", rustFlags ? "${rustFlags} ${reproducibleRustFlags}" : reproducibleRustFlags)
+      processBuilder.environment().put("CARGO_TARGET_DIR", cargoTargetDir.absolutePath)
       processBuilder.environment().put("CARGO_TARGET_${target.triple.toUpperCase().replace('-', '_')}_LINKER".toString(), linker.absolutePath)
       processBuilder.environment().put("CARGO_TARGET_${target.triple.toUpperCase().replace('-', '_')}_AR".toString(), llvmAr.absolutePath)
       processBuilder.environment().put("CC_${target.triple.replace('-', '_')}".toString(), linker.absolutePath)
@@ -96,7 +105,7 @@ tasks.register("buildRustBridge") {
       def outputDir = file("${generatedJniLibsDir}/${target.abi}")
       outputDir.mkdirs()
       java.nio.file.Files.copy(
-        file("${repoRoot}/target/${target.triple}/debug/libtape_mobile_bridge.so").toPath(),
+        file("${cargoTargetDir}/${target.triple}/debug/libtape_mobile_bridge.so").toPath(),
         file("${outputDir}/libtape_mobile_bridge.so").toPath(),
         java.nio.file.StandardCopyOption.REPLACE_EXISTING
       )
