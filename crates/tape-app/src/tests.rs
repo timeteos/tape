@@ -1,7 +1,8 @@
 use crate::AlbumDownloadStatus;
 use std::collections::BTreeMap;
 use std::net::Ipv6Addr;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use tape_catalog::{AddTag, Catalog, CatalogConfig};
 use tape_core::tracklist::{At as TracklistAt, TrackListPosition};
@@ -10,14 +11,15 @@ use tape_core::{
 };
 use tape_playback::{DummyAudioBackend, PlaybackService, PlaybackSnapshot, PlaybackStatus};
 use tape_replication::{
-    DiscoveredPeer, DiscoveredPeerService, DiscoveryEvent, MdnsDiscoveryConfig, PairingIdentity,
-    PairingServer, ReplicationError, ReplicationManager, ReplicationManagerConfig,
-    serve_tcp_listener,
+    BlobPayload, DiscoveredPeer, DiscoveredPeerService, DiscoveryEvent, HelloRequest,
+    MdnsDiscoveryConfig, PairedPeer, PairingIdentity, PairingServer, PeerHello, PullOperations,
+    PullOperationsResponse, PushOperations, PushOperationsAck, ReplicationError,
+    ReplicationManager, ReplicationManagerConfig, serve_tcp_listener,
 };
 use tempfile::{TempDir, tempdir};
 use tokio::net::TcpListener;
 use tokio::runtime::{Builder, Runtime};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::app_shell::{AppCommand, AppShellInner};
 use crate::components::{NativeAppStorage, RustBlobTransferService};
@@ -44,6 +46,18 @@ struct TestControllerHarness {
 
 impl TestControllerHarness {
     fn new() -> Self {
+        Self::new_with_connection(|replication| {
+            Arc::new(RustConnectionService::new(
+                replication,
+                "test-node",
+                DeviceId::from("test-device"),
+            ))
+        })
+    }
+
+    fn new_with_connection(
+        build_connection: impl FnOnce(Arc<ReplicationManager>) -> Arc<dyn ConnectionService>,
+    ) -> Self {
         let tempdir = tempdir().unwrap();
         let db_path = tempdir.path().join("test.db");
         let artwork_cache_dir = tempdir.path().join("artwork");
@@ -75,11 +89,7 @@ impl TestControllerHarness {
             })
             .unwrap(),
         );
-        let connection = Arc::new(RustConnectionService::new(
-            replication.clone(),
-            "test-node",
-            DeviceId::from("test-device"),
-        ));
+        let connection = build_connection(replication.clone());
         let storage = Arc::new(NativeAppStorage::new(
             db_path.clone(),
             tempdir.path().join("files"),
@@ -150,6 +160,186 @@ impl TestControllerHarness {
         let _ = self.replication_rx.borrow_and_update();
         let _ = self.library_info_rx.borrow_and_update();
     }
+}
+
+struct FailingDatabaseFetchConnection {
+    manager: Arc<ReplicationManager>,
+    events: broadcast::Sender<ConnectionEvent>,
+    snapshots: Mutex<BTreeMap<PeerId, PeerConnectionSnapshot>>,
+    message: String,
+}
+
+impl FailingDatabaseFetchConnection {
+    fn new(manager: Arc<ReplicationManager>, message: impl Into<String>) -> Self {
+        let (events, _) = broadcast::channel(16);
+        Self {
+            manager,
+            events,
+            snapshots: Mutex::new(BTreeMap::new()),
+            message: message.into(),
+        }
+    }
+
+    fn snapshot(
+        peer: &PairedPeer,
+        state: PeerConnectionState,
+        last_error: Option<String>,
+    ) -> PeerConnectionSnapshot {
+        PeerConnectionSnapshot {
+            peer_id: PeerId::from(peer.node_id.0.clone()),
+            node_id: peer.node_id.clone(),
+            device_name: peer.device_name.clone(),
+            state,
+            last_checked_at_unix_ms: Some(test_unix_ms()),
+            last_success_at_unix_ms: if state == PeerConnectionState::Available {
+                Some(test_unix_ms())
+            } else {
+                None
+            },
+            last_error,
+        }
+    }
+
+    fn store_and_emit(&self, snapshot: PeerConnectionSnapshot) {
+        self.snapshots
+            .lock()
+            .unwrap()
+            .insert(snapshot.peer_id.clone(), snapshot.clone());
+        let _ = self.events.send(ConnectionEvent::PeerStatus(snapshot));
+    }
+}
+
+impl ConnectionService for FailingDatabaseFetchConnection {
+    fn subscribe(&self) -> broadcast::Receiver<ConnectionEvent> {
+        self.events.subscribe()
+    }
+
+    fn status<'a>(&'a self, peer_id: PeerId) -> AppFuture<'a, Option<PeerConnectionSnapshot>> {
+        Box::pin(async move { self.snapshots.lock().unwrap().get(&peer_id).cloned() })
+    }
+
+    fn register_peer<'a>(&'a self, peer: PairedPeer) -> AppFuture<'a, Result<(), AppError>> {
+        Box::pin(async move {
+            self.store_and_emit(Self::snapshot(&peer, PeerConnectionState::Unknown, None));
+            Ok(())
+        })
+    }
+
+    fn unregister_peer<'a>(&'a self, peer_id: PeerId) -> AppFuture<'a, Result<(), AppError>> {
+        Box::pin(async move {
+            self.snapshots.lock().unwrap().remove(&peer_id);
+            Ok(())
+        })
+    }
+
+    fn probe<'a>(
+        &'a self,
+        peer: PairedPeer,
+    ) -> AppFuture<'a, Result<PeerConnectionSnapshot, AppError>> {
+        Box::pin(async move {
+            let snapshot = Self::snapshot(&peer, PeerConnectionState::Available, None);
+            self.store_and_emit(snapshot.clone());
+            Ok(snapshot)
+        })
+    }
+
+    fn hello<'a>(
+        &'a self,
+        _peer: PairedPeer,
+        _request: HelloRequest,
+        _purpose: ConnectionPurpose,
+    ) -> AppFuture<'a, Result<PeerHello, AppError>> {
+        Box::pin(async move { Err(AppError::new("hello not implemented in test connection")) })
+    }
+
+    fn push_operations<'a>(
+        &'a self,
+        _peer: PairedPeer,
+        _request: PushOperations,
+    ) -> AppFuture<'a, Result<PushOperationsAck, AppError>> {
+        Box::pin(async move {
+            Err(AppError::new(
+                "push_operations not implemented in test connection",
+            ))
+        })
+    }
+
+    fn pull_operations<'a>(
+        &'a self,
+        _peer: PairedPeer,
+        _request: PullOperations,
+    ) -> AppFuture<'a, Result<PullOperationsResponse, AppError>> {
+        Box::pin(async move {
+            Err(AppError::new(
+                "pull_operations not implemented in test connection",
+            ))
+        })
+    }
+
+    fn fetch_database<'a>(
+        &'a self,
+        peer: PairedPeer,
+        _destination: PathBuf,
+        _progress: ProgressSink,
+    ) -> AppFuture<'a, Result<u64, AppError>> {
+        Box::pin(async move {
+            let peer_id = PeerId::from(peer.node_id.0.clone());
+            let _ = self.events.send(ConnectionEvent::RequestStarted {
+                peer_id: peer_id.clone(),
+                purpose: ConnectionPurpose::InitialDatabaseFetch,
+            });
+            self.store_and_emit(Self::snapshot(&peer, PeerConnectionState::Connecting, None));
+
+            let message = self.message.clone();
+            let _ = self.events.send(ConnectionEvent::RequestFailed {
+                peer_id,
+                purpose: ConnectionPurpose::InitialDatabaseFetch,
+                message: message.clone(),
+            });
+            self.store_and_emit(Self::snapshot(
+                &peer,
+                PeerConnectionState::Offline,
+                Some(message.clone()),
+            ));
+            Err(AppError::new(message))
+        })
+    }
+
+    fn fetch_blob<'a>(
+        &'a self,
+        _peer: PairedPeer,
+        _blob_id: BlobId,
+        _blob_root: PathBuf,
+        _progress: ProgressSink,
+    ) -> AppFuture<'a, Result<BlobPayload, AppError>> {
+        Box::pin(async move {
+            Err(AppError::new(
+                "fetch_blob not implemented in test connection",
+            ))
+        })
+    }
+
+    fn fetch_track_artwork<'a>(
+        &'a self,
+        _peer: PairedPeer,
+        _track_id: TrackId,
+        _blob_root: PathBuf,
+        _progress: ProgressSink,
+    ) -> AppFuture<'a, Result<BlobPayload, AppError>> {
+        Box::pin(async move {
+            Err(AppError::new(
+                "fetch_track_artwork not implemented in test connection",
+            ))
+        })
+    }
+
+    fn replication_manager(&self) -> Arc<ReplicationManager> {
+        self.manager.clone()
+    }
+}
+
+fn test_unix_ms() -> i64 {
+    1_700_000_000_000
 }
 
 fn track_index(tracks: &[Track]) -> (Vec<TrackMetadata>, BTreeMap<TrackId, TrackKey>) {
@@ -1495,6 +1685,113 @@ fn submit_pairing_code_marks_failed_when_metadata_sync_fails() {
     assert_eq!(replication.peers[0].status, PeerStatus::Error);
     assert!(replication.last_error.is_some());
     assert!(harness.status_rx.borrow_and_update().last_error.is_some());
+}
+
+#[test]
+fn submit_pairing_code_marks_failed_when_connection_fetch_fails() {
+    let mut harness = TestControllerHarness::new_with_connection(|replication| {
+        Arc::new(FailingDatabaseFetchConnection::new(
+            replication,
+            "simulated database fetch drop after pairing",
+        ))
+    });
+    let replication_port = unused_loopback_port(&harness.runtime);
+    let pairing_server = harness
+        .runtime
+        .block_on(async {
+            PairingServer::start(PairingIdentity {
+                node_id: "remote-node".into(),
+                device_id: "remote-device".into(),
+                device_name: "Remote Tape".to_owned(),
+                replication_port,
+            })
+            .await
+        })
+        .unwrap();
+
+    let _ = harness
+        .runtime
+        .block_on(harness.controller.handle_replication_event(
+            crate::controller::ReplicationControllerEvent::Discovery(DiscoveryEvent::PeerFound(
+                DiscoveredPeer {
+                    node_id: "remote-node".into(),
+                    device_name: "Remote Tape".to_owned(),
+                    address: pairing_server.address,
+                    service: DiscoveredPeerService::Pairing,
+                },
+            )),
+        ));
+
+    let dirty = harness.runtime.block_on(harness.controller.handle_command(
+        AppCommand::SubmitPairingCode(pairing_server.session.code.0.clone()),
+    ));
+    harness.controller.publish_if_changed(dirty);
+
+    let replication = harness.replication_rx.borrow_and_update().clone();
+    assert_eq!(replication.connect.phase, ConnectLibraryPhase::Failed);
+    assert_eq!(
+        replication.connect.message.as_deref(),
+        Some("simulated database fetch drop after pairing")
+    );
+    assert_eq!(replication.peers.len(), 1);
+    assert_eq!(replication.peers[0].status, PeerStatus::Error);
+    assert_eq!(
+        replication.peers[0].last_error.as_deref(),
+        Some("simulated database fetch drop after pairing")
+    );
+    assert_eq!(
+        harness.status_rx.borrow_and_update().last_error.as_deref(),
+        Some("simulated database fetch drop after pairing")
+    );
+}
+
+#[test]
+fn connection_failure_event_projects_peer_offline_immediately() {
+    let mut harness = TestControllerHarness::new();
+    let peer_id = PeerId::from("remote-node");
+
+    let dirty = harness
+        .runtime
+        .block_on(harness.controller.handle_replication_event(
+            crate::controller::ReplicationControllerEvent::Connection(ConnectionEvent::PeerStatus(
+                PeerConnectionSnapshot {
+                    peer_id: peer_id.clone(),
+                    node_id: "remote-node".into(),
+                    device_name: "Remote Tape".to_owned(),
+                    state: PeerConnectionState::Available,
+                    last_checked_at_unix_ms: Some(test_unix_ms()),
+                    last_success_at_unix_ms: Some(test_unix_ms()),
+                    last_error: None,
+                },
+            )),
+        ));
+    assert!(dirty.replication);
+
+    let dirty = harness
+        .runtime
+        .block_on(harness.controller.handle_replication_event(
+            crate::controller::ReplicationControllerEvent::Connection(
+                ConnectionEvent::RequestFailed {
+                    peer_id: peer_id.clone(),
+                    purpose: ConnectionPurpose::InitialDatabaseFetch,
+                    message: "simulated read timeout on flaky link".to_owned(),
+                },
+            ),
+        ));
+    harness.controller.publish_if_changed(dirty);
+
+    let replication = harness.replication_rx.borrow_and_update().clone();
+    assert_eq!(replication.peers.len(), 1);
+    assert_eq!(replication.peers[0].peer_id, peer_id);
+    assert_eq!(replication.peers[0].status, PeerStatus::Offline);
+    assert_eq!(
+        replication.peers[0].last_error.as_deref(),
+        Some("simulated read timeout on flaky link")
+    );
+    assert_eq!(
+        replication.last_error.as_deref(),
+        Some("simulated read timeout on flaky link")
+    );
 }
 
 #[test]
