@@ -240,12 +240,23 @@ Le protocole actuel est volontairement simple. À terme, la couche devra probabl
   - checkpoints binaires légers hors base si nécessaire : `postcard`
 
 
+## TODO sync
+- rendre la synchronisation indépendante du protocole de connection (assume a Trait like .send(), .read() or .pull())
+
+## TODO connection
+- make connection it's own module that can send event to the app/UI to inform about connection status
+- maybe it should handle downloads status too
+
 ## TODO UI proche
 
 - Nettoyer l'onboarding visuellement.
 - Vérifier les coins de fenêtre et le blocage des clics quand un modal est ouvert.
 - Rendre les champs texte réellement sélectionnables.
 - Remplacer le placeholder settings par une surface utile.
+
+## TODO mobile
+- travailler sur le controle dans la barre de notification + la rendre clickable
+- édition des tags
 
 ## TODO
 
