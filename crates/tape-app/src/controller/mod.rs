@@ -24,6 +24,7 @@ use tokio::time::MissedTickBehavior;
 use crate::app_shell::AppCommand;
 use crate::components::{AppStorage, BlobTransferService, PlaybackService};
 use crate::connection::{ConnectionEvent, ConnectionService};
+use crate::sync::SyncEngine;
 use crate::{
     AppError, LibraryInfoViewModel, LibraryViewModel, PlayerViewModel, ReplicationViewModel,
     SearchBarViewModel, StatusViewModel, TagsViewModel, TracklistViewModel,
@@ -44,6 +45,7 @@ pub(crate) struct AppController {
     pub(crate) playback: Arc<dyn PlaybackService>,
     pub(crate) blob_transfer: Arc<dyn BlobTransferService>,
     pub(crate) connection: Arc<dyn ConnectionService>,
+    pub(crate) sync_engine: Arc<dyn SyncEngine>,
     pub(crate) storage: Arc<dyn AppStorage>,
     pub(crate) replication: Arc<ReplicationManager>,
     pub(crate) playback_events: broadcast::Receiver<PlaybackEvent>,
@@ -93,6 +95,7 @@ impl AppController {
         playback: Arc<dyn PlaybackService>,
         blob_transfer: Arc<dyn BlobTransferService>,
         connection: Arc<dyn ConnectionService>,
+        sync_engine: Arc<dyn SyncEngine>,
         replication: Arc<ReplicationManager>,
         storage: Arc<dyn AppStorage>,
         playback_events: broadcast::Receiver<PlaybackEvent>,
@@ -135,6 +138,7 @@ impl AppController {
             playback,
             blob_transfer,
             connection,
+            sync_engine,
             storage,
             replication,
             playback_events,
@@ -165,6 +169,10 @@ impl AppController {
 
         this.restore_known_peers_from_catalog().await?;
         this.refresh_all_peer_statuses().await?;
+        this.sync_engine.start().await?;
+        this.sync_engine
+            .request_sync_all_available(crate::SyncReason::Startup)
+            .await?;
         if let Err(error) = this.start_missing_album_artwork_downloads().await {
             this.state.last_error = Some(error.message);
         }

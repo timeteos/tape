@@ -7,7 +7,7 @@ use tape_core::{
     DeviceId, NodeId, OpId, Operation, OperationKind, Tag, TagId, TagQuery, Track, TrackFilter,
     TrackId, TrackQuery, TrackRegistration, TrackSort, VersionVector,
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, broadcast};
 
 use crate::operation_log::{
     current_clock, insert_operation, next_sequence, operation_exists, tx_operation_exists,
@@ -32,12 +32,18 @@ pub struct DatabaseSnapshot {
     pub size_bytes: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogOperationEvent {
+    pub operation: Operation,
+}
+
 pub(crate) struct CatalogInner {
     pub(crate) device_id: DeviceId,
     pub(crate) node_id: NodeId,
     pub(crate) connection: Connection,
     pub(crate) db_path: PathBuf,
     mutation_lock: Mutex<()>,
+    operation_events: broadcast::Sender<CatalogOperationEvent>,
 }
 
 impl Catalog {
@@ -59,6 +65,7 @@ impl Catalog {
             &library_name,
         )
         .await?;
+        let (operation_events, _) = broadcast::channel(256);
 
         Ok(Self {
             inner: Arc::new(CatalogInner {
@@ -67,8 +74,13 @@ impl Catalog {
                 connection,
                 db_path,
                 mutation_lock: Mutex::new(()),
+                operation_events,
             }),
         })
+    }
+
+    pub fn subscribe_operations(&self) -> broadcast::Receiver<CatalogOperationEvent> {
+        self.inner.operation_events.subscribe()
     }
 
     pub fn device_id(&self) -> &DeviceId {
@@ -669,6 +681,9 @@ impl Catalog {
         insert_operation(&tx, &operation, now_ms()?).await?;
         apply_projection(&tx, &operation, now_ms()?).await?;
         tx.commit().await?;
+        let _ = self.inner.operation_events.send(CatalogOperationEvent {
+            operation: operation.clone(),
+        });
         Ok(ApplyOutcome::Applied)
     }
 

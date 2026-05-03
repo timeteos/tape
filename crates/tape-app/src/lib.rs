@@ -4,6 +4,7 @@ mod connection;
 mod controller;
 mod error;
 mod library;
+mod sync;
 mod view_models;
 
 pub use app_shell::{AppShell, AppShellConfig, AppShellServices};
@@ -21,6 +22,7 @@ pub use library::{
     AlbumDownloadStatus, AlbumSortAttribute, LibraryGroupBy, LibraryViewQuery, TrackAvailability,
     TrackSortAttribute,
 };
+pub use sync::{RustSyncEngine, SyncEngine, SyncEvent, SyncReason};
 pub use view_models::*;
 
 #[cfg(test)]

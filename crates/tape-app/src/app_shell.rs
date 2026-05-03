@@ -12,6 +12,7 @@ use crate::PeerId;
 use crate::components::{AppStorage, PlaybackService, RustBlobTransferService};
 use crate::connection::ConnectionService;
 use crate::controller::AppController;
+use crate::sync::RustSyncEngine;
 use crate::{
     AlbumSortAttribute, AppError, AppViewModel, LibraryData, LibraryErrorViewModel, LibraryGroupBy,
     LibraryInfoViewModel, LibraryViewModel, PlayerViewModel, ReplicationViewModel,
@@ -174,6 +175,7 @@ impl AppShell {
             connection,
         } = build_services(catalog.clone())?;
         let replication = connection.replication_manager();
+        let sync_engine = Arc::new(RustSyncEngine::new(catalog.clone(), connection.clone()));
         let blob_transfer = Arc::new(RustBlobTransferService::new(
             catalog.clone(),
             replication.clone(),
@@ -198,6 +200,7 @@ impl AppShell {
             playback.clone(),
             blob_transfer,
             connection,
+            sync_engine,
             replication.clone(),
             storage,
             playback_events,

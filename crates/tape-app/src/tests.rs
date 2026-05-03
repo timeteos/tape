@@ -90,6 +90,7 @@ impl TestControllerHarness {
             .unwrap(),
         );
         let connection = build_connection(replication.clone());
+        let sync_engine = Arc::new(RustSyncEngine::new(catalog.clone(), connection.clone()));
         let storage = Arc::new(NativeAppStorage::new(
             db_path.clone(),
             tempdir.path().join("files"),
@@ -119,6 +120,7 @@ impl TestControllerHarness {
                 playback,
                 blob_transfer,
                 connection,
+                sync_engine,
                 replication,
                 storage,
                 playback_events,

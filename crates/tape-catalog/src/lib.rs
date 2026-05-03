@@ -10,7 +10,7 @@ mod replication_state;
 mod types;
 mod util;
 
-pub use catalog::Catalog;
+pub use catalog::{Catalog, CatalogOperationEvent};
 pub use error::CatalogError;
 pub use types::{
     AddTag, AddTrack, ApplyOutcome, ApplySummary, BlobCacheEntry, BlobCacheStatus, CatalogConfig,

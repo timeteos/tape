@@ -6,7 +6,7 @@ use tape_playback::{PlaybackEvent, PlaybackSnapshot, PlaybackStatus};
 use crate::app_shell::AppCommand;
 use crate::{
     AppError, PeerId, PeerStatus, ReplicationProgress, ReplicationTaskKind, ReplicationTaskState,
-    ReplicationTaskViewModel,
+    ReplicationTaskViewModel, SyncReason,
 };
 
 use super::state::PREVIOUS_TRACK_THRESHOLD_MS;
@@ -225,19 +225,17 @@ impl AppController {
                 (Ok(()), DirtyViews::replication())
             }
             AppCommand::SyncLibrary(peer_id) => {
-                self.fail_replication_for_peer(
-                    Some(peer_id),
-                    "Metadata sync is not available until peers are persisted.",
-                );
-                (Ok(()), DirtyViews::replication())
+                let result = self
+                    .request_sync_for_peer(peer_id, SyncReason::Manual)
+                    .await;
+                (result, DirtyViews::replication())
             }
             AppCommand::SyncAllLibraries => {
-                if self.state.replication.peers.is_empty() {
-                    self.fail_replication("No paired library peers are configured yet.");
-                } else {
-                    self.fail_replication("Metadata sync is not implemented yet.");
-                }
-                (Ok(()), DirtyViews::replication())
+                let result = self
+                    .sync_engine
+                    .request_sync_all_available(SyncReason::Manual)
+                    .await;
+                (result, DirtyViews::replication())
             }
             AppCommand::DownloadTrackFromMainNode { track_id } => {
                 let result = self.start_download_from_main_node(vec![track_id]).await;
@@ -525,6 +523,20 @@ impl AppController {
         });
 
         Ok(())
+    }
+
+    async fn request_sync_for_peer(
+        &mut self,
+        peer_id: PeerId,
+        reason: SyncReason,
+    ) -> Result<(), AppError> {
+        self.restore_known_peers_from_catalog().await?;
+        let Some(peer) = self.state.paired_peers.get(&peer_id).cloned() else {
+            return Err(AppError::new(
+                "No persisted replication address is available for this peer.",
+            ));
+        };
+        self.sync_engine.request_sync(peer, reason).await
     }
 
     async fn mark_tracks_as_downloading(&self, track_ids: &[TrackId]) -> Result<(), AppError> {

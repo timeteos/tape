@@ -70,6 +70,53 @@ async fn add_track_inserts_operation_and_projection_row() {
 }
 
 #[tokio::test]
+async fn local_operations_emit_operation_events_after_commit() {
+    let catalog = test_catalog().await;
+    let mut events = catalog.subscribe_operations();
+
+    catalog
+        .add_tag(AddTag {
+            tag_id: TagId::from("tag-local"),
+            name: "local".to_owned(),
+        })
+        .await
+        .unwrap();
+
+    let event = tokio::time::timeout(std::time::Duration::from_secs(1), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.operation.id.device_id, DeviceId::from("desktop"));
+    assert_eq!(event.operation.id.sequence, 1);
+}
+
+#[tokio::test]
+async fn remote_operations_do_not_emit_local_operation_events() {
+    let catalog = test_catalog().await;
+    let mut events = catalog.subscribe_operations();
+    let operation = Operation {
+        id: OpId::new("phone", 1),
+        basis: VersionVector::default(),
+        kind: OperationKind::RegisterTag {
+            tag: Tag {
+                id: TagId::from("tag-remote"),
+                name: "remote".to_owned(),
+            },
+        },
+    };
+
+    assert_eq!(
+        catalog.apply_remote_operation(operation).await.unwrap(),
+        ApplyOutcome::Applied
+    );
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), events.recv())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn track_queries_filter_sort_and_page_in_sql() {
     let catalog = test_catalog().await;
     catalog

@@ -253,6 +253,7 @@ Le protocole actuel est volontairement simple. À terme, la couche devra probabl
 - Vérifier les coins de fenêtre et le blocage des clics quand un modal est ouvert.
 - Rendre les champs texte réellement sélectionnables.
 - Remplacer le placeholder settings par une surface utile.
+- themes
 
 ## TODO mobile
 - travailler sur le controle dans la barre de notification + la rendre clickable

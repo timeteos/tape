@@ -933,10 +933,6 @@ impl AppController {
         Ok(())
     }
 
-    pub(crate) fn fail_replication(&mut self, message: impl Into<String>) {
-        self.fail_replication_for_peer(None, message);
-    }
-
     pub(crate) fn fail_replication_for_peer(
         &mut self,
         peer_id: Option<PeerId>,
