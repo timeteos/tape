@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use clap::Parser;
 use directories::ProjectDirs;
-use tape_app::{AppShell, AppShellConfig, AppShellServices, NativeAppStorage};
+use tape_app::{
+    AppShell, AppShellConfig, AppShellServices, NativeAppStorage, RustConnectionService,
+};
 
 #[derive(Debug, Parser)]
 #[command(author, version, about = "Tape desktop bootstrap UI")]
@@ -33,7 +35,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             config.files_path.clone(),
             artwork_cache_dir_for_db(&config.db_path),
         ));
-        Ok(AppShellServices::new(playback, storage))
+        let connection = Arc::new(RustConnectionService::with_identity(
+            config.device_id.0.clone(),
+            config.device_id.clone(),
+            config.device_name.clone(),
+        )?);
+        Ok(AppShellServices::new(playback, storage, connection))
     })?;
     tape_ui::run(app)?;
     Ok(())

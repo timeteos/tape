@@ -10,8 +10,9 @@ use tape_core::{
 };
 use tape_playback::{DummyAudioBackend, PlaybackService, PlaybackSnapshot, PlaybackStatus};
 use tape_replication::{
-    DiscoveredPeer, DiscoveredPeerService, DiscoveryEvent, PairingIdentity, PairingServer,
-    ReplicationError, ReplicationManager, serve_tcp_listener,
+    DiscoveredPeer, DiscoveredPeerService, DiscoveryEvent, MdnsDiscoveryConfig, PairingIdentity,
+    PairingServer, ReplicationError, ReplicationManager, ReplicationManagerConfig,
+    serve_tcp_listener,
 };
 use tempfile::{TempDir, tempdir};
 use tokio::net::TcpListener;
@@ -62,7 +63,23 @@ impl TestControllerHarness {
             catalog.clone(),
             DummyAudioBackend::default(),
         ));
-        let replication = Arc::new(ReplicationManager::new());
+        let replication = Arc::new(
+            ReplicationManager::with_config(ReplicationManagerConfig {
+                local_node_id: "test-node".into(),
+                device_id: DeviceId::from("test-device"),
+                device_name: "Test Device".to_owned(),
+                mdns: MdnsDiscoveryConfig {
+                    enabled: false,
+                    ..Default::default()
+                },
+            })
+            .unwrap(),
+        );
+        let connection = Arc::new(RustConnectionService::new(
+            replication.clone(),
+            "test-node",
+            DeviceId::from("test-device"),
+        ));
         let storage = Arc::new(NativeAppStorage::new(
             db_path.clone(),
             tempdir.path().join("files"),
@@ -91,6 +108,7 @@ impl TestControllerHarness {
                 catalog,
                 playback,
                 blob_transfer,
+                connection,
                 replication,
                 storage,
                 playback_events,

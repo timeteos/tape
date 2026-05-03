@@ -23,6 +23,7 @@ use tokio::time::MissedTickBehavior;
 
 use crate::app_shell::AppCommand;
 use crate::components::{AppStorage, BlobTransferService, PlaybackService};
+use crate::connection::{ConnectionEvent, ConnectionService};
 use crate::{
     AppError, LibraryInfoViewModel, LibraryViewModel, PlayerViewModel, ReplicationViewModel,
     SearchBarViewModel, StatusViewModel, TagsViewModel, TracklistViewModel,
@@ -42,6 +43,7 @@ pub(crate) struct AppController {
     pub(crate) catalog: Arc<Catalog>,
     pub(crate) playback: Arc<dyn PlaybackService>,
     pub(crate) blob_transfer: Arc<dyn BlobTransferService>,
+    pub(crate) connection: Arc<dyn ConnectionService>,
     pub(crate) storage: Arc<dyn AppStorage>,
     pub(crate) replication: Arc<ReplicationManager>,
     pub(crate) playback_events: broadcast::Receiver<PlaybackEvent>,
@@ -72,6 +74,7 @@ pub(crate) struct AppController {
 
 #[derive(Debug)]
 pub(crate) enum ReplicationControllerEvent {
+    Connection(ConnectionEvent),
     Discovery(DiscoveryEvent),
     DownloadTracksFinished {
         peer_id: crate::PeerId,
@@ -89,6 +92,7 @@ impl AppController {
         catalog: Arc<Catalog>,
         playback: Arc<dyn PlaybackService>,
         blob_transfer: Arc<dyn BlobTransferService>,
+        connection: Arc<dyn ConnectionService>,
         replication: Arc<ReplicationManager>,
         storage: Arc<dyn AppStorage>,
         playback_events: broadcast::Receiver<PlaybackEvent>,
@@ -104,6 +108,25 @@ impl AppController {
         library_name: String,
     ) -> Result<Self, AppError> {
         let (replication_events_tx, replication_events) = mpsc::unbounded_channel();
+        let mut connection_events = connection.subscribe();
+        let connection_event_tx = replication_events_tx.clone();
+        tokio::spawn(async move {
+            loop {
+                match connection_events.recv().await {
+                    Ok(event) => {
+                        if connection_event_tx
+                            .send(ReplicationControllerEvent::Connection(event))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+
         let replication_server = replication
             .start_replication_server(catalog.clone())
             .await?;
@@ -111,6 +134,7 @@ impl AppController {
             catalog,
             playback,
             blob_transfer,
+            connection,
             storage,
             replication,
             playback_events,

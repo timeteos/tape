@@ -18,6 +18,7 @@ const TXT_REPLICATION: &str = "replication";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MdnsDiscoveryConfig {
+    pub enabled: bool,
     pub service_type: String,
     pub mdns_port: Option<u16>,
 }
@@ -25,6 +26,7 @@ pub struct MdnsDiscoveryConfig {
 impl Default for MdnsDiscoveryConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             service_type: TAPE_SERVICE_TYPE.to_owned(),
             mdns_port: None,
         }
@@ -33,12 +35,19 @@ impl Default for MdnsDiscoveryConfig {
 
 #[derive(Clone)]
 pub struct MdnsDiscovery {
-    daemon: Arc<ServiceDaemon>,
+    daemon: Option<Arc<ServiceDaemon>>,
     config: MdnsDiscoveryConfig,
 }
 
 impl MdnsDiscovery {
     pub fn new(config: MdnsDiscoveryConfig) -> Result<Self, ReplicationError> {
+        if !config.enabled {
+            return Ok(Self {
+                daemon: None,
+                config,
+            });
+        }
+
         let daemon = match config.mdns_port {
             Some(port) => ServiceDaemon::new_with_port(port),
             None => ServiceDaemon::new(),
@@ -46,23 +55,34 @@ impl MdnsDiscovery {
         .map_err(mdns_error)?;
 
         Ok(Self {
-            daemon: Arc::new(daemon),
+            daemon: Some(Arc::new(daemon)),
             config,
         })
     }
 
+    pub fn is_enabled(&self) -> bool {
+        self.daemon.is_some()
+    }
+
     pub fn browse(&self, local_node_id: NodeId) -> Result<Discovery, ReplicationError> {
+        let Some(daemon) = self.daemon.clone() else {
+            let (_tx, rx) = mpsc::unbounded_channel();
+            let task = tokio::spawn(async {});
+            return Ok(Discovery { events: rx, task });
+        };
+
         eprintln!(
             "[tape-replication] browsing mDNS service {}",
             self.config.service_type
         );
         let receiver = self
             .daemon
+            .as_ref()
+            .expect("mDNS daemon exists when discovery is enabled")
             .browse(&self.config.service_type)
             .map_err(mdns_error)?;
         let (tx, rx) = mpsc::unbounded_channel();
         let service_type = self.config.service_type.clone();
-        let daemon = self.daemon.clone();
         let task = tokio::spawn(async move {
             let mut seen = HashMap::<String, NodeId>::new();
             while let Ok(event) = receiver.recv_async().await {
@@ -110,6 +130,13 @@ impl MdnsDiscovery {
         identity: &PairingIdentity,
         port: u16,
     ) -> Result<MdnsAdvertisement, ReplicationError> {
+        let Some(daemon) = self.daemon.clone() else {
+            return Ok(MdnsAdvertisement {
+                daemon: None,
+                fullname: String::new(),
+            });
+        };
+
         let instance_name = service_instance_name(&identity.node_id, "pairing");
         let host_name = format!("{}.local.", sanitize_label(&instance_name));
         let properties = [
@@ -129,11 +156,11 @@ impl MdnsDiscovery {
         .map_err(mdns_error)?
         .enable_addr_auto();
         let fullname = service_info.get_fullname().to_owned();
-        self.daemon.register(service_info).map_err(mdns_error)?;
+        daemon.register(service_info).map_err(mdns_error)?;
         eprintln!("[tape-replication] advertising pairing service {fullname} on port {port}");
 
         Ok(MdnsAdvertisement {
-            daemon: self.daemon.clone(),
+            daemon: Some(daemon),
             fullname,
         })
     }
@@ -143,6 +170,13 @@ impl MdnsDiscovery {
         identity: &PairingIdentity,
         port: u16,
     ) -> Result<MdnsAdvertisement, ReplicationError> {
+        let Some(daemon) = self.daemon.clone() else {
+            return Ok(MdnsAdvertisement {
+                daemon: None,
+                fullname: String::new(),
+            });
+        };
+
         let instance_name = service_instance_name(&identity.node_id, "replication");
         let host_name = format!("{}.local.", sanitize_label(&instance_name));
         let properties = [
@@ -162,24 +196,26 @@ impl MdnsDiscovery {
         .map_err(mdns_error)?
         .enable_addr_auto();
         let fullname = service_info.get_fullname().to_owned();
-        self.daemon.register(service_info).map_err(mdns_error)?;
+        daemon.register(service_info).map_err(mdns_error)?;
         eprintln!("[tape-replication] advertising replication service {fullname} on port {port}");
 
         Ok(MdnsAdvertisement {
-            daemon: self.daemon.clone(),
+            daemon: Some(daemon),
             fullname,
         })
     }
 }
 
 pub struct MdnsAdvertisement {
-    daemon: Arc<ServiceDaemon>,
+    daemon: Option<Arc<ServiceDaemon>>,
     fullname: String,
 }
 
 impl Drop for MdnsAdvertisement {
     fn drop(&mut self) {
-        let _ = self.daemon.unregister(&self.fullname);
+        if let Some(daemon) = &self.daemon {
+            let _ = daemon.unregister(&self.fullname);
+        }
     }
 }
 

@@ -12,7 +12,7 @@ use std::num::TryFromIntError;
 pub use commands::MobileBridge;
 pub use dto::AppDto;
 pub use storage::AndroidAppStorage;
-use tape_app::{AppError, AppShell, AppShellConfig, AppShellServices};
+use tape_app::{AppError, AppShell, AppShellConfig, AppShellServices, RustConnectionService};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MobileBridgeError {
@@ -76,7 +76,12 @@ pub fn open_android_app_shell(
                 config.files_path.clone(),
                 cache_root,
             ));
-            Ok(AppShellServices::new(playback, storage))
+            let connection = std::sync::Arc::new(RustConnectionService::with_identity(
+                config.device_id.0.clone(),
+                config.device_id.clone(),
+                config.device_name.clone(),
+            )?);
+            Ok(AppShellServices::new(playback, storage, connection))
         },
     )?))
 }

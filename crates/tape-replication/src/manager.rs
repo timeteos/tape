@@ -134,6 +134,26 @@ impl ReplicationManager {
         &self,
         catalog: Arc<Catalog>,
     ) -> Result<ReplicationServerHandle, ReplicationError> {
+        if !self.inner.mdns.is_enabled() {
+            *self.inner.replication_server.lock().await = Some(ReplicationServerState {
+                port: 0,
+                _advertisement: self.inner.mdns.advertise_replication(
+                    &PairingIdentity {
+                        node_id: self.inner.local_node_id.clone(),
+                        device_id: self.inner.device_id.clone(),
+                        device_name: self.inner.device_name.clone(),
+                        replication_port: 0,
+                    },
+                    0,
+                )?,
+            });
+            return Ok(ReplicationServerHandle {
+                address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                port: 0,
+                tasks: Vec::new(),
+            });
+        }
+
         let bound = bind_replication_listeners().await?;
         let tasks = bound
             .listeners

@@ -1,5 +1,6 @@
 mod app_shell;
 mod components;
+mod connection;
 mod controller;
 mod error;
 mod library;
@@ -10,6 +11,10 @@ pub use components::{
     AppFuture, AppStorage, BlobDownloadRequest, BlobTransferService, ImportReadyDatabase,
     NativeAppStorage, PlaybackEventStream, PlaybackService, RustBlobTransferService,
     StorageFileMetadata,
+};
+pub use connection::{
+    ConnectionEvent, ConnectionProgress, ConnectionPurpose, ConnectionService,
+    PeerConnectionSnapshot, PeerConnectionState, ProgressSink, RustConnectionService,
 };
 pub use error::AppError;
 pub use library::{

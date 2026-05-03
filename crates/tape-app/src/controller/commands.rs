@@ -432,8 +432,8 @@ impl AppController {
             ));
         };
 
-        let reachability = self.replication.probe_peer(&peer).await?;
-        if !matches!(reachability, tape_replication::PeerReachability::Available) {
+        let snapshot = self.connection.probe(peer.clone()).await?;
+        if !matches!(snapshot.state, crate::PeerConnectionState::Available) {
             self.catalog.reset_downloading_blobs_to_missing().await?;
             self.refresh_active_library_projection().await?;
             self.refresh_tracklist_preview().await?;
@@ -606,8 +606,8 @@ impl AppController {
             .map(|duration| duration.as_millis() as i64)
             .unwrap_or_default();
 
-        let reachability = self.replication.probe_peer(&peer).await?;
-        let is_available = matches!(reachability, tape_replication::PeerReachability::Available);
+        let snapshot = self.connection.probe(peer.clone()).await?;
+        let is_available = matches!(snapshot.state, crate::PeerConnectionState::Available);
 
         if !is_available {
             let mut rediscovered_peer = None;

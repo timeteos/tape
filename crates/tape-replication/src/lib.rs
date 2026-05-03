@@ -19,15 +19,15 @@ use tokio::net::{TcpListener, TcpStream};
 
 use tape_catalog::{ApplyOutcome, BlobCacheEntry, BlobCacheStatus, Catalog, PeerReplicationState};
 use tape_core::{BlobId, NodeId, OpId, TagId, TrackId, TrackSource, VersionVector};
-use tape_protocol::{
+pub use tape_protocol::{
     BlobPayload, FetchBlob, FetchTrackArtwork, HelloRequest, PeerHello, PullOperations,
-    PullOperationsResponse, PushOperations, PushOperationsAck, ReplicationRequest,
-    ReplicationResponse,
+    PullOperationsResponse, PushOperations, PushOperationsAck,
 };
+use tape_protocol::{ReplicationRequest, ReplicationResponse};
 
 pub use discovery::{
-    DiscoveredPeer, DiscoveredPeerService, Discovery, DiscoveryEvent, PairedPeer, PairingCode,
-    PairingIdentity, PairingServer, PairingSession,
+    DiscoveredPeer, DiscoveredPeerService, Discovery, DiscoveryEvent, MdnsDiscoveryConfig,
+    PairedPeer, PairingCode, PairingIdentity, PairingServer, PairingSession,
 };
 pub use manager::{
     PeerReachability, ReplicationManager, ReplicationManagerConfig, ReplicationServerHandle,

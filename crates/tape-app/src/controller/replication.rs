@@ -8,8 +8,9 @@ use tape_replication::{
 };
 
 use crate::{
-    AllowConnectPhase, AppError, ConnectLibraryPhase, DiscoveredPeerViewModel, PeerId, PeerStatus,
-    ReplicationTaskKind, ReplicationTaskState, ReplicationTaskViewModel,
+    AllowConnectPhase, AppError, ConnectLibraryPhase, DiscoveredPeerViewModel,
+    PeerConnectionSnapshot, PeerConnectionState, PeerId, PeerStatus, ReplicationTaskKind,
+    ReplicationTaskState, ReplicationTaskViewModel,
 };
 
 use super::{AppController, DirtyViews, ReplicationControllerEvent};
@@ -25,7 +26,15 @@ impl AppController {
         for peer in self.catalog.known_peers().await? {
             self.restore_known_peer_from_catalog(peer);
         }
+        self.register_paired_peers_with_connection().await?;
 
+        Ok(())
+    }
+
+    async fn register_paired_peers_with_connection(&self) -> Result<(), AppError> {
+        for peer in self.state.paired_peers.values() {
+            self.connection.register_peer(peer.clone()).await?;
+        }
         Ok(())
     }
 
@@ -220,6 +229,9 @@ impl AppController {
         event: ReplicationControllerEvent,
     ) -> DirtyViews {
         match event {
+            ReplicationControllerEvent::Connection(event) => {
+                return self.handle_connection_event(event).await;
+            }
             ReplicationControllerEvent::Discovery(DiscoveryEvent::PeerFound(peer)) => {
                 eprintln!(
                     "[tape-app] library discovery found peer {} {} at {} ({:?})",
@@ -454,6 +466,106 @@ impl AppController {
         }
     }
 
+    async fn handle_connection_event(&mut self, event: crate::ConnectionEvent) -> DirtyViews {
+        match event {
+            crate::ConnectionEvent::PeerStatus(snapshot) => {
+                self.apply_connection_snapshot(snapshot);
+                DirtyViews::replication().with_status()
+            }
+            crate::ConnectionEvent::RequestStarted { peer_id, purpose } => {
+                if purpose != crate::ConnectionPurpose::Probe {
+                    if let Some(peer) = self
+                        .state
+                        .replication
+                        .peers
+                        .iter_mut()
+                        .find(|peer| peer.peer_id == peer_id)
+                    {
+                        peer.status = PeerStatus::Syncing;
+                        peer.last_error = None;
+                    }
+                }
+                DirtyViews::replication()
+            }
+            crate::ConnectionEvent::RequestSucceeded { peer_id, .. } => {
+                if let Some(peer) = self
+                    .state
+                    .replication
+                    .peers
+                    .iter_mut()
+                    .find(|peer| peer.peer_id == peer_id)
+                {
+                    peer.status = PeerStatus::Available;
+                    peer.last_error = None;
+                    peer.last_sync_finished_at_unix_ms = Some(unix_time_ms());
+                }
+                DirtyViews::replication().with_status()
+            }
+            crate::ConnectionEvent::RequestFailed {
+                peer_id,
+                purpose,
+                message,
+            } => {
+                if let Some(peer) = self
+                    .state
+                    .replication
+                    .peers
+                    .iter_mut()
+                    .find(|peer| peer.peer_id == peer_id)
+                {
+                    peer.status = PeerStatus::Offline;
+                    peer.last_error = Some(message.clone());
+                }
+                if purpose != crate::ConnectionPurpose::Probe {
+                    self.state.replication.last_error = Some(message);
+                }
+                DirtyViews::replication().with_status()
+            }
+        }
+    }
+
+    fn apply_connection_snapshot(&mut self, snapshot: PeerConnectionSnapshot) {
+        let status = match snapshot.state {
+            PeerConnectionState::Unknown | PeerConnectionState::Offline => PeerStatus::Offline,
+            PeerConnectionState::Connecting => PeerStatus::Syncing,
+            PeerConnectionState::Available => PeerStatus::Available,
+            PeerConnectionState::Degraded => PeerStatus::Error,
+        };
+
+        match self
+            .state
+            .replication
+            .peers
+            .iter_mut()
+            .find(|peer| peer.peer_id == snapshot.peer_id)
+        {
+            Some(peer) => {
+                peer.node_id = snapshot.node_id;
+                peer.device_name = snapshot.device_name;
+                peer.status = status;
+                if let Some(last_checked_at_unix_ms) = snapshot.last_checked_at_unix_ms {
+                    peer.last_seen_unix_ms = Some(last_checked_at_unix_ms);
+                }
+                if let Some(last_success_at_unix_ms) = snapshot.last_success_at_unix_ms {
+                    peer.last_sync_finished_at_unix_ms = Some(last_success_at_unix_ms);
+                }
+                if status == PeerStatus::Available || snapshot.last_error.is_some() {
+                    peer.last_error = snapshot.last_error;
+                }
+            }
+            None => self.state.replication.peers.push(crate::PeerViewModel {
+                peer_id: snapshot.peer_id,
+                node_id: snapshot.node_id,
+                device_name: snapshot.device_name,
+                status,
+                last_seen_unix_ms: snapshot.last_checked_at_unix_ms,
+                last_sync_started_at_unix_ms: None,
+                last_sync_finished_at_unix_ms: snapshot.last_success_at_unix_ms,
+                last_error: snapshot.last_error,
+            }),
+        }
+    }
+
     pub(crate) async fn refresh_discovered_replication_peer(&mut self, peer: DiscoveredPeer) {
         let peer_id = PeerId::from(peer.node_id.0.clone());
         let Some(existing_peer) = self.state.paired_peers.get(&peer_id).cloned() else {
@@ -472,6 +584,9 @@ impl AppController {
         self.state
             .paired_peers
             .insert(peer_id.clone(), refreshed_peer.clone());
+        if let Err(error) = self.connection.register_peer(refreshed_peer.clone()).await {
+            self.state.last_error = Some(error.message);
+        }
         self.upsert_peer(&refreshed_peer, PeerStatus::Available);
 
         if let Some(view) = self
@@ -560,6 +675,12 @@ impl AppController {
                     peer.replication_address
                 );
                 self.stop_library_discovery_task();
+                if let Err(error) = self.connection.register_peer(peer.clone()).await {
+                    self.mark_peer_error(&peer, &error.message);
+                    self.fail_connect_library(error.message.clone());
+                    self.state.last_error = Some(error.message);
+                    return DirtyViews::replication().with_status();
+                }
 
                 self.state.replication.active_tasks.retain(|task| {
                     task.kind != ReplicationTaskKind::Discover
@@ -592,8 +713,12 @@ impl AppController {
                     }
                 };
                 match self
-                    .replication
-                    .fetch_database(&peer, &temp_path, |_received, _total| {})
+                    .connection
+                    .fetch_database(
+                        peer.clone(),
+                        temp_path.clone(),
+                        std::sync::Arc::new(|_progress| {}),
+                    )
                     .await
                 {
                     Ok(size_bytes) => {

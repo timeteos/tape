@@ -5,12 +5,12 @@ use tape_catalog::{Catalog, CatalogConfig};
 use tape_core::tracklist::TrackListPosition;
 use tape_core::{AlbumId, ArtistId, DeviceId, NodeId, TagId, TrackId};
 use tape_playback::PlaybackEvent;
-use tape_replication::ReplicationManager;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::PeerId;
 use crate::components::{AppStorage, PlaybackService, RustBlobTransferService};
+use crate::connection::ConnectionService;
 use crate::controller::AppController;
 use crate::{
     AlbumSortAttribute, AppError, AppViewModel, LibraryData, LibraryErrorViewModel, LibraryGroupBy,
@@ -21,6 +21,7 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppShellConfig {
     pub device_id: DeviceId,
+    pub device_name: String,
     pub db_path: PathBuf,
     pub library_name: String,
     pub files_path: PathBuf,
@@ -32,6 +33,7 @@ impl AppShellConfig {
         let files_path = default_files_path_for_db(&db_path);
         Self {
             device_id: device_id.into(),
+            device_name: default_device_name(),
             db_path,
             library_name: "Tape Library".to_owned(),
             files_path,
@@ -42,11 +44,20 @@ impl AppShellConfig {
 pub struct AppShellServices {
     pub playback: Arc<dyn PlaybackService>,
     pub storage: Arc<dyn AppStorage>,
+    pub connection: Arc<dyn ConnectionService>,
 }
 
 impl AppShellServices {
-    pub fn new(playback: Arc<dyn PlaybackService>, storage: Arc<dyn AppStorage>) -> Self {
-        Self { playback, storage }
+    pub fn new(
+        playback: Arc<dyn PlaybackService>,
+        storage: Arc<dyn AppStorage>,
+        connection: Arc<dyn ConnectionService>,
+    ) -> Self {
+        Self {
+            playback,
+            storage,
+            connection,
+        }
     }
 }
 
@@ -151,18 +162,18 @@ impl AppShell {
             db_path: config.db_path.clone(),
             device_id: config.device_id.clone(),
             node_id: NodeId::from(config.device_id.0.clone()),
-            device_name: default_device_name(),
+            device_name: config.device_name.clone(),
             library_name: config.library_name.clone(),
         })) {
             Ok(catalog) => Arc::new(catalog),
             Err(error) => return Ok(Self::unavailable(config, runtime, error.to_string())),
         };
-        let AppShellServices { playback, storage } = build_services(catalog.clone())?;
-        let replication = Arc::new(ReplicationManager::with_identity(
-            NodeId::from(config.device_id.0.clone()),
-            config.device_id.clone(),
-            default_device_name(),
-        )?);
+        let AppShellServices {
+            playback,
+            storage,
+            connection,
+        } = build_services(catalog.clone())?;
+        let replication = connection.replication_manager();
         let blob_transfer = Arc::new(RustBlobTransferService::new(
             catalog.clone(),
             replication.clone(),
@@ -186,6 +197,7 @@ impl AppShell {
             catalog.clone(),
             playback.clone(),
             blob_transfer,
+            connection,
             replication.clone(),
             storage,
             playback_events,
