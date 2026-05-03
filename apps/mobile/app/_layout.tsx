@@ -16,13 +16,13 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <SafeAreaView
         style={{ flex: 1, backgroundColor: "#101214" }}
-        edges={["top", "bottom", "left", "right"]}
+        edges={["top", "left", "right"]}
       >
         <ThemeProvider
           value={colorScheme === "dark" ? DarkTheme : DefaultTheme}
         >
           <Stack>
-            <Stack.Screen name="index" options={{ headerShown: false }} />
+            <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
           </Stack>
           <StatusBar style="auto" />
         </ThemeProvider>
