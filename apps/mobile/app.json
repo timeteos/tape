@@ -29,6 +29,7 @@
     },
     "plugins": [
       "expo-router",
+      "./plugins/with-gradle-wrapper-version",
       [
         "expo-splash-screen",
         {
