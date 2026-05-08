@@ -221,7 +221,7 @@ impl AppController {
                 (self.start_pairing_server().await, DirtyViews::replication())
             }
             AppCommand::CancelPairingServer => {
-                self.cancel_pairing_server();
+                self.cancel_pairing_server().await;
                 (Ok(()), DirtyViews::replication())
             }
             AppCommand::SyncLibrary(peer_id) => {
@@ -418,13 +418,10 @@ impl AppController {
             ));
         }
 
-        let Some((peer_id, peer)) = self
-            .state
-            .paired_peers
-            .iter()
-            .next()
-            .map(|(peer_id, peer)| (peer_id.clone(), peer.clone()))
-        else {
+        let library_info = self.catalog.library_info().await?;
+        let main_node_id = library_info.main_node_id;
+        let peer_id = PeerId::from(main_node_id.0.clone());
+        let Some(peer) = self.state.paired_peers.get(&peer_id).cloned() else {
             return Err(AppError::new(
                 "No main node is paired yet. Connect this library to a main node first.",
             ));
@@ -573,19 +570,14 @@ impl AppController {
     pub(crate) async fn refresh_all_peer_statuses(&mut self) -> Result<(), AppError> {
         self.restore_known_peers_from_catalog().await?;
 
-        let peer_ids = self
-            .state
-            .replication
-            .peers
-            .iter()
-            .map(|peer| peer.peer_id.clone())
-            .collect::<Vec<_>>();
-
-        if peer_ids.is_empty() {
+        if self.state.is_main_node {
             return Ok(());
         }
 
-        for peer_id in peer_ids {
+        let library_info = self.catalog.library_info().await?;
+        let peer_id = PeerId::from(library_info.main_node_id.0);
+
+        if self.state.paired_peers.contains_key(&peer_id) {
             self.refresh_peer_status(peer_id).await?;
         }
 
@@ -594,6 +586,10 @@ impl AppController {
 
     async fn refresh_peer_status(&mut self, peer_id: PeerId) -> Result<(), AppError> {
         self.restore_known_peers_from_catalog().await?;
+        let library_info = self.catalog.library_info().await?;
+        if self.state.is_main_node || peer_id.0 != library_info.main_node_id.0.as_str() {
+            return Ok(());
+        }
 
         let Some(peer) = self.state.paired_peers.get(&peer_id).cloned() else {
             if let Some(peer_view) = self

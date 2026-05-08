@@ -11,7 +11,7 @@ impl TapeRoot {
     pub(crate) fn open_library_setup_modal(&mut self, modal: LibrarySetupModal) {
         self.close_search_modal();
         self.is_settings_modal_open = false;
-        self.is_library_info_modal_open = false;
+        self.close_library_info_modal();
         if modal == LibrarySetupModal::ConnectLibrary {
             self.start_connect_library_scan();
         }

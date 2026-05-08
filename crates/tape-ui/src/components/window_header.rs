@@ -20,6 +20,7 @@ impl TapeRoot {
         let decorations = window.window_decorations();
         let library_name = self.library_info_view.library_name.clone();
         let status = self.header_library_status();
+        let connected_to_main_node = self.connected_to_main_node();
 
         // The header is the topmost visual band of the window. Because we use
         // client-side decorations, it is responsible for:
@@ -114,6 +115,18 @@ impl TapeRoot {
                             .text_color(t.text_primary)
                             .child(library_name),
                     )
+                    .child(
+                        div()
+                            .id("main-node-connection-dot")
+                            .w(px(8.))
+                            .h(px(8.))
+                            .rounded_full()
+                            .bg(if connected_to_main_node {
+                                gpui::rgb(0x4ade80)
+                            } else {
+                                t.text_error
+                            }),
+                    )
                     .child(div().text_sm().text_color(t.text_muted).child(status)),
             )
             .when(cfg!(not(target_os = "macos")), |this| {
@@ -169,5 +182,14 @@ impl TapeRoot {
         }
 
         "Local".to_owned()
+    }
+
+    fn connected_to_main_node(&self) -> bool {
+        !self.library_info_view.is_main_node
+            && self
+                .replication_view
+                .peers
+                .iter()
+                .any(|peer| peer.status == PeerStatus::Available)
     }
 }

@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tape_catalog::{BlobCacheStatus, KnownPeer};
+use tape_core::Track;
 
 use tape_replication::{
     DiscoveredPeer, DiscoveredPeerService, DiscoveryEvent, PairedPeer, PairingCode,
@@ -14,6 +15,7 @@ use crate::{
 };
 
 use super::{AppController, DirtyViews, ReplicationControllerEvent};
+use crate::controller::artwork::cached_track_artwork_path;
 
 impl AppController {
     pub(crate) async fn restore_known_peers_from_catalog(&mut self) -> Result<(), AppError> {
@@ -32,8 +34,13 @@ impl AppController {
     }
 
     async fn register_paired_peers_with_connection(&self) -> Result<(), AppError> {
-        for peer in self.state.paired_peers.values() {
-            self.connection.register_peer(peer.clone()).await?;
+        let library_info = self.catalog.library_info().await?;
+        for (peer_id, peer) in &self.state.paired_peers {
+            if !self.state.is_main_node && peer.node_id == library_info.main_node_id {
+                self.connection.register_peer(peer.clone()).await?;
+            } else {
+                self.connection.unregister_peer(peer_id.clone()).await?;
+            }
         }
         Ok(())
     }
@@ -121,19 +128,9 @@ impl AppController {
         let mut missing_artwork_track_ids = Vec::new();
 
         for track in self.catalog.list_tracks().await? {
-            let needs_artwork = match track.cover_art.as_ref() {
-                Some(blob_id) => !self
-                    .catalog
-                    .blob_entry(blob_id)
-                    .await?
-                    .is_some_and(|entry| {
-                        entry.status == BlobCacheStatus::Present
-                            && entry.local_path.as_ref().is_some_and(|path| path.exists())
-                    }),
-                None => true,
-            };
-
-            if needs_artwork && !missing_artwork_track_ids.contains(&track.id) {
+            if !self.has_local_track_artwork(&track).await?
+                && !missing_artwork_track_ids.contains(&track.id)
+            {
                 missing_artwork_track_ids.push(track.id);
             }
         }
@@ -171,6 +168,25 @@ impl AppController {
         });
 
         Ok(())
+    }
+
+    async fn has_local_track_artwork(&self, track: &Track) -> Result<bool, AppError> {
+        if let Some(blob_id) = &track.cover_art {
+            if self
+                .catalog
+                .blob_entry(blob_id)
+                .await?
+                .is_some_and(|entry| {
+                    entry.status == BlobCacheStatus::Present
+                        && entry.local_path.as_ref().is_some_and(|path| path.exists())
+                })
+            {
+                return Ok(true);
+            }
+        }
+
+        let artwork_cache_dir = self.storage.artwork_cache_dir();
+        Ok(cached_track_artwork_path(&track.blob_id, &artwork_cache_dir).is_some())
     }
 
     pub(crate) async fn start_library_discovery(&mut self) -> Result<(), AppError> {
@@ -584,10 +600,30 @@ impl AppController {
         self.state
             .paired_peers
             .insert(peer_id.clone(), refreshed_peer.clone());
-        if let Err(error) = self.connection.register_peer(refreshed_peer.clone()).await {
+        let should_track_connection = self
+            .catalog
+            .library_info()
+            .await
+            .map(|library_info| {
+                !self.state.is_main_node && refreshed_peer.node_id == library_info.main_node_id
+            })
+            .unwrap_or(false);
+
+        if should_track_connection {
+            if let Err(error) = self.connection.register_peer(refreshed_peer.clone()).await {
+                self.state.last_error = Some(error.message);
+            }
+        } else if let Err(error) = self.connection.unregister_peer(peer_id.clone()).await {
             self.state.last_error = Some(error.message);
         }
-        self.upsert_peer(&refreshed_peer, PeerStatus::Available);
+        self.upsert_peer(
+            &refreshed_peer,
+            if should_track_connection {
+                PeerStatus::Available
+            } else {
+                PeerStatus::Offline
+            },
+        );
 
         if let Some(view) = self
             .state
@@ -597,8 +633,10 @@ impl AppController {
             .find(|view| view.peer_id == peer_id)
         {
             view.last_seen_unix_ms = Some(now);
-            view.last_sync_finished_at_unix_ms = Some(now);
-            view.last_error = None;
+            if should_track_connection {
+                view.last_sync_finished_at_unix_ms = Some(now);
+                view.last_error = None;
+            }
         }
 
         if let Err(error) = self
@@ -898,7 +936,8 @@ impl AppController {
         DirtyViews::replication().with_status()
     }
 
-    pub(crate) fn cancel_pairing_server(&mut self) {
+    pub(crate) async fn cancel_pairing_server(&mut self) {
+        self.replication.stop_pairing_server().await;
         self.state.replication.allow_connect = Default::default();
     }
 

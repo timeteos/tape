@@ -198,6 +198,7 @@ impl ReplicationManager {
     }
 
     pub async fn start_pairing_server(&self) -> Result<PairingSession, ReplicationError> {
+        self.stop_pairing_server().await;
         let identity = self.pairing_identity().await?;
         let server = PairingServer::start(identity.clone()).await?;
         let advertisement = self
@@ -210,6 +211,13 @@ impl ReplicationManager {
             _advertisement: advertisement,
         });
         Ok(session)
+    }
+
+    pub async fn stop_pairing_server(&self) {
+        let previous = self.inner.pairing.lock().await.take();
+        if previous.is_some() {
+            eprintln!("[tape-replication] stopped pairing service");
+        }
     }
 
     pub async fn submit_pairing_code(

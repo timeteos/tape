@@ -15,7 +15,6 @@ use tokio::task::JoinHandle;
 use crate::components::AppFuture;
 use crate::{AppError, PeerId};
 
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 const PROBE_INTERVAL: Duration = Duration::from_secs(8);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -153,15 +152,11 @@ struct RustConnectionServiceInner {
 
 #[derive(Default)]
 struct BackgroundTasks {
-    heartbeat: Option<JoinHandle<()>>,
     probe: Option<JoinHandle<()>>,
 }
 
 impl Drop for BackgroundTasks {
     fn drop(&mut self) {
-        if let Some(task) = self.heartbeat.take() {
-            task.abort();
-        }
         if let Some(task) = self.probe.take() {
             task.abort();
         }
@@ -206,40 +201,11 @@ impl RustConnectionService {
 
     async fn ensure_background_tasks(&self) {
         let mut background = self.inner.background.lock().await;
-        if background.heartbeat.is_none() {
-            let service = self.clone();
-            background.heartbeat = Some(tokio::spawn(async move {
-                service.run_heartbeat_loop().await;
-            }));
-        }
         if background.probe.is_none() {
             let service = self.clone();
             background.probe = Some(tokio::spawn(async move {
                 service.run_probe_loop().await;
             }));
-        }
-    }
-
-    async fn run_heartbeat_loop(self) {
-        let mut interval = tokio::time::interval(HEARTBEAT_INTERVAL);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
-        loop {
-            interval.tick().await;
-            let snapshots = self
-                .inner
-                .snapshots
-                .read()
-                .await
-                .values()
-                .cloned()
-                .collect::<Vec<_>>();
-            for snapshot in snapshots {
-                let _ = self
-                    .inner
-                    .events
-                    .send(ConnectionEvent::PeerStatus(snapshot));
-            }
         }
     }
 

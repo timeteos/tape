@@ -9,7 +9,7 @@ impl TapeRoot {
     pub(crate) fn open_settings_modal(&mut self) {
         self.close_search_modal();
         self.library_setup_modal = None;
-        self.is_library_info_modal_open = false;
+        self.close_library_info_modal();
         self.is_settings_modal_open = true;
     }
 
@@ -25,6 +25,11 @@ impl TapeRoot {
     }
 
     pub(crate) fn close_library_info_modal(&mut self) {
+        if self.is_library_info_modal_open {
+            if let Err(error) = self.app_shell.cancel_pairing_server() {
+                self.local_error = Some(error.message);
+            }
+        }
         self.is_library_info_modal_open = false;
     }
 
