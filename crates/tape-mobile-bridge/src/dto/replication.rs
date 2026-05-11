@@ -25,6 +25,10 @@ pub struct DiscoveredPeerDto {
     pub node_id: String,
     pub device_name: String,
     pub address: String,
+    pub library_id: Option<String>,
+    pub library_name: Option<String>,
+    pub library_origin_node_id: Option<String>,
+    pub library_created_at_unix_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,6 +182,10 @@ impl From<DiscoveredPeerViewModel> for DiscoveredPeerDto {
             node_id: value.node_id.0,
             device_name: value.device_name,
             address: value.address,
+            library_id: value.library_id,
+            library_name: value.library_name,
+            library_origin_node_id: value.library_origin_node_id.map(|node_id| node_id.0),
+            library_created_at_unix_ms: value.library_created_at_unix_ms,
         }
     }
 }

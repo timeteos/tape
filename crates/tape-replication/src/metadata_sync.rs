@@ -467,6 +467,7 @@ fn paired_peer_from_known_peer(peer: KnownPeer) -> Option<PairedPeer> {
         device_name: peer.last_device_name,
         pairing_address,
         replication_address,
+        library: None,
     })
 }
 

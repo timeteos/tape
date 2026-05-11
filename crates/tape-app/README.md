@@ -112,9 +112,9 @@ Interface actuelle concrète :
 - `TapeApp::refresh_all_peer_statuses`
 - `TapeApp::import_path`
 - `AppViewModel`
+- `StartupState`
 - `LibraryViewModel`
 - `LibraryData`
-- `EmptyLibraryViewModel`
 - `TrackRowViewModel`
 - `AlbumViewModel`
 - `ArtistViewModel`

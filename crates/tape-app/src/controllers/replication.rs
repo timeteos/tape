@@ -67,6 +67,7 @@ impl AppController {
                 device_name: peer.last_device_name.clone(),
                 pairing_address,
                 replication_address,
+                library: None,
             };
 
             self.state
@@ -247,12 +248,25 @@ impl AppController {
                         self.state.discovered_pairing_peer = Some(peer.clone());
                         self.state.replication.connect.phase = ConnectLibraryPhase::PeerFound;
                         self.state.replication.connect.peer = Some(DiscoveredPeerViewModel {
-                            node_id: peer.node_id,
-                            device_name: peer.device_name,
+                            node_id: peer.node_id.clone(),
+                            device_name: peer.device_name.clone(),
                             address: peer.address.to_string(),
+                            library_id: peer
+                                .library
+                                .as_ref()
+                                .map(|library| library.library_id.clone()),
+                            library_name: peer.library.as_ref().map(|library| library.name.clone()),
+                            library_origin_node_id: peer
+                                .library
+                                .as_ref()
+                                .map(|library| library.origin_node_id.clone()),
+                            library_created_at_unix_ms: peer
+                                .library
+                                .as_ref()
+                                .and_then(|library| library.created_at_unix_ms),
                         });
                         self.state.replication.connect.message =
-                            Some("A Tape app was found on the local network.".to_owned());
+                            Some(discovery_message_for_pairing_peer(&peer));
                     }
                     DiscoveredPeerService::Replication => {
                         self.refresh_discovered_replication_peer(peer).await;
@@ -529,6 +543,7 @@ impl AppController {
             device_name: peer.device_name.clone(),
             pairing_address: existing_peer.pairing_address,
             replication_address: peer.address,
+            library: peer.library.or(existing_peer.library),
         };
 
         self.state
@@ -625,6 +640,7 @@ impl AppController {
                     device_name: peer.device_name,
                     address,
                     service: DiscoveredPeerService::Pairing,
+                    library: peer.library,
                 },
                 PairingCode(code),
             )
@@ -664,6 +680,19 @@ impl AppController {
                     node_id: peer.node_id.clone(),
                     device_name: peer.device_name.clone(),
                     address: peer.replication_address.to_string(),
+                    library_id: peer
+                        .library
+                        .as_ref()
+                        .map(|library| library.library_id.clone()),
+                    library_name: peer.library.as_ref().map(|library| library.name.clone()),
+                    library_origin_node_id: peer
+                        .library
+                        .as_ref()
+                        .map(|library| library.origin_node_id.clone()),
+                    library_created_at_unix_ms: peer
+                        .library
+                        .as_ref()
+                        .and_then(|library| library.created_at_unix_ms),
                 });
                 self.state.replication.connect.message =
                     Some("Downloading library database...".to_owned());
@@ -1058,6 +1087,18 @@ fn is_pairing_code_valid(code: &str, expected_len: usize) -> bool {
 
 fn peer_id_for(peer: &PairedPeer) -> PeerId {
     PeerId::from(peer.node_id.0.clone())
+}
+
+fn discovery_message_for_pairing_peer(peer: &DiscoveredPeer) -> String {
+    match &peer.library {
+        Some(library) if !library.name.trim().is_empty() => {
+            format!(
+                "Found library \"{}\" on {}.",
+                library.name, peer.device_name
+            )
+        }
+        _ => "A Tape app was found on the local network.".to_owned(),
+    }
 }
 
 fn unix_time_ms() -> i64 {

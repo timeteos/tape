@@ -9,7 +9,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
-use crate::{PairedPeer, PairingCode, PairingSession, ReplicationError};
+use crate::{AdvertisedLibrary, PairedPeer, PairingCode, PairingSession, ReplicationError};
 
 const PAIRING_CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const DEFAULT_PAIRING_TTL: Duration = Duration::from_secs(5 * 60);
@@ -20,6 +20,7 @@ pub struct PairingIdentity {
     pub device_id: DeviceId,
     pub device_name: String,
     pub replication_port: u16,
+    pub library: Option<AdvertisedLibrary>,
 }
 
 #[derive(Debug)]
@@ -152,6 +153,11 @@ impl PairingAcceptor {
                 self.identity.replication_port,
             )
             .to_string(),
+            library: self
+                .identity
+                .library
+                .as_ref()
+                .map(PairedLibraryPayload::from),
         };
 
         PairingResponse::Accepted { peer }
@@ -179,6 +185,37 @@ struct PairedPeerPayload {
     device_id: String,
     device_name: String,
     replication_address: String,
+    library: Option<PairedLibraryPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PairedLibraryPayload {
+    library_id: String,
+    name: String,
+    origin_node_id: String,
+    created_at_unix_ms: Option<i64>,
+}
+
+impl From<&AdvertisedLibrary> for PairedLibraryPayload {
+    fn from(value: &AdvertisedLibrary) -> Self {
+        Self {
+            library_id: value.library_id.clone(),
+            name: value.name.clone(),
+            origin_node_id: value.origin_node_id.0.clone(),
+            created_at_unix_ms: value.created_at_unix_ms,
+        }
+    }
+}
+
+impl From<PairedLibraryPayload> for AdvertisedLibrary {
+    fn from(value: PairedLibraryPayload) -> Self {
+        Self {
+            library_id: value.library_id,
+            name: value.name,
+            origin_node_id: NodeId(value.origin_node_id),
+            created_at_unix_ms: value.created_at_unix_ms,
+        }
+    }
 }
 
 pub async fn submit_pairing_code(
@@ -242,6 +279,7 @@ pub async fn submit_pairing_code(
                     "invalid replication address in pairing response: {error}"
                 ))
             })?,
+            library: peer.library.map(AdvertisedLibrary::from),
         }),
         PairingResponse::Rejected { message } => Err(ReplicationError::new(message)),
     }

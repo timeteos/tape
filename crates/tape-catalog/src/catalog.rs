@@ -1007,6 +1007,10 @@ impl CatalogService for Catalog {
         Box::pin(async move { Catalog::reset_downloading_blobs_to_missing(self).await })
     }
 
+    fn local_storage_bytes<'a>(&'a self) -> CatalogFuture<'a, Result<u64, CatalogError>> {
+        Box::pin(async move { Catalog::local_storage_bytes(self).await })
+    }
+
     fn ingest_database<'a>(
         &'a self,
         source_path: &'a Path,

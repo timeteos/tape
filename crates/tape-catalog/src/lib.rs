@@ -101,6 +101,8 @@ pub trait CatalogService: Send + Sync {
         &'a self,
     ) -> CatalogFuture<'a, Result<u64, CatalogError>>;
 
+    fn local_storage_bytes<'a>(&'a self) -> CatalogFuture<'a, Result<u64, CatalogError>>;
+
     fn ingest_database<'a>(
         &'a self,
         source_path: &'a Path,

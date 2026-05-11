@@ -19,11 +19,23 @@ Done:
   - base registry DB initialization
   - configured libraries
   - selected library
+  - selecting the active library
+  - persisting the node list for each library
   - shared blob root
   - shared artwork cache
   - temporary DB import staging
   - file metadata
 - `tape-catalog` is back to representing one library catalog DB.
+- `tape-catalog::CatalogService` exposes `local_storage_bytes()` as the app-facing read model for local storage usage.
+- `tape-replication` advertises active library metadata during discovery/pairing:
+  - library id
+  - library name
+  - origin/main node id
+  - created-at timestamp
+- App startup now has an explicit root state:
+  - `StartupState::Empty` when the device registry has no configured libraries
+  - `StartupState::Full(AppViewModel)` when an active library catalog is open
+- A configured library with zero tracks is not a startup-empty state. It is represented as normal `LibraryData::Track(TrackData { total_count: 0, rows: [] })`.
 
 ## Storage model
 
@@ -78,9 +90,9 @@ Current storage trait:
 
 ```rust
 pub trait TapeStorage: Send + Sync {
-    fn library(&self) -> Library;
+    fn library(&self) -> Option<Library>;
     fn libraries(&self) -> Vec<Library>;
-    fn catalog_db_path(&self) -> PathBuf;
+    fn catalog_db_path(&self) -> Option<PathBuf>;
     fn blob_root(&self) -> PathBuf;
     fn artwork_cache_dir(&self) -> PathBuf;
 
@@ -96,6 +108,12 @@ pub trait TapeStorage: Send + Sync {
     fn add_library<'a>(&'a self, library: Library)
         -> StorageFuture<'a, Result<PathBuf, CatalogError>>;
 
+    fn select_library<'a>(&'a self, library_id: Uuid)
+        -> StorageFuture<'a, Result<Library, CatalogError>>;
+
+    fn update_library_nodes<'a>(&'a self, library_id: Uuid, nodes: Vec<LibraryNode>)
+        -> StorageFuture<'a, Result<(), CatalogError>>;
+
     fn file_metadata<'a>(&'a self, path: PathBuf)
         -> StorageFuture<'a, Result<StorageFileMetadata, CatalogError>>;
 }
@@ -110,18 +128,19 @@ The import-staging methods remain on `TapeStorage` because initial pairing downl
 ```rust
 struct TapeApp {
     storage: Arc<dyn TapeStorage>,
+    playback: Arc<dyn PlaybackService>,
     active_library: ActiveLibrary,
 }
 
 struct ActiveLibrary {
     library: Library,
     catalog: Arc<dyn CatalogService>,
-    playback: Arc<dyn PlaybackService>,
     replication: Arc<dyn ReplicationService>,
 }
 ```
 
 For now, `TapeApp::open` uses `TapeStorage::library()` and opens exactly one catalog DB.
+If the registry has no configured libraries, `TapeApp::open` initializes device storage and returns `StartupState::Empty` without starting a catalog controller.
 
 Next app changes:
 - Add an app command to switch active library by `Uuid`.
@@ -183,6 +202,7 @@ Required additions:
 
 - `tape-replication`
   - peer discovery/pairing
+  - library metadata advertisement for discovery and pairing
   - connection service
   - metadata sync
   - blob/artwork transfer
@@ -196,9 +216,12 @@ Required additions:
 
 ## Implementation order
 
-1. Finish storage extraction and keep existing single-library behavior green.
-2. Add storage APIs for selecting a library and updating nodes.
-3. Add `CatalogService` queries for local stored size.
-4. Add `LibrarySelectorViewModel` and publish it from `tape-app`.
-5. Add `SwitchLibrary(Uuid)` command and active-library rebuild.
-6. Add UI/mobile library selector wiring.
+1. Finish storage extraction and keep existing single-library behavior green. Done.
+2. Add storage APIs for selecting a library and updating nodes. Done.
+3. Add `CatalogService` queries for local stored size. Done.
+4. Add library metadata advertisement to discovery/pairing. Done.
+5. Add explicit `StartupState` and remove startup-empty/error handling from `LibraryData`. Done.
+6. Add `LibrarySelectorViewModel` and publish it from `tape-app`.
+7. Add commands to create/register the first library from the empty startup state.
+8. Add `SwitchLibrary(Uuid)` command and active-library rebuild.
+9. Add UI/mobile library selector wiring.

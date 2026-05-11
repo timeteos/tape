@@ -178,6 +178,7 @@ impl AppController {
         }
         this.refresh_playback_state().await?;
         this.refresh_library_rows().await?;
+        this.refresh_local_storage_bytes().await?;
         this.refresh_tags().await?;
         this.refresh_album_rows().await?;
         this.refresh_artist_rows().await?;

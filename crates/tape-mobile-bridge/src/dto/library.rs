@@ -2,10 +2,10 @@ use serde::{Deserialize, Serialize};
 use tape_app::{
     AlbumData, AlbumDetailViewModel, AlbumDownloadStatus, AlbumSortAttribute, AlbumViewModel,
     ArtistAlbumViewModel, ArtistData, ArtistDetailViewModel, ArtistSectionViewModel,
-    ArtistViewModel, EmptyLibraryViewModel, Group, LibraryData, LibraryErrorViewModel,
-    LibraryHeaderViewModel, LibraryInfoViewModel, LibraryViewModel, SearchBarViewModel,
-    StatusViewModel, TrackAvailability, TrackData, TrackRowViewModel, TrackSortAttribute,
-    TracklistEntryKind, TracklistEntryViewModel, TracklistViewModel,
+    ArtistViewModel, Group, LibraryData, LibraryHeaderViewModel, LibraryInfoViewModel,
+    LibraryViewModel, SearchBarViewModel, StatusViewModel, TrackAvailability, TrackData,
+    TrackRowViewModel, TrackSortAttribute, TracklistEntryKind, TracklistEntryViewModel,
+    TracklistViewModel,
 };
 use tape_core::tracklist::{At, TrackListPosition};
 
@@ -36,8 +36,6 @@ pub struct LibraryHeaderDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum LibraryDataDto {
-    Empty(EmptyLibraryDto),
-    Error(LibraryErrorDto),
     Track(TrackDataDto),
     Album(AlbumDataDto),
     AlbumDetail(AlbumDetailDto),
@@ -51,17 +49,6 @@ pub struct LibraryViewDto {
     pub header: LibraryHeaderDto,
     pub selected_track_id: Option<String>,
     pub data: LibraryDataDto,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EmptyLibraryDto;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LibraryErrorDto {
-    pub title: String,
-    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,6 +204,8 @@ pub struct LibraryInfoDto {
     pub local_storage_bytes: u64,
     pub database_path: String,
     pub files_path: String,
+    pub last_error: Option<String>,
+    pub replication: crate::dto::ReplicationViewDto,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -311,29 +300,12 @@ impl TryFrom<LibraryData> for LibraryDataDto {
 
     fn try_from(value: LibraryData) -> MobileBridgeResult<Self> {
         Ok(match value {
-            LibraryData::Empty(value) => Self::Empty(value.into()),
-            LibraryData::Error(value) => Self::Error(value.into()),
             LibraryData::Track(value) => Self::Track(value.try_into()?),
             LibraryData::Album(value) => Self::Album(value.try_into()?),
             LibraryData::AlbumDetail(value) => Self::AlbumDetail(value.try_into()?),
             LibraryData::Artist(value) => Self::Artist(value.try_into()?),
             LibraryData::ArtistDetail(value) => Self::ArtistDetail(value.try_into()?),
         })
-    }
-}
-
-impl From<EmptyLibraryViewModel> for EmptyLibraryDto {
-    fn from(_: EmptyLibraryViewModel) -> Self {
-        Self
-    }
-}
-
-impl From<LibraryErrorViewModel> for LibraryErrorDto {
-    fn from(value: LibraryErrorViewModel) -> Self {
-        Self {
-            title: value.title,
-            message: value.message,
-        }
     }
 }
 
@@ -549,15 +521,19 @@ impl From<StatusViewModel> for StatusDto {
     }
 }
 
-impl From<LibraryInfoViewModel> for LibraryInfoDto {
-    fn from(value: LibraryInfoViewModel) -> Self {
-        Self {
+impl TryFrom<LibraryInfoViewModel> for LibraryInfoDto {
+    type Error = crate::MobileBridgeError;
+
+    fn try_from(value: LibraryInfoViewModel) -> MobileBridgeResult<Self> {
+        Ok(Self {
             library_name: value.library_name,
             is_main_node: value.is_main_node,
             local_storage_bytes: value.local_storage_bytes,
             database_path: value.database_path.display().to_string(),
             files_path: value.files_path.display().to_string(),
-        }
+            last_error: value.last_error,
+            replication: value.replication.try_into()?,
+        })
     }
 }
 

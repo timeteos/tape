@@ -8,13 +8,20 @@ use tokio::sync::mpsc;
 
 use crate::discovery::TAPE_SERVICE_TYPE;
 use crate::discovery::pairing::PairingIdentity;
-use crate::{DiscoveredPeer, DiscoveredPeerService, Discovery, DiscoveryEvent, ReplicationError};
+use crate::{
+    AdvertisedLibrary, DiscoveredPeer, DiscoveredPeerService, Discovery, DiscoveryEvent,
+    ReplicationError,
+};
 
 const TXT_NODE_ID: &str = "node_id";
 const TXT_DEVICE_ID: &str = "device_id";
 const TXT_DEVICE_NAME: &str = "device_name";
 const TXT_PAIRING: &str = "pairing";
 const TXT_REPLICATION: &str = "replication";
+const TXT_LIBRARY_ID: &str = "library_id";
+const TXT_LIBRARY_NAME: &str = "library_name";
+const TXT_LIBRARY_ORIGIN_NODE_ID: &str = "library_origin_node_id";
+const TXT_LIBRARY_CREATED_AT_UNIX_MS: &str = "library_created_at_unix_ms";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MdnsDiscoveryConfig {
@@ -139,19 +146,32 @@ impl MdnsDiscovery {
 
         let instance_name = service_instance_name(&identity.node_id, "pairing");
         let host_name = format!("{}.local.", sanitize_label(&instance_name));
-        let properties = [
+        let mut properties = vec![
             (TXT_NODE_ID, identity.node_id.0.as_str()),
             (TXT_DEVICE_ID, identity.device_id.0.as_str()),
             (TXT_DEVICE_NAME, identity.device_name.as_str()),
             (TXT_PAIRING, "1"),
         ];
+        let created_at_unix_ms;
+        if let Some(library) = &identity.library {
+            properties.push((TXT_LIBRARY_ID, library.library_id.as_str()));
+            properties.push((TXT_LIBRARY_NAME, library.name.as_str()));
+            properties.push((
+                TXT_LIBRARY_ORIGIN_NODE_ID,
+                library.origin_node_id.0.as_str(),
+            ));
+            if let Some(created_at) = library.created_at_unix_ms {
+                created_at_unix_ms = created_at.to_string();
+                properties.push((TXT_LIBRARY_CREATED_AT_UNIX_MS, created_at_unix_ms.as_str()));
+            }
+        }
         let service_info = ServiceInfo::new(
             &self.config.service_type,
             &instance_name,
             &host_name,
             (),
             port,
-            &properties[..],
+            properties.as_slice(),
         )
         .map_err(mdns_error)?
         .enable_addr_auto();
@@ -179,19 +199,32 @@ impl MdnsDiscovery {
 
         let instance_name = service_instance_name(&identity.node_id, "replication");
         let host_name = format!("{}.local.", sanitize_label(&instance_name));
-        let properties = [
+        let mut properties = vec![
             (TXT_NODE_ID, identity.node_id.0.as_str()),
             (TXT_DEVICE_ID, identity.device_id.0.as_str()),
             (TXT_DEVICE_NAME, identity.device_name.as_str()),
             (TXT_REPLICATION, "1"),
         ];
+        let created_at_unix_ms;
+        if let Some(library) = &identity.library {
+            properties.push((TXT_LIBRARY_ID, library.library_id.as_str()));
+            properties.push((TXT_LIBRARY_NAME, library.name.as_str()));
+            properties.push((
+                TXT_LIBRARY_ORIGIN_NODE_ID,
+                library.origin_node_id.0.as_str(),
+            ));
+            if let Some(created_at) = library.created_at_unix_ms {
+                created_at_unix_ms = created_at.to_string();
+                properties.push((TXT_LIBRARY_CREATED_AT_UNIX_MS, created_at_unix_ms.as_str()));
+            }
+        }
         let service_info = ServiceInfo::new(
             &self.config.service_type,
             &instance_name,
             &host_name,
             (),
             port,
-            &properties[..],
+            properties.as_slice(),
         )
         .map_err(mdns_error)?
         .enable_addr_auto();
@@ -234,12 +267,34 @@ fn discovered_peer_from_service(service: &mdns_sd::ResolvedService) -> Option<Di
         .unwrap_or("Tape")
         .to_owned();
     let address = first_reachable_address(service.get_addresses(), service.get_port())?;
+    let library = advertised_library_from_service(service);
 
     Some(DiscoveredPeer {
         node_id: NodeId(node_id.to_owned()),
         device_name,
         address,
         service: service_kind,
+        library,
+    })
+}
+
+fn advertised_library_from_service(
+    service: &mdns_sd::ResolvedService,
+) -> Option<AdvertisedLibrary> {
+    let library_id = service.get_property_val_str(TXT_LIBRARY_ID)?.to_owned();
+    let name = service.get_property_val_str(TXT_LIBRARY_NAME)?.to_owned();
+    let origin_node_id = service
+        .get_property_val_str(TXT_LIBRARY_ORIGIN_NODE_ID)
+        .map(|value| NodeId(value.to_owned()))?;
+    let created_at_unix_ms = service
+        .get_property_val_str(TXT_LIBRARY_CREATED_AT_UNIX_MS)
+        .and_then(|value| value.parse::<i64>().ok());
+
+    Some(AdvertisedLibrary {
+        library_id,
+        name,
+        origin_node_id,
+        created_at_unix_ms,
     })
 }
 

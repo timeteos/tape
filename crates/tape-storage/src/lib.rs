@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use libsql::{Builder, Connection, params};
 use serde::{Deserialize, Serialize};
@@ -39,11 +38,11 @@ pub struct TapeStorageConfig {
 }
 
 pub trait TapeStorage: Send + Sync {
-    fn library(&self) -> Library;
+    fn library(&self) -> Option<Library>;
 
     fn libraries(&self) -> Vec<Library>;
 
-    fn catalog_db_path(&self) -> PathBuf;
+    fn catalog_db_path(&self) -> Option<PathBuf>;
 
     fn blob_root(&self) -> PathBuf;
 
@@ -67,6 +66,17 @@ pub trait TapeStorage: Send + Sync {
         &'a self,
         library: Library,
     ) -> StorageFuture<'a, Result<PathBuf, CatalogError>>;
+
+    fn select_library<'a>(
+        &'a self,
+        library_id: Uuid,
+    ) -> StorageFuture<'a, Result<Library, CatalogError>>;
+
+    fn update_library_nodes<'a>(
+        &'a self,
+        library_id: Uuid,
+        nodes: Vec<LibraryNode>,
+    ) -> StorageFuture<'a, Result<(), CatalogError>>;
 
     fn file_metadata<'a>(
         &'a self,
@@ -116,18 +126,7 @@ impl NativeTapeStorage {
         migrate_registry(&connection).await?;
 
         let mut libraries = load_libraries(&connection).await?;
-        if libraries.is_empty() {
-            let library = Library {
-                id: Uuid::new_v4(),
-                created_at_unix_ms: now_ms()?,
-                label: config.initial_library_label,
-                nodes: Vec::new(),
-                db_path: config.initial_catalog_db_path,
-                selected: true,
-            };
-            insert_library(&connection, &library).await?;
-            libraries = vec![library];
-        } else if !libraries.iter().any(|library| library.selected) {
+        if !libraries.is_empty() && !libraries.iter().any(|library| library.selected) {
             let first_id = libraries[0].id;
             connection
                 .execute(
@@ -152,7 +151,7 @@ impl NativeTapeStorage {
         })
     }
 
-    pub fn selected_library(&self) -> Library {
+    pub fn selected_library(&self) -> Option<Library> {
         self.inner
             .libraries
             .read()
@@ -168,7 +167,6 @@ impl NativeTapeStorage {
                     .first()
                     .cloned()
             })
-            .expect("storage must always have at least one library")
     }
 
     fn incoming_database_path(&self) -> PathBuf {
@@ -181,7 +179,7 @@ impl NativeTapeStorage {
 }
 
 impl TapeStorage for NativeTapeStorage {
-    fn library(&self) -> Library {
+    fn library(&self) -> Option<Library> {
         self.selected_library()
     }
 
@@ -193,8 +191,8 @@ impl TapeStorage for NativeTapeStorage {
             .clone()
     }
 
-    fn catalog_db_path(&self) -> PathBuf {
-        self.selected_library().db_path
+    fn catalog_db_path(&self) -> Option<PathBuf> {
+        self.selected_library().map(|library| library.db_path)
     }
 
     fn blob_root(&self) -> PathBuf {
@@ -287,6 +285,63 @@ impl TapeStorage for NativeTapeStorage {
                 .write()
                 .expect("storage library cache lock poisoned") = libraries;
             Ok(library.db_path)
+        })
+    }
+
+    fn select_library<'a>(
+        &'a self,
+        library_id: Uuid,
+    ) -> StorageFuture<'a, Result<Library, CatalogError>> {
+        Box::pin(async move {
+            let exists = self
+                .libraries()
+                .into_iter()
+                .any(|library| library.id == library_id);
+            if !exists {
+                return Err(CatalogError::Store(format!(
+                    "unknown library id {library_id}"
+                )));
+            }
+            select_library(&self.inner.connection, library_id).await?;
+            let libraries = load_libraries(&self.inner.connection).await?;
+            let selected = libraries
+                .iter()
+                .find(|library| library.selected)
+                .cloned()
+                .ok_or_else(|| CatalogError::Store("no selected library".to_owned()))?;
+            *self
+                .inner
+                .libraries
+                .write()
+                .expect("storage library cache lock poisoned") = libraries;
+            Ok(selected)
+        })
+    }
+
+    fn update_library_nodes<'a>(
+        &'a self,
+        library_id: Uuid,
+        nodes: Vec<LibraryNode>,
+    ) -> StorageFuture<'a, Result<(), CatalogError>> {
+        Box::pin(async move {
+            let mut libraries = self.libraries();
+            let Some(library) = libraries
+                .iter_mut()
+                .find(|library| library.id == library_id)
+            else {
+                return Err(CatalogError::Store(format!(
+                    "unknown library id {library_id}"
+                )));
+            };
+            library.nodes = nodes;
+            insert_library(&self.inner.connection, library).await?;
+            let libraries = load_libraries(&self.inner.connection).await?;
+            *self
+                .inner
+                .libraries
+                .write()
+                .expect("storage library cache lock poisoned") = libraries;
+            Ok(())
         })
     }
 
@@ -476,21 +531,14 @@ async fn remove_file_if_exists(path: &Path) -> Result<(), CatalogError> {
     }
 }
 
-fn now_ms() -> Result<i64, CatalogError> {
-    let duration = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| CatalogError::Store(format!("system clock error: {error}")))?;
-    i64::try_from(duration.as_millis())
-        .map_err(|_| CatalogError::Store("system time is too large".to_owned()))
-}
-
 fn storage_error(error: impl std::fmt::Display) -> CatalogError {
     CatalogError::Store(error.to_string())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Library, NativeTapeStorage, TapeStorage, TapeStorageConfig};
+    use super::{Library, LibraryNode, NativeTapeStorage, TapeStorage, TapeStorageConfig};
+    use tape_core::NodeId;
     use uuid::Uuid;
 
     #[test]
@@ -513,12 +561,9 @@ mod tests {
             .await
             .unwrap();
 
-            assert_eq!(storage.libraries().len(), 1);
-            assert_eq!(storage.library().label, "Tape Library");
-            assert_eq!(
-                storage.catalog_db_path(),
-                tempdir.path().join("libraries/default/catalog.db")
-            );
+            assert_eq!(storage.libraries().len(), 0);
+            assert_eq!(storage.library(), None);
+            assert_eq!(storage.catalog_db_path(), None);
 
             let incoming = storage.incoming_database_download_path().await.unwrap();
             std::fs::write(&incoming, b"database-bytes").unwrap();
@@ -564,6 +609,22 @@ mod tests {
             .await
             .unwrap();
 
+            assert_eq!(storage.libraries().len(), 0);
+
+            let first_id = Uuid::new_v4();
+            let first_db_path = tempdir.path().join("first/catalog.db");
+            storage
+                .add_library(Library {
+                    id: first_id,
+                    created_at_unix_ms: 41,
+                    label: "First".to_owned(),
+                    nodes: Vec::new(),
+                    db_path: first_db_path.clone(),
+                    selected: true,
+                })
+                .await
+                .unwrap();
+
             let id = Uuid::new_v4();
             let db_path = tempdir.path().join("second/catalog.db");
             storage
@@ -579,8 +640,27 @@ mod tests {
                 .unwrap();
 
             assert_eq!(storage.libraries().len(), 2);
-            assert_eq!(storage.library().id, id);
-            assert_eq!(storage.catalog_db_path(), db_path);
+            assert_eq!(storage.library().unwrap().id, id);
+            assert_eq!(storage.catalog_db_path(), Some(db_path));
+
+            storage
+                .update_library_nodes(
+                    id,
+                    vec![LibraryNode {
+                        node_id: NodeId::from("node-a"),
+                        name: "Device A".to_owned(),
+                        last_synced_unix_ms: Some(123),
+                    }],
+                )
+                .await
+                .unwrap();
+            assert_eq!(storage.library().unwrap().nodes.len(), 1);
+            assert_eq!(storage.library().unwrap().nodes[0].name, "Device A");
+
+            let selected = storage.select_library(first_id).await.unwrap();
+            assert_eq!(selected.label, "First");
+            assert_eq!(storage.library().unwrap().id, first_id);
+            assert_eq!(storage.catalog_db_path(), Some(first_db_path));
         });
     }
 }

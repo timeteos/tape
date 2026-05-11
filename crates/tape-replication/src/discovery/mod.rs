@@ -6,8 +6,8 @@ pub(crate) use mdns::MdnsAdvertisement;
 pub use mdns::{MdnsDiscovery, MdnsDiscoveryConfig};
 pub use pairing::{PairingIdentity, PairingServer};
 pub use types::{
-    DiscoveredPeer, DiscoveredPeerService, Discovery, DiscoveryEvent, PairedPeer, PairingCode,
-    PairingSession,
+    AdvertisedLibrary, DiscoveredPeer, DiscoveredPeerService, Discovery, DiscoveryEvent,
+    PairedPeer, PairingCode, PairingSession,
 };
 
 pub const TAPE_SERVICE_TYPE: &str = "_tape._tcp.local.";

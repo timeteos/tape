@@ -4,7 +4,7 @@ pub mod player;
 pub mod replication;
 pub mod tags;
 
-pub use app::AppDto;
+pub use app::{AppDto, StartupStateDto};
 pub use library::*;
 pub use player::*;
 pub use replication::*;

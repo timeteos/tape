@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use tape_app::{LibraryGroupBy, TapeApp};
 use tape_core::TagId;
 
-use crate::{MobileBridgeResult, dto::AppDto};
+use crate::{MobileBridgeResult, dto::StartupStateDto};
 
 pub type SnapshotCallback = Arc<dyn Fn() + Send + Sync>;
 
@@ -31,8 +31,8 @@ impl MobileBridge {
         }
     }
 
-    pub fn snapshot(&self) -> MobileBridgeResult<AppDto> {
-        AppDto::try_from(self.shell.view())
+    pub fn snapshot(&self) -> MobileBridgeResult<StartupStateDto> {
+        StartupStateDto::try_from(self.shell.view())
     }
 
     pub fn set_search_query(&self, query: impl Into<String>) -> MobileBridgeResult<()> {

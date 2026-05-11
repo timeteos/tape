@@ -261,8 +261,14 @@ impl AppController {
             LibraryGroupBy::Album => self.refresh_album_rows().await,
             LibraryGroupBy::Artist => self.refresh_artist_rows().await,
         };
+        let storage = self.refresh_local_storage_bytes().await;
 
-        tracks.and(grouped)
+        tracks.and(grouped).and(storage)
+    }
+
+    pub(crate) async fn refresh_local_storage_bytes(&mut self) -> Result<(), AppError> {
+        self.state.library_local_storage_bytes = self.catalog.local_storage_bytes().await?;
+        Ok(())
     }
 
     pub(crate) async fn set_library_track_visible_range(
@@ -482,25 +488,6 @@ impl AppController {
         };
 
         Ok(local_path.filter(|path| path.exists()))
-    }
-
-    #[allow(dead_code)]
-    async fn local_storage_size_for_tracks(&self, tracks: &[Track]) -> Result<u64, AppError> {
-        let mut total = 0_u64;
-        let mut seen_paths = BTreeSet::new();
-
-        for track in tracks {
-            let Some(path) = self.local_track_path(track).await? else {
-                continue;
-            };
-            if !seen_paths.insert(path.clone()) {
-                continue;
-            }
-            total =
-                total.saturating_add(path.metadata().map(|metadata| metadata.len()).unwrap_or(0));
-        }
-
-        Ok(total)
     }
 
     pub(crate) async fn refresh_tracklist_preview(&mut self) -> Result<(), AppError> {

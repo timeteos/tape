@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use super::replication::ReplicationViewModel;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryInfoViewModel {
     pub library_name: String,
@@ -7,6 +9,8 @@ pub struct LibraryInfoViewModel {
     pub local_storage_bytes: u64,
     pub database_path: PathBuf,
     pub files_path: PathBuf,
+    pub last_error: Option<String>,
+    pub replication: ReplicationViewModel,
 }
 
 impl Default for LibraryInfoViewModel {
@@ -17,6 +21,8 @@ impl Default for LibraryInfoViewModel {
             local_storage_bytes: 0,
             database_path: PathBuf::new(),
             files_path: PathBuf::new(),
+            last_error: None,
+            replication: ReplicationViewModel::default(),
         }
     }
 }

@@ -16,9 +16,9 @@ use tokio::sync::{broadcast, mpsc, watch};
 use crate::api::{AppCommand, AppSubscriptions};
 use crate::controllers::AppController;
 use crate::{
-    AlbumSortAttribute, AppError, AppViewModel, LibraryData, LibraryErrorViewModel, LibraryGroupBy,
-    LibraryInfoViewModel, LibraryViewModel, PlayerViewModel, ReplicationViewModel,
-    SearchBarViewModel, StatusViewModel, TagsViewModel, TrackSortAttribute, TracklistViewModel,
+    AlbumSortAttribute, AppError, AppViewModel, LibraryGroupBy, LibraryInfoViewModel,
+    LibraryViewModel, PlayerViewModel, ReplicationViewModel, SearchBarViewModel, StartupState,
+    StatusViewModel, TagsViewModel, TrackSortAttribute, TracklistViewModel,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +79,7 @@ pub(crate) struct TapeAppInner {
     pub(crate) status_view: watch::Receiver<StatusViewModel>,
     pub(crate) replication_view: watch::Receiver<ReplicationViewModel>,
     pub(crate) library_info_view: watch::Receiver<LibraryInfoViewModel>,
+    pub(crate) startup_empty: bool,
 }
 
 impl TapeApp {
@@ -107,7 +108,9 @@ impl TapeApp {
             Ok(storage) => storage,
             Err(error) => return Ok(Self::unavailable(config, runtime, error.to_string())),
         };
-        let active_library = native_storage.library();
+        let Some(active_library) = native_storage.library() else {
+            return Ok(Self::empty(config, runtime, native_storage));
+        };
         config.db_path = active_library.db_path;
         config.library_name = active_library.label;
         config.files_path = native_storage.blob_root();
@@ -207,20 +210,15 @@ impl TapeApp {
                 status_view: status_view_rx,
                 replication_view: replication_view_rx,
                 library_info_view: library_info_view_rx,
+                startup_empty: false,
             }),
         })
     }
 
-    fn unavailable(config: TapeAppConfig, runtime: Runtime, message: String) -> Self {
+    fn empty(config: TapeAppConfig, runtime: Runtime, native_storage: NativeTapeStorage) -> Self {
         let (commands, _command_rx) = mpsc::unbounded_channel();
         let (_, player_view_rx) = watch::channel(None);
-        let (_, library_view_rx) = watch::channel(LibraryViewModel {
-            data: LibraryData::Error(LibraryErrorViewModel {
-                title: "Catalog unavailable".to_owned(),
-                message: format!("{}\n\nDatabase: {}", message, config.db_path.display()),
-            }),
-            ..LibraryViewModel::default()
-        });
+        let (_, library_view_rx) = watch::channel(LibraryViewModel::default());
         let (_, tracklist_view_rx) = watch::channel(TracklistViewModel::default());
         let (_, search_view_rx) = watch::channel(SearchBarViewModel::default());
         let (_, tags_view_rx) = watch::channel(TagsViewModel::default());
@@ -229,7 +227,7 @@ impl TapeApp {
         let (_, library_info_view_rx) = watch::channel(LibraryInfoViewModel {
             library_name: config.library_name.clone(),
             database_path: config.db_path.clone(),
-            files_path: config.files_path.clone(),
+            files_path: native_storage.blob_root(),
             ..LibraryInfoViewModel::default()
         });
 
@@ -246,6 +244,52 @@ impl TapeApp {
                 status_view: status_view_rx,
                 replication_view: replication_view_rx,
                 library_info_view: library_info_view_rx,
+                startup_empty: true,
+            }),
+        }
+    }
+
+    fn unavailable(config: TapeAppConfig, runtime: Runtime, message: String) -> Self {
+        let (commands, _command_rx) = mpsc::unbounded_channel();
+        let (_, player_view_rx) = watch::channel(None);
+        let (_, library_view_rx) = watch::channel(LibraryViewModel::default());
+        let (_, tracklist_view_rx) = watch::channel(TracklistViewModel::default());
+        let (_, search_view_rx) = watch::channel(SearchBarViewModel::default());
+        let (_, tags_view_rx) = watch::channel(TagsViewModel::default());
+        let (_, status_view_rx) = watch::channel(StatusViewModel {
+            last_error: Some(format!(
+                "{}\n\nDatabase: {}",
+                message,
+                config.db_path.display()
+            )),
+        });
+        let (_, replication_view_rx) = watch::channel(ReplicationViewModel::default());
+        let (_, library_info_view_rx) = watch::channel(LibraryInfoViewModel {
+            library_name: config.library_name.clone(),
+            database_path: config.db_path.clone(),
+            files_path: config.files_path.clone(),
+            last_error: Some(format!(
+                "{}\n\nDatabase: {}",
+                message,
+                config.db_path.display()
+            )),
+            ..LibraryInfoViewModel::default()
+        });
+
+        Self {
+            inner: Arc::new(TapeAppInner {
+                config,
+                _runtime: runtime,
+                commands,
+                player_view: player_view_rx,
+                library_view: library_view_rx,
+                tracklist_view: tracklist_view_rx,
+                search_view: search_view_rx,
+                tags_view: tags_view_rx,
+                status_view: status_view_rx,
+                replication_view: replication_view_rx,
+                library_info_view: library_info_view_rx,
+                startup_empty: true,
             }),
         }
     }
@@ -266,17 +310,27 @@ impl TapeApp {
         &self.inner.config.files_path
     }
 
-    pub fn view(&self) -> AppViewModel {
-        AppViewModel {
+    pub fn view(&self) -> StartupState {
+        if self.inner.startup_empty {
+            return StartupState::Empty;
+        }
+
+        let mut library_info = self.library_info_view();
+        let replication = self.replication_view();
+        library_info.last_error = self
+            .status_view()
+            .last_error
+            .or_else(|| replication.last_error.clone());
+        library_info.replication = replication;
+
+        StartupState::Full(AppViewModel {
             player: self.player_view(),
             library: self.library_view(),
             tracklist: self.tracklist_view(),
             search: self.search_view(),
             tags: self.tags_view(),
-            status: self.status_view(),
-            replication: self.replication_view(),
-            library_info: self.library_info_view(),
-        }
+            library_info,
+        })
     }
 
     pub fn player_view(&self) -> Option<PlayerViewModel> {

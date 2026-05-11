@@ -509,6 +509,7 @@ fn spawn_remote_peer_with_track(
             device_id: "remote-device".into(),
             device_name: "Remote Tape".to_owned(),
             replication_port: replication_address.port(),
+            library: None,
         })
         .await
         .unwrap();
@@ -519,6 +520,7 @@ fn spawn_remote_peer_with_track(
                 device_name: "Remote Tape".to_owned(),
                 address: pairing_server.address,
                 service: DiscoveredPeerService::Pairing,
+                library: None,
             },
             pairing_code: pairing_server.session.code.0.clone(),
             _pairing_server: pairing_server,
@@ -815,9 +817,11 @@ fn library_view_model_distinguishes_empty_catalog_from_empty_results() {
     let mut harness = TestControllerHarness::new();
 
     let empty_view = harness.controller.build_library_view_model();
-    let LibraryData::Empty(_) = empty_view.data else {
-        panic!("expected empty library data");
+    let LibraryData::Track(empty_data) = empty_view.data else {
+        panic!("expected track data for an empty library");
     };
+    assert_eq!(empty_data.total_count, 0);
+    assert!(empty_data.rows.is_empty());
 
     harness.controller.state.track_catalog = vec![TrackMetadata {
         id: TrackId::from("track-1"),
@@ -1531,19 +1535,32 @@ fn tape_app_view_composes_current_surface_snapshots() {
             status_view: status_rx,
             replication_view: replication_rx,
             library_info_view: library_info_rx,
+            startup_empty: false,
         }),
     };
 
-    let view = app.view();
+    let crate::StartupState::Full(view) = app.view() else {
+        panic!("expected full app view");
+    };
+    let mut expected_library_info = library_info.clone();
+    expected_library_info.last_error = status.last_error.clone();
+    expected_library_info.replication = replication.clone();
 
     assert_eq!(view.player, player);
     assert_eq!(view.library, library);
     assert_eq!(view.tracklist, tracklist);
     assert_eq!(view.search, search);
     assert_eq!(view.tags, tags);
-    assert_eq!(view.status, status);
-    assert_eq!(view.replication, replication);
-    assert_eq!(view.library_info, library_info);
+    assert_eq!(view.library_info, expected_library_info);
+}
+
+#[test]
+fn tape_app_starts_empty_when_device_has_no_configured_library() {
+    let tempdir = tempdir().unwrap();
+    let config = TapeAppConfig::new("test-device", tempdir.path().join("library.db"));
+    let app = TapeApp::open_with_audio_backend(config, DummyAudioBackend::default()).unwrap();
+
+    assert_eq!(app.view(), StartupState::Empty);
 }
 
 #[test]
@@ -1684,6 +1701,7 @@ fn submit_pairing_code_marks_failed_when_metadata_sync_fails() {
                 device_id: "remote-device".into(),
                 device_name: "Remote Tape".to_owned(),
                 replication_port,
+                library: None,
             })
             .await
         })
@@ -1698,6 +1716,7 @@ fn submit_pairing_code_marks_failed_when_metadata_sync_fails() {
                     device_name: "Remote Tape".to_owned(),
                     address: pairing_server.address,
                     service: DiscoveredPeerService::Pairing,
+                    library: None,
                 },
             )),
         ));
@@ -1732,6 +1751,7 @@ fn submit_pairing_code_marks_failed_when_connection_fetch_fails() {
                 device_id: "remote-device".into(),
                 device_name: "Remote Tape".to_owned(),
                 replication_port,
+                library: None,
             })
             .await
         })
@@ -1746,6 +1766,7 @@ fn submit_pairing_code_marks_failed_when_connection_fetch_fails() {
                     device_name: "Remote Tape".to_owned(),
                     address: pairing_server.address,
                     service: DiscoveredPeerService::Pairing,
+                    library: None,
                 },
             )),
         ));

@@ -33,8 +33,8 @@ pub use blob_transfer::{
 };
 pub use connection::{ConnectionService, ProgressSink, ReplicationFuture, RustConnectionService};
 pub use discovery::{
-    DiscoveredPeer, DiscoveredPeerService, Discovery, DiscoveryEvent, MdnsDiscoveryConfig,
-    PairedPeer, PairingCode, PairingIdentity, PairingServer, PairingSession,
+    AdvertisedLibrary, DiscoveredPeer, DiscoveredPeerService, Discovery, DiscoveryEvent,
+    MdnsDiscoveryConfig, PairedPeer, PairingCode, PairingIdentity, PairingServer, PairingSession,
 };
 pub use manager::{
     PeerReachability, ReplicationManager, ReplicationManagerConfig, ReplicationServerHandle,

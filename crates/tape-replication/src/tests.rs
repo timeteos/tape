@@ -50,12 +50,19 @@ async fn pairing_server_accepts_matching_code() {
         device_id: DeviceId::from("device-a"),
         device_name: "Device A".to_owned(),
         replication_port: 4242,
+        library: Some(crate::AdvertisedLibrary {
+            library_id: "library-a".to_owned(),
+            name: "Library A".to_owned(),
+            origin_node_id: NodeId::from("node-a"),
+            created_at_unix_ms: Some(42),
+        }),
     };
     let identity_b = PairingIdentity {
         node_id: NodeId::from("node-b"),
         device_id: DeviceId::from("device-b"),
         device_name: "Device B".to_owned(),
         replication_port: 5252,
+        library: None,
     };
     let server = PairingServer::start(identity_a.clone()).await.unwrap();
     let peer = DiscoveredPeer {
@@ -63,6 +70,7 @@ async fn pairing_server_accepts_matching_code() {
         device_name: identity_a.device_name.clone(),
         address: server.address,
         service: crate::DiscoveredPeerService::Pairing,
+        library: identity_a.library.clone(),
     };
 
     let paired = submit_pairing_code(peer, server.session.code.clone(), identity_b)
@@ -75,6 +83,7 @@ async fn pairing_server_accepts_matching_code() {
     assert_eq!(paired.pairing_address, server.address);
     assert_eq!(paired.replication_address.port(), 4242);
     assert!(paired.replication_address.ip().is_loopback());
+    assert_eq!(paired.library.unwrap().name, "Library A");
 }
 
 #[tokio::test]
@@ -84,12 +93,14 @@ async fn pairing_server_rejects_wrong_code() {
         device_id: DeviceId::from("device-a"),
         device_name: "Device A".to_owned(),
         replication_port: 4242,
+        library: None,
     };
     let identity_b = PairingIdentity {
         node_id: NodeId::from("node-b"),
         device_id: DeviceId::from("device-b"),
         device_name: "Device B".to_owned(),
         replication_port: 5252,
+        library: None,
     };
     let server = PairingServer::start(identity_a.clone()).await.unwrap();
     let peer = DiscoveredPeer {
@@ -97,6 +108,7 @@ async fn pairing_server_rejects_wrong_code() {
         device_name: identity_a.device_name.clone(),
         address: server.address,
         service: crate::DiscoveredPeerService::Pairing,
+        library: None,
     };
 
     let error = submit_pairing_code(peer, PairingCode("BADKEY".to_owned()), identity_b)
@@ -142,6 +154,7 @@ async fn replication_manager_sync_metadata_transfers_operations() {
                 device_name: "Device B".to_owned(),
                 pairing_address: server_b.address,
                 replication_address: server_b.address,
+                library: None,
             },
         )
         .await
@@ -166,6 +179,7 @@ async fn replication_manager_sync_metadata_reports_target_address_on_connect_fai
                 device_name: "Device B".to_owned(),
                 pairing_address: "127.0.0.1:9".parse().unwrap(),
                 replication_address: "127.0.0.1:9".parse().unwrap(),
+                library: None,
             },
         )
         .await

@@ -13,9 +13,9 @@ use tokio::task::JoinHandle;
 use crate::discovery::pairing::{self, PairingIdentity};
 use crate::discovery::{MdnsAdvertisement, MdnsDiscovery, MdnsDiscoveryConfig, PairingServer};
 use crate::{
-    BlobDownloadSummary, DiscoveredPeer, Discovery, PairedPeer, PairingCode, PairingSession,
-    ReplicationError, ReplicationTransport, Replicator, SyncSummary, TcpJsonTransport,
-    catalog_error, serve_tcp_listener, write_downloaded_blob,
+    AdvertisedLibrary, BlobDownloadSummary, DiscoveredPeer, Discovery, PairedPeer, PairingCode,
+    PairingSession, ReplicationError, ReplicationTransport, Replicator, SyncSummary,
+    TcpJsonTransport, catalog_error, serve_tcp_listener, write_downloaded_blob,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +54,7 @@ struct ReplicationManagerInner {
     mdns: MdnsDiscovery,
     replication_server: Mutex<Option<ReplicationServerState>>,
     pairing: Mutex<Option<ActivePairing>>,
+    advertised_library: Mutex<Option<AdvertisedLibrary>>,
 }
 
 struct ReplicationServerState {
@@ -122,6 +123,7 @@ impl ReplicationManager {
                 mdns: MdnsDiscovery::new(config.mdns)?,
                 replication_server: Mutex::new(None),
                 pairing: Mutex::new(None),
+                advertised_library: Mutex::new(None),
             }),
         })
     }
@@ -143,6 +145,9 @@ impl ReplicationManager {
                         device_id: self.inner.device_id.clone(),
                         device_name: self.inner.device_name.clone(),
                         replication_port: 0,
+                        library: self
+                            .advertised_library_for_catalog(catalog.as_ref())
+                            .await?,
                     },
                     0,
                 )?,
@@ -174,11 +179,15 @@ impl ReplicationManager {
             bound.port, bound.ipv4, bound.ipv6
         );
 
+        let library = self
+            .advertised_library_for_catalog(catalog.as_ref())
+            .await?;
         let identity = PairingIdentity {
             node_id: self.inner.local_node_id.clone(),
             device_id: self.inner.device_id.clone(),
             device_name: self.inner.device_name.clone(),
             replication_port: bound.port,
+            library,
         };
         let advertisement = self
             .inner
@@ -533,7 +542,23 @@ impl ReplicationManager {
             device_id: self.inner.device_id.clone(),
             device_name: self.inner.device_name.clone(),
             replication_port,
+            library: self.inner.advertised_library.lock().await.clone(),
         })
+    }
+
+    async fn advertised_library_for_catalog(
+        &self,
+        catalog: &Catalog,
+    ) -> Result<Option<AdvertisedLibrary>, ReplicationError> {
+        let library_info = catalog.library_info().await.map_err(catalog_error)?;
+        let advertised = AdvertisedLibrary {
+            library_id: library_info.library_id,
+            name: library_info.library_name,
+            origin_node_id: library_info.main_node_id,
+            created_at_unix_ms: Some(library_info.created_at_ms),
+        };
+        *self.inner.advertised_library.lock().await = Some(advertised.clone());
+        Ok(Some(advertised))
     }
 }
 

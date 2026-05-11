@@ -133,6 +133,25 @@ impl Catalog {
 
         Ok(changed)
     }
+
+    pub async fn local_storage_bytes(&self) -> Result<u64, CatalogError> {
+        let mut rows = self
+            .inner
+            .connection
+            .query(
+                r#"
+                SELECT COALESCE(SUM(size_bytes), 0)
+                FROM blob_cache
+                WHERE status = 'present'
+                "#,
+                params![],
+            )
+            .await?;
+        let Some(row) = rows.next().await? else {
+            return Ok(0);
+        };
+        Ok(row.get::<Option<i64>>(0)?.unwrap_or_default().max(0) as u64)
+    }
 }
 
 impl PlaybackCatalog for Catalog {
