@@ -1,66 +1,204 @@
-# `tape-app` refactor
+# Multi-library storage refactor
 
-Goal: make `tape-app` the reusable application layer shared by desktop and mobile.
+Goal: make one device own a small registry database plus one catalog database per library.
 
-Platform apps in `apps/` should stay thin. They should only:
-- instantiate `TapeApp` with the right platform-specific components
-- start the app/runtime
-- connect the UI to the app
+The app still operates on one active library at a time. Switching libraries should tear down or rebuild the active catalog/playback/replication services rather than making every subsystem multi-tenant internally.
 
-They should mostly import:
-- shared domain types from `tape-core`
-- `TapeApp` from `tape-app`
+## Current state
 
-## Target structure
+Done:
+- `tape-app` now uses the target structure: `app.rs`, `api/`, `controllers/`, `view_models/`, `lib.rs`.
+- Subsystem traits live outside `tape-app`:
+  - `tape-catalog::CatalogService`
+  - `tape-playback::PlaybackService`
+  - `tape-replication::{ConnectionService, MetadataSyncService, BlobTransferService, ReplicationService}`
+  - `tape-storage::TapeStorage`
+- Concrete implementations are assembled in `crates/tape-app/src/app.rs`.
+- `tape-app` commands are intent-based. Sync/download commands do not accept a peer.
+- `tape-storage` owns device-level storage concerns:
+  - base registry DB initialization
+  - configured libraries
+  - selected library
+  - shared blob root
+  - shared artwork cache
+  - temporary DB import staging
+  - file metadata
+- `tape-catalog` is back to representing one library catalog DB.
 
-```text
-crates/tape-app/
-├── Cargo.toml
-├── README.md
-└── src
-    ├── api/
-    │   ├── commands.rs
-    │   └── subscriptions.rs
-    ├── controllers/
-    ├── view_models/
-    ├── components.rs
-    ├── app.rs
-    └── lib.rs
+## Storage model
+
+Each device should have `N + 1` SQLite databases:
+
+- one device registry DB, created/opened at app startup
+- one catalog DB per library
+
+The registry DB is owned by `tape-storage`, not `tape-catalog`.
+
+Initial registry schema:
+
+```sql
+CREATE TABLE libraries (
+    id TEXT PRIMARY KEY,
+    created_at_unix_ms INTEGER NOT NULL,
+    label TEXT NOT NULL,
+    db_path TEXT NOT NULL,
+    selected INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE library_nodes (
+    library_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    last_synced_unix_ms INTEGER,
+    PRIMARY KEY (library_id, node_id),
+    FOREIGN KEY (library_id) REFERENCES libraries(id) ON DELETE CASCADE
+);
 ```
 
-## Responsibilities
+Current Rust storage types:
 
-- `app.rs`
-  - defines `TapeApp`, the main public entry point of the crate
-  - owns startup/runtime orchestration
-  - exposes the public app API
+```rust
+pub struct Library {
+    pub id: Uuid,
+    pub created_at_unix_ms: i64,
+    pub label: String,
+    pub nodes: Vec<LibraryNode>,
+    pub db_path: PathBuf,
+    pub selected: bool,
+}
 
-- `api/commands.rs`
-  - lists the public commands clients can send to the app
-  - stays thin, no business logic except very small wrappers
+pub struct LibraryNode {
+    pub node_id: NodeId,
+    pub name: String,
+    pub last_synced_unix_ms: Option<i64>,
+}
+```
 
-- `api/subscriptions.rs`
-  - lists the public signals/view surfaces clients can subscribe to
-  - exposes typed subscriptions, not a generic event bus
+Current storage trait:
 
-- `controllers/`
-  - internal application logic
-  - command handling, event handling, projections, publication
+```rust
+pub trait TapeStorage: Send + Sync {
+    fn library(&self) -> Library;
+    fn libraries(&self) -> Vec<Library>;
+    fn catalog_db_path(&self) -> PathBuf;
+    fn blob_root(&self) -> PathBuf;
+    fn artwork_cache_dir(&self) -> PathBuf;
 
-- `view_models/`
-  - UI-facing view models
-  - one file per view model when possible
-  - includes `DirtyView` / `View` definitions
-  - `DirtyView` should be a const bitset over a fixed set of views
+    fn incoming_database_download_path<'a>(&'a self)
+        -> StorageFuture<'a, Result<PathBuf, CatalogError>>;
 
-- `components.rs`
-  - defines the app-level interfaces required by `TapeApp`
-  - these are the dependencies injected at construction time
-  - keep subsystem-specific traits in their own crates when they are true subsystem APIs
-  - keep app-oriented dependency traits here when they define what `TapeApp` needs from the outside world
+    fn promote_incoming_database_for_import<'a>(&'a self, incoming_path: PathBuf)
+        -> StorageFuture<'a, Result<ImportReadyDatabase, CatalogError>>;
 
-## Notes
+    fn cleanup_temporary_database_artifacts<'a>(&'a self, paths: Vec<PathBuf>)
+        -> StorageFuture<'a, Result<(), CatalogError>>;
 
-- `tape-app` should expose a clear reusable boundary for both desktop and mobile.
-- The UI should depend on the public app API, not on controller internals.
-- Subscriptions are fixed typed surfaces (`player`, `library`, etc.), not dynamic topics.
+    fn add_library<'a>(&'a self, library: Library)
+        -> StorageFuture<'a, Result<PathBuf, CatalogError>>;
+
+    fn file_metadata<'a>(&'a self, path: PathBuf)
+        -> StorageFuture<'a, Result<StorageFileMetadata, CatalogError>>;
+}
+```
+
+The import-staging methods remain on `TapeStorage` because initial pairing downloads a remote DB file before catalog ingestion.
+
+## App model
+
+`TapeApp` should eventually hold an explicit active-library runtime:
+
+```rust
+struct TapeApp {
+    storage: Arc<dyn TapeStorage>,
+    active_library: ActiveLibrary,
+}
+
+struct ActiveLibrary {
+    library: Library,
+    catalog: Arc<dyn CatalogService>,
+    playback: Arc<dyn PlaybackService>,
+    replication: Arc<dyn ReplicationService>,
+}
+```
+
+For now, `TapeApp::open` uses `TapeStorage::library()` and opens exactly one catalog DB.
+
+Next app changes:
+- Add an app command to switch active library by `Uuid`.
+- Add an app command to create/register a library.
+- On switch:
+  - stop library-specific background tasks
+  - open the selected catalog DB
+  - rebuild playback, metadata sync, blob transfer and controller state for that library
+  - republish all view models
+- Keep shared storage paths (`blob_root`, `artwork_cache_dir`) device-level, not library-level.
+
+## Library selector view
+
+Add a view model surface for selecting libraries:
+
+```rust
+pub struct NodeView {
+    pub name: String,
+    pub last_synced_unix_ms: Option<i64>,
+}
+
+pub struct LibraryView {
+    pub id: Uuid,
+    pub created_at_unix_ms: i64,
+    pub label: String,
+    pub nodes: Vec<NodeView>,
+    pub db_path: String,
+    pub stored_locally_mb: f32,
+    pub selected: bool,
+}
+```
+
+`stored_locally_mb` should come from the active or target catalog DB. First implementation can use a catalog query over blob cache / downloaded tracks. Longer term this should be a materialized catalog read model because the selector may show many libraries.
+
+Required additions:
+- `LibrarySelectorViewModel`
+- `TapeApp::library_selector_view`
+- `TapeApp::subscribe_library_selector`
+- `AppCommand::SwitchLibrary(Uuid)`
+- `AppCommand::AddLibrary { label, db_path, nodes }`
+
+## Crate responsibilities
+
+- `tape-core`
+  - shared IDs and protocol-safe DTOs
+  - candidate future move: `LibraryId` newtype if we stop exposing raw `Uuid`
+
+- `tape-storage`
+  - device registry DB
+  - library records and selected library
+  - shared file roots
+  - temporary DB staging
+  - file metadata
+
+- `tape-catalog`
+  - one library catalog DB
+  - library tracks, tags, blob cache, operation log
+  - catalog read models and optimization targets
+
+- `tape-replication`
+  - peer discovery/pairing
+  - connection service
+  - metadata sync
+  - blob/artwork transfer
+  - source-peer selection for sync/download
+
+- `tape-app`
+  - active-library orchestration
+  - command handling
+  - view model projection
+  - service construction only in `app.rs`
+
+## Implementation order
+
+1. Finish storage extraction and keep existing single-library behavior green.
+2. Add storage APIs for selecting a library and updating nodes.
+3. Add `CatalogService` queries for local stored size.
+4. Add `LibrarySelectorViewModel` and publish it from `tape-app`.
+5. Add `SwitchLibrary(Uuid)` command and active-library rebuild.
+6. Add UI/mobile library selector wiring.

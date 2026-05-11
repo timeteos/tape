@@ -11,43 +11,45 @@ mod util;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tape_catalog::Catalog;
-use tape_playback::PlaybackEvent;
+use tape_catalog::{Catalog, CatalogService};
+use tape_core::ConnectionEvent;
+use tape_playback::{PlaybackEvent, PlaybackService};
 use tape_replication::DiscoveryEvent;
 use tape_replication::{
-    BlobDownloadSummary, ReplicationError, ReplicationManager, ReplicationServerHandle,
+    BlobDownloadSummary, BlobTransferService, ConnectionService, MetadataSyncReason,
+    MetadataSyncService, ReplicationError, ReplicationServerHandle, ReplicationService,
 };
+use tape_storage::TapeStorage;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
-use crate::app_shell::AppCommand;
-use crate::components::{AppStorage, BlobTransferService, PlaybackService};
-use crate::connection::{ConnectionEvent, ConnectionService};
-use crate::sync::SyncEngine;
+use crate::api::AppCommand;
 use crate::{
     AppError, LibraryInfoViewModel, LibraryViewModel, PlayerViewModel, ReplicationViewModel,
     SearchBarViewModel, StatusViewModel, TagsViewModel, TracklistViewModel,
 };
 
+pub(crate) use crate::DirtyView;
 #[cfg(test)]
 pub(crate) use artwork::find_sidecar_artwork_path;
-pub(crate) use state::{DirtyViews, ProjectionState, TrackMetadata};
 #[cfg(test)]
 pub(crate) use state::{LIBRARY_TRACK_BUFFER_LEN, LIBRARY_TRACK_PUBLISH_LEN};
+pub(crate) use state::{ProjectionState, TrackMetadata};
 pub(crate) use tracklist::{
     AppTrackList, TrackKey, build_track_lookup, build_tracklist_from_view, tracklist_entry_kind,
 };
 pub(crate) use util::build_library_header;
 
 pub(crate) struct AppController {
-    pub(crate) catalog: Arc<Catalog>,
+    pub(crate) catalog: Arc<dyn CatalogService>,
+    pub(crate) import_catalog: Arc<Catalog>,
     pub(crate) playback: Arc<dyn PlaybackService>,
     pub(crate) blob_transfer: Arc<dyn BlobTransferService>,
     pub(crate) connection: Arc<dyn ConnectionService>,
-    pub(crate) sync_engine: Arc<dyn SyncEngine>,
-    pub(crate) storage: Arc<dyn AppStorage>,
-    pub(crate) replication: Arc<ReplicationManager>,
+    pub(crate) sync_engine: Arc<dyn MetadataSyncService>,
+    pub(crate) storage: Arc<dyn TapeStorage>,
+    pub(crate) replication: Arc<dyn ReplicationService>,
     pub(crate) playback_events: broadcast::Receiver<PlaybackEvent>,
     pub(crate) commands: mpsc::UnboundedReceiver<AppCommand>,
     pub(crate) replication_events_tx: mpsc::UnboundedSender<ReplicationControllerEvent>,
@@ -79,25 +81,25 @@ pub(crate) enum ReplicationControllerEvent {
     Connection(ConnectionEvent),
     Discovery(DiscoveryEvent),
     DownloadTracksFinished {
-        peer_id: crate::PeerId,
         track_ids: Vec<tape_core::TrackId>,
         result: Result<BlobDownloadSummary, ReplicationError>,
     },
     DownloadAlbumArtworkFinished {
-        peer_id: crate::PeerId,
         result: Result<BlobDownloadSummary, ReplicationError>,
     },
 }
 
 impl AppController {
     pub(crate) async fn bootstrap(
-        catalog: Arc<Catalog>,
+        catalog: Arc<dyn CatalogService>,
+        import_catalog: Arc<Catalog>,
         playback: Arc<dyn PlaybackService>,
         blob_transfer: Arc<dyn BlobTransferService>,
         connection: Arc<dyn ConnectionService>,
-        sync_engine: Arc<dyn SyncEngine>,
-        replication: Arc<ReplicationManager>,
-        storage: Arc<dyn AppStorage>,
+        sync_engine: Arc<dyn MetadataSyncService>,
+        replication: Arc<dyn ReplicationService>,
+        replication_server: ReplicationServerHandle,
+        storage: Arc<dyn TapeStorage>,
         playback_events: broadcast::Receiver<PlaybackEvent>,
         commands: mpsc::UnboundedReceiver<AppCommand>,
         player_view: watch::Sender<Option<PlayerViewModel>>,
@@ -130,11 +132,9 @@ impl AppController {
             }
         });
 
-        let replication_server = replication
-            .start_replication_server(catalog.clone())
-            .await?;
         let mut this = Self {
             catalog,
+            import_catalog,
             playback,
             blob_transfer,
             connection,
@@ -171,7 +171,7 @@ impl AppController {
         this.refresh_all_peer_statuses().await?;
         this.sync_engine.start().await?;
         this.sync_engine
-            .request_sync_all_available(crate::SyncReason::Startup)
+            .request_sync_all_available(MetadataSyncReason::Startup)
             .await?;
         if let Err(error) = this.start_missing_album_artwork_downloads().await {
             this.state.last_error = Some(error.message);
@@ -181,7 +181,7 @@ impl AppController {
         this.refresh_tags().await?;
         this.refresh_album_rows().await?;
         this.refresh_artist_rows().await?;
-        this.publish_if_changed(DirtyViews::all());
+        this.publish_if_changed(DirtyView::all());
         Ok(this)
     }
 
@@ -208,7 +208,7 @@ impl AppController {
                 _ = playback_tick.tick() => {
                     let before = self.library_selection_signature();
                     let result = self.refresh_playback_state().await;
-                    let mut dirty = DirtyViews::player();
+                    let mut dirty = DirtyView::player();
                     if self.library_selection_signature() != before {
                         dirty = dirty.with_library();
                     }
@@ -226,7 +226,7 @@ impl AppController {
                         Err(broadcast::error::RecvError::Lagged(_)) => {
                             let before = self.library_selection_signature();
                             let result = self.refresh_playback_state().await;
-                            let mut dirty = DirtyViews::player();
+                            let mut dirty = DirtyView::player();
                             if self.library_selection_signature() != before {
                                 dirty = dirty.with_library();
                             }

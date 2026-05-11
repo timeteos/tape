@@ -1,19 +1,4 @@
-use tape_core::NodeId;
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct PeerId(pub String);
-
-impl From<&str> for PeerId {
-    fn from(value: &str) -> Self {
-        Self(value.to_owned())
-    }
-}
-
-impl From<String> for PeerId {
-    fn from(value: String) -> Self {
-        Self(value)
-    }
-}
+use tape_core::{NodeId, PeerId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeerStatus {

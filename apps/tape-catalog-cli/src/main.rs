@@ -8,7 +8,7 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand};
 use tape_catalog::{ApplyOutcome, Catalog, CatalogConfig};
 use tape_core::{NodeId, OperationKind, TagId, TrackId};
-use tape_playback::{DummyAudioBackend, PlaybackEvent, PlaybackService, ResolvedPlaybackSource};
+use tape_playback::{DummyAudioBackend, PlaybackEngine, PlaybackEvent, ResolvedPlaybackSource};
 use tape_replication::{Replicator, TcpJsonTransport};
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
@@ -485,13 +485,13 @@ async fn player_command(
 
 fn build_playback_service(
     catalog: Arc<Catalog>,
-) -> Result<PlaybackService<Catalog>, Box<dyn Error>> {
+) -> Result<PlaybackEngine<Catalog>, Box<dyn Error>> {
     match std::env::var("TAPE_PLAYBACK_BACKEND").ok().as_deref() {
-        Some("dummy") => Ok(PlaybackService::with_backend(
+        Some("dummy") => Ok(PlaybackEngine::with_backend(
             catalog,
             DummyAudioBackend::default(),
         )),
-        _ => Ok(PlaybackService::new(catalog)?),
+        _ => Ok(PlaybackEngine::new(catalog)?),
     }
 }
 

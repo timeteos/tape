@@ -42,7 +42,7 @@ pub use library::{LibraryData, LibraryViewModel};
 pub use library_error::LibraryErrorViewModel;
 pub use library_header::{Group, LibraryHeaderViewModel};
 pub use library_info::LibraryInfoViewModel;
-pub use peer::{PeerId, PeerStatus, PeerViewModel};
+pub use peer::{PeerStatus, PeerViewModel};
 pub use player::PlayerViewModel;
 pub use replication::ReplicationViewModel;
 pub use replication_task::{

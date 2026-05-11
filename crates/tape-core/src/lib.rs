@@ -47,11 +47,94 @@ macro_rules! string_id {
 
 string_id!(DeviceId);
 string_id!(NodeId);
+string_id!(PeerId);
 string_id!(TrackId);
 string_id!(AlbumId);
 string_id!(ArtistId);
 string_id!(TagId);
 string_id!(BlobId);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageFileMetadata {
+    pub len: u64,
+    pub readonly: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportReadyDatabase {
+    pub incoming_path: PathBuf,
+    pub import_path: PathBuf,
+    pub metadata: Option<StorageFileMetadata>,
+}
+
+impl ImportReadyDatabase {
+    pub fn describe(&self) -> String {
+        let metadata = self
+            .metadata
+            .as_ref()
+            .map(|metadata| format!("len={} readonly={}", metadata.len, metadata.readonly))
+            .unwrap_or_else(|| "metadata=unavailable".to_owned());
+        format!(
+            "incoming={} import={} {metadata}",
+            self.incoming_path.display(),
+            self.import_path.display()
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerConnectionState {
+    Unknown,
+    Connecting,
+    Available,
+    Offline,
+    Degraded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerConnectionSnapshot {
+    pub peer_id: PeerId,
+    pub node_id: NodeId,
+    pub device_name: String,
+    pub state: PeerConnectionState,
+    pub last_checked_at_unix_ms: Option<i64>,
+    pub last_success_at_unix_ms: Option<i64>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionEvent {
+    PeerStatus(PeerConnectionSnapshot),
+    RequestStarted {
+        peer_id: PeerId,
+        purpose: ConnectionPurpose,
+    },
+    RequestSucceeded {
+        peer_id: PeerId,
+        purpose: ConnectionPurpose,
+    },
+    RequestFailed {
+        peer_id: PeerId,
+        purpose: ConnectionPurpose,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionPurpose {
+    Probe,
+    MetadataSync,
+    InitialDatabaseFetch,
+    BlobDownload,
+    ArtworkDownload,
+    Pairing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionProgress {
+    pub received_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct OpId {

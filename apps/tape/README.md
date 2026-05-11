@@ -33,7 +33,7 @@ Responsabilités concrètes visées :
 État actuel :
 - cette crate parse maintenant les arguments `--db` et `--device-id` ;
 - elle choisit une base locale par défaut dans le dossier de données utilisateur ;
-- elle ouvre `AppShell` puis lance la vraie fenêtre native fournie par `tape-ui` sur `GPUI` ;
+- elle ouvre `TapeApp` puis lance la vraie fenêtre native fournie par `tape-ui` sur `GPUI` ;
 - elle délègue entièrement import, playback, pairing, réplication et téléchargements aux crates `tape-app` / `tape-ui`.
 
 Point de vigilance actuel :

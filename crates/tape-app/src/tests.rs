@@ -7,24 +7,27 @@ use std::sync::{Arc, Mutex};
 use tape_catalog::{AddTag, Catalog, CatalogConfig};
 use tape_core::tracklist::{At as TracklistAt, TrackListPosition};
 use tape_core::{
-    ArtistId, BlobId, DeviceId, TagId, Track, TrackId, TrackRegistration, TrackSource,
+    ArtistId, BlobId, ConnectionEvent, ConnectionPurpose, DeviceId, PeerConnectionSnapshot,
+    PeerConnectionState, TagId, Track, TrackId, TrackRegistration, TrackSource,
 };
-use tape_playback::{DummyAudioBackend, PlaybackService, PlaybackSnapshot, PlaybackStatus};
+use tape_playback::{DummyAudioBackend, PlaybackEngine, PlaybackSnapshot, PlaybackStatus};
 use tape_replication::{
-    BlobPayload, DiscoveredPeer, DiscoveredPeerService, DiscoveryEvent, HelloRequest,
-    MdnsDiscoveryConfig, PairedPeer, PairingIdentity, PairingServer, PeerHello, PullOperations,
-    PullOperationsResponse, PushOperations, PushOperationsAck, ReplicationError,
-    ReplicationManager, ReplicationManagerConfig, serve_tcp_listener,
+    BlobPayload, ConnectionService, DiscoveredPeer, DiscoveredPeerService, DiscoveryEvent,
+    HelloRequest, MdnsDiscoveryConfig, PairedPeer, PairingIdentity, PairingServer, PeerHello,
+    ProgressSink, PullOperations, PullOperationsResponse, PushOperations, PushOperationsAck,
+    ReplicationError, ReplicationFuture, ReplicationManager, ReplicationManagerConfig,
+    RustBlobTransferService, RustConnectionService, RustMetadataSyncService, serve_tcp_listener,
 };
+use tape_storage::{NativeTapeStorage, TapeStorageConfig};
 use tempfile::{TempDir, tempdir};
 use tokio::net::TcpListener;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{broadcast, mpsc, watch};
 
-use crate::app_shell::{AppCommand, AppShellInner};
-use crate::components::{NativeAppStorage, RustBlobTransferService};
-use crate::controller::{
-    AppController, DirtyViews, LIBRARY_TRACK_BUFFER_LEN, LIBRARY_TRACK_PUBLISH_LEN, TrackKey,
+use crate::api::AppCommand;
+use crate::app::TapeAppInner;
+use crate::controllers::{
+    AppController, DirtyView, LIBRARY_TRACK_BUFFER_LEN, LIBRARY_TRACK_PUBLISH_LEN, TrackKey,
     TrackMetadata, build_track_lookup, build_tracklist_from_view, find_sidecar_artwork_path,
     tracklist_entry_kind,
 };
@@ -73,7 +76,7 @@ impl TestControllerHarness {
                 }))
                 .unwrap(),
         );
-        let playback = Arc::new(PlaybackService::with_backend(
+        let playback = Arc::new(PlaybackEngine::with_backend(
             catalog.clone(),
             DummyAudioBackend::default(),
         ));
@@ -90,17 +93,31 @@ impl TestControllerHarness {
             .unwrap(),
         );
         let connection = build_connection(replication.clone());
-        let sync_engine = Arc::new(RustSyncEngine::new(catalog.clone(), connection.clone()));
-        let storage = Arc::new(NativeAppStorage::new(
-            db_path.clone(),
-            tempdir.path().join("files"),
-            artwork_cache_dir,
+        let sync_engine = Arc::new(RustMetadataSyncService::new(
+            catalog.clone(),
+            connection.clone(),
         ));
+        let storage = Arc::new(
+            runtime
+                .block_on(NativeTapeStorage::open(TapeStorageConfig {
+                    registry_db_path: tempdir.path().join("device.db"),
+                    initial_library_label: "Test Library".to_owned(),
+                    initial_catalog_db_path: db_path.clone(),
+                    blob_root: tempdir.path().join("files"),
+                    artwork_cache_dir,
+                    database_staging_dir: None,
+                }))
+                .unwrap(),
+        );
         let blob_transfer = Arc::new(RustBlobTransferService::new(
             catalog.clone(),
             replication.clone(),
             storage.clone(),
+            connection.clone(),
         ));
+        let replication_server = runtime
+            .block_on(replication.start_replication_server(catalog.clone()))
+            .unwrap();
         let playback_events = playback.subscribe_events();
         let (_commands_tx, commands_rx) = mpsc::unbounded_channel();
         let (player_view_tx, player_view_rx) = watch::channel(None);
@@ -116,12 +133,14 @@ impl TestControllerHarness {
 
         let controller = runtime
             .block_on(AppController::bootstrap(
+                catalog.clone(),
                 catalog,
                 playback,
                 blob_transfer,
                 connection,
                 sync_engine,
                 replication,
+                replication_server,
                 storage,
                 playback_events,
                 commands_rx,
@@ -216,18 +235,27 @@ impl ConnectionService for FailingDatabaseFetchConnection {
         self.events.subscribe()
     }
 
-    fn status<'a>(&'a self, peer_id: PeerId) -> AppFuture<'a, Option<PeerConnectionSnapshot>> {
+    fn status<'a>(
+        &'a self,
+        peer_id: PeerId,
+    ) -> ReplicationFuture<'a, Option<PeerConnectionSnapshot>> {
         Box::pin(async move { self.snapshots.lock().unwrap().get(&peer_id).cloned() })
     }
 
-    fn register_peer<'a>(&'a self, peer: PairedPeer) -> AppFuture<'a, Result<(), AppError>> {
+    fn register_peer<'a>(
+        &'a self,
+        peer: PairedPeer,
+    ) -> ReplicationFuture<'a, Result<(), ReplicationError>> {
         Box::pin(async move {
             self.store_and_emit(Self::snapshot(&peer, PeerConnectionState::Unknown, None));
             Ok(())
         })
     }
 
-    fn unregister_peer<'a>(&'a self, peer_id: PeerId) -> AppFuture<'a, Result<(), AppError>> {
+    fn unregister_peer<'a>(
+        &'a self,
+        peer_id: PeerId,
+    ) -> ReplicationFuture<'a, Result<(), ReplicationError>> {
         Box::pin(async move {
             self.snapshots.lock().unwrap().remove(&peer_id);
             Ok(())
@@ -237,7 +265,7 @@ impl ConnectionService for FailingDatabaseFetchConnection {
     fn probe<'a>(
         &'a self,
         peer: PairedPeer,
-    ) -> AppFuture<'a, Result<PeerConnectionSnapshot, AppError>> {
+    ) -> ReplicationFuture<'a, Result<PeerConnectionSnapshot, ReplicationError>> {
         Box::pin(async move {
             let snapshot = Self::snapshot(&peer, PeerConnectionState::Available, None);
             self.store_and_emit(snapshot.clone());
@@ -250,17 +278,21 @@ impl ConnectionService for FailingDatabaseFetchConnection {
         _peer: PairedPeer,
         _request: HelloRequest,
         _purpose: ConnectionPurpose,
-    ) -> AppFuture<'a, Result<PeerHello, AppError>> {
-        Box::pin(async move { Err(AppError::new("hello not implemented in test connection")) })
+    ) -> ReplicationFuture<'a, Result<PeerHello, ReplicationError>> {
+        Box::pin(async move {
+            Err(ReplicationError::new(
+                "hello not implemented in test connection",
+            ))
+        })
     }
 
     fn push_operations<'a>(
         &'a self,
         _peer: PairedPeer,
         _request: PushOperations,
-    ) -> AppFuture<'a, Result<PushOperationsAck, AppError>> {
+    ) -> ReplicationFuture<'a, Result<PushOperationsAck, ReplicationError>> {
         Box::pin(async move {
-            Err(AppError::new(
+            Err(ReplicationError::new(
                 "push_operations not implemented in test connection",
             ))
         })
@@ -270,9 +302,9 @@ impl ConnectionService for FailingDatabaseFetchConnection {
         &'a self,
         _peer: PairedPeer,
         _request: PullOperations,
-    ) -> AppFuture<'a, Result<PullOperationsResponse, AppError>> {
+    ) -> ReplicationFuture<'a, Result<PullOperationsResponse, ReplicationError>> {
         Box::pin(async move {
-            Err(AppError::new(
+            Err(ReplicationError::new(
                 "pull_operations not implemented in test connection",
             ))
         })
@@ -283,7 +315,7 @@ impl ConnectionService for FailingDatabaseFetchConnection {
         peer: PairedPeer,
         _destination: PathBuf,
         _progress: ProgressSink,
-    ) -> AppFuture<'a, Result<u64, AppError>> {
+    ) -> ReplicationFuture<'a, Result<u64, ReplicationError>> {
         Box::pin(async move {
             let peer_id = PeerId::from(peer.node_id.0.clone());
             let _ = self.events.send(ConnectionEvent::RequestStarted {
@@ -303,7 +335,7 @@ impl ConnectionService for FailingDatabaseFetchConnection {
                 PeerConnectionState::Offline,
                 Some(message.clone()),
             ));
-            Err(AppError::new(message))
+            Err(ReplicationError::new(message))
         })
     }
 
@@ -313,9 +345,9 @@ impl ConnectionService for FailingDatabaseFetchConnection {
         _blob_id: BlobId,
         _blob_root: PathBuf,
         _progress: ProgressSink,
-    ) -> AppFuture<'a, Result<BlobPayload, AppError>> {
+    ) -> ReplicationFuture<'a, Result<BlobPayload, ReplicationError>> {
         Box::pin(async move {
-            Err(AppError::new(
+            Err(ReplicationError::new(
                 "fetch_blob not implemented in test connection",
             ))
         })
@@ -327,9 +359,9 @@ impl ConnectionService for FailingDatabaseFetchConnection {
         _track_id: TrackId,
         _blob_root: PathBuf,
         _progress: ProgressSink,
-    ) -> AppFuture<'a, Result<BlobPayload, AppError>> {
+    ) -> ReplicationFuture<'a, Result<BlobPayload, ReplicationError>> {
         Box::pin(async move {
-            Err(AppError::new(
+            Err(ReplicationError::new(
                 "fetch_track_artwork not implemented in test connection",
             ))
         })
@@ -809,7 +841,7 @@ fn library_track_projection_publishes_bounded_window() {
         for index in 0..1500 {
             harness
                 .controller
-                .catalog
+                .import_catalog
                 .register_track(TrackRegistration::minimal(
                     format!("track-{index:04}"),
                     format!("blob-track-{index:04}"),
@@ -855,7 +887,7 @@ fn library_track_projection_reuses_buffer_for_nearby_ranges() {
         for index in 0..3000 {
             harness
                 .controller
-                .catalog
+                .import_catalog
                 .register_track(TrackRegistration::minimal(
                     format!("track-{index:04}"),
                     format!("blob-track-{index:04}"),
@@ -916,7 +948,7 @@ fn library_track_projection_uses_read_ahead_pages_at_publish_boundary() {
         for index in 0..355 {
             harness
                 .controller
-                .catalog
+                .import_catalog
                 .register_track(TrackRegistration::minimal(
                     format!("track-{index:04}"),
                     format!("blob-track-{index:04}"),
@@ -969,7 +1001,7 @@ fn library_track_projection_publish_range_covers_requested_viewport() {
         for index in 0..355 {
             harness
                 .controller
-                .catalog
+                .import_catalog
                 .register_track(TrackRegistration::minimal(
                     format!("track-{index:04}"),
                     format!("blob-track-{index:04}"),
@@ -1009,7 +1041,7 @@ fn library_track_projection_publish_range_expands_for_large_viewport() {
         for index in 0..400 {
             harness
                 .controller
-                .catalog
+                .import_catalog
                 .register_track(TrackRegistration::minimal(
                     format!("track-{index:04}"),
                     format!("blob-track-{index:04}"),
@@ -1047,7 +1079,7 @@ fn library_track_projection_search_and_sort_reset_window() {
         for index in 0..300 {
             harness
                 .controller
-                .catalog
+                .import_catalog
                 .register_track(TrackRegistration::minimal(
                     format!("track-{index:04}"),
                     format!("blob-track-{index:04}"),
@@ -1256,7 +1288,7 @@ fn publish_if_changed_only_republishes_dirty_surfaces() {
 
     harness
         .controller
-        .publish_if_changed(DirtyViews::library().with_search());
+        .publish_if_changed(DirtyView::library().with_search());
 
     assert!(harness.library_rx.has_changed().unwrap());
     assert!(harness.search_rx.has_changed().unwrap());
@@ -1283,7 +1315,7 @@ fn publish_if_changed_skips_dirty_surfaces_when_view_is_unchanged() {
 
     harness
         .controller
-        .publish_if_changed(DirtyViews::library().with_search().with_status());
+        .publish_if_changed(DirtyView::library().with_search().with_status());
 
     assert!(!harness.library_rx.has_changed().unwrap());
     assert!(!harness.search_rx.has_changed().unwrap());
@@ -1304,7 +1336,7 @@ fn select_track_command_only_marks_library_dirty() {
             .handle_command(AppCommand::SelectTrack(TrackId::from("track-1"))),
     );
 
-    assert_eq!(dirty, DirtyViews::library());
+    assert_eq!(dirty, DirtyView::library());
 }
 
 #[test]
@@ -1313,7 +1345,7 @@ fn tag_commands_update_track_rows_and_tags_view() {
     harness.runtime.block_on(async {
         harness
             .controller
-            .catalog
+            .import_catalog
             .register_track(TrackRegistration::minimal(
                 "track-1",
                 "blob-track-1",
@@ -1326,7 +1358,7 @@ fn tag_commands_update_track_rows_and_tags_view() {
             .unwrap();
         harness
             .controller
-            .catalog
+            .import_catalog
             .add_tag(AddTag {
                 tag_id: TagId::from("tag-favorite"),
                 name: "Favorite".to_owned(),
@@ -1342,7 +1374,7 @@ fn tag_commands_update_track_rows_and_tags_view() {
         },
     ));
 
-    assert_eq!(dirty, DirtyViews::library().with_tags());
+    assert_eq!(dirty, DirtyView::library().with_tags());
     let view = harness.controller.build_library_view_model();
     let LibraryData::Track(data) = view.data else {
         panic!("expected track data");
@@ -1380,7 +1412,7 @@ fn create_tag_for_track_registers_and_assigns_tag() {
     harness.runtime.block_on(async {
         harness
             .controller
-            .catalog
+            .import_catalog
             .register_track(TrackRegistration::minimal(
                 "track-1",
                 "blob-track-1",
@@ -1401,7 +1433,7 @@ fn create_tag_for_track_registers_and_assigns_tag() {
                 track_id: Some(TrackId::from("track-1")),
             }));
 
-    assert_eq!(dirty, DirtyViews::library().with_tags());
+    assert_eq!(dirty, DirtyView::library().with_tags());
     let tags = harness.controller.build_tags_view_model();
     assert_eq!(tags.tags.len(), 1);
     assert_eq!(tags.tags[0].name, "Road Trip");
@@ -1415,7 +1447,7 @@ fn create_tag_for_track_registers_and_assigns_tag() {
 }
 
 #[test]
-fn app_shell_view_composes_current_surface_snapshots() {
+fn tape_app_view_composes_current_surface_snapshots() {
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     let (commands, _commands_rx) = mpsc::unbounded_channel();
     let player = Some(PlayerViewModel {
@@ -1429,7 +1461,7 @@ fn app_shell_view_composes_current_surface_snapshots() {
         artwork_path: None,
     });
     let library = LibraryViewModel {
-        header: crate::controller::build_library_header(LibraryGroupBy::Artist),
+        header: crate::controllers::build_library_header(LibraryGroupBy::Artist),
         selected_track_id: Some(TrackId::from("track-1")),
         data: LibraryData::Artist(ArtistData {
             total_count: 1,
@@ -1486,9 +1518,9 @@ fn app_shell_view_composes_current_surface_snapshots() {
     let _ = replication_tx.send(replication.clone());
     let _ = library_info_tx.send(library_info.clone());
 
-    let shell = AppShell {
-        inner: Arc::new(AppShellInner {
-            config: AppShellConfig::new("test-device", "/tmp/test.db"),
+    let app = TapeApp {
+        inner: Arc::new(TapeAppInner {
+            config: TapeAppConfig::new("test-device", "/tmp/test.db"),
             _runtime: runtime,
             commands,
             player_view: player_rx,
@@ -1502,7 +1534,7 @@ fn app_shell_view_composes_current_surface_snapshots() {
         }),
     };
 
-    let view = shell.view();
+    let view = app.view();
 
     assert_eq!(view.player, player);
     assert_eq!(view.library, library);
@@ -1526,7 +1558,7 @@ fn start_library_discovery_publishes_replication_surface_only() {
     );
     harness.controller.publish_if_changed(dirty);
 
-    assert_eq!(dirty, DirtyViews::replication());
+    assert_eq!(dirty, DirtyView::replication());
     assert!(harness.replication_rx.has_changed().unwrap());
     assert!(!harness.library_rx.has_changed().unwrap());
     assert!(!harness.player_rx.has_changed().unwrap());
@@ -1562,7 +1594,7 @@ fn stop_library_discovery_resets_connect_view() {
     );
     harness.controller.publish_if_changed(dirty);
 
-    assert_eq!(dirty, DirtyViews::replication());
+    assert_eq!(dirty, DirtyView::replication());
     let replication = harness.replication_rx.borrow_and_update().clone();
     assert_eq!(replication.connect, ConnectLibraryViewModel::default());
     assert!(replication.active_tasks.is_empty());
@@ -1578,13 +1610,7 @@ fn submit_pairing_code_rejects_invalid_code_in_app_layer() {
             .handle_command(AppCommand::SubmitPairingCode("abc".to_owned())),
     );
 
-    assert_eq!(
-        dirty,
-        DirtyViews {
-            status: true,
-            ..DirtyViews::replication()
-        }
-    );
+    assert_eq!(dirty, DirtyView::replication().with_status());
     let replication = harness.controller.build_replication_view_model();
     assert_eq!(replication.connect.phase, ConnectLibraryPhase::Failed);
     assert_eq!(
@@ -1601,7 +1627,7 @@ fn submit_pairing_code_runs_metadata_sync_and_refreshes_views() {
     let _ = harness
         .runtime
         .block_on(harness.controller.handle_replication_event(
-            crate::controller::ReplicationControllerEvent::Discovery(DiscoveryEvent::PeerFound(
+            crate::controllers::ReplicationControllerEvent::Discovery(DiscoveryEvent::PeerFound(
                 remote.discovered_peer,
             )),
         ));
@@ -1615,11 +1641,11 @@ fn submit_pairing_code_runs_metadata_sync_and_refreshes_views() {
     );
     harness.controller.publish_if_changed(dirty);
 
-    assert!(dirty.library);
-    assert!(dirty.library_info);
-    assert!(dirty.replication);
-    assert!(dirty.tracklist);
-    assert!(dirty.status);
+    assert!(dirty.contains(View::Library));
+    assert!(dirty.contains(View::LibraryInfo));
+    assert!(dirty.contains(View::Replication));
+    assert!(dirty.contains(View::Tracklist));
+    assert!(dirty.contains(View::Status));
 
     let replication = harness.replication_rx.borrow_and_update().clone();
     assert_eq!(replication.connect.phase, ConnectLibraryPhase::Connected);
@@ -1666,7 +1692,7 @@ fn submit_pairing_code_marks_failed_when_metadata_sync_fails() {
     let _ = harness
         .runtime
         .block_on(harness.controller.handle_replication_event(
-            crate::controller::ReplicationControllerEvent::Discovery(DiscoveryEvent::PeerFound(
+            crate::controllers::ReplicationControllerEvent::Discovery(DiscoveryEvent::PeerFound(
                 DiscoveredPeer {
                     node_id: "remote-node".into(),
                     device_name: "Remote Tape".to_owned(),
@@ -1714,7 +1740,7 @@ fn submit_pairing_code_marks_failed_when_connection_fetch_fails() {
     let _ = harness
         .runtime
         .block_on(harness.controller.handle_replication_event(
-            crate::controller::ReplicationControllerEvent::Discovery(DiscoveryEvent::PeerFound(
+            crate::controllers::ReplicationControllerEvent::Discovery(DiscoveryEvent::PeerFound(
                 DiscoveredPeer {
                     node_id: "remote-node".into(),
                     device_name: "Remote Tape".to_owned(),
@@ -1755,8 +1781,8 @@ fn connection_failure_event_projects_peer_offline_immediately() {
     let dirty = harness
         .runtime
         .block_on(harness.controller.handle_replication_event(
-            crate::controller::ReplicationControllerEvent::Connection(ConnectionEvent::PeerStatus(
-                PeerConnectionSnapshot {
+            crate::controllers::ReplicationControllerEvent::Connection(
+                ConnectionEvent::PeerStatus(PeerConnectionSnapshot {
                     peer_id: peer_id.clone(),
                     node_id: "remote-node".into(),
                     device_name: "Remote Tape".to_owned(),
@@ -1764,15 +1790,15 @@ fn connection_failure_event_projects_peer_offline_immediately() {
                     last_checked_at_unix_ms: Some(test_unix_ms()),
                     last_success_at_unix_ms: Some(test_unix_ms()),
                     last_error: None,
-                },
-            )),
+                }),
+            ),
         ));
-    assert!(dirty.replication);
+    assert!(dirty.contains(View::Replication));
 
     let dirty = harness
         .runtime
         .block_on(harness.controller.handle_replication_event(
-            crate::controller::ReplicationControllerEvent::Connection(
+            crate::controllers::ReplicationControllerEvent::Connection(
                 ConnectionEvent::RequestFailed {
                     peer_id: peer_id.clone(),
                     purpose: ConnectionPurpose::InitialDatabaseFetch,

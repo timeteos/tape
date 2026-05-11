@@ -21,10 +21,10 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 
 État actuel :
 - la crate ouvre maintenant le catalogue local `libsql` ;
-- elle construit le `catalog` réel, mais reçoit les services dépendants de la plateforme
-  (`PlaybackService`, `AppStorage`) depuis le point d'entrée qui l'embarque ;
+- elle construit maintenant les services concrets dans `src/app.rs` à partir des traits exposés par
+  les crates de sous-système (`tape-playback`, `tape-catalog`, `tape-replication`) ;
 - elle publie maintenant des view models séparés par surface (`player`, `library`, `library_info`, `tracklist`, `search`, `tags`, `status`, `replication`) ;
-- le snapshot racine `AppViewModel` n'est plus le transport par défaut ; il n'existe plus que comme composition à la demande via `AppShell::view` ;
+- le snapshot racine `AppViewModel` n'est plus le transport par défaut ; il n'existe plus que comme composition à la demande via `TapeApp::view` ;
 - `src/lib.rs` est maintenant un simple point d'entrée qui ré-exporte l'API publique ;
 - le wiring shell / contrôleur / helpers est maintenant réparti en modules dédiés ;
 - elle transforme les modèles métier en view models dédiés pour la liste et la barre player ;
@@ -39,9 +39,8 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 - elle publie `LibraryInfoViewModel` pour le header et le modal d'information : nom, rôle main-node, taille locale, chemin DB et chemin fichiers ;
 - le setup initial d'un nouvel appareil (via pairing) déclenche maintenant le téléchargement d'un snapshot SQLite du pair source, suivi de l'ingestion dans le catalogue local, au lieu d'un échange d'opérations ;
 - l'ingestion du snapshot se fait dans `tape-catalog` via `ATTACH DATABASE ... AS incoming_catalog` puis `INSERT ... SELECT` dans la connexion SQLite du catalogue local ; cette forme est requise sur Android, où l'ancienne copie ligne-par-ligne depuis une seconde connexion libsql échouait avec `SQLite failure: disk I/O error` malgré des fichiers DB valides ;
-- elle expose aussi les commandes applicatives prévues pour autoriser un nouveau device, synchroniser la metadata, télécharger des pistes distantes et rafraîchir l'état des pairs ;
-- le téléchargement de pistes et d'albums depuis le main node pairé est câblé : l'app vérifie la disponibilité du pair, marque les blobs `Downloading`, déclenche `ReplicationManager::download_tracks`, puis republie bibliothèque/tracklist/status ;
-- les commandes génériques `download_track`, `download_tracks` et `download_tracks_with_tag` avec un peer explicite restent des stubs côté contrôleur ;
+- elle expose aussi les commandes applicatives prévues pour autoriser un nouveau device, synchroniser la metadata, télécharger des pistes distantes et rafraîchir l'état de réplication ;
+- le téléchargement de pistes et d'albums est câblé via `download_track` / `download_tracks` : l'app exprime seulement les `TrackId`, et `tape-replication` choisit le pair source, vérifie sa disponibilité, marque les blobs `Downloading`, puis exécute le transfert ;
 - les tags sont projetés dans `TagsViewModel`, chaque `TrackRowViewModel` porte ses `TagId`, et les commandes de création / ajout / retrait de tag sur une piste sont câblées ;
 - elle déclenche un téléchargement en arrière-plan des pochettes d'album manquantes depuis le main node quand un pair disponible est connu ;
 - l'état de connexion/pairing vit dans `ReplicationViewModel`, pas dans `LibraryViewModel` ni dans `tape-ui` ;
@@ -54,69 +53,64 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 - futurs services utilisés par la UI.
 
 Interface actuelle concrète :
-- `AppShellConfig`
-- `AppShellServices`
-- `AppShell::open(config, build_services)`
-- `AppShell::view`
-- `AppShell::summary`
-- `AppShell::device_id`
-- `AppShell::db_path`
-- `AppShell::files_path`
-- `AppShell::player_view`
-- `AppShell::library_view`
-- `AppShell::tracklist_view`
-- `AppShell::search_view`
-- `AppShell::tags_view`
-- `AppShell::status_view`
-- `AppShell::replication_view`
-- `AppShell::library_info_view`
-- `AppShell::subscribe_player`
-- `AppShell::subscribe_library`
-- `AppShell::subscribe_tracklist`
-- `AppShell::subscribe_search`
-- `AppShell::subscribe_tags`
-- `AppShell::subscribe_status`
-- `AppShell::subscribe_replication`
-- `AppShell::subscribe_library_info`
-- `AppShell::set_search_query`
-- `AppShell::clear_search`
-- `AppShell::set_group_by`
-- `AppShell::toggle_sort`
-- `AppShell::toggle_album_sort`
-- `AppShell::view_album`
-- `AppShell::back_from_album`
-- `AppShell::view_artist`
-- `AppShell::back_from_artist`
-- `AppShell::select_track`
-- `AppShell::activate_track_from_view`
-- `AppShell::activate_tracklist_entry`
-- `AppShell::play_track`
-- `AppShell::toggle_playback`
-- `AppShell::snap_tracklist_to_current`
-- `AppShell::clear_tracklist`
-- `AppShell::previous_playback`
-- `AppShell::seek_playback`
-- `AppShell::skip_playback`
-- `AppShell::restart_current_track`
-- `AppShell::refresh_library`
-- `AppShell::start_library_discovery`
-- `AppShell::stop_library_discovery`
-- `AppShell::submit_pairing_code`
-- `AppShell::start_pairing_server`
-- `AppShell::cancel_pairing_server`
-- `AppShell::sync_library`
-- `AppShell::sync_all_libraries`
-- `AppShell::download_track_from_main_node`
-- `AppShell::download_tracks_from_main_node`
-- `AppShell::download_track`
-- `AppShell::download_tracks`
-- `AppShell::download_tracks_with_tag`
-- `AppShell::toggle_track_tag`
-- `AppShell::create_tag`
-- `AppShell::create_tag_for_track`
-- `AppShell::refresh_peer_status`
-- `AppShell::refresh_all_peer_statuses`
-- `AppShell::import_path`
+- `TapeAppConfig`
+- `TapeApp::open(config)`
+- `TapeApp::open_with_audio_backend(config, backend)`
+- `TapeApp::view`
+- `TapeApp::summary`
+- `TapeApp::device_id`
+- `TapeApp::db_path`
+- `TapeApp::files_path`
+- `TapeApp::player_view`
+- `TapeApp::library_view`
+- `TapeApp::tracklist_view`
+- `TapeApp::search_view`
+- `TapeApp::tags_view`
+- `TapeApp::status_view`
+- `TapeApp::replication_view`
+- `TapeApp::library_info_view`
+- `TapeApp::subscribe_player`
+- `TapeApp::subscribe_library`
+- `TapeApp::subscribe_tracklist`
+- `TapeApp::subscribe_search`
+- `TapeApp::subscribe_tags`
+- `TapeApp::subscribe_status`
+- `TapeApp::subscribe_replication`
+- `TapeApp::subscribe_library_info`
+- `TapeApp::set_search_query`
+- `TapeApp::clear_search`
+- `TapeApp::set_group_by`
+- `TapeApp::toggle_sort`
+- `TapeApp::toggle_album_sort`
+- `TapeApp::view_album`
+- `TapeApp::back_from_album`
+- `TapeApp::view_artist`
+- `TapeApp::back_from_artist`
+- `TapeApp::select_track`
+- `TapeApp::activate_track_from_view`
+- `TapeApp::activate_tracklist_entry`
+- `TapeApp::play_track`
+- `TapeApp::toggle_playback`
+- `TapeApp::snap_tracklist_to_current`
+- `TapeApp::clear_tracklist`
+- `TapeApp::previous_playback`
+- `TapeApp::seek_playback`
+- `TapeApp::skip_playback`
+- `TapeApp::restart_current_track`
+- `TapeApp::refresh_library`
+- `TapeApp::start_library_discovery`
+- `TapeApp::stop_library_discovery`
+- `TapeApp::submit_pairing_code`
+- `TapeApp::start_pairing_server`
+- `TapeApp::cancel_pairing_server`
+- `TapeApp::sync_library`
+- `TapeApp::download_track`
+- `TapeApp::download_tracks`
+- `TapeApp::toggle_track_tag`
+- `TapeApp::create_tag`
+- `TapeApp::create_tag_for_track`
+- `TapeApp::refresh_all_peer_statuses`
+- `TapeApp::import_path`
 - `AppViewModel`
 - `LibraryViewModel`
 - `LibraryData`
@@ -150,18 +144,18 @@ Découpage interne visé :
 
 Découpage interne actuel :
 - `src/lib.rs` : point d'entrée et ré-exports publics ;
-- `src/app_shell.rs` : API publique synchrone utilisée par `tape-ui` ;
+- `src/app.rs` : API publique synchrone utilisée par `tape-ui` ;
 - `src/error.rs` : erreur applicative unifiée ;
 - `src/library.rs` : types de requête / tri / groupement pour la bibliothèque ;
 - `src/view_models/` : un fichier par view model publié ;
-- `src/controller/mod.rs` : bootstrap et boucle principale ;
-- `src/controller/commands.rs` : traitement des commandes UI et des événements player ;
-- `src/controller/refresh.rs` : rafraîchissement des projections depuis catalog/player ;
-- `src/controller/publish.rs` : construction et publication des surfaces UI ;
-- `src/controller/tracklist.rs` : glue applicative autour de la tracklist cœur ;
-- `src/controller/artwork.rs` : résolution / cache d'artworks ;
-- `src/controller/state.rs` : état projeté et invalidation par surface ;
-- `src/controller/util.rs` : helpers de tri, formatage et header library ;
+- `src/controllers/mod.rs` : bootstrap et boucle principale ;
+- `src/controllers/commands.rs` : traitement des commandes UI et des événements player ;
+- `src/controllers/refresh.rs` : rafraîchissement des projections depuis catalog/player ;
+- `src/controllers/publish.rs` : construction et publication des surfaces UI ;
+- `src/controllers/tracklist.rs` : glue applicative autour de la tracklist cœur ;
+- `src/controllers/artwork.rs` : résolution / cache d'artworks ;
+- `src/controllers/state.rs` : état projeté et invalidation par surface ;
+- `src/controllers/util.rs` : helpers de tri, formatage et header library ;
 - `src/tests.rs` : tests crate-level sur les projections et la publication.
 
 Le repo d'inspiration suggère que cette crate portera probablement aussi :
@@ -171,23 +165,21 @@ Le repo d'inspiration suggère que cette crate portera probablement aussi :
 
 ## Démarrage par plateforme
 
-`tape-app` ne choisit pas les implémentations Android, Linux ou macOS. La crate orchestre le
-catalogue, le contrôleur, les commandes et les view models, mais le point d'entrée qui
-l'embarque fournit les services dépendants de la plateforme.
+`tape-app` orchestre le catalogue, le contrôleur, les commandes et les view models. Les traits de
+sous-système vivent dans leurs crates respectives, et `src/app.rs` assemble les implémentations
+concrètes.
 
 Sur desktop Ubuntu, `apps/tape/src/main.rs` :
 - calcule le chemin de base du catalogue ;
-- appelle `AppShell::open` ;
-- construit un `tape_playback::PlaybackService` avec le backend audio desktop ;
-- construit un `NativeAppStorage` avec les chemins desktop ;
+- appelle `TapeApp::open` ;
 - démarre ensuite `tape-ui`.
 
 Sur Android, `apps/mobile/modules/tape-mobile-bridge` :
 - résout les chemins app-private côté Kotlin ;
 - appelle JNI `nativeOpen(deviceId, dbPath, filesPath, cachePath)` ;
-- construit un `PlaybackService` adapté au bridge Android actuel ;
-- construit un `AndroidAppStorage` dans `crates/tape-mobile-bridge` avec les chemins fournis par Kotlin ;
-- ouvre le même `AppShell`.
+- configure `TapeAppConfig` avec les chemins Android ;
+- appelle `TapeApp::open_with_audio_backend` avec le backend audio Android ;
+- ouvre le même `TapeApp`, qui assemble les services concrets dans `src/app.rs`.
 
 Les branches `#[cfg(target_os = "...")]` doivent rester aux frontières de build ou dans les
 modules d'intégration plateforme. Le coeur `tape-app` doit dépendre de traits injectés plutôt

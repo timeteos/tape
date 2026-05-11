@@ -32,7 +32,7 @@ Le rôle de `tape-ui` n'est pas d'inventer le métier, mais d'organiser ces surf
 - helpers de boot temporaires.
 
 Interface actuelle concrète :
-- `run(app_shell)`
+- `run(app)`
 
 ## Dépendances
 
@@ -64,7 +64,7 @@ Inspirations concrètes retenues du repo observé :
 - le clic sur le nom de bibliothèque ouvre un modal d'information avec rôle main-node, taille locale, chemins DB/fichiers et génération de code pour ajouter un device ;
 - elle affiche un écran de démarrage dédié quand la bibliothèque est vide, avec les entrées `import music` et `connect to an existing library` ;
 - le modal `connect to an existing library` lit maintenant les états de scan, pairing, sync et échec depuis `ReplicationViewModel` ;
-- la clé de pairing tapée reste locale à la UI, mais sa validation et sa soumission passent par `AppShell::submit_pairing_code` ;
+- la clé de pairing tapée reste locale à la UI, mais sa validation et sa soumission passent par `TapeApp::submit_pairing_code` ;
 - elle lance la lecture au clic avec une logique de tracklist dérivée de la vue courante ;
 - si une tracklist existe déjà, le clic change le morceau courant sans la réécrire ;
 - le panneau tracklist ne reçoit qu'une fenêtre limitée de cette file ;
@@ -82,11 +82,10 @@ Inspirations concrètes retenues du repo observé :
 - le modal d'import affiche maintenant une barre de progression (statique) et un message pendant l'import ; le modal se ferme automatiquement et la vue bibliothèque se rafraîchit quand l'import est terminé ;
 - le modal "connect to an existing library" passe maintenant par un téléchargement du fichier .db du pair distant au lieu d'un échange d'opérations ;
 - les vues album/artiste affichent les pochettes locales ou téléchargées depuis le main node, avec fallback visuel ;
-- les boutons de téléchargement existent sur les pistes, albums et sections artiste ; ils appellent les commandes main-node de `tape-app` ;
+- les boutons de téléchargement existent sur les pistes, albums et sections artiste ; ils appellent les commandes peer-free de `tape-app` ;
 
 TODO proche :
 - ajouter les filtres tags, le renommage et les interactions de téléchargement par tag ;
-- connecter l'action par tag à `AppShell::download_tracks_with_tag` quand la commande app sera implémentée ;
 - enrichir le modal settings, actuellement volontairement vide ;
 - affiner le retour visuel du transfert de base lors du pairing (barre de progression réelle basée sur les bytes transférés) ;
 - travailler la navigation, l'input de recherche et les surfaces avant de discuter polish visuel sérieux.

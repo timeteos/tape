@@ -4,7 +4,7 @@
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│  Rust (tape-app / AppShell)                                 │
+│  Rust (tape-app / TapeApp)                                 │
 │                                                             │
 │  ┌─────────────┐    ┌──────────────┐    ┌───────────────┐  │
 │  │ Command Loop│◄───│ mpsc channel │◄───│ JNI bridge    │  │
@@ -80,8 +80,8 @@
 
 | Constant | Value | Location | Purpose |
 |----------|-------|----------|---------|
-| `LIBRARY_TRACK_PUBLISH_LEN` | 128 | `tape-app/controller/state.rs` | Minimum rows published per view update |
-| `LIBRARY_TRACK_BUFFER_LEN` | 1024 | `tape-app/controller/state.rs` | Max rows cached in memory |
+| `LIBRARY_TRACK_PUBLISH_LEN` | 128 | `tape-app/controllers/state.rs` | Minimum rows published per view update |
+| `LIBRARY_TRACK_BUFFER_LEN` | 1024 | `tape-app/controllers/state.rs` | Max rows cached in memory |
 | Observer debounce | 16ms | `tape-mobile-bridge/commands.rs` | Coalesce rapid view model changes |
 | `drawDistance` | 3000px | `VirtualizedTrackList.tsx` | FlashList pre-renders cells this far ahead |
 | Overscan | ±200 items | `VirtualizedTrackList.tsx` | Extra range requested beyond visible items |
@@ -211,8 +211,8 @@ To build release: `npx expo run:android --variant release` (note: ~18 min build 
 |------|------|
 | `crates/tape-mobile-bridge/src/commands.rs` | `MobileBridge` — Rust bridge API, observer lifecycle |
 | `crates/tape-mobile-bridge/src/android.rs` | JNI exports, snapshot callback |
-| `crates/tape-app/src/controller/refresh.rs` | `set_library_track_visible_range`, publish range logic |
-| `crates/tape-app/src/controller/state.rs` | Buffer/publish size constants |
+| `crates/tape-app/src/controllers/refresh.rs` | `set_library_track_visible_range`, publish range logic |
+| `crates/tape-app/src/controllers/state.rs` | Buffer/publish size constants |
 | `modules/tape-mobile-bridge/android/.../TapeMobileBridgeModule.kt` | Expo module, events, JNI declarations |
 | `modules/tape-mobile-bridge/src/index.ts` | JS bridge bindings |
 | `src/tape/client.ts` | `TapeMobileClient` interface and implementation |

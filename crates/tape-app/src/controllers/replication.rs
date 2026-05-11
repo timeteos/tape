@@ -2,20 +2,22 @@ use std::net::SocketAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tape_catalog::{BlobCacheStatus, KnownPeer};
-use tape_core::Track;
+use tape_core::{
+    ConnectionEvent, ConnectionPurpose, PeerConnectionSnapshot, PeerConnectionState, Track,
+};
 
 use tape_replication::{
-    DiscoveredPeer, DiscoveredPeerService, DiscoveryEvent, PairedPeer, PairingCode,
+    ArtworkDownloadRequest, DiscoveredPeer, DiscoveredPeerService, DiscoveryEvent, PairedPeer,
+    PairingCode,
 };
 
 use crate::{
-    AllowConnectPhase, AppError, ConnectLibraryPhase, DiscoveredPeerViewModel,
-    PeerConnectionSnapshot, PeerConnectionState, PeerId, PeerStatus, ReplicationTaskKind,
-    ReplicationTaskState, ReplicationTaskViewModel,
+    AllowConnectPhase, AppError, ConnectLibraryPhase, DiscoveredPeerViewModel, PeerId, PeerStatus,
+    ReplicationTaskKind, ReplicationTaskState, ReplicationTaskViewModel,
 };
 
-use super::{AppController, DirtyViews, ReplicationControllerEvent};
-use crate::controller::artwork::cached_track_artwork_path;
+use super::artwork::cached_track_artwork_path;
+use super::{AppController, DirtyView, ReplicationControllerEvent};
 
 impl AppController {
     pub(crate) async fn restore_known_peers_from_catalog(&mut self) -> Result<(), AppError> {
@@ -111,20 +113,6 @@ impl AppController {
             return Ok(());
         }
 
-        let Some((peer_id, peer)) =
-            self.state
-                .paired_peers
-                .iter()
-                .find(|(peer_id, _)| {
-                    self.state.replication.peers.iter().any(|view| {
-                        &view.peer_id == *peer_id && view.status == PeerStatus::Available
-                    })
-                })
-                .map(|(peer_id, peer)| (peer_id.clone(), peer.clone()))
-        else {
-            return Ok(());
-        };
-
         let mut missing_artwork_track_ids = Vec::new();
 
         for track in self.catalog.list_tracks().await? {
@@ -150,21 +138,21 @@ impl AppController {
             "download-album-artwork",
             ReplicationTaskKind::DownloadTracks,
             ReplicationTaskState::Running,
-            Some(peer_id.clone()),
+            None,
             Some(format!("Downloading artwork for {artwork_count} album(s)")),
         );
 
-        let catalog = self.catalog.clone();
-        let replication = self.replication.clone();
-        let blob_root = self.storage.blob_root();
+        let blob_transfer = self.blob_transfer.clone();
         let events = self.replication_events_tx.clone();
         tokio::spawn(async move {
-            let result = replication
-                .download_track_artwork(&catalog, &peer, missing_artwork_track_ids, &blob_root)
+            let result = blob_transfer
+                .request_artwork_download(ArtworkDownloadRequest {
+                    track_ids: missing_artwork_track_ids,
+                })
                 .await;
 
-            let _ = events
-                .send(ReplicationControllerEvent::DownloadAlbumArtworkFinished { peer_id, result });
+            let _ =
+                events.send(ReplicationControllerEvent::DownloadAlbumArtworkFinished { result });
         });
 
         Ok(())
@@ -243,7 +231,7 @@ impl AppController {
     pub(crate) async fn handle_replication_event(
         &mut self,
         event: ReplicationControllerEvent,
-    ) -> DirtyViews {
+    ) -> DirtyView {
         match event {
             ReplicationControllerEvent::Connection(event) => {
                 return self.handle_connection_event(event).await;
@@ -271,7 +259,7 @@ impl AppController {
                     }
                 }
 
-                DirtyViews::replication().with_status()
+                DirtyView::replication().with_status()
             }
             ReplicationControllerEvent::Discovery(DiscoveryEvent::PeerLost(node_id)) => {
                 eprintln!("[tape-app] library discovery lost peer {}", node_id.0);
@@ -289,14 +277,10 @@ impl AppController {
                     self.state.replication.connect.message =
                         Some("The discovered Tape app disappeared. Scanning again...".to_owned());
                 }
-                DirtyViews::replication()
+                DirtyView::replication()
             }
-            ReplicationControllerEvent::DownloadTracksFinished {
-                peer_id,
-                track_ids,
-                result,
-            } => {
-                let mut dirty = DirtyViews::replication()
+            ReplicationControllerEvent::DownloadTracksFinished { track_ids, result } => {
+                let mut dirty = DirtyView::replication()
                     .with_library()
                     .with_library_info()
                     .with_tracklist()
@@ -304,18 +288,6 @@ impl AppController {
 
                 match result {
                     Ok(summary) => {
-                        if let Some(peer) = self
-                            .state
-                            .replication
-                            .peers
-                            .iter_mut()
-                            .find(|peer| peer.peer_id == peer_id)
-                        {
-                            peer.status = PeerStatus::Available;
-                            peer.last_sync_finished_at_unix_ms = Some(unix_time_ms());
-                            peer.last_error = None;
-                        }
-
                         for task in self
                             .state
                             .replication
@@ -323,7 +295,7 @@ impl AppController {
                             .iter_mut()
                             .filter(|task| {
                                 task.kind == ReplicationTaskKind::DownloadTracks
-                                    && task.peer_id.as_ref() == Some(&peer_id)
+                                    && task.id == "download-tracks"
                                     && task.state == ReplicationTaskState::Running
                             })
                         {
@@ -344,18 +316,6 @@ impl AppController {
                         self.state.replication.last_error = None;
                     }
                     Err(error) => {
-                        if let Some(peer) = self
-                            .state
-                            .replication
-                            .peers
-                            .iter_mut()
-                            .find(|peer| peer.peer_id == peer_id)
-                        {
-                            peer.status = PeerStatus::Error;
-                            peer.last_sync_finished_at_unix_ms = Some(unix_time_ms());
-                            peer.last_error = Some(error.message.clone());
-                        }
-
                         for task in self
                             .state
                             .replication
@@ -363,7 +323,7 @@ impl AppController {
                             .iter_mut()
                             .filter(|task| {
                                 task.kind == ReplicationTaskKind::DownloadTracks
-                                    && task.peer_id.as_ref() == Some(&peer_id)
+                                    && task.id == "download-tracks"
                                     && task.state == ReplicationTaskState::Running
                             })
                         {
@@ -383,26 +343,14 @@ impl AppController {
 
                 dirty
             }
-            ReplicationControllerEvent::DownloadAlbumArtworkFinished { peer_id, result } => {
-                let mut dirty = DirtyViews::replication()
+            ReplicationControllerEvent::DownloadAlbumArtworkFinished { result } => {
+                let mut dirty = DirtyView::replication()
                     .with_library()
                     .with_library_info()
                     .with_status();
 
                 match result {
                     Ok(summary) => {
-                        if let Some(peer) = self
-                            .state
-                            .replication
-                            .peers
-                            .iter_mut()
-                            .find(|peer| peer.peer_id == peer_id)
-                        {
-                            peer.status = PeerStatus::Available;
-                            peer.last_sync_finished_at_unix_ms = Some(unix_time_ms());
-                            peer.last_error = None;
-                        }
-
                         for task in self
                             .state
                             .replication
@@ -410,7 +358,6 @@ impl AppController {
                             .iter_mut()
                             .filter(|task| {
                                 task.id == "download-album-artwork"
-                                    && task.peer_id.as_ref() == Some(&peer_id)
                                     && task.state == ReplicationTaskState::Running
                             })
                         {
@@ -431,21 +378,9 @@ impl AppController {
                     }
                     Err(error) => {
                         eprintln!(
-                            "[tape-app] background album artwork download failed for peer {}: {}",
-                            peer_id.0, error.message
+                            "[tape-app] background album artwork download failed: {}",
+                            error.message
                         );
-
-                        if let Some(peer) = self
-                            .state
-                            .replication
-                            .peers
-                            .iter_mut()
-                            .find(|peer| peer.peer_id == peer_id)
-                        {
-                            peer.status = PeerStatus::Available;
-                            peer.last_sync_finished_at_unix_ms = Some(unix_time_ms());
-                            peer.last_error = None;
-                        }
 
                         for task in self
                             .state
@@ -454,7 +389,6 @@ impl AppController {
                             .iter_mut()
                             .filter(|task| {
                                 task.id == "download-album-artwork"
-                                    && task.peer_id.as_ref() == Some(&peer_id)
                                     && task.state == ReplicationTaskState::Running
                             })
                         {
@@ -482,14 +416,14 @@ impl AppController {
         }
     }
 
-    async fn handle_connection_event(&mut self, event: crate::ConnectionEvent) -> DirtyViews {
+    async fn handle_connection_event(&mut self, event: ConnectionEvent) -> DirtyView {
         match event {
-            crate::ConnectionEvent::PeerStatus(snapshot) => {
+            ConnectionEvent::PeerStatus(snapshot) => {
                 self.apply_connection_snapshot(snapshot);
-                DirtyViews::replication().with_status()
+                DirtyView::replication().with_status()
             }
-            crate::ConnectionEvent::RequestStarted { peer_id, purpose } => {
-                if purpose != crate::ConnectionPurpose::Probe {
+            ConnectionEvent::RequestStarted { peer_id, purpose } => {
+                if purpose != ConnectionPurpose::Probe {
                     if let Some(peer) = self
                         .state
                         .replication
@@ -501,9 +435,9 @@ impl AppController {
                         peer.last_error = None;
                     }
                 }
-                DirtyViews::replication()
+                DirtyView::replication()
             }
-            crate::ConnectionEvent::RequestSucceeded { peer_id, .. } => {
+            ConnectionEvent::RequestSucceeded { peer_id, .. } => {
                 if let Some(peer) = self
                     .state
                     .replication
@@ -515,9 +449,9 @@ impl AppController {
                     peer.last_error = None;
                     peer.last_sync_finished_at_unix_ms = Some(unix_time_ms());
                 }
-                DirtyViews::replication().with_status()
+                DirtyView::replication().with_status()
             }
-            crate::ConnectionEvent::RequestFailed {
+            ConnectionEvent::RequestFailed {
                 peer_id,
                 purpose,
                 message,
@@ -532,10 +466,10 @@ impl AppController {
                     peer.status = PeerStatus::Offline;
                     peer.last_error = Some(message.clone());
                 }
-                if purpose != crate::ConnectionPurpose::Probe {
+                if purpose != ConnectionPurpose::Probe {
                     self.state.replication.last_error = Some(message);
                 }
-                DirtyViews::replication().with_status()
+                DirtyView::replication().with_status()
             }
         }
     }
@@ -661,18 +595,18 @@ impl AppController {
         }
     }
 
-    pub(crate) async fn submit_pairing_code(&mut self, code: String) -> DirtyViews {
+    pub(crate) async fn submit_pairing_code(&mut self, code: String) -> DirtyView {
         if !is_pairing_code_valid(&code, self.state.replication.connect.code_len) {
             self.fail_connect_library("The key must contain 6 uppercase alphanumeric characters.");
             self.state.last_error =
                 Some("The key must contain 6 uppercase alphanumeric characters.".to_owned());
-            return DirtyViews::replication().with_status();
+            return DirtyView::replication().with_status();
         }
 
         let Some(peer) = self.state.discovered_pairing_peer.clone() else {
             self.fail_connect_library("No Tape app has been discovered yet.");
             self.state.last_error = Some("No Tape app has been discovered yet.".to_owned());
-            return DirtyViews::replication().with_status();
+            return DirtyView::replication().with_status();
         };
 
         let address = peer.address;
@@ -717,7 +651,7 @@ impl AppController {
                     self.mark_peer_error(&peer, &error.message);
                     self.fail_connect_library(error.message.clone());
                     self.state.last_error = Some(error.message);
-                    return DirtyViews::replication().with_status();
+                    return DirtyView::replication().with_status();
                 }
 
                 self.state.replication.active_tasks.retain(|task| {
@@ -740,14 +674,15 @@ impl AppController {
                 let temp_path = match self.storage.incoming_database_download_path().await {
                     Ok(path) => path,
                     Err(error) => {
+                        let message = error.to_string();
                         eprintln!(
                             "[tape-app] database staging setup failed for peer {}: {}",
-                            peer.node_id.0, error.message
+                            peer.node_id.0, message
                         );
-                        self.mark_peer_error(&peer, &error.message);
-                        self.fail_connect_library(error.message.clone());
-                        self.state.last_error = Some(error.message);
-                        return DirtyViews::replication().with_status();
+                        self.mark_peer_error(&peer, &message);
+                        self.fail_connect_library(message.clone());
+                        self.state.last_error = Some(message);
+                        return DirtyView::replication().with_status();
                     }
                 };
                 match self
@@ -785,18 +720,19 @@ impl AppController {
                         {
                             Ok(import) => import,
                             Err(error) => {
+                                let message = error.to_string();
                                 eprintln!(
                                     "[tape-app] database staging promotion failed: {}",
-                                    error.message
+                                    message
                                 );
-                                self.mark_peer_error(&peer, &error.message);
-                                self.fail_connect_library(error.message.clone());
-                                self.state.last_error = Some(error.message);
+                                self.mark_peer_error(&peer, &message);
+                                self.fail_connect_library(message.clone());
+                                self.state.last_error = Some(message);
                                 let _ = self
                                     .storage
                                     .cleanup_temporary_database_artifacts(vec![temp_path])
                                     .await;
-                                return DirtyViews::replication().with_status();
+                                return DirtyView::replication().with_status();
                             }
                         };
 
@@ -822,7 +758,7 @@ impl AppController {
                                 import.incoming_path.display(),
                                 import.import_path.display()
                             );
-                            return DirtyViews::replication().with_status();
+                            return DirtyView::replication().with_status();
                         }
 
                         let _ = self
@@ -855,7 +791,7 @@ impl AppController {
                             self.mark_peer_error(&peer, &message);
                             self.fail_connect_library(message.clone());
                             self.state.last_error = Some(message);
-                            return DirtyViews::replication().with_status();
+                            return DirtyView::replication().with_status();
                         }
 
                         if let Err(error) = self.refresh_after_metadata_sync().await {
@@ -866,7 +802,7 @@ impl AppController {
                             self.mark_peer_error(&peer, &error.message);
                             self.fail_connect_library(error.message.clone());
                             self.state.last_error = Some(error.message);
-                            return DirtyViews::replication().with_status();
+                            return DirtyView::replication().with_status();
                         }
 
                         self.state.replication.active_tasks.retain(|task| {
@@ -887,7 +823,7 @@ impl AppController {
                                 self.mark_peer_error(&peer, &message);
                                 self.fail_connect_library(message.clone());
                                 self.state.last_error = Some(message);
-                                return DirtyViews::replication().with_status();
+                                return DirtyView::replication().with_status();
                             }
                         }
                         self.state.replication.connect.phase = ConnectLibraryPhase::Connected;
@@ -904,7 +840,7 @@ impl AppController {
                         } else {
                             self.state.last_error = None;
                         }
-                        return DirtyViews::replication()
+                        return DirtyView::replication()
                             .with_library()
                             .with_library_info()
                             .with_tracklist()
@@ -922,7 +858,7 @@ impl AppController {
                         self.mark_peer_error(&peer, &error.message);
                         self.fail_connect_library(error.message.clone());
                         self.state.last_error = Some(error.message);
-                        return DirtyViews::replication().with_status();
+                        return DirtyView::replication().with_status();
                     }
                 }
             }
@@ -933,7 +869,7 @@ impl AppController {
             }
         }
 
-        DirtyViews::replication().with_status()
+        DirtyView::replication().with_status()
     }
 
     pub(crate) async fn cancel_pairing_server(&mut self) {
@@ -970,27 +906,6 @@ impl AppController {
         }
 
         Ok(())
-    }
-
-    pub(crate) fn fail_replication_for_peer(
-        &mut self,
-        peer_id: Option<PeerId>,
-        message: impl Into<String>,
-    ) {
-        let message = message.into();
-        if let Some(peer_id) = peer_id.as_ref() {
-            if let Some(peer) = self
-                .state
-                .replication
-                .peers
-                .iter_mut()
-                .find(|peer| &peer.peer_id == peer_id)
-            {
-                peer.status = PeerStatus::Error;
-                peer.last_error = Some(message.clone());
-            }
-        }
-        self.state.replication.last_error = Some(message);
     }
 
     fn fail_connect_library(&mut self, message: impl Into<String>) {

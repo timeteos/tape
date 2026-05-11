@@ -2,7 +2,6 @@ pub mod commands;
 pub mod dto;
 #[cfg(target_os = "android")]
 pub mod playback;
-pub mod storage;
 
 #[cfg(target_os = "android")]
 mod android;
@@ -11,8 +10,7 @@ use std::num::TryFromIntError;
 
 pub use commands::MobileBridge;
 pub use dto::AppDto;
-pub use storage::AndroidAppStorage;
-use tape_app::{AppError, AppShell, AppShellConfig, AppShellServices, RustConnectionService};
+use tape_app::{AppError, TapeApp, TapeAppConfig};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MobileBridgeError {
@@ -54,34 +52,22 @@ impl From<TryFromIntError> for MobileBridgeError {
 pub type MobileBridgeResult<T> = Result<T, MobileBridgeError>;
 
 pub fn open_android_app_shell(
-    config: AppShellConfig,
+    config: TapeAppConfig,
     cache_root: impl Into<std::path::PathBuf>,
 ) -> MobileBridgeResult<MobileBridge> {
     let cache_root = cache_root.into();
-    Ok(MobileBridge::new(AppShell::open(
-        config.clone(),
-        |catalog| {
-            #[cfg(target_os = "android")]
-            let playback = std::sync::Arc::new(tape_playback::PlaybackService::with_backend(
-                catalog,
-                playback::AndroidMedia3AudioBackend::new(),
-            ));
-            #[cfg(not(target_os = "android"))]
-            let playback = std::sync::Arc::new(tape_playback::PlaybackService::with_backend(
-                catalog,
-                tape_playback::DummyAudioBackend::default(),
-            ));
-            let storage = std::sync::Arc::new(AndroidAppStorage::new(
-                config.db_path.clone(),
-                config.files_path.clone(),
-                cache_root,
-            ));
-            let connection = std::sync::Arc::new(RustConnectionService::with_identity(
-                config.device_id.0.clone(),
-                config.device_id.clone(),
-                config.device_name.clone(),
-            )?);
-            Ok(AppShellServices::new(playback, storage, connection))
-        },
-    )?))
+    let database_staging_dir = config
+        .db_path
+        .parent()
+        .map(|parent| parent.join("database-imports"))
+        .unwrap_or_else(|| cache_root.join("database-imports"));
+    let config = config
+        .with_artwork_cache_dir(cache_root.join("artwork"))
+        .with_database_staging_dir(database_staging_dir);
+    #[cfg(target_os = "android")]
+    let app = TapeApp::open_with_audio_backend(config, playback::AndroidMedia3AudioBackend::new())?;
+    #[cfg(not(target_os = "android"))]
+    let app =
+        TapeApp::open_with_audio_backend(config, tape_playback::DummyAudioBackend::default())?;
+    Ok(MobileBridge::new(app))
 }

@@ -90,9 +90,9 @@ class TapeMobileBridgeModule : Module() {
             nativeSeekPlayback(positionMs)
         }
 
-        AsyncFunction("downloadTrackFromMainNode") { trackId: String ->
+        AsyncFunction("downloadTrack") { trackId: String ->
             ensureOpen()
-            nativeDownloadTrackFromMainNode(trackId)
+            nativeDownloadTrack(trackId)
         }
 
         AsyncFunction("startLibraryDiscovery") {
@@ -208,7 +208,7 @@ class TapeMobileBridgeModule : Module() {
     private external fun nativeActivateTrackFromView(trackId: String, shuffling: Boolean)
     private external fun nativeTogglePlayback()
     private external fun nativeSeekPlayback(positionMs: Double)
-    private external fun nativeDownloadTrackFromMainNode(trackId: String)
+    private external fun nativeDownloadTrack(trackId: String)
     private external fun nativeStartLibraryDiscovery()
     private external fun nativeSubmitPairingCode(code: String)
     private external fun nativeStartObserving()

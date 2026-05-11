@@ -13,7 +13,7 @@ export interface TapeMobileClient {
   activateTrackFromView(trackId: string, shuffling: boolean): Promise<void>;
   togglePlayback(): Promise<void>;
   seekPlayback(positionMs: number): Promise<void>;
-  downloadTrackFromMainNode(trackId: string): Promise<void>;
+  downloadTrack(trackId: string): Promise<void>;
   startLibraryDiscovery(): Promise<void>;
   submitPairingCode(code: string): Promise<void>;
 }
@@ -66,7 +66,7 @@ export class UnimplementedTapeMobileClient implements TapeMobileClient {
     throw new Error("Tape mobile bridge is not connected yet");
   }
 
-  async downloadTrackFromMainNode(_trackId: string): Promise<void> {
+  async downloadTrack(_trackId: string): Promise<void> {
     throw new Error("Tape mobile bridge is not connected yet");
   }
 
@@ -128,8 +128,8 @@ class NativeTapeMobileClient implements TapeMobileClient {
     await TapeMobileBridge.seekPlayback(positionMs);
   }
 
-  async downloadTrackFromMainNode(trackId: string): Promise<void> {
-    await TapeMobileBridge.downloadTrackFromMainNode(trackId);
+  async downloadTrack(trackId: string): Promise<void> {
+    await TapeMobileBridge.downloadTrack(trackId);
   }
 
   async startLibraryDiscovery(): Promise<void> {

@@ -175,7 +175,7 @@ export default function TapeMobileScreen() {
   const downloadTrack = useCallback(
     (trackId: string) => {
       runAction(`download:${trackId}`, async () => {
-        await tapeMobileClient.downloadTrackFromMainNode(trackId);
+        await tapeMobileClient.downloadTrack(trackId);
         await tapeMobileClient.refreshLibrary();
       });
     },

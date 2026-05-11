@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tape_app::{AppShell, LibraryGroupBy};
+use tape_app::{LibraryGroupBy, TapeApp};
 use tape_core::TagId;
 
 use crate::{MobileBridgeResult, dto::AppDto};
@@ -19,12 +19,12 @@ impl ObserverHandle {
 }
 
 pub struct MobileBridge {
-    shell: AppShell,
+    shell: TapeApp,
     observer: Mutex<Option<ObserverHandle>>,
 }
 
 impl MobileBridge {
-    pub fn new(shell: AppShell) -> Self {
+    pub fn new(shell: TapeApp) -> Self {
         Self {
             shell,
             observer: Mutex::new(None),
@@ -84,11 +84,8 @@ impl MobileBridge {
         Ok(self.shell.seek_playback(position_ms)?)
     }
 
-    pub fn download_track_from_main_node(
-        &self,
-        track_id: impl Into<String>,
-    ) -> MobileBridgeResult<()> {
-        Ok(self.shell.download_track_from_main_node(track_id.into())?)
+    pub fn download_track(&self, track_id: impl Into<String>) -> MobileBridgeResult<()> {
+        Ok(self.shell.download_track(track_id.into())?)
     }
 
     pub fn start_library_discovery(&self) -> MobileBridgeResult<()> {
@@ -110,14 +107,15 @@ impl MobileBridge {
             stop: Arc::clone(&stop),
         };
 
-        let mut rx_library = self.shell.subscribe_library();
-        let mut rx_player = self.shell.subscribe_player();
-        let mut rx_tracklist = self.shell.subscribe_tracklist();
-        let mut rx_search = self.shell.subscribe_search();
-        let mut rx_status = self.shell.subscribe_status();
-        let mut rx_replication = self.shell.subscribe_replication();
-        let mut rx_library_info = self.shell.subscribe_library_info();
-        let mut rx_tags = self.shell.subscribe_tags();
+        let subscriptions = self.shell.subscriptions();
+        let mut rx_library = subscriptions.library;
+        let mut rx_player = subscriptions.player;
+        let mut rx_tracklist = subscriptions.tracklist;
+        let mut rx_search = subscriptions.search;
+        let mut rx_status = subscriptions.status;
+        let mut rx_replication = subscriptions.replication;
+        let mut rx_library_info = subscriptions.library_info;
+        let mut rx_tags = subscriptions.tags;
 
         std::thread::Builder::new()
             .name("snapshot-observer".into())

@@ -63,7 +63,7 @@ TODO :
 - ajouter une vraie file de téléchargement locale avec reprise, priorités et état détaillé ;
 - tester la convergence et les partitions avec `turmoil`.
 - remplacer le serveur TCP JSON actuel par un transport mieux cadré quand le protocole se stabilisera.
-- exposer proprement le téléchargement par tag dans `ReplicationManager` ou dans une couche app, car `Replicator::download_tracks_with_tag` existe déjà mais l'UI/app ne l'utilise pas encore.
+- ajouter des requêtes de téléchargement plus haut niveau au `BlobTransferService` quand l'UI aura besoin de télécharger une sélection calculée par tag.
 
 État actuel :
 - la réplication des opérations fonctionne ;

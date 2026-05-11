@@ -10,9 +10,9 @@ use gpui::{
     transparent_black,
 };
 use tape_app::{
-    AppShell, LibraryData, LibraryGroupBy, LibraryInfoViewModel, LibraryViewModel, PeerStatus,
+    LibraryData, LibraryGroupBy, LibraryInfoViewModel, LibraryViewModel, PeerStatus,
     PlayerViewModel, ReplicationViewModel, SearchBarViewModel, StatusViewModel, TagsViewModel,
-    TrackAvailability, TrackSortAttribute, TracklistViewModel,
+    TapeApp, TrackAvailability, TrackSortAttribute, TracklistViewModel,
 };
 use tape_core::TrackId;
 
@@ -70,7 +70,7 @@ pub(crate) struct TagMenuState {
 }
 
 pub(crate) struct TapeRoot {
-    pub(crate) app_shell: AppShell,
+    pub(crate) app_shell: TapeApp,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) player_view: Option<PlayerViewModel>,
     pub(crate) library_view: LibraryViewModel,
@@ -152,7 +152,7 @@ pub(crate) enum ProgressInteractionState {
 }
 
 impl TapeRoot {
-    pub(crate) fn new(app_shell: AppShell, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(app_shell: TapeApp, cx: &mut Context<Self>) -> Self {
         let player_view = app_shell.player_view();
         let library_view = app_shell.library_view();
         let tracklist_view = app_shell.tracklist_view();
@@ -410,7 +410,7 @@ impl TapeRoot {
         title: String,
     ) {
         if self.main_node_available_for_download() {
-            if let Err(error) = self.app_shell.download_tracks_from_main_node(track_ids) {
+            if let Err(error) = self.app_shell.download_tracks(track_ids) {
                 self.local_error = Some(error.message);
             }
         } else {
@@ -525,7 +525,7 @@ impl TapeRoot {
                             cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 if let Err(error) =
-                                    this.app_shell.download_track_from_main_node(track_id.clone())
+                                    this.app_shell.download_track(track_id.clone())
                                 {
                                     this.local_error = Some(error.message);
                                 }

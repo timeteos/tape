@@ -1,7 +1,10 @@
 #![allow(async_fn_in_trait)]
 
+mod blob_transfer;
+mod connection;
 mod discovery;
 mod manager;
+mod metadata_sync;
 
 use std::fmt;
 use std::path::Path;
@@ -25,12 +28,20 @@ pub use tape_protocol::{
 };
 use tape_protocol::{ReplicationRequest, ReplicationResponse};
 
+pub use blob_transfer::{
+    ArtworkDownloadRequest, BlobDownloadRequest, BlobTransferService, RustBlobTransferService,
+};
+pub use connection::{ConnectionService, ProgressSink, ReplicationFuture, RustConnectionService};
 pub use discovery::{
     DiscoveredPeer, DiscoveredPeerService, Discovery, DiscoveryEvent, MdnsDiscoveryConfig,
     PairedPeer, PairingCode, PairingIdentity, PairingServer, PairingSession,
 };
 pub use manager::{
     PeerReachability, ReplicationManager, ReplicationManagerConfig, ReplicationServerHandle,
+};
+pub use metadata_sync::{
+    MetadataSyncEvent, MetadataSyncFuture, MetadataSyncReason, MetadataSyncService,
+    RustMetadataSyncService,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +65,12 @@ impl fmt::Display for ReplicationError {
 
 impl std::error::Error for ReplicationError {}
 
+impl From<tape_catalog::CatalogError> for ReplicationError {
+    fn from(error: tape_catalog::CatalogError) -> Self {
+        catalog_error(error)
+    }
+}
+
 pub trait ReplicationTransport {
     async fn hello(&mut self, request: HelloRequest) -> Result<PeerHello, ReplicationError>;
     async fn push_operations(
@@ -69,6 +86,46 @@ pub trait ReplicationTransport {
         &mut self,
         request: FetchTrackArtwork,
     ) -> Result<BlobPayload, ReplicationError>;
+}
+
+pub trait ReplicationService: Send + Sync {
+    fn discover_peers<'a>(&'a self) -> ReplicationFuture<'a, Result<Discovery, ReplicationError>>;
+
+    fn start_pairing_server<'a>(
+        &'a self,
+    ) -> ReplicationFuture<'a, Result<PairingSession, ReplicationError>>;
+
+    fn stop_pairing_server<'a>(&'a self) -> ReplicationFuture<'a, ()>;
+
+    fn submit_pairing_code<'a>(
+        &'a self,
+        peer: DiscoveredPeer,
+        code: PairingCode,
+    ) -> ReplicationFuture<'a, Result<PairedPeer, ReplicationError>>;
+}
+
+impl ReplicationService for ReplicationManager {
+    fn discover_peers<'a>(&'a self) -> ReplicationFuture<'a, Result<Discovery, ReplicationError>> {
+        Box::pin(async move { ReplicationManager::discover_peers(self).await })
+    }
+
+    fn start_pairing_server<'a>(
+        &'a self,
+    ) -> ReplicationFuture<'a, Result<PairingSession, ReplicationError>> {
+        Box::pin(async move { ReplicationManager::start_pairing_server(self).await })
+    }
+
+    fn stop_pairing_server<'a>(&'a self) -> ReplicationFuture<'a, ()> {
+        Box::pin(async move { ReplicationManager::stop_pairing_server(self).await })
+    }
+
+    fn submit_pairing_code<'a>(
+        &'a self,
+        peer: DiscoveredPeer,
+        code: PairingCode,
+    ) -> ReplicationFuture<'a, Result<PairedPeer, ReplicationError>> {
+        Box::pin(async move { ReplicationManager::submit_pairing_code(self, peer, code).await })
+    }
 }
 
 pub struct Replicator<T> {
@@ -537,7 +594,7 @@ pub async fn serve_tcp_listener(
     catalog: Arc<Catalog>,
     node_id: impl Into<NodeId>,
 ) -> Result<(), ReplicationError> {
-    let service = Arc::new(ReplicationService {
+    let service = Arc::new(TcpReplicationService {
         node_id: node_id.into(),
         catalog,
     });
@@ -550,12 +607,12 @@ pub async fn serve_tcp_listener(
     }
 }
 
-struct ReplicationService {
+struct TcpReplicationService {
     node_id: NodeId,
     catalog: Arc<Catalog>,
 }
 
-impl ReplicationService {
+impl TcpReplicationService {
     async fn handle_connection(&self, stream: TcpStream) -> Result<(), ReplicationError> {
         let (read_half, mut write_half) = stream.into_split();
         let mut reader = BufReader::new(read_half);

@@ -1,18 +1,20 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tape_catalog::{Catalog, CatalogConfig};
+use tape_catalog::{Catalog, CatalogConfig, CatalogService};
 use tape_core::tracklist::TrackListPosition;
 use tape_core::{AlbumId, ArtistId, DeviceId, NodeId, TagId, TrackId};
-use tape_playback::PlaybackEvent;
+use tape_playback::{AudioBackend, PlaybackEngine, PlaybackEvent, PlaybackService};
+use tape_replication::{
+    BlobTransferService, ConnectionService, ReplicationService, RustBlobTransferService,
+    RustConnectionService, RustMetadataSyncService,
+};
+use tape_storage::{NativeTapeStorage, TapeStorage, TapeStorageConfig};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{broadcast, mpsc, watch};
 
-use crate::PeerId;
-use crate::components::{AppStorage, PlaybackService, RustBlobTransferService};
-use crate::connection::ConnectionService;
-use crate::controller::AppController;
-use crate::sync::RustSyncEngine;
+use crate::api::{AppCommand, AppSubscriptions};
+use crate::controllers::AppController;
 use crate::{
     AlbumSortAttribute, AppError, AppViewModel, LibraryData, LibraryErrorViewModel, LibraryGroupBy,
     LibraryInfoViewModel, LibraryViewModel, PlayerViewModel, ReplicationViewModel,
@@ -20,55 +22,53 @@ use crate::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AppShellConfig {
+pub struct TapeAppConfig {
     pub device_id: DeviceId,
     pub device_name: String,
+    pub registry_db_path: PathBuf,
     pub db_path: PathBuf,
     pub library_name: String,
     pub files_path: PathBuf,
+    pub artwork_cache_dir: PathBuf,
+    pub database_staging_dir: Option<PathBuf>,
 }
 
-impl AppShellConfig {
+impl TapeAppConfig {
     pub fn new(device_id: impl Into<DeviceId>, db_path: impl Into<PathBuf>) -> Self {
         let db_path = db_path.into();
+        let registry_db_path = default_registry_db_path_for_db(&db_path);
         let files_path = default_files_path_for_db(&db_path);
+        let artwork_cache_dir = default_artwork_cache_dir_for_db(&db_path);
         Self {
             device_id: device_id.into(),
             device_name: default_device_name(),
+            registry_db_path,
             db_path,
             library_name: "Tape Library".to_owned(),
             files_path,
+            artwork_cache_dir,
+            database_staging_dir: None,
         }
     }
-}
 
-pub struct AppShellServices {
-    pub playback: Arc<dyn PlaybackService>,
-    pub storage: Arc<dyn AppStorage>,
-    pub connection: Arc<dyn ConnectionService>,
-}
+    pub fn with_artwork_cache_dir(mut self, artwork_cache_dir: impl Into<PathBuf>) -> Self {
+        self.artwork_cache_dir = artwork_cache_dir.into();
+        self
+    }
 
-impl AppShellServices {
-    pub fn new(
-        playback: Arc<dyn PlaybackService>,
-        storage: Arc<dyn AppStorage>,
-        connection: Arc<dyn ConnectionService>,
-    ) -> Self {
-        Self {
-            playback,
-            storage,
-            connection,
-        }
+    pub fn with_database_staging_dir(mut self, staging_dir: impl Into<PathBuf>) -> Self {
+        self.database_staging_dir = Some(staging_dir.into());
+        self
     }
 }
 
 #[derive(Clone)]
-pub struct AppShell {
-    pub(crate) inner: Arc<AppShellInner>,
+pub struct TapeApp {
+    pub(crate) inner: Arc<TapeAppInner>,
 }
 
-pub(crate) struct AppShellInner {
-    pub(crate) config: AppShellConfig,
+pub(crate) struct TapeAppInner {
+    pub(crate) config: TapeAppConfig,
     pub(crate) _runtime: Runtime,
     pub(crate) commands: mpsc::UnboundedSender<AppCommand>,
     pub(crate) player_view: watch::Receiver<Option<PlayerViewModel>>,
@@ -81,83 +81,38 @@ pub(crate) struct AppShellInner {
     pub(crate) library_info_view: watch::Receiver<LibraryInfoViewModel>,
 }
 
-#[derive(Debug)]
-pub(crate) enum AppCommand {
-    SetSearchQuery(String),
-    SetGroupBy(LibraryGroupBy),
-    SetLibraryTrackVisibleRange {
-        start: usize,
-        end: usize,
-    },
-    ToggleSort(TrackSortAttribute),
-    ToggleAlbumSort(AlbumSortAttribute),
-    ViewAlbum(AlbumId),
-    BackFromAlbum,
-    ViewArtist(ArtistId),
-    BackFromArtist,
-    SelectTrack(TrackId),
-    ActivateTrackFromView {
-        track_id: TrackId,
-        shuffling: bool,
-    },
-    ActivateTracklistEntry(TrackListPosition),
-    PlayTrack(TrackId),
-    TogglePlayback,
-    SnapTracklistToCurrent,
-    ClearTracklist,
-    Previous,
-    Seek(u64),
-    Skip,
-    RestartCurrentTrack,
-    ImportPath(std::path::PathBuf),
-    RefreshLibrary,
-    StartLibraryDiscovery,
-    StopLibraryDiscovery,
-    SubmitPairingCode(String),
-    StartPairingServer,
-    CancelPairingServer,
-    SyncLibrary(PeerId),
-    SyncAllLibraries,
-    DownloadTrackFromMainNode {
-        track_id: TrackId,
-    },
-    DownloadTracksFromMainNode {
-        track_ids: Vec<TrackId>,
-    },
-    DownloadTrack {
-        track_id: TrackId,
-        peer_id: PeerId,
-    },
-    DownloadTracks {
-        track_ids: Vec<TrackId>,
-        peer_id: PeerId,
-    },
-    DownloadTracksWithTag {
-        tag_id: TagId,
-        peer_id: PeerId,
-    },
-    ToggleTrackTag {
-        track_id: TrackId,
-        tag_id: TagId,
-    },
-    CreateTag {
-        name: String,
-        track_id: Option<TrackId>,
-    },
-    SetSelectedTags(Option<std::collections::HashSet<TagId>>),
-    RefreshPeerStatus(PeerId),
-    RefreshAllPeerStatuses,
-}
+impl TapeApp {
+    pub fn open(config: TapeAppConfig) -> Result<Self, AppError> {
+        Self::open_with_audio_backend(config, tape_playback::RodioAudioBackend::new()?)
+    }
 
-impl AppShell {
-    pub fn open(
-        config: AppShellConfig,
-        build_services: impl FnOnce(Arc<Catalog>) -> Result<AppShellServices, AppError>,
+    pub fn open_with_audio_backend(
+        config: TapeAppConfig,
+        audio_backend: impl AudioBackend + 'static,
     ) -> Result<Self, AppError> {
         let runtime = Builder::new_multi_thread()
             .enable_all()
             .build()
             .map_err(|error| AppError::new(format!("failed to build tokio runtime: {error}")))?;
+
+        let mut config = config;
+        let native_storage = match runtime.block_on(NativeTapeStorage::open(TapeStorageConfig {
+            registry_db_path: config.registry_db_path.clone(),
+            initial_library_label: config.library_name.clone(),
+            initial_catalog_db_path: config.db_path.clone(),
+            blob_root: config.files_path.clone(),
+            artwork_cache_dir: config.artwork_cache_dir.clone(),
+            database_staging_dir: config.database_staging_dir.clone(),
+        })) {
+            Ok(storage) => storage,
+            Err(error) => return Ok(Self::unavailable(config, runtime, error.to_string())),
+        };
+        let active_library = native_storage.library();
+        config.db_path = active_library.db_path;
+        config.library_name = active_library.label;
+        config.files_path = native_storage.blob_root();
+        config.artwork_cache_dir = native_storage.artwork_cache_dir();
+        let storage: Arc<dyn TapeStorage> = Arc::new(native_storage);
 
         let catalog = match runtime.block_on(Catalog::open(CatalogConfig {
             db_path: config.db_path.clone(),
@@ -169,19 +124,33 @@ impl AppShell {
             Ok(catalog) => Arc::new(catalog),
             Err(error) => return Ok(Self::unavailable(config, runtime, error.to_string())),
         };
-        let AppShellServices {
-            playback,
-            storage,
-            connection,
-        } = build_services(catalog.clone())?;
+        let playback: Arc<dyn PlaybackService> =
+            Arc::new(PlaybackEngine::with_backend(catalog.clone(), audio_backend));
+        let connection: Arc<dyn ConnectionService> =
+            Arc::new(RustConnectionService::with_identity(
+                config.device_id.0.clone(),
+                config.device_id.clone(),
+                config.device_name.clone(),
+            )?);
         let replication = connection.replication_manager();
-        let sync_engine = Arc::new(RustSyncEngine::new(catalog.clone(), connection.clone()));
-        let blob_transfer = Arc::new(RustBlobTransferService::new(
+        let replication_server =
+            match runtime.block_on(replication.start_replication_server(catalog.clone())) {
+                Ok(server) => server,
+                Err(error) => return Ok(Self::unavailable(config, runtime, error.message)),
+            };
+        let sync_engine = Arc::new(RustMetadataSyncService::new(
+            catalog.clone(),
+            connection.clone(),
+        ));
+        let blob_transfer: Arc<dyn BlobTransferService> = Arc::new(RustBlobTransferService::new(
             catalog.clone(),
             replication.clone(),
             storage.clone(),
+            connection.clone(),
         ));
         let playback_events: broadcast::Receiver<PlaybackEvent> = playback.subscribe();
+        let app_catalog: Arc<dyn CatalogService> = catalog.clone();
+        let replication_service: Arc<dyn ReplicationService> = replication.clone();
 
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (player_view_tx, player_view_rx) = watch::channel(None);
@@ -196,12 +165,14 @@ impl AppShell {
             watch::channel(LibraryInfoViewModel::default());
 
         let controller = match runtime.block_on(AppController::bootstrap(
+            app_catalog,
             catalog.clone(),
             playback.clone(),
             blob_transfer,
             connection,
             sync_engine,
-            replication.clone(),
+            replication_service,
+            replication_server,
             storage,
             playback_events,
             command_rx,
@@ -224,7 +195,7 @@ impl AppShell {
         });
 
         Ok(Self {
-            inner: Arc::new(AppShellInner {
+            inner: Arc::new(TapeAppInner {
                 config,
                 _runtime: runtime,
                 commands,
@@ -240,7 +211,7 @@ impl AppShell {
         })
     }
 
-    fn unavailable(config: AppShellConfig, runtime: Runtime, message: String) -> Self {
+    fn unavailable(config: TapeAppConfig, runtime: Runtime, message: String) -> Self {
         let (commands, _command_rx) = mpsc::unbounded_channel();
         let (_, player_view_rx) = watch::channel(None);
         let (_, library_view_rx) = watch::channel(LibraryViewModel {
@@ -263,7 +234,7 @@ impl AppShell {
         });
 
         Self {
-            inner: Arc::new(AppShellInner {
+            inner: Arc::new(TapeAppInner {
                 config,
                 _runtime: runtime,
                 commands,
@@ -314,6 +285,19 @@ impl AppShell {
 
     pub fn subscribe_player(&self) -> watch::Receiver<Option<PlayerViewModel>> {
         self.inner.player_view.clone()
+    }
+
+    pub fn subscriptions(&self) -> AppSubscriptions {
+        AppSubscriptions {
+            player: self.subscribe_player(),
+            library: self.subscribe_library(),
+            tracklist: self.subscribe_tracklist(),
+            search: self.subscribe_search(),
+            tags: self.subscribe_tags(),
+            status: self.subscribe_status(),
+            replication: self.subscribe_replication(),
+            library_info: self.subscribe_library_info(),
+        }
     }
 
     pub fn library_view(&self) -> LibraryViewModel {
@@ -475,58 +459,18 @@ impl AppShell {
         self.send(AppCommand::CancelPairingServer)
     }
 
-    pub fn sync_library(&self, peer_id: impl Into<PeerId>) -> Result<(), AppError> {
-        self.send(AppCommand::SyncLibrary(peer_id.into()))
+    pub fn sync_library(&self) -> Result<(), AppError> {
+        self.send(AppCommand::SyncLibrary)
     }
 
-    pub fn sync_all_libraries(&self) -> Result<(), AppError> {
-        self.send(AppCommand::SyncAllLibraries)
-    }
-
-    pub fn download_track_from_main_node(
-        &self,
-        track_id: impl Into<TrackId>,
-    ) -> Result<(), AppError> {
-        self.send(AppCommand::DownloadTrackFromMainNode {
-            track_id: track_id.into(),
-        })
-    }
-
-    pub fn download_tracks_from_main_node(&self, track_ids: Vec<TrackId>) -> Result<(), AppError> {
-        self.send(AppCommand::DownloadTracksFromMainNode { track_ids })
-    }
-
-    pub fn download_track(
-        &self,
-        track_id: impl Into<TrackId>,
-        peer_id: impl Into<PeerId>,
-    ) -> Result<(), AppError> {
+    pub fn download_track(&self, track_id: impl Into<TrackId>) -> Result<(), AppError> {
         self.send(AppCommand::DownloadTrack {
             track_id: track_id.into(),
-            peer_id: peer_id.into(),
         })
     }
 
-    pub fn download_tracks(
-        &self,
-        track_ids: Vec<TrackId>,
-        peer_id: impl Into<PeerId>,
-    ) -> Result<(), AppError> {
-        self.send(AppCommand::DownloadTracks {
-            track_ids,
-            peer_id: peer_id.into(),
-        })
-    }
-
-    pub fn download_tracks_with_tag(
-        &self,
-        tag_id: impl Into<TagId>,
-        peer_id: impl Into<PeerId>,
-    ) -> Result<(), AppError> {
-        self.send(AppCommand::DownloadTracksWithTag {
-            tag_id: tag_id.into(),
-            peer_id: peer_id.into(),
-        })
+    pub fn download_tracks(&self, track_ids: Vec<TrackId>) -> Result<(), AppError> {
+        self.send(AppCommand::DownloadTracks { track_ids })
     }
 
     pub fn toggle_track_tag(
@@ -563,10 +507,6 @@ impl AppShell {
         tags: Option<std::collections::HashSet<TagId>>,
     ) -> Result<(), AppError> {
         self.send(AppCommand::SetSelectedTags(tags))
-    }
-
-    pub fn refresh_peer_status(&self, peer_id: impl Into<PeerId>) -> Result<(), AppError> {
-        self.send(AppCommand::RefreshPeerStatus(peer_id.into()))
     }
 
     pub fn refresh_all_peer_statuses(&self) -> Result<(), AppError> {
@@ -614,4 +554,24 @@ fn default_files_path_for_db(db_path: &Path) -> PathBuf {
         .parent()
         .map(|parent| parent.join("files"))
         .unwrap_or_else(|| PathBuf::from("./files"))
+}
+
+fn default_registry_db_path_for_db(db_path: &Path) -> PathBuf {
+    db_path
+        .parent()
+        .map(|parent| parent.join("tape-device.db"))
+        .unwrap_or_else(|| PathBuf::from("tape-device.db"))
+}
+
+fn default_artwork_cache_dir_for_db(db_path: &Path) -> PathBuf {
+    let stem = db_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or("catalog");
+
+    db_path
+        .parent()
+        .map(|parent| parent.join(format!("{stem}.artwork")))
+        .unwrap_or_else(|| PathBuf::from(format!("{stem}.artwork")))
 }

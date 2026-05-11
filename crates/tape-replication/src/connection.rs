@@ -1,120 +1,79 @@
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tape_core::{BlobId, DeviceId, NodeId, TrackId, VersionVector};
-use tape_replication::{
-    BlobPayload, FetchBlob, FetchTrackArtwork, HelloRequest, PairedPeer, PeerHello, PullOperations,
-    PullOperationsResponse, PushOperations, PushOperationsAck, ReplicationManager,
-    ReplicationManagerConfig, ReplicationTransport, TcpJsonTransport,
+use tape_core::{
+    BlobId, ConnectionEvent, ConnectionProgress, ConnectionPurpose, DeviceId, NodeId,
+    PeerConnectionSnapshot, PeerConnectionState, PeerId, TrackId, VersionVector,
 };
 use tokio::sync::{Mutex, RwLock, broadcast};
 use tokio::task::JoinHandle;
 
-use crate::components::AppFuture;
-use crate::{AppError, PeerId};
+use crate::{
+    BlobPayload, FetchBlob, FetchTrackArtwork, HelloRequest, PairedPeer, PeerHello, PullOperations,
+    PullOperationsResponse, PushOperations, PushOperationsAck, ReplicationError,
+    ReplicationManager, ReplicationManagerConfig, ReplicationTransport, TcpJsonTransport,
+};
 
 const PROBE_INTERVAL: Duration = Duration::from_secs(8);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PeerConnectionState {
-    Unknown,
-    Connecting,
-    Available,
-    Offline,
-    Degraded,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PeerConnectionSnapshot {
-    pub peer_id: PeerId,
-    pub node_id: NodeId,
-    pub device_name: String,
-    pub state: PeerConnectionState,
-    pub last_checked_at_unix_ms: Option<i64>,
-    pub last_success_at_unix_ms: Option<i64>,
-    pub last_error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConnectionEvent {
-    PeerStatus(PeerConnectionSnapshot),
-    RequestStarted {
-        peer_id: PeerId,
-        purpose: ConnectionPurpose,
-    },
-    RequestSucceeded {
-        peer_id: PeerId,
-        purpose: ConnectionPurpose,
-    },
-    RequestFailed {
-        peer_id: PeerId,
-        purpose: ConnectionPurpose,
-        message: String,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConnectionPurpose {
-    Probe,
-    MetadataSync,
-    InitialDatabaseFetch,
-    BlobDownload,
-    ArtworkDownload,
-    Pairing,
-}
-
 pub type ProgressSink = Arc<dyn Fn(ConnectionProgress) + Send + Sync>;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConnectionProgress {
-    pub received_bytes: Option<u64>,
-    pub total_bytes: Option<u64>,
-}
+pub type ReplicationFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub trait ConnectionService: Send + Sync {
     fn subscribe(&self) -> broadcast::Receiver<ConnectionEvent>;
 
-    fn status<'a>(&'a self, peer_id: PeerId) -> AppFuture<'a, Option<PeerConnectionSnapshot>>;
+    fn status<'a>(
+        &'a self,
+        peer_id: PeerId,
+    ) -> ReplicationFuture<'a, Option<PeerConnectionSnapshot>>;
 
-    fn register_peer<'a>(&'a self, peer: PairedPeer) -> AppFuture<'a, Result<(), AppError>>;
+    fn register_peer<'a>(
+        &'a self,
+        peer: PairedPeer,
+    ) -> ReplicationFuture<'a, Result<(), ReplicationError>>;
 
-    fn unregister_peer<'a>(&'a self, peer_id: PeerId) -> AppFuture<'a, Result<(), AppError>>;
+    fn unregister_peer<'a>(
+        &'a self,
+        peer_id: PeerId,
+    ) -> ReplicationFuture<'a, Result<(), ReplicationError>>;
 
     fn probe<'a>(
         &'a self,
         peer: PairedPeer,
-    ) -> AppFuture<'a, Result<PeerConnectionSnapshot, AppError>>;
+    ) -> ReplicationFuture<'a, Result<PeerConnectionSnapshot, ReplicationError>>;
 
     fn hello<'a>(
         &'a self,
         peer: PairedPeer,
         request: HelloRequest,
         purpose: ConnectionPurpose,
-    ) -> AppFuture<'a, Result<PeerHello, AppError>>;
+    ) -> ReplicationFuture<'a, Result<PeerHello, ReplicationError>>;
 
     fn push_operations<'a>(
         &'a self,
         peer: PairedPeer,
         request: PushOperations,
-    ) -> AppFuture<'a, Result<PushOperationsAck, AppError>>;
+    ) -> ReplicationFuture<'a, Result<PushOperationsAck, ReplicationError>>;
 
     fn pull_operations<'a>(
         &'a self,
         peer: PairedPeer,
         request: PullOperations,
-    ) -> AppFuture<'a, Result<PullOperationsResponse, AppError>>;
+    ) -> ReplicationFuture<'a, Result<PullOperationsResponse, ReplicationError>>;
 
     fn fetch_database<'a>(
         &'a self,
         peer: PairedPeer,
         destination: PathBuf,
         progress: ProgressSink,
-    ) -> AppFuture<'a, Result<u64, AppError>>;
+    ) -> ReplicationFuture<'a, Result<u64, ReplicationError>>;
 
     fn fetch_blob<'a>(
         &'a self,
@@ -122,7 +81,7 @@ pub trait ConnectionService: Send + Sync {
         blob_id: BlobId,
         blob_root: PathBuf,
         progress: ProgressSink,
-    ) -> AppFuture<'a, Result<BlobPayload, AppError>>;
+    ) -> ReplicationFuture<'a, Result<BlobPayload, ReplicationError>>;
 
     fn fetch_track_artwork<'a>(
         &'a self,
@@ -130,7 +89,7 @@ pub trait ConnectionService: Send + Sync {
         track_id: TrackId,
         blob_root: PathBuf,
         progress: ProgressSink,
-    ) -> AppFuture<'a, Result<BlobPayload, AppError>>;
+    ) -> ReplicationFuture<'a, Result<BlobPayload, ReplicationError>>;
 
     fn replication_manager(&self) -> Arc<ReplicationManager>;
 }
@@ -168,7 +127,7 @@ impl RustConnectionService {
         local_node_id: impl Into<NodeId>,
         device_id: impl Into<DeviceId>,
         device_name: impl Into<String>,
-    ) -> Result<Self, AppError> {
+    ) -> Result<Self, ReplicationError> {
         let local_node_id = local_node_id.into();
         let device_id = device_id.into();
         let manager = Arc::new(ReplicationManager::with_config(ReplicationManagerConfig {
@@ -232,7 +191,10 @@ impl RustConnectionService {
         }
     }
 
-    async fn probe_peer(&self, peer: PairedPeer) -> Result<PeerConnectionSnapshot, AppError> {
+    async fn probe_peer(
+        &self,
+        peer: PairedPeer,
+    ) -> Result<PeerConnectionSnapshot, ReplicationError> {
         let peer_id = peer_id_for(&peer);
         let _ = self.inner.events.send(ConnectionEvent::RequestStarted {
             peer_id: peer_id.clone(),
@@ -251,7 +213,7 @@ impl RustConnectionService {
             if hello.node_id == peer.node_id {
                 Ok(())
             } else {
-                Err(tape_replication::ReplicationError::new(format!(
+                Err(ReplicationError::new(format!(
                     "peer identity mismatch: expected {}, got {}",
                     peer.node_id.0, hello.node_id.0
                 )))
@@ -359,16 +321,16 @@ impl RustConnectionService {
     async fn connect_transport(
         peer: &PairedPeer,
         timeout: Duration,
-    ) -> Result<TcpJsonTransport, AppError> {
+    ) -> Result<TcpJsonTransport, ReplicationError> {
         tokio::time::timeout(timeout, TcpJsonTransport::connect(peer.replication_address))
             .await
             .map_err(|_| {
-                AppError::new(format!(
+                ReplicationError::new(format!(
                     "connection timed out after {} seconds",
                     timeout.as_secs()
                 ))
             })?
-            .map_err(AppError::from)
+            .map_err(ReplicationError::from)
     }
 
     fn request_failed(&self, peer_id: PeerId, purpose: ConnectionPurpose, message: String) {
@@ -392,11 +354,17 @@ impl ConnectionService for RustConnectionService {
         self.inner.events.subscribe()
     }
 
-    fn status<'a>(&'a self, peer_id: PeerId) -> AppFuture<'a, Option<PeerConnectionSnapshot>> {
+    fn status<'a>(
+        &'a self,
+        peer_id: PeerId,
+    ) -> ReplicationFuture<'a, Option<PeerConnectionSnapshot>> {
         Box::pin(async move { self.inner.snapshots.read().await.get(&peer_id).cloned() })
     }
 
-    fn register_peer<'a>(&'a self, peer: PairedPeer) -> AppFuture<'a, Result<(), AppError>> {
+    fn register_peer<'a>(
+        &'a self,
+        peer: PairedPeer,
+    ) -> ReplicationFuture<'a, Result<(), ReplicationError>> {
         Box::pin(async move {
             self.ensure_background_tasks().await;
             let peer_id = peer_id_for(&peer);
@@ -413,7 +381,10 @@ impl ConnectionService for RustConnectionService {
         })
     }
 
-    fn unregister_peer<'a>(&'a self, peer_id: PeerId) -> AppFuture<'a, Result<(), AppError>> {
+    fn unregister_peer<'a>(
+        &'a self,
+        peer_id: PeerId,
+    ) -> ReplicationFuture<'a, Result<(), ReplicationError>> {
         Box::pin(async move {
             self.inner.peers.write().await.remove(&peer_id);
             self.inner.snapshots.write().await.remove(&peer_id);
@@ -424,7 +395,7 @@ impl ConnectionService for RustConnectionService {
     fn probe<'a>(
         &'a self,
         peer: PairedPeer,
-    ) -> AppFuture<'a, Result<PeerConnectionSnapshot, AppError>> {
+    ) -> ReplicationFuture<'a, Result<PeerConnectionSnapshot, ReplicationError>> {
         Box::pin(async move { self.probe_peer(peer).await })
     }
 
@@ -433,7 +404,7 @@ impl ConnectionService for RustConnectionService {
         peer: PairedPeer,
         request: HelloRequest,
         purpose: ConnectionPurpose,
-    ) -> AppFuture<'a, Result<PeerHello, AppError>> {
+    ) -> ReplicationFuture<'a, Result<PeerHello, ReplicationError>> {
         Box::pin(async move {
             let peer_id = peer_id_for(&peer);
             self.record_connecting(&peer, purpose).await;
@@ -441,8 +412,8 @@ impl ConnectionService for RustConnectionService {
                 let mut transport = Self::connect_transport(&peer, REQUEST_TIMEOUT).await?;
                 tokio::time::timeout(REQUEST_TIMEOUT, transport.hello(request))
                     .await
-                    .map_err(|_| AppError::new("hello request timed out"))?
-                    .map_err(AppError::from)
+                    .map_err(|_| ReplicationError::new("hello request timed out"))?
+                    .map_err(ReplicationError::from)
             }
             .await;
             match result {
@@ -464,7 +435,7 @@ impl ConnectionService for RustConnectionService {
         &'a self,
         peer: PairedPeer,
         request: PushOperations,
-    ) -> AppFuture<'a, Result<PushOperationsAck, AppError>> {
+    ) -> ReplicationFuture<'a, Result<PushOperationsAck, ReplicationError>> {
         Box::pin(async move {
             let purpose = ConnectionPurpose::MetadataSync;
             let peer_id = peer_id_for(&peer);
@@ -473,8 +444,8 @@ impl ConnectionService for RustConnectionService {
                 let mut transport = Self::connect_transport(&peer, REQUEST_TIMEOUT).await?;
                 tokio::time::timeout(REQUEST_TIMEOUT, transport.push_operations(request))
                     .await
-                    .map_err(|_| AppError::new("push operations request timed out"))?
-                    .map_err(AppError::from)
+                    .map_err(|_| ReplicationError::new("push operations request timed out"))?
+                    .map_err(ReplicationError::from)
             }
             .await;
             match result {
@@ -496,7 +467,7 @@ impl ConnectionService for RustConnectionService {
         &'a self,
         peer: PairedPeer,
         request: PullOperations,
-    ) -> AppFuture<'a, Result<PullOperationsResponse, AppError>> {
+    ) -> ReplicationFuture<'a, Result<PullOperationsResponse, ReplicationError>> {
         Box::pin(async move {
             let purpose = ConnectionPurpose::MetadataSync;
             let peer_id = peer_id_for(&peer);
@@ -505,8 +476,8 @@ impl ConnectionService for RustConnectionService {
                 let mut transport = Self::connect_transport(&peer, REQUEST_TIMEOUT).await?;
                 tokio::time::timeout(REQUEST_TIMEOUT, transport.pull_operations(request))
                     .await
-                    .map_err(|_| AppError::new("pull operations request timed out"))?
-                    .map_err(AppError::from)
+                    .map_err(|_| ReplicationError::new("pull operations request timed out"))?
+                    .map_err(ReplicationError::from)
             }
             .await;
             match result {
@@ -529,7 +500,7 @@ impl ConnectionService for RustConnectionService {
         peer: PairedPeer,
         destination: PathBuf,
         progress: ProgressSink,
-    ) -> AppFuture<'a, Result<u64, AppError>> {
+    ) -> ReplicationFuture<'a, Result<u64, ReplicationError>> {
         Box::pin(async move {
             let purpose = ConnectionPurpose::InitialDatabaseFetch;
             let peer_id = peer_id_for(&peer);
@@ -547,8 +518,8 @@ impl ConnectionService for RustConnectionService {
                         .await
                 })
                 .await
-                .map_err(|_| AppError::new("database transfer timed out"))?
-                .map_err(AppError::from)
+                .map_err(|_| ReplicationError::new("database transfer timed out"))?
+                .map_err(ReplicationError::from)
             }
             .await;
             match result {
@@ -572,7 +543,7 @@ impl ConnectionService for RustConnectionService {
         blob_id: BlobId,
         _blob_root: PathBuf,
         progress: ProgressSink,
-    ) -> AppFuture<'a, Result<BlobPayload, AppError>> {
+    ) -> ReplicationFuture<'a, Result<BlobPayload, ReplicationError>> {
         Box::pin(async move {
             let purpose = ConnectionPurpose::BlobDownload;
             let peer_id = peer_id_for(&peer);
@@ -584,8 +555,8 @@ impl ConnectionService for RustConnectionService {
                     transport.fetch_blob(FetchBlob { blob_id }),
                 )
                 .await
-                .map_err(|_| AppError::new("blob download request timed out"))?
-                .map_err(AppError::from)
+                .map_err(|_| ReplicationError::new("blob download request timed out"))?
+                .map_err(ReplicationError::from)
             }
             .await;
             match result {
@@ -613,7 +584,7 @@ impl ConnectionService for RustConnectionService {
         track_id: TrackId,
         _blob_root: PathBuf,
         progress: ProgressSink,
-    ) -> AppFuture<'a, Result<BlobPayload, AppError>> {
+    ) -> ReplicationFuture<'a, Result<BlobPayload, ReplicationError>> {
         Box::pin(async move {
             let purpose = ConnectionPurpose::ArtworkDownload;
             let peer_id = peer_id_for(&peer);
@@ -625,8 +596,8 @@ impl ConnectionService for RustConnectionService {
                     transport.fetch_track_artwork(FetchTrackArtwork { track_id }),
                 )
                 .await
-                .map_err(|_| AppError::new("artwork download request timed out"))?
-                .map_err(AppError::from)
+                .map_err(|_| ReplicationError::new("artwork download request timed out"))?
+                .map_err(ReplicationError::from)
             }
             .await;
             match result {

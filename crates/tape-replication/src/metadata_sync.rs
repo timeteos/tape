@@ -1,42 +1,39 @@
 use std::collections::BTreeSet;
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tape_catalog::{Catalog, KnownPeer, PeerReplicationState};
-use tape_core::{NodeId, VersionVector};
-use tape_replication::{HelloRequest, PairedPeer, PullOperations, PushOperations, SyncSummary};
+use tape_core::{ConnectionPurpose, NodeId, PeerConnectionState, PeerId, VersionVector};
 use tokio::sync::{Mutex, broadcast};
 
-use crate::components::AppFuture;
-use crate::connection::{ConnectionPurpose, ConnectionService, PeerConnectionState};
-use crate::{AppError, PeerId};
+use crate::{
+    ConnectionService, HelloRequest, PairedPeer, PullOperations, PushOperations, ReplicationError,
+    SyncSummary,
+};
 
 const LOCAL_OPERATION_DEBOUNCE_MS: i64 = 2_048; // sync is triggered 2 seconds after the last update
+pub type MetadataSyncFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-pub trait SyncEngine: Send + Sync {
-    fn subscribe(&self) -> broadcast::Receiver<SyncEvent>;
+pub trait MetadataSyncService: Send + Sync {
+    fn subscribe(&self) -> broadcast::Receiver<MetadataSyncEvent>;
 
-    fn start<'a>(&'a self) -> AppFuture<'a, Result<(), AppError>>;
-
-    fn request_sync<'a>(
-        &'a self,
-        peer: PairedPeer,
-        reason: SyncReason,
-    ) -> AppFuture<'a, Result<(), AppError>>;
+    fn start<'a>(&'a self) -> MetadataSyncFuture<'a, Result<(), ReplicationError>>;
 
     fn request_sync_all_available<'a>(
         &'a self,
-        reason: SyncReason,
-    ) -> AppFuture<'a, Result<(), AppError>>;
+        reason: MetadataSyncReason,
+    ) -> MetadataSyncFuture<'a, Result<(), ReplicationError>>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SyncEvent {
+pub enum MetadataSyncEvent {
     Started {
         peer_id: PeerId,
-        reason: SyncReason,
+        reason: MetadataSyncReason,
     },
     Finished {
         peer_id: PeerId,
@@ -44,31 +41,31 @@ pub enum SyncEvent {
     },
     Failed {
         peer_id: PeerId,
-        reason: SyncReason,
+        reason: MetadataSyncReason,
         message: String,
     },
     SkippedOffline {
         peer_id: PeerId,
-        reason: SyncReason,
+        reason: MetadataSyncReason,
     },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SyncReason {
+pub enum MetadataSyncReason {
     LocalOperation,
     Manual,
     Startup,
 }
 
 #[derive(Clone)]
-pub struct RustSyncEngine {
-    inner: Arc<RustSyncEngineInner>,
+pub struct RustMetadataSyncService {
+    inner: Arc<RustMetadataSyncServiceInner>,
 }
 
-struct RustSyncEngineInner {
+struct RustMetadataSyncServiceInner {
     catalog: Arc<Catalog>,
     connection: Arc<dyn ConnectionService>,
-    events: broadcast::Sender<SyncEvent>,
+    events: broadcast::Sender<MetadataSyncEvent>,
     started: AtomicBool,
     debounce_running: AtomicBool,
     last_operation_at_unix_ms: Arc<AtomicI64>,
@@ -81,11 +78,11 @@ struct PeerSyncState {
     dirty_again: BTreeSet<PeerId>,
 }
 
-impl RustSyncEngine {
+impl RustMetadataSyncService {
     pub fn new(catalog: Arc<Catalog>, connection: Arc<dyn ConnectionService>) -> Self {
         let (events, _) = broadcast::channel(256);
         Self {
-            inner: Arc::new(RustSyncEngineInner {
+            inner: Arc::new(RustMetadataSyncServiceInner {
                 catalog,
                 connection,
                 events,
@@ -102,7 +99,7 @@ impl RustSyncEngine {
             return;
         }
 
-        eprintln!("[tape-app] metadata sync engine started");
+        eprintln!("[tape-replication] metadata sync engine started");
         let mut operations = self.inner.catalog.subscribe_operations();
         let engine = self.clone();
         tokio::spawn(async move {
@@ -122,7 +119,7 @@ impl RustSyncEngine {
             .store(unix_time_ms(), Ordering::Relaxed);
 
         if !self.inner.debounce_running.swap(true, Ordering::AcqRel) {
-            eprintln!("[tape-app] metadata sync debounce scheduled after local operation");
+            eprintln!("[tape-replication] metadata sync debounce scheduled after local operation");
             let engine = self.clone();
             tokio::spawn(async move {
                 engine.run_debounce_loop().await;
@@ -151,23 +148,26 @@ impl RustSyncEngine {
             }
 
             if let Err(error) = self
-                .request_sync_all_available_inner(SyncReason::LocalOperation)
+                .request_sync_all_available_inner(MetadataSyncReason::LocalOperation)
                 .await
             {
                 eprintln!(
-                    "[tape-app] local operation sync wakeup failed before dispatch: {}",
+                    "[tape-replication] local operation sync wakeup failed before dispatch: {}",
                     error.message
                 );
             }
-            eprintln!("[tape-app] metadata sync debounce fired after quiet period");
+            eprintln!("[tape-replication] metadata sync debounce fired after quiet period");
             break;
         }
     }
 
-    async fn request_sync_all_available_inner(&self, reason: SyncReason) -> Result<(), AppError> {
+    async fn request_sync_all_available_inner(
+        &self,
+        reason: MetadataSyncReason,
+    ) -> Result<(), ReplicationError> {
         let peers = self.known_paired_peers().await?;
         eprintln!(
-            "[tape-app] metadata sync wakeup reason={reason:?} known_peers={}",
+            "[tape-replication] metadata sync wakeup reason={reason:?} known_peers={}",
             peers.len()
         );
         for peer in peers {
@@ -179,18 +179,18 @@ impl RustSyncEngine {
     async fn request_sync_inner(
         &self,
         peer: PairedPeer,
-        reason: SyncReason,
-    ) -> Result<(), AppError> {
+        reason: MetadataSyncReason,
+    ) -> Result<(), ReplicationError> {
         let peer_id = peer_id_for(&peer);
         if !self.peer_is_available(&peer_id).await {
             eprintln!(
-                "[tape-app] metadata sync skipped peer={} reason={reason:?}: peer not available",
+                "[tape-replication] metadata sync skipped peer={} reason={reason:?}: peer not available",
                 peer_id.0
             );
             let _ = self
                 .inner
                 .events
-                .send(SyncEvent::SkippedOffline { peer_id, reason });
+                .send(MetadataSyncEvent::SkippedOffline { peer_id, reason });
             return Ok(());
         }
 
@@ -198,7 +198,7 @@ impl RustSyncEngine {
         if !peer_state.in_flight.insert(peer_id.clone()) {
             peer_state.dirty_again.insert(peer_id.clone());
             eprintln!(
-                "[tape-app] metadata sync coalesced peer={} reason={reason:?}: sync already running",
+                "[tape-replication] metadata sync coalesced peer={} reason={reason:?}: sync already running",
                 peer_id.0
             );
             return Ok(());
@@ -206,7 +206,7 @@ impl RustSyncEngine {
         drop(peer_state);
 
         eprintln!(
-            "[tape-app] metadata sync dispatched peer={} reason={reason:?}",
+            "[tape-replication] metadata sync dispatched peer={} reason={reason:?}",
             peer_id.0
         );
         let engine = self.clone();
@@ -216,14 +216,14 @@ impl RustSyncEngine {
         Ok(())
     }
 
-    async fn run_peer_sync_loop(&self, peer: PairedPeer, reason: SyncReason) {
+    async fn run_peer_sync_loop(&self, peer: PairedPeer, reason: MetadataSyncReason) {
         let peer_id = peer_id_for(&peer);
         loop {
             eprintln!(
-                "[tape-app] metadata sync starting peer={} reason={reason:?}",
+                "[tape-replication] metadata sync starting peer={} reason={reason:?}",
                 peer_id.0
             );
-            let _ = self.inner.events.send(SyncEvent::Started {
+            let _ = self.inner.events.send(MetadataSyncEvent::Started {
                 peer_id: peer_id.clone(),
                 reason,
             });
@@ -231,25 +231,25 @@ impl RustSyncEngine {
             match self.sync_once(peer.clone()).await {
                 Ok(summary) => {
                     eprintln!(
-                        "[tape-app] metadata sync finished peer={} pushed={} accepted={} pulled={}",
+                        "[tape-replication] metadata sync finished peer={} pushed={} accepted={} pulled={}",
                         peer_id.0,
                         summary.pushed_operations,
                         summary.accepted_operations,
                         summary.pulled_operations
                     );
-                    let _ = self.inner.events.send(SyncEvent::Finished {
+                    let _ = self.inner.events.send(MetadataSyncEvent::Finished {
                         peer_id: peer_id.clone(),
                         summary,
                     });
                 }
                 Err(error) => {
-                    let _ = self.inner.events.send(SyncEvent::Failed {
+                    let _ = self.inner.events.send(MetadataSyncEvent::Failed {
                         peer_id: peer_id.clone(),
                         reason,
                         message: error.message.clone(),
                     });
                     eprintln!(
-                        "[tape-app] metadata sync failed for peer {}: {}",
+                        "[tape-replication] metadata sync failed for peer {}: {}",
                         peer_id.0, error.message
                     );
                 }
@@ -262,7 +262,7 @@ impl RustSyncEngine {
 
             if should_rerun && self.peer_is_available(&peer_id).await {
                 eprintln!(
-                    "[tape-app] metadata sync rerunning peer={}: local operations arrived while sync was active",
+                    "[tape-replication] metadata sync rerunning peer={}: local operations arrived while sync was active",
                     peer_id.0
                 );
                 continue;
@@ -270,12 +270,12 @@ impl RustSyncEngine {
 
             let mut peer_state = self.inner.peer_state.lock().await;
             peer_state.in_flight.remove(&peer_id);
-            eprintln!("[tape-app] metadata sync idle peer={}", peer_id.0);
+            eprintln!("[tape-replication] metadata sync idle peer={}", peer_id.0);
             break;
         }
     }
 
-    async fn sync_once(&self, peer: PairedPeer) -> Result<SyncSummary, AppError> {
+    async fn sync_once(&self, peer: PairedPeer) -> Result<SyncSummary, ReplicationError> {
         let started_at = unix_time_ms();
         let local_clock_before = self.inner.catalog.current_clock().await?;
         let hello = self
@@ -354,7 +354,7 @@ impl RustSyncEngine {
                 }
             }
 
-            Ok::<_, AppError>(SyncSummary {
+            Ok::<_, ReplicationError>(SyncSummary {
                 peer_node_id: hello.node_id.clone(),
                 peer_device_id: hello.device_id.clone(),
                 pushed_operations: outbound_operations.len(),
@@ -401,7 +401,7 @@ impl RustSyncEngine {
         last_sent_clock: VersionVector,
         started_at: i64,
         message: String,
-    ) -> Result<(), AppError> {
+    ) -> Result<(), ReplicationError> {
         self.inner
             .catalog
             .write_replication_state(&PeerReplicationState {
@@ -413,7 +413,7 @@ impl RustSyncEngine {
                 last_error: Some(message),
             })
             .await
-            .map_err(AppError::from)
+            .map_err(ReplicationError::from)
     }
 
     async fn peer_is_available(&self, peer_id: &PeerId) -> bool {
@@ -424,7 +424,7 @@ impl RustSyncEngine {
             .is_some_and(|snapshot| snapshot.state == PeerConnectionState::Available)
     }
 
-    async fn known_paired_peers(&self) -> Result<Vec<PairedPeer>, AppError> {
+    async fn known_paired_peers(&self) -> Result<Vec<PairedPeer>, ReplicationError> {
         Ok(self
             .inner
             .catalog
@@ -436,30 +436,22 @@ impl RustSyncEngine {
     }
 }
 
-impl SyncEngine for RustSyncEngine {
-    fn subscribe(&self) -> broadcast::Receiver<SyncEvent> {
+impl MetadataSyncService for RustMetadataSyncService {
+    fn subscribe(&self) -> broadcast::Receiver<MetadataSyncEvent> {
         self.inner.events.subscribe()
     }
 
-    fn start<'a>(&'a self) -> AppFuture<'a, Result<(), AppError>> {
+    fn start<'a>(&'a self) -> MetadataSyncFuture<'a, Result<(), ReplicationError>> {
         Box::pin(async move {
             self.start_inner();
             Ok(())
         })
     }
 
-    fn request_sync<'a>(
-        &'a self,
-        peer: PairedPeer,
-        reason: SyncReason,
-    ) -> AppFuture<'a, Result<(), AppError>> {
-        Box::pin(async move { self.request_sync_inner(peer, reason).await })
-    }
-
     fn request_sync_all_available<'a>(
         &'a self,
-        reason: SyncReason,
-    ) -> AppFuture<'a, Result<(), AppError>> {
+        reason: MetadataSyncReason,
+    ) -> MetadataSyncFuture<'a, Result<(), ReplicationError>> {
         Box::pin(async move { self.request_sync_all_available_inner(reason).await })
     }
 }
@@ -499,17 +491,15 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use tape_catalog::{AddTag, CatalogConfig, KnownPeer};
-    use tape_core::{DeviceId, TagId};
-    use tape_replication::{
-        BlobPayload, MdnsDiscoveryConfig, PeerHello, PullOperationsResponse, PushOperationsAck,
-        ReplicationManager, ReplicationManagerConfig,
+    use crate::{
+        BlobPayload, MdnsDiscoveryConfig, PeerHello, ProgressSink, PullOperationsResponse,
+        PushOperationsAck, ReplicationFuture, ReplicationManager, ReplicationManagerConfig,
     };
+    use tape_catalog::{AddTag, CatalogConfig, KnownPeer};
+    use tape_core::{ConnectionEvent, DeviceId, PeerConnectionSnapshot, TagId};
     use tempfile::tempdir;
 
     use super::*;
-    use crate::{ConnectionEvent, PeerConnectionSnapshot, ProgressSink};
-
     struct CountingConnection {
         manager: Arc<ReplicationManager>,
         state: PeerConnectionState,
@@ -574,7 +564,10 @@ mod tests {
             rx
         }
 
-        fn status<'a>(&'a self, peer_id: PeerId) -> AppFuture<'a, Option<PeerConnectionSnapshot>> {
+        fn status<'a>(
+            &'a self,
+            peer_id: PeerId,
+        ) -> ReplicationFuture<'a, Option<PeerConnectionSnapshot>> {
             Box::pin(async move {
                 Some(PeerConnectionSnapshot {
                     peer_id,
@@ -592,18 +585,24 @@ mod tests {
             })
         }
 
-        fn register_peer<'a>(&'a self, _peer: PairedPeer) -> AppFuture<'a, Result<(), AppError>> {
+        fn register_peer<'a>(
+            &'a self,
+            _peer: PairedPeer,
+        ) -> ReplicationFuture<'a, Result<(), ReplicationError>> {
             Box::pin(async move { Ok(()) })
         }
 
-        fn unregister_peer<'a>(&'a self, _peer_id: PeerId) -> AppFuture<'a, Result<(), AppError>> {
+        fn unregister_peer<'a>(
+            &'a self,
+            _peer_id: PeerId,
+        ) -> ReplicationFuture<'a, Result<(), ReplicationError>> {
             Box::pin(async move { Ok(()) })
         }
 
         fn probe<'a>(
             &'a self,
             peer: PairedPeer,
-        ) -> AppFuture<'a, Result<PeerConnectionSnapshot, AppError>> {
+        ) -> ReplicationFuture<'a, Result<PeerConnectionSnapshot, ReplicationError>> {
             Box::pin(async move {
                 Ok(PeerConnectionSnapshot {
                     peer_id: peer_id_for(&peer),
@@ -622,7 +621,7 @@ mod tests {
             _peer: PairedPeer,
             _request: HelloRequest,
             _purpose: ConnectionPurpose,
-        ) -> AppFuture<'a, Result<PeerHello, AppError>> {
+        ) -> ReplicationFuture<'a, Result<PeerHello, ReplicationError>> {
             Box::pin(async move {
                 self.hello_calls.fetch_add(1, Ordering::SeqCst);
                 self.observe_active_sync();
@@ -641,7 +640,7 @@ mod tests {
             &'a self,
             _peer: PairedPeer,
             request: PushOperations,
-        ) -> AppFuture<'a, Result<PushOperationsAck, AppError>> {
+        ) -> ReplicationFuture<'a, Result<PushOperationsAck, ReplicationError>> {
             Box::pin(async move {
                 self.last_push_operation_count
                     .store(request.operations.len(), Ordering::SeqCst);
@@ -660,7 +659,7 @@ mod tests {
             &'a self,
             _peer: PairedPeer,
             _request: PullOperations,
-        ) -> AppFuture<'a, Result<PullOperationsResponse, AppError>> {
+        ) -> ReplicationFuture<'a, Result<PullOperationsResponse, ReplicationError>> {
             Box::pin(async move {
                 self.active_syncs.fetch_sub(1, Ordering::SeqCst);
                 Ok(PullOperationsResponse {
@@ -675,8 +674,8 @@ mod tests {
             _peer: PairedPeer,
             _destination: PathBuf,
             _progress: ProgressSink,
-        ) -> AppFuture<'a, Result<u64, AppError>> {
-            Box::pin(async move { Err(AppError::new("not implemented")) })
+        ) -> ReplicationFuture<'a, Result<u64, ReplicationError>> {
+            Box::pin(async move { Err(ReplicationError::new("not implemented")) })
         }
 
         fn fetch_blob<'a>(
@@ -685,8 +684,8 @@ mod tests {
             _blob_id: tape_core::BlobId,
             _blob_root: PathBuf,
             _progress: ProgressSink,
-        ) -> AppFuture<'a, Result<BlobPayload, AppError>> {
-            Box::pin(async move { Err(AppError::new("not implemented")) })
+        ) -> ReplicationFuture<'a, Result<BlobPayload, ReplicationError>> {
+            Box::pin(async move { Err(ReplicationError::new("not implemented")) })
         }
 
         fn fetch_track_artwork<'a>(
@@ -695,8 +694,8 @@ mod tests {
             _track_id: tape_core::TrackId,
             _blob_root: PathBuf,
             _progress: ProgressSink,
-        ) -> AppFuture<'a, Result<BlobPayload, AppError>> {
-            Box::pin(async move { Err(AppError::new("not implemented")) })
+        ) -> ReplicationFuture<'a, Result<BlobPayload, ReplicationError>> {
+            Box::pin(async move { Err(ReplicationError::new("not implemented")) })
         }
 
         fn replication_manager(&self) -> Arc<ReplicationManager> {
@@ -737,7 +736,7 @@ mod tests {
     async fn local_operation_debounce_coalesces_sync_wakeups() {
         let catalog = test_catalog().await;
         let connection = CountingConnection::available(Duration::ZERO);
-        let engine = RustSyncEngine::new(catalog.clone(), connection.clone());
+        let engine = RustMetadataSyncService::new(catalog.clone(), connection.clone());
         engine.start().await.unwrap();
 
         catalog
@@ -771,7 +770,7 @@ mod tests {
     async fn local_operation_sync_wakeup_ignores_offline_peers() {
         let catalog = test_catalog().await;
         let connection = CountingConnection::offline();
-        let engine = RustSyncEngine::new(catalog.clone(), connection.clone());
+        let engine = RustMetadataSyncService::new(catalog.clone(), connection.clone());
         engine.start().await.unwrap();
 
         catalog
@@ -790,20 +789,15 @@ mod tests {
     async fn repeated_sync_requests_for_peer_do_not_overlap() {
         let catalog = test_catalog().await;
         let connection = CountingConnection::available(Duration::from_millis(100));
-        let engine = RustSyncEngine::new(catalog, connection.clone());
-        let peer = PairedPeer {
-            node_id: "peer-node".into(),
-            device_id: DeviceId::from("peer-device"),
-            device_name: "Peer".to_owned(),
-            pairing_address: "[::1]:45556".parse().unwrap(),
-            replication_address: "[::1]:45555".parse().unwrap(),
-        };
-
+        let engine = RustMetadataSyncService::new(catalog, connection.clone());
         engine
-            .request_sync(peer.clone(), SyncReason::Manual)
+            .request_sync_all_available(MetadataSyncReason::Manual)
             .await
             .unwrap();
-        engine.request_sync(peer, SyncReason::Manual).await.unwrap();
+        engine
+            .request_sync_all_available(MetadataSyncReason::Manual)
+            .await
+            .unwrap();
 
         wait_until(Duration::from_secs(3), || {
             connection.hello_calls.load(Ordering::SeqCst) >= 2

@@ -59,10 +59,8 @@ export async function seekPlayback(positionMs: number): Promise<void> {
   await TapeMobileBridgeModule.seekPlayback(positionMs);
 }
 
-export async function downloadTrackFromMainNode(
-  trackId: string,
-): Promise<void> {
-  await TapeMobileBridgeModule.downloadTrackFromMainNode(trackId);
+export async function downloadTrack(trackId: string): Promise<void> {
+  await TapeMobileBridgeModule.downloadTrack(trackId);
 }
 
 export async function startLibraryDiscovery(): Promise<void> {

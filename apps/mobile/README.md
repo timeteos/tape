@@ -77,7 +77,7 @@ Thin Expo module around `crates/tape-mobile-bridge`.
 On Android it:
 - compiles the Rust crate as `libtape_mobile_bridge.so` for Android ABIs;
 - loads the shared library from Kotlin;
-- opens the `tape-app` `AppShell` with Android-provided services and app-private storage paths;
+- opens the `tape-app` `TapeApp` with Android-provided services and app-private storage paths;
 - exposes snapshot and command methods to React Native.
 
 The React Native UI calls this through `src/tape/client.ts`.
@@ -97,16 +97,14 @@ Native filesystem APIs:
    - artwork/cache root: `<context.cacheDir>/tape`
    - database import staging: `<context.filesDir>/tape/database-imports`
 4. Kotlin calls JNI `nativeOpen(deviceId, dbPath, filesPath, cachePath)`.
-5. `crates/tape-mobile-bridge` builds the Android service bundle:
-   - `PlaybackService` currently uses the Rust dummy backend until an Android audio backend exists.
-   - `AndroidAppStorage` receives Android app-private files/cache paths from Kotlin.
-6. The bridge calls `tape_app::AppShell::open(config, build_services)` and stores the resulting
+5. `crates/tape-mobile-bridge` configures `TapeAppConfig` with the Android app-private files/cache
+   paths and passes the Android audio backend to `TapeApp`.
+6. The bridge calls `tape_app::TapeApp::open_with_audio_backend(config, backend)` and stores the resulting
    `MobileBridge` in a process-global slot.
 
-The important boundary is that `tape-app` does not decide whether it is running on Android.
-It receives `PlaybackService` and `AppStorage` implementations from the platform entrypoint.
-Android-specific code lives in the Android Expo module/JNI bridge, and desktop-specific code
-lives in the desktop binary entrypoint.
+The important boundary is that subsystem traits live in their own crates, while `tape-app/src/app.rs`
+assembles the concrete app services. Android-specific code stays in the Android Expo module/JNI
+bridge, and desktop-specific code stays in the desktop binary entrypoint.
 
 #### Pairing database import on Android
 
@@ -117,7 +115,8 @@ Android's local catalog. The path is intentionally split into three steps:
    `PRAGMA wal_checkpoint(TRUNCATE)`, copies the catalog DB to a temporary transfer file, fsyncs it,
    and `tape-replication` streams that snapshot instead of the live DB file. This avoids sending a
    main database file whose current contents still depend on WAL sidecar state.
-2. Android downloads and promotes the snapshot through `AndroidAppStorage`. The incoming and
+2. Android downloads and promotes the snapshot through the catalog storage configured by `TapeApp`.
+   The incoming and
    import-ready files live under `<context.filesDir>/tape/database-imports`, next to the real catalog
    DB, not under `cacheDir`. The promoted file is fsynced before libsql opens it.
 3. `tape-catalog::Catalog::ingest_database` attaches the downloaded snapshot to the existing local
@@ -140,7 +139,7 @@ The mobile app bridges into these Rust crates from the workspace:
 | Crate | Role | Status |
 |-------|------|--------|
 | `tape-mobile-bridge` | Mobile DTO facade and Android JNI exports | Linked on Android |
-| `tape-app` | AppShell, commands, subscriptions, view models | Linked on Android |
+| `tape-app` | TapeApp, commands, subscriptions, view models | Linked on Android |
 | `tape-core` | Shared types (NodeId, DeviceId, TrackId, etc.) | Linked through Rust bridge |
 | `tape-catalog` | Business logic, operations journal, materialized state | Linked through Rust bridge |
 | `tape-protocol` | Replication request/response types | Linked through Rust bridge |

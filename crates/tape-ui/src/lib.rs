@@ -10,7 +10,7 @@ use gpui::{
     App, Application, Bounds, Focusable, KeyBinding, TitlebarOptions, WindowBackgroundAppearance,
     WindowBounds, WindowDecorations, WindowOptions, actions, px, size,
 };
-use tape_app::{AppError, AppShell};
+use tape_app::{AppError, TapeApp};
 
 use crate::assets::UiAssets;
 use crate::root::TapeRoot;
@@ -53,7 +53,7 @@ actions!(
     ]
 );
 
-pub fn run(app_shell: AppShell) -> Result<(), UiError> {
+pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
     Application::new()
         .with_assets(UiAssets::new())
         .run(move |cx: &mut App| {

@@ -6,7 +6,7 @@ use jni::JNIEnv;
 use jni::JavaVM;
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jstring};
-use tape_app::{AppShellConfig, LibraryGroupBy};
+use tape_app::{LibraryGroupBy, TapeAppConfig};
 
 use crate::{MobileBridge, MobileBridgeError, MobileBridgeResult, open_android_app_shell};
 
@@ -53,7 +53,7 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
         let mut slot = lock_bridge_slot();
 
         if slot.is_none() {
-            let mut config = AppShellConfig::new(device_id, db_path);
+            let mut config = TapeAppConfig::new(device_id, db_path);
             config.files_path = files_path;
             *slot = Some(open_android_app_shell(config, cache_path)?);
             eprintln!("[tape-mobile-bridge] nativeOpen completed");
@@ -215,14 +215,14 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativeDownloadTrackFromMainNode(
+pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativeDownloadTrack(
     mut env: JNIEnv,
     _class: JClass,
     track_id: JString,
 ) {
-    let result = run_catching("nativeDownloadTrackFromMainNode", || {
+    let result = run_catching("nativeDownloadTrack", || {
         let track_id = java_string(&mut env, &track_id)?;
-        with_bridge(|bridge| bridge.download_track_from_main_node(track_id))
+        with_bridge(|bridge| bridge.download_track(track_id))
     });
     throw_if_err(&mut env, result);
 }

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use libsql::{Builder, Connection, params, params_from_iter};
 use tape_core::{
-    Album, AlbumGroup, AlbumGroupQuery, AlbumId, AlbumQuery, Artist, ArtistId, ArtistQuery,
+    Album, AlbumGroup, AlbumGroupQuery, AlbumId, AlbumQuery, Artist, ArtistId, ArtistQuery, BlobId,
     DeviceId, NodeId, OpId, Operation, OperationKind, Tag, TagId, TagQuery, Track, TrackFilter,
     TrackId, TrackQuery, TrackRegistration, TrackSort, VersionVector,
 };
@@ -15,11 +15,11 @@ use crate::operation_log::{
 use crate::projection::apply_projection;
 use crate::read_models::{attach_track_tags, read_tracks};
 use crate::types::{
-    AddTag, AddTrack, ApplyOutcome, ApplySummary, CatalogConfig, KnownDevice, KnownPeer,
-    LibraryInfo, LocalDeviceInfo, TagUsage,
+    AddTag, AddTrack, ApplyOutcome, ApplySummary, BlobCacheEntry, CatalogConfig, KnownDevice,
+    KnownPeer, LibraryInfo, LocalDeviceInfo, TagUsage,
 };
 use crate::util::{append_limit_offset, create_parent_dir, i64_to_u32, now_ms, option_id};
-use crate::{CatalogError, migration, query_sql};
+use crate::{CatalogError, CatalogFuture, CatalogService, migration, query_sql};
 
 #[derive(Clone)]
 pub struct Catalog {
@@ -901,6 +901,117 @@ impl Catalog {
                 self.inner.db_path.display()
             ))
         })
+    }
+}
+
+impl CatalogService for Catalog {
+    fn node_id(&self) -> &NodeId {
+        Catalog::node_id(self)
+    }
+
+    fn library_info<'a>(&'a self) -> CatalogFuture<'a, Result<LibraryInfo, CatalogError>> {
+        Box::pin(async move { Catalog::library_info(self).await })
+    }
+
+    fn known_peer<'a>(
+        &'a self,
+        node_id: &'a NodeId,
+    ) -> CatalogFuture<'a, Result<Option<KnownPeer>, CatalogError>> {
+        Box::pin(async move { Catalog::known_peer(self, node_id).await })
+    }
+
+    fn known_peers<'a>(&'a self) -> CatalogFuture<'a, Result<Vec<KnownPeer>, CatalogError>> {
+        Box::pin(async move { Catalog::known_peers(self).await })
+    }
+
+    fn upsert_known_peer<'a>(
+        &'a self,
+        peer: &'a KnownPeer,
+    ) -> CatalogFuture<'a, Result<(), CatalogError>> {
+        Box::pin(async move { Catalog::upsert_known_peer(self, peer).await })
+    }
+
+    fn tracks<'a>(
+        &'a self,
+        query: TrackQuery,
+    ) -> CatalogFuture<'a, Result<Vec<Track>, CatalogError>> {
+        Box::pin(async move { Catalog::tracks(self, query).await })
+    }
+
+    fn count_tracks<'a>(
+        &'a self,
+        filter: TrackFilter,
+    ) -> CatalogFuture<'a, Result<usize, CatalogError>> {
+        Box::pin(async move { Catalog::count_tracks(self, filter).await })
+    }
+
+    fn list_tracks<'a>(&'a self) -> CatalogFuture<'a, Result<Vec<Track>, CatalogError>> {
+        Box::pin(async move { Catalog::list_tracks(self).await })
+    }
+
+    fn track<'a>(
+        &'a self,
+        id: &'a TrackId,
+    ) -> CatalogFuture<'a, Result<Option<Track>, CatalogError>> {
+        Box::pin(async move { Catalog::track(self, id).await })
+    }
+
+    fn tag<'a>(&'a self, id: &'a TagId) -> CatalogFuture<'a, Result<Option<Tag>, CatalogError>> {
+        Box::pin(async move { Catalog::tag(self, id).await })
+    }
+
+    fn tag_usage<'a>(
+        &'a self,
+        query: TagQuery,
+    ) -> CatalogFuture<'a, Result<Vec<TagUsage>, CatalogError>> {
+        Box::pin(async move { Catalog::tag_usage(self, query).await })
+    }
+
+    fn add_tag<'a>(&'a self, input: AddTag) -> CatalogFuture<'a, Result<TagId, CatalogError>> {
+        Box::pin(async move { Catalog::add_tag(self, input).await })
+    }
+
+    fn add_tag_to_track<'a>(
+        &'a self,
+        track_id: TrackId,
+        tag_id: TagId,
+    ) -> CatalogFuture<'a, Result<ApplyOutcome, CatalogError>> {
+        Box::pin(async move { Catalog::add_tag_to_track(self, track_id, tag_id).await })
+    }
+
+    fn remove_tag_from_track<'a>(
+        &'a self,
+        track_id: TrackId,
+        tag_id: TagId,
+    ) -> CatalogFuture<'a, Result<ApplyOutcome, CatalogError>> {
+        Box::pin(async move { Catalog::remove_tag_from_track(self, track_id, tag_id).await })
+    }
+
+    fn blob_entry<'a>(
+        &'a self,
+        blob_id: &'a BlobId,
+    ) -> CatalogFuture<'a, Result<Option<BlobCacheEntry>, CatalogError>> {
+        Box::pin(async move { Catalog::blob_entry(self, blob_id).await })
+    }
+
+    fn upsert_blob_entry<'a>(
+        &'a self,
+        entry: BlobCacheEntry,
+    ) -> CatalogFuture<'a, Result<(), CatalogError>> {
+        Box::pin(async move { Catalog::upsert_blob_entry(self, entry).await })
+    }
+
+    fn reset_downloading_blobs_to_missing<'a>(
+        &'a self,
+    ) -> CatalogFuture<'a, Result<u64, CatalogError>> {
+        Box::pin(async move { Catalog::reset_downloading_blobs_to_missing(self).await })
+    }
+
+    fn ingest_database<'a>(
+        &'a self,
+        source_path: &'a Path,
+    ) -> CatalogFuture<'a, Result<(), CatalogError>> {
+        Box::pin(async move { Catalog::ingest_database(self, source_path).await })
     }
 }
 

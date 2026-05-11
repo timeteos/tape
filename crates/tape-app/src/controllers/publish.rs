@@ -8,10 +8,10 @@ use crate::{
     AlbumData, AlbumDetailViewModel, AlbumViewModel, ArtistAlbumViewModel, ArtistData,
     ArtistDetailViewModel, ArtistSectionViewModel, EmptyLibraryViewModel, LibraryData,
     LibraryGroupBy, LibraryInfoViewModel, LibraryViewModel, PlayerViewModel, SearchBarViewModel,
-    StatusViewModel, TagsViewModel, TrackData, TrackRowViewModel, TracklistViewModel,
+    StatusViewModel, TagsViewModel, TrackData, TrackRowViewModel, TracklistViewModel, View,
 };
 
-use super::{AppController, DirtyViews, build_library_header};
+use super::{AppController, DirtyView, build_library_header};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct ArtistAlbumKey {
@@ -28,14 +28,14 @@ struct ArtistAlbumAccumulator {
 }
 
 impl AppController {
-    pub(crate) fn publish_if_changed(&mut self, dirty: DirtyViews) {
-        let dirty = if dirty.library {
+    pub(crate) fn publish_if_changed(&mut self, dirty: DirtyView) {
+        let dirty = if dirty.contains(View::Library) {
             dirty.with_library_info()
         } else {
             dirty
         };
 
-        if dirty.player {
+        if dirty.contains(View::Player) {
             let player_view = self.build_player_view_model();
             if player_view != self.last_player_view {
                 self.last_player_view = player_view.clone();
@@ -43,7 +43,7 @@ impl AppController {
             }
         }
 
-        if dirty.library {
+        if dirty.contains(View::Library) {
             let library_view = self.build_library_view_model();
             if library_view != self.last_library_view {
                 self.last_library_view = library_view.clone();
@@ -51,7 +51,7 @@ impl AppController {
             }
         }
 
-        if dirty.tracklist {
+        if dirty.contains(View::Tracklist) {
             let tracklist_view = self.build_tracklist_view_model();
             if tracklist_view != self.last_tracklist_view {
                 self.last_tracklist_view = tracklist_view.clone();
@@ -59,7 +59,7 @@ impl AppController {
             }
         }
 
-        if dirty.search {
+        if dirty.contains(View::Search) {
             let search_view = self.build_search_view_model();
             if search_view != self.last_search_view {
                 self.last_search_view = search_view.clone();
@@ -67,7 +67,7 @@ impl AppController {
             }
         }
 
-        if dirty.tags {
+        if dirty.contains(View::Tags) {
             let tags_view = self.build_tags_view_model();
             if tags_view != self.last_tags_view {
                 self.last_tags_view = tags_view.clone();
@@ -75,7 +75,7 @@ impl AppController {
             }
         }
 
-        if dirty.status {
+        if dirty.contains(View::Status) {
             let status_view = self.build_status_view_model();
             if status_view != self.last_status_view {
                 self.last_status_view = status_view.clone();
@@ -83,7 +83,7 @@ impl AppController {
             }
         }
 
-        if dirty.replication {
+        if dirty.contains(View::Replication) {
             let replication_view = self.build_replication_view_model();
             if replication_view != self.last_replication_view {
                 self.last_replication_view = replication_view.clone();
@@ -91,7 +91,7 @@ impl AppController {
             }
         }
 
-        if dirty.library_info {
+        if dirty.contains(View::LibraryInfo) {
             let library_info_view = self.build_library_info_view_model();
             if library_info_view != self.last_library_info_view {
                 self.last_library_info_view = library_info_view.clone();

@@ -10,6 +10,3 @@ serde_json.workspace = true
 tape-core = { path = "../tape-core" }
 tape-playback = { path = "../tape-playback" }
 tokio.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true

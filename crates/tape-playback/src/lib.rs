@@ -2,7 +2,9 @@
 
 use std::fmt;
 use std::fs::File;
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -80,22 +82,22 @@ pub struct ResolvedTrack {
 }
 
 pub trait PlaybackCatalog {
-    async fn resolve_track_for_playback(
+    fn resolve_track_for_playback(
         &self,
         track_id: &TrackId,
-    ) -> Result<ResolvedTrack, PlaybackError>;
+    ) -> impl Future<Output = Result<ResolvedTrack, PlaybackError>> + Send;
 
-    async fn record_listen_for_playback(
+    fn record_listen_for_playback(
         &self,
         track_id: &TrackId,
         count: u64,
-    ) -> Result<(), PlaybackError>;
+    ) -> impl Future<Output = Result<(), PlaybackError>> + Send;
 
-    async fn record_listening_time_for_playback(
+    fn record_listening_time_for_playback(
         &self,
         track_id: &TrackId,
         seconds: u64,
-    ) -> Result<(), PlaybackError>;
+    ) -> impl Future<Output = Result<(), PlaybackError>> + Send;
 }
 
 pub trait AudioBackend: Send {
@@ -368,7 +370,34 @@ pub enum PlaybackEvent {
     },
 }
 
-pub struct PlaybackService<C> {
+pub type PlaybackFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub type PlaybackEventStream = broadcast::Receiver<PlaybackEvent>;
+
+pub trait PlaybackService: Send + Sync {
+    fn play_track<'a>(
+        &'a self,
+        track_id: TrackId,
+    ) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>>;
+
+    fn play<'a>(&'a self) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>>;
+
+    fn pause<'a>(&'a self) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>>;
+
+    fn seek<'a>(
+        &'a self,
+        position_ms: u64,
+    ) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>>;
+
+    fn stop<'a>(&'a self) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>>;
+
+    fn skip<'a>(&'a self) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>>;
+
+    fn snapshot<'a>(&'a self) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>>;
+
+    fn subscribe(&self) -> PlaybackEventStream;
+}
+
+pub struct PlaybackEngine<C> {
     catalog: Arc<C>,
     inner: Arc<PlaybackInner>,
 }
@@ -439,7 +468,7 @@ impl PlaybackState {
     }
 }
 
-impl<C> PlaybackService<C>
+impl<C> PlaybackEngine<C>
 where
     C: PlaybackCatalog + Send + Sync + 'static,
 {
@@ -846,6 +875,49 @@ where
     }
 }
 
+impl<C> PlaybackService for PlaybackEngine<C>
+where
+    C: PlaybackCatalog + Send + Sync + 'static,
+{
+    fn play_track<'a>(
+        &'a self,
+        track_id: TrackId,
+    ) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>> {
+        Box::pin(async move { PlaybackEngine::play_track(self, track_id).await })
+    }
+
+    fn play<'a>(&'a self) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>> {
+        Box::pin(async move { PlaybackEngine::play(self).await })
+    }
+
+    fn pause<'a>(&'a self) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>> {
+        Box::pin(async move { PlaybackEngine::pause(self).await })
+    }
+
+    fn seek<'a>(
+        &'a self,
+        position_ms: u64,
+    ) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>> {
+        Box::pin(async move { PlaybackEngine::seek(self, position_ms).await })
+    }
+
+    fn stop<'a>(&'a self) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>> {
+        Box::pin(async move { PlaybackEngine::stop(self).await })
+    }
+
+    fn skip<'a>(&'a self) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>> {
+        Box::pin(async move { PlaybackEngine::skip(self).await })
+    }
+
+    fn snapshot<'a>(&'a self) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>> {
+        Box::pin(async move { PlaybackEngine::snapshot(self).await })
+    }
+
+    fn subscribe(&self) -> PlaybackEventStream {
+        self.subscribe_events()
+    }
+}
+
 fn capped_position(duration_ms: Option<u64>, position_ms: u64) -> u64 {
     duration_ms
         .map(|duration_ms| position_ms.min(duration_ms))
@@ -942,7 +1014,7 @@ mod tests {
     #[tokio::test]
     async fn play_pause_and_seek_update_session_and_metrics() {
         let catalog = Arc::new(FakeCatalog::default().with_track(fake_track("track-1", 10_000)));
-        let player = PlaybackService::with_backend(catalog.clone(), DummyAudioBackend::default());
+        let player = PlaybackEngine::with_backend(catalog.clone(), DummyAudioBackend::default());
 
         let started = player.play_track("track-1").await.unwrap();
         assert_eq!(started.status, PlaybackStatus::Playing);
@@ -966,7 +1038,7 @@ mod tests {
                 .with_track(fake_track("track-1", 120))
                 .with_track(fake_track("track-2", 120)),
         );
-        let player = PlaybackService::with_backend(catalog.clone(), DummyAudioBackend::default());
+        let player = PlaybackEngine::with_backend(catalog.clone(), DummyAudioBackend::default());
 
         player
             .replace_queue(
@@ -993,7 +1065,7 @@ mod tests {
                 .with_track(fake_track("track-1", 10_000))
                 .with_track(fake_track("track-2", 10_000)),
         );
-        let player = PlaybackService::with_backend(catalog, DummyAudioBackend::default());
+        let player = PlaybackEngine::with_backend(catalog, DummyAudioBackend::default());
 
         player
             .replace_queue(
@@ -1012,7 +1084,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_track_is_reported_as_an_error() {
         let catalog = Arc::new(FakeCatalog::default());
-        let player = PlaybackService::with_backend(catalog, DummyAudioBackend::default());
+        let player = PlaybackEngine::with_backend(catalog, DummyAudioBackend::default());
 
         let error = player.play_track("missing").await.unwrap_err();
         assert_eq!(error.kind, PlaybackErrorKind::TrackNotFound);

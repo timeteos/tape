@@ -1,19 +1,20 @@
-use tape_catalog::{AddTag, BlobCacheEntry, BlobCacheStatus, KnownPeer};
+use tape_catalog::{AddTag, KnownPeer};
 use tape_core::tracklist::{TrackList, TrackListPosition};
-use tape_core::{TagId, TrackId};
+use tape_core::{PeerConnectionState, TagId, TrackId};
 use tape_playback::{PlaybackEvent, PlaybackSnapshot, PlaybackStatus};
+use tape_replication::{BlobDownloadRequest, MetadataSyncReason};
 
-use crate::app_shell::AppCommand;
+use crate::api::AppCommand;
 use crate::{
     AppError, PeerId, PeerStatus, ReplicationProgress, ReplicationTaskKind, ReplicationTaskState,
-    ReplicationTaskViewModel, SyncReason,
+    ReplicationTaskViewModel,
 };
 
 use super::state::PREVIOUS_TRACK_THRESHOLD_MS;
-use super::{AppController, DirtyViews, ReplicationControllerEvent, build_tracklist_from_view};
+use super::{AppController, DirtyView, ReplicationControllerEvent, build_tracklist_from_view};
 
 impl AppController {
-    pub(crate) async fn handle_command(&mut self, command: AppCommand) -> DirtyViews {
+    pub(crate) async fn handle_command(&mut self, command: AppCommand) -> DirtyView {
         let (result, mut dirty) = match command {
             AppCommand::SetSearchQuery(query) => {
                 self.state.library_query.search_query = query;
@@ -24,7 +25,7 @@ impl AppController {
                 let r = self.refresh_library_rows().await;
                 let r2 = self.refresh_album_rows().await;
                 let r3 = self.refresh_artist_rows().await;
-                (r.and(r2).and(r3), DirtyViews::library().with_search())
+                (r.and(r2).and(r3), DirtyView::library().with_search())
             }
             AppCommand::SetGroupBy(group_by) => {
                 self.state.library_query.group_by = group_by;
@@ -32,11 +33,11 @@ impl AppController {
                 self.state.selected_artist_id = None;
                 let r = self.refresh_album_rows().await;
                 let r2 = self.refresh_artist_rows().await;
-                (r.and(r2), DirtyViews::library())
+                (r.and(r2), DirtyView::library())
             }
             AppCommand::SetLibraryTrackVisibleRange { start, end } => (
                 self.set_library_track_visible_range(start..end).await,
-                DirtyViews::library(),
+                DirtyView::library(),
             ),
             AppCommand::ToggleAlbumSort(attribute) => {
                 if self.state.album_sort_attribute == attribute {
@@ -45,23 +46,23 @@ impl AppController {
                     self.state.album_sort_attribute = attribute;
                     self.state.album_sort_ascending = true;
                 }
-                (self.refresh_album_rows().await, DirtyViews::library())
+                (self.refresh_album_rows().await, DirtyView::library())
             }
             AppCommand::ViewAlbum(album_id) => {
                 self.state.selected_album_id = Some(album_id);
-                (Ok(()), DirtyViews::library())
+                (Ok(()), DirtyView::library())
             }
             AppCommand::BackFromAlbum => {
                 self.state.selected_album_id = None;
-                (Ok(()), DirtyViews::library())
+                (Ok(()), DirtyView::library())
             }
             AppCommand::ViewArtist(artist_id) => {
                 self.state.selected_artist_id = Some(artist_id);
-                (Ok(()), DirtyViews::library())
+                (Ok(()), DirtyView::library())
             }
             AppCommand::BackFromArtist => {
                 self.state.selected_artist_id = None;
-                (Ok(()), DirtyViews::library())
+                (Ok(()), DirtyView::library())
             }
             AppCommand::ToggleSort(attribute) => {
                 if self.state.library_query.sort_attribute == attribute {
@@ -73,22 +74,22 @@ impl AppController {
                 }
                 self.state.requested_track_range = 0..0;
                 self.state.library_track_buffer.clear();
-                (self.refresh_library_rows().await, DirtyViews::library())
+                (self.refresh_library_rows().await, DirtyView::library())
             }
             AppCommand::SelectTrack(track_id) => {
                 self.state.selected_track_id = Some(track_id);
-                (Ok(()), DirtyViews::library())
+                (Ok(()), DirtyView::library())
             }
             AppCommand::ActivateTrackFromView {
                 track_id,
                 shuffling,
             } => (
                 self.activate_track_from_view(track_id, shuffling).await,
-                DirtyViews::player().with_library().with_tracklist(),
+                DirtyView::player().with_library().with_tracklist(),
             ),
             AppCommand::ActivateTracklistEntry(position) => (
                 self.activate_tracklist_entry(position).await,
-                DirtyViews::player().with_library().with_tracklist(),
+                DirtyView::player().with_library().with_tracklist(),
             ),
             AppCommand::PlayTrack(track_id) => {
                 self.state.selected_track_id = Some(track_id.clone());
@@ -103,7 +104,7 @@ impl AppController {
                     }
                     Err(error) => Err(AppError::from(error)),
                 };
-                (result, DirtyViews::player().with_library().with_tracklist())
+                (result, DirtyView::player().with_library().with_tracklist())
             }
             AppCommand::TogglePlayback => {
                 let result = match self.toggle_playback().await {
@@ -114,21 +115,21 @@ impl AppController {
                     }
                     Err(error) => Err(error),
                 };
-                (result, DirtyViews::player())
+                (result, DirtyView::player())
             }
             AppCommand::SnapTracklistToCurrent => (
                 self.snap_tracklist_to_current().await,
-                DirtyViews::tracklist(),
+                DirtyView::tracklist(),
             ),
             AppCommand::ClearTracklist => {
                 self.state.tracklist = None;
                 self.state.tracklist_preview_start = 0;
                 self.state.tracklist_preview.clear();
-                (Ok(()), DirtyViews::tracklist())
+                (Ok(()), DirtyView::tracklist())
             }
             AppCommand::Previous => (
                 self.previous_track().await,
-                DirtyViews::player().with_library().with_tracklist(),
+                DirtyView::player().with_library().with_tracklist(),
             ),
             AppCommand::Seek(position_ms) => {
                 let result = match self.playback.seek(position_ms).await {
@@ -138,7 +139,7 @@ impl AppController {
                     }
                     Err(error) => Err(AppError::from(error)),
                 };
-                (result, DirtyViews::player())
+                (result, DirtyView::player())
             }
             AppCommand::Skip => {
                 let result = match self.advance_tracklist_cursor().await {
@@ -165,7 +166,7 @@ impl AppController {
                     },
                     Err(error) => Err(error),
                 };
-                (result, DirtyViews::player().with_library().with_tracklist())
+                (result, DirtyView::player().with_library().with_tracklist())
             }
             AppCommand::RestartCurrentTrack => {
                 let result = match self.playback.seek(0).await {
@@ -175,10 +176,10 @@ impl AppController {
                     }
                     Err(error) => Err(AppError::from(error)),
                 };
-                (result, DirtyViews::player())
+                (result, DirtyView::player())
             }
             AppCommand::ImportPath(path) => {
-                let result = tape_import::import_path(&self.catalog, &path).await;
+                let result = tape_import::import_path(&self.import_catalog, &path).await;
                 match result {
                     Ok(_summary) => {
                         self.state.library_track_buffer.clear();
@@ -189,10 +190,10 @@ impl AppController {
                         let r5 = self.refresh_tags().await;
                         (
                             r1.and(r2).and(r3).and(r4).and(r5),
-                            DirtyViews::library().with_status().with_tags(),
+                            DirtyView::library().with_status().with_tags(),
                         )
                     }
-                    Err(error) => (Err(AppError::new(error.to_string())), DirtyViews::status()),
+                    Err(error) => (Err(AppError::new(error.to_string())), DirtyView::status()),
                 }
             }
             AppCommand::RefreshLibrary => {
@@ -205,94 +206,56 @@ impl AppController {
                 let r6 = self.refresh_tags().await;
                 (
                     r1.and(r2).and(r3).and(r4).and(r5).and(r6),
-                    DirtyViews::library().with_tracklist().with_tags(),
+                    DirtyView::library().with_tracklist().with_tags(),
                 )
             }
             AppCommand::StartLibraryDiscovery => (
                 self.start_library_discovery().await,
-                DirtyViews::replication(),
+                DirtyView::replication(),
             ),
             AppCommand::StopLibraryDiscovery => {
                 self.stop_library_discovery();
-                (Ok(()), DirtyViews::replication())
+                (Ok(()), DirtyView::replication())
             }
             AppCommand::SubmitPairingCode(code) => return self.submit_pairing_code(code).await,
             AppCommand::StartPairingServer => {
-                (self.start_pairing_server().await, DirtyViews::replication())
+                (self.start_pairing_server().await, DirtyView::replication())
             }
             AppCommand::CancelPairingServer => {
                 self.cancel_pairing_server().await;
-                (Ok(()), DirtyViews::replication())
+                (Ok(()), DirtyView::replication())
             }
-            AppCommand::SyncLibrary(peer_id) => {
-                let result = self
-                    .request_sync_for_peer(peer_id, SyncReason::Manual)
-                    .await;
-                (result, DirtyViews::replication())
-            }
-            AppCommand::SyncAllLibraries => {
+            AppCommand::SyncLibrary => {
                 let result = self
                     .sync_engine
-                    .request_sync_all_available(SyncReason::Manual)
-                    .await;
-                (result, DirtyViews::replication())
+                    .request_sync_all_available(MetadataSyncReason::Manual)
+                    .await
+                    .map_err(AppError::from);
+                (result, DirtyView::replication())
             }
-            AppCommand::DownloadTrackFromMainNode { track_id } => {
-                let result = self.start_download_from_main_node(vec![track_id]).await;
+            AppCommand::DownloadTrack { track_id } => {
+                let result = self.start_download_tracks(vec![track_id]).await;
                 let refresh = self.refresh_active_library_projection().await;
                 (
                     result.and(refresh),
-                    DirtyViews {
-                        library: true,
-                        tracklist: true,
-                        status: true,
-                        replication: true,
-                        library_info: true,
-                        ..DirtyViews::default()
-                    },
+                    DirtyView::library()
+                        .with_tracklist()
+                        .with_status()
+                        .with_replication()
+                        .with_library_info(),
                 )
             }
-            AppCommand::DownloadTracksFromMainNode { track_ids } => {
-                let result = self.start_download_from_main_node(track_ids).await;
+            AppCommand::DownloadTracks { track_ids } => {
+                let result = self.start_download_tracks(track_ids).await;
                 let refresh = self.refresh_active_library_projection().await;
                 (
                     result.and(refresh),
-                    DirtyViews {
-                        library: true,
-                        tracklist: true,
-                        status: true,
-                        replication: true,
-                        library_info: true,
-                        ..DirtyViews::default()
-                    },
+                    DirtyView::library()
+                        .with_tracklist()
+                        .with_status()
+                        .with_replication()
+                        .with_library_info(),
                 )
-            }
-            AppCommand::DownloadTrack { track_id, peer_id } => {
-                self.fail_replication_for_peer(
-                    Some(peer_id),
-                    format!("Track download for {} is not implemented yet.", track_id.0),
-                );
-                (Ok(()), DirtyViews::replication())
-            }
-            AppCommand::DownloadTracks { track_ids, peer_id } => {
-                self.fail_replication_for_peer(
-                    Some(peer_id),
-                    format!(
-                        "Track download for {} tracks is not implemented yet.",
-                        track_ids.len()
-                    ),
-                );
-                (Ok(()), DirtyViews::replication())
-            }
-            AppCommand::DownloadTracksWithTag { tag_id, peer_id } => {
-                self.fail_replication_for_peer(
-                    Some(peer_id),
-                    format!(
-                        "Track download for tag {} is not implemented yet.",
-                        tag_id.0
-                    ),
-                );
-                (Ok(()), DirtyViews::replication())
             }
             AppCommand::ToggleTrackTag { track_id, tag_id } => {
                 let result = self.toggle_track_tag(track_id, tag_id).await;
@@ -301,7 +264,7 @@ impl AppController {
                 let tags = self.refresh_tags().await;
                 (
                     result.and(refresh).and(tags),
-                    DirtyViews::library().with_tags(),
+                    DirtyView::library().with_tags(),
                 )
             }
             AppCommand::CreateTag { name, track_id } => {
@@ -311,7 +274,7 @@ impl AppController {
                 let tags = self.refresh_tags().await;
                 (
                     result.and(refresh).and(tags),
-                    DirtyViews::library().with_tags(),
+                    DirtyView::library().with_tags(),
                 )
             }
             AppCommand::SetSelectedTags(tags) => {
@@ -324,19 +287,11 @@ impl AppController {
                 let r2 = self.refresh_album_rows().await;
                 let r3 = self.refresh_artist_rows().await;
                 let r4 = self.refresh_tags().await;
-                (r.and(r2).and(r3).and(r4), DirtyViews::library().with_tags())
+                (r.and(r2).and(r3).and(r4), DirtyView::library().with_tags())
             }
-            AppCommand::RefreshPeerStatus(peer_id) => (
-                self.refresh_peer_status(peer_id).await,
-                DirtyViews::replication()
-                    .with_library()
-                    .with_tracklist()
-                    .with_library_info()
-                    .with_status(),
-            ),
             AppCommand::RefreshAllPeerStatuses => (
                 self.refresh_all_peer_statuses().await,
-                DirtyViews::replication()
+                DirtyView::replication()
                     .with_library()
                     .with_tracklist()
                     .with_library_info()
@@ -404,63 +359,12 @@ impl AppController {
         Err(AppError::new("Could not allocate a unique tag id."))
     }
 
-    async fn start_download_from_main_node(
-        &mut self,
-        track_ids: Vec<TrackId>,
-    ) -> Result<(), AppError> {
+    async fn start_download_tracks(&mut self, track_ids: Vec<TrackId>) -> Result<(), AppError> {
         if track_ids.is_empty() {
             return Ok(());
         }
 
-        if self.state.is_main_node {
-            return Err(AppError::new(
-                "This device is the main node; tracks are expected to already be local here.",
-            ));
-        }
-
-        let library_info = self.catalog.library_info().await?;
-        let main_node_id = library_info.main_node_id;
-        let peer_id = PeerId::from(main_node_id.0.clone());
-        let Some(peer) = self.state.paired_peers.get(&peer_id).cloned() else {
-            return Err(AppError::new(
-                "No main node is paired yet. Connect this library to a main node first.",
-            ));
-        };
-
-        let snapshot = self.connection.probe(peer.clone()).await?;
-        if !matches!(snapshot.state, crate::PeerConnectionState::Available) {
-            self.catalog.reset_downloading_blobs_to_missing().await?;
-            self.refresh_active_library_projection().await?;
-            self.refresh_tracklist_preview().await?;
-
-            if let Some(peer_view) = self
-                .state
-                .replication
-                .peers
-                .iter_mut()
-                .find(|peer_view| peer_view.peer_id == peer_id)
-            {
-                peer_view.status = PeerStatus::Offline;
-                peer_view.last_error = Some("Main node is unavailable for download.".to_owned());
-            }
-
-            return Err(AppError::new("Main node is unavailable for download."));
-        }
-
-        self.mark_tracks_as_downloading(&track_ids).await?;
-
-        if let Some(peer_view) = self
-            .state
-            .replication
-            .peers
-            .iter_mut()
-            .find(|peer_view| peer_view.peer_id == peer_id)
-        {
-            peer_view.status = PeerStatus::Syncing;
-            peer_view.last_error = None;
-        }
-
-        let task_id = format!("download-tracks-{}", peer_id.0);
+        let task_id = "download-tracks".to_owned();
         self.state
             .replication
             .active_tasks
@@ -472,7 +376,7 @@ impl AppController {
                 id: task_id,
                 kind: ReplicationTaskKind::DownloadTracks,
                 state: ReplicationTaskState::Running,
-                peer_id: Some(peer_id.clone()),
+                peer_id: None,
                 progress: Some(ReplicationProgress {
                     completed: 0,
                     total: Some(track_ids.len()),
@@ -482,87 +386,33 @@ impl AppController {
 
         let blob_transfer = self.blob_transfer.clone();
         let events = self.replication_events_tx.clone();
-        let event_peer_id = peer_id;
         let event_track_ids = track_ids.clone();
         tokio::spawn(async move {
             let result = blob_transfer
-                .request_download(crate::BlobDownloadRequest {
-                    peer: peer.clone(),
-                    track_ids,
-                })
+                .request_download(BlobDownloadRequest { track_ids })
                 .await;
 
             match &result {
                 Ok(summary) => {
                     eprintln!(
-                        "[tape-app] track download completed from peer {} downloaded={} already_present={} missing={}",
-                        peer.node_id.0,
+                        "[tape-app] track download completed downloaded={} already_present={} missing={}",
                         summary.downloaded_tracks,
                         summary.already_present_tracks,
                         summary.missing_remote_blobs
                     );
                 }
                 Err(error) => {
-                    eprintln!(
-                        "[tape-app] track download failed from peer {}: {}",
-                        peer.node_id.0, error.message
-                    );
+                    eprintln!("[tape-app] track download failed: {}", error.message);
                 }
             }
 
             let _ = events.send(ReplicationControllerEvent::DownloadTracksFinished {
-                peer_id: event_peer_id,
                 track_ids: event_track_ids,
                 result: result.map_err(|error| tape_replication::ReplicationError {
                     message: error.message,
                 }),
             });
         });
-
-        Ok(())
-    }
-
-    async fn request_sync_for_peer(
-        &mut self,
-        peer_id: PeerId,
-        reason: SyncReason,
-    ) -> Result<(), AppError> {
-        self.restore_known_peers_from_catalog().await?;
-        let Some(peer) = self.state.paired_peers.get(&peer_id).cloned() else {
-            return Err(AppError::new(
-                "No persisted replication address is available for this peer.",
-            ));
-        };
-        self.sync_engine.request_sync(peer, reason).await
-    }
-
-    async fn mark_tracks_as_downloading(&self, track_ids: &[TrackId]) -> Result<(), AppError> {
-        for track_id in track_ids {
-            let Some(track) = self.catalog.track(track_id).await? else {
-                continue;
-            };
-
-            if self
-                .catalog
-                .blob_entry(&track.blob_id)
-                .await?
-                .is_some_and(|entry| {
-                    entry.status == BlobCacheStatus::Present
-                        && entry.local_path.is_some_and(|path| path.exists())
-                })
-            {
-                continue;
-            }
-
-            self.catalog
-                .upsert_blob_entry(BlobCacheEntry {
-                    blob_id: track.blob_id,
-                    status: BlobCacheStatus::Downloading,
-                    local_path: None,
-                    size_bytes: None,
-                })
-                .await?;
-        }
 
         Ok(())
     }
@@ -615,7 +465,7 @@ impl AppController {
             .unwrap_or_default();
 
         let snapshot = self.connection.probe(peer.clone()).await?;
-        let is_available = matches!(snapshot.state, crate::PeerConnectionState::Available);
+        let is_available = matches!(snapshot.state, PeerConnectionState::Available);
 
         if !is_available {
             let mut rediscovered_peer = None;
@@ -701,7 +551,7 @@ impl AppController {
         Ok(())
     }
 
-    pub(crate) async fn handle_playback_event(&mut self, event: PlaybackEvent) -> DirtyViews {
+    pub(crate) async fn handle_playback_event(&mut self, event: PlaybackEvent) -> DirtyView {
         let before = self.library_selection_signature();
         let (result, mut dirty) = match event {
             PlaybackEvent::Finished { .. } => match self.advance_tracklist_cursor().await {
@@ -714,10 +564,10 @@ impl AppController {
                         self.refresh_tracklist_preview().await
                     }
                     .await;
-                    (result, DirtyViews::player().with_library().with_tracklist())
+                    (result, DirtyView::player().with_library().with_tracklist())
                 }
-                Ok(None) => (self.refresh_playback_state().await, DirtyViews::player()),
-                Err(error) => (Err(error), DirtyViews::player().with_tracklist()),
+                Ok(None) => (self.refresh_playback_state().await, DirtyView::player()),
+                Err(error) => (Err(error), DirtyView::player().with_tracklist()),
             },
             PlaybackEvent::Started { .. }
             | PlaybackEvent::Resumed { .. }
@@ -727,11 +577,11 @@ impl AppController {
             | PlaybackEvent::Stopped { .. }
             | PlaybackEvent::QueueReplaced { .. }
             | PlaybackEvent::MetricsRecorded { .. } => {
-                (self.refresh_playback_state().await, DirtyViews::player())
+                (self.refresh_playback_state().await, DirtyView::player())
             }
             PlaybackEvent::Error { message, .. } => {
                 self.state.last_error = Some(message);
-                (Ok(()), DirtyViews::status())
+                (Ok(()), DirtyView::status())
             }
         };
 

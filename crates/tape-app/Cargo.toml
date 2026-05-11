@@ -11,6 +11,7 @@ tape-core = { path = "../tape-core" }
 tape-import = { path = "../tape-import" }
 tape-playback = { path = "../tape-playback" }
 tape-replication = { path = "../tape-replication" }
+tape-storage = { path = "../tape-storage" }
 tokio.workspace = true
 
 [dev-dependencies]
