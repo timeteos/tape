@@ -126,7 +126,7 @@ export type ArtistDetailDto = {
 };
 
 export type LibraryDataDto =
-  | { kind: "empty" } & EmptyLibraryDto
+  | ({ kind: "empty" } & EmptyLibraryDto)
   | ({ kind: "error" } & LibraryErrorDto)
   | ({ kind: "track" } & TrackDataDto)
   | ({ kind: "album" } & AlbumDataDto)
@@ -156,7 +156,11 @@ export type LibraryInfoDto = {
   filesPath: string;
 };
 
-export type TracklistEntryKindDto = "current" | "history" | "manual" | "generated";
+export type TracklistEntryKindDto =
+  | "current"
+  | "history"
+  | "manual"
+  | "generated";
 export type TracklistPositionAtDto = "history" | "added" | "generated";
 
 export type TracklistPositionDto = {
@@ -290,3 +294,8 @@ export type AppDto = {
   replication: ReplicationViewDto;
   libraryInfo: LibraryInfoDto;
 };
+
+export type StartupStateDto =
+  | { state: "empty" }
+  | { state: "setup"; app: ReplicationViewDto }
+  | { state: "full"; app: AppDto };

@@ -1,8 +1,8 @@
-import type { AppDto, LibraryGroupByDto } from "./types";
+import type { AppDto, LibraryGroupByDto, StartupStateDto } from "./types";
 import * as TapeMobileBridge from "tape-mobile-bridge";
 
 export interface TapeMobileClient {
-  getSnapshot(): Promise<AppDto>;
+  getSnapshot(): Promise<StartupStateDto>;
   setSearchQuery(query: string): Promise<void>;
   setLibraryGroupBy(groupBy: LibraryGroupByDto): Promise<void>;
   setLibraryTrackVisibleRange(start: number, end: number): Promise<void>;
@@ -19,7 +19,7 @@ export interface TapeMobileClient {
 }
 
 export class UnimplementedTapeMobileClient implements TapeMobileClient {
-  async getSnapshot(): Promise<AppDto> {
+  async getSnapshot(): Promise<StartupStateDto> {
     throw new Error("Tape mobile bridge is not connected yet");
   }
 
@@ -31,7 +31,10 @@ export class UnimplementedTapeMobileClient implements TapeMobileClient {
     throw new Error("Tape mobile bridge is not connected yet");
   }
 
-  async setLibraryTrackVisibleRange(_start: number, _end: number): Promise<void> {
+  async setLibraryTrackVisibleRange(
+    _start: number,
+    _end: number,
+  ): Promise<void> {
     throw new Error("Tape mobile bridge is not connected yet");
   }
 
@@ -80,9 +83,9 @@ export class UnimplementedTapeMobileClient implements TapeMobileClient {
 }
 
 class NativeTapeMobileClient implements TapeMobileClient {
-  async getSnapshot(): Promise<AppDto> {
+  async getSnapshot(): Promise<StartupStateDto> {
     const json = await TapeMobileBridge.getSnapshotJson();
-    return JSON.parse(json) as AppDto;
+    return JSON.parse(json) as StartupStateDto;
   }
 
   async setSearchQuery(query: string): Promise<void> {

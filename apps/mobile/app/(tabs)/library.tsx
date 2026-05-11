@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "expo-router";
 import Svg, { Path } from "react-native-svg";
 import {
   ActivityIndicator,
@@ -42,6 +43,7 @@ const SNAPSHOT_INTERVAL_MS = 700;
 type LoadState = "loading" | "ready";
 
 export default function TapeMobileScreen() {
+  const router = useRouter();
   const [snapshot, setSnapshot] = useState<AppDto | null>(null);
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const [bridgeError, setBridgeError] = useState<string | null>(null);
@@ -54,7 +56,12 @@ export default function TapeMobileScreen() {
   const refreshSnapshot = useCallback(async () => {
     const t0 = Date.now();
     try {
-      const nextSnapshot = await tapeMobileClient.getSnapshot();
+      const result = await tapeMobileClient.getSnapshot();
+      if (result.state !== "full") {
+        router.replace("/setup");
+        return;
+      }
+      const nextSnapshot = result.app;
       const dt = Date.now() - t0;
       const trackInfo =
         nextSnapshot.library.data?.kind === "track"

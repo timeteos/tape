@@ -1,0 +1,143 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { useRouter } from "expo-router";
+
+import { tapeMobileClient } from "@/src/tape/client";
+import type { ConnectLibraryPhaseDto } from "@/src/tape/types";
+
+export default function SetupScreen() {
+  const router = useRouter();
+  const [phase, setPhase] = useState<ConnectLibraryPhaseDto | null>(null);
+  const [pairingCode, setPairingCode] = useState("");
+  const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const stopPolling = useCallback(() => {
+    if (pollingRef.current) {
+      clearInterval(pollingRef.current);
+      pollingRef.current = null;
+    }
+  }, []);
+
+  const startPolling = useCallback(() => {
+    if (pollingRef.current) return;
+    pollingRef.current = setInterval(async () => {
+      try {
+        const result = await tapeMobileClient.getSnapshot();
+        if (result.state === "full") {
+          stopPolling();
+          router.replace("/(tabs)");
+          return;
+        }
+        if (result.state === "setup") {
+          setPhase(result.app.connect.phase);
+        }
+      } catch {
+        // ignore
+      }
+    }, 700);
+  }, [router, stopPolling]);
+
+  useEffect(() => {
+    return () => stopPolling();
+  }, [stopPolling]);
+
+  const handleConnect = useCallback(async () => {
+    await tapeMobileClient.startLibraryDiscovery();
+    startPolling();
+  }, [startPolling]);
+
+  const handleSubmitCode = useCallback(async () => {
+    if (pairingCode.trim()) {
+      await tapeMobileClient.submitPairingCode(pairingCode.trim());
+    }
+  }, [pairingCode]);
+
+  return (
+    <View style={styles.container}>
+      <View style={styles.content}>
+        <Text style={styles.title}>Welcome to Tape</Text>
+        <Text style={styles.subtitle}>Connect to a library to get started</Text>
+
+        <Pressable style={styles.button} onPress={handleConnect}>
+          <Text style={styles.buttonText}>Connect Library</Text>
+        </Pressable>
+
+        {phase && <Text style={styles.status}>{phase}</Text>}
+
+        {phase === "peerFound" && (
+          <View style={styles.pairingRow}>
+            <TextInput
+              style={styles.pairingInput}
+              value={pairingCode}
+              onChangeText={setPairingCode}
+              placeholder="Pairing code"
+              placeholderTextColor="#666"
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            <Pressable style={styles.button} onPress={handleSubmitCode}>
+              <Text style={styles.buttonText}>Submit</Text>
+            </Pressable>
+          </View>
+        )}
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: "#101214",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  content: {
+    alignItems: "center",
+    gap: 16,
+    padding: 32,
+  },
+  title: {
+    color: "#ffffff",
+    fontSize: 28,
+    fontWeight: "700",
+  },
+  subtitle: {
+    color: "#888",
+    fontSize: 16,
+  },
+  button: {
+    backgroundColor: "#2a6ef5",
+    borderRadius: 8,
+    paddingHorizontal: 24,
+    paddingVertical: 14,
+    marginTop: 16,
+  },
+  buttonText: {
+    color: "#ffffff",
+    fontSize: 16,
+    fontWeight: "600",
+  },
+  status: {
+    color: "#aaa",
+    fontSize: 14,
+    marginTop: 8,
+  },
+  pairingRow: {
+    flexDirection: "row",
+    gap: 12,
+    alignItems: "center",
+    marginTop: 12,
+  },
+  pairingInput: {
+    backgroundColor: "#1a1c1e",
+    borderColor: "#333",
+    borderRadius: 8,
+    borderWidth: 1,
+    color: "#fff",
+    fontSize: 16,
+    minHeight: 44,
+    paddingHorizontal: 12,
+    minWidth: 160,
+  },
+});
