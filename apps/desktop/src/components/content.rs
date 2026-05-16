@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, div, px, relative};
-use tape_app::{LibraryData, LibraryGroupBy, TrackSortAttribute};
+use tape_app::{AppCommand, LibraryData, LibraryGroupBy, TrackSortAttribute};
 
 use crate::icons::Icon;
 use crate::root::TapeRoot;
@@ -57,9 +57,7 @@ impl TapeRoot {
                                 })
                                 .child(group_by.label())
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Err(error) = this.app_shell.set_group_by(group_by) {
-                                        this.local_error = Some(error.message);
-                                    }
+                                    this.dispatch(AppCommand::SetGroupBy(group_by));
                                     cx.notify();
                                 }))
                         }),
@@ -90,9 +88,7 @@ impl TapeRoot {
                             cx.listener(|this, _, _, cx| {
                                 this.search_query.clear();
                                 this.search_draft.clear();
-                                if let Err(error) = this.app_shell.clear_search() {
-                                    this.local_error = Some(error.message);
-                                }
+                                this.dispatch(AppCommand::SetSearchQuery(String::new()));
                                 cx.notify();
                             }),
                         ))

@@ -2,8 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tape_catalog::{Catalog, CatalogConfig, CatalogService};
-use tape_core::tracklist::TrackListPosition;
-use tape_core::{AlbumId, ArtistId, DeviceId, NodeId, TagId, TrackId};
+use tape_core::{DeviceId, NodeId};
 use tape_playback::{AudioBackend, PlaybackEngine, PlaybackEvent, PlaybackService};
 use tape_replication::{
     BlobTransferService, ConnectionService, ReplicationService, RustBlobTransferService,
@@ -13,12 +12,12 @@ use tape_storage::{NativeTapeStorage, TapeStorage, TapeStorageConfig};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{broadcast, mpsc, watch};
 
-use crate::api::{AppCommand, AppSubscriptions};
+use crate::api::AppCommand;
 use crate::controllers::AppController;
 use crate::{
-    AlbumSortAttribute, AppError, AppViewModel, LibraryGroupBy, LibraryInfoViewModel,
-    LibraryViewModel, PlayerViewModel, ReplicationViewModel, SearchBarViewModel, StartupState,
-    StatusViewModel, TagsViewModel, TrackSortAttribute, TracklistViewModel,
+    AppError, AppMode, AppState, AppViewModel, HomeState, LibraryInfoViewModel, LibraryViewModel,
+    PlayerViewModel, ReplicationViewModel, SearchBarViewModel, SetupState, StatusViewModel,
+    TagsViewModel, TracklistViewModel, ViewNode,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,7 +78,8 @@ pub(crate) struct TapeAppInner {
     pub(crate) status_view: watch::Receiver<StatusViewModel>,
     pub(crate) replication_view: watch::Receiver<ReplicationViewModel>,
     pub(crate) library_info_view: watch::Receiver<LibraryInfoViewModel>,
-    pub(crate) startup_empty: bool,
+    pub(crate) home_view: watch::Receiver<AppViewModel>,
+    pub(crate) mode_view: watch::Receiver<AppMode>,
 }
 
 impl TapeApp {
@@ -108,11 +108,11 @@ impl TapeApp {
             Ok(storage) => storage,
             Err(error) => return Ok(Self::unavailable(config, runtime, error.to_string())),
         };
-        let Some(active_library) = native_storage.library() else {
-            return Ok(Self::empty(config, runtime, native_storage));
-        };
-        config.db_path = active_library.db_path;
-        config.library_name = active_library.label;
+        let startup_empty = native_storage.library().is_none();
+        if let Some(active_library) = native_storage.library() {
+            config.db_path = active_library.db_path;
+            config.library_name = active_library.label;
+        }
         config.files_path = native_storage.blob_root();
         config.artwork_cache_dir = native_storage.artwork_cache_dir();
         let storage: Arc<dyn TapeStorage> = Arc::new(native_storage);
@@ -166,6 +166,12 @@ impl TapeApp {
             watch::channel(ReplicationViewModel::default());
         let (library_info_view_tx, library_info_view_rx) =
             watch::channel(LibraryInfoViewModel::default());
+        let (home_view_tx, home_view_rx) = watch::channel(AppViewModel::default());
+        let (mode_view_tx, mode_view_rx) = watch::channel(if startup_empty {
+            AppMode::Setup
+        } else {
+            AppMode::Home
+        });
 
         let controller = match runtime.block_on(AppController::bootstrap(
             app_catalog,
@@ -187,6 +193,8 @@ impl TapeApp {
             status_view_tx,
             replication_view_tx,
             library_info_view_tx,
+            home_view_tx,
+            mode_view_tx,
             config.library_name.clone(),
         )) {
             Ok(controller) => controller,
@@ -210,43 +218,10 @@ impl TapeApp {
                 status_view: status_view_rx,
                 replication_view: replication_view_rx,
                 library_info_view: library_info_view_rx,
-                startup_empty: false,
+                home_view: home_view_rx,
+                mode_view: mode_view_rx,
             }),
         })
-    }
-
-    fn empty(config: TapeAppConfig, runtime: Runtime, native_storage: NativeTapeStorage) -> Self {
-        let (commands, _command_rx) = mpsc::unbounded_channel();
-        let (_, player_view_rx) = watch::channel(None);
-        let (_, library_view_rx) = watch::channel(LibraryViewModel::default());
-        let (_, tracklist_view_rx) = watch::channel(TracklistViewModel::default());
-        let (_, search_view_rx) = watch::channel(SearchBarViewModel::default());
-        let (_, tags_view_rx) = watch::channel(TagsViewModel::default());
-        let (_, status_view_rx) = watch::channel(StatusViewModel::default());
-        let (_, replication_view_rx) = watch::channel(ReplicationViewModel::default());
-        let (_, library_info_view_rx) = watch::channel(LibraryInfoViewModel {
-            library_name: config.library_name.clone(),
-            database_path: config.db_path.clone(),
-            files_path: native_storage.blob_root(),
-            ..LibraryInfoViewModel::default()
-        });
-
-        Self {
-            inner: Arc::new(TapeAppInner {
-                config,
-                _runtime: runtime,
-                commands,
-                player_view: player_view_rx,
-                library_view: library_view_rx,
-                tracklist_view: tracklist_view_rx,
-                search_view: search_view_rx,
-                tags_view: tags_view_rx,
-                status_view: status_view_rx,
-                replication_view: replication_view_rx,
-                library_info_view: library_info_view_rx,
-                startup_empty: true,
-            }),
-        }
     }
 
     fn unavailable(config: TapeAppConfig, runtime: Runtime, message: String) -> Self {
@@ -275,6 +250,8 @@ impl TapeApp {
             )),
             ..LibraryInfoViewModel::default()
         });
+        let (_, home_view_rx) = watch::channel(AppViewModel::default());
+        let (_, mode_view_rx) = watch::channel(AppMode::Error);
 
         Self {
             inner: Arc::new(TapeAppInner {
@@ -289,13 +266,10 @@ impl TapeApp {
                 status_view: status_view_rx,
                 replication_view: replication_view_rx,
                 library_info_view: library_info_view_rx,
-                startup_empty: true,
+                home_view: home_view_rx,
+                mode_view: mode_view_rx,
             }),
         }
-    }
-
-    pub fn summary(&self) -> &'static str {
-        "single-process shell embedding UI, player, catalog node and replication"
     }
 
     pub fn device_id(&self) -> &DeviceId {
@@ -310,284 +284,59 @@ impl TapeApp {
         &self.inner.config.files_path
     }
 
-    pub fn view(&self) -> StartupState {
-        if self.inner.startup_empty {
-            return StartupState::Empty;
-        }
+    pub fn mode(&self) -> ViewNode<AppMode> {
+        ViewNode::from_receiver(self.inner.mode_view.clone())
+    }
 
-        let mut library_info = self.library_info_view();
-        let replication = self.replication_view();
+    pub fn state(&self) -> AppState {
+        match self.inner.mode_view.borrow().clone() {
+            AppMode::Error => {
+                AppState::Error(ViewNode::from_receiver(self.inner.status_view.clone()))
+            }
+            AppMode::Setup => AppState::Setup(SetupState {
+                replication: ViewNode::from_receiver(self.inner.replication_view.clone()),
+                status: ViewNode::from_receiver(self.inner.status_view.clone()),
+            }),
+            AppMode::Home => AppState::Home(HomeState {
+                root: ViewNode {
+                    view: self.home_view(),
+                    updates: self.inner.home_view.clone(),
+                },
+                player: ViewNode::from_receiver(self.inner.player_view.clone()),
+                library: ViewNode::from_receiver(self.inner.library_view.clone()),
+                tracklist: ViewNode::from_receiver(self.inner.tracklist_view.clone()),
+                search: ViewNode::from_receiver(self.inner.search_view.clone()),
+                tags: ViewNode::from_receiver(self.inner.tags_view.clone()),
+                status: ViewNode::from_receiver(self.inner.status_view.clone()),
+                replication: ViewNode::from_receiver(self.inner.replication_view.clone()),
+                library_info: ViewNode::from_receiver(self.inner.library_info_view.clone()),
+            }),
+        }
+    }
+
+    fn home_view(&self) -> AppViewModel {
+        let replication = self.inner.replication_view.borrow().clone();
+        let mut library_info = self.inner.library_info_view.borrow().clone();
         library_info.last_error = self
-            .status_view()
+            .inner
+            .status_view
+            .borrow()
+            .clone()
             .last_error
             .or_else(|| replication.last_error.clone());
         library_info.replication = replication;
 
-        StartupState::Full(AppViewModel {
-            player: self.player_view(),
-            library: self.library_view(),
-            tracklist: self.tracklist_view(),
-            search: self.search_view(),
-            tags: self.tags_view(),
+        AppViewModel {
+            player: self.inner.player_view.borrow().clone(),
+            library: self.inner.library_view.borrow().clone(),
+            tracklist: self.inner.tracklist_view.borrow().clone(),
+            search: self.inner.search_view.borrow().clone(),
+            tags: self.inner.tags_view.borrow().clone(),
             library_info,
-        })
-    }
-
-    pub fn player_view(&self) -> Option<PlayerViewModel> {
-        self.inner.player_view.borrow().clone()
-    }
-
-    pub fn subscribe_player(&self) -> watch::Receiver<Option<PlayerViewModel>> {
-        self.inner.player_view.clone()
-    }
-
-    pub fn subscriptions(&self) -> AppSubscriptions {
-        AppSubscriptions {
-            player: self.subscribe_player(),
-            library: self.subscribe_library(),
-            tracklist: self.subscribe_tracklist(),
-            search: self.subscribe_search(),
-            tags: self.subscribe_tags(),
-            status: self.subscribe_status(),
-            replication: self.subscribe_replication(),
-            library_info: self.subscribe_library_info(),
         }
     }
 
-    pub fn library_view(&self) -> LibraryViewModel {
-        self.inner.library_view.borrow().clone()
-    }
-
-    pub fn subscribe_library(&self) -> watch::Receiver<LibraryViewModel> {
-        self.inner.library_view.clone()
-    }
-
-    pub fn tracklist_view(&self) -> TracklistViewModel {
-        self.inner.tracklist_view.borrow().clone()
-    }
-
-    pub fn subscribe_tracklist(&self) -> watch::Receiver<TracklistViewModel> {
-        self.inner.tracklist_view.clone()
-    }
-
-    pub fn search_view(&self) -> SearchBarViewModel {
-        self.inner.search_view.borrow().clone()
-    }
-
-    pub fn subscribe_search(&self) -> watch::Receiver<SearchBarViewModel> {
-        self.inner.search_view.clone()
-    }
-
-    pub fn tags_view(&self) -> TagsViewModel {
-        self.inner.tags_view.borrow().clone()
-    }
-
-    pub fn subscribe_tags(&self) -> watch::Receiver<TagsViewModel> {
-        self.inner.tags_view.clone()
-    }
-
-    pub fn status_view(&self) -> StatusViewModel {
-        self.inner.status_view.borrow().clone()
-    }
-
-    pub fn subscribe_status(&self) -> watch::Receiver<StatusViewModel> {
-        self.inner.status_view.clone()
-    }
-
-    pub fn replication_view(&self) -> ReplicationViewModel {
-        self.inner.replication_view.borrow().clone()
-    }
-
-    pub fn subscribe_replication(&self) -> watch::Receiver<ReplicationViewModel> {
-        self.inner.replication_view.clone()
-    }
-
-    pub fn library_info_view(&self) -> LibraryInfoViewModel {
-        self.inner.library_info_view.borrow().clone()
-    }
-
-    pub fn subscribe_library_info(&self) -> watch::Receiver<LibraryInfoViewModel> {
-        self.inner.library_info_view.clone()
-    }
-
-    pub fn set_search_query(&self, query: impl Into<String>) -> Result<(), AppError> {
-        self.send(AppCommand::SetSearchQuery(query.into()))
-    }
-
-    pub fn clear_search(&self) -> Result<(), AppError> {
-        self.send(AppCommand::SetSearchQuery(String::new()))
-    }
-
-    pub fn set_group_by(&self, group_by: LibraryGroupBy) -> Result<(), AppError> {
-        self.send(AppCommand::SetGroupBy(group_by))
-    }
-
-    pub fn set_library_track_visible_range(
-        &self,
-        start: usize,
-        end: usize,
-    ) -> Result<(), AppError> {
-        self.send(AppCommand::SetLibraryTrackVisibleRange { start, end })
-    }
-
-    pub fn toggle_sort(&self, attribute: TrackSortAttribute) -> Result<(), AppError> {
-        self.send(AppCommand::ToggleSort(attribute))
-    }
-
-    pub fn select_track(&self, track_id: impl Into<TrackId>) -> Result<(), AppError> {
-        self.send(AppCommand::SelectTrack(track_id.into()))
-    }
-
-    pub fn activate_track_from_view(
-        &self,
-        track_id: impl Into<TrackId>,
-        shuffling: bool,
-    ) -> Result<(), AppError> {
-        self.send(AppCommand::ActivateTrackFromView {
-            track_id: track_id.into(),
-            shuffling,
-        })
-    }
-
-    pub fn activate_tracklist_entry(&self, position: TrackListPosition) -> Result<(), AppError> {
-        self.send(AppCommand::ActivateTracklistEntry(position))
-    }
-
-    pub fn play_track(&self, track_id: impl Into<TrackId>) -> Result<(), AppError> {
-        self.send(AppCommand::PlayTrack(track_id.into()))
-    }
-
-    pub fn toggle_playback(&self) -> Result<(), AppError> {
-        self.send(AppCommand::TogglePlayback)
-    }
-
-    pub fn snap_tracklist_to_current(&self) -> Result<(), AppError> {
-        self.send(AppCommand::SnapTracklistToCurrent)
-    }
-
-    pub fn clear_tracklist(&self) -> Result<(), AppError> {
-        self.send(AppCommand::ClearTracklist)
-    }
-
-    pub fn previous_playback(&self) -> Result<(), AppError> {
-        self.send(AppCommand::Previous)
-    }
-
-    pub fn seek_playback(&self, position_ms: u64) -> Result<(), AppError> {
-        self.send(AppCommand::Seek(position_ms))
-    }
-
-    pub fn skip_playback(&self) -> Result<(), AppError> {
-        self.send(AppCommand::Skip)
-    }
-
-    pub fn restart_current_track(&self) -> Result<(), AppError> {
-        self.send(AppCommand::RestartCurrentTrack)
-    }
-
-    pub fn import_path(&self, path: std::path::PathBuf) -> Result<(), AppError> {
-        self.send(AppCommand::ImportPath(path))
-    }
-
-    pub fn refresh_library(&self) -> Result<(), AppError> {
-        self.send(AppCommand::RefreshLibrary)
-    }
-
-    pub fn start_library_discovery(&self) -> Result<(), AppError> {
-        self.send(AppCommand::StartLibraryDiscovery)
-    }
-
-    pub fn stop_library_discovery(&self) -> Result<(), AppError> {
-        self.send(AppCommand::StopLibraryDiscovery)
-    }
-
-    pub fn submit_pairing_code(&self, code: impl Into<String>) -> Result<(), AppError> {
-        self.send(AppCommand::SubmitPairingCode(code.into()))
-    }
-
-    pub fn start_pairing_server(&self) -> Result<(), AppError> {
-        self.send(AppCommand::StartPairingServer)
-    }
-
-    pub fn cancel_pairing_server(&self) -> Result<(), AppError> {
-        self.send(AppCommand::CancelPairingServer)
-    }
-
-    pub fn sync_library(&self) -> Result<(), AppError> {
-        self.send(AppCommand::SyncLibrary)
-    }
-
-    pub fn download_track(&self, track_id: impl Into<TrackId>) -> Result<(), AppError> {
-        self.send(AppCommand::DownloadTrack {
-            track_id: track_id.into(),
-        })
-    }
-
-    pub fn download_tracks(&self, track_ids: Vec<TrackId>) -> Result<(), AppError> {
-        self.send(AppCommand::DownloadTracks { track_ids })
-    }
-
-    pub fn toggle_track_tag(
-        &self,
-        track_id: impl Into<TrackId>,
-        tag_id: impl Into<TagId>,
-    ) -> Result<(), AppError> {
-        self.send(AppCommand::ToggleTrackTag {
-            track_id: track_id.into(),
-            tag_id: tag_id.into(),
-        })
-    }
-
-    pub fn create_tag(&self, name: impl Into<String>) -> Result<(), AppError> {
-        self.send(AppCommand::CreateTag {
-            name: name.into(),
-            track_id: None,
-        })
-    }
-
-    pub fn create_tag_for_track(
-        &self,
-        name: impl Into<String>,
-        track_id: impl Into<TrackId>,
-    ) -> Result<(), AppError> {
-        self.send(AppCommand::CreateTag {
-            name: name.into(),
-            track_id: Some(track_id.into()),
-        })
-    }
-
-    pub fn set_selected_tags(
-        &self,
-        tags: Option<std::collections::HashSet<TagId>>,
-    ) -> Result<(), AppError> {
-        self.send(AppCommand::SetSelectedTags(tags))
-    }
-
-    pub fn refresh_all_peer_statuses(&self) -> Result<(), AppError> {
-        self.send(AppCommand::RefreshAllPeerStatuses)
-    }
-
-    pub fn toggle_album_sort(&self, attribute: AlbumSortAttribute) -> Result<(), AppError> {
-        self.send(AppCommand::ToggleAlbumSort(attribute))
-    }
-
-    pub fn view_album(&self, album_id: impl Into<AlbumId>) -> Result<(), AppError> {
-        self.send(AppCommand::ViewAlbum(album_id.into()))
-    }
-
-    pub fn back_from_album(&self) -> Result<(), AppError> {
-        self.send(AppCommand::BackFromAlbum)
-    }
-
-    pub fn view_artist(&self, artist_id: impl Into<ArtistId>) -> Result<(), AppError> {
-        self.send(AppCommand::ViewArtist(artist_id.into()))
-    }
-
-    pub fn back_from_artist(&self) -> Result<(), AppError> {
-        self.send(AppCommand::BackFromArtist)
-    }
-
-    fn send(&self, command: AppCommand) -> Result<(), AppError> {
+    pub fn dispatch(&self, command: AppCommand) -> Result<(), AppError> {
         self.inner
             .commands
             .send(command)

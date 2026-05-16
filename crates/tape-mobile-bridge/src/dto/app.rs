@@ -1,15 +1,19 @@
 use serde::{Deserialize, Serialize};
-use tape_app::{AppViewModel, StartupState};
+use tape_app::{AppState, AppViewModel};
 
 use crate::{
     MobileBridgeResult,
-    dto::{LibraryInfoDto, LibraryViewDto, PlayerDto, SearchBarDto, TagsDto, TracklistDto},
+    dto::{
+        LibraryInfoDto, LibraryViewDto, PlayerDto, ReplicationViewDto, SearchBarDto, TagsDto,
+        TracklistDto,
+    },
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "state", content = "app")]
 pub enum StartupStateDto {
     Empty,
+    Setup(ReplicationViewDto),
     Full(AppDto),
 }
 
@@ -24,13 +28,17 @@ pub struct AppDto {
     pub library_info: LibraryInfoDto,
 }
 
-impl TryFrom<StartupState> for StartupStateDto {
+impl TryFrom<AppState> for StartupStateDto {
     type Error = crate::MobileBridgeError;
 
-    fn try_from(value: StartupState) -> MobileBridgeResult<Self> {
+    fn try_from(value: AppState) -> MobileBridgeResult<Self> {
         match value {
-            StartupState::Empty => Ok(Self::Empty),
-            StartupState::Full(value) => Ok(Self::Full(value.try_into()?)),
+            AppState::Error(status) => {
+                let _ = status;
+                Ok(Self::Empty)
+            }
+            AppState::Setup(setup) => Ok(Self::Setup(setup.replication.view.try_into()?)),
+            AppState::Home(home) => Ok(Self::Full(home.root.view.try_into()?)),
         }
     }
 }

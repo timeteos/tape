@@ -26,8 +26,8 @@ use tokio::time::MissedTickBehavior;
 
 use crate::api::AppCommand;
 use crate::{
-    AppError, LibraryInfoViewModel, LibraryViewModel, PlayerViewModel, ReplicationViewModel,
-    SearchBarViewModel, StatusViewModel, TagsViewModel, TracklistViewModel,
+    AppError, AppMode, AppViewModel, LibraryInfoViewModel, LibraryViewModel, PlayerViewModel,
+    ReplicationViewModel, SearchBarViewModel, StatusViewModel, TagsViewModel, TracklistViewModel,
 };
 
 pub(crate) use crate::DirtyView;
@@ -62,6 +62,8 @@ pub(crate) struct AppController {
     pub(crate) status_view: watch::Sender<StatusViewModel>,
     pub(crate) replication_view: watch::Sender<ReplicationViewModel>,
     pub(crate) library_info_view: watch::Sender<LibraryInfoViewModel>,
+    pub(crate) home_view: watch::Sender<AppViewModel>,
+    pub(crate) mode_view: watch::Sender<AppMode>,
     pub(crate) library_name: String,
     pub(crate) state: ProjectionState,
     pub(crate) last_player_view: Option<PlayerViewModel>,
@@ -72,6 +74,7 @@ pub(crate) struct AppController {
     pub(crate) last_status_view: StatusViewModel,
     pub(crate) last_replication_view: ReplicationViewModel,
     pub(crate) last_library_info_view: LibraryInfoViewModel,
+    pub(crate) last_home_view: AppViewModel,
     pub(crate) library_discovery_task: Option<JoinHandle<()>>,
     pub(crate) _replication_server: ReplicationServerHandle,
 }
@@ -110,6 +113,8 @@ impl AppController {
         status_view: watch::Sender<StatusViewModel>,
         replication_view: watch::Sender<ReplicationViewModel>,
         library_info_view: watch::Sender<LibraryInfoViewModel>,
+        home_view: watch::Sender<AppViewModel>,
+        mode_view: watch::Sender<AppMode>,
         library_name: String,
     ) -> Result<Self, AppError> {
         let (replication_events_tx, replication_events) = mpsc::unbounded_channel();
@@ -153,6 +158,8 @@ impl AppController {
             status_view,
             replication_view,
             library_info_view,
+            home_view,
+            mode_view,
             library_name,
             state: ProjectionState::new(),
             last_player_view: None,
@@ -163,6 +170,7 @@ impl AppController {
             last_status_view: StatusViewModel::default(),
             last_replication_view: ReplicationViewModel::default(),
             last_library_info_view: LibraryInfoViewModel::default(),
+            last_home_view: AppViewModel::default(),
             library_discovery_task: None,
             _replication_server: replication_server,
         };

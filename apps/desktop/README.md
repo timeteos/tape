@@ -1,10 +1,10 @@
-# tape-ui
+# apps/desktop
 
 ## But
 
-Adapter la couche applicative vers une interface utilisateur réelle.
+Adapter la couche applicative vers une interface utilisateur desktop réelle.
 
-La UI desktop actuelle repose maintenant sur `GPUI`, conformément au découpage visé dans le README et la roadmap.
+La UI desktop actuelle repose maintenant sur `GPUI`, conformément au découpage visé dans le README et la roadmap. Le package contient aussi le petit bootstrap binaire qui instancie `TapeApp`.
 
 Le repo d'inspiration montre qu'une UI de lecteur de musique finit vite avec beaucoup de surface :
 - bibliothèque ;
@@ -16,7 +16,7 @@ Le repo d'inspiration montre qu'une UI de lecteur de musique finit vite avec bea
 - command palette ;
 - écrans de debug.
 
-Le rôle de `tape-ui` n'est pas d'inventer le métier, mais d'organiser ces surfaces.
+Le rôle de l'adaptateur desktop n'est pas d'inventer le métier, mais d'organiser ces surfaces.
 
 ## Possède
 
@@ -33,6 +33,10 @@ Le rôle de `tape-ui` n'est pas d'inventer le métier, mais d'organiser ces surf
 
 Interface actuelle concrète :
 - `run(app)`
+
+Lancement depuis la racine :
+- `cargo run tape`
+- `cargo run tape --device_id desktop --db ./catalog.db`
 
 ## Dépendances
 
@@ -64,7 +68,7 @@ Inspirations concrètes retenues du repo observé :
 - le clic sur le nom de bibliothèque ouvre un modal d'information avec rôle main-node, taille locale, chemins DB/fichiers et génération de code pour ajouter un device ;
 - elle affiche un écran de démarrage dédié quand la bibliothèque est vide, avec les entrées `import music` et `connect to an existing library` ;
 - le modal `connect to an existing library` lit maintenant les états de scan, pairing, sync et échec depuis `ReplicationViewModel` ;
-- la clé de pairing tapée reste locale à la UI, mais sa validation et sa soumission passent par `TapeApp::submit_pairing_code` ;
+- la clé de pairing tapée reste locale à la UI, mais sa validation et sa soumission passent par `TapeApp::dispatch(AppCommand::SubmitPairingCode(...))` ;
 - elle lance la lecture au clic avec une logique de tracklist dérivée de la vue courante ;
 - si une tracklist existe déjà, le clic change le morceau courant sans la réécrire ;
 - le panneau tracklist ne reçoit qu'une fenêtre limitée de cette file ;

@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, div};
-use tape_app::TracklistEntryKind;
+use tape_app::{AppCommand, TracklistEntryKind};
 
 use crate::root::TapeRoot;
 use crate::theme::theme;
@@ -55,11 +55,7 @@ impl TapeRoot {
                                             "[tape-ui] tag select all sending selected_tags={:?}",
                                             all.iter().map(|t| t.0.clone()).collect::<Vec<_>>(),
                                         );
-                                        if let Err(error) =
-                                            this.app_shell.set_selected_tags(Some(all))
-                                        {
-                                            this.local_error = Some(error.message);
-                                        }
+                                        this.dispatch(AppCommand::SetSelectedTags(Some(all)));
                                         cx.notify();
                                     }),
                                 ))
@@ -69,12 +65,7 @@ impl TapeRoot {
                                     false,
                                     cx.listener(|this, _, _, cx| {
                                         eprintln!("[tape-ui] tag reset sending selected_tags=[]");
-                                        if let Err(error) = this
-                                            .app_shell
-                                            .set_selected_tags(None)
-                                        {
-                                            this.local_error = Some(error.message);
-                                        }
+                                        this.dispatch(AppCommand::SetSelectedTags(None));
                                         cx.notify();
                                     }),
                                 )),
@@ -167,12 +158,9 @@ impl TapeRoot {
                                                         is_selected,
                                                         new_selection.as_ref().map(|s| s.iter().map(|t| t.0.clone()).collect::<Vec<_>>()),
                                                     );
-                                                    if let Err(error) = this
-                                                        .app_shell
-                                                        .set_selected_tags(new_selection)
-                                                    {
-                                                        this.local_error = Some(error.message);
-                                                    }
+                                                    this.dispatch(AppCommand::SetSelectedTags(
+                                                        new_selection,
+                                                    ));
                                                     cx.notify();
                                                 },
                                             )),
@@ -236,11 +224,7 @@ impl TapeRoot {
                                         selected_count,
                                         new_selection.as_ref().map(|s| s.iter().map(|t| t.0.clone()).collect::<Vec<_>>()),
                                     );
-                                    if let Err(error) =
-                                        this.app_shell.set_selected_tags(new_selection)
-                                    {
-                                        this.local_error = Some(error.message);
-                                    }
+                                    this.dispatch(AppCommand::SetSelectedTags(new_selection));
                                     cx.notify();
                                 }))
                         }),
@@ -391,12 +375,9 @@ impl TapeRoot {
                                         )
                                         .when_some(position, |this, position| {
                                             this.on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Err(error) = this
-                                                    .app_shell
-                                                    .activate_tracklist_entry(position)
-                                                {
-                                                    this.local_error = Some(error.message);
-                                                }
+                                                this.dispatch(AppCommand::ActivateTracklistEntry(
+                                                    position,
+                                                ));
                                                 cx.notify();
                                             }))
                                         })

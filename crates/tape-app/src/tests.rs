@@ -130,6 +130,8 @@ impl TestControllerHarness {
             watch::channel(ReplicationViewModel::default());
         let (library_info_view_tx, library_info_view_rx) =
             watch::channel(LibraryInfoViewModel::default());
+        let (home_view_tx, _home_view_rx) = watch::channel(AppViewModel::default());
+        let (mode_view_tx, _mode_view_rx) = watch::channel(AppMode::Home);
 
         let controller = runtime
             .block_on(AppController::bootstrap(
@@ -152,6 +154,8 @@ impl TestControllerHarness {
                 status_view_tx,
                 replication_view_tx,
                 library_info_view_tx,
+                home_view_tx,
+                mode_view_tx,
                 "Test Library".to_owned(),
             ))
             .unwrap();
@@ -1521,6 +1525,19 @@ fn tape_app_view_composes_current_surface_snapshots() {
     let _ = status_tx.send(status.clone());
     let _ = replication_tx.send(replication.clone());
     let _ = library_info_tx.send(library_info.clone());
+    let mut expected_library_info = library_info.clone();
+    expected_library_info.last_error = status.last_error.clone();
+    expected_library_info.replication = replication.clone();
+    let home = AppViewModel {
+        player: player.clone(),
+        library: library.clone(),
+        tracklist: tracklist.clone(),
+        search: search.clone(),
+        tags: tags.clone(),
+        library_info: expected_library_info.clone(),
+    };
+    let (_, home_rx) = watch::channel(home.clone());
+    let (_, mode_rx) = watch::channel(AppMode::Home);
 
     let app = TapeApp {
         inner: Arc::new(TapeAppInner {
@@ -1535,16 +1552,15 @@ fn tape_app_view_composes_current_surface_snapshots() {
             status_view: status_rx,
             replication_view: replication_rx,
             library_info_view: library_info_rx,
-            startup_empty: false,
+            home_view: home_rx,
+            mode_view: mode_rx,
         }),
     };
 
-    let crate::StartupState::Full(view) = app.view() else {
+    let crate::AppState::Home(view) = app.state() else {
         panic!("expected full app view");
     };
-    let mut expected_library_info = library_info.clone();
-    expected_library_info.last_error = status.last_error.clone();
-    expected_library_info.replication = replication.clone();
+    let view = view.root.view;
 
     assert_eq!(view.player, player);
     assert_eq!(view.library, library);
@@ -1560,7 +1576,11 @@ fn tape_app_starts_empty_when_device_has_no_configured_library() {
     let config = TapeAppConfig::new("test-device", tempdir.path().join("library.db"));
     let app = TapeApp::open_with_audio_backend(config, DummyAudioBackend::default()).unwrap();
 
-    assert_eq!(app.view(), StartupState::Empty);
+    let view = app.state();
+    match view {
+        AppState::Setup(_) => {} // expected
+        _ => panic!("expected Setup"),
+    }
 }
 
 #[test]

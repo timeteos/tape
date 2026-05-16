@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, div, px};
-use tape_app::AllowConnectPhase;
+use tape_app::{AllowConnectPhase, AppCommand};
 
 use crate::root::TapeRoot;
 use crate::theme::theme;
@@ -26,17 +26,13 @@ impl TapeRoot {
 
     pub(crate) fn close_library_info_modal(&mut self) {
         if self.is_library_info_modal_open {
-            if let Err(error) = self.app_shell.cancel_pairing_server() {
-                self.local_error = Some(error.message);
-            }
+            self.dispatch(AppCommand::CancelPairingServer);
         }
         self.is_library_info_modal_open = false;
     }
 
     pub(crate) fn start_add_device_pairing(&mut self) {
-        if let Err(error) = self.app_shell.start_pairing_server() {
-            self.local_error = Some(error.message);
-        }
+        self.dispatch(AppCommand::StartPairingServer);
     }
 
     pub(crate) fn render_settings_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {

@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, ObjectFit, div, img, px};
-use tape_app::{AlbumData, AlbumSortAttribute, LibraryData};
+use tape_app::{AlbumData, AlbumSortAttribute, AppCommand, LibraryData};
 
 use crate::components::uniform_grid::uniform_grid;
 use crate::root::TapeRoot;
@@ -52,9 +52,7 @@ impl TapeRoot {
                             .cursor_pointer()
                             .child(format!("{}{}", attribute.label(), suffix))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Err(error) = this.app_shell.toggle_album_sort(attribute) {
-                                    this.local_error = Some(error.message);
-                                }
+                                this.dispatch(AppCommand::ToggleAlbumSort(attribute));
                                 cx.notify();
                             }))
                     }),
@@ -215,10 +213,7 @@ impl TapeRoot {
                                 entity.update(cx, |this, cx| {
                                     match album_id.clone() {
                                         Some(album_id) => {
-                                            if let Err(error) = this.app_shell.view_album(album_id)
-                                            {
-                                                this.local_error = Some(error.message);
-                                            }
+                                            this.dispatch(AppCommand::ViewAlbum(album_id));
                                         }
                                         None => {
                                             this.local_error = Some(

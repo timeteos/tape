@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, ObjectFit, div, img, px};
-use tape_app::LibraryData;
+use tape_app::{AppCommand, LibraryData};
 
 use crate::root::TapeRoot;
 use crate::theme::theme;
@@ -27,9 +27,7 @@ impl TapeRoot {
             .hover(|style| style.text_color(theme().text_primary))
             .child("← Albums")
             .on_click(cx.listener(|this, _, _, cx| {
-                if let Err(error) = this.app_shell.back_from_album() {
-                    this.local_error = Some(error.message);
-                }
+                this.dispatch(AppCommand::BackFromAlbum);
                 cx.notify();
             }));
 

@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, div, px};
-use tape_app::LibraryData;
+use tape_app::{AppCommand, LibraryData};
 
 use crate::root::TapeRoot;
 use crate::theme::theme;
@@ -87,11 +87,7 @@ impl TapeRoot {
                                             .child(format!("{album_label} · {track_label}")),
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Err(error) =
-                                            this.app_shell.view_artist(artist_id.clone())
-                                        {
-                                            this.local_error = Some(error.message);
-                                        }
+                                        this.dispatch(AppCommand::ViewArtist(artist_id.clone()));
                                         cx.notify();
                                     }))
                             })),

@@ -5,8 +5,8 @@ use tape_core::tracklist::TrackList;
 use tape_core::{AlbumId, TrackId};
 
 use crate::{
-    AlbumData, AlbumDetailViewModel, AlbumViewModel, ArtistAlbumViewModel, ArtistData,
-    ArtistDetailViewModel, ArtistSectionViewModel, LibraryData, LibraryGroupBy,
+    AlbumData, AlbumDetailViewModel, AlbumViewModel, AppViewModel, ArtistAlbumViewModel,
+    ArtistData, ArtistDetailViewModel, ArtistSectionViewModel, LibraryData, LibraryGroupBy,
     LibraryInfoViewModel, LibraryViewModel, PlayerViewModel, SearchBarViewModel, StatusViewModel,
     TagsViewModel, TrackData, TrackRowViewModel, TracklistViewModel, View,
 };
@@ -100,6 +100,33 @@ impl AppController {
                 self.last_library_info_view = library_info_view.clone();
                 let _ = self.library_info_view.send(library_info_view);
             }
+        }
+
+        if dirty == DirtyView::all() {
+            let home_view = self.build_home_view_model();
+            if home_view != self.last_home_view {
+                self.last_home_view = home_view.clone();
+                let _ = self.home_view.send(home_view);
+            }
+        }
+    }
+
+    pub(crate) fn build_home_view_model(&self) -> AppViewModel {
+        let mut library_info = self.last_library_info_view.clone();
+        library_info.last_error = self
+            .last_status_view
+            .last_error
+            .clone()
+            .or_else(|| self.last_replication_view.last_error.clone());
+        library_info.replication = self.last_replication_view.clone();
+
+        AppViewModel {
+            player: self.last_player_view.clone(),
+            library: self.last_library_view.clone(),
+            tracklist: self.last_tracklist_view.clone(),
+            search: self.last_search_view.clone(),
+            tags: self.last_tags_view.clone(),
+            library_info,
         }
     }
 

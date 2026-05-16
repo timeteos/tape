@@ -23,8 +23,8 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 - la crate ouvre maintenant le catalogue local `libsql` ;
 - elle construit maintenant les services concrets dans `src/app.rs` à partir des traits exposés par
   les crates de sous-système (`tape-playback`, `tape-catalog`, `tape-replication`) ;
-- elle publie maintenant des view models séparés par surface (`player`, `library`, `library_info`, `tracklist`, `search`, `tags`, `status`, `replication`) ;
-- le snapshot racine `AppViewModel` n'est plus le transport par défaut ; il n'existe plus que comme composition à la demande via `TapeApp::view` ;
+- elle publie maintenant un arbre d'état typé par mode (`Error`, `Setup`, `Home`) ; chaque surface active expose un `ViewNode<T>` avec snapshot courant et subscription dédiée ;
+- le snapshot racine `AppViewModel` n'est plus le transport par défaut ; les composants consomment les `ViewNode` de leur mode via `TapeApp::state` et le changement global de mode via `TapeApp::mode` ;
 - `src/lib.rs` est maintenant un simple point d'entrée qui ré-exporte l'API publique ;
 - le wiring shell / contrôleur / helpers est maintenant réparti en modules dédiés ;
 - elle transforme les modèles métier en view models dédiés pour la liste et la barre player ;
@@ -43,8 +43,8 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 - le téléchargement de pistes et d'albums est câblé via `download_track` / `download_tracks` : l'app exprime seulement les `TrackId`, et `tape-replication` choisit le pair source, vérifie sa disponibilité, marque les blobs `Downloading`, puis exécute le transfert ;
 - les tags sont projetés dans `TagsViewModel`, chaque `TrackRowViewModel` porte ses `TagId`, et les commandes de création / ajout / retrait de tag sur une piste sont câblées ;
 - elle déclenche un téléchargement en arrière-plan des pochettes d'album manquantes depuis le main node quand un pair disponible est connu ;
-- l'état de connexion/pairing vit dans `ReplicationViewModel`, pas dans `LibraryViewModel` ni dans `tape-ui` ;
-- elle continue de sonder player et catalogue en arrière-plan, mais ce polling a quitté `tape-ui` ;
+- l'état de connexion/pairing vit dans `ReplicationViewModel`, pas dans `LibraryViewModel` ni dans la UI desktop ;
+- elle continue de sonder player et catalogue en arrière-plan, mais ce polling a quitté la UI desktop ;
 - le suivi de position player est actuellement rafraîchi toutes les `500ms`.
 
 ## Interfaces publiques
@@ -56,63 +56,17 @@ Interface actuelle concrète :
 - `TapeAppConfig`
 - `TapeApp::open(config)`
 - `TapeApp::open_with_audio_backend(config, backend)`
-- `TapeApp::view`
-- `TapeApp::summary`
+- `TapeApp::state`
+- `TapeApp::mode`
+- `TapeApp::dispatch(command)`
 - `TapeApp::device_id`
 - `TapeApp::db_path`
 - `TapeApp::files_path`
-- `TapeApp::player_view`
-- `TapeApp::library_view`
-- `TapeApp::tracklist_view`
-- `TapeApp::search_view`
-- `TapeApp::tags_view`
-- `TapeApp::status_view`
-- `TapeApp::replication_view`
-- `TapeApp::library_info_view`
-- `TapeApp::subscribe_player`
-- `TapeApp::subscribe_library`
-- `TapeApp::subscribe_tracklist`
-- `TapeApp::subscribe_search`
-- `TapeApp::subscribe_tags`
-- `TapeApp::subscribe_status`
-- `TapeApp::subscribe_replication`
-- `TapeApp::subscribe_library_info`
-- `TapeApp::set_search_query`
-- `TapeApp::clear_search`
-- `TapeApp::set_group_by`
-- `TapeApp::toggle_sort`
-- `TapeApp::toggle_album_sort`
-- `TapeApp::view_album`
-- `TapeApp::back_from_album`
-- `TapeApp::view_artist`
-- `TapeApp::back_from_artist`
-- `TapeApp::select_track`
-- `TapeApp::activate_track_from_view`
-- `TapeApp::activate_tracklist_entry`
-- `TapeApp::play_track`
-- `TapeApp::toggle_playback`
-- `TapeApp::snap_tracklist_to_current`
-- `TapeApp::clear_tracklist`
-- `TapeApp::previous_playback`
-- `TapeApp::seek_playback`
-- `TapeApp::skip_playback`
-- `TapeApp::restart_current_track`
-- `TapeApp::refresh_library`
-- `TapeApp::start_library_discovery`
-- `TapeApp::stop_library_discovery`
-- `TapeApp::submit_pairing_code`
-- `TapeApp::start_pairing_server`
-- `TapeApp::cancel_pairing_server`
-- `TapeApp::sync_library`
-- `TapeApp::download_track`
-- `TapeApp::download_tracks`
-- `TapeApp::toggle_track_tag`
-- `TapeApp::create_tag`
-- `TapeApp::create_tag_for_track`
-- `TapeApp::refresh_all_peer_statuses`
-- `TapeApp::import_path`
+- `AppCommand`
+- `AppState`
+- `AppMode`
+- `ViewNode`
 - `AppViewModel`
-- `StartupState`
 - `LibraryViewModel`
 - `LibraryData`
 - `TrackRowViewModel`
@@ -144,7 +98,7 @@ Découpage interne visé :
 
 Découpage interne actuel :
 - `src/lib.rs` : point d'entrée et ré-exports publics ;
-- `src/app.rs` : API publique synchrone utilisée par `tape-ui` ;
+- `src/app.rs` : API publique synchrone utilisée par les adaptateurs UI ;
 - `src/error.rs` : erreur applicative unifiée ;
 - `src/library.rs` : types de requête / tri / groupement pour la bibliothèque ;
 - `src/view_models/` : un fichier par view model publié ;
@@ -160,7 +114,7 @@ Découpage interne actuel :
 
 Le repo d'inspiration suggère que cette crate portera probablement aussi :
 - les bridges entre modèles UI et services internes ;
-- les adaptateurs d'intégration OS qui ne doivent pas vivre dans `tape-ui` ;
+- les adaptateurs d'intégration OS qui ne doivent pas vivre dans la UI concrète ;
 - le wiring des watchers locaux et du moteur de réplication.
 
 ## Démarrage par plateforme
@@ -169,10 +123,10 @@ Le repo d'inspiration suggère que cette crate portera probablement aussi :
 sous-système vivent dans leurs crates respectives, et `src/app.rs` assemble les implémentations
 concrètes.
 
-Sur desktop Ubuntu, `apps/tape/src/main.rs` :
+Sur desktop Ubuntu, `apps/desktop/src/main.rs` :
 - calcule le chemin de base du catalogue ;
 - appelle `TapeApp::open` ;
-- démarre ensuite `tape-ui`.
+- démarre ensuite l'adaptateur UI desktop.
 
 Sur Android, `apps/mobile/modules/tape-mobile-bridge` :
 - résout les chemins app-private côté Kotlin ;

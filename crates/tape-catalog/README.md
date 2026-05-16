@@ -81,6 +81,22 @@ Il ne doit pas absorber :
 - Préparer les hooks nécessaires à l'enrichissement automatique sans écraser silencieusement les éditions manuelles.
 - Exposer l'état utile aux autres couches pour remplacer progressivement les conventions temporaires du CLI, notamment autour du téléchargement et du suivi de réplication.
 - Garder séparés le modèle synchronisé et les préoccupations locales de wakeup/transport : le catalogue doit savoir quoi synchroniser, pas comment réveiller un pair.
+- switch to Turso, and use a Materialized View for usual requests (tracks for instance)
+```sql
+CREATE MATERIALIZED VIEW track_listing AS
+SELECT
+    t.id AS track_id,
+    t.name AS track_name,
+
+    t.album_id,
+    al.name AS album_name,
+
+    t.artist_id,
+    ar.name AS artist_name
+FROM track t
+JOIN album al ON al.id = t.album_id
+JOIN artist ar ON ar.id = t.artist_id;
+```
 
 ## Ne doit pas faire
 

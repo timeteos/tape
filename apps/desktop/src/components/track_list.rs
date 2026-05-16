@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, MouseButton, MouseDownEvent, ScrollWheelEvent, div, px, relative};
-use tape_app::{LibraryData, TrackData, TrackRowViewModel};
+use tape_app::{AppCommand, LibraryData, TrackData, TrackRowViewModel};
 use tape_core::TagId;
 
 use crate::components::scrollbar::render_scrollbar;
@@ -275,12 +275,10 @@ impl TapeRoot {
                     "[tape-ui] track tag menu item click track_id={} tag_id={} checked_before={}",
                     track_id.0, tag_id.0, checked
                 );
-                if let Err(error) = this
-                    .app_shell
-                    .toggle_track_tag(track_id.clone(), tag_id.clone())
-                {
-                    this.local_error = Some(error.message);
-                }
+                this.dispatch(AppCommand::ToggleTrackTag {
+                    track_id: track_id.clone(),
+                    tag_id: tag_id.clone(),
+                });
                 cx.notify();
             }))
             .into_any_element()
@@ -377,12 +375,10 @@ impl TapeRoot {
                                     covered
                                 );
                                 this.last_library_track_request = Some(range.clone());
-                                if let Err(error) = this
-                                    .app_shell
-                                    .set_library_track_visible_range(range.start, range.end)
-                                {
-                                    this.local_error = Some(error.message);
-                                }
+                                this.dispatch(AppCommand::SetLibraryTrackVisibleRange {
+                                    start: range.start,
+                                    end: range.end,
+                                });
                             });
                         }),
                     )

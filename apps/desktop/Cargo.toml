@@ -3,9 +3,19 @@ name = "tape"
 edition.workspace = true
 version.workspace = true
 
+[lib]
+name = "tape_ui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tape"
+path = "src/main.rs"
+
 [dependencies]
 clap.workspace = true
 directories.workspace = true
+gpui.workspace = true
+smallvec = "1"
 tape-app = { path = "../../crates/tape-app" }
+tape-core = { path = "../../crates/tape-core" }
 tape-playback = { path = "../../crates/tape-playback" }
-tape-ui = { path = "../../crates/tape-ui" }

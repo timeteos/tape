@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{Context, KeyDownEvent, PathPromptOptions, div, px, svg};
 
-use tape_app::ConnectLibraryPhase;
+use tape_app::{AppCommand, ConnectLibraryPhase};
 
 use crate::icons::Icon;
 use crate::root::{ImportState, LibrarySetupModal, TapeRoot};
@@ -20,9 +20,7 @@ impl TapeRoot {
 
     pub(crate) fn close_library_setup_modal(&mut self) {
         if self.library_setup_modal == Some(LibrarySetupModal::ConnectLibrary) {
-            if let Err(error) = self.app_shell.stop_library_discovery() {
-                self.local_error = Some(error.message);
-            }
+            self.dispatch(AppCommand::StopLibraryDiscovery);
         }
         self.library_setup_modal = None;
         self.connect_library_key.clear();
@@ -31,18 +29,13 @@ impl TapeRoot {
 
     pub(crate) fn start_connect_library_scan(&mut self) {
         self.connect_library_key.clear();
-        if let Err(error) = self.app_shell.start_library_discovery() {
-            self.local_error = Some(error.message);
-        }
+        self.dispatch(AppCommand::StartLibraryDiscovery);
     }
 
     pub(crate) fn submit_connect_library_key(&mut self) {
-        if let Err(error) = self
-            .app_shell
-            .submit_pairing_code(self.connect_library_key.clone())
-        {
-            self.local_error = Some(error.message);
-        }
+        self.dispatch(AppCommand::SubmitPairingCode(
+            self.connect_library_key.clone(),
+        ));
     }
 
     pub(crate) fn handle_connect_library_key_down(&mut self, event: &KeyDownEvent) -> bool {
@@ -323,12 +316,7 @@ impl TapeRoot {
                                     };
                                     cx.notify();
                                     let path = import_path.clone();
-                                    if let Err(error) = this.app_shell.import_path(path) {
-                                        this.local_error = Some(error.message);
-                                        this.import_state = ImportState::Idle;
-                                        cx.notify();
-                                        return;
-                                    }
+                                    this.dispatch(AppCommand::ImportPath(path));
                                     // The import runs asynchronously on the app controller.
                                     // The library subscription handler in root.rs will
                                     // detect the Importing state and auto-close the modal

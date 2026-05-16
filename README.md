@@ -53,8 +53,8 @@ Le projet est organisé en workspace Rust.
 tape/
   Cargo.toml
   apps/
-    tape/
-    tape-catalog-cli/
+    desktop/
+    mobile/
   crates/
     tape-app/
     tape-catalog/
@@ -63,7 +63,7 @@ tape/
     tape-playback/
     tape-protocol/
     tape-replication/
-    tape-ui/
+    tape-storage/
 ```
 
 On a fresh install, to build it I need (on latest ubuntu) :
@@ -73,16 +73,14 @@ and even though I don't really target X11 I have to
 - apt-get install libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
 
 
-### `apps/tape`
+### `apps/desktop`
 
-Le binaire final par appareil.
+Le binaire desktop final.
 
 Il embarque :
-- la UI ;
-- le player ;
-- le catalog node ;
-- la réplication réseau ;
-- le stockage local.
+- l'adaptateur UI `GPUI` ;
+- le bootstrap desktop ;
+- une instance de `TapeApp`.
 
 Il n'y a pas de communication HTTP locale entre ces composants. Ils vivent dans un même process et communiquent par appels directs et flux d'événements internes.
 
@@ -90,7 +88,8 @@ Il n'y a pas de communication HTTP locale entre ces composants. Ils vivent dans 
 - le binaire ouvre maintenant une vraie fenêtre native ;
 - il utilise maintenant `GPUI` comme toolkit de rendu ;
 - il sait ouvrir la base locale, importer des fichiers, lister les morceaux par pistes/albums/artistes, rechercher, afficher une tracklist applicative et piloter le player réel ;
-- il expose le setup initial d'un nouvel appareil par découverte mDNS, pairing court et transfert direct du fichier `.db` du main node.
+- il expose le setup initial d'un nouvel appareil par découverte mDNS, pairing court et transfert direct du fichier `.db` du main node ;
+- il peut être lancé depuis la racine avec `cargo run tape`, ou avec des flags comme `cargo run tape --device_id desktop --db ./catalog.db`.
 
 ### `tape-app`
 
@@ -191,9 +190,9 @@ Pour Tape, cela veut dire que `tape-playback` devra probablement être découpé
 - un backend `dummy` existe aussi pour les tests et les environnements sans sortie audio ;
 - l'étape suivante consistera à raffiner le moteur audio sans casser cette frontière.
 
-### `tape-ui`
+### UI desktop
 
-La UI desktop sur `GPUI`.
+La UI desktop sur `GPUI`, rangée dans `apps/desktop`.
 
 État actuel :
 - elle affiche les vues pistes, albums, détail album, artistes et détail artiste ;
@@ -231,7 +230,7 @@ Le protocole actuel est volontairement simple. À terme, la couche devra probabl
 - Ajouter une vraie file de transferts de blobs : priorités, reprise après interruption, limite de bande passante, état détaillé par téléchargement.
 - Ajouter des tests réseau déterministes avec `turmoil` pour couvrir partitions, reconnexions, doublons et réordonnancement.
 - Découper davantage le player actuel en couches plus nettes : décodage média, pipeline audio, devices de sortie, contrôleurs système, queue et session.
-- Implémenter l'interaction tags dans `tape-app` et `tape-ui` : liste des tags, sélection de filtres, création/renommage, ajout/retrait sur piste, puis intégration à la dérivation de tracklist.
+- Implémenter l'interaction tags dans `tape-app` et la UI desktop : liste des tags, sélection de filtres, création/renommage, ajout/retrait sur piste, puis intégration à la dérivation de tracklist.
 - Évaluer explicitement les crates externes suivantes pour les prochaines phases :
   - décodage audio et backend plus fin : `symphonia`
   - sortie audio bas niveau si `rodio` devient trop limitant : `cpal`
@@ -266,7 +265,7 @@ Le protocole actuel est volontairement simple. À terme, la couche devra probabl
 - Rendre les noms de bibliothèque et d'appareil éditables.
 - Donner une progression réelle aux imports, transferts `.db`, téléchargements de pistes et téléchargements de pochettes.
 - Benchmarker les vues de données avec une bibliothèque volumineuse.
-- Ajouter les contrôles média système (dans tape-ui).
+- Ajouter les contrôles média système côté desktop.
 - Passer la recherche sur une vraie stratégie SQLite FTS.
 - Construire les binaires en CI et ajouter un script d'installation.
 - Évaluer le casting AirPlay/ChromeCast plus tard.

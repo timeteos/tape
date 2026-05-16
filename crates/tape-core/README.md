@@ -20,7 +20,7 @@ Cette crate doit être la partie la plus difficile à déplacer plus tard. Elle 
 État actuel :
 - cette crate porte déjà le modèle convergent réellement utilisé par le catalogue, la réplication, l'import et le player.
 - les opérations tags synchronisées existent déjà : `RegisterTag`, `AddTagToTrack`, `RemoveTagFromTrack`, `RenameTag`, `MergeTags`.
-- les filtres de piste supportent déjà `HasTag`, `HasAnyTag` et `HasAllTags`; l'interaction UI autour de ces filtres reste à construire dans `tape-app` / `tape-ui`.
+- les filtres de piste supportent déjà `HasTag`, `HasAnyTag` et `HasAllTags`; l'interaction UI autour de ces filtres reste à construire dans `tape-app` / les adaptateurs UI.
 
 ## Interfaces publiques
 

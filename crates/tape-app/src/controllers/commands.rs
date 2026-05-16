@@ -6,8 +6,8 @@ use tape_replication::{BlobDownloadRequest, MetadataSyncReason};
 
 use crate::api::AppCommand;
 use crate::{
-    AppError, PeerId, PeerStatus, ReplicationProgress, ReplicationTaskKind, ReplicationTaskState,
-    ReplicationTaskViewModel,
+    AppError, AppMode, PeerId, PeerStatus, ReplicationProgress, ReplicationTaskKind,
+    ReplicationTaskState, ReplicationTaskViewModel,
 };
 
 use super::state::PREVIOUS_TRACK_THRESHOLD_MS;
@@ -182,6 +182,7 @@ impl AppController {
                 let result = tape_import::import_path(&self.import_catalog, &path).await;
                 match result {
                     Ok(_summary) => {
+                        let _ = self.mode_view.send(AppMode::Home);
                         self.state.library_track_buffer.clear();
                         let r1 = self.refresh_library_rows().await;
                         let r2 = self.refresh_album_rows().await;

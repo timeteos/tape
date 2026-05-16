@@ -5,7 +5,7 @@ mod error;
 mod library;
 mod view_models;
 
-pub use api::{AppCommand, AppSubscriptions};
+pub use api::AppCommand;
 pub use app::{TapeApp, TapeAppConfig};
 pub use error::AppError;
 pub use library::{

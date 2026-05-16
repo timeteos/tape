@@ -28,7 +28,7 @@ pub use album::AlbumViewModel;
 pub use album_data::AlbumData;
 pub use album_detail::AlbumDetailViewModel;
 pub use allow_connect::{AllowConnectPhase, AllowConnectViewModel};
-pub use app::{AppViewModel, StartupState};
+pub use app::{AppMode, AppState, AppViewModel, HomeState, SetupState, ViewNode};
 pub use artist::ArtistViewModel;
 pub use artist_data::ArtistData;
 pub use artist_detail::{ArtistAlbumViewModel, ArtistDetailViewModel, ArtistSectionViewModel};

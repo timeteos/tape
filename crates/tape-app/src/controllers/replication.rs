@@ -12,8 +12,8 @@ use tape_replication::{
 };
 
 use crate::{
-    AllowConnectPhase, AppError, ConnectLibraryPhase, DiscoveredPeerViewModel, PeerId, PeerStatus,
-    ReplicationTaskKind, ReplicationTaskState, ReplicationTaskViewModel,
+    AllowConnectPhase, AppError, AppMode, ConnectLibraryPhase, DiscoveredPeerViewModel, PeerId,
+    PeerStatus, ReplicationTaskKind, ReplicationTaskState, ReplicationTaskViewModel,
 };
 
 use super::artwork::cached_track_artwork_path;
@@ -860,6 +860,7 @@ impl AppController {
                             "Library imported from peer ({} bytes).",
                             size_bytes
                         ));
+                        let _ = self.mode_view.send(AppMode::Home);
                         if let Err(error) = self.start_missing_album_artwork_downloads().await {
                             eprintln!(
                                 "[tape-app] album artwork download scheduling failed: {}",
