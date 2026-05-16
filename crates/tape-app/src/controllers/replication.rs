@@ -860,7 +860,7 @@ impl AppController {
                             "Library imported from peer ({} bytes).",
                             size_bytes
                         ));
-                        let _ = self.mode_view.send(AppMode::Home);
+                        self.publishers.mode.publish_if_changed(AppMode::Home);
                         if let Err(error) = self.start_missing_album_artwork_downloads().await {
                             eprintln!(
                                 "[tape-app] album artwork download scheduling failed: {}",

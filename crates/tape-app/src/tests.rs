@@ -31,6 +31,7 @@ use crate::controllers::{
     TrackMetadata, build_track_lookup, build_tracklist_from_view, find_sidecar_artwork_path,
     tracklist_entry_kind,
 };
+use crate::runtime::{AppRuntime, HomeRuntimeNodes};
 use crate::*;
 
 struct TestControllerHarness {
@@ -119,19 +120,22 @@ impl TestControllerHarness {
             .block_on(replication.start_replication_server(catalog.clone()))
             .unwrap();
         let playback_events = playback.subscribe_events();
-        let (_commands_tx, commands_rx) = mpsc::unbounded_channel();
-        let (player_view_tx, player_view_rx) = watch::channel(None);
-        let (library_view_tx, library_view_rx) = watch::channel(LibraryViewModel::default());
-        let (tracklist_view_tx, tracklist_view_rx) = watch::channel(TracklistViewModel::default());
-        let (search_view_tx, search_view_rx) = watch::channel(SearchBarViewModel::default());
-        let (tags_view_tx, tags_view_rx) = watch::channel(TagsViewModel::default());
-        let (status_view_tx, status_view_rx) = watch::channel(StatusViewModel::default());
-        let (replication_view_tx, replication_view_rx) =
-            watch::channel(ReplicationViewModel::default());
-        let (library_info_view_tx, library_info_view_rx) =
-            watch::channel(LibraryInfoViewModel::default());
-        let (home_view_tx, _home_view_rx) = watch::channel(AppViewModel::default());
-        let (mode_view_tx, _mode_view_rx) = watch::channel(AppMode::Home);
+        let (commands_tx, commands_rx) = mpsc::unbounded_channel();
+        let app_runtime = AppRuntime::new(
+            commands_tx,
+            AppMode::Home,
+            StatusViewModel::default(),
+            ReplicationViewModel::default(),
+            HomeRuntimeNodes::new(LibraryInfoViewModel::default()),
+        );
+        let player_view_rx = app_runtime.home.player.view_node().updates;
+        let library_view_rx = app_runtime.home.library.view_node().updates;
+        let tracklist_view_rx = app_runtime.home.tracklist.view_node().updates;
+        let search_view_rx = app_runtime.home.search.view_node().updates;
+        let tags_view_rx = app_runtime.home.tags.view_node().updates;
+        let status_view_rx = app_runtime.status.view_node().updates;
+        let replication_view_rx = app_runtime.replication.view_node().updates;
+        let library_info_view_rx = app_runtime.home.library_info.view_node().updates;
 
         let controller = runtime
             .block_on(AppController::bootstrap(
@@ -146,16 +150,7 @@ impl TestControllerHarness {
                 storage,
                 playback_events,
                 commands_rx,
-                player_view_tx,
-                library_view_tx,
-                tracklist_view_tx,
-                search_view_tx,
-                tags_view_tx,
-                status_view_tx,
-                replication_view_tx,
-                library_info_view_tx,
-                home_view_tx,
-                mode_view_tx,
+                app_runtime.publishers(),
                 "Test Library".to_owned(),
             ))
             .unwrap();
@@ -1509,22 +1504,6 @@ fn tape_app_view_composes_current_surface_snapshots() {
         files_path: "/tmp/files".into(),
         ..LibraryInfoViewModel::default()
     };
-    let (player_tx, player_rx) = watch::channel(player.clone());
-    let (library_tx, library_rx) = watch::channel(library.clone());
-    let (tracklist_tx, tracklist_rx) = watch::channel(tracklist.clone());
-    let (search_tx, search_rx) = watch::channel(search.clone());
-    let (tags_tx, tags_rx) = watch::channel(tags.clone());
-    let (status_tx, status_rx) = watch::channel(status.clone());
-    let (replication_tx, replication_rx) = watch::channel(replication.clone());
-    let (library_info_tx, library_info_rx) = watch::channel(library_info.clone());
-    let _ = player_tx.send(player.clone());
-    let _ = library_tx.send(library.clone());
-    let _ = tracklist_tx.send(tracklist.clone());
-    let _ = search_tx.send(search.clone());
-    let _ = tags_tx.send(tags.clone());
-    let _ = status_tx.send(status.clone());
-    let _ = replication_tx.send(replication.clone());
-    let _ = library_info_tx.send(library_info.clone());
     let mut expected_library_info = library_info.clone();
     expected_library_info.last_error = status.last_error.clone();
     expected_library_info.replication = replication.clone();
@@ -1536,24 +1515,28 @@ fn tape_app_view_composes_current_surface_snapshots() {
         tags: tags.clone(),
         library_info: expected_library_info.clone(),
     };
-    let (_, home_rx) = watch::channel(home.clone());
-    let (_, mode_rx) = watch::channel(AppMode::Home);
+    let app_runtime = AppRuntime::new(
+        commands,
+        AppMode::Home,
+        StatusViewModel::default(),
+        ReplicationViewModel::default(),
+        HomeRuntimeNodes::new(LibraryInfoViewModel::default()),
+    );
+    app_runtime.home.player.publish(player.clone());
+    app_runtime.home.library.publish(library.clone());
+    app_runtime.home.tracklist.publish(tracklist.clone());
+    app_runtime.home.search.publish(search.clone());
+    app_runtime.home.tags.publish(tags.clone());
+    app_runtime.status.publish(status.clone());
+    app_runtime.replication.publish(replication.clone());
+    app_runtime.home.library_info.publish(library_info.clone());
+    app_runtime.home.root.publish(home);
 
     let app = TapeApp {
         inner: Arc::new(TapeAppInner {
             config: TapeAppConfig::new("test-device", "/tmp/test.db"),
             _runtime: runtime,
-            commands,
-            player_view: player_rx,
-            library_view: library_rx,
-            tracklist_view: tracklist_rx,
-            search_view: search_rx,
-            tags_view: tags_rx,
-            status_view: status_rx,
-            replication_view: replication_rx,
-            library_info_view: library_info_rx,
-            home_view: home_rx,
-            mode_view: mode_rx,
+            app: app_runtime,
         }),
     };
 

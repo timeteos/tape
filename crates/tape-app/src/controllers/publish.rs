@@ -42,7 +42,7 @@ impl AppController {
             let player_view = self.build_player_view_model();
             if player_view != self.last_player_view {
                 self.last_player_view = player_view.clone();
-                let _ = self.player_view.send(player_view);
+                self.publishers.home.player.publish(player_view);
             }
         }
 
@@ -50,7 +50,7 @@ impl AppController {
             let library_view = self.build_library_view_model();
             if library_view != self.last_library_view {
                 self.last_library_view = library_view.clone();
-                let _ = self.library_view.send(library_view);
+                self.publishers.home.library.publish(library_view);
             }
         }
 
@@ -58,7 +58,7 @@ impl AppController {
             let tracklist_view = self.build_tracklist_view_model();
             if tracklist_view != self.last_tracklist_view {
                 self.last_tracklist_view = tracklist_view.clone();
-                let _ = self.tracklist_view.send(tracklist_view);
+                self.publishers.home.tracklist.publish(tracklist_view);
             }
         }
 
@@ -66,7 +66,7 @@ impl AppController {
             let search_view = self.build_search_view_model();
             if search_view != self.last_search_view {
                 self.last_search_view = search_view.clone();
-                let _ = self.search_view.send(search_view);
+                self.publishers.home.search.publish(search_view);
             }
         }
 
@@ -74,7 +74,7 @@ impl AppController {
             let tags_view = self.build_tags_view_model();
             if tags_view != self.last_tags_view {
                 self.last_tags_view = tags_view.clone();
-                let _ = self.tags_view.send(tags_view);
+                self.publishers.home.tags.publish(tags_view);
             }
         }
 
@@ -82,7 +82,7 @@ impl AppController {
             let status_view = self.build_status_view_model();
             if status_view != self.last_status_view {
                 self.last_status_view = status_view.clone();
-                let _ = self.status_view.send(status_view);
+                self.publishers.status.publish(status_view);
             }
         }
 
@@ -90,7 +90,7 @@ impl AppController {
             let replication_view = self.build_replication_view_model();
             if replication_view != self.last_replication_view {
                 self.last_replication_view = replication_view.clone();
-                let _ = self.replication_view.send(replication_view);
+                self.publishers.replication.publish(replication_view);
             }
         }
 
@@ -98,7 +98,7 @@ impl AppController {
             let library_info_view = self.build_library_info_view_model();
             if library_info_view != self.last_library_info_view {
                 self.last_library_info_view = library_info_view.clone();
-                let _ = self.library_info_view.send(library_info_view);
+                self.publishers.home.library_info.publish(library_info_view);
             }
         }
 
@@ -106,7 +106,7 @@ impl AppController {
             let home_view = self.build_home_view_model();
             if home_view != self.last_home_view {
                 self.last_home_view = home_view.clone();
-                let _ = self.home_view.send(home_view);
+                self.publishers.home.root.publish(home_view);
             }
         }
     }

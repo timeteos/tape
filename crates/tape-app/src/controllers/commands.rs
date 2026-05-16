@@ -182,7 +182,7 @@ impl AppController {
                 let result = tape_import::import_path(&self.import_catalog, &path).await;
                 match result {
                     Ok(_summary) => {
-                        let _ = self.mode_view.send(AppMode::Home);
+                        self.publishers.mode.publish_if_changed(AppMode::Home);
                         self.state.library_track_buffer.clear();
                         let r1 = self.refresh_library_rows().await;
                         let r2 = self.refresh_album_rows().await;

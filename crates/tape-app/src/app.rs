@@ -10,14 +10,14 @@ use tape_replication::{
 };
 use tape_storage::{NativeTapeStorage, TapeStorage, TapeStorageConfig};
 use tokio::runtime::{Builder, Runtime};
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{broadcast, mpsc};
 
 use crate::api::AppCommand;
 use crate::controllers::AppController;
+use crate::runtime::{AppRuntime, HomeRuntimeNodes};
 use crate::{
-    AppError, AppMode, AppState, AppViewModel, HomeState, LibraryInfoViewModel, LibraryViewModel,
-    PlayerViewModel, ReplicationViewModel, SearchBarViewModel, SetupState, StatusViewModel,
-    TagsViewModel, TracklistViewModel, ViewNode,
+    AppError, AppMode, AppState, HomeState, LibraryInfoViewModel, ReplicationViewModel, SetupState,
+    StatusViewModel, ViewNode,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,17 +69,7 @@ pub struct TapeApp {
 pub(crate) struct TapeAppInner {
     pub(crate) config: TapeAppConfig,
     pub(crate) _runtime: Runtime,
-    pub(crate) commands: mpsc::UnboundedSender<AppCommand>,
-    pub(crate) player_view: watch::Receiver<Option<PlayerViewModel>>,
-    pub(crate) library_view: watch::Receiver<LibraryViewModel>,
-    pub(crate) tracklist_view: watch::Receiver<TracklistViewModel>,
-    pub(crate) search_view: watch::Receiver<SearchBarViewModel>,
-    pub(crate) tags_view: watch::Receiver<TagsViewModel>,
-    pub(crate) status_view: watch::Receiver<StatusViewModel>,
-    pub(crate) replication_view: watch::Receiver<ReplicationViewModel>,
-    pub(crate) library_info_view: watch::Receiver<LibraryInfoViewModel>,
-    pub(crate) home_view: watch::Receiver<AppViewModel>,
-    pub(crate) mode_view: watch::Receiver<AppMode>,
+    pub(crate) app: AppRuntime,
 }
 
 impl TapeApp {
@@ -156,22 +146,17 @@ impl TapeApp {
         let replication_service: Arc<dyn ReplicationService> = replication.clone();
 
         let (commands, command_rx) = mpsc::unbounded_channel();
-        let (player_view_tx, player_view_rx) = watch::channel(None);
-        let (library_view_tx, library_view_rx) = watch::channel(LibraryViewModel::default());
-        let (tracklist_view_tx, tracklist_view_rx) = watch::channel(TracklistViewModel::default());
-        let (search_view_tx, search_view_rx) = watch::channel(SearchBarViewModel::default());
-        let (tags_view_tx, tags_view_rx) = watch::channel(TagsViewModel::default());
-        let (status_view_tx, status_view_rx) = watch::channel(StatusViewModel::default());
-        let (replication_view_tx, replication_view_rx) =
-            watch::channel(ReplicationViewModel::default());
-        let (library_info_view_tx, library_info_view_rx) =
-            watch::channel(LibraryInfoViewModel::default());
-        let (home_view_tx, home_view_rx) = watch::channel(AppViewModel::default());
-        let (mode_view_tx, mode_view_rx) = watch::channel(if startup_empty {
-            AppMode::Setup
-        } else {
-            AppMode::Home
-        });
+        let app_runtime = AppRuntime::new(
+            commands.clone(),
+            if startup_empty {
+                AppMode::Setup
+            } else {
+                AppMode::Home
+            },
+            StatusViewModel::default(),
+            ReplicationViewModel::default(),
+            HomeRuntimeNodes::new(LibraryInfoViewModel::default()),
+        );
 
         let controller = match runtime.block_on(AppController::bootstrap(
             app_catalog,
@@ -185,16 +170,7 @@ impl TapeApp {
             storage,
             playback_events,
             command_rx,
-            player_view_tx,
-            library_view_tx,
-            tracklist_view_tx,
-            search_view_tx,
-            tags_view_tx,
-            status_view_tx,
-            replication_view_tx,
-            library_info_view_tx,
-            home_view_tx,
-            mode_view_tx,
+            app_runtime.publishers(),
             config.library_name.clone(),
         )) {
             Ok(controller) => controller,
@@ -209,37 +185,21 @@ impl TapeApp {
             inner: Arc::new(TapeAppInner {
                 config,
                 _runtime: runtime,
-                commands,
-                player_view: player_view_rx,
-                library_view: library_view_rx,
-                tracklist_view: tracklist_view_rx,
-                search_view: search_view_rx,
-                tags_view: tags_view_rx,
-                status_view: status_view_rx,
-                replication_view: replication_view_rx,
-                library_info_view: library_info_view_rx,
-                home_view: home_view_rx,
-                mode_view: mode_view_rx,
+                app: app_runtime,
             }),
         })
     }
 
     fn unavailable(config: TapeAppConfig, runtime: Runtime, message: String) -> Self {
         let (commands, _command_rx) = mpsc::unbounded_channel();
-        let (_, player_view_rx) = watch::channel(None);
-        let (_, library_view_rx) = watch::channel(LibraryViewModel::default());
-        let (_, tracklist_view_rx) = watch::channel(TracklistViewModel::default());
-        let (_, search_view_rx) = watch::channel(SearchBarViewModel::default());
-        let (_, tags_view_rx) = watch::channel(TagsViewModel::default());
-        let (_, status_view_rx) = watch::channel(StatusViewModel {
+        let status = StatusViewModel {
             last_error: Some(format!(
                 "{}\n\nDatabase: {}",
                 message,
                 config.db_path.display()
             )),
-        });
-        let (_, replication_view_rx) = watch::channel(ReplicationViewModel::default());
-        let (_, library_info_view_rx) = watch::channel(LibraryInfoViewModel {
+        };
+        let library_info = LibraryInfoViewModel {
             library_name: config.library_name.clone(),
             database_path: config.db_path.clone(),
             files_path: config.files_path.clone(),
@@ -249,25 +209,20 @@ impl TapeApp {
                 config.db_path.display()
             )),
             ..LibraryInfoViewModel::default()
-        });
-        let (_, home_view_rx) = watch::channel(AppViewModel::default());
-        let (_, mode_view_rx) = watch::channel(AppMode::Error);
+        };
+        let app_runtime = AppRuntime::new(
+            commands,
+            AppMode::Error,
+            status,
+            ReplicationViewModel::default(),
+            HomeRuntimeNodes::new(library_info),
+        );
 
         Self {
             inner: Arc::new(TapeAppInner {
                 config,
                 _runtime: runtime,
-                commands,
-                player_view: player_view_rx,
-                library_view: library_view_rx,
-                tracklist_view: tracklist_view_rx,
-                search_view: search_view_rx,
-                tags_view: tags_view_rx,
-                status_view: status_view_rx,
-                replication_view: replication_view_rx,
-                library_info_view: library_info_view_rx,
-                home_view: home_view_rx,
-                mode_view: mode_view_rx,
+                app: app_runtime,
             }),
         }
     }
@@ -285,59 +240,33 @@ impl TapeApp {
     }
 
     pub fn mode(&self) -> ViewNode<AppMode> {
-        ViewNode::from_receiver(self.inner.mode_view.clone())
+        self.inner.app.mode.view_node()
     }
 
     pub fn state(&self) -> AppState {
-        match self.inner.mode_view.borrow().clone() {
-            AppMode::Error => {
-                AppState::Error(ViewNode::from_receiver(self.inner.status_view.clone()))
-            }
+        match self.inner.app.mode.current() {
+            AppMode::Error => AppState::Error(self.inner.app.status.view_node()),
             AppMode::Setup => AppState::Setup(SetupState {
-                replication: ViewNode::from_receiver(self.inner.replication_view.clone()),
-                status: ViewNode::from_receiver(self.inner.status_view.clone()),
+                replication: self.inner.app.replication.view_node(),
+                status: self.inner.app.status.view_node(),
             }),
             AppMode::Home => AppState::Home(HomeState {
-                root: ViewNode {
-                    view: self.home_view(),
-                    updates: self.inner.home_view.clone(),
-                },
-                player: ViewNode::from_receiver(self.inner.player_view.clone()),
-                library: ViewNode::from_receiver(self.inner.library_view.clone()),
-                tracklist: ViewNode::from_receiver(self.inner.tracklist_view.clone()),
-                search: ViewNode::from_receiver(self.inner.search_view.clone()),
-                tags: ViewNode::from_receiver(self.inner.tags_view.clone()),
-                status: ViewNode::from_receiver(self.inner.status_view.clone()),
-                replication: ViewNode::from_receiver(self.inner.replication_view.clone()),
-                library_info: ViewNode::from_receiver(self.inner.library_info_view.clone()),
+                root: self.inner.app.home.root.view_node(),
+                player: self.inner.app.home.player.view_node(),
+                library: self.inner.app.home.library.view_node(),
+                tracklist: self.inner.app.home.tracklist.view_node(),
+                search: self.inner.app.home.search.view_node(),
+                tags: self.inner.app.home.tags.view_node(),
+                status: self.inner.app.status.view_node(),
+                replication: self.inner.app.replication.view_node(),
+                library_info: self.inner.app.home.library_info.view_node(),
             }),
-        }
-    }
-
-    fn home_view(&self) -> AppViewModel {
-        let replication = self.inner.replication_view.borrow().clone();
-        let mut library_info = self.inner.library_info_view.borrow().clone();
-        library_info.last_error = self
-            .inner
-            .status_view
-            .borrow()
-            .clone()
-            .last_error
-            .or_else(|| replication.last_error.clone());
-        library_info.replication = replication;
-
-        AppViewModel {
-            player: self.inner.player_view.borrow().clone(),
-            library: self.inner.library_view.borrow().clone(),
-            tracklist: self.inner.tracklist_view.borrow().clone(),
-            search: self.inner.search_view.borrow().clone(),
-            tags: self.inner.tags_view.borrow().clone(),
-            library_info,
         }
     }
 
     pub fn dispatch(&self, command: AppCommand) -> Result<(), AppError> {
         self.inner
+            .app
             .commands
             .send(command)
             .map_err(|_| AppError::new("application controller is no longer running"))

@@ -3,6 +3,7 @@ mod app;
 mod controllers;
 mod error;
 mod library;
+mod runtime;
 mod view_models;
 
 pub use api::AppCommand;

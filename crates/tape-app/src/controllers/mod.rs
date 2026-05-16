@@ -20,13 +20,14 @@ use tape_replication::{
     MetadataSyncService, ReplicationError, ReplicationServerHandle, ReplicationService,
 };
 use tape_storage::TapeStorage;
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
 use crate::api::AppCommand;
+use crate::runtime::AppPublishers;
 use crate::{
-    AppError, AppMode, AppViewModel, LibraryInfoViewModel, LibraryViewModel, PlayerViewModel,
+    AppError, AppViewModel, LibraryInfoViewModel, LibraryViewModel, PlayerViewModel,
     ReplicationViewModel, SearchBarViewModel, StatusViewModel, TagsViewModel, TracklistViewModel,
 };
 
@@ -54,16 +55,7 @@ pub(crate) struct AppController {
     pub(crate) commands: mpsc::UnboundedReceiver<AppCommand>,
     pub(crate) replication_events_tx: mpsc::UnboundedSender<ReplicationControllerEvent>,
     pub(crate) replication_events: mpsc::UnboundedReceiver<ReplicationControllerEvent>,
-    pub(crate) player_view: watch::Sender<Option<PlayerViewModel>>,
-    pub(crate) library_view: watch::Sender<LibraryViewModel>,
-    pub(crate) tracklist_view: watch::Sender<TracklistViewModel>,
-    pub(crate) search_view: watch::Sender<SearchBarViewModel>,
-    pub(crate) tags_view: watch::Sender<TagsViewModel>,
-    pub(crate) status_view: watch::Sender<StatusViewModel>,
-    pub(crate) replication_view: watch::Sender<ReplicationViewModel>,
-    pub(crate) library_info_view: watch::Sender<LibraryInfoViewModel>,
-    pub(crate) home_view: watch::Sender<AppViewModel>,
-    pub(crate) mode_view: watch::Sender<AppMode>,
+    pub(crate) publishers: AppPublishers,
     pub(crate) library_name: String,
     pub(crate) state: ProjectionState,
     pub(crate) last_player_view: Option<PlayerViewModel>,
@@ -105,16 +97,7 @@ impl AppController {
         storage: Arc<dyn TapeStorage>,
         playback_events: broadcast::Receiver<PlaybackEvent>,
         commands: mpsc::UnboundedReceiver<AppCommand>,
-        player_view: watch::Sender<Option<PlayerViewModel>>,
-        library_view: watch::Sender<LibraryViewModel>,
-        tracklist_view: watch::Sender<TracklistViewModel>,
-        search_view: watch::Sender<SearchBarViewModel>,
-        tags_view: watch::Sender<TagsViewModel>,
-        status_view: watch::Sender<StatusViewModel>,
-        replication_view: watch::Sender<ReplicationViewModel>,
-        library_info_view: watch::Sender<LibraryInfoViewModel>,
-        home_view: watch::Sender<AppViewModel>,
-        mode_view: watch::Sender<AppMode>,
+        publishers: AppPublishers,
         library_name: String,
     ) -> Result<Self, AppError> {
         let (replication_events_tx, replication_events) = mpsc::unbounded_channel();
@@ -150,16 +133,7 @@ impl AppController {
             commands,
             replication_events_tx,
             replication_events,
-            player_view,
-            library_view,
-            tracklist_view,
-            search_view,
-            tags_view,
-            status_view,
-            replication_view,
-            library_info_view,
-            home_view,
-            mode_view,
+            publishers,
             library_name,
             state: ProjectionState::new(),
             last_player_view: None,
