@@ -151,6 +151,8 @@ impl TestControllerHarness {
                 playback_events,
                 commands_rx,
                 app_runtime.publishers(),
+                "test-device".to_owned(),
+                "test-device-id".to_owned(),
                 "Test Library".to_owned(),
             ))
             .unwrap();

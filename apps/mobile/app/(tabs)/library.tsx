@@ -57,7 +57,7 @@ export default function TapeMobileScreen() {
     const t0 = Date.now();
     try {
       const result = await tapeMobileClient.getSnapshot();
-      if (result.state !== "full") {
+      if (result.state !== "home") {
         router.replace("/setup");
         return;
       }
@@ -363,7 +363,7 @@ export default function TapeMobileScreen() {
         <View style={styles.screen}>
           <DisconnectedLibrary
             bridgeError={bridgeError}
-            connect={snapshot?.replication.connect ?? null}
+            connect={null}
             pairingCode={pairingCode}
             pendingAction={pendingAction}
             onPairingCodeChange={setPairingCode}
@@ -434,9 +434,6 @@ export default function TapeMobileScreen() {
             <Text style={styles.mutedText}>{trackCountLabel}</Text>
           ) : null}
         </View>
-        {snapshot?.status.lastError ? (
-          <Text style={styles.inlineError}>{snapshot.status.lastError}</Text>
-        ) : null}
       </View>
 
       {trackData != null ? (

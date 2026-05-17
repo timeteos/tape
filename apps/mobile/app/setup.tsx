@@ -3,11 +3,13 @@ import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
 
 import { tapeMobileClient } from "@/src/tape/client";
-import type { ConnectLibraryPhaseDto } from "@/src/tape/types";
+import type { ConnectLibraryPhaseDto, SetupDto } from "@/src/tape/types";
 
 export default function SetupScreen() {
   const router = useRouter();
   const [phase, setPhase] = useState<ConnectLibraryPhaseDto | null>(null);
+  const [deviceName, setDeviceName] = useState("");
+  const [deviceId, setDeviceId] = useState("");
   const [pairingCode, setPairingCode] = useState("");
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -23,13 +25,16 @@ export default function SetupScreen() {
     pollingRef.current = setInterval(async () => {
       try {
         const result = await tapeMobileClient.getSnapshot();
-        if (result.state === "full") {
+        if (result.state === "home") {
           stopPolling();
           router.replace("/(tabs)");
           return;
         }
         if (result.state === "setup") {
-          setPhase(result.app.connect.phase);
+          const setup = result.app as SetupDto;
+          setPhase(setup.replication.connect.phase);
+          if (setup.deviceName) setDeviceName(setup.deviceName);
+          if (setup.deviceId) setDeviceId(setup.deviceId);
         }
       } catch {
         // ignore
@@ -38,6 +43,18 @@ export default function SetupScreen() {
   }, [router, stopPolling]);
 
   useEffect(() => {
+    (async () => {
+      try {
+        const result = await tapeMobileClient.getSnapshot();
+        if (result.state === "setup") {
+          const setup = result.app as SetupDto;
+          if (setup.deviceName) setDeviceName(setup.deviceName);
+          if (setup.deviceId) setDeviceId(setup.deviceId);
+        }
+      } catch {
+        // ignore
+      }
+    })();
     return () => stopPolling();
   }, [stopPolling]);
 
@@ -57,6 +74,14 @@ export default function SetupScreen() {
       <View style={styles.content}>
         <Text style={styles.title}>Welcome to Tape</Text>
         <Text style={styles.subtitle}>Connect to a library to get started</Text>
+
+        {deviceName ? (
+          <View style={styles.deviceInfo}>
+            <Text style={styles.deviceLabel}>This device</Text>
+            <Text style={styles.deviceValue}>{deviceName}</Text>
+            <Text style={styles.deviceIdText}>{deviceId}</Text>
+          </View>
+        ) : null}
 
         <Pressable style={styles.button} onPress={handleConnect}>
           <Text style={styles.buttonText}>Connect Library</Text>
@@ -105,6 +130,31 @@ const styles = StyleSheet.create({
   subtitle: {
     color: "#888",
     fontSize: 16,
+  },
+  deviceInfo: {
+    alignItems: "center",
+    gap: 4,
+    marginTop: 8,
+    paddingVertical: 12,
+    paddingHorizontal: 20,
+    backgroundColor: "#1a1c1e",
+    borderRadius: 10,
+  },
+  deviceLabel: {
+    color: "#666",
+    fontSize: 12,
+    textTransform: "uppercase",
+    letterSpacing: 1,
+  },
+  deviceValue: {
+    color: "#ccc",
+    fontSize: 16,
+    fontWeight: "600",
+  },
+  deviceIdText: {
+    color: "#555",
+    fontSize: 11,
+    fontFamily: "monospace",
   },
   button: {
     backgroundColor: "#2a6ef5",

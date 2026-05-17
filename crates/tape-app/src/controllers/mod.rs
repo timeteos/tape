@@ -56,6 +56,8 @@ pub(crate) struct AppController {
     pub(crate) replication_events_tx: mpsc::UnboundedSender<ReplicationControllerEvent>,
     pub(crate) replication_events: mpsc::UnboundedReceiver<ReplicationControllerEvent>,
     pub(crate) publishers: AppPublishers,
+    pub(crate) device_name: String,
+    pub(crate) device_id: String,
     pub(crate) library_name: String,
     pub(crate) state: ProjectionState,
     pub(crate) last_player_view: Option<PlayerViewModel>,
@@ -98,6 +100,8 @@ impl AppController {
         playback_events: broadcast::Receiver<PlaybackEvent>,
         commands: mpsc::UnboundedReceiver<AppCommand>,
         publishers: AppPublishers,
+        device_name: String,
+        device_id: String,
         library_name: String,
     ) -> Result<Self, AppError> {
         let (replication_events_tx, replication_events) = mpsc::unbounded_channel();
@@ -134,6 +138,8 @@ impl AppController {
             replication_events_tx,
             replication_events,
             publishers,
+            device_name,
+            device_id,
             library_name,
             state: ProjectionState::new(),
             last_player_view: None,

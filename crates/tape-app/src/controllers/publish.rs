@@ -272,6 +272,8 @@ impl AppController {
 
     pub(crate) fn build_library_info_view_model(&self) -> LibraryInfoViewModel {
         LibraryInfoViewModel {
+            device_name: self.device_name.clone(),
+            device_id: self.device_id.clone(),
             library_name: self.library_name.clone(),
             is_main_node: self.state.is_main_node,
             local_storage_bytes: self.state.library_local_storage_bytes,

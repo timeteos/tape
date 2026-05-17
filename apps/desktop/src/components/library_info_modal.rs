@@ -64,6 +64,8 @@ impl TapeRoot {
         let t = theme();
         let info = &self.library_info_view;
         let mut rows = vec![
+            self.render_library_info_row("Device name", info.device_name.clone()),
+            self.render_library_info_row("Device ID", info.device_id.clone()),
             self.render_library_info_row(
                 "Main node",
                 if info.is_main_node { "Yes" } else { "No" }.to_owned(),

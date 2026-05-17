@@ -9,7 +9,7 @@ mod android;
 use std::num::TryFromIntError;
 
 pub use commands::MobileBridge;
-pub use dto::{AppDto, StartupStateDto};
+pub use dto::{AppDto, AppStateDto};
 use tape_app::{AppError, TapeApp, TapeAppConfig};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

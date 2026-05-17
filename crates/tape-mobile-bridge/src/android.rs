@@ -31,6 +31,7 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
     mut env: JNIEnv,
     module: JObject,
     device_id: JString,
+    device_name: JString,
     db_path: JString,
     files_path: JString,
     cache_path: JString,
@@ -39,12 +40,14 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
         crate::playback::install_android_media3_bridge(&mut env, module)
             .map_err(MobileBridgeError::new)?;
         let device_id = java_string(&mut env, &device_id)?;
+        let device_name = java_string(&mut env, &device_name)?;
         let db_path = PathBuf::from(java_string(&mut env, &db_path)?);
         let files_path = PathBuf::from(java_string(&mut env, &files_path)?);
         let cache_path = PathBuf::from(java_string(&mut env, &cache_path)?);
         eprintln!(
-            "[tape-mobile-bridge] nativeOpen device_id={} db_path={} files_path={} cache_path={}",
+            "[tape-mobile-bridge] nativeOpen device_id={} device_name={} db_path={} files_path={} cache_path={}",
             device_id,
+            device_name,
             db_path.display(),
             files_path.display(),
             cache_path.display()
@@ -54,6 +57,7 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
 
         if slot.is_none() {
             let mut config = TapeAppConfig::new(device_id, db_path);
+            config.device_name = device_name;
             config.files_path = files_path;
             *slot = Some(open_android_app_shell(config, cache_path)?);
             eprintln!("[tape-mobile-bridge] nativeOpen completed");

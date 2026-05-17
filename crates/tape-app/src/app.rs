@@ -171,6 +171,8 @@ impl TapeApp {
             playback_events,
             command_rx,
             app_runtime.publishers(),
+            config.device_name.clone(),
+            config.device_id.0.clone(),
             config.library_name.clone(),
         )) {
             Ok(controller) => controller,
@@ -200,6 +202,8 @@ impl TapeApp {
             )),
         };
         let library_info = LibraryInfoViewModel {
+            device_name: config.device_name.clone(),
+            device_id: config.device_id.0.clone(),
             library_name: config.library_name.clone(),
             database_path: config.db_path.clone(),
             files_path: config.files_path.clone(),
@@ -247,6 +251,8 @@ impl TapeApp {
         match self.inner.app.mode.current() {
             AppMode::Error => AppState::Error(self.inner.app.status.view_node()),
             AppMode::Setup => AppState::Setup(SetupState {
+                device_name: self.inner.config.device_name.clone(),
+                device_id: self.inner.config.device_id.0.clone(),
                 replication: self.inner.app.replication.view_node(),
                 status: self.inner.app.status.view_node(),
             }),
@@ -278,7 +284,7 @@ fn default_device_name() -> String {
         .or_else(|_| std::env::var("COMPUTERNAME"))
         .ok()
         .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| "Tape".to_owned())
+        .unwrap_or_else(|| format!("tape-{}", &uuid::Uuid::new_v4().to_string()[..8]))
 }
 
 fn default_files_path_for_db(db_path: &Path) -> PathBuf {

@@ -13,6 +13,7 @@ tape-playback = { path = "../tape-playback" }
 tape-replication = { path = "../tape-replication" }
 tape-storage = { path = "../tape-storage" }
 tokio.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

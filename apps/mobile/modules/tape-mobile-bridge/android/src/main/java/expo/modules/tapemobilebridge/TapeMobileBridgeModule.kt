@@ -126,9 +126,12 @@ class TapeMobileBridgeModule : Module() {
 
         val androidId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
         val deviceId = "android-${androidId ?: "unknown"}"
+        val deviceName = Settings.Global.getString(context.contentResolver, "device_name")
+            ?: android.os.Build.MODEL
+            ?: "Android"
         val dbPath = File(baseDir, "tape.db").absolutePath
 
-        nativeOpen(deviceId, dbPath, filesDir.absolutePath, cacheDir.absolutePath)
+        nativeOpen(deviceId, deviceName, dbPath, filesDir.absolutePath, cacheDir.absolutePath)
         isOpen = true
     }
 
@@ -196,7 +199,7 @@ class TapeMobileBridgeModule : Module() {
         appContext.reactContext
             ?: throw IllegalStateException("React context is not available")
 
-    private external fun nativeOpen(deviceId: String, dbPath: String, filesPath: String, cachePath: String)
+    private external fun nativeOpen(deviceId: String, deviceName: String, dbPath: String, filesPath: String, cachePath: String)
     private external fun nativeGetSnapshot(): String
     private external fun nativeSetSearchQuery(query: String)
     private external fun nativeSetLibraryGroupBy(groupBy: String)

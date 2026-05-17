@@ -149,6 +149,8 @@ export type StatusDto = {
 };
 
 export type LibraryInfoDto = {
+  deviceName: string;
+  deviceId: string;
   libraryName: string;
   isMainNode: boolean;
   localStorageBytes: number;
@@ -290,12 +292,16 @@ export type AppDto = {
   tracklist: TracklistDto;
   search: SearchBarDto;
   tags: TagsDto;
-  status: StatusDto;
-  replication: ReplicationViewDto;
   libraryInfo: LibraryInfoDto;
 };
 
-export type StartupStateDto =
-  | { state: "empty" }
-  | { state: "setup"; app: ReplicationViewDto }
-  | { state: "full"; app: AppDto };
+export type SetupDto = {
+  deviceName: string;
+  deviceId: string;
+  replication: ReplicationViewDto;
+};
+
+export type AppStateDto =
+  | { state: "error"; app: StatusDto }
+  | { state: "setup"; app: SetupDto }
+  | { state: "home"; app: AppDto };

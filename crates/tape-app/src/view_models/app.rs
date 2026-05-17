@@ -35,6 +35,8 @@ pub enum AppState {
 
 #[derive(Clone)]
 pub struct SetupState {
+    pub device_name: String,
+    pub device_id: String,
     pub replication: ViewNode<ReplicationViewModel>,
     pub status: ViewNode<StatusViewModel>,
 }

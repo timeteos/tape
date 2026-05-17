@@ -199,6 +199,8 @@ pub struct StatusDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryInfoDto {
+    pub device_name: String,
+    pub device_id: String,
     pub library_name: String,
     pub is_main_node: bool,
     pub local_storage_bytes: u64,
@@ -526,6 +528,8 @@ impl TryFrom<LibraryInfoViewModel> for LibraryInfoDto {
 
     fn try_from(value: LibraryInfoViewModel) -> MobileBridgeResult<Self> {
         Ok(Self {
+            device_name: value.device_name,
+            device_id: value.device_id,
             library_name: value.library_name,
             is_main_node: value.is_main_node,
             local_storage_bytes: value.local_storage_bytes,
