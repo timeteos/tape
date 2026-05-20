@@ -1,3 +1,4 @@
 pub mod commands;
 
-pub use commands::AppCommand;
+pub(crate) use commands::RuntimeCommand;
+pub use commands::{AppCommand, SetupCommand};

@@ -75,14 +75,6 @@ export default function SetupScreen() {
         <Text style={styles.title}>Welcome to Tape</Text>
         <Text style={styles.subtitle}>Connect to a library to get started</Text>
 
-        {deviceName ? (
-          <View style={styles.deviceInfo}>
-            <Text style={styles.deviceLabel}>This device</Text>
-            <Text style={styles.deviceValue}>{deviceName}</Text>
-            <Text style={styles.deviceIdText}>{deviceId}</Text>
-          </View>
-        ) : null}
-
         <Pressable style={styles.button} onPress={handleConnect}>
           <Text style={styles.buttonText}>Connect Library</Text>
         </Pressable>
@@ -130,31 +122,6 @@ const styles = StyleSheet.create({
   subtitle: {
     color: "#888",
     fontSize: 16,
-  },
-  deviceInfo: {
-    alignItems: "center",
-    gap: 4,
-    marginTop: 8,
-    paddingVertical: 12,
-    paddingHorizontal: 20,
-    backgroundColor: "#1a1c1e",
-    borderRadius: 10,
-  },
-  deviceLabel: {
-    color: "#666",
-    fontSize: 12,
-    textTransform: "uppercase",
-    letterSpacing: 1,
-  },
-  deviceValue: {
-    color: "#ccc",
-    fontSize: 16,
-    fontWeight: "600",
-  },
-  deviceIdText: {
-    color: "#555",
-    fontSize: 11,
-    fontFamily: "monospace",
   },
   button: {
     backgroundColor: "#2a6ef5",

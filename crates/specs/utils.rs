@@ -1,0 +1,77 @@
+#[derive(Clone)]
+pub(crate) struct RuntimeNode<V> {
+    tx: watch::Sender<V>,
+}
+
+impl<V: Clone> RuntimeNode<V> {
+    pub(crate) fn new(initial: V) -> Self {
+        let (tx, _) = watch::channel(initial);
+        Self { tx }
+    }
+
+    pub(crate) fn current(&self) -> V {
+        self.tx.borrow().clone()
+    }
+
+    pub(crate) fn view_node(&self) -> ViewNode<V> {
+        ViewNode {
+            view: self.current(),
+            updates: self.tx.subscribe(),
+        }
+    }
+
+    pub(crate) fn publish(&self, next: V) {
+        self.tx.send_replace(next);
+    }
+}
+
+#[derive(Clone)]
+pub struct ViewNode<V> {
+    pub view: V,
+    pub updates: watch::Receiver<V>,
+}
+
+impl<C> Clone for CommandSender<C> {
+    fn clone(&self) -> Self {
+        Self {
+            tx: self.tx.clone(),
+            mode: self.mode.clone(),
+            expected_mode: self.expected_mode.clone(),
+            map: self.map,
+        }
+    }
+}
+
+impl<C> CommandSender<C> {
+    pub(crate) fn new(
+        tx: mpsc::UnboundedSender<RuntimeCommand>,
+        mode: watch::Receiver<AppMode>,
+        expected_mode: AppMode,
+        map: fn(C) -> RuntimeCommand,
+    ) -> Self {
+        Self {
+            tx,
+            mode,
+            expected_mode,
+            map,
+        }
+    }
+
+    pub fn dispatch(&self, command: C) -> Result<(), AppError> {
+        if *self.mode.borrow() != self.expected_mode {
+            return Err(AppError::new(
+                "command is no longer valid for the active app mode",
+            ));
+        }
+
+        self.tx
+            .send((self.map)(command))
+            .map_err(|_| AppError::new("application controller is no longer running"))
+    }
+}
+
+#[derive(Clone)]
+pub struct CommandView<V, C> {
+    pub commands: CommandSender<C>,
+    pub views: V,
+}

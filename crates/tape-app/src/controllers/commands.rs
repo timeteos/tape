@@ -4,9 +4,9 @@ use tape_core::{PeerConnectionState, TagId, TrackId};
 use tape_playback::{PlaybackEvent, PlaybackSnapshot, PlaybackStatus};
 use tape_replication::{BlobDownloadRequest, MetadataSyncReason};
 
-use crate::api::AppCommand;
+use crate::api::{AppCommand, SetupCommand};
 use crate::{
-    AppError, AppMode, PeerId, PeerStatus, ReplicationProgress, ReplicationTaskKind,
+    AppError, LibraryInfoViewModel, PeerId, PeerStatus, ReplicationProgress, ReplicationTaskKind,
     ReplicationTaskState, ReplicationTaskViewModel,
 };
 
@@ -14,6 +14,45 @@ use super::state::PREVIOUS_TRACK_THRESHOLD_MS;
 use super::{AppController, DirtyView, ReplicationControllerEvent, build_tracklist_from_view};
 
 impl AppController {
+    pub(crate) async fn handle_setup_command(&mut self, command: SetupCommand) -> DirtyView {
+        let (result, dirty) = match command {
+            SetupCommand::ImportPath(path) => {
+                let result = tape_import::import_path(&self.import_catalog, &path).await;
+                match result {
+                    Ok(_summary) => {
+                        self.publishers.enter_app(LibraryInfoViewModel::default());
+                        self.state.library_track_buffer.clear();
+                        let r1 = self.refresh_library_rows().await;
+                        let r2 = self.refresh_album_rows().await;
+                        let r3 = self.refresh_artist_rows().await;
+                        let r4 = self.start_missing_album_artwork_downloads().await;
+                        let r5 = self.refresh_tags().await;
+                        (
+                            r1.and(r2).and(r3).and(r4).and(r5),
+                            DirtyView::library().with_status().with_tags(),
+                        )
+                    }
+                    Err(error) => (Err(AppError::new(error.to_string())), DirtyView::status()),
+                }
+            }
+            SetupCommand::StartLibraryDiscovery => (
+                self.start_library_discovery().await,
+                DirtyView::replication(),
+            ),
+            SetupCommand::StopLibraryDiscovery => {
+                self.stop_library_discovery();
+                (Ok(()), DirtyView::replication())
+            }
+            SetupCommand::SubmitPairingCode(code) => return self.submit_pairing_code(code).await,
+        };
+
+        if self.capture_result(result) {
+            dirty.with_status()
+        } else {
+            dirty
+        }
+    }
+
     pub(crate) async fn handle_command(&mut self, command: AppCommand) -> DirtyView {
         let (result, mut dirty) = match command {
             AppCommand::SetSearchQuery(query) => {
@@ -178,25 +217,6 @@ impl AppController {
                 };
                 (result, DirtyView::player())
             }
-            AppCommand::ImportPath(path) => {
-                let result = tape_import::import_path(&self.import_catalog, &path).await;
-                match result {
-                    Ok(_summary) => {
-                        self.publishers.mode.publish_if_changed(AppMode::Home);
-                        self.state.library_track_buffer.clear();
-                        let r1 = self.refresh_library_rows().await;
-                        let r2 = self.refresh_album_rows().await;
-                        let r3 = self.refresh_artist_rows().await;
-                        let r4 = self.start_missing_album_artwork_downloads().await;
-                        let r5 = self.refresh_tags().await;
-                        (
-                            r1.and(r2).and(r3).and(r4).and(r5),
-                            DirtyView::library().with_status().with_tags(),
-                        )
-                    }
-                    Err(error) => (Err(AppError::new(error.to_string())), DirtyView::status()),
-                }
-            }
             AppCommand::RefreshLibrary => {
                 self.state.library_track_buffer.clear();
                 let r1 = self.refresh_library_rows().await;
@@ -210,15 +230,6 @@ impl AppController {
                     DirtyView::library().with_tracklist().with_tags(),
                 )
             }
-            AppCommand::StartLibraryDiscovery => (
-                self.start_library_discovery().await,
-                DirtyView::replication(),
-            ),
-            AppCommand::StopLibraryDiscovery => {
-                self.stop_library_discovery();
-                (Ok(()), DirtyView::replication())
-            }
-            AppCommand::SubmitPairingCode(code) => return self.submit_pairing_code(code).await,
             AppCommand::StartPairingServer => {
                 (self.start_pairing_server().await, DirtyView::replication())
             }

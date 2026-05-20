@@ -24,7 +24,7 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
-use crate::api::AppCommand;
+use crate::api::RuntimeCommand;
 use crate::runtime::AppPublishers;
 use crate::{
     AppError, AppViewModel, LibraryInfoViewModel, LibraryViewModel, PlayerViewModel,
@@ -52,7 +52,7 @@ pub(crate) struct AppController {
     pub(crate) storage: Arc<dyn TapeStorage>,
     pub(crate) replication: Arc<dyn ReplicationService>,
     pub(crate) playback_events: broadcast::Receiver<PlaybackEvent>,
-    pub(crate) commands: mpsc::UnboundedReceiver<AppCommand>,
+    pub(crate) commands: mpsc::UnboundedReceiver<RuntimeCommand>,
     pub(crate) replication_events_tx: mpsc::UnboundedSender<ReplicationControllerEvent>,
     pub(crate) replication_events: mpsc::UnboundedReceiver<ReplicationControllerEvent>,
     pub(crate) publishers: AppPublishers,
@@ -98,7 +98,7 @@ impl AppController {
         replication_server: ReplicationServerHandle,
         storage: Arc<dyn TapeStorage>,
         playback_events: broadcast::Receiver<PlaybackEvent>,
-        commands: mpsc::UnboundedReceiver<AppCommand>,
+        commands: mpsc::UnboundedReceiver<RuntimeCommand>,
         publishers: AppPublishers,
         device_name: String,
         device_id: String,
@@ -184,7 +184,10 @@ impl AppController {
                     let Some(command) = command else {
                         break;
                     };
-                    let dirty = self.handle_command(command).await;
+                    let dirty = match command {
+                        RuntimeCommand::App(command) => self.handle_command(command).await,
+                        RuntimeCommand::Setup(command) => self.handle_setup_command(command).await,
+                    };
                     self.publish_if_changed(dirty);
                 }
                 event = self.replication_events.recv() => {

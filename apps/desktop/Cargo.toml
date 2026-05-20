@@ -19,3 +19,4 @@ smallvec = "1"
 tape-app = { path = "../../crates/tape-app" }
 tape-core = { path = "../../crates/tape-core" }
 tape-playback = { path = "../../crates/tape-playback" }
+turso = "0.6.0"

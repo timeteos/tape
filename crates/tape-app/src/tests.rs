@@ -31,7 +31,7 @@ use crate::controllers::{
     TrackMetadata, build_track_lookup, build_tracklist_from_view, find_sidecar_artwork_path,
     tracklist_entry_kind,
 };
-use crate::runtime::{AppRuntime, HomeRuntimeNodes};
+use crate::runtime::{AppRuntime, RuntimeState};
 use crate::*;
 
 struct TestControllerHarness {
@@ -121,21 +121,20 @@ impl TestControllerHarness {
             .unwrap();
         let playback_events = playback.subscribe_events();
         let (commands_tx, commands_rx) = mpsc::unbounded_channel();
-        let app_runtime = AppRuntime::new(
-            commands_tx,
-            AppMode::Home,
-            StatusViewModel::default(),
-            ReplicationViewModel::default(),
-            HomeRuntimeNodes::new(LibraryInfoViewModel::default()),
-        );
-        let player_view_rx = app_runtime.home.player.view_node().updates;
-        let library_view_rx = app_runtime.home.library.view_node().updates;
-        let tracklist_view_rx = app_runtime.home.tracklist.view_node().updates;
-        let search_view_rx = app_runtime.home.search.view_node().updates;
-        let tags_view_rx = app_runtime.home.tags.view_node().updates;
-        let status_view_rx = app_runtime.status.view_node().updates;
-        let replication_view_rx = app_runtime.replication.view_node().updates;
-        let library_info_view_rx = app_runtime.home.library_info.view_node().updates;
+        let app_runtime = AppRuntime::app(commands_tx, LibraryInfoViewModel::default());
+        let app_state = match app_runtime.state.current() {
+            RuntimeState::App(app_state) => app_state,
+            _ => panic!("expected app runtime state"),
+        };
+        let app_nodes = app_state.nodes.clone();
+        let player_view_rx = app_nodes.player.view_node().updates;
+        let library_view_rx = app_nodes.library.view_node().updates;
+        let tracklist_view_rx = app_nodes.tracklist.view_node().updates;
+        let search_view_rx = app_nodes.search.view_node().updates;
+        let tags_view_rx = app_nodes.tags.view_node().updates;
+        let status_view_rx = app_state.status.view_node().updates;
+        let replication_view_rx = app_state.replication.view_node().updates;
+        let library_info_view_rx = app_nodes.library_info.view_node().updates;
 
         let controller = runtime
             .block_on(AppController::bootstrap(
@@ -1517,22 +1516,19 @@ fn tape_app_view_composes_current_surface_snapshots() {
         tags: tags.clone(),
         library_info: expected_library_info.clone(),
     };
-    let app_runtime = AppRuntime::new(
-        commands,
-        AppMode::Home,
-        StatusViewModel::default(),
-        ReplicationViewModel::default(),
-        HomeRuntimeNodes::new(LibraryInfoViewModel::default()),
-    );
-    app_runtime.home.player.publish(player.clone());
-    app_runtime.home.library.publish(library.clone());
-    app_runtime.home.tracklist.publish(tracklist.clone());
-    app_runtime.home.search.publish(search.clone());
-    app_runtime.home.tags.publish(tags.clone());
-    app_runtime.status.publish(status.clone());
-    app_runtime.replication.publish(replication.clone());
-    app_runtime.home.library_info.publish(library_info.clone());
-    app_runtime.home.root.publish(home);
+    let app_runtime = AppRuntime::app(commands, LibraryInfoViewModel::default());
+    let RuntimeState::App(app_state) = app_runtime.state.current() else {
+        panic!("expected app runtime state");
+    };
+    app_state.nodes.player.publish(player.clone());
+    app_state.nodes.library.publish(library.clone());
+    app_state.nodes.tracklist.publish(tracklist.clone());
+    app_state.nodes.search.publish(search.clone());
+    app_state.nodes.tags.publish(tags.clone());
+    app_state.status.publish(status.clone());
+    app_state.replication.publish(replication.clone());
+    app_state.nodes.library_info.publish(library_info.clone());
+    app_state.nodes.root.publish(home);
 
     let app = TapeApp {
         inner: Arc::new(TapeAppInner {
@@ -1542,10 +1538,10 @@ fn tape_app_view_composes_current_surface_snapshots() {
         }),
     };
 
-    let crate::AppState::Home(view) = app.state() else {
+    let crate::AppState::App(view) = app.state() else {
         panic!("expected full app view");
     };
-    let view = view.root.view;
+    let view = view.views.root.view;
 
     assert_eq!(view.player, player);
     assert_eq!(view.library, library);
@@ -1569,6 +1565,40 @@ fn tape_app_starts_empty_when_device_has_no_configured_library() {
 }
 
 #[test]
+fn stale_setup_command_sender_rejects_after_mode_change() {
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let (commands, mut command_rx) = mpsc::unbounded_channel();
+    let app_runtime =
+        AppRuntime::setup(commands, "Test Device".to_owned(), "test-device".to_owned());
+    let app = TapeApp {
+        inner: Arc::new(TapeAppInner {
+            config: TapeAppConfig::new("test-device", "/tmp/test.db"),
+            _runtime: runtime,
+            app: app_runtime,
+        }),
+    };
+
+    let AppState::Setup(setup) = app.state() else {
+        panic!("expected setup state");
+    };
+
+    app.inner
+        .app
+        .publishers()
+        .enter_app(LibraryInfoViewModel::default());
+    let error = setup
+        .commands
+        .dispatch(crate::SetupCommand::StartLibraryDiscovery)
+        .unwrap_err();
+
+    assert_eq!(
+        error.message,
+        "command is no longer valid for the active app mode"
+    );
+    assert!(command_rx.try_recv().is_err());
+}
+
+#[test]
 fn start_library_discovery_publishes_replication_surface_only() {
     let mut harness = TestControllerHarness::new();
     harness.clear_updates();
@@ -1576,7 +1606,7 @@ fn start_library_discovery_publishes_replication_surface_only() {
     let dirty = harness.runtime.block_on(
         harness
             .controller
-            .handle_command(AppCommand::StartLibraryDiscovery),
+            .handle_setup_command(SetupCommand::StartLibraryDiscovery),
     );
     harness.controller.publish_if_changed(dirty);
 
@@ -1605,14 +1635,14 @@ fn stop_library_discovery_resets_connect_view() {
     harness.runtime.block_on(
         harness
             .controller
-            .handle_command(AppCommand::StartLibraryDiscovery),
+            .handle_setup_command(SetupCommand::StartLibraryDiscovery),
     );
     harness.clear_updates();
 
     let dirty = harness.runtime.block_on(
         harness
             .controller
-            .handle_command(AppCommand::StopLibraryDiscovery),
+            .handle_setup_command(SetupCommand::StopLibraryDiscovery),
     );
     harness.controller.publish_if_changed(dirty);
 
@@ -1629,7 +1659,7 @@ fn submit_pairing_code_rejects_invalid_code_in_app_layer() {
     let dirty = harness.runtime.block_on(
         harness
             .controller
-            .handle_command(AppCommand::SubmitPairingCode("abc".to_owned())),
+            .handle_setup_command(SetupCommand::SubmitPairingCode("abc".to_owned())),
     );
 
     assert_eq!(dirty, DirtyView::replication().with_status());
@@ -1659,7 +1689,7 @@ fn submit_pairing_code_runs_metadata_sync_and_refreshes_views() {
     let dirty = harness.runtime.block_on(
         harness
             .controller
-            .handle_command(AppCommand::SubmitPairingCode(remote.pairing_code)),
+            .handle_setup_command(SetupCommand::SubmitPairingCode(remote.pairing_code)),
     );
     harness.controller.publish_if_changed(dirty);
 
@@ -1726,9 +1756,15 @@ fn submit_pairing_code_marks_failed_when_metadata_sync_fails() {
             )),
         ));
 
-    let dirty = harness.runtime.block_on(harness.controller.handle_command(
-        AppCommand::SubmitPairingCode(pairing_server.session.code.0.clone()),
-    ));
+    let dirty = harness
+        .runtime
+        .block_on(
+            harness
+                .controller
+                .handle_setup_command(SetupCommand::SubmitPairingCode(
+                    pairing_server.session.code.0.clone(),
+                )),
+        );
     harness.controller.publish_if_changed(dirty);
 
     let replication = harness.replication_rx.borrow_and_update().clone();
@@ -1776,9 +1812,15 @@ fn submit_pairing_code_marks_failed_when_connection_fetch_fails() {
             )),
         ));
 
-    let dirty = harness.runtime.block_on(harness.controller.handle_command(
-        AppCommand::SubmitPairingCode(pairing_server.session.code.0.clone()),
-    ));
+    let dirty = harness
+        .runtime
+        .block_on(
+            harness
+                .controller
+                .handle_setup_command(SetupCommand::SubmitPairingCode(
+                    pairing_server.session.code.0.clone(),
+                )),
+        );
     harness.controller.publish_if_changed(dirty);
 
     let replication = harness.replication_rx.borrow_and_update().clone();

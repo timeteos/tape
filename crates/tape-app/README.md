@@ -23,7 +23,7 @@ Le repo d'inspiration suggère aussi qu'il faudra probablement y faire converger
 - la crate ouvre maintenant le catalogue local `libsql` ;
 - elle construit maintenant les services concrets dans `src/app.rs` à partir des traits exposés par
   les crates de sous-système (`tape-playback`, `tape-catalog`, `tape-replication`) ;
-- elle publie maintenant un arbre d'état typé par mode (`Error`, `Setup`, `Home`) ; chaque surface active expose un `ViewNode<T>` avec snapshot courant et subscription dédiée ;
+- elle publie maintenant un arbre d'état typé par mode (`Loading`, `Error`, `Setup`, `App`) ; chaque surface active expose un `ViewNode<T>` avec snapshot courant et subscription dédiée et un facade de commandes ;
 - le snapshot racine `AppViewModel` n'est plus le transport par défaut ; les composants consomment les `ViewNode` de leur mode via `TapeApp::state` et le changement global de mode via `TapeApp::mode` ;
 - `src/lib.rs` est maintenant un simple point d'entrée qui ré-exporte l'API publique ;
 - le wiring shell / contrôleur / helpers est maintenant réparti en modules dédiés ;
@@ -58,14 +58,17 @@ Interface actuelle concrète :
 - `TapeApp::open_with_audio_backend(config, backend)`
 - `TapeApp::state`
 - `TapeApp::mode`
-- `TapeApp::dispatch(command)`
 - `TapeApp::device_id`
 - `TapeApp::db_path`
 - `TapeApp::files_path`
 - `AppCommand`
+- `SetupCommand`
 - `AppState`
 - `AppMode`
 - `ViewNode`
+- `ViewMode`
+- `AppViewNodes`
+- `SetupViewNodes`
 - `AppViewModel`
 - `LibraryViewModel`
 - `LibraryData`

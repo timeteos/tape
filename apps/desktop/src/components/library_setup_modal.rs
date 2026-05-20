@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{Context, KeyDownEvent, PathPromptOptions, div, px, svg};
 
-use tape_app::{AppCommand, ConnectLibraryPhase};
+use tape_app::{ConnectLibraryPhase, SetupCommand};
 
 use crate::icons::Icon;
 use crate::root::{ImportState, LibrarySetupModal, TapeRoot};
@@ -20,7 +20,7 @@ impl TapeRoot {
 
     pub(crate) fn close_library_setup_modal(&mut self) {
         if self.library_setup_modal == Some(LibrarySetupModal::ConnectLibrary) {
-            self.dispatch(AppCommand::StopLibraryDiscovery);
+            self.dispatch_setup(SetupCommand::StopLibraryDiscovery);
         }
         self.library_setup_modal = None;
         self.connect_library_key.clear();
@@ -29,11 +29,11 @@ impl TapeRoot {
 
     pub(crate) fn start_connect_library_scan(&mut self) {
         self.connect_library_key.clear();
-        self.dispatch(AppCommand::StartLibraryDiscovery);
+        self.dispatch_setup(SetupCommand::StartLibraryDiscovery);
     }
 
     pub(crate) fn submit_connect_library_key(&mut self) {
-        self.dispatch(AppCommand::SubmitPairingCode(
+        self.dispatch_setup(SetupCommand::SubmitPairingCode(
             self.connect_library_key.clone(),
         ));
     }
@@ -316,7 +316,7 @@ impl TapeRoot {
                                     };
                                     cx.notify();
                                     let path = import_path.clone();
-                                    this.dispatch(AppCommand::ImportPath(path));
+                                    this.dispatch_setup(SetupCommand::ImportPath(path));
                                     // The import runs asynchronously on the app controller.
                                     // The library subscription handler in root.rs will
                                     // detect the Importing state and auto-close the modal

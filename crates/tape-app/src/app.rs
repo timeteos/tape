@@ -12,12 +12,10 @@ use tape_storage::{NativeTapeStorage, TapeStorage, TapeStorageConfig};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{broadcast, mpsc};
 
-use crate::api::AppCommand;
 use crate::controllers::AppController;
-use crate::runtime::{AppRuntime, HomeRuntimeNodes};
+use crate::runtime::{AppRuntime, RuntimeState};
 use crate::{
-    AppError, AppMode, AppState, HomeState, LibraryInfoViewModel, ReplicationViewModel, SetupState,
-    StatusViewModel, ViewNode,
+    AppError, AppMode, AppState, LibraryInfoViewModel, StatusViewModel, ViewMode, ViewNode,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,17 +144,15 @@ impl TapeApp {
         let replication_service: Arc<dyn ReplicationService> = replication.clone();
 
         let (commands, command_rx) = mpsc::unbounded_channel();
-        let app_runtime = AppRuntime::new(
-            commands.clone(),
-            if startup_empty {
-                AppMode::Setup
-            } else {
-                AppMode::Home
-            },
-            StatusViewModel::default(),
-            ReplicationViewModel::default(),
-            HomeRuntimeNodes::new(LibraryInfoViewModel::default()),
-        );
+        let app_runtime = if startup_empty {
+            AppRuntime::setup(
+                commands.clone(),
+                config.device_name.clone(),
+                config.device_id.0.clone(),
+            )
+        } else {
+            AppRuntime::app(commands.clone(), LibraryInfoViewModel::default())
+        };
 
         let controller = match runtime.block_on(AppController::bootstrap(
             app_catalog,
@@ -201,26 +197,7 @@ impl TapeApp {
                 config.db_path.display()
             )),
         };
-        let library_info = LibraryInfoViewModel {
-            device_name: config.device_name.clone(),
-            device_id: config.device_id.0.clone(),
-            library_name: config.library_name.clone(),
-            database_path: config.db_path.clone(),
-            files_path: config.files_path.clone(),
-            last_error: Some(format!(
-                "{}\n\nDatabase: {}",
-                message,
-                config.db_path.display()
-            )),
-            ..LibraryInfoViewModel::default()
-        };
-        let app_runtime = AppRuntime::new(
-            commands,
-            AppMode::Error,
-            status,
-            ReplicationViewModel::default(),
-            HomeRuntimeNodes::new(library_info),
-        );
+        let app_runtime = AppRuntime::error(commands, status);
 
         Self {
             inner: Arc::new(TapeAppInner {
@@ -248,34 +225,26 @@ impl TapeApp {
     }
 
     pub fn state(&self) -> AppState {
-        match self.inner.app.mode.current() {
-            AppMode::Error => AppState::Error(self.inner.app.status.view_node()),
-            AppMode::Setup => AppState::Setup(SetupState {
-                device_name: self.inner.config.device_name.clone(),
-                device_id: self.inner.config.device_id.0.clone(),
-                replication: self.inner.app.replication.view_node(),
-                status: self.inner.app.status.view_node(),
+        match self.inner.app.state.current() {
+            state @ RuntimeState::Error(_) => AppState::Error(ViewMode {
+                commands: self.inner.app.error_commands(),
+                views: state
+                    .error_view_nodes()
+                    .expect("error runtime state must expose error view nodes"),
             }),
-            AppMode::Home => AppState::Home(HomeState {
-                root: self.inner.app.home.root.view_node(),
-                player: self.inner.app.home.player.view_node(),
-                library: self.inner.app.home.library.view_node(),
-                tracklist: self.inner.app.home.tracklist.view_node(),
-                search: self.inner.app.home.search.view_node(),
-                tags: self.inner.app.home.tags.view_node(),
-                status: self.inner.app.status.view_node(),
-                replication: self.inner.app.replication.view_node(),
-                library_info: self.inner.app.home.library_info.view_node(),
+            state @ RuntimeState::Setup(_) => AppState::Setup(ViewMode {
+                commands: self.inner.app.setup_commands(),
+                views: state
+                    .setup_view_nodes()
+                    .expect("setup runtime state must expose setup view nodes"),
+            }),
+            state @ RuntimeState::App(_) => AppState::App(ViewMode {
+                commands: self.inner.app.app_commands(),
+                views: state
+                    .app_view_nodes()
+                    .expect("app runtime state must expose app view nodes"),
             }),
         }
-    }
-
-    pub fn dispatch(&self, command: AppCommand) -> Result<(), AppError> {
-        self.inner
-            .app
-            .commands
-            .send(command)
-            .map_err(|_| AppError::new("application controller is no longer running"))
     }
 }
 

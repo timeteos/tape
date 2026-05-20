@@ -10,10 +10,10 @@ use gpui::{
     transparent_black,
 };
 use tape_app::{
-    AppCommand, AppMode, AppState, HomeState, LibraryData, LibraryGroupBy, LibraryInfoViewModel,
-    LibraryViewModel, PeerStatus, PlayerViewModel, ReplicationViewModel, SearchBarViewModel,
-    SetupState, StatusViewModel, TagsViewModel, TapeApp, TrackAvailability, TrackSortAttribute,
-    TracklistViewModel,
+    AppCommand, AppCommands, AppMode, AppState, AppViewState, LibraryData, LibraryGroupBy,
+    LibraryInfoViewModel, LibraryViewModel, PeerStatus, PlayerViewModel, ReplicationViewModel,
+    SearchBarViewModel, SetupCommand, SetupCommands, SetupState, StatusViewModel, TagsViewModel,
+    TapeApp, TrackAvailability, TrackSortAttribute, TracklistViewModel,
 };
 use tape_core::TrackId;
 
@@ -73,6 +73,8 @@ pub(crate) struct TagMenuState {
 pub(crate) struct TapeRoot {
     pub(crate) app_shell: TapeApp,
     pub(crate) app_mode: AppMode,
+    pub(crate) app_commands: Option<AppCommands>,
+    pub(crate) setup_commands: Option<SetupCommands>,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) player_view: Option<PlayerViewModel>,
     pub(crate) library_view: LibraryViewModel,
@@ -167,14 +169,25 @@ fn initial_views(
     LibraryInfoViewModel,
 ) {
     match state {
-        AppState::Error(status) => (
+        AppState::Loading => (
+            AppMode::Loading,
+            None,
+            LibraryViewModel::default(),
+            TracklistViewModel::default(),
+            SearchBarViewModel::default(),
+            TagsViewModel::default(),
+            StatusViewModel::default(),
+            ReplicationViewModel::default(),
+            LibraryInfoViewModel::default(),
+        ),
+        AppState::Error(error) => (
             AppMode::Error,
             None,
             LibraryViewModel::default(),
             TracklistViewModel::default(),
             SearchBarViewModel::default(),
             TagsViewModel::default(),
-            status.view.clone(),
+            error.views.status.view.clone(),
             ReplicationViewModel::default(),
             LibraryInfoViewModel::default(),
         ),
@@ -185,21 +198,30 @@ fn initial_views(
             TracklistViewModel::default(),
             SearchBarViewModel::default(),
             TagsViewModel::default(),
-            setup.status.view.clone(),
-            setup.replication.view.clone(),
+            setup.views.status.view.clone(),
+            setup.views.replication.view.clone(),
             LibraryInfoViewModel::default(),
         ),
-        AppState::Home(home) => (
-            AppMode::Home,
-            home.player.view.clone(),
-            home.library.view.clone(),
-            home.tracklist.view.clone(),
-            home.search.view.clone(),
-            home.tags.view.clone(),
-            home.status.view.clone(),
-            home.replication.view.clone(),
-            home.library_info.view.clone(),
+        AppState::App(app) => (
+            AppMode::App,
+            app.views.player.view.clone(),
+            app.views.library.view.clone(),
+            app.views.tracklist.view.clone(),
+            app.views.search.view.clone(),
+            app.views.tags.view.clone(),
+            app.views.status.view.clone(),
+            app.views.replication.view.clone(),
+            app.views.library_info.view.clone(),
         ),
+    }
+}
+
+fn command_facades(state: &AppState) -> (Option<AppCommands>, Option<SetupCommands>) {
+    match state {
+        AppState::Loading => (None, None),
+        AppState::Error(error) => (Some(error.commands.clone()), None),
+        AppState::Setup(setup) => (None, Some(setup.commands.clone())),
+        AppState::App(app) => (Some(app.commands.clone()), None),
     }
 }
 
@@ -217,11 +239,14 @@ impl TapeRoot {
             replication_view,
             library_info_view,
         ) = initial_views(&state);
+        let (app_commands, setup_commands) = command_facades(&state);
         let mode_node = app_shell.mode();
         let mut mode_updates = mode_node.updates;
         let this = Self {
             app_shell,
             app_mode,
+            app_commands,
+            setup_commands,
             focus_handle: cx.focus_handle(),
             player_view,
             library_view,
@@ -277,8 +302,9 @@ impl TapeRoot {
 
     fn spawn_state_subscriptions(&self, state: AppState, cx: &mut Context<Self>) {
         match state {
-            AppState::Error(status) => {
-                let mut status_updates = status.updates;
+            AppState::Loading => {}
+            AppState::Error(error) => {
+                let mut status_updates = error.views.status.updates;
                 cx.spawn(async move |this, cx| {
                     loop {
                         if status_updates.changed().await.is_err() {
@@ -295,13 +321,13 @@ impl TapeRoot {
                 .detach();
             }
             AppState::Setup(setup) => self.spawn_setup_subscriptions(setup, cx),
-            AppState::Home(home) => self.spawn_home_subscriptions(home, cx),
+            AppState::App(app) => self.spawn_app_subscriptions(app, cx),
         }
     }
 
     fn spawn_setup_subscriptions(&self, setup: SetupState, cx: &mut Context<Self>) {
-        let mut status_updates = setup.status.updates;
-        let mut replication_updates = setup.replication.updates;
+        let mut status_updates = setup.views.status.updates;
+        let mut replication_updates = setup.views.replication.updates;
 
         cx.spawn(async move |this, cx| {
             loop {
@@ -334,15 +360,15 @@ impl TapeRoot {
         .detach();
     }
 
-    fn spawn_home_subscriptions(&self, home: HomeState, cx: &mut Context<Self>) {
-        let mut player_updates = home.player.updates;
-        let mut library_updates = home.library.updates;
-        let mut tracklist_updates = home.tracklist.updates;
-        let mut search_updates = home.search.updates;
-        let mut tags_updates = home.tags.updates;
-        let mut status_updates = home.status.updates;
-        let mut replication_updates = home.replication.updates;
-        let mut library_info_updates = home.library_info.updates;
+    fn spawn_app_subscriptions(&self, app: AppViewState, cx: &mut Context<Self>) {
+        let mut player_updates = app.views.player.updates;
+        let mut library_updates = app.views.library.updates;
+        let mut tracklist_updates = app.views.tracklist.updates;
+        let mut search_updates = app.views.search.updates;
+        let mut tags_updates = app.views.tags.updates;
+        let mut status_updates = app.views.status.updates;
+        let mut replication_updates = app.views.replication.updates;
+        let mut library_info_updates = app.views.library_info.updates;
 
         cx.spawn(async move |this, cx| {
             loop {
@@ -520,6 +546,9 @@ impl TapeRoot {
         self.status_view = status_view;
         self.replication_view = replication_view;
         self.library_info_view = library_info_view;
+        let (app_commands, setup_commands) = command_facades(state);
+        self.app_commands = app_commands;
+        self.setup_commands = setup_commands;
         self.is_filter_panel_open = false;
         self.is_tracklist_panel_open = false;
         self.download_prompt = None;
@@ -527,7 +556,24 @@ impl TapeRoot {
     }
 
     pub(crate) fn dispatch(&mut self, command: AppCommand) {
-        if let Err(error) = self.app_shell.dispatch(command) {
+        let Some(commands) = self.app_commands.as_ref() else {
+            self.local_error = Some("app commands are not available in the active mode".to_owned());
+            return;
+        };
+
+        if let Err(error) = commands.dispatch(command) {
+            self.local_error = Some(error.message);
+        }
+    }
+
+    pub(crate) fn dispatch_setup(&mut self, command: SetupCommand) {
+        let Some(commands) = self.setup_commands.as_ref() else {
+            self.local_error =
+                Some("setup commands are not available in the active mode".to_owned());
+            return;
+        };
+
+        if let Err(error) = commands.dispatch(command) {
             self.local_error = Some(error.message);
         }
     }
@@ -1103,7 +1149,7 @@ impl TapeRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.app_mode != AppMode::Home {
+        if self.app_mode != AppMode::App {
             return;
         }
         self.is_filter_panel_open = !self.is_filter_panel_open;
@@ -1116,7 +1162,7 @@ impl TapeRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.app_mode != AppMode::Home {
+        if self.app_mode != AppMode::App {
             return;
         }
         self.toggle_tracklist_panel();
@@ -1129,7 +1175,7 @@ impl TapeRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.app_mode != AppMode::Home {
+        if self.app_mode != AppMode::App {
             return;
         }
         self.open_search_modal();
@@ -1155,7 +1201,7 @@ impl TapeRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.app_mode != AppMode::Home {
+        if self.app_mode != AppMode::App {
             return;
         }
         self.toggle_playback();
@@ -1345,10 +1391,10 @@ impl Render for TapeRoot {
                     .flex_col()
                     .child(self.render_window_header(window, cx))
                     .when(
-                        self.app_mode == AppMode::Home && self.player_view.is_some(),
+                        self.app_mode == AppMode::App && self.player_view.is_some(),
                         |this| this.child(self.render_top_panel(cx)),
                     )
-                    .when(self.app_mode != AppMode::Home, |this| {
+                    .when(self.app_mode != AppMode::App, |this| {
                         this.child(
                             div()
                                 .flex_1()
@@ -1369,7 +1415,7 @@ impl Render for TapeRoot {
                                 .child(self.render_empty_library(cx)),
                         )
                     })
-                    .when(self.app_mode == AppMode::Home, |this| {
+                    .when(self.app_mode == AppMode::App, |this| {
                         this.child(
                             div()
                                 .flex_1()

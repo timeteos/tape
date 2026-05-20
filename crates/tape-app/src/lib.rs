@@ -6,7 +6,7 @@ mod library;
 mod runtime;
 mod view_models;
 
-pub use api::AppCommand;
+pub use api::{AppCommand, SetupCommand};
 pub use app::{TapeApp, TapeAppConfig};
 pub use error::AppError;
 pub use library::{

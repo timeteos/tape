@@ -34,11 +34,7 @@ pub enum AppCommand {
     Seek(u64),
     Skip,
     RestartCurrentTrack,
-    ImportPath(PathBuf),
     RefreshLibrary,
-    StartLibraryDiscovery,
-    StopLibraryDiscovery,
-    SubmitPairingCode(String),
     StartPairingServer,
     CancelPairingServer,
     SyncLibrary,
@@ -58,4 +54,18 @@ pub enum AppCommand {
     },
     SetSelectedTags(Option<HashSet<TagId>>),
     RefreshAllPeerStatuses,
+}
+
+#[derive(Debug)]
+pub enum SetupCommand {
+    ImportPath(PathBuf),
+    StartLibraryDiscovery,
+    StopLibraryDiscovery,
+    SubmitPairingCode(String),
+}
+
+#[derive(Debug)]
+pub(crate) enum RuntimeCommand {
+    App(AppCommand),
+    Setup(SetupCommand),
 }
