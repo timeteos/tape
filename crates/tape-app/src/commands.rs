@@ -65,6 +65,7 @@ pub enum SetupCommand {
 }
 
 #[derive(Debug)]
+#[allow(dead_code)]
 pub(crate) enum RuntimeCommand {
     App(AppCommand),
     Setup(SetupCommand),

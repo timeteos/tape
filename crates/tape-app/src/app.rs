@@ -1,284 +1,101 @@
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-
-use tape_catalog::{Catalog, CatalogConfig, CatalogService};
-use tape_core::{DeviceId, NodeId};
-use tape_playback::{AudioBackend, PlaybackEngine, PlaybackEvent, PlaybackService};
-use tape_replication::{
-    BlobTransferService, ConnectionService, ReplicationService, RustBlobTransferService,
-    RustConnectionService, RustMetadataSyncService,
-};
-use tape_storage::{NativeTapeStorage, TapeStorage, TapeStorageConfig};
-use tokio::runtime::{Builder, Runtime};
-use tokio::sync::{broadcast, mpsc};
-
-use crate::controllers::AppController;
-use crate::runtime::{AppRuntime, RuntimeState};
+use crate::runtime::RuntimeNode;
 use crate::{
-    AppError, AppMode, AppState, LibraryInfoViewModel, StatusViewModel, ViewMode, ViewNode,
+    AppCommand, AppViewModel, CommandSender, CommandView, Library, LibraryInfoViewModel,
+    LibraryViewModel, PlayerViewModel, ReplicationViewModel, SearchBarViewModel, StatusViewModel,
+    TagsViewModel, TracklistViewModel, ViewNode,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TapeAppConfig {
-    pub device_id: DeviceId,
-    pub device_name: String,
-    pub registry_db_path: PathBuf,
-    pub db_path: PathBuf,
-    pub library_name: String,
-    pub files_path: PathBuf,
-    pub artwork_cache_dir: PathBuf,
-    pub database_staging_dir: Option<PathBuf>,
-}
-
-impl TapeAppConfig {
-    pub fn new(device_id: impl Into<DeviceId>, db_path: impl Into<PathBuf>) -> Self {
-        let db_path = db_path.into();
-        let registry_db_path = default_registry_db_path_for_db(&db_path);
-        let files_path = default_files_path_for_db(&db_path);
-        let artwork_cache_dir = default_artwork_cache_dir_for_db(&db_path);
-        Self {
-            device_id: device_id.into(),
-            device_name: default_device_name(),
-            registry_db_path,
-            db_path,
-            library_name: "Tape Library".to_owned(),
-            files_path,
-            artwork_cache_dir,
-            database_staging_dir: None,
-        }
-    }
-
-    pub fn with_artwork_cache_dir(mut self, artwork_cache_dir: impl Into<PathBuf>) -> Self {
-        self.artwork_cache_dir = artwork_cache_dir.into();
-        self
-    }
-
-    pub fn with_database_staging_dir(mut self, staging_dir: impl Into<PathBuf>) -> Self {
-        self.database_staging_dir = Some(staging_dir.into());
-        self
-    }
+#[derive(Clone)]
+pub struct AppView {
+    pub root: ViewNode<AppViewModel>,
+    pub player: ViewNode<Option<PlayerViewModel>>,
+    pub library: ViewNode<LibraryViewModel>,
+    pub tracklist: ViewNode<TracklistViewModel>,
+    pub search: ViewNode<SearchBarViewModel>,
+    pub tags: ViewNode<TagsViewModel>,
+    pub status: ViewNode<StatusViewModel>,
+    pub replication: ViewNode<ReplicationViewModel>,
+    pub library_info: ViewNode<LibraryInfoViewModel>,
 }
 
 #[derive(Clone)]
-pub struct TapeApp {
-    pub(crate) inner: Arc<TapeAppInner>,
+pub(crate) struct AppState {
+    _active_library: Library,
+    root: RuntimeNode<AppViewModel>,
+    player: RuntimeNode<Option<PlayerViewModel>>,
+    library: RuntimeNode<LibraryViewModel>,
+    tracklist: RuntimeNode<TracklistViewModel>,
+    search: RuntimeNode<SearchBarViewModel>,
+    tags: RuntimeNode<TagsViewModel>,
+    status: RuntimeNode<StatusViewModel>,
+    replication: RuntimeNode<ReplicationViewModel>,
+    library_info: RuntimeNode<LibraryInfoViewModel>,
 }
 
-pub(crate) struct TapeAppInner {
-    pub(crate) config: TapeAppConfig,
-    pub(crate) _runtime: Runtime,
-    pub(crate) app: AppRuntime,
-}
-
-impl TapeApp {
-    pub fn open(config: TapeAppConfig) -> Result<Self, AppError> {
-        Self::open_with_audio_backend(config, tape_playback::RodioAudioBackend::new()?)
-    }
-
-    pub fn open_with_audio_backend(
-        config: TapeAppConfig,
-        audio_backend: impl AudioBackend + 'static,
-    ) -> Result<Self, AppError> {
-        let runtime = Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .map_err(|error| AppError::new(format!("failed to build tokio runtime: {error}")))?;
-
-        let mut config = config;
-        let native_storage = match runtime.block_on(NativeTapeStorage::open(TapeStorageConfig {
-            registry_db_path: config.registry_db_path.clone(),
-            initial_library_label: config.library_name.clone(),
-            initial_catalog_db_path: config.db_path.clone(),
-            blob_root: config.files_path.clone(),
-            artwork_cache_dir: config.artwork_cache_dir.clone(),
-            database_staging_dir: config.database_staging_dir.clone(),
-        })) {
-            Ok(storage) => storage,
-            Err(error) => return Ok(Self::unavailable(config, runtime, error.to_string())),
+impl AppState {
+    pub(crate) fn new(active_library: Library) -> Self {
+        let library_info = LibraryInfoViewModel {
+            library_name: active_library.name.clone(),
+            database_path: active_library.db_path.clone(),
+            ..LibraryInfoViewModel::default()
         };
-        let startup_empty = native_storage.library().is_none();
-        if let Some(active_library) = native_storage.library() {
-            config.db_path = active_library.db_path;
-            config.library_name = active_library.label;
-        }
-        config.files_path = native_storage.blob_root();
-        config.artwork_cache_dir = native_storage.artwork_cache_dir();
-        let storage: Arc<dyn TapeStorage> = Arc::new(native_storage);
-
-        let catalog = match runtime.block_on(Catalog::open(CatalogConfig {
-            db_path: config.db_path.clone(),
-            device_id: config.device_id.clone(),
-            node_id: NodeId::from(config.device_id.0.clone()),
-            device_name: config.device_name.clone(),
-            library_name: config.library_name.clone(),
-        })) {
-            Ok(catalog) => Arc::new(catalog),
-            Err(error) => return Ok(Self::unavailable(config, runtime, error.to_string())),
-        };
-        let playback: Arc<dyn PlaybackService> =
-            Arc::new(PlaybackEngine::with_backend(catalog.clone(), audio_backend));
-        let connection: Arc<dyn ConnectionService> =
-            Arc::new(RustConnectionService::with_identity(
-                config.device_id.0.clone(),
-                config.device_id.clone(),
-                config.device_name.clone(),
-            )?);
-        let replication = connection.replication_manager();
-        let replication_server =
-            match runtime.block_on(replication.start_replication_server(catalog.clone())) {
-                Ok(server) => server,
-                Err(error) => return Ok(Self::unavailable(config, runtime, error.message)),
-            };
-        let sync_engine = Arc::new(RustMetadataSyncService::new(
-            catalog.clone(),
-            connection.clone(),
-        ));
-        let blob_transfer: Arc<dyn BlobTransferService> = Arc::new(RustBlobTransferService::new(
-            catalog.clone(),
-            replication.clone(),
-            storage.clone(),
-            connection.clone(),
-        ));
-        let playback_events: broadcast::Receiver<PlaybackEvent> = playback.subscribe();
-        let app_catalog: Arc<dyn CatalogService> = catalog.clone();
-        let replication_service: Arc<dyn ReplicationService> = replication.clone();
-
-        let (commands, command_rx) = mpsc::unbounded_channel();
-        let app_runtime = if startup_empty {
-            AppRuntime::setup(
-                commands.clone(),
-                config.device_name.clone(),
-                config.device_id.0.clone(),
-            )
-        } else {
-            AppRuntime::app(commands.clone(), LibraryInfoViewModel::default())
-        };
-
-        let controller = match runtime.block_on(AppController::bootstrap(
-            app_catalog,
-            catalog.clone(),
-            playback.clone(),
-            blob_transfer,
-            connection,
-            sync_engine,
-            replication_service,
-            replication_server,
-            storage,
-            playback_events,
-            command_rx,
-            app_runtime.publishers(),
-            config.device_name.clone(),
-            config.device_id.0.clone(),
-            config.library_name.clone(),
-        )) {
-            Ok(controller) => controller,
-            Err(error) => return Ok(Self::unavailable(config, runtime, error.message)),
-        };
-
-        runtime.spawn(async move {
-            controller.run().await;
-        });
-
-        Ok(Self {
-            inner: Arc::new(TapeAppInner {
-                config,
-                _runtime: runtime,
-                app: app_runtime,
-            }),
-        })
-    }
-
-    fn unavailable(config: TapeAppConfig, runtime: Runtime, message: String) -> Self {
-        let (commands, _command_rx) = mpsc::unbounded_channel();
-        let status = StatusViewModel {
-            last_error: Some(format!(
-                "{}\n\nDatabase: {}",
-                message,
-                config.db_path.display()
-            )),
-        };
-        let app_runtime = AppRuntime::error(commands, status);
 
         Self {
-            inner: Arc::new(TapeAppInner {
-                config,
-                _runtime: runtime,
-                app: app_runtime,
-            }),
+            _active_library: active_library,
+            root: RuntimeNode::new(AppViewModel::default()),
+            player: RuntimeNode::new(None),
+            library: RuntimeNode::new(LibraryViewModel::default()),
+            tracklist: RuntimeNode::new(TracklistViewModel::default()),
+            search: RuntimeNode::new(SearchBarViewModel::default()),
+            tags: RuntimeNode::new(TagsViewModel::default()),
+            status: RuntimeNode::new(StatusViewModel::default()),
+            replication: RuntimeNode::new(ReplicationViewModel::default()),
+            library_info: RuntimeNode::new(library_info),
         }
     }
 
-    pub fn device_id(&self) -> &DeviceId {
-        &self.inner.config.device_id
-    }
-
-    pub fn db_path(&self) -> &Path {
-        &self.inner.config.db_path
-    }
-
-    pub fn files_path(&self) -> &Path {
-        &self.inner.config.files_path
-    }
-
-    pub fn mode(&self) -> ViewNode<AppMode> {
-        self.inner.app.mode.view_node()
-    }
-
-    pub fn state(&self) -> AppState {
-        match self.inner.app.state.current() {
-            state @ RuntimeState::Error(_) => AppState::Error(ViewMode {
-                commands: self.inner.app.error_commands(),
-                views: state
-                    .error_view_nodes()
-                    .expect("error runtime state must expose error view nodes"),
-            }),
-            state @ RuntimeState::Setup(_) => AppState::Setup(ViewMode {
-                commands: self.inner.app.setup_commands(),
-                views: state
-                    .setup_view_nodes()
-                    .expect("setup runtime state must expose setup view nodes"),
-            }),
-            state @ RuntimeState::App(_) => AppState::App(ViewMode {
-                commands: self.inner.app.app_commands(),
-                views: state
-                    .app_view_nodes()
-                    .expect("app runtime state must expose app view nodes"),
-            }),
+    pub(crate) fn to_view(&self) -> AppView {
+        AppView {
+            root: self.root.view_node(),
+            player: self.player.view_node(),
+            library: self.library.view_node(),
+            tracklist: self.tracklist.view_node(),
+            search: self.search.view_node(),
+            tags: self.tags.view_node(),
+            status: self.status.view_node(),
+            replication: self.replication.view_node(),
+            library_info: self.library_info.view_node(),
         }
     }
-}
 
-fn default_device_name() -> String {
-    std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .ok()
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| format!("tape-{}", &uuid::Uuid::new_v4().to_string()[..8]))
-}
+    pub(crate) fn to_command_view(
+        &self,
+        commands: CommandSender<AppCommand>,
+    ) -> CommandView<AppCommand, AppView> {
+        CommandView {
+            commands,
+            views: self.to_view(),
+        }
+    }
 
-fn default_files_path_for_db(db_path: &Path) -> PathBuf {
-    db_path
-        .parent()
-        .map(|parent| parent.join("files"))
-        .unwrap_or_else(|| PathBuf::from("./files"))
-}
+    pub(crate) fn set_search_query(&self, query: String) {
+        let search = SearchBarViewModel { query };
+        self.search.publish(search.clone());
 
-fn default_registry_db_path_for_db(db_path: &Path) -> PathBuf {
-    db_path
-        .parent()
-        .map(|parent| parent.join("tape-device.db"))
-        .unwrap_or_else(|| PathBuf::from("tape-device.db"))
-}
+        let mut root = self.root.current();
+        root.search = search;
+        self.root.publish(root);
+    }
 
-fn default_artwork_cache_dir_for_db(db_path: &Path) -> PathBuf {
-    let stem = db_path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .filter(|stem| !stem.is_empty())
-        .unwrap_or("catalog");
+    pub(crate) fn publish_status(&self, status: StatusViewModel) {
+        self.status.publish(status);
+    }
 
-    db_path
-        .parent()
-        .map(|parent| parent.join(format!("{stem}.artwork")))
-        .unwrap_or_else(|| PathBuf::from(format!("{stem}.artwork")))
+    pub(crate) fn publish_replication(&self, replication: ReplicationViewModel) {
+        self.replication.publish(replication.clone());
+
+        let mut library_info = self.library_info.current();
+        library_info.replication = replication;
+        self.library_info.publish(library_info);
+    }
 }

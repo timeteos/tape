@@ -1,8 +1,5 @@
+use std::error::Error;
 use std::fmt;
-
-use tape_catalog::CatalogError;
-use tape_playback::PlaybackError;
-use tape_replication::ReplicationError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppError {
@@ -18,27 +15,9 @@ impl AppError {
 }
 
 impl fmt::Display for AppError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.message)
     }
 }
 
-impl std::error::Error for AppError {}
-
-impl From<CatalogError> for AppError {
-    fn from(error: CatalogError) -> Self {
-        Self::new(format!("{error:?}"))
-    }
-}
-
-impl From<PlaybackError> for AppError {
-    fn from(error: PlaybackError) -> Self {
-        Self::new(error.message)
-    }
-}
-
-impl From<ReplicationError> for AppError {
-    fn from(error: ReplicationError) -> Self {
-        Self::new(error.message)
-    }
-}
+impl Error for AppError {}

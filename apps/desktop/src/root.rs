@@ -187,7 +187,7 @@ fn initial_views(
             TracklistViewModel::default(),
             SearchBarViewModel::default(),
             TagsViewModel::default(),
-            error.views.status.view.clone(),
+            error.status.view.clone(),
             ReplicationViewModel::default(),
             LibraryInfoViewModel::default(),
         ),
@@ -219,7 +219,7 @@ fn initial_views(
 fn command_facades(state: &AppState) -> (Option<AppCommands>, Option<SetupCommands>) {
     match state {
         AppState::Loading => (None, None),
-        AppState::Error(error) => (Some(error.commands.clone()), None),
+        AppState::Error(_) => (None, None),
         AppState::Setup(setup) => (None, Some(setup.commands.clone())),
         AppState::App(app) => (Some(app.commands.clone()), None),
     }
@@ -227,7 +227,7 @@ fn command_facades(state: &AppState) -> (Option<AppCommands>, Option<SetupComman
 
 impl TapeRoot {
     pub(crate) fn new(app_shell: TapeApp, cx: &mut Context<Self>) -> Self {
-        let state = app_shell.state();
+        let state = app_shell.view_state();
         let (
             app_mode,
             player_view,
@@ -288,7 +288,7 @@ impl TapeRoot {
                 }
 
                 let _ = this.update(cx, |this, cx| {
-                    let state = this.app_shell.state();
+                    let state = this.app_shell.view_state();
                     this.apply_state_snapshot(&state);
                     this.spawn_state_subscriptions(state, cx);
                     cx.notify();
@@ -304,7 +304,7 @@ impl TapeRoot {
         match state {
             AppState::Loading => {}
             AppState::Error(error) => {
-                let mut status_updates = error.views.status.updates;
+                let mut status_updates = error.status.updates;
                 cx.spawn(async move |this, cx| {
                     loop {
                         if status_updates.changed().await.is_err() {

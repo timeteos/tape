@@ -1,236 +1,51 @@
-mod artwork;
-mod commands;
-mod publish;
-mod refresh;
-mod replication;
-mod row_buffer;
-mod state;
-mod tracklist;
-mod util;
+mod app;
+mod setup;
 
-use std::sync::Arc;
-use std::time::Duration;
+use tokio::sync::mpsc;
 
-use tape_catalog::{Catalog, CatalogService};
-use tape_core::ConnectionEvent;
-use tape_playback::{PlaybackEvent, PlaybackService};
-use tape_replication::DiscoveryEvent;
-use tape_replication::{
-    BlobDownloadSummary, BlobTransferService, ConnectionService, MetadataSyncReason,
-    MetadataSyncService, ReplicationError, ReplicationServerHandle, ReplicationService,
-};
-use tape_storage::TapeStorage;
-use tokio::sync::{broadcast, mpsc};
-use tokio::task::JoinHandle;
-use tokio::time::MissedTickBehavior;
+use crate::commands::RuntimeCommand;
+use crate::tape::{TapeApp, TapeState};
+use crate::AppError;
 
-use crate::api::RuntimeCommand;
-use crate::runtime::AppPublishers;
-use crate::{
-    AppError, AppViewModel, LibraryInfoViewModel, LibraryViewModel, PlayerViewModel,
-    ReplicationViewModel, SearchBarViewModel, StatusViewModel, TagsViewModel, TracklistViewModel,
-};
-
-pub(crate) use crate::DirtyView;
-#[cfg(test)]
-pub(crate) use artwork::find_sidecar_artwork_path;
-#[cfg(test)]
-pub(crate) use state::{LIBRARY_TRACK_BUFFER_LEN, LIBRARY_TRACK_PUBLISH_LEN};
-pub(crate) use state::{ProjectionState, TrackMetadata};
-pub(crate) use tracklist::{
-    AppTrackList, TrackKey, build_track_lookup, build_tracklist_from_view, tracklist_entry_kind,
-};
-pub(crate) use util::build_library_header;
-
-pub(crate) struct AppController {
-    pub(crate) catalog: Arc<dyn CatalogService>,
-    pub(crate) import_catalog: Arc<Catalog>,
-    pub(crate) playback: Arc<dyn PlaybackService>,
-    pub(crate) blob_transfer: Arc<dyn BlobTransferService>,
-    pub(crate) connection: Arc<dyn ConnectionService>,
-    pub(crate) sync_engine: Arc<dyn MetadataSyncService>,
-    pub(crate) storage: Arc<dyn TapeStorage>,
-    pub(crate) replication: Arc<dyn ReplicationService>,
-    pub(crate) playback_events: broadcast::Receiver<PlaybackEvent>,
-    pub(crate) commands: mpsc::UnboundedReceiver<RuntimeCommand>,
-    pub(crate) replication_events_tx: mpsc::UnboundedSender<ReplicationControllerEvent>,
-    pub(crate) replication_events: mpsc::UnboundedReceiver<ReplicationControllerEvent>,
-    pub(crate) publishers: AppPublishers,
-    pub(crate) device_name: String,
-    pub(crate) device_id: String,
-    pub(crate) library_name: String,
-    pub(crate) state: ProjectionState,
-    pub(crate) last_player_view: Option<PlayerViewModel>,
-    pub(crate) last_library_view: LibraryViewModel,
-    pub(crate) last_tracklist_view: TracklistViewModel,
-    pub(crate) last_search_view: SearchBarViewModel,
-    pub(crate) last_tags_view: TagsViewModel,
-    pub(crate) last_status_view: StatusViewModel,
-    pub(crate) last_replication_view: ReplicationViewModel,
-    pub(crate) last_library_info_view: LibraryInfoViewModel,
-    pub(crate) last_home_view: AppViewModel,
-    pub(crate) library_discovery_task: Option<JoinHandle<()>>,
-    pub(crate) _replication_server: ReplicationServerHandle,
+pub(crate) struct TapeController<'a> {
+    app: &'a TapeApp,
 }
 
-#[derive(Debug)]
-pub(crate) enum ReplicationControllerEvent {
-    Connection(ConnectionEvent),
-    Discovery(DiscoveryEvent),
-    DownloadTracksFinished {
-        track_ids: Vec<tape_core::TrackId>,
-        result: Result<BlobDownloadSummary, ReplicationError>,
-    },
-    DownloadAlbumArtworkFinished {
-        result: Result<BlobDownloadSummary, ReplicationError>,
-    },
-}
-
-impl AppController {
-    pub(crate) async fn bootstrap(
-        catalog: Arc<dyn CatalogService>,
-        import_catalog: Arc<Catalog>,
-        playback: Arc<dyn PlaybackService>,
-        blob_transfer: Arc<dyn BlobTransferService>,
-        connection: Arc<dyn ConnectionService>,
-        sync_engine: Arc<dyn MetadataSyncService>,
-        replication: Arc<dyn ReplicationService>,
-        replication_server: ReplicationServerHandle,
-        storage: Arc<dyn TapeStorage>,
-        playback_events: broadcast::Receiver<PlaybackEvent>,
-        commands: mpsc::UnboundedReceiver<RuntimeCommand>,
-        publishers: AppPublishers,
-        device_name: String,
-        device_id: String,
-        library_name: String,
-    ) -> Result<Self, AppError> {
-        let (replication_events_tx, replication_events) = mpsc::unbounded_channel();
-        let mut connection_events = connection.subscribe();
-        let connection_event_tx = replication_events_tx.clone();
-        tokio::spawn(async move {
-            loop {
-                match connection_events.recv().await {
-                    Ok(event) => {
-                        if connection_event_tx
-                            .send(ReplicationControllerEvent::Connection(event))
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        });
-
-        let mut this = Self {
-            catalog,
-            import_catalog,
-            playback,
-            blob_transfer,
-            connection,
-            sync_engine,
-            storage,
-            replication,
-            playback_events,
-            commands,
-            replication_events_tx,
-            replication_events,
-            publishers,
-            device_name,
-            device_id,
-            library_name,
-            state: ProjectionState::new(),
-            last_player_view: None,
-            last_library_view: LibraryViewModel::default(),
-            last_tracklist_view: TracklistViewModel::default(),
-            last_search_view: SearchBarViewModel::default(),
-            last_tags_view: TagsViewModel::default(),
-            last_status_view: StatusViewModel::default(),
-            last_replication_view: ReplicationViewModel::default(),
-            last_library_info_view: LibraryInfoViewModel::default(),
-            last_home_view: AppViewModel::default(),
-            library_discovery_task: None,
-            _replication_server: replication_server,
-        };
-
-        this.restore_known_peers_from_catalog().await?;
-        this.refresh_all_peer_statuses().await?;
-        this.sync_engine.start().await?;
-        this.sync_engine
-            .request_sync_all_available(MetadataSyncReason::Startup)
-            .await?;
-        if let Err(error) = this.start_missing_album_artwork_downloads().await {
-            this.state.last_error = Some(error.message);
-        }
-        this.refresh_playback_state().await?;
-        this.refresh_library_rows().await?;
-        this.refresh_local_storage_bytes().await?;
-        this.refresh_tags().await?;
-        this.refresh_album_rows().await?;
-        this.refresh_artist_rows().await?;
-        this.publish_if_changed(DirtyView::all());
-        Ok(this)
+impl<'a> TapeController<'a> {
+    pub(crate) fn new(app: &'a TapeApp) -> Self {
+        Self { app }
     }
 
-    pub(crate) async fn run(mut self) {
-        let mut playback_tick = tokio::time::interval(Duration::from_millis(500));
-        playback_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    pub(crate) fn handle(&self, command: RuntimeCommand) -> Result<(), AppError> {
+        match (self.app.inner.state.current(), command) {
+            (TapeState::Setup(state), RuntimeCommand::Setup(command)) => {
+                setup::handle(self.app, state, command)
+            }
+            (TapeState::App(state), RuntimeCommand::App(command)) => app::handle(state, command),
+            _ => Err(AppError::new("command does not match the active app state")),
+        }
+    }
+}
 
-        loop {
-            tokio::select! {
-                command = self.commands.recv() => {
-                    let Some(command) = command else {
-                        break;
-                    };
-                    let dirty = match command {
-                        RuntimeCommand::App(command) => self.handle_command(command).await,
-                        RuntimeCommand::Setup(command) => self.handle_setup_command(command).await,
-                    };
-                    self.publish_if_changed(dirty);
-                }
-                event = self.replication_events.recv() => {
-                    let Some(event) = event else {
-                        break;
-                    };
-                    let dirty = self.handle_replication_event(event).await;
-                    self.publish_if_changed(dirty);
-                }
-                _ = playback_tick.tick() => {
-                    let before = self.library_selection_signature();
-                    let result = self.refresh_playback_state().await;
-                    let mut dirty = DirtyView::player();
-                    if self.library_selection_signature() != before {
-                        dirty = dirty.with_library();
-                    }
-                    if self.capture_result(result) {
-                        dirty = dirty.with_status();
-                    }
-                    self.publish_if_changed(dirty);
-                }
-                event = self.playback_events.recv() => {
-                    match event {
-                        Ok(event) => {
-                            let dirty = self.handle_playback_event(event).await;
-                            self.publish_if_changed(dirty);
-                        }
-                        Err(broadcast::error::RecvError::Lagged(_)) => {
-                            let before = self.library_selection_signature();
-                            let result = self.refresh_playback_state().await;
-                            let mut dirty = DirtyView::player();
-                            if self.library_selection_signature() != before {
-                                dirty = dirty.with_library();
-                            }
-                            if self.capture_result(result) {
-                                dirty = dirty.with_status();
-                            }
-                            self.publish_if_changed(dirty);
-                        }
-                        Err(broadcast::error::RecvError::Closed) => break,
-                    }
+impl TapeApp {
+    pub fn handle_next_command(&self) -> Result<bool, AppError> {
+        let command = {
+            let mut commands = self
+                .inner
+                .command_rx
+                .lock()
+                .map_err(|_| AppError::new("application command queue is unavailable"))?;
+
+            match commands.try_recv() {
+                Ok(command) => command,
+                Err(mpsc::error::TryRecvError::Empty) => return Ok(false),
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    return Err(AppError::new("application command queue is closed"));
                 }
             }
-        }
+        };
+
+        TapeController::new(self).handle(command)?;
+        Ok(true)
     }
 }
