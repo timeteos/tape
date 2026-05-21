@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tape_app::{AppCommand, AppState, LibraryGroupBy, TapeApp};
+use tape_app::{AppCommand, AppState, CatalogGroupSort, TapeApp};
 use tape_core::TagId;
 
 use crate::{MobileBridgeResult, dto::AppStateDto};
@@ -41,7 +41,7 @@ impl MobileBridge {
             .dispatch(AppCommand::SetSearchQuery(query.into()))?)
     }
 
-    pub fn set_library_group_by(&self, group_by: LibraryGroupBy) -> MobileBridgeResult<()> {
+    pub fn set_library_group_by(&self, group_by: CatalogGroupSort) -> MobileBridgeResult<()> {
         Ok(self.shell.dispatch(AppCommand::SetGroupBy(group_by))?)
     }
 

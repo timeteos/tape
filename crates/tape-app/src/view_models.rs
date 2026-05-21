@@ -4,28 +4,34 @@ use std::path::PathBuf;
 use tape_core::{AlbumId, ArtistId, TagId, TrackId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum LibraryGroupBy {
+pub enum SortOrder {
+    Up,
     #[default]
-    Track,
-    Album,
+    Down,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogGroupSort {
+    Track([TrackSortAttribute; 2]),
+    Album([AlbumSortAttribute; 2]),
     Artist,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TrackSortAttribute {
     #[default]
-    Title,
-    Artist,
-    Album,
-    Duration,
+    Title(SortOrder),
+    Artist(SortOrder),
+    Album(SortOrder),
+    Duration(SortOrder),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AlbumSortAttribute {
     #[default]
-    Title,
-    Artist,
-    Year,
+    Title(SortOrder),
+    Artist(SortOrder),
+    Year(SortOrder),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -36,10 +42,12 @@ pub enum PlaybackState {
     Paused,
 }
 
+
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AppViewModel {
     pub player: Option<PlayerViewModel>,
-    pub library: LibraryViewModel,
+    pub catalog: CatalogViewModel,
     pub tracklist: TracklistViewModel,
     pub search: SearchBarViewModel,
     pub tags: TagsViewModel,
@@ -59,12 +67,23 @@ pub struct PlayerViewModel {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct LibraryViewModel {
-    pub group_by: LibraryGroupBy,
-    pub visible_range: Range<usize>,
+pub enum CatalogViewModel {
+    #[default]
+    Track(TracksViewModel),
+    Albums(AlbumsViewModel),
+    Album(AlbumViewModel),
+    Artists(ArtistsViewModel),
+    Artist(ArtistViewModel),
+}
+
+//
+// tracks view models
+//
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TracksViewModel {
+    pub sort: [TrackSortAttribute; 2],
     pub tracks: Vec<TrackRowViewModel>,
-    pub albums: Vec<AlbumViewModel>,
-    pub artists: Vec<ArtistViewModel>,
+    pub visible_range: Range<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +95,46 @@ pub struct TrackRowViewModel {
     pub duration_ms: Option<u64>,
     pub availability: TrackAvailability,
 }
+//
+// albums view models
+//
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumsViewModel {
+    pub sort: [AlbumSortAttribute; 2],
+    pub tracks: Vec<AlbumViewModel>,
+    pub visible_range: Range<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumViewModel {
+    pub name: String,
+    pub artist_name: String,
+    pub artwork_path: Option<PathBuf>,
+    pub tracks: Vec<TrackRowViewModel>,
+}
+
+//
+// artists view models
+//
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistsViewModel {
+    pub tracks: Vec<ArtistRowViewModel>,
+    pub visible_range: Range<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistRowViewModel {
+    pub id: Option<ArtistId>,
+    pub name: String,
+    pub visible_range: Range<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistViewModel {
+    pub id: Option<ArtistId>,
+    pub name: String,
+    pub tracks: Vec<AlbumViewModel>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TrackAvailability {
@@ -86,17 +145,11 @@ pub enum TrackAvailability {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AlbumViewModel {
+pub struct AlbumRowViewModel {
     pub id: Option<AlbumId>,
     pub title: String,
     pub artist: String,
     pub artwork_path: Option<PathBuf>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArtistViewModel {
-    pub id: Option<ArtistId>,
-    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

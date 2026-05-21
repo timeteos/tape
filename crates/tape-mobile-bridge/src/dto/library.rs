@@ -284,9 +284,9 @@ impl From<LibraryHeaderViewModel> for LibraryHeaderDto {
 impl From<Group> for LibraryGroupOptionDto {
     fn from(value: Group) -> Self {
         let kind = match value.kind() {
-            tape_app::LibraryGroupBy::Track => LibraryGroupByDto::Track,
-            tape_app::LibraryGroupBy::Album => LibraryGroupByDto::Album,
-            tape_app::LibraryGroupBy::Artist => LibraryGroupByDto::Artist,
+            tape_app::CatalogGroupSort::Track => LibraryGroupByDto::Track,
+            tape_app::CatalogGroupSort::Album => LibraryGroupByDto::Album,
+            tape_app::CatalogGroupSort::Artist => LibraryGroupByDto::Artist,
         };
 
         Self {

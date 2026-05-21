@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, div, px, relative};
-use tape_app::{AppCommand, LibraryData, LibraryGroupBy, TrackSortAttribute};
+use tape_app::{AppCommand, LibraryData, CatalogGroupSort, TrackSortAttribute};
 
 use crate::icons::Icon;
 use crate::root::TapeRoot;
@@ -33,9 +33,9 @@ impl TapeRoot {
                         // and artist views exist, route this through typed view models instead of
                         // keeping display-specific branching in the root view.
                         [
-                            LibraryGroupBy::Track,
-                            LibraryGroupBy::Album,
-                            LibraryGroupBy::Artist,
+                            CatalogGroupSort::Track,
+                            CatalogGroupSort::Album,
+                            CatalogGroupSort::Artist,
                         ]
                         .into_iter()
                         .enumerate()

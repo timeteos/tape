@@ -1,39 +1,47 @@
 use std::collections::HashSet;
+use std::ops::Range;
 use std::path::PathBuf;
 
 use tape_core::tracklist::TrackListPosition;
 use tape_core::{AlbumId, ArtistId, TagId, TrackId};
 
-use crate::{AlbumSortAttribute, LibraryGroupBy, TrackSortAttribute};
+use crate::CatalogGroupSort;
+
+#[derive(Debug)]
+enum Filters {
+    Tag(Option<HashSet<TagId>>),
+    Album(AlbumId),
+    Artist(ArtistId),
+}
+
+#[derive(Debug)]
+pub struct Query {
+    group_and_sort_by: CatalogGroupSort,
+    filter: Filters,
+    requested_range: Range<usize>,
+}
 
 #[derive(Debug)]
 pub enum AppCommand {
+    // search
     SetSearchQuery(String),
-    SetGroupBy(LibraryGroupBy),
-    SetLibraryTrackVisibleRange {
-        start: usize,
-        end: usize,
-    },
-    ToggleSort(TrackSortAttribute),
-    ToggleAlbumSort(AlbumSortAttribute),
-    ViewAlbum(AlbumId),
-    BackFromAlbum,
-    ViewArtist(ArtistId),
-    BackFromArtist,
-    SelectTrack(TrackId),
-    ActivateTrackFromView {
-        track_id: TrackId,
-        shuffling: bool,
-    },
-    ActivateTracklistEntry(TrackListPosition),
+
+    //visual
+    SetCatalog(Query),
+
+    // music control
     PlayTrack(TrackId),
     TogglePlayback,
-    SnapTracklistToCurrent,
-    ClearTracklist,
-    Previous,
     Seek(u64),
+    Previous,
     Skip,
+
+    // tracklist
+    ActivateTracklistEntry(TrackListPosition),
+    ClearTracklist,
     RestartCurrentTrack,
+
+    // network
     RefreshLibrary,
     StartPairingServer,
     CancelPairingServer,
@@ -44,6 +52,9 @@ pub enum AppCommand {
     DownloadTracks {
         track_ids: Vec<TrackId>,
     },
+    RefreshAllPeerStatuses,
+
+    // tags
     ToggleTrackTag {
         track_id: TrackId,
         tag_id: TagId,
@@ -52,8 +63,6 @@ pub enum AppCommand {
         name: String,
         track_id: Option<TrackId>,
     },
-    SetSelectedTags(Option<HashSet<TagId>>),
-    RefreshAllPeerStatuses,
 }
 
 #[derive(Debug)]

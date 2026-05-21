@@ -10,7 +10,7 @@ use gpui::{
     transparent_black,
 };
 use tape_app::{
-    AppCommand, AppCommands, AppMode, AppState, AppViewState, LibraryData, LibraryGroupBy,
+    AppCommand, AppCommands, AppMode, AppState, AppViewState, LibraryData, CatalogGroupSort,
     LibraryInfoViewModel, LibraryViewModel, PeerStatus, PlayerViewModel, ReplicationViewModel,
     SearchBarViewModel, SetupCommand, SetupCommands, SetupState, StatusViewModel, TagsViewModel,
     TapeApp, TrackAvailability, TrackSortAttribute, TracklistViewModel,
@@ -1014,11 +1014,11 @@ impl TapeRoot {
             .map(|album| SharedString::from(album.clone()))
     }
 
-    pub(crate) fn library_group_by(&self) -> LibraryGroupBy {
+    pub(crate) fn library_group_by(&self) -> CatalogGroupSort {
         match &self.library_view.data {
-            LibraryData::Track(_) => LibraryGroupBy::Track,
-            LibraryData::Album(_) | LibraryData::AlbumDetail(_) => LibraryGroupBy::Album,
-            LibraryData::Artist(_) | LibraryData::ArtistDetail(_) => LibraryGroupBy::Artist,
+            LibraryData::Track(_) => CatalogGroupSort::Track,
+            LibraryData::Album(_) | LibraryData::AlbumDetail(_) => CatalogGroupSort::Album,
+            LibraryData::Artist(_) | LibraryData::ArtistDetail(_) => CatalogGroupSort::Artist,
         }
     }
 
