@@ -7323,6 +7323,7 @@ dependencies = [
 name = "tape-app"
 version = "0.1.0"
 dependencies = [
+ "libsql",
  "lofty",
  "rand 0.10.0",
  "tape-catalog",

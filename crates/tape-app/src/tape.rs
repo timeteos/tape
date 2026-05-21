@@ -6,6 +6,7 @@ use tokio::sync::mpsc;
 
 use crate::app::AppState;
 use crate::commands::RuntimeCommand;
+use crate::managers::ConfigStore;
 use crate::runtime::RuntimeNode;
 use crate::setup::SetupState;
 use crate::{
@@ -58,6 +59,8 @@ pub struct TapeApp {
 
 pub(crate) struct TapeAppInner {
     pub(crate) config: TapeAppConfig,
+    #[allow(dead_code)]
+    pub(crate) config_store: ConfigStore,
     pub(crate) _runtime: Runtime,
     pub(crate) command_rx: Mutex<mpsc::UnboundedReceiver<RuntimeCommand>>,
     pub(crate) commands: mpsc::UnboundedSender<RuntimeCommand>,
@@ -78,27 +81,33 @@ impl TapeApp {
             .enable_all()
             .build()
             .map_err(|error| AppError::new(format!("failed to build tokio runtime: {error}")))?;
+        let config_store = runtime
+            .block_on(ConfigStore::open(config.db_path.clone()))
+            .map_err(|error| AppError::new(format!("failed to open config store: {error}")))?;
 
         let initial_state = TapeState::Setup(SetupState::new(
             config.device_name.clone(),
             config.device_id.clone(),
         ));
 
-        Ok(Self::with_state(config, runtime, initial_state))
+        Ok(Self::with_state(
+            config,
+            config_store,
+            runtime,
+            initial_state,
+        ))
     }
 
     pub fn view_state(&self) -> StateView {
         match self.inner.state.current() {
             TapeState::Loading(message) => StateView::Loading(message.view_node()),
             TapeState::Error(message) => StateView::Error(message),
-            TapeState::Setup(setup) => StateView::Setup(setup.to_command_view(
-                self.command_sender(TapeMode::Setup, RuntimeCommand::Setup),
-            )),
-            TapeState::App(app) => {
-                StateView::App(app.to_command_view(
-                    self.command_sender(TapeMode::App, RuntimeCommand::App),
-                ))
-            }
+            TapeState::Setup(setup) => StateView::Setup(
+                setup.to_command_view(self.command_sender(TapeMode::Setup, RuntimeCommand::Setup)),
+            ),
+            TapeState::App(app) => StateView::App(
+                app.to_command_view(self.command_sender(TapeMode::App, RuntimeCommand::App)),
+            ),
         }
     }
 
@@ -137,12 +146,18 @@ impl TapeApp {
         self.inner.state.publish(state);
     }
 
-    fn with_state(config: TapeAppConfig, runtime: Runtime, state: TapeState) -> Self {
+    fn with_state(
+        config: TapeAppConfig,
+        config_store: ConfigStore,
+        runtime: Runtime,
+        state: TapeState,
+    ) -> Self {
         let (commands, command_rx) = mpsc::unbounded_channel();
 
         Self {
             inner: Arc::new(TapeAppInner {
                 config,
+                config_store,
                 _runtime: runtime,
                 command_rx: Mutex::new(command_rx),
                 commands,

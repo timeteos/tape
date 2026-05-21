@@ -1,15 +1,14 @@
 use crate::runtime::RuntimeNode;
 use crate::{
-    AppCommand, AppViewModel, CommandSender, CommandView, Library, LibraryInfoViewModel,
-    LibraryViewModel, PlayerViewModel, ReplicationViewModel, SearchBarViewModel, StatusViewModel,
-    TagsViewModel, TracklistViewModel, ViewNode,
+    AppCommand, CatalogViewModel, CommandSender, CommandView, Library, LibraryInfoViewModel,
+    PlayerViewModel, ReplicationViewModel, SearchBarViewModel, StatusViewModel, TagsViewModel,
+    TracklistViewModel, ViewNode,
 };
 
 #[derive(Clone)]
 pub struct AppView {
-    pub root: ViewNode<AppViewModel>,
     pub player: ViewNode<Option<PlayerViewModel>>,
-    pub library: ViewNode<LibraryViewModel>,
+    pub catalog: ViewNode<CatalogViewModel>,
     pub tracklist: ViewNode<TracklistViewModel>,
     pub search: ViewNode<SearchBarViewModel>,
     pub tags: ViewNode<TagsViewModel>,
@@ -20,10 +19,9 @@ pub struct AppView {
 
 #[derive(Clone)]
 pub(crate) struct AppState {
-    _active_library: Library,
-    root: RuntimeNode<AppViewModel>,
+    pub(crate) library: Library,
     player: RuntimeNode<Option<PlayerViewModel>>,
-    library: RuntimeNode<LibraryViewModel>,
+    catalog: RuntimeNode<CatalogViewModel>,
     tracklist: RuntimeNode<TracklistViewModel>,
     search: RuntimeNode<SearchBarViewModel>,
     tags: RuntimeNode<TagsViewModel>,
@@ -35,16 +33,15 @@ pub(crate) struct AppState {
 impl AppState {
     pub(crate) fn new(active_library: Library) -> Self {
         let library_info = LibraryInfoViewModel {
-            library_name: active_library.name.clone(),
-            database_path: active_library.db_path.clone(),
+            library_name: active_library.info.name.clone(),
+            database_path: active_library.info.db_path.clone(),
             ..LibraryInfoViewModel::default()
         };
 
         Self {
-            _active_library: active_library,
-            root: RuntimeNode::new(AppViewModel::default()),
+            library: active_library,
             player: RuntimeNode::new(None),
-            library: RuntimeNode::new(LibraryViewModel::default()),
+            catalog: RuntimeNode::new(CatalogViewModel::default()),
             tracklist: RuntimeNode::new(TracklistViewModel::default()),
             search: RuntimeNode::new(SearchBarViewModel::default()),
             tags: RuntimeNode::new(TagsViewModel::default()),
@@ -56,9 +53,8 @@ impl AppState {
 
     pub(crate) fn to_view(&self) -> AppView {
         AppView {
-            root: self.root.view_node(),
             player: self.player.view_node(),
-            library: self.library.view_node(),
+            catalog: self.catalog.view_node(),
             tracklist: self.tracklist.view_node(),
             search: self.search.view_node(),
             tags: self.tags.view_node(),
@@ -79,16 +75,15 @@ impl AppState {
     }
 
     pub(crate) fn set_search_query(&self, query: String) {
-        let search = SearchBarViewModel { query };
-        self.search.publish(search.clone());
-
-        let mut root = self.root.current();
-        root.search = search;
-        self.root.publish(root);
+        self.search.publish(SearchBarViewModel { query });
     }
 
     pub(crate) fn publish_status(&self, status: StatusViewModel) {
         self.status.publish(status);
+    }
+
+    pub(crate) fn publish_catalog(&self, catalog: CatalogViewModel) {
+        self.catalog.publish(catalog);
     }
 
     pub(crate) fn publish_replication(&self, replication: ReplicationViewModel) {
@@ -97,5 +92,16 @@ impl AppState {
         let mut library_info = self.library_info.current();
         library_info.replication = replication;
         self.library_info.publish(library_info);
+    }
+
+    pub(crate) fn refresh(&self) {
+        self.player.refresh();
+        self.catalog.refresh();
+        self.tracklist.refresh();
+        self.search.refresh();
+        self.tags.refresh();
+        self.status.refresh();
+        self.replication.refresh();
+        self.library_info.refresh();
     }
 }

@@ -4,6 +4,7 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+libsql.workspace = true
 lofty.workspace = true
 rand.workspace = true
 tape-catalog = { path = "../tape-catalog" }

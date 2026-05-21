@@ -7,18 +7,18 @@ use tape_core::{AlbumId, ArtistId, TagId, TrackId};
 
 use crate::CatalogGroupSort;
 
-#[derive(Debug)]
-enum Filters {
-    Tag(Option<HashSet<TagId>>),
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CatalogFilter {
+    Tags(Option<HashSet<TagId>>),
     Album(AlbumId),
     Artist(ArtistId),
 }
 
-#[derive(Debug)]
-pub struct Query {
-    group_and_sort_by: CatalogGroupSort,
-    filter: Filters,
-    requested_range: Range<usize>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogQuery {
+    pub group_and_sort_by: CatalogGroupSort,
+    pub filter: CatalogFilter,
+    pub requested_range: Range<usize>,
 }
 
 #[derive(Debug)]
@@ -26,8 +26,8 @@ pub enum AppCommand {
     // search
     SetSearchQuery(String),
 
-    //visual
-    SetCatalog(Query),
+    // catalog
+    SetCatalogQuery(CatalogQuery),
 
     // music control
     PlayTrack(TrackId),

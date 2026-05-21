@@ -3,9 +3,9 @@ mod setup;
 
 use tokio::sync::mpsc;
 
+use crate::AppError;
 use crate::commands::RuntimeCommand;
 use crate::tape::{TapeApp, TapeState};
-use crate::AppError;
 
 pub(crate) struct TapeController<'a> {
     app: &'a TapeApp,

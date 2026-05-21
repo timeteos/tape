@@ -1,8 +1,8 @@
 use tokio::sync::{mpsc, watch};
 
+use crate::AppError;
 use crate::commands::RuntimeCommand;
 use crate::tape::{TapeMode, TapeState};
-use crate::AppError;
 
 #[derive(Clone)]
 pub(crate) struct RuntimeNode<V> {
@@ -28,6 +28,10 @@ impl<V: Clone> RuntimeNode<V> {
 
     pub(crate) fn publish(&self, next: V) {
         self.tx.send_replace(next);
+    }
+
+    pub(crate) fn refresh(&self) {
+        self.publish(self.current());
     }
 }
 

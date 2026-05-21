@@ -1,0 +1,23 @@
+use tape_core::tracklist::TrackListPosition;
+
+use crate::app::AppState;
+use crate::{AppError, StatusViewModel};
+
+pub(crate) fn activate(state: &AppState, _position: TrackListPosition) -> Result<(), AppError> {
+    not_implemented(state, "activate tracklist entry")
+}
+
+pub(crate) fn clear(state: &AppState) -> Result<(), AppError> {
+    not_implemented(state, "clear tracklist")
+}
+
+pub(crate) fn restart_current(state: &AppState) -> Result<(), AppError> {
+    not_implemented(state, "restart current track")
+}
+
+fn not_implemented(state: &AppState, action: &str) -> Result<(), AppError> {
+    state.publish_status(StatusViewModel {
+        last_error: Some(format!("{action} is not implemented yet")),
+    });
+    Ok(())
+}
