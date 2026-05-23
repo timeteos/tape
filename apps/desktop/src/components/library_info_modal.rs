@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, div, px};
-use tape_app::{AllowConnectPhase, AppCommand};
+use tape_app::AppCommand;
 
 use crate::root::TapeRoot;
 use crate::theme::theme;
@@ -66,38 +66,31 @@ impl TapeRoot {
         let mut rows = vec![
             self.render_library_info_row("Device name", info.device_name.clone()),
             self.render_library_info_row("Device ID", info.device_id.clone()),
-            self.render_library_info_row(
-                "Main node",
-                if info.is_main_node { "Yes" } else { "No" }.to_owned(),
-            ),
-            self.render_library_info_row("Stored locally", format_bytes(info.local_storage_bytes)),
             self.render_library_info_row("Database path", info.database_path.display().to_string()),
             self.render_library_info_row("Files path", info.files_path.display().to_string()),
         ];
 
-        if info.is_main_node {
-            rows.push(
-                div()
-                    .mt_2()
-                    .border_t_1()
-                    .border_color(t.border)
-                    .pt_3()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(Self::header_button(
-                        "add-new-device",
-                        "Add new device",
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            this.start_add_device_pairing();
-                            cx.notify();
-                        }),
-                    ))
-                    .child(self.render_pairing_code_state())
-                    .into_any_element(),
-            );
-        }
+        rows.push(
+            div()
+                .mt_2()
+                .border_t_1()
+                .border_color(t.border)
+                .pt_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(Self::header_button(
+                    "add-new-device",
+                    "Add new device",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.start_add_device_pairing();
+                        cx.notify();
+                    }),
+                ))
+                .child(self.render_pairing_code_state())
+                .into_any_element(),
+        );
 
         self.render_header_modal(
             "library-info-modal",
@@ -189,19 +182,13 @@ impl TapeRoot {
 
     fn render_pairing_code_state(&self) -> gpui::AnyElement {
         let t = theme();
-        let allow = &self.replication_view.allow_connect;
-        match allow.phase {
-            AllowConnectPhase::Idle => div()
+        match self.replication_view.pairing_code.as_ref() {
+            None => div()
                 .text_sm()
                 .text_color(t.text_muted)
                 .child("Generate a fresh code when the other device is ready.")
                 .into_any_element(),
-            AllowConnectPhase::Advertising | AllowConnectPhase::Connecting => div()
-                .text_sm()
-                .text_color(t.text_muted)
-                .child("Preparing pairing...")
-                .into_any_element(),
-            AllowConnectPhase::AwaitingCode => div()
+            Some(code) => div()
                 .px_3()
                 .py_2()
                 .rounded_md()
@@ -209,33 +196,8 @@ impl TapeRoot {
                 .border_1()
                 .border_color(t.border_input)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(allow.code.clone().unwrap_or_else(|| "------".to_owned()))
-                .into_any_element(),
-            AllowConnectPhase::Connected => div()
-                .text_sm()
-                .text_color(t.text_muted)
-                .child("A new device is connected.")
-                .into_any_element(),
-            AllowConnectPhase::Expired => div()
-                .text_sm()
-                .text_color(t.text_error)
-                .child("The code expired. Generate a new one.")
-                .into_any_element(),
-            AllowConnectPhase::Failed => div()
-                .text_sm()
-                .text_color(t.text_error)
-                .child(
-                    allow
-                        .message
-                        .clone()
-                        .unwrap_or_else(|| "Pairing failed.".to_owned()),
-                )
+                .child(code.clone())
                 .into_any_element(),
         }
     }
-}
-
-fn format_bytes(bytes: u64) -> String {
-    let gib = bytes as f64 / 1024.0 / 1024.0 / 1024.0;
-    format!("{gib:.2} GB")
 }

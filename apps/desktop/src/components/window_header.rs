@@ -166,7 +166,7 @@ impl TapeRoot {
             return "Needs attention".to_owned();
         }
 
-        if !self.library_info_view.replication.active_tasks.is_empty() {
+        if !self.library_info_view.replication.tasks.is_empty() {
             return "Working".to_owned();
         }
 
@@ -188,12 +188,10 @@ impl TapeRoot {
     }
 
     fn connected_to_main_node(&self) -> bool {
-        !self.library_info_view.is_main_node
-            && self
-                .library_info_view
-                .replication
-                .peers
-                .iter()
-                .any(|peer| peer.status == PeerStatus::Available)
+        self.library_info_view
+            .replication
+            .peers
+            .iter()
+            .any(|peer| peer.status == PeerStatus::Available)
     }
 }

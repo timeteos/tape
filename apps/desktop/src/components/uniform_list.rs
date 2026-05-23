@@ -59,6 +59,7 @@ impl UniformList {
         self
     }
 
+    #[allow(dead_code)]
     pub fn on_visible_range(
         mut self,
         callback: impl Fn(std::ops::Range<usize>, &mut Window, &mut App) + 'static,

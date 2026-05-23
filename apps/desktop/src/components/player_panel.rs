@@ -2,7 +2,7 @@ use gpui::prelude::*;
 use gpui::{
     Context, MouseButton, MouseDownEvent, ObjectFit, SharedString, canvas, div, img, px, relative,
 };
-use tape_playback::PlaybackStatus;
+use tape_app::PlaybackState;
 
 use crate::helpers::format_millis;
 use crate::icons::Icon;
@@ -42,9 +42,9 @@ impl TapeRoot {
         let duration_ms = player.duration_ms;
         let position_ms = self.progress_display_position_ms();
 
-        let play_icon = match player.status {
-            PlaybackStatus::Playing => Icon::PlayerPause,
-            PlaybackStatus::Paused | PlaybackStatus::Stopped => Icon::PlayerPlay,
+        let play_icon = match player.state {
+            PlaybackState::Playing => Icon::PlayerPause,
+            PlaybackState::Paused | PlaybackState::Stopped => Icon::PlayerPlay,
         };
 
         let elapsed_label = format_millis(position_ms);
@@ -86,7 +86,7 @@ impl TapeRoot {
                     .child(Self::icon_button(
                         "play-pause",
                         play_icon,
-                        matches!(player.status, PlaybackStatus::Playing),
+                        matches!(player.state, PlaybackState::Playing),
                         cx.listener(|this, _, _, cx| {
                             this.toggle_playback();
                             cx.notify();

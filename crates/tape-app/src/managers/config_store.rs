@@ -26,7 +26,13 @@ impl ConfigStore {
         todo!()
     }
 
-    pub fn replicate(&self, _origin: LibraryInfo, _user_entered_code: String) {
+
+    
+    pub fn create(&self, imports ?) -> Library {
+        todo!()
+    }
+    
+    pub fn replicate(&self, _origin: LibraryInfo, _user_entered_code: String) -> Library {
         todo!()
     }
 

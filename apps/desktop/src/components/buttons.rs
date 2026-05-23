@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{SharedString, WindowControlArea, div, px, svg};
-use tape_app::{AlbumDownloadStatus, TrackAvailability};
+use tape_app::TrackAvailability;
 
 use crate::icons::Icon;
 use crate::root::TapeRoot;
@@ -15,37 +15,23 @@ pub(crate) trait DownloadButtonStatus {
 
 impl DownloadButtonStatus for TrackAvailability {
     fn download_button_label(self) -> &'static str {
-        TrackAvailability::download_button_label(self)
+        match self {
+            TrackAvailability::Local => "Local",
+            TrackAvailability::Remote => "Download",
+            TrackAvailability::Missing => "Missing",
+        }
     }
 
     fn is_downloaded(self) -> bool {
-        TrackAvailability::is_downloaded(self)
+        self == TrackAvailability::Local
     }
 
     fn is_downloading(self) -> bool {
-        TrackAvailability::is_downloading(self)
+        false
     }
 
     fn can_start_download(self) -> bool {
-        TrackAvailability::can_start_download(self)
-    }
-}
-
-impl DownloadButtonStatus for AlbumDownloadStatus {
-    fn download_button_label(self) -> &'static str {
-        AlbumDownloadStatus::download_button_label(self)
-    }
-
-    fn is_downloaded(self) -> bool {
-        AlbumDownloadStatus::is_downloaded(self)
-    }
-
-    fn is_downloading(self) -> bool {
-        AlbumDownloadStatus::is_downloading(self)
-    }
-
-    fn can_start_download(self) -> bool {
-        AlbumDownloadStatus::can_start_download(self)
+        self == TrackAvailability::Remote
     }
 }
 

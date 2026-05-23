@@ -1,32 +1,32 @@
 use gpui::prelude::*;
 use gpui::{Context, ObjectFit, div, img, px};
-use tape_app::{AlbumData, AlbumSortAttribute, AppCommand, LibraryData};
+use tape_app::{
+    AlbumSortAttribute, AlbumsViewModel, CatalogGroupSort, CatalogViewModel, SortOrder,
+};
 
 use crate::components::uniform_grid::uniform_grid;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
-/// Minimum album card size in pixels. Cards will never be smaller than this.
 const MIN_CARD_SIZE: f32 = 250.0;
-/// Gap between cards in pixels.
 const CARD_GAP: f32 = 12.0;
-/// Vertical padding for the grid.
 const GRID_PADDING_Y: f32 = 12.0;
 
 impl TapeRoot {
-    fn album_data(&self) -> Option<&AlbumData> {
-        match &self.library_view.data {
-            LibraryData::Album(data) => Some(data),
+    fn album_data(&self) -> Option<&AlbumsViewModel> {
+        match &self.catalog_view {
+            CatalogViewModel::Albums(data) => Some(data),
             _ => None,
         }
     }
 
     pub(crate) fn render_album_sort_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
-        let (sort_attribute, sort_ascending) = match self.album_data() {
-            Some(data) => (data.sort_attribute, data.sort_ascending),
-            None => (AlbumSortAttribute::Artist, true),
-        };
+        let sort = self
+            .album_data()
+            .map(|data| data.sort)
+            .unwrap_or([Default::default(), Default::default()]);
+        let current = sort[0];
 
         div()
             .w_full()
@@ -37,12 +37,13 @@ impl TapeRoot {
             .text_sm()
             .text_color(t.text_secondary)
             .children(
-                [AlbumSortAttribute::Name, AlbumSortAttribute::Artist]
+                [AlbumSortKey::Title, AlbumSortKey::Artist]
                     .into_iter()
                     .enumerate()
-                    .map(|(index, attribute)| {
-                        let suffix = if sort_attribute == attribute {
-                            if sort_ascending { " ↑" } else { " ↓" }
+                    .map(|(index, key)| {
+                        let next = next_album_sort(key, current);
+                        let suffix = if same_album_sort_key(current, next) {
+                            sort_suffix(current)
                         } else {
                             ""
                         };
@@ -50,9 +51,12 @@ impl TapeRoot {
                         div()
                             .id(("album-sort", index))
                             .cursor_pointer()
-                            .child(format!("{}{}", attribute.label(), suffix))
+                            .child(format!("{}{}", album_sort_label(next), suffix))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.dispatch(AppCommand::ToggleAlbumSort(attribute));
+                                this.set_catalog_query(
+                                    CatalogGroupSort::Album([next, current]),
+                                    0..200,
+                                );
                                 cx.notify();
                             }))
                     }),
@@ -77,8 +81,8 @@ impl TapeRoot {
                 .into_any_element();
         }
 
-        let album_count = album_data.total_count;
         let albums = album_data.rows.clone();
+        let album_count = albums.len();
         let entity = cx.entity().clone();
 
         div()
@@ -91,7 +95,7 @@ impl TapeRoot {
                 div()
                     .text_sm()
                     .text_color(t.text_muted)
-                    .child(format!("{} albums", album_count)),
+                    .child(format!("{album_count} albums")),
             )
             .child(self.render_album_sort_header(cx))
             .child(
@@ -102,58 +106,25 @@ impl TapeRoot {
                     move |index, _window, _cx| {
                         let album = &albums[index];
                         let t = theme();
-                        let album_id = album.album_id.clone();
-                        let album_title = album.album_title.clone();
-                        let download_album_title = album_title.clone();
-                        let artist_name = album.artist_name.clone();
+                        let album_id = album.id.clone();
+                        let title = album.title.clone();
+                        let artist = album.artist.clone();
                         let artwork_path = album.artwork_path.clone();
-                        let track_count = album.track_count;
-                        let track_ids = album.track_ids.clone();
-                        let download_status = album.download_status;
                         let entity = entity.clone();
-                        let download_entity = entity.clone();
 
-                        let artwork_element = match &artwork_path {
+                        let artwork = match artwork_path {
                             Some(path) => div()
                                 .w_full()
                                 .flex_1()
                                 .overflow_hidden()
                                 .child(
-                                    img(path.clone())
+                                    img(path)
                                         .size_full()
                                         .object_fit(ObjectFit::Cover)
-                                        .with_fallback(|| {
-                                            let t = theme();
-                                            div()
-                                                .size_full()
-                                                .bg(t.artwork_fallback_bg)
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .text_color(t.artwork_fallback_text)
-                                                .text_xl()
-                                                .child("♪")
-                                                .into_any_element()
-                                        }),
+                                        .with_fallback(artwork_fallback),
                                 )
                                 .into_any_element(),
-                            None => div()
-                                .w_full()
-                                .flex_1()
-                                .bg(t.artwork_fallback_bg)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(t.artwork_fallback_text)
-                                .text_xl()
-                                .child("♪")
-                                .into_any_element(),
-                        };
-
-                        let track_label = if track_count == 1 {
-                            "1 track".to_string()
-                        } else {
-                            format!("{} tracks", track_count)
+                            None => artwork_fallback(),
                         };
 
                         div()
@@ -166,7 +137,7 @@ impl TapeRoot {
                             .hover(|style| style.bg(theme().bg_muted))
                             .flex()
                             .flex_col()
-                            .child(artwork_element)
+                            .child(artwork)
                             .child(
                                 div()
                                     .p_2()
@@ -178,49 +149,19 @@ impl TapeRoot {
                                             .text_color(t.text_primary)
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .truncate()
-                                            .child(album_title),
+                                            .child(title),
                                     )
                                     .child(
                                         div()
                                             .text_sm()
                                             .text_color(t.text_secondary)
                                             .truncate()
-                                            .child(artist_name),
-                                    )
-                                    .child(
-                                        div().text_xs().text_color(t.text_muted).child(track_label),
-                                    )
-                                    .child(Self::download_status_button(
-                                        ("album-download", index),
-                                        download_status,
-                                        move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            if download_status.can_start_download() {
-                                                let track_ids = track_ids.clone();
-                                                let title =
-                                                    format!("album \"{}\"", download_album_title);
-                                                download_entity.update(cx, |this, cx| {
-                                                    this.prompt_or_download_tracks(
-                                                        track_ids, title,
-                                                    );
-                                                    cx.notify();
-                                                });
-                                            }
-                                        },
-                                    )),
+                                            .child(artist),
+                                    ),
                             )
                             .on_click(move |_, _, cx| {
                                 entity.update(cx, |this, cx| {
-                                    match album_id.clone() {
-                                        Some(album_id) => {
-                                            this.dispatch(AppCommand::ViewAlbum(album_id));
-                                        }
-                                        None => {
-                                            this.local_error = Some(
-                                                "This album does not have a stable id.".to_owned(),
-                                            );
-                                        }
-                                    }
+                                    this.show_album(album_id.clone());
                                     cx.notify();
                                 });
                             })
@@ -228,10 +169,87 @@ impl TapeRoot {
                     },
                 )
                 .min_item_width(px(MIN_CARD_SIZE))
-                .item_extra_height(px(100.0))
+                .item_extra_height(px(72.0))
                 .gap(px(CARD_GAP))
                 .py(px(GRID_PADDING_Y)),
             )
             .into_any_element()
     }
+}
+
+#[derive(Clone, Copy)]
+enum AlbumSortKey {
+    Title,
+    Artist,
+}
+
+fn album_sort_label(attribute: AlbumSortAttribute) -> &'static str {
+    match attribute {
+        AlbumSortAttribute::Title(_) => "Title",
+        AlbumSortAttribute::Artist(_) => "Artist",
+        AlbumSortAttribute::Year(_) => "Year",
+    }
+}
+
+fn same_album_sort_key(left: AlbumSortAttribute, right: AlbumSortAttribute) -> bool {
+    matches!(
+        (left, right),
+        (AlbumSortAttribute::Title(_), AlbumSortAttribute::Title(_))
+            | (AlbumSortAttribute::Artist(_), AlbumSortAttribute::Artist(_))
+            | (AlbumSortAttribute::Year(_), AlbumSortAttribute::Year(_))
+    )
+}
+
+fn next_album_sort(key: AlbumSortKey, current: AlbumSortAttribute) -> AlbumSortAttribute {
+    let order = if matches!(
+        (key, current),
+        (AlbumSortKey::Title, AlbumSortAttribute::Title(_))
+            | (AlbumSortKey::Artist, AlbumSortAttribute::Artist(_))
+    ) {
+        toggle_order(album_sort_order(current))
+    } else {
+        SortOrder::default()
+    };
+
+    match key {
+        AlbumSortKey::Title => AlbumSortAttribute::Title(order),
+        AlbumSortKey::Artist => AlbumSortAttribute::Artist(order),
+    }
+}
+
+fn album_sort_order(attribute: AlbumSortAttribute) -> SortOrder {
+    match attribute {
+        AlbumSortAttribute::Title(order)
+        | AlbumSortAttribute::Artist(order)
+        | AlbumSortAttribute::Year(order) => order,
+    }
+}
+
+fn toggle_order(order: SortOrder) -> SortOrder {
+    match order {
+        SortOrder::Up => SortOrder::Down,
+        SortOrder::Down => SortOrder::Up,
+    }
+}
+
+fn sort_suffix(attribute: AlbumSortAttribute) -> &'static str {
+    match album_sort_order(attribute) {
+        SortOrder::Up => " ↑",
+        SortOrder::Down => " ↓",
+    }
+}
+
+fn artwork_fallback() -> gpui::AnyElement {
+    let t = theme();
+    div()
+        .w_full()
+        .flex_1()
+        .bg(t.artwork_fallback_bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(t.artwork_fallback_text)
+        .text_xl()
+        .child("♪")
+        .into_any_element()
 }

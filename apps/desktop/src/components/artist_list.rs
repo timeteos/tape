@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, div, px};
-use tape_app::{AppCommand, LibraryData};
+use tape_app::CatalogViewModel;
 
 use crate::root::TapeRoot;
 use crate::theme::theme;
@@ -8,7 +8,7 @@ use crate::theme::theme;
 impl TapeRoot {
     pub(crate) fn render_artist_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
-        let LibraryData::Artist(data) = &self.library_view.data else {
+        let CatalogViewModel::Artists(data) = &self.catalog_view else {
             return div().into_any_element();
         };
 
@@ -43,21 +43,10 @@ impl TapeRoot {
                                     .py_2()
                                     .text_sm()
                                     .text_color(t.text_muted)
-                                    .child(format!("{} artists", data.total_count)),
+                                    .child(format!("{} artists", data.rows.len())),
                             )
                             .children(data.rows.iter().enumerate().map(|(index, artist)| {
-                                let artist_id = artist.artist_id.clone();
-                                let album_label = if artist.album_count == 1 {
-                                    "1 album".to_owned()
-                                } else {
-                                    format!("{} albums", artist.album_count)
-                                };
-                                let track_label = if artist.track_count == 1 {
-                                    "1 track".to_owned()
-                                } else {
-                                    format!("{} tracks", artist.track_count)
-                                };
-
+                                let artist_id = artist.id.clone();
                                 div()
                                     .id(("artist-row", index))
                                     .w_full()
@@ -71,23 +60,15 @@ impl TapeRoot {
                                     .hover(|style| style.bg(theme().track_bg_hover))
                                     .flex()
                                     .items_center()
-                                    .justify_between()
-                                    .gap_3()
                                     .child(
                                         div()
                                             .flex_1()
                                             .truncate()
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .child(artist.artist_name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(t.text_muted)
-                                            .child(format!("{album_label} · {track_label}")),
+                                            .child(artist.name.clone()),
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.dispatch(AppCommand::ViewArtist(artist_id.clone()));
+                                        this.show_artist(artist_id.clone());
                                         cx.notify();
                                     }))
                             })),

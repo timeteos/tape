@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, div, px, relative};
-use tape_app::{AppCommand, LibraryData, CatalogGroupSort, TrackSortAttribute};
+use tape_app::{AppCommand, CatalogGroupSort, CatalogViewModel, SortOrder, TrackSortAttribute};
 
 use crate::icons::Icon;
 use crate::root::TapeRoot;
@@ -29,19 +29,19 @@ impl TapeRoot {
                         }),
                     ))
                     .children(
-                        // TODO(ui-maint): `group_by` is still mostly presentational. Once album
-                        // and artist views exist, route this through typed view models instead of
-                        // keeping display-specific branching in the root view.
                         [
-                            CatalogGroupSort::Track,
-                            CatalogGroupSort::Album,
+                            CatalogGroupSort::Track([
+                                TrackSortAttribute::default(),
+                                TrackSortAttribute::default(),
+                            ]),
+                            CatalogGroupSort::Album([Default::default(), Default::default()]),
                             CatalogGroupSort::Artist,
                         ]
                         .into_iter()
                         .enumerate()
                         .map(|(index, group_by)| {
                             let t = theme();
-                            let is_selected = self.library_group_by() == group_by;
+                            let is_selected = same_group(self.library_group_by(), group_by);
                             div()
                                 .id(("group-by", index))
                                 .cursor_pointer()
@@ -55,9 +55,9 @@ impl TapeRoot {
                                 } else {
                                     gpui::FontWeight::NORMAL
                                 })
-                                .child(group_by.label())
+                                .child(group_label(group_by))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.dispatch(AppCommand::SetGroupBy(group_by));
+                                    this.set_catalog_query(group_by, 0..200);
                                     cx.notify();
                                 }))
                         }),
@@ -108,10 +108,11 @@ impl TapeRoot {
 
     pub(crate) fn render_sort_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
-        let (sort_attribute, sort_ascending) = match &self.library_view.data {
-            LibraryData::Track(data) => (data.sort_attribute, data.sort_ascending),
-            _ => (TrackSortAttribute::Artist, true),
+        let sort = match &self.catalog_view {
+            CatalogViewModel::Tracks(data) => data.sort,
+            _ => [TrackSortAttribute::default(), TrackSortAttribute::default()],
         };
+        let sort_attribute = sort[0];
         div()
             .w_full()
             .h(px(28.))
@@ -121,15 +122,16 @@ impl TapeRoot {
             .text_color(t.text_secondary)
             .children(
                 [
-                    (TrackSortAttribute::Title, 0.38_f32),
-                    (TrackSortAttribute::Album, 0.28_f32),
-                    (TrackSortAttribute::Artist, 0.24_f32),
+                    (TrackSortKey::Title, 0.38_f32),
+                    (TrackSortKey::Album, 0.28_f32),
+                    (TrackSortKey::Artist, 0.24_f32),
                 ]
                 .into_iter()
                 .enumerate()
                 .map(|(index, (attribute, basis))| {
-                    let suffix = if sort_attribute == attribute {
-                        if sort_ascending { " ↑" } else { " ↓" }
+                    let attribute = next_track_sort(attribute, sort_attribute);
+                    let suffix = if same_track_sort_key(sort_attribute, attribute) {
+                        sort_suffix(sort_attribute)
                     } else {
                         ""
                     };
@@ -141,7 +143,7 @@ impl TapeRoot {
                         .truncate()
                         .text_left()
                         .cursor_pointer()
-                        .child(format!("{}{}", attribute.label(), suffix))
+                        .child(format!("{}{}", track_sort_label(attribute), suffix))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.update_sort(attribute);
                             cx.notify();
@@ -158,17 +160,112 @@ impl TapeRoot {
                     .cursor_pointer()
                     .child(format!(
                         "Duration{}",
-                        if sort_attribute == TrackSortAttribute::Duration {
-                            if sort_ascending { " ↑" } else { " ↓" }
+                        if matches!(sort_attribute, TrackSortAttribute::Duration(_)) {
+                            sort_suffix(sort_attribute)
                         } else {
                             ""
-                        }
+                        },
                     ))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.update_sort(TrackSortAttribute::Duration);
+                        let current = match &this.catalog_view {
+                            CatalogViewModel::Tracks(data) => data.sort[0],
+                            _ => TrackSortAttribute::default(),
+                        };
+                        this.update_sort(next_track_sort(TrackSortKey::Duration, current));
                         cx.notify();
                     })),
             )
             .into_any_element()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TrackSortKey {
+    Title,
+    Album,
+    Artist,
+    Duration,
+}
+
+fn group_label(group: CatalogGroupSort) -> &'static str {
+    match group {
+        CatalogGroupSort::Track(_) => "Tracks",
+        CatalogGroupSort::Album(_) => "Albums",
+        CatalogGroupSort::Artist => "Artists",
+    }
+}
+
+fn same_group(left: CatalogGroupSort, right: CatalogGroupSort) -> bool {
+    matches!(
+        (left, right),
+        (CatalogGroupSort::Track(_), CatalogGroupSort::Track(_))
+            | (CatalogGroupSort::Album(_), CatalogGroupSort::Album(_))
+            | (CatalogGroupSort::Artist, CatalogGroupSort::Artist)
+    )
+}
+
+fn track_sort_label(attribute: TrackSortAttribute) -> &'static str {
+    match attribute {
+        TrackSortAttribute::Title(_) => "Title",
+        TrackSortAttribute::Album(_) => "Album",
+        TrackSortAttribute::Artist(_) => "Artist",
+        TrackSortAttribute::Duration(_) => "Duration",
+    }
+}
+
+fn same_track_sort_key(left: TrackSortAttribute, right: TrackSortAttribute) -> bool {
+    matches!(
+        (left, right),
+        (TrackSortAttribute::Title(_), TrackSortAttribute::Title(_))
+            | (TrackSortAttribute::Album(_), TrackSortAttribute::Album(_))
+            | (TrackSortAttribute::Artist(_), TrackSortAttribute::Artist(_))
+            | (
+                TrackSortAttribute::Duration(_),
+                TrackSortAttribute::Duration(_)
+            )
+    )
+}
+
+fn next_track_sort(key: TrackSortKey, current: TrackSortAttribute) -> TrackSortAttribute {
+    let order = if matches!(
+        (key, current),
+        (TrackSortKey::Title, TrackSortAttribute::Title(_))
+            | (TrackSortKey::Album, TrackSortAttribute::Album(_))
+            | (TrackSortKey::Artist, TrackSortAttribute::Artist(_))
+            | (TrackSortKey::Duration, TrackSortAttribute::Duration(_))
+    ) {
+        toggle_order(track_sort_order(current))
+    } else {
+        SortOrder::default()
+    };
+
+    match key {
+        TrackSortKey::Title => TrackSortAttribute::Title(order),
+        TrackSortKey::Album => TrackSortAttribute::Album(order),
+        TrackSortKey::Artist => TrackSortAttribute::Artist(order),
+        TrackSortKey::Duration => TrackSortAttribute::Duration(order),
+    }
+}
+
+fn track_sort_order(attribute: TrackSortAttribute) -> SortOrder {
+    match attribute {
+        TrackSortAttribute::Title(order)
+        | TrackSortAttribute::Album(order)
+        | TrackSortAttribute::Artist(order)
+        | TrackSortAttribute::Duration(order) => order,
+    }
+}
+
+fn toggle_order(order: SortOrder) -> SortOrder {
+    match order {
+        SortOrder::Up => SortOrder::Down,
+        SortOrder::Down => SortOrder::Up,
+    }
+}
+
+fn sort_suffix(attribute: TrackSortAttribute) -> &'static str {
+    match track_sort_order(attribute) {
+        SortOrder::Up => " ↑",
+        SortOrder::Down => " ↓",
     }
 }

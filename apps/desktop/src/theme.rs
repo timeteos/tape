@@ -20,8 +20,6 @@ pub(crate) struct Theme {
     // -- Track row states --
     pub track_bg: Rgba,
     pub track_bg_hover: Rgba,
-    pub track_bg_current: Rgba,
-    pub track_bg_selected: Rgba,
 
     // -- Borders --
     pub border: Rgba,
@@ -75,8 +73,6 @@ impl Theme {
             // Track row states
             track_bg: rgb(0x161b23),
             track_bg_hover: rgb(0x24303d),
-            track_bg_current: rgb(0x293340),
-            track_bg_selected: rgb(0x394657),
 
             // Borders
             border: rgb(0x202833),

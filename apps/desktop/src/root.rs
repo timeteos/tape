@@ -10,10 +10,10 @@ use gpui::{
     transparent_black,
 };
 use tape_app::{
-    AppCommand, AppCommands, AppMode, AppState, AppViewState, LibraryData, CatalogGroupSort,
-    LibraryInfoViewModel, LibraryViewModel, PeerStatus, PlayerViewModel, ReplicationViewModel,
-    SearchBarViewModel, SetupCommand, SetupCommands, SetupState, StatusViewModel, TagsViewModel,
-    TapeApp, TrackAvailability, TrackSortAttribute, TracklistViewModel,
+    AppCommand, AppView, CatalogFilter, CatalogGroupSort, CatalogQuery, CatalogViewModel,
+    CommandSender, LibraryInfoViewModel, PeerStatus, PlayerViewModel, ReplicationViewModel,
+    SearchBarViewModel, SetupCommand, SetupView, StateView, StatusViewModel, TagsViewModel,
+    TapeApp, TapeMode, TrackAvailability, TrackSortAttribute, TracklistViewModel,
 };
 use tape_core::TrackId;
 
@@ -65,19 +65,14 @@ fn resize_edge(
     };
     Some(edge)
 }
-pub(crate) struct TagMenuState {
-    pub(crate) track_id: TrackId,
-    pub(crate) position: gpui::Point<gpui::Pixels>,
-}
-
 pub(crate) struct TapeRoot {
     pub(crate) app_shell: TapeApp,
-    pub(crate) app_mode: AppMode,
-    pub(crate) app_commands: Option<AppCommands>,
-    pub(crate) setup_commands: Option<SetupCommands>,
+    pub(crate) app_mode: TapeMode,
+    pub(crate) app_commands: Option<CommandSender<AppCommand>>,
+    pub(crate) setup_commands: Option<CommandSender<SetupCommand>>,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) player_view: Option<PlayerViewModel>,
-    pub(crate) library_view: LibraryViewModel,
+    pub(crate) catalog_view: CatalogViewModel,
     pub(crate) tracklist_view: TracklistViewModel,
     pub(crate) search_view: SearchBarViewModel,
     pub(crate) tags_view: TagsViewModel,
@@ -93,11 +88,9 @@ pub(crate) struct TapeRoot {
     pub(crate) download_prompt: Option<DownloadPrompt>,
     pub(crate) new_tag_modal: Option<NewTagContext>,
     pub(crate) new_tag_draft: String,
-    pub(crate) tag_menu: Option<TagMenuState>,
     pub(crate) connect_library_key: String,
     pub(crate) is_filter_panel_open: bool,
     pub(crate) is_tracklist_panel_open: bool,
-    pub(crate) shuffle_enabled: bool,
 
     pub(crate) import_state: ImportState,
 
@@ -106,7 +99,6 @@ pub(crate) struct TapeRoot {
     pub(crate) local_error: Option<String>,
     pub(crate) track_scroll_handle: UniformListScrollHandle,
     pub(crate) scrollbar_drag: ScrollbarDrag,
-    pub(crate) last_library_track_request: Option<Range<usize>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,11 +148,11 @@ pub(crate) enum ProgressInteractionState {
 }
 
 fn initial_views(
-    state: &AppState,
+    state: &StateView,
 ) -> (
-    AppMode,
+    TapeMode,
     Option<PlayerViewModel>,
-    LibraryViewModel,
+    CatalogViewModel,
     TracklistViewModel,
     SearchBarViewModel,
     TagsViewModel,
@@ -169,32 +161,36 @@ fn initial_views(
     LibraryInfoViewModel,
 ) {
     match state {
-        AppState::Loading => (
-            AppMode::Loading,
+        StateView::Loading(message) => (
+            TapeMode::Loading,
             None,
-            LibraryViewModel::default(),
+            CatalogViewModel::default(),
             TracklistViewModel::default(),
             SearchBarViewModel::default(),
             TagsViewModel::default(),
-            StatusViewModel::default(),
+            StatusViewModel {
+                last_error: Some(message.view.clone()),
+            },
             ReplicationViewModel::default(),
             LibraryInfoViewModel::default(),
         ),
-        AppState::Error(error) => (
-            AppMode::Error,
+        StateView::Error(error) => (
+            TapeMode::Error,
             None,
-            LibraryViewModel::default(),
+            CatalogViewModel::default(),
             TracklistViewModel::default(),
             SearchBarViewModel::default(),
             TagsViewModel::default(),
-            error.status.view.clone(),
+            StatusViewModel {
+                last_error: Some(error.clone()),
+            },
             ReplicationViewModel::default(),
             LibraryInfoViewModel::default(),
         ),
-        AppState::Setup(setup) => (
-            AppMode::Setup,
+        StateView::Setup(setup) => (
+            TapeMode::Setup,
             None,
-            LibraryViewModel::default(),
+            CatalogViewModel::default(),
             TracklistViewModel::default(),
             SearchBarViewModel::default(),
             TagsViewModel::default(),
@@ -202,10 +198,10 @@ fn initial_views(
             setup.views.replication.view.clone(),
             LibraryInfoViewModel::default(),
         ),
-        AppState::App(app) => (
-            AppMode::App,
+        StateView::App(app) => (
+            TapeMode::App,
             app.views.player.view.clone(),
-            app.views.library.view.clone(),
+            app.views.catalog.view.clone(),
             app.views.tracklist.view.clone(),
             app.views.search.view.clone(),
             app.views.tags.view.clone(),
@@ -216,12 +212,17 @@ fn initial_views(
     }
 }
 
-fn command_facades(state: &AppState) -> (Option<AppCommands>, Option<SetupCommands>) {
+fn command_facades(
+    state: &StateView,
+) -> (
+    Option<CommandSender<AppCommand>>,
+    Option<CommandSender<SetupCommand>>,
+) {
     match state {
-        AppState::Loading => (None, None),
-        AppState::Error(_) => (None, None),
-        AppState::Setup(setup) => (None, Some(setup.commands.clone())),
-        AppState::App(app) => (Some(app.commands.clone()), None),
+        StateView::Loading(_) => (None, None),
+        StateView::Error(_) => (None, None),
+        StateView::Setup(setup) => (None, Some(setup.commands.clone())),
+        StateView::App(app) => (Some(app.commands.clone()), None),
     }
 }
 
@@ -231,7 +232,7 @@ impl TapeRoot {
         let (
             app_mode,
             player_view,
-            library_view,
+            catalog_view,
             tracklist_view,
             search_view,
             tags_view,
@@ -240,8 +241,6 @@ impl TapeRoot {
             library_info_view,
         ) = initial_views(&state);
         let (app_commands, setup_commands) = command_facades(&state);
-        let mode_node = app_shell.mode();
-        let mut mode_updates = mode_node.updates;
         let this = Self {
             app_shell,
             app_mode,
@@ -249,7 +248,7 @@ impl TapeRoot {
             setup_commands,
             focus_handle: cx.focus_handle(),
             player_view,
-            library_view,
+            catalog_view,
             tracklist_view,
             search_query: search_view.query.clone(),
             search_draft: search_view.query.clone(),
@@ -265,54 +264,34 @@ impl TapeRoot {
             download_prompt: None,
             new_tag_modal: None,
             new_tag_draft: String::new(),
-            tag_menu: None,
             connect_library_key: String::new(),
             is_filter_panel_open: false,
             is_tracklist_panel_open: false,
-            shuffle_enabled: false,
             import_state: ImportState::Idle,
             progress_interaction: ProgressInteractionState::Idle,
             progress_bar_bounds: None,
             local_error: None,
             track_scroll_handle: UniformListScrollHandle::default(),
             scrollbar_drag: new_scrollbar_drag(),
-            last_library_track_request: None,
         };
 
         this.spawn_state_subscriptions(state, cx);
 
-        cx.spawn(async move |this, cx| {
-            loop {
-                if mode_updates.changed().await.is_err() {
-                    break;
-                }
-
-                let _ = this.update(cx, |this, cx| {
-                    let state = this.app_shell.view_state();
-                    this.apply_state_snapshot(&state);
-                    this.spawn_state_subscriptions(state, cx);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-
         this
     }
 
-    fn spawn_state_subscriptions(&self, state: AppState, cx: &mut Context<Self>) {
+    fn spawn_state_subscriptions(&self, state: StateView, cx: &mut Context<Self>) {
         match state {
-            AppState::Loading => {}
-            AppState::Error(error) => {
-                let mut status_updates = error.status.updates;
+            StateView::Loading(message) => {
+                let mut message_updates = message.updates;
                 cx.spawn(async move |this, cx| {
                     loop {
-                        if status_updates.changed().await.is_err() {
+                        if message_updates.changed().await.is_err() {
                             break;
                         }
-                        let next_view = status_updates.borrow().clone();
+                        let next_message = message_updates.borrow().clone();
                         let _ = this.update(cx, |this, cx| {
-                            this.status_view = next_view;
+                            this.status_view.last_error = Some(next_message);
                             this.local_error = None;
                             cx.notify();
                         });
@@ -320,14 +299,15 @@ impl TapeRoot {
                 })
                 .detach();
             }
-            AppState::Setup(setup) => self.spawn_setup_subscriptions(setup, cx),
-            AppState::App(app) => self.spawn_app_subscriptions(app, cx),
+            StateView::Error(_) => {}
+            StateView::Setup(setup) => self.spawn_setup_subscriptions(setup.views, cx),
+            StateView::App(app) => self.spawn_app_subscriptions(app.views, cx),
         }
     }
 
-    fn spawn_setup_subscriptions(&self, setup: SetupState, cx: &mut Context<Self>) {
-        let mut status_updates = setup.views.status.updates;
-        let mut replication_updates = setup.views.replication.updates;
+    fn spawn_setup_subscriptions(&self, setup: SetupView, cx: &mut Context<Self>) {
+        let mut status_updates = setup.status.updates;
+        let mut replication_updates = setup.replication.updates;
 
         cx.spawn(async move |this, cx| {
             loop {
@@ -360,15 +340,15 @@ impl TapeRoot {
         .detach();
     }
 
-    fn spawn_app_subscriptions(&self, app: AppViewState, cx: &mut Context<Self>) {
-        let mut player_updates = app.views.player.updates;
-        let mut library_updates = app.views.library.updates;
-        let mut tracklist_updates = app.views.tracklist.updates;
-        let mut search_updates = app.views.search.updates;
-        let mut tags_updates = app.views.tags.updates;
-        let mut status_updates = app.views.status.updates;
-        let mut replication_updates = app.views.replication.updates;
-        let mut library_info_updates = app.views.library_info.updates;
+    fn spawn_app_subscriptions(&self, app: AppView, cx: &mut Context<Self>) {
+        let mut player_updates = app.player.updates;
+        let mut catalog_updates = app.catalog.updates;
+        let mut tracklist_updates = app.tracklist.updates;
+        let mut search_updates = app.search.updates;
+        let mut tags_updates = app.tags.updates;
+        let mut status_updates = app.status.updates;
+        let mut replication_updates = app.replication.updates;
+        let mut library_info_updates = app.library_info.updates;
 
         cx.spawn(async move |this, cx| {
             loop {
@@ -388,17 +368,17 @@ impl TapeRoot {
 
         cx.spawn(async move |this, cx| {
             loop {
-                if library_updates.changed().await.is_err() {
+                if catalog_updates.changed().await.is_err() {
                     break;
                 }
 
-                let next_view = library_updates.borrow().clone();
+                let next_view = catalog_updates.borrow().clone();
                 let _ = this.update(cx, |this, cx| {
                     let should_keep_scroll = matches!(
-                        &next_view.data,
-                        LibraryData::Track(data) if data.visible_range.start > 0
+                        &next_view,
+                        CatalogViewModel::Tracks(data) if data.visible_range.start > 0
                     );
-                    this.library_view = next_view;
+                    this.catalog_view = next_view;
                     this.local_error = None;
                     if !should_keep_scroll {
                         this.track_scroll_handle
@@ -520,11 +500,11 @@ impl TapeRoot {
         .detach();
     }
 
-    fn apply_state_snapshot(&mut self, state: &AppState) {
+    fn apply_state_snapshot(&mut self, state: &StateView) {
         let (
             app_mode,
             player_view,
-            library_view,
+            catalog_view,
             tracklist_view,
             search_view,
             tags_view,
@@ -535,7 +515,7 @@ impl TapeRoot {
 
         self.app_mode = app_mode;
         self.player_view = player_view;
-        self.library_view = library_view;
+        self.catalog_view = catalog_view;
         self.tracklist_view = tracklist_view;
         self.search_query = search_view.query.clone();
         if !self.is_search_modal_open {
@@ -552,7 +532,6 @@ impl TapeRoot {
         self.is_filter_panel_open = false;
         self.is_tracklist_panel_open = false;
         self.download_prompt = None;
-        self.tag_menu = None;
     }
 
     pub(crate) fn dispatch(&mut self, command: AppCommand) {
@@ -563,7 +542,10 @@ impl TapeRoot {
 
         if let Err(error) = commands.dispatch(command) {
             self.local_error = Some(error.message);
+            return;
         }
+
+        self.handle_pending_commands();
     }
 
     pub(crate) fn dispatch_setup(&mut self, command: SetupCommand) {
@@ -575,6 +557,22 @@ impl TapeRoot {
 
         if let Err(error) = commands.dispatch(command) {
             self.local_error = Some(error.message);
+            return;
+        }
+
+        self.handle_pending_commands();
+    }
+
+    fn handle_pending_commands(&mut self) {
+        loop {
+            match self.app_shell.handle_next_command() {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(error) => {
+                    self.local_error = Some(error.message);
+                    break;
+                }
+            }
         }
     }
 
@@ -582,7 +580,7 @@ impl TapeRoot {
         let track_id = track_id.into();
 
         if let Some((track_title, availability)) = self.track_download_prompt_data(&track_id) {
-            if availability.can_start_download() {
+            if availability == TrackAvailability::Remote {
                 self.download_prompt = Some(if self.main_node_available_for_download() {
                     DownloadPrompt::ConfirmDownload {
                         track_id,
@@ -595,19 +593,14 @@ impl TapeRoot {
             }
         }
 
-        self.dispatch(AppCommand::ActivateTrackFromView {
-            track_id,
-            shuffling: self.shuffle_enabled,
-        });
+        self.dispatch(AppCommand::PlayTrack(track_id));
     }
 
     pub(crate) fn main_node_available_for_download(&self) -> bool {
-        !self.library_info_view.is_main_node
-            && self
-                .replication_view
-                .peers
-                .iter()
-                .any(|peer| peer.status == PeerStatus::Available)
+        self.replication_view
+            .peers
+            .iter()
+            .any(|peer| peer.status == PeerStatus::Available)
     }
 
     pub(crate) fn prompt_or_download_track(
@@ -625,44 +618,25 @@ impl TapeRoot {
         }
     }
 
-    pub(crate) fn prompt_or_download_tracks(
-        &mut self,
-        track_ids: Vec<tape_core::TrackId>,
-        title: String,
-    ) {
-        if self.main_node_available_for_download() {
-            self.dispatch(AppCommand::DownloadTracks { track_ids });
-        } else {
-            self.download_prompt = Some(DownloadPrompt::MainNodeUnavailable { track_title: title });
-        }
-    }
-
     fn track_download_prompt_data(
         &self,
         track_id: &tape_core::TrackId,
     ) -> Option<(String, TrackAvailability)> {
-        match &self.library_view.data {
-            LibraryData::Track(data) => data
+        match &self.catalog_view {
+            CatalogViewModel::Tracks(data) => data
                 .rows
                 .iter()
                 .find(|track| track.id == *track_id)
                 .map(|track| (track.title.clone(), track.availability)),
-            LibraryData::AlbumDetail(detail) => detail
+            CatalogViewModel::Album(detail) => detail
                 .tracks
                 .iter()
                 .find(|track| track.id == *track_id)
                 .map(|track| (track.title.clone(), track.availability)),
-            LibraryData::ArtistDetail(detail) => detail
-                .sections
-                .loose_tracks
+            CatalogViewModel::Artist(detail) => detail
+                .albums
                 .iter()
-                .chain(
-                    detail
-                        .sections
-                        .albums
-                        .iter()
-                        .flat_map(|album| album.tracks.iter()),
-                )
+                .flat_map(|album| album.tracks.iter())
                 .find(|track| track.id == *track_id)
                 .map(|track| (track.title.clone(), track.availability)),
             _ => None,
@@ -818,7 +792,8 @@ impl TapeRoot {
         self.is_tracklist_panel_open = !self.is_tracklist_panel_open;
 
         if !was_open && self.is_tracklist_panel_open {
-            self.dispatch(AppCommand::SnapTracklistToCurrent);
+            self.track_scroll_handle
+                .scroll_to_item(0, ScrollStrategy::Top);
         }
     }
 
@@ -836,7 +811,6 @@ impl TapeRoot {
     pub(crate) fn open_new_tag_modal(&mut self, track_id: Option<TrackId>) {
         self.new_tag_modal = Some(NewTagContext { track_id });
         self.new_tag_draft.clear();
-        self.tag_menu = None;
         self.is_search_modal_open = false;
         self.is_settings_modal_open = false;
         self.is_library_info_modal_open = false;
@@ -880,7 +854,11 @@ impl TapeRoot {
     }
 
     pub(crate) fn update_sort(&mut self, attribute: TrackSortAttribute) {
-        self.dispatch(AppCommand::ToggleSort(attribute));
+        let sort = match &self.catalog_view {
+            CatalogViewModel::Tracks(tracks) => [attribute, tracks.sort[0]],
+            _ => [attribute, TrackSortAttribute::default()],
+        };
+        self.set_catalog_query(CatalogGroupSort::Track(sort), 0..200);
     }
 
     pub(crate) fn progress_ratio(&self) -> f32 {
@@ -1015,11 +993,66 @@ impl TapeRoot {
     }
 
     pub(crate) fn library_group_by(&self) -> CatalogGroupSort {
-        match &self.library_view.data {
-            LibraryData::Track(_) => CatalogGroupSort::Track,
-            LibraryData::Album(_) | LibraryData::AlbumDetail(_) => CatalogGroupSort::Album,
-            LibraryData::Artist(_) | LibraryData::ArtistDetail(_) => CatalogGroupSort::Artist,
+        match &self.catalog_view {
+            CatalogViewModel::Tracks(tracks) => CatalogGroupSort::Track(tracks.sort),
+            CatalogViewModel::Albums(albums) => CatalogGroupSort::Album(albums.sort),
+            CatalogViewModel::Album(_) => {
+                CatalogGroupSort::Album([Default::default(), Default::default()])
+            }
+            CatalogViewModel::Artists(_) | CatalogViewModel::Artist(_) => CatalogGroupSort::Artist,
         }
+    }
+
+    pub(crate) fn set_catalog_query(
+        &mut self,
+        group_and_sort_by: CatalogGroupSort,
+        requested_range: Range<usize>,
+    ) {
+        self.dispatch(AppCommand::SetCatalogQuery(CatalogQuery {
+            group_and_sort_by,
+            filter: self.tag_filter(),
+            requested_range,
+        }));
+    }
+
+    pub(crate) fn show_album(&mut self, album_id: tape_core::AlbumId) {
+        self.dispatch(AppCommand::SetCatalogQuery(CatalogQuery {
+            group_and_sort_by: self.library_group_by(),
+            filter: CatalogFilter::Album(album_id),
+            requested_range: 0..200,
+        }));
+    }
+
+    pub(crate) fn show_artist(&mut self, artist_id: tape_core::ArtistId) {
+        self.dispatch(AppCommand::SetCatalogQuery(CatalogQuery {
+            group_and_sort_by: CatalogGroupSort::Artist,
+            filter: CatalogFilter::Artist(artist_id),
+            requested_range: 0..200,
+        }));
+    }
+
+    pub(crate) fn tag_filter(&self) -> CatalogFilter {
+        if self.tags_view.selected_tags.is_empty() {
+            CatalogFilter::Tags(None)
+        } else {
+            CatalogFilter::Tags(Some(self.tags_view.selected_tags.iter().cloned().collect()))
+        }
+    }
+
+    pub(crate) fn set_tag_filter(
+        &mut self,
+        selected_tags: Option<std::collections::HashSet<tape_core::TagId>>,
+    ) {
+        self.tags_view.selected_tags = selected_tags
+            .as_ref()
+            .map(|tags| tags.iter().cloned().collect())
+            .unwrap_or_default();
+
+        self.dispatch(AppCommand::SetCatalogQuery(CatalogQuery {
+            group_and_sort_by: self.library_group_by(),
+            filter: CatalogFilter::Tags(selected_tags),
+            requested_range: 0..200,
+        }));
     }
 
     pub(crate) fn handle_key_down(
@@ -1149,7 +1182,7 @@ impl TapeRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.app_mode != AppMode::App {
+        if self.app_mode != TapeMode::App {
             return;
         }
         self.is_filter_panel_open = !self.is_filter_panel_open;
@@ -1162,7 +1195,7 @@ impl TapeRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.app_mode != AppMode::App {
+        if self.app_mode != TapeMode::App {
             return;
         }
         self.toggle_tracklist_panel();
@@ -1175,7 +1208,7 @@ impl TapeRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.app_mode != AppMode::App {
+        if self.app_mode != TapeMode::App {
             return;
         }
         self.open_search_modal();
@@ -1201,7 +1234,7 @@ impl TapeRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.app_mode != AppMode::App {
+        if self.app_mode != TapeMode::App {
             return;
         }
         self.toggle_playback();
@@ -1254,6 +1287,13 @@ impl Focusable for TapeRoot {
 
 impl Render for TapeRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mode = self.app_shell.mode();
+        if self.app_mode != mode {
+            let state = self.app_shell.view_state();
+            self.apply_state_snapshot(&state);
+            self.spawn_state_subscriptions(state, cx);
+        }
+
         let frame_start = Instant::now();
         // TODO(ui-maint): the root view still mixes command dispatch, transient UI state and
         // service-backed state. Push more of this into `tape-app` as view models/commands.
@@ -1391,10 +1431,10 @@ impl Render for TapeRoot {
                     .flex_col()
                     .child(self.render_window_header(window, cx))
                     .when(
-                        self.app_mode == AppMode::App && self.player_view.is_some(),
+                        self.app_mode == TapeMode::App && self.player_view.is_some(),
                         |this| this.child(self.render_top_panel(cx)),
                     )
-                    .when(self.app_mode != AppMode::App, |this| {
+                    .when(self.app_mode != TapeMode::App, |this| {
                         this.child(
                             div()
                                 .flex_1()
@@ -1415,7 +1455,7 @@ impl Render for TapeRoot {
                                 .child(self.render_empty_library(cx)),
                         )
                     })
-                    .when(self.app_mode == AppMode::App, |this| {
+                    .when(self.app_mode == TapeMode::App, |this| {
                         this.child(
                             div()
                                 .flex_1()
@@ -1455,25 +1495,25 @@ impl Render for TapeRoot {
                                                         )
                                                     },
                                                 )
-                                                .child(match &self.library_view.data {
-                                                    LibraryData::Track(data)
-                                                        if data.total_count == 0 =>
+                                                .child(match &self.catalog_view {
+                                                    CatalogViewModel::Tracks(data)
+                                                        if data.rows.is_empty() =>
                                                     {
                                                         self.render_empty_library(cx)
                                                     }
-                                                    LibraryData::AlbumDetail(_) => {
+                                                    CatalogViewModel::Album(_) => {
                                                         self.render_album_detail(cx)
                                                     }
-                                                    LibraryData::Album(_) => {
+                                                    CatalogViewModel::Albums(_) => {
                                                         self.render_album_grid(cx)
                                                     }
-                                                    LibraryData::Track(_) => {
+                                                    CatalogViewModel::Tracks(_) => {
                                                         self.render_track_list(cx)
                                                     }
-                                                    LibraryData::ArtistDetail(_) => {
+                                                    CatalogViewModel::Artist(_) => {
                                                         self.render_artist_detail(cx)
                                                     }
-                                                    LibraryData::Artist(_) => {
+                                                    CatalogViewModel::Artists(_) => {
                                                         self.render_artist_list(cx)
                                                     }
                                                 }),

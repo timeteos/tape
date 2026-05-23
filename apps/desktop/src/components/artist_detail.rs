@@ -1,22 +1,20 @@
 use gpui::prelude::*;
 use gpui::{Context, ObjectFit, div, img, px};
-use tape_app::{AppCommand, ArtistAlbumViewModel, LibraryData, TrackRowViewModel};
+use tape_app::{AlbumViewModel, CatalogGroupSort, CatalogViewModel, TrackRowViewModel};
 
+use crate::helpers::format_millis;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
 impl TapeRoot {
     pub(crate) fn render_artist_detail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
-        let artist_detail = match &self.library_view.data {
-            LibraryData::ArtistDetail(detail) => detail,
+        let artist = match &self.catalog_view {
+            CatalogViewModel::Artist(artist) => artist,
             _ => return div().into_any_element(),
         };
 
-        let Some(artist) = &artist_detail.artist else {
-            return div().into_any_element();
-        };
-
+        let track_count: usize = artist.albums.iter().map(|album| album.tracks.len()).sum();
         let back_button = div()
             .id("artist-detail-back")
             .cursor_pointer()
@@ -25,11 +23,11 @@ impl TapeRoot {
             .hover(|style| style.text_color(theme().text_primary))
             .child("← Artists")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.dispatch(AppCommand::BackFromArtist);
+                this.set_catalog_query(CatalogGroupSort::Artist, 0..200);
                 cx.notify();
             }));
 
-        let artist_header = div()
+        let header = div()
             .w_full()
             .flex()
             .flex_col()
@@ -39,11 +37,11 @@ impl TapeRoot {
                     .text_2xl()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(t.text_primary)
-                    .child(artist.artist_name.clone()),
+                    .child(artist.name.clone()),
             )
             .child(div().text_sm().text_color(t.text_muted).child(format!(
-                "{} albums · {} tracks",
-                artist.album_count, artist.track_count
+                "{} albums · {track_count} tracks",
+                artist.albums.len()
             )));
 
         div()
@@ -64,18 +62,12 @@ impl TapeRoot {
                             .flex_col()
                             .gap_4()
                             .child(back_button)
-                            .child(artist_header)
+                            .child(header)
                             .children(
-                                artist_detail.sections.albums.iter().enumerate().map(
-                                    |(index, album)| self.render_artist_album(index, album, cx),
-                                ),
-                            )
-                            .when(!artist_detail.sections.loose_tracks.is_empty(), |this| {
-                                this.child(self.render_artist_loose_tracks(
-                                    &artist_detail.sections.loose_tracks,
-                                    cx,
-                                ))
-                            }),
+                                artist.albums.iter().enumerate().map(|(index, album)| {
+                                    self.render_artist_album(index, album, cx)
+                                }),
+                            ),
                     ),
             )
             .into_any_element()
@@ -84,11 +76,11 @@ impl TapeRoot {
     fn render_artist_album(
         &self,
         index: usize,
-        album: &ArtistAlbumViewModel,
+        album: &AlbumViewModel,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let artwork = match &album.album.artwork_path {
+        let artwork = match &album.artwork_path {
             Some(path) => div()
                 .w(px(64.))
                 .h(px(64.))
@@ -99,32 +91,10 @@ impl TapeRoot {
                     img(path.clone())
                         .size_full()
                         .object_fit(ObjectFit::Cover)
-                        .with_fallback(|| {
-                            let t = theme();
-                            div()
-                                .size_full()
-                                .bg(t.artwork_fallback_bg)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(t.artwork_fallback_text)
-                                .child("♪")
-                                .into_any_element()
-                        }),
+                        .with_fallback(artwork_fallback),
                 )
                 .into_any_element(),
-            None => div()
-                .w(px(64.))
-                .h(px(64.))
-                .flex_none()
-                .rounded_md()
-                .bg(t.artwork_fallback_bg)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(t.artwork_fallback_text)
-                .child("♪")
-                .into_any_element(),
+            None => artwork_fallback(),
         };
 
         div()
@@ -143,57 +113,17 @@ impl TapeRoot {
                             div()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(t.text_primary)
-                                .child(album.album.album_title.clone()),
+                                .child(album.name.clone()),
                         )
                         .child(
                             div()
                                 .text_sm()
                                 .text_color(t.text_muted)
-                                .child(format!("{} tracks", album.album.track_count)),
+                                .child(format!("{} tracks", album.tracks.len())),
                         ),
                 ),
             )
-            .child(Self::download_status_button(
-                ("artist-album-download", index),
-                album.album.download_status,
-                {
-                    let track_ids = album.album.track_ids.clone();
-                    let download_status = album.album.download_status;
-                    cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        if download_status.can_start_download() {
-                            this.prompt_or_download_tracks(
-                                track_ids.clone(),
-                                "this artist album".to_owned(),
-                            );
-                        }
-                        cx.notify();
-                    })
-                },
-            ))
             .child(self.render_artist_track_rows(&album.tracks, cx))
-            .into_any_element()
-    }
-
-    fn render_artist_loose_tracks(
-        &self,
-        tracks: &[TrackRowViewModel],
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let t = theme();
-        div()
-            .id("artist-loose-tracks")
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(t.text_primary)
-                    .child("Loose Tracks"),
-            )
-            .child(self.render_artist_track_rows(tracks, cx))
             .into_any_element()
     }
 
@@ -209,17 +139,13 @@ impl TapeRoot {
             .flex_col()
             .children(tracks.iter().enumerate().map(|(index, track)| {
                 let track_id = track.id.clone();
-                let bg = if track.is_selected {
-                    t.track_bg_selected
-                } else if track.is_current {
-                    t.track_bg_current
-                } else {
-                    t.track_bg
-                };
-
                 let download_track_id = track.id.clone();
                 let download_track_title = track.title.clone();
                 let availability = track.availability;
+                let duration = track
+                    .duration_ms
+                    .map(format_millis)
+                    .unwrap_or_else(|| "--:--".to_owned());
 
                 div()
                     .id(("artist-detail-track", index))
@@ -227,7 +153,7 @@ impl TapeRoot {
                     .min_h(px(32.))
                     .px_3()
                     .py_1()
-                    .bg(bg)
+                    .bg(t.track_bg)
                     .hover(|style| style.bg(theme().track_bg_hover))
                     .border_b_1()
                     .border_color(t.border)
@@ -241,7 +167,7 @@ impl TapeRoot {
                         availability,
                         cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            if availability.can_start_download() {
+                            if availability == tape_app::TrackAvailability::Remote {
                                 this.prompt_or_download_track(
                                     download_track_id.clone(),
                                     download_track_title.clone(),
@@ -257,7 +183,7 @@ impl TapeRoot {
                             .truncate()
                             .text_left()
                             .text_color(t.text_muted)
-                            .child(track.duration_label.clone()),
+                            .child(duration),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.activate_track_from_view(track_id.clone());
@@ -266,4 +192,20 @@ impl TapeRoot {
             }))
             .into_any_element()
     }
+}
+
+fn artwork_fallback() -> gpui::AnyElement {
+    let t = theme();
+    div()
+        .w(px(64.))
+        .h(px(64.))
+        .flex_none()
+        .rounded_md()
+        .bg(t.artwork_fallback_bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(t.artwork_fallback_text)
+        .child("♪")
+        .into_any_element()
 }
