@@ -4,15 +4,14 @@ But :
 - scanner des fichiers audio locaux ;
 - extraire les métadonnées utiles ;
 - identifier le contenu par hash stable ;
-- injecter de nouvelles pistes dans le `catalog` ;
-- mettre à jour l'état local des blobs pour les fichiers présents sur l'appareil.
+- produire un plan d'import que l'application peut valider puis insérer.
 
-Cette couche correspond à ce que le repo d'inspiration sépare entre découverte de fichiers, décodage de métadonnées et écriture dans la base. C'est une bonne frontière à conserver.
+Cette couche correspond à ce que le repo d'inspiration sépare entre découverte de fichiers et décodage de métadonnées. L'écriture dans la base appartient à `tape-app` / `Library`.
 
 Interfaces :
-- `import_path(&Catalog, path)` pour lancer un import récursif sur un fichier ou dossier ;
-- `ImportSummary` pour inspecter ce qui a été importé, rafraîchi, ignoré, dupliqué ou en erreur ;
-- `ImportItemOutcome` pour comprendre le sort de chaque fichier audio reconnu.
+- `scan_path(path)` pour lancer un scan récursif sur un fichier ou dossier ;
+- `ImportPlan` pour inspecter les pistes candidates, chemins ignorés et erreurs ;
+- `ImportTrackCandidate` pour représenter les métadonnées et le blob détectés pour un fichier audio.
 
 Découpage interne visé :
 - `discover` : parcours filesystem et filtrage ;
@@ -30,14 +29,14 @@ Le repo d'inspiration est utile ici parce qu'il sépare aussi :
 Tape n'a pas besoin de recopier cette API, mais gagnera à garder cette séparation entre moteur d'import, politique locale de scan et remontée d'événements.
 
 Contraintes :
-- le chemin local reste dans le catalogue via `BlobCacheEntry` ;
+- le chemin local reste dans le plan ; le catalogue décide ensuite quoi en faire ;
 - l'identité de contenu repose sur `BlobId` et `TrackId` dérivés du hash BLAKE3 ;
 - les fichiers non audio sont ignorés explicitement plutôt que traités comme des erreurs.
 
 État actuel :
 - import récursif fonctionnel ;
 - lecture des métadonnées via `lofty` ;
-- détection de doublons et de renommages locaux déjà branchée.
+- production d'un plan d'import sans écriture dans la base.
 
 Crates externes probables à évaluer pour la suite :
 - `lofty` pour les tags audio ;

@@ -6,20 +6,28 @@ use std::path::{Path, PathBuf};
 use lofty::prelude::{Accessor, AudioFile, TaggedFileExt};
 use lofty::read_from_path;
 use lofty::tag::ItemKey;
-use tape_catalog::{ApplyOutcome, BlobCacheEntry, BlobCacheStatus, Catalog};
 use tape_core::{AlbumId, ArtistId, BlobId, TrackId, TrackRegistration, TrackSource};
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImportSummary {
+pub struct ImportPlan {
+    pub root: PathBuf,
     pub scanned_files: usize,
     pub audio_files: usize,
-    pub imported_tracks: usize,
-    pub refreshed_local_paths: usize,
-    pub duplicate_paths: usize,
+    pub tracks: Vec<ImportTrackCandidate>,
     pub ignored: Vec<IgnoredPath>,
     pub failures: Vec<FailedPath>,
-    pub outcomes: Vec<ImportItemOutcome>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportScanProgress {
+    pub root: PathBuf,
+    pub processed_files: usize,
+    pub total_files: usize,
+    pub audio_files: usize,
+    pub candidates: usize,
+    pub ignored: usize,
+    pub failures: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,20 +48,38 @@ pub struct FailedPath {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImportItemOutcome {
-    pub path: PathBuf,
-    pub track_id: TrackId,
-    pub blob_id: BlobId,
-    pub title: String,
-    pub kind: ImportOutcomeKind,
+pub struct ImportTrackCandidate {
+    pub source_path: PathBuf,
+    pub track: TrackRegistration,
+    pub blob: BlobImportCandidate,
+    pub artwork: Option<ArtworkImportCandidate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ImportOutcomeKind {
-    ImportedTrack,
-    AlreadyKnown,
-    RefreshedLocalPath,
-    DuplicatePath,
+pub struct BlobImportCandidate {
+    pub blob_id: BlobId,
+    pub source_path: PathBuf,
+    pub size_bytes: u64,
+    pub file_extension: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtworkImportCandidate {
+    pub blob_id: BlobId,
+    pub source: ArtworkSource,
+    pub file_extension: Option<String>,
+    pub size_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArtworkSource {
+    Embedded {
+        audio_path: PathBuf,
+        picture_index: usize,
+    },
+    Sidecar {
+        path: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,149 +103,81 @@ impl fmt::Display for ImportError {
 
 impl std::error::Error for ImportError {}
 
-pub async fn import_path(
-    catalog: &Catalog,
+pub fn scan_path(path: impl AsRef<Path>) -> Result<ImportPlan, ImportError> {
+    scan_path_with_progress(path, |_| {})
+}
+
+pub fn scan_path_with_progress(
     path: impl AsRef<Path>,
-) -> Result<ImportSummary, ImportError> {
+    mut on_progress: impl FnMut(ImportScanProgress),
+) -> Result<ImportPlan, ImportError> {
     let root = path.as_ref();
     let scan_paths = collect_scan_paths(root)?;
-    let mut summary = ImportSummary {
-        scanned_files: scan_paths.len(),
+    let total_files = scan_paths.len();
+    let mut plan = ImportPlan {
+        root: canonicalize_path(root)?,
+        scanned_files: total_files,
         audio_files: 0,
-        imported_tracks: 0,
-        refreshed_local_paths: 0,
-        duplicate_paths: 0,
+        tracks: Vec::new(),
         ignored: Vec::new(),
         failures: Vec::new(),
-        outcomes: Vec::new(),
     };
 
-    for path in scan_paths {
+    for (index, path) in scan_paths.into_iter().enumerate() {
         if !is_supported_audio_path(&path) {
-            summary.ignored.push(IgnoredPath {
+            plan.ignored.push(IgnoredPath {
                 path,
                 reason: IgnoreReason::NonAudioExtension,
             });
             continue;
         }
 
-        summary.audio_files += 1;
+        plan.audio_files += 1;
 
-        match import_audio_file(catalog, &path).await {
-            Ok(outcome) => {
-                match outcome.kind {
-                    ImportOutcomeKind::ImportedTrack => summary.imported_tracks += 1,
-                    ImportOutcomeKind::RefreshedLocalPath => summary.refreshed_local_paths += 1,
-                    ImportOutcomeKind::DuplicatePath => summary.duplicate_paths += 1,
-                    ImportOutcomeKind::AlreadyKnown => {}
-                }
-                summary.outcomes.push(outcome);
-            }
-            Err(error) => summary.failures.push(FailedPath {
+        match inspect_import_candidate(&path) {
+            Ok(candidate) => plan.tracks.push(candidate),
+            Err(error) => plan.failures.push(FailedPath {
                 path,
                 message: error.message,
             }),
         }
+
+        on_progress(ImportScanProgress {
+            root: plan.root.clone(),
+            processed_files: index + 1,
+            total_files,
+            audio_files: plan.audio_files,
+            candidates: plan.tracks.len(),
+            ignored: plan.ignored.len(),
+            failures: plan.failures.len(),
+        });
     }
 
-    Ok(summary)
+    Ok(plan)
 }
 
-async fn import_audio_file(
-    catalog: &Catalog,
-    path: &Path,
-) -> Result<ImportItemOutcome, ImportError> {
+fn inspect_import_candidate(path: &Path) -> Result<ImportTrackCandidate, ImportError> {
     let path = canonicalize_path(path)?;
     let inspected = inspect_audio_file(&path)?;
-    let existing_track = catalog
-        .track(&inspected.track.track_id)
-        .await
-        .map_err(catalog_error)?;
-    let existing_blob_entry = catalog
-        .blob_entry(&inspected.track.blob_id)
-        .await
-        .map_err(catalog_error)?;
 
-    let kind = if existing_track.is_none() {
-        match catalog
-            .register_track(inspected.track.clone())
-            .await
-            .map_err(catalog_error)?
-        {
-            ApplyOutcome::Applied => {
-                catalog
-                    .upsert_blob_entry(blob_entry_for_present_file(
-                        &inspected.track.blob_id,
-                        &path,
-                        inspected.size_bytes,
-                    ))
-                    .await
-                    .map_err(catalog_error)?;
-                ImportOutcomeKind::ImportedTrack
-            }
-            ApplyOutcome::Duplicate => {
-                classify_existing_blob(catalog, &path, &inspected, existing_blob_entry).await?
-            }
-        }
-    } else {
-        classify_existing_blob(catalog, &path, &inspected, existing_blob_entry).await?
-    };
-
-    Ok(ImportItemOutcome {
-        path,
-        track_id: inspected.track.track_id,
-        blob_id: inspected.track.blob_id,
-        title: inspected.track.title,
-        kind,
+    Ok(ImportTrackCandidate {
+        source_path: path.clone(),
+        blob: BlobImportCandidate {
+            blob_id: inspected.track.blob_id.clone(),
+            source_path: path,
+            size_bytes: inspected.size_bytes,
+            file_extension: inspected.file_extension,
+        },
+        track: inspected.track,
+        artwork: None,
     })
-}
-
-async fn classify_existing_blob(
-    catalog: &Catalog,
-    path: &Path,
-    inspected: &InspectedAudioFile,
-    existing_blob_entry: Option<BlobCacheEntry>,
-) -> Result<ImportOutcomeKind, ImportError> {
-    let Some(existing_blob_entry) = existing_blob_entry else {
-        catalog
-            .upsert_blob_entry(blob_entry_for_present_file(
-                &inspected.track.blob_id,
-                path,
-                inspected.size_bytes,
-            ))
-            .await
-            .map_err(catalog_error)?;
-        return Ok(ImportOutcomeKind::RefreshedLocalPath);
-    };
-
-    if existing_blob_entry.local_path.as_deref() == Some(path) {
-        return Ok(ImportOutcomeKind::AlreadyKnown);
-    }
-
-    let previous_path_exists = existing_blob_entry
-        .local_path
-        .as_ref()
-        .is_some_and(|previous_path| previous_path.exists());
-
-    if previous_path_exists {
-        return Ok(ImportOutcomeKind::DuplicatePath);
-    }
-
-    catalog
-        .upsert_blob_entry(blob_entry_for_present_file(
-            &inspected.track.blob_id,
-            path,
-            inspected.size_bytes,
-        ))
-        .await
-        .map_err(catalog_error)?;
-    Ok(ImportOutcomeKind::RefreshedLocalPath)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct InspectedAudioFile {
     track: TrackRegistration,
     size_bytes: u64,
+    file_extension: Option<String>,
 }
 
 fn inspect_audio_file(path: &Path) -> Result<InspectedAudioFile, ImportError> {
@@ -269,6 +227,10 @@ fn inspect_audio_file(path: &Path) -> Result<InspectedAudioFile, ImportError> {
     let size_bytes = std::fs::metadata(path)
         .map_err(|error| ImportError::new(format!("failed to read file metadata: {error}")))?
         .len();
+    let file_extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.to_ascii_lowercase());
 
     Ok(InspectedAudioFile {
         track: TrackRegistration {
@@ -286,6 +248,7 @@ fn inspect_audio_file(path: &Path) -> Result<InspectedAudioFile, ImportError> {
             source: TrackSource::CachedBlob { blob_id },
         },
         size_bytes,
+        file_extension,
     })
 }
 
@@ -307,15 +270,6 @@ fn compute_blob_id(path: &Path) -> Result<BlobId, ImportError> {
     }
 
     Ok(BlobId(format!("blake3:{}", hasher.finalize().to_hex())))
-}
-
-fn blob_entry_for_present_file(blob_id: &BlobId, path: &Path, size_bytes: u64) -> BlobCacheEntry {
-    BlobCacheEntry {
-        blob_id: blob_id.clone(),
-        status: BlobCacheStatus::Present,
-        local_path: Some(path.to_path_buf()),
-        size_bytes: Some(size_bytes),
-    }
 }
 
 fn collect_scan_paths(root: &Path) -> Result<Vec<PathBuf>, ImportError> {
@@ -384,10 +338,6 @@ fn stable_named_id<const N: usize>(prefix: &str, components: [&str; N]) -> Strin
     format!("{prefix}:{}", blake3::hash(normalized.as_bytes()).to_hex())
 }
 
-fn catalog_error(error: tape_catalog::CatalogError) -> ImportError {
-    ImportError::new(format!("catalog error: {error:?}"))
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -404,67 +354,48 @@ mod tests {
             .to_path_buf()
     }
 
-    async fn test_catalog() -> (Catalog, tempfile::TempDir) {
-        let dir = tempdir().unwrap();
-        let catalog = Catalog::open(tape_catalog::CatalogConfig {
-            db_path: dir.path().join("catalog.db"),
-            device_id: "desktop".into(),
-            node_id: "desktop-node".into(),
-            device_name: "Import Test Device".to_owned(),
-            library_name: "Import Test Library".to_owned(),
-        })
-        .await
-        .unwrap();
-        (catalog, dir)
-    }
-
-    #[tokio::test]
-    async fn imports_single_track_from_testdata() {
-        let (catalog, _dir) = test_catalog().await;
+    #[test]
+    fn scans_single_track_from_testdata() {
         let path = workspace_root().join("testdata/simple_track/Hyper-Ballad.flac");
 
-        let summary = import_path(&catalog, &path).await.unwrap();
+        let plan = scan_path(&path).unwrap();
 
-        assert_eq!(summary.scanned_files, 1);
-        assert_eq!(summary.audio_files, 1);
-        assert_eq!(summary.imported_tracks, 1);
-        assert!(summary.failures.is_empty());
-        assert!(summary.ignored.is_empty());
+        assert_eq!(plan.scanned_files, 1);
+        assert_eq!(plan.audio_files, 1);
+        assert_eq!(plan.tracks.len(), 1);
+        assert!(plan.failures.is_empty());
+        assert!(plan.ignored.is_empty());
 
-        let track = catalog.list_tracks().await.unwrap().pop().unwrap();
-        assert_eq!(track.title, "Hyper-Ballad");
-        assert_eq!(track.artist_name, "Björk");
-        assert_eq!(track.album_title.as_deref(), Some("Post"));
-        assert_eq!(track.track_number, Some(2));
-        assert_eq!(track.release_year, Some(1995));
-        assert!(track.duration_seconds.is_some());
-
-        let blob = catalog.blob_entry(&track.blob_id).await.unwrap().unwrap();
-        assert_eq!(blob.status, BlobCacheStatus::Present);
-        assert_eq!(blob.local_path, Some(path.canonicalize().unwrap()));
+        let candidate = &plan.tracks[0];
+        assert_eq!(candidate.track.title, "Hyper-Ballad");
+        assert_eq!(candidate.track.artist_name, "Björk");
+        assert_eq!(candidate.track.album_title.as_deref(), Some("Post"));
+        assert_eq!(candidate.track.track_number, Some(2));
+        assert_eq!(candidate.track.release_year, Some(1995));
+        assert!(candidate.track.duration_seconds.is_some());
+        assert_eq!(candidate.blob.source_path, path.canonicalize().unwrap());
+        assert_eq!(candidate.blob.file_extension.as_deref(), Some("flac"));
     }
 
-    #[tokio::test]
-    async fn recursive_import_ignores_non_audio_files() {
-        let (catalog, _dir) = test_catalog().await;
+    #[test]
+    fn recursive_scan_ignores_non_audio_files() {
         let path =
             workspace_root().join("testdata/full_albums/LCD Soundsystem - This Is Happening");
 
-        let summary = import_path(&catalog, &path).await.unwrap();
+        let plan = scan_path(&path).unwrap();
 
-        assert_eq!(summary.imported_tracks, 9);
-        assert!(summary.failures.is_empty());
-        assert_eq!(summary.ignored.len(), 3);
+        assert_eq!(plan.tracks.len(), 9);
+        assert!(plan.failures.is_empty());
+        assert_eq!(plan.ignored.len(), 3);
         assert!(
-            summary
-                .ignored
+            plan.ignored
                 .iter()
                 .all(|ignored| ignored.reason == IgnoreReason::NonAudioExtension)
         );
     }
 
-    #[tokio::test]
-    async fn renaming_a_file_refreshes_the_local_blob_path() {
+    #[test]
+    fn renamed_file_keeps_the_same_blob_id() {
         let directory = tempdir().unwrap();
         let original = directory.path().join("01 Hyper-Ballad.flac");
         let renamed = directory.path().join("02 Hyper-Ballad (renamed).flac");
@@ -474,24 +405,23 @@ mod tests {
         )
         .unwrap();
 
-        let (catalog, _catalog_dir) = test_catalog().await;
-        let first = import_path(&catalog, directory.path()).await.unwrap();
-        assert_eq!(first.imported_tracks, 1);
+        let first = scan_path(directory.path()).unwrap();
+        assert_eq!(first.tracks.len(), 1);
+        let first_blob_id = first.tracks[0].blob.blob_id.clone();
 
         fs::rename(&original, &renamed).unwrap();
 
-        let second = import_path(&catalog, directory.path()).await.unwrap();
-        assert_eq!(second.imported_tracks, 0);
-        assert_eq!(second.refreshed_local_paths, 1);
-        assert_eq!(second.duplicate_paths, 0);
-
-        let track = catalog.list_tracks().await.unwrap().pop().unwrap();
-        let blob = catalog.blob_entry(&track.blob_id).await.unwrap().unwrap();
-        assert_eq!(blob.local_path, Some(renamed.canonicalize().unwrap()));
+        let second = scan_path(directory.path()).unwrap();
+        assert_eq!(second.tracks.len(), 1);
+        assert_eq!(second.tracks[0].blob.blob_id, first_blob_id);
+        assert_eq!(
+            second.tracks[0].source_path,
+            renamed.canonicalize().unwrap()
+        );
     }
 
-    #[tokio::test]
-    async fn duplicate_files_are_reported_without_creating_duplicate_tracks() {
+    #[test]
+    fn duplicate_files_have_the_same_blob_id() {
         let directory = tempdir().unwrap();
         let first_copy = directory.path().join("a.mp3");
         let second_copy = directory.path().join("b.mp3");
@@ -506,11 +436,9 @@ mod tests {
         )
         .unwrap();
 
-        let (catalog, _catalog_dir) = test_catalog().await;
-        let summary = import_path(&catalog, directory.path()).await.unwrap();
+        let plan = scan_path(directory.path()).unwrap();
 
-        assert_eq!(summary.imported_tracks, 1);
-        assert_eq!(summary.duplicate_paths, 1);
-        assert_eq!(catalog.list_tracks().await.unwrap().len(), 1);
+        assert_eq!(plan.tracks.len(), 2);
+        assert_eq!(plan.tracks[0].blob.blob_id, plan.tracks[1].blob.blob_id);
     }
 }

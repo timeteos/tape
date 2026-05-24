@@ -28,6 +28,7 @@ pub enum AppCommand {
 
     // catalog
     SetCatalogQuery(CatalogQuery),
+    ImportPath(PathBuf),
 
     // music control
     PlayTrack(TrackId),
@@ -67,7 +68,7 @@ pub enum AppCommand {
 
 #[derive(Debug)]
 pub enum SetupCommand {
-    ImportPath(PathBuf),
+    CreateLibrary { name: String },
     StartLibraryDiscovery,
     StopLibraryDiscovery,
     SubmitPairingCode(String),

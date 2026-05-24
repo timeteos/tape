@@ -1,3 +1,4 @@
+use crate::managers::{DownloadManager, SyncManager};
 use crate::runtime::RuntimeNode;
 use crate::{
     AppCommand, CatalogViewModel, CommandSender, CommandView, Library, LibraryInfoViewModel,
@@ -20,6 +21,10 @@ pub struct AppView {
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) library: Library,
+    #[allow(dead_code)]
+    pub(crate) downloads: DownloadManager,
+    #[allow(dead_code)]
+    pub(crate) sync: SyncManager,
     player: RuntimeNode<Option<PlayerViewModel>>,
     catalog: RuntimeNode<CatalogViewModel>,
     tracklist: RuntimeNode<TracklistViewModel>,
@@ -31,7 +36,12 @@ pub(crate) struct AppState {
 }
 
 impl AppState {
-    pub(crate) fn new(active_library: Library) -> Self {
+    pub(crate) fn new_with_catalog(
+        active_library: Library,
+        downloads: DownloadManager,
+        sync: SyncManager,
+        initial_catalog: CatalogViewModel,
+    ) -> Self {
         let library_info = LibraryInfoViewModel {
             library_name: active_library.info.name.clone(),
             database_path: active_library.info.db_path.clone(),
@@ -40,14 +50,16 @@ impl AppState {
 
         Self {
             library: active_library,
-            player: RuntimeNode::new(None),
-            catalog: RuntimeNode::new(CatalogViewModel::default()),
-            tracklist: RuntimeNode::new(TracklistViewModel::default()),
-            search: RuntimeNode::new(SearchBarViewModel::default()),
-            tags: RuntimeNode::new(TagsViewModel::default()),
-            status: RuntimeNode::new(StatusViewModel::default()),
-            replication: RuntimeNode::new(ReplicationViewModel::default()),
-            library_info: RuntimeNode::new(library_info),
+            downloads,
+            sync,
+            player: RuntimeNode::named("app.player", None),
+            catalog: RuntimeNode::named("app.catalog", initial_catalog),
+            tracklist: RuntimeNode::named("app.tracklist", TracklistViewModel::default()),
+            search: RuntimeNode::named("app.search", SearchBarViewModel::default()),
+            tags: RuntimeNode::named("app.tags", TagsViewModel::default()),
+            status: RuntimeNode::named("app.status", StatusViewModel::default()),
+            replication: RuntimeNode::named("app.replication", ReplicationViewModel::default()),
+            library_info: RuntimeNode::named("app.library_info", library_info),
         }
     }
 

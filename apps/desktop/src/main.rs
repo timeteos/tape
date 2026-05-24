@@ -1,8 +1,11 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use clap::Parser;
-use directories::ProjectDirs;
-use tape_app::{TapeApp, TapeAppConfig};
+use tape_app::{TapeApp, TapeAppConfig, TapeAppServices};
+
+mod file_transfer;
+mod library_storage;
 
 #[derive(Debug, Parser)]
 #[command(author, version, about = "Tape desktop app")]
@@ -30,15 +33,31 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("unknown app '{}'; expected 'tape'", args.app).into());
     }
 
-    let db_path = args.db.unwrap_or_else(default_db_path);
+    let db_path = args.db.unwrap_or_else(default_config_db_path);
+    eprintln!("[tape] using config database {}", db_path.display());
     let config = TapeAppConfig::new(args.device_id, db_path);
-    let app = TapeApp::open(config)?;
+    let files_path = config.files_path.clone();
+    let app = TapeApp::open_with_services(
+        config,
+        TapeAppServices {
+            file_transfer: Arc::new(file_transfer::DesktopFileTransferService::new()),
+            library_storage: Arc::new(library_storage::DesktopLibraryStorageService::new(
+                files_path,
+            )),
+        },
+    )?;
     tape_ui::run(app)?;
     Ok(())
 }
 
-fn default_db_path() -> PathBuf {
-    ProjectDirs::from("", "", "tape")
-        .map(|dirs| dirs.data_local_dir().join("catalog.db"))
-        .unwrap_or_else(|| PathBuf::from("./data/catalog.db"))
+fn default_config_db_path() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|home| home.join(".local").join("share"))
+        })
+        .map(|data_home| data_home.join("tape").join("config.db"))
+        .unwrap_or_else(|| PathBuf::from("./data/config.db"))
 }

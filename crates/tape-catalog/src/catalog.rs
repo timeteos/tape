@@ -15,8 +15,8 @@ use crate::operation_log::{
 use crate::projection::apply_projection;
 use crate::read_models::{attach_track_tags, read_tracks};
 use crate::types::{
-    AddTag, AddTrack, ApplyOutcome, ApplySummary, BlobCacheEntry, CatalogConfig, KnownDevice,
-    KnownPeer, LibraryInfo, LocalDeviceInfo, TagUsage,
+    AddTag, AddTrack, ApplyOutcome, ApplySummary, BlobCacheEntry, BlobCacheStatus, CatalogConfig,
+    CatalogTrackRow, KnownDevice, KnownPeer, LibraryInfo, LocalDeviceInfo, TagUsage,
 };
 use crate::util::{append_limit_offset, create_parent_dir, i64_to_u32, now_ms, option_id};
 use crate::{CatalogError, CatalogFuture, CatalogService, migration, query_sql};
@@ -42,12 +42,19 @@ pub(crate) struct CatalogInner {
     pub(crate) node_id: NodeId,
     pub(crate) connection: Connection,
     pub(crate) db_path: PathBuf,
-    mutation_lock: Mutex<()>,
+    pub(crate) mutation_lock: Mutex<()>,
     operation_events: broadcast::Sender<CatalogOperationEvent>,
 }
 
 impl Catalog {
     pub async fn open(config: CatalogConfig) -> Result<Self, CatalogError> {
+        let db_existed = config.db_path.exists();
+        if !db_existed {
+            eprintln!(
+                "[tape-catalog] catalog database does not exist, creating {}",
+                config.db_path.display()
+            );
+        }
         create_parent_dir(&config.db_path)?;
         let db_path = config.db_path.clone();
         let device_id = config.device_id;
@@ -57,6 +64,12 @@ impl Catalog {
         let database = Builder::new_local(config.db_path).build().await?;
         let connection = database.connect()?;
         migration::migrate(&connection).await?;
+        if !db_existed {
+            eprintln!(
+                "[tape-catalog] catalog database created {}",
+                db_path.display()
+            );
+        }
         ensure_catalog_identity(
             &connection,
             &device_id,
@@ -288,6 +301,41 @@ impl Catalog {
         Ok(tracks)
     }
 
+    pub async fn track_view_rows(
+        &self,
+        query: TrackQuery,
+    ) -> Result<Vec<CatalogTrackRow>, CatalogError> {
+        let query = query_sql::track_view_rows_query(query)?;
+        let mut rows = self
+            .inner
+            .connection
+            .query(&query.sql, params_from_iter(query.params))
+            .await?;
+        let mut tracks = Vec::new();
+        while let Some(row) = rows.next().await? {
+            tracks.push(CatalogTrackRow {
+                track_id: TrackId(row.get(0)?),
+                blob_id: option_id(row.get::<Option<String>>(1)?),
+                title: row.get(2)?,
+                artist_id: option_id(row.get::<Option<String>>(3)?),
+                artist_name: row.get(4)?,
+                album_id: option_id(row.get::<Option<String>>(5)?),
+                album_title: row.get(6)?,
+                artwork_path: row.get::<Option<String>>(7)?.map(PathBuf::from),
+                duration_seconds: row
+                    .get::<Option<i64>>(8)?
+                    .map(|value| i64_to_u32(value, "duration"))
+                    .transpose()?,
+                local_path: row.get::<Option<String>>(9)?.map(PathBuf::from),
+                blob_status: row
+                    .get::<Option<String>>(10)?
+                    .map(blob_status_from_text)
+                    .transpose()?,
+            });
+        }
+        Ok(tracks)
+    }
+
     pub async fn count_tracks(&self, filter: TrackFilter) -> Result<usize, CatalogError> {
         let query = query_sql::track_count_query(filter)?;
         let mut rows = self
@@ -488,6 +536,19 @@ impl Catalog {
             .await
     }
 
+    pub async fn register_tracks(
+        &self,
+        tracks: Vec<TrackRegistration>,
+    ) -> Result<ApplySummary, CatalogError> {
+        self.apply_local_batch(
+            tracks
+                .into_iter()
+                .map(|track| OperationKind::RegisterTrack { track })
+                .collect(),
+        )
+        .await
+    }
+
     pub async fn add_tag(&self, input: AddTag) -> Result<TagId, CatalogError> {
         let id = input.tag_id.clone();
         self.apply_local(OperationKind::RegisterTag {
@@ -685,6 +746,60 @@ impl Catalog {
             operation: operation.clone(),
         });
         Ok(ApplyOutcome::Applied)
+    }
+
+    async fn apply_local_batch(
+        &self,
+        kinds: Vec<OperationKind>,
+    ) -> Result<ApplySummary, CatalogError> {
+        if kinds.is_empty() {
+            return Ok(ApplySummary::default());
+        }
+
+        eprintln!("[tape-catalog] applying {} local operations", kinds.len());
+        let _guard = self.inner.mutation_lock.lock().await;
+        let tx = self.inner.connection.transaction().await?;
+        let mut sequence = next_sequence(&self.inner.connection, &self.inner.device_id).await?;
+        let mut basis = current_clock(&self.inner.connection).await?;
+        let mut summary = ApplySummary::default();
+        let mut operations = Vec::new();
+
+        for kind in kinds {
+            let operation = Operation {
+                id: OpId::new(self.inner.device_id.clone(), sequence),
+                basis: basis.clone(),
+                kind,
+            };
+            sequence += 1;
+            basis.observe(&operation.id);
+
+            if tx_operation_exists(&tx, &operation).await? {
+                summary.duplicates += 1;
+                continue;
+            }
+
+            operation.validate().map_err(CatalogError::Core)?;
+            let timestamp_ms = now_ms()?;
+            insert_operation(&tx, &operation, timestamp_ms).await?;
+            apply_projection(&tx, &operation, timestamp_ms).await?;
+            operations.push(operation);
+            summary.applied += 1;
+        }
+
+        tx.commit().await?;
+
+        for operation in operations {
+            let _ = self
+                .inner
+                .operation_events
+                .send(CatalogOperationEvent { operation });
+        }
+
+        eprintln!(
+            "[tape-catalog] local operation batch committed applied={} duplicates={}",
+            summary.applied, summary.duplicates
+        );
+        Ok(summary)
     }
 
     async fn next_operation(&self, kind: OperationKind) -> Result<Operation, CatalogError> {
@@ -1152,4 +1267,15 @@ async fn read_local_device_info(connection: &Connection) -> Result<LocalDeviceIn
         created_at_ms: row.get(3)?,
         updated_at_ms: row.get(4)?,
     })
+}
+
+fn blob_status_from_text(value: String) -> Result<BlobCacheStatus, CatalogError> {
+    match value.as_str() {
+        "missing" => Ok(BlobCacheStatus::Missing),
+        "downloading" => Ok(BlobCacheStatus::Downloading),
+        "present" => Ok(BlobCacheStatus::Present),
+        other => Err(CatalogError::Database(format!(
+            "unknown blob cache status {other}"
+        ))),
+    }
 }

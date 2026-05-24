@@ -1,9 +1,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tape_catalog::{Catalog, CatalogConfig};
+use tape_catalog::{BlobCacheEntry, BlobCacheStatus, Catalog, CatalogConfig};
 use tape_core::{DeviceId, NodeId, OpId, TagId, TrackId, TrackRegistration, TrackSource};
-use tape_import::import_path;
 use tempfile::tempdir;
 use tokio::net::TcpListener;
 
@@ -41,6 +40,22 @@ async fn has_blob(catalog: &Catalog, blob_id: &tape_core::BlobId) -> bool {
         .await
         .unwrap()
         .is_some_and(|entry| entry.status == tape_catalog::BlobCacheStatus::Present)
+}
+
+async fn import_path(catalog: &Catalog, path: impl AsRef<std::path::Path>) {
+    let plan = tape_import::scan_path(path).unwrap();
+    for candidate in plan.tracks {
+        catalog.register_track(candidate.track).await.unwrap();
+        catalog
+            .upsert_blob_entry(BlobCacheEntry {
+                blob_id: candidate.blob.blob_id,
+                status: BlobCacheStatus::Present,
+                local_path: Some(candidate.blob.source_path),
+                size_bytes: Some(candidate.blob.size_bytes),
+            })
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]
@@ -326,16 +341,14 @@ async fn tagged_blob_downloads_flow_between_a_and_b() {
                 &catalog_a,
                 workspace_root().join("testdata/simple_track/Pale Blue - Dive.mp3"),
             )
-            .await
-            .unwrap();
+            .await;
             import_path(
                 &catalog_a,
                 workspace_root().join(
                     "testdata/full_albums/Thylacine - Transsiberian/Thylacine - Transsiberian - 01 Introduction.mp3",
                 ),
             )
-            .await
-            .unwrap();
+            .await;
 
             let tracks_on_a = catalog_a.list_tracks().await.unwrap();
             assert_eq!(tracks_on_a.len(), 2);
@@ -414,8 +427,7 @@ async fn tagged_blob_downloads_flow_between_a_and_b() {
                     "testdata/full_albums/Thylacine - Transsiberian/Thylacine - Transsiberian - 02 Train.mp3",
                 ),
             )
-            .await
-            .unwrap();
+            .await;
             let intro_on_b = catalog_b
                 .list_tracks()
                 .await

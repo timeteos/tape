@@ -11,9 +11,10 @@ use gpui::{
 };
 use tape_app::{
     AppCommand, AppView, CatalogFilter, CatalogGroupSort, CatalogQuery, CatalogViewModel,
-    CommandSender, LibraryInfoViewModel, PeerStatus, PlayerViewModel, ReplicationViewModel,
-    SearchBarViewModel, SetupCommand, SetupView, StateView, StatusViewModel, TagsViewModel,
-    TapeApp, TapeMode, TrackAvailability, TrackSortAttribute, TracklistViewModel,
+    CommandSender, FALLBACK_TRACK_SORT, ImportProgressPhase, LibraryInfoViewModel, PeerStatus,
+    PlayerViewModel, ReplicationViewModel, SearchBarViewModel, SetupCommand, SetupView, StateView,
+    StatusViewModel, TagsViewModel, TapeApp, TapeMode, TrackAvailability, TrackSortAttribute,
+    TrackSortSpec, TracklistViewModel,
 };
 use tape_core::TrackId;
 
@@ -89,6 +90,7 @@ pub(crate) struct TapeRoot {
     pub(crate) new_tag_modal: Option<NewTagContext>,
     pub(crate) new_tag_draft: String,
     pub(crate) connect_library_key: String,
+    pub(crate) create_library_name: String,
     pub(crate) is_filter_panel_open: bool,
     pub(crate) is_tracklist_panel_open: bool,
 
@@ -103,6 +105,7 @@ pub(crate) struct TapeRoot {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LibrarySetupModal {
+    CreateLibrary,
     ImportMusic,
     ConnectLibrary,
 }
@@ -170,6 +173,7 @@ fn initial_views(
             TagsViewModel::default(),
             StatusViewModel {
                 last_error: Some(message.view.clone()),
+                ..StatusViewModel::default()
             },
             ReplicationViewModel::default(),
             LibraryInfoViewModel::default(),
@@ -183,6 +187,7 @@ fn initial_views(
             TagsViewModel::default(),
             StatusViewModel {
                 last_error: Some(error.clone()),
+                ..StatusViewModel::default()
             },
             ReplicationViewModel::default(),
             LibraryInfoViewModel::default(),
@@ -265,6 +270,7 @@ impl TapeRoot {
             new_tag_modal: None,
             new_tag_draft: String::new(),
             connect_library_key: String::new(),
+            create_library_name: String::new(),
             is_filter_panel_open: false,
             is_tracklist_panel_open: false,
             import_state: ImportState::Idle,
@@ -318,6 +324,7 @@ impl TapeRoot {
                 let _ = this.update(cx, |this, cx| {
                     this.status_view = next_view;
                     this.local_error = None;
+                    this.sync_import_modal_from_status();
                     cx.notify();
                 });
             }
@@ -461,6 +468,7 @@ impl TapeRoot {
                 let _ = this.update(cx, |this, cx| {
                     this.status_view = next_view;
                     this.local_error = None;
+                    this.sync_import_modal_from_status();
                     cx.notify();
                 });
             }
@@ -524,6 +532,7 @@ impl TapeRoot {
         self.search_view = search_view;
         self.tags_view = tags_view;
         self.status_view = status_view;
+        self.sync_import_modal_from_status();
         self.replication_view = replication_view;
         self.library_info_view = library_info_view;
         let (app_commands, setup_commands) = command_facades(state);
@@ -532,6 +541,20 @@ impl TapeRoot {
         self.is_filter_panel_open = false;
         self.is_tracklist_panel_open = false;
         self.download_prompt = None;
+    }
+
+    fn sync_import_modal_from_status(&mut self) {
+        let import_finished = self
+            .status_view
+            .import
+            .as_ref()
+            .is_some_and(|progress| progress.phase == ImportProgressPhase::Finished);
+
+        if import_finished && matches!(self.import_state, ImportState::Importing { .. }) {
+            self.import_state = ImportState::Idle;
+            self.library_setup_modal = None;
+            self.connect_library_key.clear();
+        }
     }
 
     pub(crate) fn dispatch(&mut self, command: AppCommand) {
@@ -580,7 +603,7 @@ impl TapeRoot {
         let track_id = track_id.into();
 
         if let Some((track_title, availability)) = self.track_download_prompt_data(&track_id) {
-            if availability == TrackAvailability::Remote {
+            if matches!(availability, TrackAvailability::Remote) {
                 self.download_prompt = Some(if self.main_node_available_for_download() {
                     DownloadPrompt::ConfirmDownload {
                         track_id,
@@ -627,18 +650,18 @@ impl TapeRoot {
                 .rows
                 .iter()
                 .find(|track| track.id == *track_id)
-                .map(|track| (track.title.clone(), track.availability)),
+                .map(|track| (track.title.clone(), track.availability.clone())),
             CatalogViewModel::Album(detail) => detail
                 .tracks
                 .iter()
                 .find(|track| track.id == *track_id)
-                .map(|track| (track.title.clone(), track.availability)),
+                .map(|track| (track.title.clone(), track.availability.clone())),
             CatalogViewModel::Artist(detail) => detail
                 .albums
                 .iter()
                 .flat_map(|album| album.tracks.iter())
                 .find(|track| track.id == *track_id)
-                .map(|track| (track.title.clone(), track.availability)),
+                .map(|track| (track.title.clone(), track.availability.clone())),
             _ => None,
         }
     }
@@ -855,8 +878,10 @@ impl TapeRoot {
 
     pub(crate) fn update_sort(&mut self, attribute: TrackSortAttribute) {
         let sort = match &self.catalog_view {
-            CatalogViewModel::Tracks(tracks) => [attribute, tracks.sort[0]],
-            _ => [attribute, TrackSortAttribute::default()],
+            CatalogViewModel::Tracks(tracks) => {
+                [attribute, tracks.sort[0], tracks.sort[1], tracks.sort[2]]
+            }
+            _ => prepend_track_sort(attribute, FALLBACK_TRACK_SORT),
         };
         self.set_catalog_query(CatalogGroupSort::Track(sort), 0..200);
     }
@@ -1117,6 +1142,9 @@ impl TapeRoot {
                 Some(LibrarySetupModal::ConnectLibrary) => {
                     self.handle_connect_library_key_down(event)
                 }
+                Some(LibrarySetupModal::CreateLibrary) => {
+                    self.handle_create_library_key_down(event)
+                }
                 Some(LibrarySetupModal::ImportMusic) => {
                     if event.keystroke.key.as_str() == "escape" {
                         self.close_library_setup_modal();
@@ -1277,6 +1305,10 @@ impl TapeRoot {
             cx.notify();
         }
     }
+}
+
+fn prepend_track_sort(attribute: TrackSortAttribute, sort: TrackSortSpec) -> TrackSortSpec {
+    [attribute, sort[0], sort[1], sort[2]]
 }
 
 impl Focusable for TapeRoot {

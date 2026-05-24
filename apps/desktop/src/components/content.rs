@@ -1,6 +1,9 @@
 use gpui::prelude::*;
 use gpui::{Context, div, px, relative};
-use tape_app::{AppCommand, CatalogGroupSort, CatalogViewModel, SortOrder, TrackSortAttribute};
+use tape_app::{
+    AppCommand, CatalogGroupSort, CatalogViewModel, DEFAULT_TRACK_SORT, FALLBACK_TRACK_SORT,
+    SortOrder, TrackSortAttribute,
+};
 
 use crate::icons::Icon;
 use crate::root::TapeRoot;
@@ -30,10 +33,7 @@ impl TapeRoot {
                     ))
                     .children(
                         [
-                            CatalogGroupSort::Track([
-                                TrackSortAttribute::default(),
-                                TrackSortAttribute::default(),
-                            ]),
+                            CatalogGroupSort::Track(DEFAULT_TRACK_SORT),
                             CatalogGroupSort::Album([Default::default(), Default::default()]),
                             CatalogGroupSort::Artist,
                         ]
@@ -110,7 +110,7 @@ impl TapeRoot {
         let t = theme();
         let sort = match &self.catalog_view {
             CatalogViewModel::Tracks(data) => data.sort,
-            _ => [TrackSortAttribute::default(), TrackSortAttribute::default()],
+            _ => FALLBACK_TRACK_SORT,
         };
         let sort_attribute = sort[0];
         div()
@@ -169,7 +169,7 @@ impl TapeRoot {
                     .on_click(cx.listener(|this, _, _, cx| {
                         let current = match &this.catalog_view {
                             CatalogViewModel::Tracks(data) => data.sort[0],
-                            _ => TrackSortAttribute::default(),
+                            _ => FALLBACK_TRACK_SORT[0],
                         };
                         this.update_sort(next_track_sort(TrackSortKey::Duration, current));
                         cx.notify();
@@ -208,7 +208,9 @@ fn track_sort_label(attribute: TrackSortAttribute) -> &'static str {
     match attribute {
         TrackSortAttribute::Title(_) => "Title",
         TrackSortAttribute::Album(_) => "Album",
+        TrackSortAttribute::AlbumReleaseDate(_) => "Release",
         TrackSortAttribute::Artist(_) => "Artist",
+        TrackSortAttribute::TrackNumber(_) => "#",
         TrackSortAttribute::Duration(_) => "Duration",
     }
 }
@@ -218,7 +220,15 @@ fn same_track_sort_key(left: TrackSortAttribute, right: TrackSortAttribute) -> b
         (left, right),
         (TrackSortAttribute::Title(_), TrackSortAttribute::Title(_))
             | (TrackSortAttribute::Album(_), TrackSortAttribute::Album(_))
+            | (
+                TrackSortAttribute::AlbumReleaseDate(_),
+                TrackSortAttribute::AlbumReleaseDate(_),
+            )
             | (TrackSortAttribute::Artist(_), TrackSortAttribute::Artist(_))
+            | (
+                TrackSortAttribute::TrackNumber(_),
+                TrackSortAttribute::TrackNumber(_),
+            )
             | (
                 TrackSortAttribute::Duration(_),
                 TrackSortAttribute::Duration(_)
@@ -251,7 +261,9 @@ fn track_sort_order(attribute: TrackSortAttribute) -> SortOrder {
     match attribute {
         TrackSortAttribute::Title(order)
         | TrackSortAttribute::Album(order)
+        | TrackSortAttribute::AlbumReleaseDate(order)
         | TrackSortAttribute::Artist(order)
+        | TrackSortAttribute::TrackNumber(order)
         | TrackSortAttribute::Duration(order) => order,
     }
 }

@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{Context, KeyDownEvent, PathPromptOptions, div, px, svg};
 
-use tape_app::SetupCommand;
+use tape_app::{AppCommand, SetupCommand};
 
 use crate::icons::Icon;
 use crate::root::{ImportState, LibrarySetupModal, TapeRoot};
@@ -12,8 +12,12 @@ impl TapeRoot {
         self.close_search_modal();
         self.is_settings_modal_open = false;
         self.close_library_info_modal();
-        if modal == LibrarySetupModal::ConnectLibrary {
-            self.start_connect_library_scan();
+        match modal {
+            LibrarySetupModal::ConnectLibrary => self.start_connect_library_scan(),
+            LibrarySetupModal::CreateLibrary => {
+                self.create_library_name = self.app_shell.config().library_name.clone();
+            }
+            LibrarySetupModal::ImportMusic => {}
         }
         self.library_setup_modal = Some(modal);
     }
@@ -24,7 +28,17 @@ impl TapeRoot {
         }
         self.library_setup_modal = None;
         self.connect_library_key.clear();
+        self.create_library_name.clear();
         self.import_state = ImportState::Idle;
+    }
+
+    pub(crate) fn submit_create_library(&mut self) {
+        let name = self.create_library_name.trim().to_owned();
+        if name.is_empty() {
+            self.local_error = Some("Library name cannot be empty.".to_owned());
+            return;
+        }
+        self.dispatch_setup(SetupCommand::CreateLibrary { name });
     }
 
     pub(crate) fn start_connect_library_scan(&mut self) {
@@ -81,6 +95,45 @@ impl TapeRoot {
         }
     }
 
+    pub(crate) fn handle_create_library_key_down(&mut self, event: &KeyDownEvent) -> bool {
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                self.close_library_setup_modal();
+                true
+            }
+            "enter" => {
+                self.submit_create_library();
+                true
+            }
+            "backspace" => {
+                self.create_library_name.pop();
+                true
+            }
+            _ => {
+                let modifiers = event.keystroke.modifiers;
+                let allows_text = !modifiers.control
+                    && !modifiers.alt
+                    && !modifiers.platform
+                    && !modifiers.function;
+
+                if !allows_text {
+                    return false;
+                }
+
+                let Some(text) = &event.keystroke.key_char else {
+                    return false;
+                };
+
+                if text.chars().any(char::is_control) {
+                    return false;
+                }
+
+                self.create_library_name.push_str(text);
+                true
+            }
+        }
+    }
+
     pub(crate) fn render_library_setup_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(modal) = self.library_setup_modal.as_ref() else {
             return div().into_any_element();
@@ -122,6 +175,9 @@ impl TapeRoot {
                             .flex_col()
                             .gap_3()
                             .children(match modal {
+                                LibrarySetupModal::CreateLibrary => {
+                                    self.render_create_library_modal_body(cx)
+                                }
                                 LibrarySetupModal::ImportMusic => {
                                     self.render_import_music_modal_body(cx)
                                 }
@@ -141,6 +197,58 @@ impl TapeRoot {
                     ),
             )
             .into_any_element()
+    }
+
+    fn render_create_library_modal_body(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let t = theme();
+        vec![
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child("Create library")
+                .into_any_element(),
+            div()
+                .text_color(t.text_muted)
+                .child("Choose the name shown for this library on your devices.")
+                .into_any_element(),
+            div()
+                .w_full()
+                .min_h(px(40.))
+                .px_3()
+                .py_2()
+                .bg(t.bg_input)
+                .border_1()
+                .border_color(t.border_input)
+                .rounded_md()
+                .child(if self.create_library_name.is_empty() {
+                    "Library name".to_owned()
+                } else {
+                    format!("{}|", self.create_library_name)
+                })
+                .into_any_element(),
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(Self::header_button(
+                    "cancel-create-library",
+                    "Cancel",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.close_library_setup_modal();
+                        cx.notify();
+                    }),
+                ))
+                .child(Self::header_button(
+                    "confirm-create-library",
+                    "Create",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.submit_create_library();
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        ]
     }
 
     fn render_import_music_modal_body(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
@@ -310,7 +418,7 @@ impl TapeRoot {
                                     };
                                     cx.notify();
                                     let path = import_path.clone();
-                                    this.dispatch_setup(SetupCommand::ImportPath(path));
+                                    this.dispatch(AppCommand::ImportPath(path));
                                     // The import runs asynchronously on the app controller.
                                     // The library subscription handler in root.rs will
                                     // detect the Importing state and auto-close the modal
@@ -347,6 +455,34 @@ impl TapeRoot {
                 }
             }
             ImportState::Importing { path } => {
+                let progress = self.status_view.import.as_ref();
+                let progress_label = progress
+                    .map(|progress| match progress.phase {
+                        tape_app::ImportProgressPhase::Scanning => match progress.total {
+                            Some(total) => {
+                                format!("Scanning {} of {} files", progress.completed, total)
+                            }
+                            None => "Scanning files".to_owned(),
+                        },
+                        tape_app::ImportProgressPhase::Committing => {
+                            format!("Writing {} tracks", progress.completed)
+                        }
+                        tape_app::ImportProgressPhase::Finished => {
+                            format!("Imported {} tracks", progress.imported_tracks)
+                        }
+                    })
+                    .unwrap_or_else(|| "Preparing import".to_owned());
+                let progress_ratio = progress
+                    .and_then(|progress| {
+                        progress
+                            .total
+                            .filter(|total| *total > 0)
+                            .map(|total| progress.completed as f32 / total as f32)
+                    })
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0);
+                let progress_width = gpui::relative(progress_ratio);
+
                 children.push(
                     div()
                         .flex()
@@ -364,13 +500,19 @@ impl TapeRoot {
                                 .rounded(px(2.))
                                 .bg(t.bg_muted)
                                 .overflow_hidden()
-                                .child(div().h_full().w_1_3().rounded(px(2.)).bg(t.accent)),
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(progress_width)
+                                        .rounded(px(2.))
+                                        .bg(t.accent),
+                                ),
                         )
                         .child(
                             div()
                                 .text_sm()
                                 .text_color(t.text_muted)
-                                .child("This may take a moment..."),
+                                .child(progress_label),
                         )
                         .into_any_element(),
                 );

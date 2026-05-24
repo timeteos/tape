@@ -6,6 +6,8 @@ pub struct AppError {
     pub message: String,
 }
 
+pub type AppResult<T> = Result<T, AppError>;
+
 impl AppError {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
@@ -21,3 +23,9 @@ impl fmt::Display for AppError {
 }
 
 impl Error for AppError {}
+
+impl From<libsql::Error> for AppError {
+    fn from(error: libsql::Error) -> Self {
+        Self::new(format!("database error: {error}"))
+    }
+}

@@ -82,7 +82,8 @@ impl TapeRoot {
                     let track_id = track.id.clone();
                     let download_track_id = track.id.clone();
                     let download_track_title = track.title.clone();
-                    let availability = track.availability;
+                    let availability = track.availability.clone();
+                    let can_download = matches!(availability, tape_app::TrackAvailability::Remote);
                     let duration = track
                         .duration_ms
                         .map(format_millis)
@@ -114,7 +115,7 @@ impl TapeRoot {
                             availability,
                             cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                if availability == tape_app::TrackAvailability::Remote {
+                                if can_download {
                                     this.prompt_or_download_track(
                                         download_track_id.clone(),
                                         download_track_title.clone(),

@@ -1,5 +1,5 @@
 use libsql::Value;
-use tape_core::{AlbumSort, TrackFilter, TrackQuery, TrackSort};
+use tape_core::{AlbumSort, TrackFilter, TrackQuery, TrackSort, TrackSortOrder};
 
 use crate::CatalogError;
 
@@ -14,10 +14,14 @@ pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
     let where_sql = builder.track_filter(&query.filter, "tracks")?;
     let mut sql = String::from(
         r#"
-        SELECT id, blob_id, file_path, title, artist_id, artist_name, album_id, album_title,
-               track_number, disc_number, duration_seconds, release_year, cover_art_blob_id,
-               source_kind, source_payload, listen_count, listening_seconds
+        SELECT tracks.id, tracks.blob_id, tracks.file_path, tracks.title, tracks.artist_id,
+               tracks.artist_name, tracks.album_id, tracks.album_title, tracks.track_number,
+               tracks.disc_number, tracks.duration_seconds, tracks.release_year,
+               tracks.cover_art_blob_id, tracks.source_kind, tracks.source_payload,
+               tracks.listen_count, tracks.listening_seconds
         FROM tracks
+        LEFT JOIN albums ON albums.id = tracks.album_id
+        LEFT JOIN artists ON artists.id = tracks.artist_id
         "#,
     );
 
@@ -26,7 +30,50 @@ pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
         sql.push_str(&where_sql);
     }
 
-    sql.push_str(&track_order_by(&query.sort, query.sort_ascending));
+    sql.push_str(&track_order_by(&query.sort));
+    append_pagination(&mut sql, &mut builder.params, query.limit, query.offset);
+
+    Ok(SqlQuery {
+        sql,
+        params: builder.params,
+    })
+}
+
+pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
+    let mut builder = SqlBuilder::default();
+    let where_sql = builder.track_filter(&query.filter, "tracks")?;
+    let mut sql = String::from(
+        r#"
+        SELECT
+            tracks.id,
+            tracks.blob_id,
+            tracks.title,
+            artists.id,
+            COALESCE(artists.name, tracks.artist_name, ''),
+            albums.id,
+            COALESCE(albums.title, tracks.album_title),
+            CASE
+                WHEN artwork_cache.status = 'present' THEN artwork_cache.local_path
+                ELSE NULL
+            END,
+            tracks.duration_seconds,
+            COALESCE(audio_cache.local_path, tracks.file_path),
+            audio_cache.status
+        FROM tracks
+        LEFT JOIN albums ON albums.id = tracks.album_id
+        LEFT JOIN artists ON artists.id = tracks.artist_id
+        LEFT JOIN blob_cache audio_cache ON audio_cache.blob_id = tracks.blob_id
+        LEFT JOIN blob_cache artwork_cache
+            ON artwork_cache.blob_id = COALESCE(tracks.cover_art_blob_id, albums.cover_art_blob_id)
+        "#,
+    );
+
+    if let Some(where_sql) = where_sql {
+        sql.push_str(" WHERE ");
+        sql.push_str(&where_sql);
+    }
+
+    sql.push_str(&track_order_by(&query.sort));
     append_pagination(&mut sql, &mut builder.params, query.limit, query.offset);
 
     Ok(SqlQuery {
@@ -187,18 +234,21 @@ impl SqlBuilder {
     }
 }
 
-fn track_order_by(sort: &[TrackSort], ascending: bool) -> String {
+fn track_order_by(sort: &[TrackSortOrder]) -> String {
     let mut fields = Vec::new();
-    let direction = if ascending { "ASC" } else { "DESC" };
     for sort in sort {
-        match sort {
+        let direction = if sort.ascending { "ASC" } else { "DESC" };
+        match sort.sort {
             TrackSort::Title => fields.push(format!("tracks.title COLLATE NOCASE {direction}")),
-            TrackSort::Album => {
-                fields.push(format!("tracks.album_title COLLATE NOCASE {direction}"))
-            }
-            TrackSort::Artist => {
-                fields.push(format!("tracks.artist_name COLLATE NOCASE {direction}"))
-            }
+            TrackSort::Album => fields.push(format!(
+                "COALESCE(albums.title, tracks.album_title) COLLATE NOCASE {direction}"
+            )),
+            TrackSort::AlbumReleaseDate => fields.push(format!(
+                "COALESCE(albums.year, tracks.release_year) {direction}"
+            )),
+            TrackSort::Artist => fields.push(format!(
+                "COALESCE(artists.sort_name, tracks.artist_name) COLLATE NOCASE {direction}"
+            )),
             TrackSort::Duration => fields.push(format!("tracks.duration_seconds {direction}")),
             TrackSort::TrackNumber => {
                 fields.push(format!("tracks.disc_number {direction}"));

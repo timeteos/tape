@@ -20,8 +20,8 @@ pub use catalog::{Catalog, CatalogOperationEvent};
 pub use error::CatalogError;
 pub use types::{
     AddTag, AddTrack, ApplyOutcome, ApplySummary, BlobCacheEntry, BlobCacheStatus, CatalogConfig,
-    ImportSummary, KnownDevice, KnownPeer, LibraryInfo, LocalDeviceInfo, PeerReplicationState,
-    TagUsage,
+    CatalogTrackRow, ImportSummary, KnownDevice, KnownPeer, LibraryInfo, LocalDeviceInfo,
+    PeerReplicationState, TagUsage,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -33,6 +33,21 @@ pub struct LocalDeviceInfo {
     pub updated_at_ms: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogTrackRow {
+    pub track_id: TrackId,
+    pub blob_id: Option<BlobId>,
+    pub title: String,
+    pub artist_id: Option<ArtistId>,
+    pub artist_name: String,
+    pub album_id: Option<AlbumId>,
+    pub album_title: Option<String>,
+    pub artwork_path: Option<PathBuf>,
+    pub duration_seconds: Option<u32>,
+    pub local_path: Option<PathBuf>,
+    pub blob_status: Option<BlobCacheStatus>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KnownDevice {
     pub device_id: DeviceId,

@@ -35,6 +35,7 @@ pub(crate) fn refresh_peer_statuses(state: &AppState) -> Result<(), AppError> {
 fn not_implemented(state: &AppState, action: &str) -> Result<(), AppError> {
     state.publish_status(StatusViewModel {
         last_error: Some(format!("{action} is not implemented yet")),
+        ..StatusViewModel::default()
     });
     Ok(())
 }

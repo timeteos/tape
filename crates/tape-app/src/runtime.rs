@@ -6,13 +6,15 @@ use crate::tape::{TapeMode, TapeState};
 
 #[derive(Clone)]
 pub(crate) struct RuntimeNode<V> {
+    name: &'static str,
     tx: watch::Sender<V>,
 }
 
 impl<V: Clone> RuntimeNode<V> {
-    pub(crate) fn new(initial: V) -> Self {
+    pub(crate) fn named(name: &'static str, initial: V) -> Self {
         let (tx, _) = watch::channel(initial);
-        Self { tx }
+        eprintln!("[tape-app] runtime node created name={name}");
+        Self { name, tx }
     }
 
     pub(crate) fn current(&self) -> V {
@@ -27,6 +29,7 @@ impl<V: Clone> RuntimeNode<V> {
     }
 
     pub(crate) fn publish(&self, next: V) {
+        eprintln!("[tape-app] runtime node published name={}", self.name);
         self.tx.send_replace(next);
     }
 

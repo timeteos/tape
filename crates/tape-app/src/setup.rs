@@ -24,8 +24,8 @@ impl SetupState {
         Self {
             device_name: device_name.into(),
             device_id: device_id.into(),
-            status: RuntimeNode::new(StatusViewModel::default()),
-            replication: RuntimeNode::new(ReplicationViewModel::default()),
+            status: RuntimeNode::named("setup.status", StatusViewModel::default()),
+            replication: RuntimeNode::named("setup.replication", ReplicationViewModel::default()),
         }
     }
 

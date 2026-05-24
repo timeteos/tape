@@ -1,4 +1,4 @@
-mod app;
+pub(crate) mod app;
 mod setup;
 
 use tokio::sync::mpsc;
@@ -21,7 +21,9 @@ impl<'a> TapeController<'a> {
             (TapeState::Setup(state), RuntimeCommand::Setup(command)) => {
                 setup::handle(self.app, state, command)
             }
-            (TapeState::App(state), RuntimeCommand::App(command)) => app::handle(state, command),
+            (TapeState::App(state), RuntimeCommand::App(command)) => {
+                app::handle(self.app, state, command)
+            }
             _ => Err(AppError::new("command does not match the active app state")),
         }
     }

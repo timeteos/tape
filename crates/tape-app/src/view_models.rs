@@ -3,6 +3,8 @@ use std::path::PathBuf;
 
 use tape_core::{AlbumId, ArtistId, TagId, TrackId};
 
+pub type TrackSortSpec = [TrackSortAttribute; 4];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SortOrder {
     Up,
@@ -12,7 +14,7 @@ pub enum SortOrder {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CatalogGroupSort {
-    Track([TrackSortAttribute; 2]),
+    Track(TrackSortSpec),
     Album([AlbumSortAttribute; 2]),
     Artist,
 }
@@ -22,6 +24,8 @@ pub enum TrackSortAttribute {
     Title(SortOrder),
     Artist(SortOrder),
     Album(SortOrder),
+    AlbumReleaseDate(SortOrder),
+    TrackNumber(SortOrder),
     Duration(SortOrder),
 }
 
@@ -30,6 +34,20 @@ impl Default for TrackSortAttribute {
         Self::Title(SortOrder::default())
     }
 }
+
+pub const DEFAULT_TRACK_SORT: TrackSortSpec = [
+    TrackSortAttribute::Artist(SortOrder::Up),
+    TrackSortAttribute::AlbumReleaseDate(SortOrder::Up),
+    TrackSortAttribute::Album(SortOrder::Up),
+    TrackSortAttribute::TrackNumber(SortOrder::Up),
+];
+
+pub const FALLBACK_TRACK_SORT: TrackSortSpec = [
+    TrackSortAttribute::Title(SortOrder::Down),
+    TrackSortAttribute::Artist(SortOrder::Down),
+    TrackSortAttribute::AlbumReleaseDate(SortOrder::Down),
+    TrackSortAttribute::TrackNumber(SortOrder::Down),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlbumSortAttribute {
@@ -80,7 +98,7 @@ impl Default for CatalogViewModel {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TracksViewModel {
-    pub sort: [TrackSortAttribute; 2],
+    pub sort: TrackSortSpec,
     pub rows: Vec<TrackRowViewModel>,
     pub visible_range: Range<usize>,
 }
@@ -91,6 +109,7 @@ pub struct TrackRowViewModel {
     pub title: String,
     pub artist: String,
     pub album: Option<String>,
+    pub artwork_path: Option<PathBuf>,
     pub duration_ms: Option<u64>,
     pub availability: TrackAvailability,
 }
@@ -129,12 +148,17 @@ pub struct ArtistViewModel {
     pub albums: Vec<AlbumViewModel>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrackAvailability {
-    #[default]
-    Local,
+    Local(PathBuf),
     Remote,
     Missing,
+}
+
+impl Default for TrackAvailability {
+    fn default() -> Self {
+        Self::Missing
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,6 +196,26 @@ pub struct TagViewModel {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StatusViewModel {
     pub last_error: Option<String>,
+    pub import: Option<ImportProgressViewModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportProgressViewModel {
+    pub path: PathBuf,
+    pub phase: ImportProgressPhase,
+    pub completed: usize,
+    pub total: Option<usize>,
+    pub imported_tracks: usize,
+    pub duplicate_paths: usize,
+    pub ignored_paths: usize,
+    pub failed_paths: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportProgressPhase {
+    Scanning,
+    Committing,
+    Finished,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

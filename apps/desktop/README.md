@@ -36,7 +36,7 @@ Interface actuelle concrète :
 
 Lancement depuis la racine :
 - `cargo run tape`
-- `cargo run tape --device_id desktop --db ./catalog.db`
+- `cargo run tape --device_id desktop --db ./config.db`
 
 ## Dépendances
 

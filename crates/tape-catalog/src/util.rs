@@ -65,6 +65,12 @@ pub(crate) fn create_parent_dir(path: &Path) -> Result<(), CatalogError> {
     }
 
     if let Some(parent) = path.parent() {
+        if !parent.exists() {
+            eprintln!(
+                "[tape-catalog] catalog directory does not exist, creating {}",
+                parent.display()
+            );
+        }
         std::fs::create_dir_all(parent).map_err(|error| {
             CatalogError::Database(format!("failed to create catalog directory: {error}"))
         })?;

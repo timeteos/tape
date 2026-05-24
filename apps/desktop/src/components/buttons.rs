@@ -7,31 +7,31 @@ use crate::root::TapeRoot;
 use crate::theme::theme;
 
 pub(crate) trait DownloadButtonStatus {
-    fn download_button_label(self) -> &'static str;
-    fn is_downloaded(self) -> bool;
-    fn is_downloading(self) -> bool;
-    fn can_start_download(self) -> bool;
+    fn download_button_label(&self) -> &'static str;
+    fn is_downloaded(&self) -> bool;
+    fn is_downloading(&self) -> bool;
+    fn can_start_download(&self) -> bool;
 }
 
 impl DownloadButtonStatus for TrackAvailability {
-    fn download_button_label(self) -> &'static str {
+    fn download_button_label(&self) -> &'static str {
         match self {
-            TrackAvailability::Local => "Local",
+            TrackAvailability::Local(_) => "Local",
             TrackAvailability::Remote => "Download",
             TrackAvailability::Missing => "Missing",
         }
     }
 
-    fn is_downloaded(self) -> bool {
-        self == TrackAvailability::Local
+    fn is_downloaded(&self) -> bool {
+        matches!(self, TrackAvailability::Local(_))
     }
 
-    fn is_downloading(self) -> bool {
+    fn is_downloading(&self) -> bool {
         false
     }
 
-    fn can_start_download(self) -> bool {
-        self == TrackAvailability::Remote
+    fn can_start_download(&self) -> bool {
+        matches!(self, TrackAvailability::Remote)
     }
 }
 
@@ -59,7 +59,7 @@ impl TapeRoot {
 
     pub(crate) fn download_status_button(
         id: impl Into<gpui::ElementId>,
-        status: impl DownloadButtonStatus + Copy + 'static,
+        status: impl DownloadButtonStatus + 'static,
         on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     ) -> gpui::AnyElement {
         let t = theme();

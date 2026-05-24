@@ -113,6 +113,52 @@ impl Catalog {
         Ok(())
     }
 
+    pub async fn upsert_blob_entries(
+        &self,
+        entries: Vec<BlobCacheEntry>,
+    ) -> Result<(), CatalogError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+
+        eprintln!(
+            "[tape-catalog] upserting {} blob cache entries",
+            entries.len()
+        );
+        let _guard = self.inner.mutation_lock.lock().await;
+        let tx = self.inner.connection.transaction().await?;
+        let timestamp_ms = now_ms()?;
+
+        for entry in entries {
+            tx.execute(
+                r#"
+                INSERT INTO blob_cache (blob_id, status, local_path, size_bytes, updated_at_ms)
+                VALUES (?1, ?2, ?3, ?4, ?5)
+                ON CONFLICT(blob_id) DO UPDATE SET
+                    status = excluded.status,
+                    local_path = excluded.local_path,
+                    size_bytes = excluded.size_bytes,
+                    updated_at_ms = excluded.updated_at_ms
+                "#,
+                params![
+                    entry.blob_id.0.as_str(),
+                    blob_status_text(&entry.status),
+                    entry
+                        .local_path
+                        .as_ref()
+                        .map(|path| path.to_string_lossy().to_string()),
+                    entry.size_bytes.map(|value| value as i64),
+                    timestamp_ms
+                ],
+            )
+            .await?;
+        }
+
+        tx.commit().await?;
+        eprintln!("[tape-catalog] blob cache batch committed");
+        Ok(())
+    }
+
     pub async fn reset_downloading_blobs_to_missing(&self) -> Result<u64, CatalogError> {
         let changed = self
             .inner

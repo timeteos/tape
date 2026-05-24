@@ -2,11 +2,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use tokio::runtime::{Builder, Runtime};
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 
 use crate::app::AppState;
 use crate::commands::RuntimeCommand;
+use crate::controllers::app::catalog;
+use crate::file_transfer::{
+    FileTransferEvent, FileTransferEventStream, FileTransferFuture, FileTransferId,
+    FileTransferRequest, FileTransferService, FileTransferSnapshot,
+};
+use crate::library_storage::{ArtworkThumbnailSpec, LibraryStorageFuture, LibraryStorageService};
 use crate::managers::ConfigStore;
+use crate::managers::{DownloadManager, SyncManager};
 use crate::runtime::RuntimeNode;
 use crate::setup::SetupState;
 use crate::{
@@ -21,6 +28,21 @@ pub struct TapeAppConfig {
     pub db_path: PathBuf,
     pub library_name: String,
     pub files_path: PathBuf,
+}
+
+#[derive(Clone)]
+pub struct TapeAppServices {
+    pub file_transfer: Arc<dyn FileTransferService>,
+    pub library_storage: Arc<dyn LibraryStorageService>,
+}
+
+impl Default for TapeAppServices {
+    fn default() -> Self {
+        Self {
+            file_transfer: Arc::new(UnavailableFileTransferService),
+            library_storage: Arc::new(UnavailableLibraryStorageService),
+        }
+    }
 }
 
 impl TapeAppConfig {
@@ -59,6 +81,7 @@ pub struct TapeApp {
 
 pub(crate) struct TapeAppInner {
     pub(crate) config: TapeAppConfig,
+    pub(crate) services: TapeAppServices,
     #[allow(dead_code)]
     pub(crate) config_store: ConfigStore,
     pub(crate) _runtime: Runtime,
@@ -77,6 +100,17 @@ pub(crate) enum TapeState {
 
 impl TapeApp {
     pub fn open(config: TapeAppConfig) -> Result<Self, AppError> {
+        Self::open_with_services(config, TapeAppServices::default())
+    }
+
+    pub fn open_with_services(
+        config: TapeAppConfig,
+        services: TapeAppServices,
+    ) -> Result<Self, AppError> {
+        eprintln!(
+            "[tape-app] opening config store {}",
+            config.db_path.display()
+        );
         let runtime = Builder::new_current_thread()
             .enable_all()
             .build()
@@ -85,13 +119,52 @@ impl TapeApp {
             .block_on(ConfigStore::open(config.db_path.clone()))
             .map_err(|error| AppError::new(format!("failed to open config store: {error}")))?;
 
-        let initial_state = TapeState::Setup(SetupState::new(
-            config.device_name.clone(),
-            config.device_id.clone(),
-        ));
+        let active_library = runtime
+            .block_on(config_store.active_library())
+            .map_err(|error| AppError::new(format!("failed to read active library: {error}")))?;
+        let initial_state = if let Some(library_info) = active_library {
+            eprintln!(
+                "[tape-app] opening active library id={} name={} db={}",
+                library_info.id,
+                library_info.name,
+                library_info.db_path.display()
+            );
+            let library = runtime
+                .block_on(config_store.load_db(
+                    library_info,
+                    config.device_id.clone(),
+                    config.device_name.clone(),
+                ))
+                .map_err(|error| {
+                    AppError::new(format!("failed to open active library: {error}"))
+                })?;
+            let initial_catalog = runtime
+                .block_on(catalog::catalog_view(&library, catalog::default_query()))
+                .map_err(|error| {
+                    AppError::new(format!("failed to load initial catalog view: {error}"))
+                })?;
+            eprintln!("[tape-app] entering app mode from startup");
+            TapeState::App(AppState::new_with_catalog(
+                library,
+                DownloadManager::new(
+                    services.file_transfer.clone(),
+                    services.library_storage.clone(),
+                ),
+                SyncManager::new(services.file_transfer.clone()),
+                initial_catalog,
+            ))
+        } else {
+            eprintln!("[tape-app] no active library configured; entering setup");
+            eprintln!("[tape-app] entering setup mode from startup");
+            TapeState::Setup(SetupState::new(
+                config.device_name.clone(),
+                config.device_id.clone(),
+            ))
+        };
 
         Ok(Self::with_state(
             config,
+            services,
             config_store,
             runtime,
             initial_state,
@@ -124,7 +197,10 @@ impl TapeApp {
     }
 
     pub fn show_loading(&self, message: impl Into<String>) {
-        self.set_state(TapeState::Loading(RuntimeNode::new(message.into())));
+        self.set_state(TapeState::Loading(RuntimeNode::named(
+            "loading.message",
+            message.into(),
+        )));
     }
 
     pub fn show_error(&self, message: impl Into<String>) {
@@ -132,10 +208,33 @@ impl TapeApp {
     }
 
     pub fn enter_app(&self, library: Library) {
-        self.set_state(TapeState::App(AppState::new(library)));
+        eprintln!(
+            "[tape-app] entering app mode library_id={} name={} db={}",
+            library.info.id,
+            library.info.name,
+            library.info.db_path.display()
+        );
+        let initial_catalog = self
+            .inner
+            ._runtime
+            .block_on(catalog::catalog_view(&library, catalog::default_query()))
+            .unwrap_or_else(|error| {
+                eprintln!("[tape-app] failed to load initial catalog view: {error}");
+                crate::CatalogViewModel::default()
+            });
+        self.set_state(TapeState::App(AppState::new_with_catalog(
+            library,
+            DownloadManager::new(
+                self.inner.services.file_transfer.clone(),
+                self.inner.services.library_storage.clone(),
+            ),
+            SyncManager::new(self.inner.services.file_transfer.clone()),
+            initial_catalog,
+        )));
     }
 
     pub fn enter_setup(&self) {
+        eprintln!("[tape-app] entering setup mode");
         self.set_state(TapeState::Setup(SetupState::new(
             self.inner.config.device_name.clone(),
             self.inner.config.device_id.clone(),
@@ -143,11 +242,13 @@ impl TapeApp {
     }
 
     fn set_state(&self, state: TapeState) {
+        eprintln!("[tape-app] publishing app state mode={:?}", state.mode());
         self.inner.state.publish(state);
     }
 
     fn with_state(
         config: TapeAppConfig,
+        services: TapeAppServices,
         config_store: ConfigStore,
         runtime: Runtime,
         state: TapeState,
@@ -157,11 +258,12 @@ impl TapeApp {
         Self {
             inner: Arc::new(TapeAppInner {
                 config,
+                services,
                 config_store,
                 _runtime: runtime,
                 command_rx: Mutex::new(command_rx),
                 commands,
-                state: RuntimeNode::new(state),
+                state: RuntimeNode::named("tape.state", state),
             }),
         }
     }
@@ -177,6 +279,102 @@ impl TapeApp {
             expected_mode,
             map,
         )
+    }
+}
+
+struct UnavailableFileTransferService;
+
+impl FileTransferService for UnavailableFileTransferService {
+    fn subscribe(&self) -> FileTransferEventStream {
+        let (_tx, rx) = broadcast::channel::<FileTransferEvent>(1);
+        rx
+    }
+
+    fn enqueue<'a>(
+        &'a self,
+        _request: FileTransferRequest,
+    ) -> FileTransferFuture<'a, Result<FileTransferId, AppError>> {
+        Box::pin(async move {
+            Err(AppError::new(
+                "file transfer service is not configured for this app",
+            ))
+        })
+    }
+
+    fn cancel<'a>(&'a self, _id: FileTransferId) -> FileTransferFuture<'a, Result<(), AppError>> {
+        Box::pin(async move {
+            Err(AppError::new(
+                "file transfer service is not configured for this app",
+            ))
+        })
+    }
+
+    fn snapshot<'a>(
+        &'a self,
+    ) -> FileTransferFuture<'a, Result<Vec<FileTransferSnapshot>, AppError>> {
+        Box::pin(async move { Ok(Vec::new()) })
+    }
+}
+
+struct UnavailableLibraryStorageService;
+
+impl LibraryStorageService for UnavailableLibraryStorageService {
+    fn ensure_roots<'a>(&'a self) -> LibraryStorageFuture<'a, Result<(), AppError>> {
+        Box::pin(async move {
+            Err(AppError::new(
+                "library storage service is not configured for this app",
+            ))
+        })
+    }
+
+    fn artwork_thumbnail_specs(&self) -> Vec<ArtworkThumbnailSpec> {
+        Vec::new()
+    }
+
+    fn audio_path(&self, _blob_id: &tape_core::BlobId, _file_extension: Option<&str>) -> PathBuf {
+        PathBuf::new()
+    }
+
+    fn audio_uri(&self, blob_id: &tape_core::BlobId, file_extension: Option<&str>) -> String {
+        self.audio_path(blob_id, file_extension)
+            .display()
+            .to_string()
+    }
+
+    fn artwork_original_path(
+        &self,
+        _blob_id: &tape_core::BlobId,
+        _file_extension: Option<&str>,
+    ) -> PathBuf {
+        PathBuf::new()
+    }
+
+    fn artwork_original_uri(
+        &self,
+        blob_id: &tape_core::BlobId,
+        file_extension: Option<&str>,
+    ) -> String {
+        self.artwork_original_path(blob_id, file_extension)
+            .display()
+            .to_string()
+    }
+
+    fn artwork_thumbnail_path(
+        &self,
+        _blob_id: &tape_core::BlobId,
+        _spec: ArtworkThumbnailSpec,
+    ) -> PathBuf {
+        PathBuf::new()
+    }
+
+    fn artwork_thumbnail_uri(
+        &self,
+        blob_id: &tape_core::BlobId,
+        spec: ArtworkThumbnailSpec,
+    ) -> String {
+        self.artwork_thumbnail_path(blob_id, spec)
+            .display()
+            .to_string()
     }
 }
 

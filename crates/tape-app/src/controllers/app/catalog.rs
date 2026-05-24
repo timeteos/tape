@@ -1,42 +1,31 @@
-use crate::app::AppState;
-use crate::{
-    AlbumViewModel, AlbumsViewModel, AppError, ArtistViewModel, ArtistsViewModel, CatalogFilter,
-    CatalogGroupSort, CatalogQuery, CatalogViewModel, TracksViewModel,
+use std::collections::BTreeSet;
+use std::ops::Range;
+
+use tape_catalog::{BlobCacheStatus, CatalogTrackRow};
+use tape_core::{
+    AlbumGroupQuery, AlbumId, AlbumQuery, AlbumSort, ArtistId, ArtistQuery, ArtistSort,
+    TrackFilter, TrackQuery, TrackSort, TrackSortOrder,
 };
 
-pub(crate) fn set_query(state: &AppState, query: CatalogQuery) -> Result<(), AppError> {
-    let _connection = state.library.connection.clone();
+use crate::app::AppState;
+use crate::managers::Library;
+use crate::tape::TapeApp;
+use crate::{
+    AlbumRowViewModel, AlbumSortAttribute, AlbumViewModel, AlbumsViewModel, AppError, AppResult,
+    ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogFilter, CatalogGroupSort,
+    CatalogQuery, CatalogViewModel, DEFAULT_TRACK_SORT, SortOrder, TrackAvailability,
+    TrackRowViewModel, TrackSortAttribute, TrackSortSpec, TracksViewModel,
+};
 
-    let view = match query.filter {
-        CatalogFilter::Album(id) => CatalogViewModel::Album(AlbumViewModel {
-            id,
-            name: String::new(),
-            artist_name: String::new(),
-            artwork_path: None,
-            tracks: Vec::new(),
-        }),
-        CatalogFilter::Artist(id) => CatalogViewModel::Artist(ArtistViewModel {
-            id,
-            name: String::new(),
-            albums: Vec::new(),
-        }),
-        CatalogFilter::Tags(_) => match query.group_and_sort_by {
-            CatalogGroupSort::Track(sort) => CatalogViewModel::Tracks(TracksViewModel {
-                sort,
-                rows: Vec::new(),
-                visible_range: query.requested_range,
-            }),
-            CatalogGroupSort::Album(sort) => CatalogViewModel::Albums(AlbumsViewModel {
-                sort,
-                rows: Vec::new(),
-                visible_range: query.requested_range,
-            }),
-            CatalogGroupSort::Artist => CatalogViewModel::Artists(ArtistsViewModel {
-                rows: Vec::new(),
-                visible_range: query.requested_range,
-            }),
-        },
-    };
+pub(crate) fn set_query(
+    app: &TapeApp,
+    state: &AppState,
+    query: CatalogQuery,
+) -> Result<(), AppError> {
+    let view = app
+        .inner
+        ._runtime
+        .block_on(catalog_view(&state.library, query))?;
 
     state.publish_catalog(view);
     Ok(())
@@ -45,4 +34,364 @@ pub(crate) fn set_query(state: &AppState, query: CatalogQuery) -> Result<(), App
 pub(crate) fn refresh(state: &AppState) -> Result<(), AppError> {
     state.refresh();
     Ok(())
+}
+
+pub(crate) async fn catalog_view(
+    library: &Library,
+    query: CatalogQuery,
+) -> AppResult<CatalogViewModel> {
+    eprintln!(
+        "[tape-app] loading catalog view group={:?} filter={:?} range={:?}",
+        query.group_and_sort_by, query.filter, query.requested_range
+    );
+
+    let view = match &query.filter {
+        CatalogFilter::Album(id) => album_view(library, id.clone(), query.requested_range).await?,
+        CatalogFilter::Artist(id) => {
+            artist_view(library, id.clone(), query.requested_range).await?
+        }
+        CatalogFilter::Tags(_) => match query.group_and_sort_by {
+            CatalogGroupSort::Track(sort) => {
+                track_list_view(library, &query.filter, sort, query.requested_range).await?
+            }
+            CatalogGroupSort::Album(sort) => {
+                album_list_view(library, &query.filter, sort, query.requested_range).await?
+            }
+            CatalogGroupSort::Artist => artist_list_view(library, query.requested_range).await?,
+        },
+    };
+
+    eprintln!(
+        "[tape-app] catalog view loaded {}",
+        catalog_view_summary(&view)
+    );
+    Ok(view)
+}
+
+pub(crate) fn default_query() -> CatalogQuery {
+    CatalogQuery {
+        group_and_sort_by: CatalogGroupSort::Track(default_track_sort()),
+        filter: CatalogFilter::Tags(None),
+        requested_range: 0..200,
+    }
+}
+
+pub(crate) fn default_track_sort() -> TrackSortSpec {
+    DEFAULT_TRACK_SORT
+}
+
+async fn track_list_view(
+    library: &Library,
+    filter: &CatalogFilter,
+    sort: TrackSortSpec,
+    requested_range: Range<usize>,
+) -> AppResult<CatalogViewModel> {
+    let rows = library
+        .catalog
+        .track_view_rows(track_query(filter, sort, requested_range.clone()))
+        .await
+        .map_err(catalog_error)?
+        .into_iter()
+        .map(track_row_view)
+        .collect();
+
+    Ok(CatalogViewModel::Tracks(TracksViewModel {
+        sort,
+        rows,
+        visible_range: requested_range,
+    }))
+}
+
+async fn album_list_view(
+    library: &Library,
+    filter: &CatalogFilter,
+    sort: [AlbumSortAttribute; 2],
+    requested_range: Range<usize>,
+) -> AppResult<CatalogViewModel> {
+    let groups = library
+        .catalog
+        .album_groups(
+            AlbumGroupQuery::new()
+                .tracks_matching(track_filter(filter))
+                .sort(album_sorts(sort))
+                .limit(range_limit(&requested_range))
+                .offset(range_offset(&requested_range)),
+        )
+        .await
+        .map_err(catalog_error)?;
+    let rows = groups
+        .into_iter()
+        .filter_map(|album| {
+            Some(AlbumRowViewModel {
+                id: album.album_id?,
+                title: album.title,
+                artist: album.artist_name.unwrap_or_default(),
+                artwork_path: None,
+            })
+        })
+        .collect();
+
+    Ok(CatalogViewModel::Albums(AlbumsViewModel {
+        sort,
+        rows,
+        visible_range: requested_range,
+    }))
+}
+
+async fn artist_list_view(
+    library: &Library,
+    requested_range: Range<usize>,
+) -> AppResult<CatalogViewModel> {
+    let artists = library
+        .catalog
+        .artists(ArtistQuery {
+            sort: vec![ArtistSort::Name],
+            limit: Some(range_limit(&requested_range)),
+            offset: Some(range_offset(&requested_range)),
+        })
+        .await
+        .map_err(catalog_error)?;
+    let rows = artists
+        .into_iter()
+        .map(|artist| ArtistRowViewModel {
+            id: artist.id,
+            name: artist.name,
+        })
+        .collect();
+
+    Ok(CatalogViewModel::Artists(ArtistsViewModel {
+        rows,
+        visible_range: requested_range,
+    }))
+}
+
+async fn album_view(
+    library: &Library,
+    album_id: AlbumId,
+    requested_range: Range<usize>,
+) -> AppResult<CatalogViewModel> {
+    let track_rows = library
+        .catalog
+        .track_view_rows(
+            TrackQuery::new()
+                .filter(TrackFilter::album(album_id.clone()))
+                .sort([TrackSort::TrackNumber, TrackSort::Title])
+                .sort_ascending(true)
+                .limit(range_limit(&requested_range))
+                .offset(range_offset(&requested_range)),
+        )
+        .await
+        .map_err(catalog_error)?;
+    let albums = library
+        .catalog
+        .albums(AlbumQuery::new())
+        .await
+        .map_err(catalog_error)?;
+    let album = albums.into_iter().find(|album| album.id == album_id);
+    let name = album
+        .as_ref()
+        .map(|album| album.title.clone())
+        .or_else(|| {
+            track_rows
+                .first()
+                .and_then(|track| track.album_title.clone())
+        })
+        .unwrap_or_else(|| "Unknown album".to_owned());
+    let artist_name = track_rows
+        .first()
+        .map(|track| track.artist_name.clone())
+        .unwrap_or_default();
+    let artwork_path = track_rows
+        .iter()
+        .find_map(|track| track.artwork_path.clone());
+    let tracks = track_rows.into_iter().map(track_row_view).collect();
+
+    Ok(CatalogViewModel::Album(AlbumViewModel {
+        id: album_id,
+        name,
+        artist_name,
+        artwork_path,
+        tracks,
+    }))
+}
+
+async fn artist_view(
+    library: &Library,
+    artist_id: ArtistId,
+    requested_range: Range<usize>,
+) -> AppResult<CatalogViewModel> {
+    let artists = library
+        .catalog
+        .artists(ArtistQuery {
+            sort: vec![ArtistSort::Name],
+            limit: None,
+            offset: None,
+        })
+        .await
+        .map_err(catalog_error)?;
+    let name = artists
+        .into_iter()
+        .find(|artist| artist.id == artist_id)
+        .map(|artist| artist.name)
+        .unwrap_or_else(|| "Unknown artist".to_owned());
+    let tracks = library
+        .catalog
+        .track_view_rows(
+            TrackQuery::new()
+                .filter(TrackFilter::artist(artist_id.clone()))
+                .sort([TrackSort::Album, TrackSort::TrackNumber, TrackSort::Title])
+                .sort_ascending(true)
+                .limit(range_limit(&requested_range))
+                .offset(range_offset(&requested_range)),
+        )
+        .await
+        .map_err(catalog_error)?;
+    let mut albums = Vec::<AlbumViewModel>::new();
+
+    for track in tracks {
+        let album_id = track
+            .album_id
+            .clone()
+            .unwrap_or_else(|| AlbumId(format!("artist:{}:unknown-album", artist_id.0)));
+        let album_index = albums
+            .iter()
+            .position(|album| album.id == album_id)
+            .unwrap_or_else(|| {
+                albums.push(AlbumViewModel {
+                    id: album_id.clone(),
+                    name: track
+                        .album_title
+                        .clone()
+                        .unwrap_or_else(|| "Unknown album".to_owned()),
+                    artist_name: track.artist_name.clone(),
+                    artwork_path: track.artwork_path.clone(),
+                    tracks: Vec::new(),
+                });
+                albums.len() - 1
+            });
+        albums[album_index].tracks.push(track_row_view(track));
+    }
+
+    Ok(CatalogViewModel::Artist(ArtistViewModel {
+        id: artist_id,
+        name,
+        albums,
+    }))
+}
+
+fn track_query(
+    filter: &CatalogFilter,
+    sort: TrackSortSpec,
+    requested_range: Range<usize>,
+) -> TrackQuery {
+    TrackQuery::new()
+        .filter(track_filter(filter))
+        .sort_orders(track_sort_orders(sort))
+        .limit(range_limit(&requested_range))
+        .offset(range_offset(&requested_range))
+}
+
+fn track_filter(filter: &CatalogFilter) -> TrackFilter {
+    match filter {
+        CatalogFilter::Tags(None) => TrackFilter::All,
+        CatalogFilter::Tags(Some(tags)) if tags.is_empty() => TrackFilter::All,
+        CatalogFilter::Tags(Some(tags)) => TrackFilter::has_all_tags(
+            tags.iter()
+                .cloned()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+        ),
+        CatalogFilter::Album(album_id) => TrackFilter::album(album_id.clone()),
+        CatalogFilter::Artist(artist_id) => TrackFilter::artist(artist_id.clone()),
+    }
+}
+
+fn track_sort_orders(sort: TrackSortSpec) -> Vec<TrackSortOrder> {
+    sort.into_iter()
+        .map(|sort| match sort {
+            TrackSortAttribute::Title(order) => TrackSortOrder::new(TrackSort::Title, is_up(order)),
+            TrackSortAttribute::Artist(order) => {
+                TrackSortOrder::new(TrackSort::Artist, is_up(order))
+            }
+            TrackSortAttribute::Album(order) => TrackSortOrder::new(TrackSort::Album, is_up(order)),
+            TrackSortAttribute::AlbumReleaseDate(order) => {
+                TrackSortOrder::new(TrackSort::AlbumReleaseDate, is_up(order))
+            }
+            TrackSortAttribute::TrackNumber(order) => {
+                TrackSortOrder::new(TrackSort::TrackNumber, is_up(order))
+            }
+            TrackSortAttribute::Duration(order) => {
+                TrackSortOrder::new(TrackSort::Duration, is_up(order))
+            }
+        })
+        .collect()
+}
+
+fn is_up(order: SortOrder) -> bool {
+    order == SortOrder::Up
+}
+
+fn album_sorts(sort: [AlbumSortAttribute; 2]) -> Vec<AlbumSort> {
+    sort.into_iter()
+        .map(|sort| match sort {
+            AlbumSortAttribute::Title(_) => AlbumSort::Title,
+            AlbumSortAttribute::Artist(_) => AlbumSort::Artist,
+            AlbumSortAttribute::Year(_) => AlbumSort::Year,
+        })
+        .collect()
+}
+
+fn track_row_view(track: CatalogTrackRow) -> TrackRowViewModel {
+    let availability = track_availability(&track);
+    TrackRowViewModel {
+        id: track.track_id,
+        title: track.title,
+        artist: track.artist_name,
+        album: track.album_title,
+        artwork_path: track.artwork_path,
+        duration_ms: track
+            .duration_seconds
+            .map(u64::from)
+            .map(|seconds| seconds * 1_000),
+        availability,
+    }
+}
+
+fn track_availability(track: &CatalogTrackRow) -> TrackAvailability {
+    if track.blob_status == Some(BlobCacheStatus::Present) {
+        match &track.local_path {
+            Some(path) => TrackAvailability::Local(path.clone()),
+            None => TrackAvailability::Missing,
+        }
+    } else if track.blob_id.is_some() {
+        TrackAvailability::Remote
+    } else {
+        TrackAvailability::Missing
+    }
+}
+
+fn range_limit(range: &Range<usize>) -> u32 {
+    u32::try_from(range.end.saturating_sub(range.start)).unwrap_or(u32::MAX)
+}
+
+fn range_offset(range: &Range<usize>) -> u32 {
+    u32::try_from(range.start).unwrap_or(u32::MAX)
+}
+
+fn catalog_error(error: tape_catalog::CatalogError) -> AppError {
+    AppError::new(format!("catalog error: {error}"))
+}
+
+fn catalog_view_summary(view: &CatalogViewModel) -> String {
+    match view {
+        CatalogViewModel::Tracks(view) => format!("tracks rows={}", view.rows.len()),
+        CatalogViewModel::Albums(view) => format!("albums rows={}", view.rows.len()),
+        CatalogViewModel::Album(view) => format!("album tracks={}", view.tracks.len()),
+        CatalogViewModel::Artists(view) => format!("artists rows={}", view.rows.len()),
+        CatalogViewModel::Artist(view) => {
+            let tracks: usize = view.albums.iter().map(|album| album.tracks.len()).sum();
+            format!("artist albums={} tracks={}", view.albums.len(), tracks)
+        }
+    }
 }

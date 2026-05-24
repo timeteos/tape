@@ -1,4 +1,5 @@
-mod catalog;
+pub(crate) mod catalog;
+pub(crate) mod import;
 mod playback;
 mod replication;
 mod search;
@@ -8,12 +9,14 @@ mod tracklist;
 use crate::AppError;
 use crate::app::AppState;
 use crate::commands::AppCommand;
+use crate::tape::TapeApp;
 
-pub(crate) fn handle(state: AppState, command: AppCommand) -> Result<(), AppError> {
+pub(crate) fn handle(app: &TapeApp, state: AppState, command: AppCommand) -> Result<(), AppError> {
     match command {
         AppCommand::SetSearchQuery(query) => search::set_query(&state, query),
-        AppCommand::SetCatalogQuery(query) => catalog::set_query(&state, query),
+        AppCommand::SetCatalogQuery(query) => catalog::set_query(app, &state, query),
         AppCommand::RefreshLibrary => catalog::refresh(&state),
+        AppCommand::ImportPath(path) => import::import_path(&state, path),
 
         AppCommand::PlayTrack(track_id) => playback::play_track(&state, track_id),
         AppCommand::TogglePlayback => playback::toggle(&state),

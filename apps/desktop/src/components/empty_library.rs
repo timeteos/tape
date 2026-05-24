@@ -1,12 +1,56 @@
 use gpui::prelude::*;
 use gpui::{Context, div, px};
 
+use tape_app::TapeMode;
+
 use crate::root::{LibrarySetupModal, TapeRoot};
 use crate::theme::theme;
 
 impl TapeRoot {
     pub(crate) fn render_empty_library(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
+
+        let (title, body, actions) = match self.app_mode {
+            TapeMode::Setup => (
+                "Set up a library",
+                "Connect this device to an existing Tape library or create a new library.",
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(Self::header_button(
+                        "setup-create-library",
+                        "Create library",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.open_library_setup_modal(LibrarySetupModal::CreateLibrary);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(Self::header_button(
+                        "setup-connect-library",
+                        "Connect to a library",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.open_library_setup_modal(LibrarySetupModal::ConnectLibrary);
+                            cx.notify();
+                        }),
+                    )),
+            ),
+            TapeMode::App => (
+                "Your library is empty",
+                "Import local music to add tracks to this library.",
+                div().flex().gap_2().child(Self::header_button(
+                    "empty-import-music",
+                    "Import music",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.open_library_setup_modal(LibrarySetupModal::ImportMusic);
+                        cx.notify();
+                    }),
+                )),
+            ),
+            _ => ("Library", "", div().flex()),
+        };
 
         div()
             .flex_1()
@@ -29,36 +73,12 @@ impl TapeRoot {
                         div()
                             .text_2xl()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Start your library"),
+                            .child(title),
                     )
-                    .child(div().text_color(t.text_muted).child(
-                        "Import local music or connect this device to an existing Tape library.",
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(Self::header_button(
-                                "empty-import-music",
-                                "Import music",
-                                false,
-                                cx.listener(|this, _, _, cx| {
-                                    this.open_library_setup_modal(LibrarySetupModal::ImportMusic);
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(Self::header_button(
-                                "empty-connect-library",
-                                "Connect to an existing library",
-                                false,
-                                cx.listener(|this, _, _, cx| {
-                                    this.open_library_setup_modal(
-                                        LibrarySetupModal::ConnectLibrary,
-                                    );
-                                    cx.notify();
-                                }),
-                            )),
-                    ),
+                    .when(!body.is_empty(), |this| {
+                        this.child(div().text_color(t.text_muted).child(body))
+                    })
+                    .child(actions),
             )
             .into_any_element()
     }

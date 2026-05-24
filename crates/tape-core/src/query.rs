@@ -67,16 +67,29 @@ impl TrackFilter {
 pub enum TrackSort {
     Title,
     Album,
+    AlbumReleaseDate,
     Artist,
     Duration,
     TrackNumber,
     RecentlyAdded,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TrackSortOrder {
+    pub sort: TrackSort,
+    pub ascending: bool,
+}
+
+impl TrackSortOrder {
+    pub fn new(sort: TrackSort, ascending: bool) -> Self {
+        Self { sort, ascending }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackQuery {
     pub filter: TrackFilter,
-    pub sort: Vec<TrackSort>,
+    pub sort: Vec<TrackSortOrder>,
     pub sort_ascending: bool,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
@@ -105,12 +118,23 @@ impl TrackQuery {
     }
 
     pub fn sort(mut self, sort: impl IntoIterator<Item = TrackSort>) -> Self {
+        self.sort = sort
+            .into_iter()
+            .map(|sort| TrackSortOrder::new(sort, self.sort_ascending))
+            .collect();
+        self
+    }
+
+    pub fn sort_orders(mut self, sort: impl IntoIterator<Item = TrackSortOrder>) -> Self {
         self.sort = sort.into_iter().collect();
         self
     }
 
     pub fn sort_ascending(mut self, ascending: bool) -> Self {
         self.sort_ascending = ascending;
+        for sort in &mut self.sort {
+            sort.ascending = ascending;
+        }
         self
     }
 

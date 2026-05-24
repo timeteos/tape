@@ -1,8 +1,8 @@
 use tape_catalog::{AddTag, AddTrack, ApplyOutcome, Catalog, CatalogConfig};
 use tape_core::{
     AlbumGroupQuery, AlbumId, AlbumSort, ArtistId, BlobId, DeviceId, NodeId, OpId, Operation,
-    OperationKind, Tag, TagId, TagQuery, TrackFilter, TrackId, TrackQuery, TrackSort, TrackSource,
-    VersionVector,
+    OperationKind, Tag, TagId, TagQuery, TrackFilter, TrackId, TrackQuery, TrackSort,
+    TrackSortOrder, TrackSource, VersionVector,
 };
 use tempfile::tempdir;
 
@@ -206,6 +206,39 @@ async fn track_queries_filter_sort_and_page_in_sql() {
 }
 
 #[tokio::test]
+async fn track_view_rows_sort_by_artist_album_date_album_and_track_number_in_sql() {
+    let catalog = test_catalog().await;
+    let tracks = [
+        sorted_track("track-1", "Alpha", "First", 2020, 1),
+        sorted_track("track-2", "Zed", "Older", 2010, 1),
+        sorted_track("track-3", "Zed", "Newer B", 2020, 1),
+        sorted_track("track-4", "Zed", "Newer B", 2020, 2),
+        sorted_track("track-5", "Zed", "Newer A", 2020, 1),
+    ];
+
+    for track in tracks {
+        catalog.add_track(track).await.unwrap();
+    }
+
+    let rows = catalog
+        .track_view_rows(TrackQuery::new().sort_orders([
+            TrackSortOrder::new(TrackSort::Artist, true),
+            TrackSortOrder::new(TrackSort::AlbumReleaseDate, true),
+            TrackSortOrder::new(TrackSort::Album, true),
+            TrackSortOrder::new(TrackSort::TrackNumber, true),
+        ]))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        rows.iter()
+            .map(|track| track.track_id.0.as_str())
+            .collect::<Vec<_>>(),
+        vec!["track-1", "track-2", "track-5", "track-3", "track-4"]
+    );
+}
+
+#[tokio::test]
 async fn tag_usage_orders_by_last_used_and_counts_tracks() {
     let catalog = test_catalog().await;
     catalog
@@ -265,6 +298,26 @@ async fn tag_usage_orders_by_last_used_and_counts_tracks() {
     assert_eq!(usage[0].track_count, 2);
     assert_eq!(usage[1].last_used, 2);
     assert_eq!(usage[1].track_count, 1);
+}
+
+fn sorted_track(
+    id: &str,
+    artist_name: &str,
+    album_title: &str,
+    release_year: i32,
+    track_number: u32,
+) -> AddTrack {
+    let mut track = track(
+        id,
+        id,
+        Some(&format!("album-{artist_name}-{album_title}-{release_year}")),
+        Some(album_title),
+        track_number,
+    );
+    track.artist_id = ArtistId::from(format!("artist-{artist_name}"));
+    track.artist_name = artist_name.to_owned();
+    track.release_year = Some(release_year);
+    track
 }
 
 #[tokio::test]
