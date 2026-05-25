@@ -321,14 +321,15 @@ impl Catalog {
                 artist_name: row.get(4)?,
                 album_id: option_id(row.get::<Option<String>>(5)?),
                 album_title: row.get(6)?,
-                artwork_path: row.get::<Option<String>>(7)?.map(PathBuf::from),
+                artwork_blob_id: option_id(row.get::<Option<String>>(7)?),
+                artwork_path: row.get::<Option<String>>(8)?.map(PathBuf::from),
                 duration_seconds: row
-                    .get::<Option<i64>>(8)?
+                    .get::<Option<i64>>(9)?
                     .map(|value| i64_to_u32(value, "duration"))
                     .transpose()?,
-                local_path: row.get::<Option<String>>(9)?.map(PathBuf::from),
+                local_path: row.get::<Option<String>>(10)?.map(PathBuf::from),
                 blob_status: row
-                    .get::<Option<String>>(10)?
+                    .get::<Option<String>>(11)?
                     .map(blob_status_from_text)
                     .transpose()?,
             });
@@ -648,6 +649,19 @@ impl Catalog {
             track_id: track_id.into(),
             blob_id: blob_id.into(),
         })
+        .await
+    }
+
+    pub async fn set_cover_arts(
+        &self,
+        entries: Vec<(TrackId, BlobId)>,
+    ) -> Result<ApplySummary, CatalogError> {
+        self.apply_local_batch(
+            entries
+                .into_iter()
+                .map(|(track_id, blob_id)| OperationKind::SetCoverArt { track_id, blob_id })
+                .collect(),
+        )
         .await
     }
 

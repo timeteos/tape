@@ -7291,6 +7291,7 @@ dependencies = [
 name = "tape-app"
 version = "0.1.0"
 dependencies = [
+ "image",
  "libsql",
  "lofty",
  "rand 0.10.0",

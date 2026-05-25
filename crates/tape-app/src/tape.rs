@@ -20,6 +20,7 @@ use crate::{
     AppCommand, AppError, AppView, CommandSender, CommandView, Library, SetupCommand, SetupView,
     ViewNode,
 };
+use tape_playback::{AudioBackend, DummyAudioBackend, PlaybackEngine};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TapeAppConfig {
@@ -34,6 +35,7 @@ pub struct TapeAppConfig {
 pub struct TapeAppServices {
     pub file_transfer: Arc<dyn FileTransferService>,
     pub library_storage: Arc<dyn LibraryStorageService>,
+    pub audio_backend: Arc<dyn AudioBackendFactory>,
 }
 
 impl Default for TapeAppServices {
@@ -41,8 +43,13 @@ impl Default for TapeAppServices {
         Self {
             file_transfer: Arc::new(UnavailableFileTransferService),
             library_storage: Arc::new(UnavailableLibraryStorageService),
+            audio_backend: Arc::new(DummyAudioBackendFactory),
         }
     }
+}
+
+pub trait AudioBackendFactory: Send + Sync {
+    fn create(&self) -> Result<Box<dyn AudioBackend>, AppError>;
 }
 
 impl TapeAppConfig {
@@ -134,6 +141,7 @@ impl TapeApp {
                     library_info,
                     config.device_id.clone(),
                     config.device_name.clone(),
+                    services.library_storage.clone(),
                 ))
                 .map_err(|error| {
                     AppError::new(format!("failed to open active library: {error}"))
@@ -143,6 +151,8 @@ impl TapeApp {
                 .map_err(|error| {
                     AppError::new(format!("failed to load initial catalog view: {error}"))
                 })?;
+            let playback = create_playback_service(&services, &library)
+                .map_err(|error| AppError::new(format!("failed to create playback: {error}")))?;
             eprintln!("[tape-app] entering app mode from startup");
             TapeState::App(AppState::new_with_catalog(
                 library,
@@ -151,6 +161,7 @@ impl TapeApp {
                     services.library_storage.clone(),
                 ),
                 SyncManager::new(services.file_transfer.clone()),
+                playback,
                 initial_catalog,
             ))
         } else {
@@ -169,6 +180,19 @@ impl TapeApp {
             runtime,
             initial_state,
         ))
+    }
+
+    pub fn open_with_audio_backend(
+        config: TapeAppConfig,
+        backend: impl AudioBackend + 'static,
+    ) -> Result<Self, AppError> {
+        Self::open_with_services(
+            config,
+            TapeAppServices {
+                audio_backend: Arc::new(SingleAudioBackendFactory::new(backend)),
+                ..TapeAppServices::default()
+            },
+        )
     }
 
     pub fn view_state(&self) -> StateView {
@@ -222,6 +246,13 @@ impl TapeApp {
                 eprintln!("[tape-app] failed to load initial catalog view: {error}");
                 crate::CatalogViewModel::default()
             });
+        let playback = match create_playback_service(&self.inner.services, &library) {
+            Ok(playback) => playback,
+            Err(error) => {
+                self.show_error(format!("failed to create playback: {}", error.message));
+                return;
+            }
+        };
         self.set_state(TapeState::App(AppState::new_with_catalog(
             library,
             DownloadManager::new(
@@ -229,6 +260,7 @@ impl TapeApp {
                 self.inner.services.library_storage.clone(),
             ),
             SyncManager::new(self.inner.services.file_transfer.clone()),
+            playback,
             initial_catalog,
         )));
     }
@@ -280,6 +312,47 @@ impl TapeApp {
             map,
         )
     }
+}
+
+struct DummyAudioBackendFactory;
+
+impl AudioBackendFactory for DummyAudioBackendFactory {
+    fn create(&self) -> Result<Box<dyn AudioBackend>, AppError> {
+        Ok(Box::new(DummyAudioBackend::default()))
+    }
+}
+
+struct SingleAudioBackendFactory {
+    backend: Mutex<Option<Box<dyn AudioBackend>>>,
+}
+
+impl SingleAudioBackendFactory {
+    fn new(backend: impl AudioBackend + 'static) -> Self {
+        Self {
+            backend: Mutex::new(Some(Box::new(backend))),
+        }
+    }
+}
+
+impl AudioBackendFactory for SingleAudioBackendFactory {
+    fn create(&self) -> Result<Box<dyn AudioBackend>, AppError> {
+        self.backend
+            .lock()
+            .map_err(|_| AppError::new("audio backend is unavailable"))?
+            .take()
+            .ok_or_else(|| AppError::new("audio backend was already attached to a library"))
+    }
+}
+
+fn create_playback_service(
+    services: &TapeAppServices,
+    library: &Library,
+) -> Result<Arc<dyn tape_playback::PlaybackService>, AppError> {
+    let backend = services.audio_backend.create()?;
+    Ok(Arc::new(PlaybackEngine::with_boxed_backend(
+        Arc::new(library.catalog.clone()),
+        backend,
+    )))
 }
 
 struct UnavailableFileTransferService;

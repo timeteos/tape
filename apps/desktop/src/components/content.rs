@@ -118,8 +118,11 @@ impl TapeRoot {
             .h(px(28.))
             .flex()
             .items_center()
+            .px_3()
+            .gap_2()
             .text_sm()
             .text_color(t.text_secondary)
+            .child(div().w(px(28.)).flex_none())
             .children(
                 [
                     (TrackSortKey::Title, 0.38_f32),

@@ -374,6 +374,12 @@ pub type PlaybackFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub type PlaybackEventStream = broadcast::Receiver<PlaybackEvent>;
 
 pub trait PlaybackService: Send + Sync {
+    fn replace_queue<'a>(
+        &'a self,
+        queue: Vec<TrackId>,
+        start_at: Option<usize>,
+    ) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>>;
+
     fn play_track<'a>(
         &'a self,
         track_id: TrackId,
@@ -391,6 +397,8 @@ pub trait PlaybackService: Send + Sync {
     fn stop<'a>(&'a self) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>>;
 
     fn skip<'a>(&'a self) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>>;
+
+    fn previous<'a>(&'a self) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>>;
 
     fn snapshot<'a>(&'a self) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>>;
 
@@ -421,9 +429,9 @@ struct PlaybackState {
 }
 
 impl PlaybackState {
-    fn new(backend: impl AudioBackend + 'static) -> Self {
+    fn new_boxed(backend: Box<dyn AudioBackend>) -> Self {
         Self {
-            backend: Box::new(backend),
+            backend,
             queue: Vec::new(),
             current_index: None,
             current_track: None,
@@ -477,6 +485,10 @@ where
     }
 
     pub fn with_backend(catalog: Arc<C>, backend: impl AudioBackend + 'static) -> Self {
+        Self::with_boxed_backend(catalog, Box::new(backend))
+    }
+
+    pub fn with_boxed_backend(catalog: Arc<C>, backend: Box<dyn AudioBackend>) -> Self {
         let initial_snapshot = PlaybackSnapshot::default();
         let (events, _) = broadcast::channel(128);
         let (snapshots, _) = watch::channel(initial_snapshot);
@@ -484,7 +496,7 @@ where
         Self {
             catalog,
             inner: Arc::new(PlaybackInner {
-                state: Mutex::new(PlaybackState::new(backend)),
+                state: Mutex::new(PlaybackState::new_boxed(backend)),
                 events,
                 snapshots,
             }),
@@ -677,6 +689,33 @@ where
         if next_track.is_some() {
             self.start_selected_track_locked(&mut state).await?;
         }
+
+        Ok(self.publish_snapshot_locked(&state))
+    }
+
+    pub async fn previous(&self) -> Result<PlaybackSnapshot, PlaybackError> {
+        let mut state = self.inner.state.lock().await;
+        self.refresh_locked(&mut state).await?;
+
+        let Some(current_index) = state.current_index else {
+            return Ok(self.publish_snapshot_locked(&state));
+        };
+
+        let Some(from) = state.selected_track_id().cloned() else {
+            return Ok(self.publish_snapshot_locked(&state));
+        };
+
+        self.flush_pending_metrics_locked(&mut state).await?;
+        state.backend.stop()?;
+
+        let previous_index = current_index.saturating_sub(1);
+        state.current_index = Some(previous_index);
+        state.status = PlaybackStatus::Stopped;
+        state.clear_current_track_runtime();
+
+        let to = state.selected_track_id().cloned();
+        self.emit(PlaybackEvent::Skipped { from, to });
+        self.start_selected_track_locked(&mut state).await?;
 
         Ok(self.publish_snapshot_locked(&state))
     }
@@ -879,6 +918,14 @@ impl<C> PlaybackService for PlaybackEngine<C>
 where
     C: PlaybackCatalog + Send + Sync + 'static,
 {
+    fn replace_queue<'a>(
+        &'a self,
+        queue: Vec<TrackId>,
+        start_at: Option<usize>,
+    ) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>> {
+        Box::pin(async move { PlaybackEngine::replace_queue(self, queue, start_at).await })
+    }
+
     fn play_track<'a>(
         &'a self,
         track_id: TrackId,
@@ -907,6 +954,10 @@ where
 
     fn skip<'a>(&'a self) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>> {
         Box::pin(async move { PlaybackEngine::skip(self).await })
+    }
+
+    fn previous<'a>(&'a self) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>> {
+        Box::pin(async move { PlaybackEngine::previous(self).await })
     }
 
     fn snapshot<'a>(&'a self) -> PlaybackFuture<'a, Result<PlaybackSnapshot, PlaybackError>> {
@@ -1079,6 +1130,29 @@ mod tests {
 
         assert_eq!(snapshot.status, PlaybackStatus::Playing);
         assert_eq!(snapshot.selected_track_id, Some(TrackId::from("track-2")));
+    }
+
+    #[tokio::test]
+    async fn previous_jumps_to_previous_track() {
+        let catalog = Arc::new(
+            FakeCatalog::default()
+                .with_track(fake_track("track-1", 10_000))
+                .with_track(fake_track("track-2", 10_000)),
+        );
+        let player = PlaybackEngine::with_backend(catalog, DummyAudioBackend::default());
+
+        player
+            .replace_queue(
+                vec![TrackId::from("track-1"), TrackId::from("track-2")],
+                Some(1),
+            )
+            .await
+            .unwrap();
+        player.play().await.unwrap();
+        let snapshot = player.previous().await.unwrap();
+
+        assert_eq!(snapshot.status, PlaybackStatus::Playing);
+        assert_eq!(snapshot.selected_track_id, Some(TrackId::from("track-1")));
     }
 
     #[tokio::test]

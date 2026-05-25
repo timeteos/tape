@@ -60,6 +60,7 @@ fn open_library(app: &TapeApp, info: LibraryInfo) -> Result<Library, AppError> {
         info,
         app.config().device_id.clone(),
         app.config().device_name.clone(),
+        app.inner.services.library_storage.clone(),
     ))
 }
 

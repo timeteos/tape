@@ -5,6 +5,8 @@ use crate::{
     PlayerViewModel, ReplicationViewModel, SearchBarViewModel, StatusViewModel, TagsViewModel,
     TracklistViewModel, ViewNode,
 };
+use std::sync::Arc;
+use tape_playback::PlaybackService;
 
 #[derive(Clone)]
 pub struct AppView {
@@ -25,6 +27,7 @@ pub(crate) struct AppState {
     pub(crate) downloads: DownloadManager,
     #[allow(dead_code)]
     pub(crate) sync: SyncManager,
+    pub(crate) playback: Arc<dyn PlaybackService>,
     player: RuntimeNode<Option<PlayerViewModel>>,
     catalog: RuntimeNode<CatalogViewModel>,
     tracklist: RuntimeNode<TracklistViewModel>,
@@ -40,6 +43,7 @@ impl AppState {
         active_library: Library,
         downloads: DownloadManager,
         sync: SyncManager,
+        playback: Arc<dyn PlaybackService>,
         initial_catalog: CatalogViewModel,
     ) -> Self {
         let library_info = LibraryInfoViewModel {
@@ -52,6 +56,7 @@ impl AppState {
             library: active_library,
             downloads,
             sync,
+            playback,
             player: RuntimeNode::named("app.player", None),
             catalog: RuntimeNode::named("app.catalog", initial_catalog),
             tracklist: RuntimeNode::named("app.tracklist", TracklistViewModel::default()),
@@ -94,8 +99,30 @@ impl AppState {
         self.status.publish(status);
     }
 
+    pub(crate) fn publish_last_error(&self, message: impl Into<String>) {
+        let mut status = self.status.current();
+        status.last_error = Some(message.into());
+        self.status.publish(status);
+    }
+
     pub(crate) fn publish_catalog(&self, catalog: CatalogViewModel) {
         self.catalog.publish(catalog);
+    }
+
+    pub(crate) fn publish_player(&self, player: Option<PlayerViewModel>) {
+        self.player.publish(player);
+    }
+
+    pub(crate) fn publish_tracklist(&self, tracklist: TracklistViewModel) {
+        self.tracklist.publish(tracklist);
+    }
+
+    pub(crate) fn current_tracklist(&self) -> TracklistViewModel {
+        self.tracklist.current()
+    }
+
+    pub(crate) fn current_catalog(&self) -> CatalogViewModel {
+        self.catalog.current()
     }
 
     pub(crate) fn publish_replication(&self, replication: ReplicationViewModel) {

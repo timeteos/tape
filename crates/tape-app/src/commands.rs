@@ -36,6 +36,7 @@ pub enum AppCommand {
     Seek(u64),
     Previous,
     Skip,
+    RefreshPlayback,
 
     // tracklist
     ActivateTracklistEntry(TrackListPosition),

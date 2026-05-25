@@ -52,6 +52,7 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
             COALESCE(artists.name, tracks.artist_name, ''),
             albums.id,
             COALESCE(albums.title, tracks.album_title),
+            COALESCE(tracks.cover_art_blob_id, albums.cover_art_blob_id),
             CASE
                 WHEN artwork_cache.status = 'present' THEN artwork_cache.local_path
                 ELSE NULL
@@ -109,7 +110,8 @@ pub fn album_groups_query(
     let mut sql = String::from(
         r#"
         SELECT albums.id, albums.title, artists.id, artists.name, albums.year,
-               albums.cover_art_blob_id, COUNT(tracks.id), SUM(tracks.duration_seconds)
+               COALESCE(albums.cover_art_blob_id, MIN(tracks.cover_art_blob_id)),
+               COUNT(tracks.id), SUM(tracks.duration_seconds)
         FROM albums
         LEFT JOIN artists ON artists.id = albums.artist_id
         JOIN tracks ON tracks.album_id = albums.id

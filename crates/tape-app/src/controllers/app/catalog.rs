@@ -17,6 +17,9 @@ use crate::{
     TrackRowViewModel, TrackSortAttribute, TrackSortSpec, TracksViewModel,
 };
 
+const TRACK_ARTWORK_EDGE_PX: u32 = 64;
+const ALBUM_ARTWORK_EDGE_PX: u32 = 256;
+
 pub(crate) fn set_query(
     app: &TapeApp,
     state: &AppState,
@@ -92,7 +95,7 @@ async fn track_list_view(
         .await
         .map_err(catalog_error)?
         .into_iter()
-        .map(track_row_view)
+        .map(|track| track_row_view(library, track, TRACK_ARTWORK_EDGE_PX))
         .collect();
 
     Ok(CatalogViewModel::Tracks(TracksViewModel {
@@ -126,7 +129,11 @@ async fn album_list_view(
                 id: album.album_id?,
                 title: album.title,
                 artist: album.artist_name.unwrap_or_default(),
-                artwork_path: None,
+                artwork_path: library.artwork_path_for_view(
+                    album.cover_art.as_ref(),
+                    None,
+                    ALBUM_ARTWORK_EDGE_PX,
+                ),
             })
         })
         .collect();
@@ -201,10 +208,17 @@ async fn album_view(
         .first()
         .map(|track| track.artist_name.clone())
         .unwrap_or_default();
-    let artwork_path = track_rows
-        .iter()
-        .find_map(|track| track.artwork_path.clone());
-    let tracks = track_rows.into_iter().map(track_row_view).collect();
+    let artwork_path = track_rows.iter().find_map(|track| {
+        library.artwork_path_for_view(
+            track.artwork_blob_id.as_ref(),
+            track.artwork_path.clone(),
+            ALBUM_ARTWORK_EDGE_PX,
+        )
+    });
+    let tracks = track_rows
+        .into_iter()
+        .map(|track| track_row_view(library, track, TRACK_ARTWORK_EDGE_PX))
+        .collect();
 
     Ok(CatalogViewModel::Album(AlbumViewModel {
         id: album_id,
@@ -264,12 +278,18 @@ async fn artist_view(
                         .clone()
                         .unwrap_or_else(|| "Unknown album".to_owned()),
                     artist_name: track.artist_name.clone(),
-                    artwork_path: track.artwork_path.clone(),
+                    artwork_path: library.artwork_path_for_view(
+                        track.artwork_blob_id.as_ref(),
+                        track.artwork_path.clone(),
+                        ALBUM_ARTWORK_EDGE_PX,
+                    ),
                     tracks: Vec::new(),
                 });
                 albums.len() - 1
             });
-        albums[album_index].tracks.push(track_row_view(track));
+        albums[album_index]
+            .tracks
+            .push(track_row_view(library, track, TRACK_ARTWORK_EDGE_PX));
     }
 
     Ok(CatalogViewModel::Artist(ArtistViewModel {
@@ -342,14 +362,23 @@ fn album_sorts(sort: [AlbumSortAttribute; 2]) -> Vec<AlbumSort> {
         .collect()
 }
 
-fn track_row_view(track: CatalogTrackRow) -> TrackRowViewModel {
+fn track_row_view(
+    library: &Library,
+    track: CatalogTrackRow,
+    artwork_edge_px: u32,
+) -> TrackRowViewModel {
     let availability = track_availability(&track);
+    let artwork_path = library.artwork_path_for_view(
+        track.artwork_blob_id.as_ref(),
+        track.artwork_path,
+        artwork_edge_px,
+    );
     TrackRowViewModel {
         id: track.track_id,
         title: track.title,
         artist: track.artist_name,
         album: track.album_title,
-        artwork_path: track.artwork_path,
+        artwork_path,
         duration_ms: track
             .duration_seconds
             .map(u64::from)

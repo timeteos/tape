@@ -18,11 +18,12 @@ pub(crate) fn handle(app: &TapeApp, state: AppState, command: AppCommand) -> Res
         AppCommand::RefreshLibrary => catalog::refresh(&state),
         AppCommand::ImportPath(path) => import::import_path(&state, path),
 
-        AppCommand::PlayTrack(track_id) => playback::play_track(&state, track_id),
-        AppCommand::TogglePlayback => playback::toggle(&state),
-        AppCommand::Seek(position) => playback::seek(&state, position),
-        AppCommand::Previous => playback::previous(&state),
-        AppCommand::Skip => playback::skip(&state),
+        AppCommand::PlayTrack(track_id) => playback::play_track(app, &state, track_id),
+        AppCommand::TogglePlayback => playback::toggle(app, &state),
+        AppCommand::Seek(position) => playback::seek(app, &state, position),
+        AppCommand::Previous => playback::previous(app, &state),
+        AppCommand::Skip => playback::skip(app, &state),
+        AppCommand::RefreshPlayback => playback::refresh(app, &state),
 
         AppCommand::ActivateTracklistEntry(position) => tracklist::activate(&state, position),
         AppCommand::ClearTracklist => tracklist::clear(&state),

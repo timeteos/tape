@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{Context, div, px, relative};
+use gpui::{Context, ObjectFit, div, img, px, relative};
 use tape_app::{CatalogViewModel, TrackRowViewModel, TracksViewModel};
 
 use crate::components::scrollbar::render_scrollbar;
@@ -36,7 +36,7 @@ impl TapeRoot {
         div()
             .id(("track-row", index))
             .w_full()
-            .h(px(32.))
+            .h(px(36.))
             .relative()
             .px_3()
             .py_1()
@@ -48,6 +48,7 @@ impl TapeRoot {
             .flex()
             .items_center()
             .gap_2()
+            .child(track_artwork(track.artwork_path.clone()))
             .child(
                 div()
                     .flex_grow()
@@ -145,7 +146,7 @@ impl TapeRoot {
                     .child(uniform_list(
                         "track-scroll",
                         row_count,
-                        px(32.),
+                        px(36.),
                         self.track_scroll_handle.clone(),
                         move |index, _window, cx| {
                             entity.update(cx, |this, cx| {
@@ -167,5 +168,41 @@ impl TapeRoot {
         _cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         div().into_any_element()
+    }
+}
+
+fn track_artwork(path: Option<std::path::PathBuf>) -> gpui::AnyElement {
+    let t = theme();
+    let fallback = move || {
+        div()
+            .w(px(28.))
+            .h(px(28.))
+            .flex_none()
+            .rounded_sm()
+            .bg(t.artwork_fallback_bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(t.artwork_fallback_text)
+            .text_xs()
+            .child("♪")
+            .into_any_element()
+    };
+
+    match path {
+        Some(path) => div()
+            .w(px(28.))
+            .h(px(28.))
+            .flex_none()
+            .rounded_sm()
+            .overflow_hidden()
+            .child(
+                img(path)
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .with_fallback(fallback),
+            )
+            .into_any_element(),
+        None => fallback(),
     }
 }

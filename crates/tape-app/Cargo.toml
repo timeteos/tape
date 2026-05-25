@@ -4,6 +4,7 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+image.workspace = true
 libsql.workspace = true
 lofty.workspace = true
 rand.workspace = true

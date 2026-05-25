@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use libsql::params;
 
 use super::{Library, LibraryInfo};
+use crate::LibraryStorageService;
 use crate::{AppError, AppResult};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,8 +117,9 @@ impl ConfigStore {
         input: LibraryInfo,
         device_id: impl Into<String>,
         device_name: impl Into<String>,
+        storage: Arc<dyn LibraryStorageService>,
     ) -> AppResult<Library> {
-        Library::open(input, device_id, device_name).await
+        Library::open(input, device_id, device_name, storage).await
     }
 
     pub async fn create(&self, input: CreateLibraryInput) -> AppResult<LibraryInfo> {

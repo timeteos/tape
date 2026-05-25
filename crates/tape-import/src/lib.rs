@@ -3,6 +3,7 @@ use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
+use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::prelude::{Accessor, AudioFile, TaggedFileExt};
 use lofty::read_from_path;
 use lofty::tag::ItemKey;
@@ -83,6 +84,14 @@ pub enum ArtworkSource {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtworkBlob {
+    pub blob_id: BlobId,
+    pub bytes: Vec<u8>,
+    pub file_extension: Option<String>,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportError {
     pub message: String,
 }
@@ -156,9 +165,39 @@ pub fn scan_path_with_progress(
     Ok(plan)
 }
 
+pub fn read_artwork(candidate: &ArtworkImportCandidate) -> Result<ArtworkBlob, ImportError> {
+    let bytes = match &candidate.source {
+        ArtworkSource::Embedded {
+            audio_path,
+            picture_index,
+        } => read_embedded_artwork(audio_path, *picture_index)?,
+        ArtworkSource::Sidecar { path } => std::fs::read(path).map_err(|error| {
+            ImportError::new(format!(
+                "failed to read artwork {}: {error}",
+                path.display()
+            ))
+        })?,
+    };
+    let blob_id = compute_bytes_blob_id(&bytes);
+    if blob_id != candidate.blob_id {
+        return Err(ImportError::new(format!(
+            "artwork changed while importing: expected {}, found {}",
+            candidate.blob_id.0, blob_id.0
+        )));
+    }
+
+    Ok(ArtworkBlob {
+        blob_id,
+        file_extension: candidate.file_extension.clone(),
+        size_bytes: bytes.len() as u64,
+        bytes,
+    })
+}
+
 fn inspect_import_candidate(path: &Path) -> Result<ImportTrackCandidate, ImportError> {
     let path = canonicalize_path(path)?;
     let inspected = inspect_audio_file(&path)?;
+    let artwork = inspect_artwork(&path, &inspected.tagged_file)?;
 
     Ok(ImportTrackCandidate {
         source_path: path.clone(),
@@ -169,13 +208,13 @@ fn inspect_import_candidate(path: &Path) -> Result<ImportTrackCandidate, ImportE
             file_extension: inspected.file_extension,
         },
         track: inspected.track,
-        artwork: None,
+        artwork,
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
 struct InspectedAudioFile {
     track: TrackRegistration,
+    tagged_file: lofty::file::TaggedFile,
     size_bytes: u64,
     file_extension: Option<String>,
 }
@@ -247,9 +286,133 @@ fn inspect_audio_file(path: &Path) -> Result<InspectedAudioFile, ImportError> {
             duration_seconds,
             source: TrackSource::CachedBlob { blob_id },
         },
+        tagged_file,
         size_bytes,
         file_extension,
     })
+}
+
+fn inspect_artwork(
+    audio_path: &Path,
+    tagged_file: &lofty::file::TaggedFile,
+) -> Result<Option<ArtworkImportCandidate>, ImportError> {
+    if let Some(candidate) = embedded_artwork_candidate(audio_path, tagged_file) {
+        return Ok(Some(candidate));
+    }
+
+    sidecar_artwork_candidate(audio_path)
+}
+
+fn embedded_artwork_candidate(
+    audio_path: &Path,
+    tagged_file: &lofty::file::TaggedFile,
+) -> Option<ArtworkImportCandidate> {
+    let selected = tagged_file
+        .tags()
+        .iter()
+        .flat_map(|tag| tag.pictures())
+        .enumerate()
+        .find(|(_, picture)| picture.pic_type() == PictureType::CoverFront)
+        .or_else(|| {
+            tagged_file
+                .tags()
+                .iter()
+                .flat_map(|tag| tag.pictures())
+                .enumerate()
+                .next()
+        })?;
+
+    let (picture_index, picture) = selected;
+    artwork_candidate_from_picture(audio_path, picture_index, picture)
+}
+
+fn artwork_candidate_from_picture(
+    audio_path: &Path,
+    picture_index: usize,
+    picture: &Picture,
+) -> Option<ArtworkImportCandidate> {
+    let data = picture.data();
+    if data.is_empty() {
+        return None;
+    }
+
+    Some(ArtworkImportCandidate {
+        blob_id: compute_bytes_blob_id(data),
+        source: ArtworkSource::Embedded {
+            audio_path: audio_path.to_owned(),
+            picture_index,
+        },
+        file_extension: picture
+            .mime_type()
+            .and_then(MimeType::ext)
+            .or_else(|| image_extension_from_bytes(data))
+            .map(str::to_owned),
+        size_bytes: Some(data.len() as u64),
+    })
+}
+
+fn sidecar_artwork_candidate(
+    audio_path: &Path,
+) -> Result<Option<ArtworkImportCandidate>, ImportError> {
+    let Some(directory) = audio_path.parent() else {
+        return Ok(None);
+    };
+
+    let mut candidates = std::fs::read_dir(directory)
+        .map_err(|error| {
+            ImportError::new(format!(
+                "failed to read artwork directory {}: {error}",
+                directory.display()
+            ))
+        })?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && is_supported_sidecar_artwork_path(path))
+        .collect::<Vec<_>>();
+    candidates.sort();
+
+    let Some(path) = candidates.into_iter().next() else {
+        return Ok(None);
+    };
+    let bytes = std::fs::read(&path).map_err(|error| {
+        ImportError::new(format!(
+            "failed to read artwork {}: {error}",
+            path.display()
+        ))
+    })?;
+
+    Ok(Some(ArtworkImportCandidate {
+        blob_id: compute_bytes_blob_id(&bytes),
+        source: ArtworkSource::Sidecar { path: path.clone() },
+        file_extension: path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| extension.to_ascii_lowercase()),
+        size_bytes: Some(bytes.len() as u64),
+    }))
+}
+
+fn read_embedded_artwork(audio_path: &Path, picture_index: usize) -> Result<Vec<u8>, ImportError> {
+    let tagged_file = read_from_path(audio_path).map_err(|error| {
+        ImportError::new(format!(
+            "failed to read artwork metadata from {}: {error}",
+            audio_path.display()
+        ))
+    })?;
+
+    let Some(picture) = tagged_file
+        .tags()
+        .iter()
+        .flat_map(|tag| tag.pictures())
+        .nth(picture_index)
+    else {
+        return Err(ImportError::new(format!(
+            "embedded artwork {picture_index} not found in {}",
+            audio_path.display()
+        )));
+    };
+
+    Ok(picture.data().to_vec())
 }
 
 fn compute_blob_id(path: &Path) -> Result<BlobId, ImportError> {
@@ -270,6 +433,10 @@ fn compute_blob_id(path: &Path) -> Result<BlobId, ImportError> {
     }
 
     Ok(BlobId(format!("blake3:{}", hasher.finalize().to_hex())))
+}
+
+fn compute_bytes_blob_id(bytes: &[u8]) -> BlobId {
+    BlobId(format!("blake3:{}", blake3::hash(bytes).to_hex()))
 }
 
 fn collect_scan_paths(root: &Path) -> Result<Vec<PathBuf>, ImportError> {
@@ -319,6 +486,51 @@ fn is_supported_audio_path(path: &Path) -> bool {
                 "aac" | "aiff" | "flac" | "m4a" | "mp3" | "mp4" | "ogg" | "opus" | "wav" | "wma"
             )
     )
+}
+
+fn is_supported_sidecar_artwork_path(path: &Path) -> bool {
+    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+        return false;
+    };
+    let stem = stem.trim().to_ascii_lowercase();
+    if !matches!(
+        stem.as_str(),
+        "album" | "artwork" | "cover" | "folder" | "front"
+    ) {
+        return false;
+    }
+
+    matches!(
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| extension.to_ascii_lowercase()),
+        Some(extension)
+            if matches!(extension.as_str(), "gif" | "jpg" | "jpeg" | "png" | "webp")
+    )
+}
+
+fn image_extension_from_bytes(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0xFF, 0xD8, 0xFF, ..] => Some("jpg"),
+        [0x89, b'P', b'N', b'G', ..] => Some("png"),
+        [b'G', b'I', b'F', b'8', ..] => Some("gif"),
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => Some("webp"),
+        _ => None,
+    }
 }
 
 fn fallback_title(path: &Path) -> String {
@@ -440,5 +652,31 @@ mod tests {
 
         assert_eq!(plan.tracks.len(), 2);
         assert_eq!(plan.tracks[0].blob.blob_id, plan.tracks[1].blob.blob_id);
+    }
+
+    #[test]
+    fn scan_tracks_sidecar_artwork() {
+        let directory = tempdir().unwrap();
+        let audio = directory.path().join("track.flac");
+        let artwork = directory.path().join("cover.jpg");
+        let artwork_bytes = [0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0];
+        fs::copy(
+            workspace_root().join("testdata/simple_track/Hyper-Ballad.flac"),
+            &audio,
+        )
+        .unwrap();
+        fs::write(&artwork, artwork_bytes).unwrap();
+
+        let plan = scan_path(directory.path()).unwrap();
+
+        assert_eq!(plan.tracks.len(), 1);
+        let artwork_candidate = plan.tracks[0].artwork.as_ref().unwrap();
+        assert_eq!(artwork_candidate.file_extension.as_deref(), Some("jpg"));
+        assert_eq!(
+            artwork_candidate.blob_id,
+            BlobId(format!("blake3:{}", blake3::hash(&artwork_bytes).to_hex()))
+        );
+        let artwork_blob = read_artwork(artwork_candidate).unwrap();
+        assert_eq!(artwork_blob.bytes, artwork_bytes);
     }
 }

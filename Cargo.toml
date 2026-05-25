@@ -24,6 +24,7 @@ blake3 = "1.8.4"
 clap = { version = "4.5.40", features = ["derive"] }
 directories = "6.0.0"
 gpui = "0.2.2"
+image = "0.25.10"
 libsql = { version = "0.9.30", features = ["core", "sync", "serde"], default-features = false }
 lofty = "0.23.3"
 mdns-sd = "0.19.1"

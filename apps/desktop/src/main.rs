@@ -2,7 +2,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
-use tape_app::{TapeApp, TapeAppConfig, TapeAppServices};
+use tape_app::{AppError, AudioBackendFactory, TapeApp, TapeAppConfig, TapeAppServices};
+use tape_playback::{AudioBackend, RodioAudioBackend};
 
 mod file_transfer;
 mod library_storage;
@@ -44,10 +45,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             library_storage: Arc::new(library_storage::DesktopLibraryStorageService::new(
                 files_path,
             )),
+            audio_backend: Arc::new(DesktopAudioBackendFactory),
         },
     )?;
     tape_ui::run(app)?;
     Ok(())
+}
+
+struct DesktopAudioBackendFactory;
+
+impl AudioBackendFactory for DesktopAudioBackendFactory {
+    fn create(&self) -> Result<Box<dyn AudioBackend>, AppError> {
+        RodioAudioBackend::new()
+            .map(|backend| Box::new(backend) as Box<dyn AudioBackend>)
+            .map_err(|error| AppError::new(format!("audio output error: {error}")))
+    }
 }
 
 fn default_config_db_path() -> PathBuf {
