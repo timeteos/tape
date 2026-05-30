@@ -118,7 +118,7 @@ impl TapeApp {
             "[tape-app] opening config store {}",
             config.db_path.display()
         );
-        let runtime = Builder::new_current_thread()
+        let runtime = Builder::new_multi_thread()
             .enable_all()
             .build()
             .map_err(|error| AppError::new(format!("failed to build tokio runtime: {error}")))?;

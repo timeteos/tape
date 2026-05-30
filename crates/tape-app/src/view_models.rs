@@ -229,6 +229,7 @@ pub struct ReplicationViewModel {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerViewModel {
+    pub id: String,
     pub name: String,
     pub status: PeerStatus,
 }

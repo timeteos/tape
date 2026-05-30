@@ -1,8 +1,7 @@
 use crate::commands::SetupCommand;
 use crate::setup::SetupState;
 use crate::{
-    AppError, CreateLibraryInput, Library, LibraryInfo, ReplicationViewModel, StatusViewModel,
-    TapeApp,
+    AppError, CreateLibraryInput, Library, LibraryInfo, StatusViewModel, TapeApp,
 };
 
 pub(crate) fn handle(
@@ -35,15 +34,12 @@ pub(crate) fn handle(
             Ok(())
         }
         SetupCommand::StartLibraryDiscovery => {
-            state.publish_replication(ReplicationViewModel {
-                is_discovering: true,
-                ..ReplicationViewModel::default()
-            });
-            Ok(())
+            eprintln!("[tape-app] setup command start library discovery");
+            state.start_library_discovery_subscription(&app.inner._runtime)
         }
         SetupCommand::StopLibraryDiscovery => {
-            state.publish_replication(ReplicationViewModel::default());
-            Ok(())
+            eprintln!("[tape-app] setup command stop library discovery");
+            state.stop_library_discovery_subscription()
         }
         SetupCommand::SubmitPairingCode(code) => {
             state.publish_status(StatusViewModel {
