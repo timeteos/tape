@@ -1,8 +1,6 @@
 use crate::commands::SetupCommand;
 use crate::setup::SetupState;
-use crate::{
-    AppError, CreateLibraryInput, Library, LibraryInfo, StatusViewModel, TapeApp,
-};
+use crate::{AppError, CreateLibraryInput, Library, LibraryInfo, StatusViewModel, TapeApp};
 
 pub(crate) fn handle(
     app: &TapeApp,

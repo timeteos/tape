@@ -1,3 +1,4 @@
+use crate::managers::LibraryAdvertiser;
 use crate::managers::{DownloadManager, SyncManager};
 use crate::runtime::RuntimeNode;
 use crate::{
@@ -6,6 +7,7 @@ use crate::{
     TracklistViewModel, ViewNode,
 };
 use std::sync::Arc;
+use std::sync::Mutex;
 use tape_playback::PlaybackService;
 
 #[derive(Clone)]
@@ -27,6 +29,7 @@ pub(crate) struct AppState {
     pub(crate) downloads: DownloadManager,
     #[allow(dead_code)]
     pub(crate) sync: SyncManager,
+    pub(crate) library_advertiser: Arc<Mutex<Option<LibraryAdvertiser>>>,
     pub(crate) playback: Arc<dyn PlaybackService>,
     player: RuntimeNode<Option<PlayerViewModel>>,
     catalog: RuntimeNode<CatalogViewModel>,
@@ -56,6 +59,7 @@ impl AppState {
             library: active_library,
             downloads,
             sync,
+            library_advertiser: Arc::new(Mutex::new(None)),
             playback,
             player: RuntimeNode::named("app.player", None),
             catalog: RuntimeNode::named("app.catalog", initial_catalog),
@@ -103,6 +107,28 @@ impl AppState {
         let mut status = self.status.current();
         status.last_error = Some(message.into());
         self.status.publish(status);
+    }
+
+    pub(crate) fn set_library_advertiser(
+        &self,
+        advertiser: LibraryAdvertiser,
+    ) -> Result<(), crate::AppError> {
+        *self
+            .library_advertiser
+            .lock()
+            .map_err(|_| crate::AppError::new("library advertiser is unavailable"))? =
+            Some(advertiser);
+        Ok(())
+    }
+
+    pub(crate) fn take_library_advertiser(
+        &self,
+    ) -> Result<Option<LibraryAdvertiser>, crate::AppError> {
+        Ok(self
+            .library_advertiser
+            .lock()
+            .map_err(|_| crate::AppError::new("library advertiser is unavailable"))?
+            .take())
     }
 
     pub(crate) fn publish_catalog(&self, catalog: CatalogViewModel) {
