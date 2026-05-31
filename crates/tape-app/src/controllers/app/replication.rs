@@ -1,6 +1,6 @@
 use tape_core::TrackId;
 
-use crate::app::AppState;
+use crate::modes::app::AppState;
 use crate::tape::TapeApp;
 use crate::{AppError, ReplicationViewModel, StatusViewModel};
 

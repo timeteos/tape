@@ -2,7 +2,7 @@ use tape_core::TrackId;
 use tape_core::TrackSource;
 use tape_playback::{PlaybackError, PlaybackSnapshot, PlaybackStatus};
 
-use crate::app::AppState;
+use crate::modes::app::AppState;
 use crate::tape::TapeApp;
 use crate::{
     AppError, CatalogViewModel, PlayerViewModel, TrackAvailability, TrackRowViewModel,

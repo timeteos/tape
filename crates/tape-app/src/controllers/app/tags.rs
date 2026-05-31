@@ -1,6 +1,6 @@
 use tape_core::{TagId, TrackId};
 
-use crate::app::AppState;
+use crate::modes::app::AppState;
 use crate::{AppError, StatusViewModel};
 
 pub(crate) fn toggle_track_tag(

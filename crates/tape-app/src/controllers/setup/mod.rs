@@ -3,7 +3,7 @@ mod discovery;
 mod pairing;
 
 use crate::commands::SetupCommand;
-use crate::setup::SetupState;
+use crate::modes::setup::SetupState;
 use crate::{AppError, TapeApp};
 
 pub(crate) fn handle(

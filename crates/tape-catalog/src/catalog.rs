@@ -356,6 +356,42 @@ impl Catalog {
         self.tracks(TrackQuery::new()).await
     }
 
+    pub async fn missing_artwork_blob_ids(&self) -> Result<Vec<BlobId>, CatalogError> {
+        let mut rows = self
+            .inner
+            .connection
+            .query(
+                r#"
+                SELECT DISTINCT referenced_artwork.blob_id
+                FROM (
+                    SELECT cover_art_blob_id AS blob_id
+                    FROM tracks
+                    WHERE cover_art_blob_id IS NOT NULL
+
+                    UNION
+
+                    SELECT cover_art_blob_id AS blob_id
+                    FROM albums
+                    WHERE cover_art_blob_id IS NOT NULL
+                ) referenced_artwork
+                LEFT JOIN blob_cache
+                    ON blob_cache.blob_id = referenced_artwork.blob_id
+                    AND blob_cache.status = 'present'
+                    AND blob_cache.local_path IS NOT NULL
+                WHERE blob_cache.blob_id IS NULL
+                ORDER BY referenced_artwork.blob_id ASC
+                "#,
+                params![],
+            )
+            .await?;
+
+        let mut blob_ids = Vec::new();
+        while let Some(row) = rows.next().await? {
+            blob_ids.push(BlobId(row.get::<String>(0)?));
+        }
+        Ok(blob_ids)
+    }
+
     pub async fn search_tracks(&self, query: &str) -> Result<Vec<Track>, CatalogError> {
         let filter = if query.trim().is_empty() {
             TrackFilter::All

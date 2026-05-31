@@ -7,8 +7,8 @@ use tape_core::{
     TrackFilter, TrackQuery, TrackSort, TrackSortOrder,
 };
 
-use crate::app::AppState;
 use crate::managers::Library;
+use crate::modes::app::AppState;
 use crate::tape::TapeApp;
 use crate::{
     AlbumRowViewModel, AlbumSortAttribute, AlbumViewModel, AlbumsViewModel, AppError, AppResult,

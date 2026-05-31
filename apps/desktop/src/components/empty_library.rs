@@ -10,6 +10,52 @@ impl TapeRoot {
     pub(crate) fn render_empty_library(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
 
+        if self.app_mode == TapeMode::Setup && !self.replication_view.tasks.is_empty() {
+            let mut content = div()
+                .w(px(460.))
+                .px_4()
+                .py_4()
+                .bg(t.bg_surface)
+                .border_1()
+                .border_color(t.border)
+                .rounded_xl()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(
+                    div()
+                        .text_2xl()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child("Replicating library"),
+                )
+                .child(
+                    div()
+                        .text_color(t.text_muted)
+                        .child("Preparing this device from the selected Tape library."),
+                );
+
+            for task in self.render_setup_replication_tasks() {
+                content = content.child(task);
+            }
+
+            if let Some(error) = self.replication_view.last_error.as_ref() {
+                content = content.child(
+                    div()
+                        .text_sm()
+                        .text_color(t.text_error)
+                        .child(error.clone()),
+                );
+            }
+
+            return div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(content)
+                .into_any_element();
+        }
+
         let (title, body, actions) = match self.app_mode {
             TapeMode::Setup => (
                 "Set up a library",

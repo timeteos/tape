@@ -133,6 +133,18 @@ impl ConfigStore {
         let Some(db_path) = input.db_path else {
             return Err(AppError::new("library database path is required"));
         };
+        self.add_existing_library(input.name, db_path).await
+    }
+
+    pub(crate) async fn add_existing_library(
+        &self,
+        name: String,
+        db_path: PathBuf,
+    ) -> AppResult<LibraryInfo> {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return Err(AppError::new("library name is required"));
+        }
 
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
@@ -146,8 +158,8 @@ impl ConfigStore {
         let now = system_time_to_ms(SystemTime::now())?;
         let db_path_text = db_path.to_string_lossy().to_string();
         eprintln!(
-            "[tape-app] creating library record name={} db={}",
-            input.name,
+            "[tape-app] adding library record name={} db={}",
+            name,
             db_path.display()
         );
         self.connection
@@ -157,7 +169,7 @@ impl ConfigStore {
                 VALUES (?1, ?2, ?3, NULL)
                 ON CONFLICT(db_path) DO UPDATE SET name = excluded.name
                 "#,
-                params![input.name.as_str(), db_path_text.as_str(), now],
+                params![name.as_str(), db_path_text.as_str(), now],
             )
             .await?;
 

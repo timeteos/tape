@@ -1,10 +1,10 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tape_core::{DeviceId, NodeId};
-use tape_replication::{DiscoveredPeer, PairingCode, ReplicationManager};
+use tape_replication::{AdvertisedLibrary, DiscoveredPeer, PairingCode, ReplicationManager};
 
 use crate::managers::{DownloadEvent, DownloadJobState, DownloadManager};
-use crate::setup::SetupState;
+use crate::modes::setup::SetupState;
 use crate::{AppError, ProgressViewModel, StatusViewModel, TapeApp};
 
 pub(crate) fn submit_code(
@@ -20,6 +20,7 @@ pub(crate) fn submit_code(
         peer_id,
         code.as_str().len()
     );
+    state.stop_library_discovery_subscription()?;
 
     let downloads = DownloadManager::new(
         app.inner.services.file_transfer.clone(),
@@ -31,6 +32,7 @@ pub(crate) fn submit_code(
     let device_name = app.config().device_name.clone();
 
     app.inner._runtime.spawn(pair_and_download_library(
+        app.clone(),
         state,
         peer,
         code,
@@ -43,6 +45,7 @@ pub(crate) fn submit_code(
 }
 
 async fn pair_and_download_library(
+    app: TapeApp,
     state: SetupState,
     peer: DiscoveredPeer,
     code: PairingCode,
@@ -51,6 +54,7 @@ async fn pair_and_download_library(
     destination: PathBuf,
     downloads: DownloadManager,
 ) {
+    let advertised_library = peer.library.clone();
     state.publish_replication_task("Validating code...", None);
     eprintln!(
         "[tape-app] setup pairing request starting node={} device={} code_len={}",
@@ -60,8 +64,8 @@ async fn pair_and_download_library(
     );
     let manager = match ReplicationManager::with_identity(
         NodeId(format!("node:{device_id}")),
-        DeviceId(device_id),
-        device_name,
+        DeviceId(device_id.clone()),
+        device_name.clone(),
     ) {
         Ok(manager) => manager,
         Err(error) => {
@@ -83,11 +87,12 @@ async fn pair_and_download_library(
             return;
         }
     };
+    let paired_library = paired.library.clone().or(advertised_library);
 
     state.publish_replication_task("Downloading library database...", None);
     let download_state = state.clone();
     match downloads
-        .download_initial_database_with_events(paired, destination.clone(), move |event| {
+        .download_initial_database_with_events(paired.clone(), destination.clone(), move |event| {
             publish_initial_database_download_event(&download_state, event)
         })
         .await
@@ -97,11 +102,91 @@ async fn pair_and_download_library(
                 "[tape-app] setup initial database downloaded path={}",
                 path.display()
             );
-            state.clear_replication_tasks();
+            state.publish_replication_task("Preparing library database...", None);
+            if let Err(error) = reset_download_state(&path).await {
+                publish_setup_error(&state, error.message);
+                return;
+            }
+
+            state.publish_replication_task("Opening library...", None);
+            let library_name = library_name(paired_library_name(&paired_library));
+            let library_info = match app
+                .inner
+                .config_store
+                .add_existing_library(library_name, path)
+                .await
+            {
+                Ok(library_info) => library_info,
+                Err(error) => {
+                    publish_setup_error(&state, error.message);
+                    return;
+                }
+            };
+            let library = match app
+                .inner
+                .config_store
+                .load_db(
+                    library_info,
+                    device_id,
+                    device_name,
+                    app.inner.services.library_storage.clone(),
+                )
+                .await
+            {
+                Ok(library) => library,
+                Err(error) => {
+                    publish_setup_error(&state, error.message);
+                    return;
+                }
+            };
+            state.publish_replication_task("Downloading artwork...", None);
+            let artwork_state = state.clone();
+            if let Err(error) = downloads
+                .download_missing_artworks_with_events(&library, paired, move |event| {
+                    publish_missing_artwork_download_event(&artwork_state, event)
+                })
+                .await
+            {
+                publish_setup_error(&state, error.message);
+                return;
+            }
             state.publish_status(StatusViewModel::default());
+            if let Err(error) = app.enter_app_async(library).await {
+                publish_setup_error(&state, error.message);
+            }
         }
         Err(error) => publish_setup_error(&state, error.message),
     }
+}
+
+async fn reset_download_state(path: &Path) -> Result<(), AppError> {
+    eprintln!(
+        "[tape-app] setup resetting downloaded library local state db={}",
+        path.display()
+    );
+    let database = libsql::Builder::new_local(path.to_path_buf())
+        .build()
+        .await?;
+    let connection = database.connect()?;
+    let reset_blobs = connection.execute("DELETE FROM blob_cache", ()).await?;
+    let reset_peers = connection.execute("DELETE FROM known_peers", ()).await?;
+    let reset_replication = connection
+        .execute("DELETE FROM replication_state", ())
+        .await?;
+    eprintln!(
+        "[tape-app] setup downloaded library local state reset blobs={} known_peers={} replication_states={}",
+        reset_blobs, reset_peers, reset_replication
+    );
+    Ok(())
+}
+
+fn paired_library_name(library: &Option<AdvertisedLibrary>) -> Option<String> {
+    library.as_ref().map(|library| library.name.clone())
+}
+
+fn library_name(name: Option<String>) -> String {
+    name.filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "Tape Library".to_owned())
 }
 
 fn publish_setup_error(state: &SetupState, message: String) {
@@ -142,6 +227,40 @@ fn publish_initial_database_download_event(state: &SetupState, event: DownloadEv
             }
             DownloadJobState::Cancelled => {
                 state.publish_replication_error("Library database download was cancelled");
+            }
+        },
+    }
+}
+
+fn publish_missing_artwork_download_event(state: &SetupState, event: DownloadEvent) {
+    match event {
+        DownloadEvent::Progress { progress, .. } => {
+            state.publish_replication_task("Downloading artwork...", Some(progress));
+        }
+        DownloadEvent::JobChanged(snapshot) => match snapshot.state {
+            DownloadJobState::Pending => {
+                state.publish_replication_task("Waiting to download artwork...", None);
+            }
+            DownloadJobState::Running => {
+                state.publish_replication_task("Downloading artwork...", snapshot.progress);
+            }
+            DownloadJobState::WaitingForConnection => {
+                state.publish_replication_task("Waiting for artwork connection...", None);
+            }
+            DownloadJobState::Completed(blobs) => {
+                state.publish_replication_task(
+                    format!("Downloaded {} artwork files.", blobs.len()),
+                    snapshot.progress.or(Some(ProgressViewModel {
+                        completed: blobs.len() as u64,
+                        total: blobs.len() as u64,
+                    })),
+                );
+            }
+            DownloadJobState::Failed(message) => {
+                state.publish_replication_error(message);
+            }
+            DownloadJobState::Cancelled => {
+                state.publish_replication_error("Artwork download was cancelled");
             }
         },
     }

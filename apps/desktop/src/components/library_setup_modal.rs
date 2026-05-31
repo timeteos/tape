@@ -27,6 +27,7 @@ impl TapeRoot {
             self.dispatch_setup(SetupCommand::StopLibraryDiscovery);
         }
         self.library_setup_modal = None;
+        self.connect_library_peer_id = None;
         self.connect_library_key.clear();
         self.create_library_name.clear();
         self.import_state = ImportState::Idle;
@@ -42,19 +43,30 @@ impl TapeRoot {
     }
 
     pub(crate) fn start_connect_library_scan(&mut self) {
+        self.connect_library_peer_id = None;
         self.connect_library_key.clear();
         self.dispatch_setup(SetupCommand::StartLibraryDiscovery);
     }
 
     pub(crate) fn submit_connect_library_key(&mut self) {
-        let Some(peer) = self.replication_view.peers.first() else {
+        let Some(peer_id) = self.connect_library_peer_id.clone() else {
             self.local_error = Some("Select a library before entering the pairing key.".to_owned());
             return;
         };
+        if self.connect_library_key.len() != 6 {
+            self.local_error =
+                Some("Pairing key must be 6 uppercase alphanumeric characters.".to_owned());
+            return;
+        }
         self.dispatch_setup(SetupCommand::SubmitPairingCode {
-            peer_id: peer.id.clone(),
+            peer_id,
             code: self.connect_library_key.clone(),
         });
+        if self.local_error.is_none() {
+            self.library_setup_modal = None;
+            self.connect_library_peer_id = None;
+            self.connect_library_key.clear();
+        }
     }
 
     pub(crate) fn handle_connect_library_key_down(&mut self, event: &KeyDownEvent) -> bool {
@@ -64,11 +76,14 @@ impl TapeRoot {
                 self.close_library_setup_modal();
                 true
             }
-            "enter" if !self.connect_library_key.is_empty() => {
+            "enter"
+                if self.connect_library_peer_id.is_some()
+                    && !self.connect_library_key.is_empty() =>
+            {
                 self.submit_connect_library_key();
                 true
             }
-            "backspace" => {
+            "backspace" if self.connect_library_peer_id.is_some() => {
                 self.connect_library_key.pop();
                 true
             }
@@ -79,7 +94,7 @@ impl TapeRoot {
                     && !modifiers.platform
                     && !modifiers.function;
 
-                if !allows_text {
+                if !allows_text || self.connect_library_peer_id.is_none() {
                     return false;
                 }
 
@@ -90,7 +105,9 @@ impl TapeRoot {
                 let mut consumed = false;
                 for ch in text.chars() {
                     if ch.is_ascii_alphanumeric() {
-                        self.connect_library_key.push(ch.to_ascii_uppercase());
+                        if self.connect_library_key.len() < 6 {
+                            self.connect_library_key.push(ch.to_ascii_uppercase());
+                        }
                         consumed = true;
                     }
                 }
@@ -537,9 +554,9 @@ impl TapeRoot {
             div()
                 .text_color(t.text_muted)
                 .child(if self.replication_view.is_discovering {
-                    "Looking for a running Tape app. Type the pairing key shown on that device."
+                    "Looking for running Tape libraries on the local network."
                 } else {
-                    "Start discovery, then submit the pairing key shown by the existing library."
+                    "Discovery is stopped."
                 })
                 .into_any_element(),
         ];
@@ -556,31 +573,240 @@ impl TapeRoot {
             ));
         }
 
-        children.push(
-            div()
-                .w_full()
-                .min_h(px(40.))
-                .px_3()
-                .py_2()
-                .bg(t.bg_input)
-                .border_1()
-                .border_color(t.border_input)
-                .rounded_md()
-                .child(if self.connect_library_key.is_empty() {
-                    "PAIRING KEY".to_owned()
-                } else {
-                    format!("{}|", self.connect_library_key)
-                })
-                .into_any_element(),
-        );
+        if self.replication_view.peers.is_empty() {
+            children.push(
+                div()
+                    .w_full()
+                    .min_h(px(52.))
+                    .px_3()
+                    .py_3()
+                    .bg(t.bg_input)
+                    .border_1()
+                    .border_color(t.border)
+                    .rounded_md()
+                    .text_color(t.text_muted)
+                    .child(if self.replication_view.is_discovering {
+                        "No libraries found yet."
+                    } else {
+                        "Start discovery to see available libraries."
+                    })
+                    .into_any_element(),
+            );
+        } else {
+            children.push(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(
+                        self.replication_view
+                            .peers
+                            .iter()
+                            .enumerate()
+                            .map(|(index, peer)| self.render_connect_library_peer(index, peer, cx)),
+                    )
+                    .into_any_element(),
+            );
+        }
 
-        children.push(
-            div()
-                .text_sm()
+        children.extend(self.render_setup_replication_tasks());
+
+        if let Some(error) = self.local_error.as_ref() {
+            children.push(
+                div()
+                    .text_sm()
+                    .text_color(t.text_error)
+                    .child(error.clone())
+                    .into_any_element(),
+            );
+        }
+
+        if let Some(error) = self.replication_view.last_error.as_ref() {
+            children.push(
+                div()
+                    .text_sm()
+                    .text_color(t.text_error)
+                    .child(error.clone())
+                    .into_any_element(),
+            );
+        }
+
+        children
+    }
+
+    fn render_connect_library_peer(
+        &self,
+        index: usize,
+        peer: &tape_app::PeerViewModel,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = theme();
+        let selected = self
+            .connect_library_peer_id
+            .as_ref()
+            .is_some_and(|peer_id| peer_id == &peer.id);
+        let peer_id = peer.id.clone();
+
+        let mut card = div()
+            .id(("connect-library-peer", index))
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px_3()
+            .py_3()
+            .bg(if selected { t.bg_active } else { t.bg_input })
+            .border_1()
+            .border_color(if selected { t.border_input } else { t.border })
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|style| style.bg(theme().bg_muted))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.connect_library_peer_id = Some(peer_id.clone());
+                this.connect_library_key.clear();
+                this.local_error = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(peer.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(t.text_muted)
+                                    .child(peer.id.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(if selected {
+                                t.text_primary
+                            } else {
+                                t.text_muted
+                            })
+                            .child(if selected { "Selected" } else { "Choose" }),
+                    ),
+            );
+
+        if selected {
+            let can_submit = self.connect_library_key.len() == 6;
+            card = card
+                .child(
+                    div()
+                        .w_full()
+                        .min_h(px(40.))
+                        .px_3()
+                        .py_2()
+                        .bg(t.bg_input)
+                        .border_1()
+                        .border_color(t.border_input)
+                        .rounded_md()
+                        .child(if self.connect_library_key.is_empty() {
+                            "PAIRING KEY".to_owned()
+                        } else {
+                            format!("{}|", self.connect_library_key)
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(t.text_muted)
+                                .child("6 uppercase alphanumeric characters."),
+                        )
+                        .child(
+                            div()
+                                .id("submit-connect-library-key")
+                                .px_3()
+                                .py_2()
+                                .bg(if can_submit { t.bg_base } else { t.bg_muted })
+                                .hover(|style| style.bg(theme().bg_muted))
+                                .rounded_md()
+                                .cursor_pointer()
+                                .text_color(if can_submit {
+                                    t.text_primary
+                                } else {
+                                    t.text_muted
+                                })
+                                .child("Connect")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.submit_connect_library_key();
+                                    cx.notify();
+                                })),
+                        ),
+                );
+        }
+
+        card.into_any_element()
+    }
+
+    pub(crate) fn render_setup_replication_tasks(&self) -> Vec<gpui::AnyElement> {
+        let t = theme();
+        let mut children = Vec::new();
+
+        for task in &self.replication_view.tasks {
+            let mut row = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_2()
                 .text_color(t.text_muted)
-                .child("Uppercase alphanumeric. Enter submits.")
-                .into_any_element(),
-        );
+                .child(task.label.clone());
+
+            if let Some(progress) = task.progress {
+                let ratio = if progress.total > 0 {
+                    progress.completed as f32 / progress.total as f32
+                } else {
+                    0.0
+                }
+                .clamp(0.0, 1.0);
+
+                row = row
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(4.))
+                            .rounded(px(2.))
+                            .bg(t.bg_muted)
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(gpui::relative(ratio))
+                                    .rounded(px(2.))
+                                    .bg(t.accent),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(t.text_muted)
+                            .child(format!("{} / {}", progress.completed, progress.total)),
+                    );
+            }
+
+            children.push(row.into_any_element());
+        }
 
         children
     }

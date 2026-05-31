@@ -86,12 +86,6 @@ impl SetupState {
         self.replication.publish(replication);
     }
 
-    pub(crate) fn clear_replication_tasks(&self) {
-        let mut replication = self.replication.current();
-        replication.tasks.clear();
-        self.replication.publish(replication);
-    }
-
     pub(crate) fn publish_replication_error(&self, message: impl Into<String>) {
         let mut replication = self.replication.current();
         replication.tasks.clear();

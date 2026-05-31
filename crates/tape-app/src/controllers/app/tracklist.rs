@@ -1,6 +1,6 @@
 use tape_core::tracklist::TrackListPosition;
 
-use crate::app::AppState;
+use crate::modes::app::AppState;
 use crate::{AppError, StatusViewModel};
 
 pub(crate) fn activate(state: &AppState, _position: TrackListPosition) -> Result<(), AppError> {

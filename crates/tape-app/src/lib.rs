@@ -1,16 +1,14 @@
-mod app;
 mod commands;
 mod controllers;
 mod error;
 mod file_transfer;
 mod library_storage;
 mod managers;
+mod modes;
 mod runtime;
-mod setup;
 mod tape;
 mod view_models;
 
-pub use app::AppView;
 pub use commands::{AppCommand, CatalogFilter, CatalogQuery, SetupCommand};
 pub use error::{AppError, AppResult};
 pub use file_transfer::{
@@ -26,7 +24,8 @@ pub use managers::{
     DownloadManager, Library, LibraryImportSummary, LibraryInfo, PeerSyncSnapshot, SyncEvent,
     SyncJobId, SyncJobState, SyncManager, SyncReason,
 };
+pub use modes::app::AppView;
+pub use modes::setup::SetupView;
 pub use runtime::{CommandSender, CommandView, ViewNode};
-pub use setup::SetupView;
 pub use tape::{AudioBackendFactory, StateView, TapeApp, TapeAppConfig, TapeAppServices, TapeMode};
 pub use view_models::*;

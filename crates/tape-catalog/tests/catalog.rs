@@ -1,4 +1,6 @@
-use tape_catalog::{AddTag, AddTrack, ApplyOutcome, Catalog, CatalogConfig};
+use tape_catalog::{
+    AddTag, AddTrack, ApplyOutcome, BlobCacheEntry, BlobCacheStatus, Catalog, CatalogConfig,
+};
 use tape_core::{
     AlbumGroupQuery, AlbumId, AlbumSort, ArtistId, BlobId, DeviceId, NodeId, OpId, Operation,
     OperationKind, Tag, TagId, TagQuery, TrackFilter, TrackId, TrackQuery, TrackSort,
@@ -406,6 +408,56 @@ async fn duplicate_remote_operation_is_ignored() {
         ApplyOutcome::Duplicate
     );
     assert_eq!(catalog.tags(TagQuery::new()).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn missing_artwork_blob_ids_returns_referenced_artwork_not_present_in_cache() {
+    let catalog = test_catalog().await;
+    catalog
+        .add_track(track(
+            "track-1",
+            "Digital Love",
+            Some("album-1"),
+            Some("Discovery"),
+            3,
+        ))
+        .await
+        .unwrap();
+    catalog
+        .add_track(track(
+            "track-2",
+            "One More Time",
+            Some("album-1"),
+            Some("Discovery"),
+            1,
+        ))
+        .await
+        .unwrap();
+
+    let cover_a = BlobId::from("blob-cover-a");
+    let cover_b = BlobId::from("blob-cover-b");
+    catalog
+        .set_cover_art("track-1", cover_a.clone())
+        .await
+        .unwrap();
+    catalog
+        .set_cover_art("track-2", cover_b.clone())
+        .await
+        .unwrap();
+    catalog
+        .upsert_blob_entry(BlobCacheEntry {
+            blob_id: cover_a.clone(),
+            status: BlobCacheStatus::Present,
+            local_path: Some(std::path::PathBuf::from("/tmp/cover-a.jpg")),
+            size_bytes: Some(12),
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        catalog.missing_artwork_blob_ids().await.unwrap(),
+        vec![cover_b]
+    );
 }
 
 #[tokio::test]

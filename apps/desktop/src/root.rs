@@ -89,6 +89,7 @@ pub(crate) struct TapeRoot {
     pub(crate) download_prompt: Option<DownloadPrompt>,
     pub(crate) new_tag_modal: Option<NewTagContext>,
     pub(crate) new_tag_draft: String,
+    pub(crate) connect_library_peer_id: Option<String>,
     pub(crate) connect_library_key: String,
     pub(crate) create_library_name: String,
     pub(crate) is_filter_panel_open: bool,
@@ -269,6 +270,7 @@ impl TapeRoot {
             download_prompt: None,
             new_tag_modal: None,
             new_tag_draft: String::new(),
+            connect_library_peer_id: None,
             connect_library_key: String::new(),
             create_library_name: String::new(),
             is_filter_panel_open: false,
@@ -362,6 +364,12 @@ impl TapeRoot {
                 }
                 let next_view = replication_updates.borrow().clone();
                 let _ = this.update(cx, |this, cx| {
+                    if let Some(peer_id) = this.connect_library_peer_id.as_ref() {
+                        if !next_view.peers.iter().any(|peer| &peer.id == peer_id) {
+                            this.connect_library_peer_id = None;
+                            this.connect_library_key.clear();
+                        }
+                    }
                     this.replication_view = next_view;
                     this.local_error = None;
                     cx.notify();
@@ -546,6 +554,11 @@ impl TapeRoot {
         ) = initial_views(state);
 
         self.app_mode = app_mode;
+        if app_mode == TapeMode::App {
+            self.library_setup_modal = None;
+            self.connect_library_peer_id = None;
+            self.connect_library_key.clear();
+        }
         self.player_view = player_view;
         self.catalog_view = catalog_view;
         self.tracklist_view = tracklist_view;

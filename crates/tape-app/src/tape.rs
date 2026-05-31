@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{broadcast, mpsc};
 
-use crate::app::AppState;
 use crate::commands::RuntimeCommand;
 use crate::controllers::app::catalog;
 use crate::file_transfer::{
@@ -14,8 +13,9 @@ use crate::file_transfer::{
 use crate::library_storage::{ArtworkThumbnailSpec, LibraryStorageFuture, LibraryStorageService};
 use crate::managers::ConfigStore;
 use crate::managers::{DownloadManager, SyncManager};
+use crate::modes::app::AppState;
+use crate::modes::setup::SetupState;
 use crate::runtime::RuntimeNode;
-use crate::setup::SetupState;
 use crate::{
     AppCommand, AppError, AppView, CommandSender, CommandView, Library, SetupCommand, SetupView,
     ViewNode,
@@ -232,25 +232,26 @@ impl TapeApp {
     }
 
     pub fn enter_app(&self, library: Library) {
+        if let Err(error) = self.inner._runtime.block_on(self.enter_app_async(library)) {
+            self.show_error(error.message);
+        }
+    }
+
+    pub(crate) async fn enter_app_async(&self, library: Library) -> Result<(), AppError> {
         eprintln!(
             "[tape-app] entering app mode library_id={} name={} db={}",
             library.info.id,
             library.info.name,
             library.info.db_path.display()
         );
-        let initial_catalog = self
-            .inner
-            ._runtime
-            .block_on(catalog::catalog_view(&library, catalog::default_query()))
-            .unwrap_or_else(|error| {
-                eprintln!("[tape-app] failed to load initial catalog view: {error}");
-                crate::CatalogViewModel::default()
-            });
+        let initial_catalog = catalog::catalog_view(&library, catalog::default_query()).await?;
         let playback = match create_playback_service(&self.inner.services, &library) {
             Ok(playback) => playback,
             Err(error) => {
-                self.show_error(format!("failed to create playback: {}", error.message));
-                return;
+                return Err(AppError::new(format!(
+                    "failed to create playback: {}",
+                    error.message
+                )));
             }
         };
         self.set_state(TapeState::App(AppState::new_with_catalog(
@@ -263,6 +264,7 @@ impl TapeApp {
             playback,
             initial_catalog,
         )));
+        Ok(())
     }
 
     pub fn enter_setup(&self) {

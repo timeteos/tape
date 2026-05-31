@@ -7,8 +7,8 @@ mod tags;
 mod tracklist;
 
 use crate::AppError;
-use crate::app::AppState;
 use crate::commands::AppCommand;
+use crate::modes::app::AppState;
 use crate::tape::TapeApp;
 
 pub(crate) fn handle(app: &TapeApp, state: AppState, command: AppCommand) -> Result<(), AppError> {

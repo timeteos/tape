@@ -1,4 +1,4 @@
-use crate::setup::SetupState;
+use crate::modes::setup::SetupState;
 use crate::{AppError, CreateLibraryInput, Library, LibraryInfo, StatusViewModel, TapeApp};
 
 pub(crate) fn handle(app: &TapeApp, state: &SetupState, name: String) -> Result<(), AppError> {

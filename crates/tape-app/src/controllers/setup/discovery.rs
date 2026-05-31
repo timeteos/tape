@@ -1,4 +1,4 @@
-use crate::setup::SetupState;
+use crate::modes::setup::SetupState;
 use crate::{AppError, TapeApp};
 
 pub(crate) fn start(app: &TapeApp, state: &SetupState) -> Result<(), AppError> {
