@@ -9,7 +9,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
-use crate::{AdvertisedLibrary, PairedPeer, PairingCode, PairingSession, ReplicationError};
+use crate::{
+    AdvertisedLibrary, PairedPeer, PairingCode, PairingSession, ReplicationError,
+    discovery::types::PAIRING_CODE_LEN,
+};
 
 const PAIRING_CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const DEFAULT_PAIRING_TTL: Duration = Duration::from_secs(5 * 60);
@@ -287,8 +290,8 @@ pub async fn submit_pairing_code(
 
 fn generate_pairing_code() -> String {
     let mut value = rand::random::<u64>();
-    let mut code = String::with_capacity(6);
-    for _ in 0..6 {
+    let mut code = String::with_capacity(PAIRING_CODE_LEN);
+    for _ in 0..PAIRING_CODE_LEN {
         let index = (value as usize) % PAIRING_CODE_ALPHABET.len();
         code.push(PAIRING_CODE_ALPHABET[index] as char);
         value /= PAIRING_CODE_ALPHABET.len() as u64;

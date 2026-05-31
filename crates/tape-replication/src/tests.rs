@@ -8,7 +8,10 @@ use tokio::net::TcpListener;
 
 use crate::discovery::pairing::{PairingIdentity, PairingServer, submit_pairing_code};
 use crate::{DiscoveredPeer, PairingCode};
-use crate::{PairedPeer, ReplicationManager, Replicator, TcpJsonTransport, serve_tcp_listener};
+use crate::{
+    MdnsDiscoveryConfig, PairedPeer, ReplicationManager, ReplicationManagerConfig, Replicator,
+    TcpJsonTransport, serve_tcp_listener,
+};
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -131,6 +134,43 @@ async fn pairing_server_rejects_wrong_code() {
         .unwrap_err();
 
     assert_eq!(error.message, "invalid pairing code");
+}
+
+#[tokio::test]
+async fn replication_manager_submits_pairing_code_without_local_replication_server() {
+    let identity_a = PairingIdentity {
+        node_id: NodeId::from("node-a"),
+        device_id: DeviceId::from("device-a"),
+        device_name: "Device A".to_owned(),
+        replication_port: 4242,
+        library: None,
+    };
+    let server = PairingServer::start(identity_a.clone()).await.unwrap();
+    let peer = DiscoveredPeer {
+        node_id: identity_a.node_id.clone(),
+        device_name: identity_a.device_name.clone(),
+        address: server.address,
+        service: crate::DiscoveredPeerService::Pairing,
+        library: None,
+    };
+    let manager = ReplicationManager::with_config(ReplicationManagerConfig {
+        local_node_id: NodeId::from("node-b"),
+        device_id: DeviceId::from("device-b"),
+        device_name: "Device B".to_owned(),
+        mdns: MdnsDiscoveryConfig {
+            enabled: false,
+            ..MdnsDiscoveryConfig::default()
+        },
+    })
+    .unwrap();
+
+    let paired = manager
+        .submit_pairing_code(peer, server.session.code.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(paired.node_id, NodeId::from("node-a"));
+    assert_eq!(paired.replication_address.port(), 4242);
 }
 
 #[tokio::test]

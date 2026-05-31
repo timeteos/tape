@@ -47,9 +47,14 @@ impl TapeRoot {
     }
 
     pub(crate) fn submit_connect_library_key(&mut self) {
-        self.dispatch_setup(SetupCommand::SubmitPairingCode(
-            self.connect_library_key.clone(),
-        ));
+        let Some(peer) = self.replication_view.peers.first() else {
+            self.local_error = Some("Select a library before entering the pairing key.".to_owned());
+            return;
+        };
+        self.dispatch_setup(SetupCommand::SubmitPairingCode {
+            peer_id: peer.id.clone(),
+            code: self.connect_library_key.clone(),
+        });
     }
 
     pub(crate) fn handle_connect_library_key_down(&mut self, event: &KeyDownEvent) -> bool {

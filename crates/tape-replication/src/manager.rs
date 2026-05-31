@@ -234,7 +234,7 @@ impl ReplicationManager {
         peer: DiscoveredPeer,
         code: PairingCode,
     ) -> Result<PairedPeer, ReplicationError> {
-        pairing::submit_pairing_code(peer, code, self.pairing_identity().await?).await
+        pairing::submit_pairing_code(peer, code, self.client_pairing_identity()).await
     }
 
     pub async fn probe_peer(
@@ -544,6 +544,16 @@ impl ReplicationManager {
             replication_port,
             library: self.inner.advertised_library.lock().await.clone(),
         })
+    }
+
+    fn client_pairing_identity(&self) -> PairingIdentity {
+        PairingIdentity {
+            node_id: self.inner.local_node_id.clone(),
+            device_id: self.inner.device_id.clone(),
+            device_name: self.inner.device_name.clone(),
+            replication_port: 0,
+            library: None,
+        }
     }
 
     async fn advertised_library_for_catalog(

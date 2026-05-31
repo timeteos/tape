@@ -7283,6 +7283,7 @@ dependencies = [
  "tape-app",
  "tape-core",
  "tape-playback",
+ "tape-replication",
  "tokio",
  "turso",
 ]

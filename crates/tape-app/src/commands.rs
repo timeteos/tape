@@ -72,7 +72,7 @@ pub enum SetupCommand {
     CreateLibrary { name: String },
     StartLibraryDiscovery,
     StopLibraryDiscovery,
-    SubmitPairingCode(String),
+    SubmitPairingCode { peer_id: String, code: String },
 }
 
 #[derive(Debug)]

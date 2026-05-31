@@ -122,6 +122,13 @@ impl ConfigStore {
         Library::open(input, device_id, device_name, storage).await
     }
 
+    pub(crate) fn default_library_db_path(&self) -> PathBuf {
+        self.db_path
+            .parent()
+            .map(|parent| parent.join("libraries").join("default").join("catalog.db"))
+            .unwrap_or_else(|| PathBuf::from("libraries/default/catalog.db"))
+    }
+
     pub async fn create(&self, input: CreateLibraryInput) -> AppResult<LibraryInfo> {
         let Some(db_path) = input.db_path else {
             return Err(AppError::new("library database path is required"));

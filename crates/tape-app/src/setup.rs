@@ -2,11 +2,13 @@ use std::sync::{Arc, Mutex};
 
 use crate::runtime::RuntimeNode;
 use crate::{
-    AppError, CommandSender, CommandView, PeerStatus, PeerViewModel, ReplicationViewModel,
-    SetupCommand, StatusViewModel, ViewNode,
+    AppError, CommandSender, CommandView, PeerStatus, PeerViewModel, ReplicationTaskViewModel,
+    ReplicationViewModel, SetupCommand, StatusViewModel, ViewNode,
 };
 use tape_core::{DeviceId, NodeId};
-use tape_replication::{DiscoveredPeer, DiscoveredPeerService, DiscoveryEvent, ReplicationManager};
+use tape_replication::{
+    DiscoveredPeer, DiscoveredPeerService, DiscoveryEvent, PairingCode, ReplicationManager,
+};
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -70,7 +72,30 @@ impl SetupState {
         self.status.publish(status);
     }
 
-    pub(crate) fn publish_replication(&self, replication: ReplicationViewModel) {
+    pub(crate) fn publish_replication_task(
+        &self,
+        label: impl Into<String>,
+        progress: Option<crate::ProgressViewModel>,
+    ) {
+        let mut replication = self.replication.current();
+        replication.tasks = vec![ReplicationTaskViewModel {
+            label: label.into(),
+            progress,
+        }];
+        replication.last_error = None;
+        self.replication.publish(replication);
+    }
+
+    pub(crate) fn clear_replication_tasks(&self) {
+        let mut replication = self.replication.current();
+        replication.tasks.clear();
+        self.replication.publish(replication);
+    }
+
+    pub(crate) fn publish_replication_error(&self, message: impl Into<String>) {
+        let mut replication = self.replication.current();
+        replication.tasks.clear();
+        replication.last_error = Some(message.into());
         self.replication.publish(replication);
     }
 
@@ -133,7 +158,7 @@ impl SetupState {
             subscription.task.abort();
         }
         self.clear_discovered_libraries()?;
-        self.publish_replication(ReplicationViewModel::default());
+        self.replication.publish(ReplicationViewModel::default());
         Ok(())
     }
 
@@ -143,6 +168,20 @@ impl SetupState {
             .map_err(|_| AppError::new("setup discovered libraries are unavailable"))?
             .clear();
         Ok(())
+    }
+
+    pub(crate) fn validated_pairing_code(&self, input: String) -> Result<PairingCode, AppError> {
+        PairingCode::parse(input).map_err(|error| AppError::new(error.message))
+    }
+
+    pub(crate) fn discovered_library(&self, peer_id: &str) -> Result<DiscoveredPeer, AppError> {
+        self.discovered_libraries
+            .lock()
+            .map_err(|_| AppError::new("setup discovered libraries are unavailable"))?
+            .iter()
+            .find(|peer| peer.node_id.0 == peer_id)
+            .cloned()
+            .ok_or_else(|| AppError::new("library is no longer available"))
     }
 
     fn upsert_discovered_library(&self, peer: DiscoveredPeer) -> Result<(), AppError> {
@@ -186,7 +225,7 @@ impl SetupState {
             })
             .unwrap_or_default();
 
-        self.publish_replication(ReplicationViewModel {
+        self.replication.publish(ReplicationViewModel {
             is_discovering,
             peers,
             last_error,
