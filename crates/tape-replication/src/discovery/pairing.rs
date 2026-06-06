@@ -197,6 +197,7 @@ struct PairedLibraryPayload {
     name: String,
     origin_node_id: String,
     created_at_unix_ms: Option<i64>,
+    database_size_bytes: u64,
 }
 
 impl From<&AdvertisedLibrary> for PairedLibraryPayload {
@@ -206,6 +207,7 @@ impl From<&AdvertisedLibrary> for PairedLibraryPayload {
             name: value.name.clone(),
             origin_node_id: value.origin_node_id.0.clone(),
             created_at_unix_ms: value.created_at_unix_ms,
+            database_size_bytes: value.database_size_bytes,
         }
     }
 }
@@ -217,6 +219,7 @@ impl From<PairedLibraryPayload> for AdvertisedLibrary {
             name: value.name,
             origin_node_id: NodeId(value.origin_node_id),
             created_at_unix_ms: value.created_at_unix_ms,
+            database_size_bytes: value.database_size_bytes,
         }
     }
 }

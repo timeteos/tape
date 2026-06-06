@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use tape_core::{DeviceId, NodeId};
 use tape_replication::{AdvertisedLibrary, DiscoveredPeer, PairingCode, ReplicationManager};
@@ -23,10 +23,10 @@ pub(crate) fn submit_code(
     state.stop_library_discovery_subscription()?;
 
     let downloads = DownloadManager::new(
+        app.inner.config_store.clone(),
         app.inner.services.file_transfer.clone(),
         app.inner.services.library_storage.clone(),
     );
-    let destination = app.inner.config_store.default_library_db_path();
     let state = state.clone();
     let device_id = app.config().device_id.clone();
     let device_name = app.config().device_name.clone();
@@ -38,7 +38,6 @@ pub(crate) fn submit_code(
         code,
         device_id,
         device_name,
-        destination,
         downloads,
     ));
     Ok(())
@@ -51,7 +50,6 @@ async fn pair_and_download_library(
     code: PairingCode,
     device_id: String,
     device_name: String,
-    destination: PathBuf,
     downloads: DownloadManager,
 ) {
     let advertised_library = peer.library.clone();
@@ -92,7 +90,7 @@ async fn pair_and_download_library(
     state.publish_replication_task("Downloading library database...", None);
     let download_state = state.clone();
     match downloads
-        .download_initial_database_with_events(paired.clone(), destination.clone(), move |event| {
+        .download_initial_database_with_events(paired.clone(), move |event| {
             publish_initial_database_download_event(&download_state, event)
         })
         .await
@@ -168,7 +166,15 @@ async fn reset_download_state(path: &Path) -> Result<(), AppError> {
         .build()
         .await?;
     let connection = database.connect()?;
-    let reset_blobs = connection.execute("DELETE FROM blob_cache", ()).await?;
+    let reset_blobs = connection
+        .execute(
+            r#"
+            UPDATE blob_cache
+            SET status = 'missing', local_path = NULL
+            "#,
+            (),
+        )
+        .await?;
     let reset_peers = connection.execute("DELETE FROM known_peers", ()).await?;
     let reset_replication = connection
         .execute("DELETE FROM replication_state", ())
@@ -213,7 +219,7 @@ fn publish_initial_database_download_event(state: &SetupState, event: DownloadEv
             DownloadJobState::WaitingForConnection => {
                 state.publish_replication_task("Waiting for library connection...", None);
             }
-            DownloadJobState::Completed(_) => {
+            DownloadJobState::Completed => {
                 state.publish_replication_task(
                     "Library database downloaded.",
                     snapshot.progress.or(Some(ProgressViewModel {
@@ -247,12 +253,12 @@ fn publish_missing_artwork_download_event(state: &SetupState, event: DownloadEve
             DownloadJobState::WaitingForConnection => {
                 state.publish_replication_task("Waiting for artwork connection...", None);
             }
-            DownloadJobState::Completed(blobs) => {
+            DownloadJobState::Completed => {
                 state.publish_replication_task(
-                    format!("Downloaded {} artwork files.", blobs.len()),
+                    format!("Downloaded {} artwork files.", snapshot.downloaded_items),
                     snapshot.progress.or(Some(ProgressViewModel {
-                        completed: blobs.len() as u64,
-                        total: blobs.len() as u64,
+                        completed: snapshot.completed_items,
+                        total: snapshot.total_items,
                     })),
                 );
             }

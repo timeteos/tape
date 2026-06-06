@@ -158,7 +158,7 @@ impl Library {
                     .as_ref()
                     .is_none_or(|track| track.cover_art.as_ref() != Some(&artwork.blob_id))
                 {
-                    cover_art_to_set.push((track_id, artwork.blob_id));
+                    cover_art_to_set.push((track_id, artwork.blob_id, artwork.size_bytes));
                 }
             }
 
@@ -341,7 +341,7 @@ impl Library {
 
     async fn set_cover_art(
         &self,
-        entries: Vec<(TrackId, BlobId)>,
+        entries: Vec<(TrackId, BlobId, u64)>,
     ) -> AppResult<tape_catalog::ApplySummary> {
         if entries.is_empty() {
             return Ok(tape_catalog::ApplySummary::default());

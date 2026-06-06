@@ -46,11 +46,18 @@ pub struct PullOperationsResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FetchBlob {
     pub blob_id: tape_core::BlobId,
+    pub size_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FetchTrackArtwork {
     pub track_id: tape_core::TrackId,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchDatabase {
+    pub size_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,7 +75,7 @@ pub enum ReplicationRequest {
     PullOperations(PullOperations),
     FetchBlob(FetchBlob),
     FetchTrackArtwork(FetchTrackArtwork),
-    FetchDatabase,
+    FetchDatabase(FetchDatabase),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

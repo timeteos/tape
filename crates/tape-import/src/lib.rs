@@ -69,7 +69,7 @@ pub struct ArtworkImportCandidate {
     pub blob_id: BlobId,
     pub source: ArtworkSource,
     pub file_extension: Option<String>,
-    pub size_bytes: Option<u64>,
+    pub size_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -275,6 +275,7 @@ fn inspect_audio_file(path: &Path) -> Result<InspectedAudioFile, ImportError> {
         track: TrackRegistration {
             track_id: TrackId(format!("track:{blob_hex}")),
             blob_id: blob_id.clone(),
+            blob_size_bytes: size_bytes,
             title,
             album_id: album_id.map(AlbumId),
             album_title,
@@ -347,7 +348,7 @@ fn artwork_candidate_from_picture(
             .and_then(MimeType::ext)
             .or_else(|| image_extension_from_bytes(data))
             .map(str::to_owned),
-        size_bytes: Some(data.len() as u64),
+        size_bytes: data.len() as u64,
     })
 }
 
@@ -388,7 +389,7 @@ fn sidecar_artwork_candidate(
             .extension()
             .and_then(|extension| extension.to_str())
             .map(|extension| extension.to_ascii_lowercase()),
-        size_bytes: Some(bytes.len() as u64),
+        size_bytes: bytes.len() as u64,
     }))
 }
 

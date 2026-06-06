@@ -19,9 +19,9 @@ use tape_core::{BlobId, NodeId, Tag, TagId, TagQuery, Track, TrackFilter, TrackI
 pub use catalog::{Catalog, CatalogOperationEvent};
 pub use error::CatalogError;
 pub use types::{
-    AddTag, AddTrack, ApplyOutcome, ApplySummary, BlobCacheEntry, BlobCacheStatus, CatalogConfig,
-    CatalogTrackRow, ImportSummary, KnownDevice, KnownPeer, LibraryInfo, LocalDeviceInfo,
-    PeerReplicationState, TagUsage,
+    AddTag, AddTrack, ApplyOutcome, ApplySummary, BlobCacheEntry, BlobCacheStatus, BlobMetadata,
+    CatalogConfig, CatalogTrackRow, ImportSummary, KnownDevice, KnownPeer, LibraryInfo,
+    LocalDeviceInfo, PeerReplicationState, TagUsage,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

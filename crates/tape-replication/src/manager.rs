@@ -59,6 +59,7 @@ struct ReplicationManagerInner {
 
 struct ReplicationServerState {
     port: u16,
+    catalog: Arc<Catalog>,
     _advertisement: MdnsAdvertisement,
 }
 
@@ -139,6 +140,7 @@ impl ReplicationManager {
         if !self.inner.mdns.is_enabled() {
             *self.inner.replication_server.lock().await = Some(ReplicationServerState {
                 port: 0,
+                catalog: catalog.clone(),
                 _advertisement: self.inner.mdns.advertise_replication(
                     &PairingIdentity {
                         node_id: self.inner.local_node_id.clone(),
@@ -196,6 +198,7 @@ impl ReplicationManager {
 
         *self.inner.replication_server.lock().await = Some(ReplicationServerState {
             port: bound.port,
+            catalog,
             _advertisement: advertisement,
         });
 
@@ -208,6 +211,20 @@ impl ReplicationManager {
 
     pub async fn start_pairing_server(&self) -> Result<PairingSession, ReplicationError> {
         self.stop_pairing_server().await;
+        let catalog = self
+            .inner
+            .replication_server
+            .lock()
+            .await
+            .as_ref()
+            .map(|server| server.catalog.clone())
+            .ok_or_else(|| {
+                ReplicationError::new(
+                    "replication server must be started before pairing can be advertised",
+                )
+            })?;
+        self.advertised_library_for_catalog(catalog.as_ref())
+            .await?;
         let identity = self.pairing_identity().await?;
         let server = PairingServer::start(identity.clone()).await?;
         let advertisement = self
@@ -303,8 +320,20 @@ impl ReplicationManager {
             "[tape-replication] fetching database from peer {} at {}",
             peer.node_id.0, peer.replication_address
         );
+        let size_bytes = peer
+            .library
+            .as_ref()
+            .map(|library| library.database_size_bytes)
+            .ok_or_else(|| {
+                ReplicationError::new(format!(
+                    "peer {} did not advertise a database size",
+                    peer.node_id.0
+                ))
+            })?;
         let mut transport = TcpJsonTransport::connect(peer.replication_address).await?;
-        transport.fetch_database(destination, on_progress).await
+        transport
+            .fetch_database(destination, size_bytes, on_progress)
+            .await
     }
 
     pub async fn download_blobs(
@@ -352,9 +381,18 @@ impl ReplicationManager {
                 continue;
             }
 
+            let size_bytes = catalog
+                .blob_metadata(blob_id)
+                .await
+                .map_err(catalog_error)?
+                .ok_or_else(|| {
+                    ReplicationError::new(format!("blob {} has no size metadata", blob_id.0))
+                })?
+                .size_bytes;
             match transport
                 .fetch_blob(FetchBlob {
                     blob_id: blob_id.clone(),
+                    size_bytes,
                 })
                 .await
             {
@@ -419,33 +457,44 @@ impl ReplicationManager {
         let mut missing_remote_blobs = 0;
 
         for track_id in &track_ids {
-            if let Some(track) = catalog.track(track_id).await.map_err(catalog_error)? {
-                if let Some(blob_id) = track.cover_art.as_ref() {
-                    if catalog
-                        .blob_entry(blob_id)
-                        .await
-                        .map_err(catalog_error)?
-                        .is_some_and(|entry| {
-                            entry.status == BlobCacheStatus::Present
-                                && entry.local_path.as_ref().is_some_and(|path| path.exists())
-                        })
-                    {
-                        already_present_tracks += 1;
-                        continue;
-                    }
-                }
+            let Some(track) = catalog.track(track_id).await.map_err(catalog_error)? else {
+                missing_remote_blobs += 1;
+                continue;
+            };
+            let (Some(blob_id), Some(size_bytes)) =
+                (track.cover_art.as_ref(), track.cover_art_size_bytes)
+            else {
+                missing_remote_blobs += 1;
+                continue;
+            };
+            if catalog
+                .blob_entry(blob_id)
+                .await
+                .map_err(catalog_error)?
+                .is_some_and(|entry| {
+                    entry.status == BlobCacheStatus::Present
+                        && entry.local_path.as_ref().is_some_and(|path| path.exists())
+                })
+            {
+                already_present_tracks += 1;
+                continue;
             }
 
             match transport
                 .fetch_track_artwork(FetchTrackArtwork {
                     track_id: track_id.clone(),
+                    size_bytes,
                 })
                 .await
             {
                 Ok(payload) => {
                     write_downloaded_blob(catalog, &payload, blob_root).await?;
                     catalog
-                        .set_cover_art(track_id.clone(), payload.blob_id.clone())
+                        .set_cover_art(
+                            track_id.clone(),
+                            payload.blob_id.clone(),
+                            payload.size_bytes,
+                        )
                         .await
                         .map_err(catalog_error)?;
                     downloaded_tracks += 1;
@@ -561,11 +610,13 @@ impl ReplicationManager {
         catalog: &Catalog,
     ) -> Result<Option<AdvertisedLibrary>, ReplicationError> {
         let library_info = catalog.library_info().await.map_err(catalog_error)?;
+        let database_size_bytes = catalog.database_size_bytes().await.map_err(catalog_error)?;
         let advertised = AdvertisedLibrary {
             library_id: library_info.library_id,
             name: library_info.library_name,
             origin_node_id: library_info.main_node_id,
             created_at_unix_ms: Some(library_info.created_at_ms),
+            database_size_bytes,
         };
         *self.inner.advertised_library.lock().await = Some(advertised.clone());
         Ok(Some(advertised))

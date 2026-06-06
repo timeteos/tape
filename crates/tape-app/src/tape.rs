@@ -2,13 +2,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use tokio::runtime::{Builder, Runtime};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{mpsc, watch};
 
 use crate::commands::RuntimeCommand;
 use crate::controllers::app::catalog;
 use crate::file_transfer::{
-    FileTransferEvent, FileTransferEventStream, FileTransferFuture, FileTransferId,
-    FileTransferRequest, FileTransferService, FileTransferSnapshot,
+    FileTransferEvent, FileTransferFuture, FileTransferId, FileTransferRequests,
+    FileTransferService, FileTransferState, TransferWatch,
 };
 use crate::library_storage::{ArtworkThumbnailSpec, LibraryStorageFuture, LibraryStorageService};
 use crate::managers::ConfigStore;
@@ -125,6 +125,11 @@ impl TapeApp {
         let config_store = runtime
             .block_on(ConfigStore::open(config.db_path.clone()))
             .map_err(|error| AppError::new(format!("failed to open config store: {error}")))?;
+        runtime
+            .block_on(config_store.reconcile_file_transfers(services.file_transfer.as_ref()))
+            .map_err(|error| {
+                AppError::new(format!("failed to reconcile file transfers: {error}"))
+            })?;
 
         let active_library = runtime
             .block_on(config_store.active_library())
@@ -157,6 +162,7 @@ impl TapeApp {
             TapeState::App(AppState::new_with_catalog(
                 library,
                 DownloadManager::new(
+                    config_store.clone(),
                     services.file_transfer.clone(),
                     services.library_storage.clone(),
                 ),
@@ -257,6 +263,7 @@ impl TapeApp {
         self.set_state(TapeState::App(AppState::new_with_catalog(
             library,
             DownloadManager::new(
+                self.inner.config_store.clone(),
                 self.inner.services.file_transfer.clone(),
                 self.inner.services.library_storage.clone(),
             ),
@@ -360,15 +367,25 @@ fn create_playback_service(
 struct UnavailableFileTransferService;
 
 impl FileTransferService for UnavailableFileTransferService {
-    fn subscribe(&self) -> FileTransferEventStream {
-        let (_tx, rx) = broadcast::channel::<FileTransferEvent>(1);
-        rx
+    fn subscribe<'a>(
+        &'a self,
+        transfer_id: &'a FileTransferId,
+    ) -> FileTransferFuture<'a, Result<TransferWatch, AppError>> {
+        Box::pin(async move {
+            let (_tx, rx) = watch::channel(FileTransferEvent {
+                state: FileTransferState::Failed,
+                transfer_id: transfer_id.clone(),
+                source: None,
+                last_error: Some("file transfer service is not configured for this app".to_owned()),
+            });
+            Ok(rx)
+        })
     }
 
     fn enqueue<'a>(
         &'a self,
-        _request: FileTransferRequest,
-    ) -> FileTransferFuture<'a, Result<FileTransferId, AppError>> {
+        _request: FileTransferRequests,
+    ) -> FileTransferFuture<'a, Result<(), AppError>> {
         Box::pin(async move {
             Err(AppError::new(
                 "file transfer service is not configured for this app",
@@ -384,10 +401,8 @@ impl FileTransferService for UnavailableFileTransferService {
         })
     }
 
-    fn snapshot<'a>(
-        &'a self,
-    ) -> FileTransferFuture<'a, Result<Vec<FileTransferSnapshot>, AppError>> {
-        Box::pin(async move { Ok(Vec::new()) })
+    fn reconcile<'a>(&'a self) -> FileTransferFuture<'a, Result<(), AppError>> {
+        Box::pin(async move { Ok(()) })
     }
 }
 

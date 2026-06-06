@@ -72,6 +72,7 @@ pub trait ConnectionService: Send + Sync {
         &'a self,
         peer: PairedPeer,
         destination: PathBuf,
+        size_bytes: u64,
         progress: ProgressSink,
     ) -> ReplicationFuture<'a, Result<u64, ReplicationError>>;
 
@@ -79,6 +80,7 @@ pub trait ConnectionService: Send + Sync {
         &'a self,
         peer: PairedPeer,
         blob_id: BlobId,
+        size_bytes: u64,
         blob_root: PathBuf,
         progress: ProgressSink,
     ) -> ReplicationFuture<'a, Result<BlobPayload, ReplicationError>>;
@@ -87,6 +89,7 @@ pub trait ConnectionService: Send + Sync {
         &'a self,
         peer: PairedPeer,
         track_id: TrackId,
+        size_bytes: u64,
         blob_root: PathBuf,
         progress: ProgressSink,
     ) -> ReplicationFuture<'a, Result<BlobPayload, ReplicationError>>;
@@ -499,6 +502,7 @@ impl ConnectionService for RustConnectionService {
         &'a self,
         peer: PairedPeer,
         destination: PathBuf,
+        size_bytes: u64,
         progress: ProgressSink,
     ) -> ReplicationFuture<'a, Result<u64, ReplicationError>> {
         Box::pin(async move {
@@ -509,7 +513,7 @@ impl ConnectionService for RustConnectionService {
                 let mut transport = Self::connect_transport(&peer, REQUEST_TIMEOUT).await?;
                 tokio::time::timeout(TRANSFER_TIMEOUT, async {
                     transport
-                        .fetch_database(&destination, move |received, total| {
+                        .fetch_database(&destination, size_bytes, move |received, total| {
                             progress(ConnectionProgress {
                                 received_bytes: Some(received),
                                 total_bytes: Some(total),
@@ -541,6 +545,7 @@ impl ConnectionService for RustConnectionService {
         &'a self,
         peer: PairedPeer,
         blob_id: BlobId,
+        size_bytes: u64,
         _blob_root: PathBuf,
         progress: ProgressSink,
     ) -> ReplicationFuture<'a, Result<BlobPayload, ReplicationError>> {
@@ -552,7 +557,10 @@ impl ConnectionService for RustConnectionService {
                 let mut transport = Self::connect_transport(&peer, REQUEST_TIMEOUT).await?;
                 tokio::time::timeout(
                     TRANSFER_TIMEOUT,
-                    transport.fetch_blob(FetchBlob { blob_id }),
+                    transport.fetch_blob(FetchBlob {
+                        blob_id,
+                        size_bytes,
+                    }),
                 )
                 .await
                 .map_err(|_| ReplicationError::new("blob download request timed out"))?
@@ -582,6 +590,7 @@ impl ConnectionService for RustConnectionService {
         &'a self,
         peer: PairedPeer,
         track_id: TrackId,
+        size_bytes: u64,
         _blob_root: PathBuf,
         progress: ProgressSink,
     ) -> ReplicationFuture<'a, Result<BlobPayload, ReplicationError>> {
@@ -593,7 +602,10 @@ impl ConnectionService for RustConnectionService {
                 let mut transport = Self::connect_transport(&peer, REQUEST_TIMEOUT).await?;
                 tokio::time::timeout(
                     TRANSFER_TIMEOUT,
-                    transport.fetch_track_artwork(FetchTrackArtwork { track_id }),
+                    transport.fetch_track_artwork(FetchTrackArtwork {
+                        track_id,
+                        size_bytes,
+                    }),
                 )
                 .await
                 .map_err(|_| ReplicationError::new("artwork download request timed out"))?

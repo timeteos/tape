@@ -22,6 +22,7 @@ const TXT_LIBRARY_ID: &str = "library_id";
 const TXT_LIBRARY_NAME: &str = "library_name";
 const TXT_LIBRARY_ORIGIN_NODE_ID: &str = "library_origin_node_id";
 const TXT_LIBRARY_CREATED_AT_UNIX_MS: &str = "library_created_at_unix_ms";
+const TXT_LIBRARY_DATABASE_SIZE_BYTES: &str = "library_database_size_bytes";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MdnsDiscoveryConfig {
@@ -153,6 +154,7 @@ impl MdnsDiscovery {
             (TXT_PAIRING, "1"),
         ];
         let created_at_unix_ms;
+        let database_size_bytes;
         if let Some(library) = &identity.library {
             properties.push((TXT_LIBRARY_ID, library.library_id.as_str()));
             properties.push((TXT_LIBRARY_NAME, library.name.as_str()));
@@ -164,6 +166,11 @@ impl MdnsDiscovery {
                 created_at_unix_ms = created_at.to_string();
                 properties.push((TXT_LIBRARY_CREATED_AT_UNIX_MS, created_at_unix_ms.as_str()));
             }
+            database_size_bytes = library.database_size_bytes.to_string();
+            properties.push((
+                TXT_LIBRARY_DATABASE_SIZE_BYTES,
+                database_size_bytes.as_str(),
+            ));
         }
         let service_info = ServiceInfo::new(
             &self.config.service_type,
@@ -206,6 +213,7 @@ impl MdnsDiscovery {
             (TXT_REPLICATION, "1"),
         ];
         let created_at_unix_ms;
+        let database_size_bytes;
         if let Some(library) = &identity.library {
             properties.push((TXT_LIBRARY_ID, library.library_id.as_str()));
             properties.push((TXT_LIBRARY_NAME, library.name.as_str()));
@@ -217,6 +225,11 @@ impl MdnsDiscovery {
                 created_at_unix_ms = created_at.to_string();
                 properties.push((TXT_LIBRARY_CREATED_AT_UNIX_MS, created_at_unix_ms.as_str()));
             }
+            database_size_bytes = library.database_size_bytes.to_string();
+            properties.push((
+                TXT_LIBRARY_DATABASE_SIZE_BYTES,
+                database_size_bytes.as_str(),
+            ));
         }
         let service_info = ServiceInfo::new(
             &self.config.service_type,
@@ -289,12 +302,17 @@ fn advertised_library_from_service(
     let created_at_unix_ms = service
         .get_property_val_str(TXT_LIBRARY_CREATED_AT_UNIX_MS)
         .and_then(|value| value.parse::<i64>().ok());
+    let database_size_bytes = service
+        .get_property_val_str(TXT_LIBRARY_DATABASE_SIZE_BYTES)?
+        .parse::<u64>()
+        .ok()?;
 
     Some(AdvertisedLibrary {
         library_id,
         name,
         origin_node_id,
         created_at_unix_ms,
+        database_size_bytes,
     })
 }
 

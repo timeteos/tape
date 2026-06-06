@@ -674,6 +674,7 @@ mod tests {
             &'a self,
             _peer: PairedPeer,
             _destination: PathBuf,
+            _size_bytes: u64,
             _progress: ProgressSink,
         ) -> ReplicationFuture<'a, Result<u64, ReplicationError>> {
             Box::pin(async move { Err(ReplicationError::new("not implemented")) })
@@ -683,6 +684,7 @@ mod tests {
             &'a self,
             _peer: PairedPeer,
             _blob_id: tape_core::BlobId,
+            _size_bytes: u64,
             _blob_root: PathBuf,
             _progress: ProgressSink,
         ) -> ReplicationFuture<'a, Result<BlobPayload, ReplicationError>> {
@@ -693,6 +695,7 @@ mod tests {
             &'a self,
             _peer: PairedPeer,
             _track_id: tape_core::TrackId,
+            _size_bytes: u64,
             _blob_root: PathBuf,
             _progress: ProgressSink,
         ) -> ReplicationFuture<'a, Result<BlobPayload, ReplicationError>> {

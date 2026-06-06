@@ -108,7 +108,7 @@ impl RustBlobTransferService {
                     blob_id: track.blob_id,
                     status: BlobCacheStatus::Downloading,
                     local_path: None,
-                    size_bytes: None,
+                    size_bytes: Some(track.blob_size_bytes),
                 })
                 .await?;
         }

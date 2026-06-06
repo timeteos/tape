@@ -23,8 +23,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tape_catalog::{ApplyOutcome, BlobCacheEntry, BlobCacheStatus, Catalog, PeerReplicationState};
 use tape_core::{BlobId, NodeId, OpId, TagId, TrackId, TrackSource, VersionVector};
 pub use tape_protocol::{
-    BlobPayload, FetchBlob, FetchTrackArtwork, HelloRequest, PeerHello, PullOperations,
-    PullOperationsResponse, PushOperations, PushOperationsAck,
+    BlobPayload, FetchBlob, FetchDatabase, FetchTrackArtwork, HelloRequest, PeerHello,
+    PullOperations, PullOperationsResponse, PushOperations, PushOperationsAck,
 };
 use tape_protocol::{ReplicationRequest, ReplicationResponse};
 
@@ -328,7 +328,7 @@ where
                     blob_id: track.blob_id.clone(),
                     status: BlobCacheStatus::Downloading,
                     local_path: None,
-                    size_bytes: None,
+                    size_bytes: Some(track.blob_size_bytes),
                 })
                 .await
                 .map_err(catalog_error)?;
@@ -337,6 +337,7 @@ where
                 .transport
                 .fetch_blob(FetchBlob {
                     blob_id: track.blob_id.clone(),
+                    size_bytes: track.blob_size_bytes,
                 })
                 .await
             {
@@ -351,7 +352,7 @@ where
                             blob_id: track.blob_id.clone(),
                             status: BlobCacheStatus::Missing,
                             local_path: None,
-                            size_bytes: None,
+                            size_bytes: Some(track.blob_size_bytes),
                         })
                         .await
                         .map_err(catalog_error)?;
@@ -362,7 +363,7 @@ where
                             blob_id: track.blob_id.clone(),
                             status: BlobCacheStatus::Missing,
                             local_path: None,
-                            size_bytes: None,
+                            size_bytes: Some(track.blob_size_bytes),
                         })
                         .await
                         .map_err(catalog_error)?;
@@ -407,9 +408,10 @@ impl TcpJsonTransport {
     pub async fn fetch_database(
         &mut self,
         destination: &std::path::Path,
+        size_bytes: u64,
         on_progress: impl Fn(u64, u64),
     ) -> Result<u64, ReplicationError> {
-        let request = ReplicationRequest::FetchDatabase;
+        let request = ReplicationRequest::FetchDatabase(FetchDatabase { size_bytes });
         let encoded = serde_json::to_string(&request)
             .map_err(|error| ReplicationError::new(format!("serde error: {error}")))?;
         eprintln!("[tape-replication] raw outgoing database request: {encoded}");
@@ -446,6 +448,11 @@ impl TcpJsonTransport {
                 )));
             }
         };
+        if total_bytes != size_bytes {
+            return Err(ReplicationError::new(format!(
+                "database size mismatch: requested {size_bytes} bytes, peer returned {total_bytes}"
+            )));
+        }
 
         if let Some(parent) = destination.parent() {
             tokio::fs::create_dir_all(parent).await.map_err(io_error)?;
@@ -491,7 +498,10 @@ impl TcpJsonTransport {
     ) -> Result<ReplicationResponse, ReplicationError> {
         let encoded = serde_json::to_string(&request)
             .map_err(|error| ReplicationError::new(format!("serde error: {error}")))?;
-        eprintln!("[tape-replication] raw outgoing replication request: {encoded}");
+        eprintln!(
+            "[tape-replication] raw outgoing replication request at_unix_ms={}: {encoded}",
+            unix_time_ms()
+        );
         self.writer
             .write_all(encoded.as_bytes())
             .await
@@ -560,11 +570,15 @@ impl ReplicationTransport for TcpJsonTransport {
     }
 
     async fn fetch_blob(&mut self, request: FetchBlob) -> Result<BlobPayload, ReplicationError> {
+        let expected_size_bytes = request.size_bytes;
         match self
             .send_request(ReplicationRequest::FetchBlob(request))
             .await?
         {
-            ReplicationResponse::Blob(response) => Ok(response),
+            ReplicationResponse::Blob(response) => {
+                verify_payload_size("blob", expected_size_bytes, response.size_bytes)?;
+                Ok(response)
+            }
             ReplicationResponse::Error { message } => Err(ReplicationError::new(message)),
             other => Err(ReplicationError::new(format!(
                 "unexpected blob response: {other:?}"
@@ -576,11 +590,15 @@ impl ReplicationTransport for TcpJsonTransport {
         &mut self,
         request: FetchTrackArtwork,
     ) -> Result<BlobPayload, ReplicationError> {
+        let expected_size_bytes = request.size_bytes;
         match self
             .send_request(ReplicationRequest::FetchTrackArtwork(request))
             .await?
         {
-            ReplicationResponse::Blob(response) => Ok(response),
+            ReplicationResponse::Blob(response) => {
+                verify_payload_size("track artwork", expected_size_bytes, response.size_bytes)?;
+                Ok(response)
+            }
             ReplicationResponse::Error { message } => Err(ReplicationError::new(message)),
             other => Err(ReplicationError::new(format!(
                 "unexpected track artwork response: {other:?}"
@@ -625,9 +643,16 @@ impl TcpReplicationService {
             }
 
             let response = match serde_json::from_str::<ReplicationRequest>(line.trim_end()) {
-                Ok(ReplicationRequest::FetchDatabase) => {
-                    self.write_database_snapshot(&mut write_half).await?;
-                    return Ok(());
+                Ok(ReplicationRequest::FetchDatabase(request)) => {
+                    match self
+                        .write_database_snapshot(&mut write_half, request.size_bytes)
+                        .await
+                    {
+                        Ok(()) => return Ok(()),
+                        Err(error) => ReplicationResponse::Error {
+                            message: error.message,
+                        },
+                    }
                 }
                 Ok(request) => self.handle_request(request).await,
                 Err(error) => ReplicationResponse::Error {
@@ -649,6 +674,7 @@ impl TcpReplicationService {
     async fn write_database_snapshot(
         &self,
         write_half: &mut OwnedWriteHalf,
+        expected_size_bytes: u64,
     ) -> Result<(), ReplicationError> {
         let db_path = self.catalog.db_path().to_owned();
         let snapshot_path = transfer_snapshot_path(&db_path)?;
@@ -664,6 +690,13 @@ impl TcpReplicationService {
                 return Err(error);
             }
         };
+        if snapshot.size_bytes != expected_size_bytes {
+            let _ = tokio::fs::remove_file(&snapshot.path).await;
+            return Err(ReplicationError::new(format!(
+                "database size changed: requested {expected_size_bytes} bytes, snapshot has {}",
+                snapshot.size_bytes
+            )));
+        }
         let response = ReplicationResponse::DatabaseHeader {
             size_bytes: snapshot.size_bytes,
         };
@@ -773,13 +806,15 @@ impl TcpReplicationService {
             }
             ReplicationRequest::FetchBlob(request) => {
                 let payload = read_blob_payload(&self.catalog, &request.blob_id).await?;
+                verify_payload_size("blob", request.size_bytes, payload.size_bytes)?;
                 Ok(ReplicationResponse::Blob(payload))
             }
             ReplicationRequest::FetchTrackArtwork(request) => {
                 let payload = read_track_artwork_payload(&self.catalog, &request.track_id).await?;
+                verify_payload_size("track artwork", request.size_bytes, payload.size_bytes)?;
                 Ok(ReplicationResponse::Blob(payload))
             }
-            ReplicationRequest::FetchDatabase => Err(ReplicationError::new(
+            ReplicationRequest::FetchDatabase(_) => Err(ReplicationError::new(
                 "database fetch must be handled by the streaming path",
             )),
         }
@@ -805,6 +840,20 @@ impl TcpReplicationService {
         )
         .await
     }
+}
+
+fn verify_payload_size(
+    kind: &str,
+    expected_size_bytes: u64,
+    actual_size_bytes: u64,
+) -> Result<(), ReplicationError> {
+    if actual_size_bytes == expected_size_bytes {
+        return Ok(());
+    }
+
+    Err(ReplicationError::new(format!(
+        "{kind} size mismatch: requested {expected_size_bytes} bytes, payload has {actual_size_bytes}"
+    )))
 }
 
 fn transfer_snapshot_path(db_path: &Path) -> Result<std::path::PathBuf, ReplicationError> {
@@ -855,7 +904,19 @@ async fn read_blob_payload(
     let bytes = std::fs::read(&local_path).map_err(|error| {
         ReplicationError::new(format!("failed to read blob {}: {error}", blob_id.0))
     })?;
-    let size_bytes = entry.size_bytes.unwrap_or(bytes.len() as u64);
+    let metadata = catalog
+        .blob_metadata(blob_id)
+        .await
+        .map_err(catalog_error)?
+        .ok_or_else(|| ReplicationError::new(format!("blob {} has no size metadata", blob_id.0)))?;
+    if bytes.len() as u64 != metadata.size_bytes {
+        return Err(ReplicationError::new(format!(
+            "blob {} size mismatch: catalog has {} bytes, file has {}",
+            blob_id.0,
+            metadata.size_bytes,
+            bytes.len()
+        )));
+    }
     let file_extension = local_path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -863,7 +924,7 @@ async fn read_blob_payload(
 
     Ok(BlobPayload {
         blob_id: blob_id.clone(),
-        size_bytes,
+        size_bytes: metadata.size_bytes,
         file_extension,
         base64_data: base64::engine::general_purpose::STANDARD.encode(bytes),
     })

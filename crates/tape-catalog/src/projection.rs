@@ -29,6 +29,7 @@ pub(crate) async fn apply_projection(
             .await?;
         }
         OperationKind::RegisterTrack { track } => {
+            upsert_blob_metadata(tx, &track.blob_id, track.blob_size_bytes).await?;
             upsert_artist_from_track(tx, track, timestamp_ms).await?;
             upsert_album_from_track(tx, track, timestamp_ms).await?;
             let (source_kind, source_payload) = source_to_row(&track.source)?;
@@ -152,7 +153,12 @@ pub(crate) async fn apply_projection(
                 .await?;
             }
         }
-        OperationKind::SetCoverArt { track_id, blob_id } => {
+        OperationKind::SetCoverArt {
+            track_id,
+            blob_id,
+            size_bytes,
+        } => {
+            upsert_blob_metadata(tx, blob_id, *size_bytes).await?;
             tx.execute(
                 "UPDATE tracks SET cover_art_blob_id = ?1, updated_at_ms = ?2 WHERE id = ?3",
                 params![blob_id.0.as_str(), timestamp_ms, track_id.0.as_str()],
@@ -160,6 +166,23 @@ pub(crate) async fn apply_projection(
             .await?;
         }
     }
+    Ok(())
+}
+
+async fn upsert_blob_metadata(
+    tx: &Transaction,
+    blob_id: &tape_core::BlobId,
+    size_bytes: u64,
+) -> Result<(), CatalogError> {
+    tx.execute(
+        r#"
+        INSERT INTO blob_metadata (blob_id, size_bytes)
+        VALUES (?1, ?2)
+        ON CONFLICT(blob_id) DO UPDATE SET size_bytes = excluded.size_bytes
+        "#,
+        params![blob_id.0.as_str(), size_bytes as i64],
+    )
+    .await?;
     Ok(())
 }
 

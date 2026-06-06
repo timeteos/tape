@@ -3,15 +3,27 @@ use std::path::PathBuf;
 use std::pin::Pin;
 
 use tape_core::{BlobId, PeerId};
-use tokio::sync::broadcast;
+use tokio::sync::watch;
 
 use crate::AppResult;
 
 pub type FileTransferFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-pub type FileTransferEventStream = broadcast::Receiver<FileTransferEvent>;
+pub type TransferWatch = watch::Receiver<FileTransferEvent>;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileTransferId(pub String);
+
+impl FileTransferId {
+    pub fn new() -> Self {
+        Self(uuid::Uuid::new_v4().to_string())
+    }
+}
+
+impl Default for FileTransferId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileTransferPeer {
@@ -20,34 +32,41 @@ pub struct FileTransferPeer {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileTransferKind {
-    InitialDatabase,
-    Blob,
+pub enum FileTransferDataType {
+    Database,
+    Audio,
     Artwork,
-    MetadataSync,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileTransferSource {
+    Database,
+    Blob(BlobId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileTransferRequest {
-    pub idempotency_key: Option<String>,
-    pub peer: FileTransferPeer,
-    pub kind: FileTransferKind,
-    pub payload: FileTransferPayload,
+    pub source: FileTransferSource,
+    pub size_bytes: u64,
     pub output_path: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FileTransferPayload {
-    FetchDatabase,
-    FetchBlob { blob_id: BlobId },
-    FetchArtwork { blob_id: BlobId },
-    ExchangeBytes { request_path: PathBuf },
+pub struct FileTransferRequests {
+    pub transfer_id: FileTransferId,
+    pub peer: FileTransferPeer,
+    pub data_type: FileTransferDataType,
+    pub total_size_bytes: u64,
+    pub file_requests: Vec<FileTransferRequest>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileTransferState {
     Pending,
-    Running,
+    Running {
+        received_bytes: u64,
+        total_bytes: u64,
+    },
     WaitingForConnection,
     Completed,
     Failed,
@@ -55,36 +74,25 @@ pub enum FileTransferState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileTransferSnapshot {
-    pub id: FileTransferId,
-    pub kind: FileTransferKind,
-    pub peer_id: PeerId,
+pub struct FileTransferEvent {
     pub state: FileTransferState,
-    pub received_bytes: Option<u64>,
-    pub total_bytes: Option<u64>,
-    pub output_path: Option<PathBuf>,
+    pub transfer_id: FileTransferId,
+    pub source: Option<FileTransferSource>,
     pub last_error: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FileTransferEvent {
-    Changed(FileTransferSnapshot),
-    Progress {
-        id: FileTransferId,
-        received_bytes: u64,
-        total_bytes: Option<u64>,
-    },
-}
-
 pub trait FileTransferService: Send + Sync {
-    fn subscribe(&self) -> FileTransferEventStream;
+    fn subscribe<'a>(
+        &'a self,
+        transfer_id: &'a FileTransferId,
+    ) -> FileTransferFuture<'a, AppResult<TransferWatch>>;
 
     fn enqueue<'a>(
         &'a self,
-        request: FileTransferRequest,
-    ) -> FileTransferFuture<'a, AppResult<FileTransferId>>;
+        request: FileTransferRequests,
+    ) -> FileTransferFuture<'a, AppResult<()>>;
 
-    fn cancel<'a>(&'a self, id: FileTransferId) -> FileTransferFuture<'a, AppResult<()>>;
+    fn cancel<'a>(&'a self, transfer_id: FileTransferId) -> FileTransferFuture<'a, AppResult<()>>;
 
-    fn snapshot<'a>(&'a self) -> FileTransferFuture<'a, AppResult<Vec<FileTransferSnapshot>>>;
+    fn reconcile<'a>(&'a self) -> FileTransferFuture<'a, AppResult<()>>;
 }

@@ -12,6 +12,7 @@ pub struct AdvertisedLibrary {
     pub name: String,
     pub origin_node_id: NodeId,
     pub created_at_unix_ms: Option<i64>,
+    pub database_size_bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

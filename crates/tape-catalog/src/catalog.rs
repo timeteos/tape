@@ -15,8 +15,8 @@ use crate::operation_log::{
 use crate::projection::apply_projection;
 use crate::read_models::{attach_track_tags, read_tracks};
 use crate::types::{
-    AddTag, AddTrack, ApplyOutcome, ApplySummary, BlobCacheEntry, BlobCacheStatus, CatalogConfig,
-    CatalogTrackRow, KnownDevice, KnownPeer, LibraryInfo, LocalDeviceInfo, TagUsage,
+    AddTag, AddTrack, ApplyOutcome, ApplySummary, BlobCacheEntry, BlobCacheStatus, BlobMetadata,
+    CatalogConfig, CatalogTrackRow, KnownDevice, KnownPeer, LibraryInfo, LocalDeviceInfo, TagUsage,
 };
 use crate::util::{append_limit_offset, create_parent_dir, i64_to_u32, now_ms, option_id};
 use crate::{CatalogError, CatalogFuture, CatalogService, migration, query_sql};
@@ -160,6 +160,24 @@ impl Catalog {
             path: destination.to_owned(),
             size_bytes: metadata.len(),
         })
+    }
+
+    pub async fn database_size_bytes(&self) -> Result<u64, CatalogError> {
+        let _guard = self.inner.mutation_lock.lock().await;
+        let mut checkpoint_rows = self
+            .inner
+            .connection
+            .query("PRAGMA wal_checkpoint(TRUNCATE)", ())
+            .await?;
+        while checkpoint_rows.next().await?.is_some() {}
+        std::fs::metadata(&self.inner.db_path)
+            .map(|metadata| metadata.len())
+            .map_err(|error| {
+                CatalogError::Database(format!(
+                    "failed to stat catalog database {}: {error}",
+                    self.inner.db_path.display()
+                ))
+            })
     }
 
     pub async fn library_info(&self) -> Result<LibraryInfo, CatalogError> {
@@ -316,20 +334,22 @@ impl Catalog {
             tracks.push(CatalogTrackRow {
                 track_id: TrackId(row.get(0)?),
                 blob_id: option_id(row.get::<Option<String>>(1)?),
-                title: row.get(2)?,
-                artist_id: option_id(row.get::<Option<String>>(3)?),
-                artist_name: row.get(4)?,
-                album_id: option_id(row.get::<Option<String>>(5)?),
-                album_title: row.get(6)?,
-                artwork_blob_id: option_id(row.get::<Option<String>>(7)?),
-                artwork_path: row.get::<Option<String>>(8)?.map(PathBuf::from),
+                blob_size_bytes: row.get::<Option<i64>>(2)?.map(|value| value as u64),
+                title: row.get(3)?,
+                artist_id: option_id(row.get::<Option<String>>(4)?),
+                artist_name: row.get(5)?,
+                album_id: option_id(row.get::<Option<String>>(6)?),
+                album_title: row.get(7)?,
+                artwork_blob_id: option_id(row.get::<Option<String>>(8)?),
+                artwork_size_bytes: row.get::<Option<i64>>(9)?.map(|value| value as u64),
+                artwork_path: row.get::<Option<String>>(10)?.map(PathBuf::from),
                 duration_seconds: row
-                    .get::<Option<i64>>(9)?
+                    .get::<Option<i64>>(11)?
                     .map(|value| i64_to_u32(value, "duration"))
                     .transpose()?,
-                local_path: row.get::<Option<String>>(10)?.map(PathBuf::from),
+                local_path: row.get::<Option<String>>(12)?.map(PathBuf::from),
                 blob_status: row
-                    .get::<Option<String>>(11)?
+                    .get::<Option<String>>(13)?
                     .map(blob_status_from_text)
                     .transpose()?,
             });
@@ -357,12 +377,21 @@ impl Catalog {
     }
 
     pub async fn missing_artwork_blob_ids(&self) -> Result<Vec<BlobId>, CatalogError> {
+        Ok(self
+            .missing_artwork_blobs()
+            .await?
+            .into_iter()
+            .map(|blob| blob.blob_id)
+            .collect())
+    }
+
+    pub async fn missing_artwork_blobs(&self) -> Result<Vec<BlobMetadata>, CatalogError> {
         let mut rows = self
             .inner
             .connection
             .query(
                 r#"
-                SELECT DISTINCT referenced_artwork.blob_id
+                SELECT referenced_artwork.blob_id, blob_metadata.size_bytes
                 FROM (
                     SELECT cover_art_blob_id AS blob_id
                     FROM tracks
@@ -378,6 +407,8 @@ impl Catalog {
                     ON blob_cache.blob_id = referenced_artwork.blob_id
                     AND blob_cache.status = 'present'
                     AND blob_cache.local_path IS NOT NULL
+                LEFT JOIN blob_metadata
+                    ON blob_metadata.blob_id = referenced_artwork.blob_id
                 WHERE blob_cache.blob_id IS NULL
                 ORDER BY referenced_artwork.blob_id ASC
                 "#,
@@ -385,11 +416,46 @@ impl Catalog {
             )
             .await?;
 
-        let mut blob_ids = Vec::new();
+        let mut blobs = Vec::new();
         while let Some(row) = rows.next().await? {
-            blob_ids.push(BlobId(row.get::<String>(0)?));
+            let blob_id = BlobId(row.get::<String>(0)?);
+            let size_bytes = row.get::<Option<i64>>(1)?.ok_or_else(|| {
+                CatalogError::Database(format!(
+                    "missing replicated size metadata for blob {}",
+                    blob_id.0
+                ))
+            })?;
+            blobs.push(BlobMetadata {
+                blob_id,
+                size_bytes: u64::try_from(size_bytes).map_err(|_| {
+                    CatalogError::Database("blob size metadata is negative".to_owned())
+                })?,
+            });
         }
-        Ok(blob_ids)
+        Ok(blobs)
+    }
+
+    pub async fn blob_metadata(
+        &self,
+        blob_id: &BlobId,
+    ) -> Result<Option<BlobMetadata>, CatalogError> {
+        let mut rows = self
+            .inner
+            .connection
+            .query(
+                "SELECT size_bytes FROM blob_metadata WHERE blob_id = ?1 LIMIT 1",
+                params![blob_id.0.as_str()],
+            )
+            .await?;
+        let Some(row) = rows.next().await? else {
+            return Ok(None);
+        };
+        let size_bytes: i64 = row.get(0)?;
+        Ok(Some(BlobMetadata {
+            blob_id: blob_id.clone(),
+            size_bytes: u64::try_from(size_bytes)
+                .map_err(|_| CatalogError::Database("blob size metadata is negative".to_owned()))?,
+        }))
     }
 
     pub async fn search_tracks(&self, query: &str) -> Result<Vec<Track>, CatalogError> {
@@ -680,22 +746,30 @@ impl Catalog {
         &self,
         track_id: impl Into<TrackId>,
         blob_id: impl Into<tape_core::BlobId>,
+        size_bytes: u64,
     ) -> Result<ApplyOutcome, CatalogError> {
         self.apply_local(OperationKind::SetCoverArt {
             track_id: track_id.into(),
             blob_id: blob_id.into(),
+            size_bytes,
         })
         .await
     }
 
     pub async fn set_cover_arts(
         &self,
-        entries: Vec<(TrackId, BlobId)>,
+        entries: Vec<(TrackId, BlobId, u64)>,
     ) -> Result<ApplySummary, CatalogError> {
         self.apply_local_batch(
             entries
                 .into_iter()
-                .map(|(track_id, blob_id)| OperationKind::SetCoverArt { track_id, blob_id })
+                .map(
+                    |(track_id, blob_id, size_bytes)| OperationKind::SetCoverArt {
+                        track_id,
+                        blob_id,
+                        size_bytes,
+                    },
+                )
                 .collect(),
         )
         .await
@@ -1028,6 +1102,18 @@ impl Catalog {
             )
             .await
             .map_err(|error| CatalogError::Database(format!("copy tracks failed: {error}")))?;
+
+            tx.execute(
+                r#"
+                INSERT OR REPLACE INTO blob_metadata (blob_id, size_bytes)
+                SELECT blob_id, size_bytes FROM incoming_catalog.blob_metadata
+                "#,
+                (),
+            )
+            .await
+            .map_err(|error| {
+                CatalogError::Database(format!("copy blob metadata failed: {error}"))
+            })?;
 
             tx.execute(
                 r#"

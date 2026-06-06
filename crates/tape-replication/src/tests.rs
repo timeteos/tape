@@ -9,8 +9,8 @@ use tokio::net::TcpListener;
 use crate::discovery::pairing::{PairingIdentity, PairingServer, submit_pairing_code};
 use crate::{DiscoveredPeer, PairingCode};
 use crate::{
-    MdnsDiscoveryConfig, PairedPeer, ReplicationManager, ReplicationManagerConfig, Replicator,
-    TcpJsonTransport, serve_tcp_listener,
+    FetchBlob, MdnsDiscoveryConfig, PairedPeer, ReplicationManager, ReplicationManagerConfig,
+    ReplicationTransport, Replicator, TcpJsonTransport, serve_tcp_listener,
 };
 
 fn workspace_root() -> PathBuf {
@@ -45,6 +45,82 @@ async fn has_blob(catalog: &Catalog, blob_id: &tape_core::BlobId) -> bool {
         .is_some_and(|entry| entry.status == tape_catalog::BlobCacheStatus::Present)
 }
 
+#[tokio::test]
+async fn database_fetch_rejects_a_stale_expected_size() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let catalog = test_catalog("database-size-server").await;
+            let size_bytes = catalog.database_size_bytes().await.unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server =
+                tokio::task::spawn_local(serve_tcp_listener(listener, catalog, "server-node"));
+            let destination = tempdir().unwrap().path().join("catalog.db");
+
+            let error = TcpJsonTransport::connect(address)
+                .await
+                .unwrap()
+                .fetch_database(&destination, size_bytes + 1, |_, _| {})
+                .await
+                .unwrap_err();
+
+            assert!(error.message.contains("database size changed"));
+            assert!(!destination.exists());
+            server.abort();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn blob_fetch_rejects_an_incorrect_expected_size() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let catalog = test_catalog("blob-size-server").await;
+            let blob_file = tempdir().unwrap();
+            let blob_path = blob_file.path().join("blob.bin");
+            std::fs::write(&blob_path, b"blob").unwrap();
+            catalog
+                .register_track(TrackRegistration::minimal(
+                    "track",
+                    "blob",
+                    4,
+                    "Track",
+                    "artist",
+                    "Artist",
+                    TrackSource::Missing,
+                ))
+                .await
+                .unwrap();
+            catalog
+                .upsert_blob_entry(BlobCacheEntry {
+                    blob_id: "blob".into(),
+                    status: BlobCacheStatus::Present,
+                    local_path: Some(blob_path),
+                    size_bytes: Some(4),
+                })
+                .await
+                .unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server =
+                tokio::task::spawn_local(serve_tcp_listener(listener, catalog, "server-node"));
+
+            let error = TcpJsonTransport::connect(address)
+                .await
+                .unwrap()
+                .fetch_blob(FetchBlob {
+                    blob_id: "blob".into(),
+                    size_bytes: 5,
+                })
+                .await
+                .unwrap_err();
+
+            assert!(error.message.contains("blob size mismatch"));
+            server.abort();
+        })
+        .await;
+}
+
 async fn import_path(catalog: &Catalog, path: impl AsRef<std::path::Path>) {
     let plan = tape_import::scan_path(path).unwrap();
     for candidate in plan.tracks {
@@ -73,6 +149,7 @@ async fn pairing_server_accepts_matching_code() {
             name: "Library A".to_owned(),
             origin_node_id: NodeId::from("node-a"),
             created_at_unix_ms: Some(42),
+            database_size_bytes: 1024,
         }),
     };
     let identity_b = PairingIdentity {
@@ -143,7 +220,13 @@ async fn replication_manager_submits_pairing_code_without_local_replication_serv
         device_id: DeviceId::from("device-a"),
         device_name: "Device A".to_owned(),
         replication_port: 4242,
-        library: None,
+        library: Some(crate::AdvertisedLibrary {
+            library_id: "library-a".to_owned(),
+            name: "Library A".to_owned(),
+            origin_node_id: NodeId::from("node-a"),
+            created_at_unix_ms: Some(42),
+            database_size_bytes: 1024,
+        }),
     };
     let server = PairingServer::start(identity_a.clone()).await.unwrap();
     let peer = DiscoveredPeer {
@@ -171,6 +254,7 @@ async fn replication_manager_submits_pairing_code_without_local_replication_serv
 
     assert_eq!(paired.node_id, NodeId::from("node-a"));
     assert_eq!(paired.replication_address.port(), 4242);
+    assert_eq!(paired.library.unwrap().database_size_bytes, 1024);
 }
 
 #[tokio::test]
@@ -181,6 +265,7 @@ async fn replication_manager_sync_metadata_transfers_operations() {
         .register_track(TrackRegistration::minimal(
             "track-a",
             "blob-a",
+            1,
             "Track A",
             "artist-a",
             "Artist A",
@@ -218,6 +303,15 @@ async fn replication_manager_sync_metadata_transfers_operations() {
     assert_eq!(summary.peer_node_id, NodeId::from("node-b"));
     assert_eq!(summary.pushed_operations, 1);
     assert_eq!(catalog_b.list_tracks().await.unwrap().len(), 1);
+    assert_eq!(
+        catalog_b
+            .blob_metadata(&tape_core::BlobId::from("blob-a"))
+            .await
+            .unwrap()
+            .unwrap()
+            .size_bytes,
+        1
+    );
 }
 
 #[tokio::test]
@@ -253,6 +347,7 @@ async fn sync_once_transfers_tracks_to_the_peer() {
                 .register_track(TrackRegistration::minimal(
                     "track-a",
                     "blob-a",
+                    1,
                     "Track A",
                     "artist-a",
                     "Artist A",
@@ -300,6 +395,7 @@ async fn sync_once_is_bidirectional() {
                 .register_track(TrackRegistration::minimal(
                     "track-a",
                     "blob-a",
+                    1,
                     "Track A",
                     "artist-a",
                     "Artist A",
@@ -311,6 +407,7 @@ async fn sync_once_is_bidirectional() {
                 .register_track(TrackRegistration::minimal(
                     "track-b",
                     "blob-b",
+                    1,
                     "Track B",
                     "artist-b",
                     "Artist B",

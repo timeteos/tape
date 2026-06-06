@@ -209,6 +209,7 @@ pub struct Tag {
 pub struct TrackRegistration {
     pub track_id: TrackId,
     pub blob_id: BlobId,
+    pub blob_size_bytes: u64,
     pub title: String,
     pub album_id: Option<AlbumId>,
     pub album_title: Option<String>,
@@ -225,6 +226,7 @@ impl TrackRegistration {
     pub fn minimal(
         track_id: impl Into<TrackId>,
         blob_id: impl Into<BlobId>,
+        blob_size_bytes: u64,
         title: impl Into<String>,
         artist_id: impl Into<ArtistId>,
         artist_name: impl Into<String>,
@@ -233,6 +235,7 @@ impl TrackRegistration {
         Self {
             track_id: track_id.into(),
             blob_id: blob_id.into(),
+            blob_size_bytes,
             title: title.into(),
             album_id: None,
             album_title: None,
@@ -267,6 +270,7 @@ pub enum TrackSource {
 pub struct Track {
     pub id: TrackId,
     pub blob_id: BlobId,
+    pub blob_size_bytes: u64,
     pub title: String,
     pub album_id: Option<AlbumId>,
     pub album_title: Option<String>,
@@ -279,6 +283,7 @@ pub struct Track {
     pub tags: Vec<TagId>,
     pub source: TrackSource,
     pub cover_art: Option<BlobId>,
+    pub cover_art_size_bytes: Option<u64>,
     pub listen_count: u64,
     pub listening_seconds: u64,
 }
@@ -357,6 +362,7 @@ impl ObservedTagSet {
 pub struct TrackRecord {
     pub id: TrackId,
     pub blob_id: BlobId,
+    pub blob_size_bytes: u64,
     pub title: String,
     pub album_id: Option<AlbumId>,
     pub album_title: Option<String>,
@@ -368,6 +374,7 @@ pub struct TrackRecord {
     pub duration_seconds: Option<u32>,
     pub source: TrackSource,
     pub cover_art: Option<BlobId>,
+    pub cover_art_size_bytes: Option<u64>,
     pub tags: ObservedTagSet,
     pub listening_stats: TrackListeningStats,
 }
@@ -377,6 +384,7 @@ impl TrackRecord {
         Track {
             id: self.id,
             blob_id: self.blob_id,
+            blob_size_bytes: self.blob_size_bytes,
             title: self.title,
             album_id: self.album_id,
             album_title: self.album_title,
@@ -389,6 +397,7 @@ impl TrackRecord {
             tags: self.tags.live_tags(),
             source: self.source,
             cover_art: self.cover_art,
+            cover_art_size_bytes: self.cover_art_size_bytes,
             listen_count: self.listening_stats.listen_count.total(),
             listening_seconds: self.listening_stats.listening_seconds.total(),
         }
@@ -427,6 +436,7 @@ impl CatalogState {
                     TrackRecord {
                         id: track.track_id.clone(),
                         blob_id: track.blob_id.clone(),
+                        blob_size_bytes: track.blob_size_bytes,
                         title: track.title.clone(),
                         album_id: track.album_id.clone(),
                         album_title: track.album_title.clone(),
@@ -438,6 +448,7 @@ impl CatalogState {
                         duration_seconds: track.duration_seconds,
                         source: track.source.clone(),
                         cover_art: None,
+                        cover_art_size_bytes: None,
                         tags: ObservedTagSet::default(),
                         listening_stats: TrackListeningStats::default(),
                     },
@@ -493,8 +504,14 @@ impl CatalogState {
                     self.require_track(track_id)?.title = new_title.clone();
                 }
             }
-            OperationKind::SetCoverArt { track_id, blob_id } => {
-                self.require_track(track_id)?.cover_art = Some(blob_id.clone());
+            OperationKind::SetCoverArt {
+                track_id,
+                blob_id,
+                size_bytes,
+            } => {
+                let track = self.require_track(track_id)?;
+                track.cover_art = Some(blob_id.clone());
+                track.cover_art_size_bytes = Some(*size_bytes);
             }
         }
 
@@ -583,6 +600,7 @@ pub enum OperationKind {
     SetCoverArt {
         track_id: TrackId,
         blob_id: BlobId,
+        size_bytes: u64,
     },
 }
 
@@ -668,6 +686,7 @@ mod tests {
                 track: TrackRegistration::minimal(
                     "track-1",
                     "blob-1",
+                    1,
                     "Track",
                     "artist-1",
                     "Artist 1",

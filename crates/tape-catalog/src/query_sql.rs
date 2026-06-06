@@ -14,14 +14,17 @@ pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
     let where_sql = builder.track_filter(&query.filter, "tracks")?;
     let mut sql = String::from(
         r#"
-        SELECT tracks.id, tracks.blob_id, tracks.file_path, tracks.title, tracks.artist_id,
+        SELECT tracks.id, tracks.blob_id, audio_metadata.size_bytes, tracks.file_path, tracks.title, tracks.artist_id,
                tracks.artist_name, tracks.album_id, tracks.album_title, tracks.track_number,
                tracks.disc_number, tracks.duration_seconds, tracks.release_year,
-               tracks.cover_art_blob_id, tracks.source_kind, tracks.source_payload,
+               tracks.cover_art_blob_id, artwork_metadata.size_bytes, tracks.source_kind, tracks.source_payload,
                tracks.listen_count, tracks.listening_seconds
         FROM tracks
         LEFT JOIN albums ON albums.id = tracks.album_id
         LEFT JOIN artists ON artists.id = tracks.artist_id
+        LEFT JOIN blob_metadata audio_metadata ON audio_metadata.blob_id = tracks.blob_id
+        LEFT JOIN blob_metadata artwork_metadata
+            ON artwork_metadata.blob_id = COALESCE(tracks.cover_art_blob_id, albums.cover_art_blob_id)
         "#,
     );
 
@@ -47,12 +50,14 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
         SELECT
             tracks.id,
             tracks.blob_id,
+            audio_metadata.size_bytes,
             tracks.title,
             artists.id,
             COALESCE(artists.name, tracks.artist_name, ''),
             albums.id,
             COALESCE(albums.title, tracks.album_title),
             COALESCE(tracks.cover_art_blob_id, albums.cover_art_blob_id),
+            artwork_metadata.size_bytes,
             CASE
                 WHEN artwork_cache.status = 'present' THEN artwork_cache.local_path
                 ELSE NULL
@@ -64,8 +69,11 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
         LEFT JOIN albums ON albums.id = tracks.album_id
         LEFT JOIN artists ON artists.id = tracks.artist_id
         LEFT JOIN blob_cache audio_cache ON audio_cache.blob_id = tracks.blob_id
+        LEFT JOIN blob_metadata audio_metadata ON audio_metadata.blob_id = tracks.blob_id
         LEFT JOIN blob_cache artwork_cache
             ON artwork_cache.blob_id = COALESCE(tracks.cover_art_blob_id, albums.cover_art_blob_id)
+        LEFT JOIN blob_metadata artwork_metadata
+            ON artwork_metadata.blob_id = COALESCE(tracks.cover_art_blob_id, albums.cover_art_blob_id)
         "#,
     );
 

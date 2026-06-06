@@ -1,8 +1,11 @@
-use libsql::Connection;
+use std::collections::BTreeMap;
+
+use libsql::{Connection, params};
+use serde_json::{Map, Number, Value};
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 1;
+pub const CATALOG_SCHEMA_VERSION: i64 = 2;
 
 pub async fn migrate(connection: &Connection) -> Result<(), CatalogError> {
     reject_legacy_store_schema(connection).await?;
@@ -129,6 +132,16 @@ pub async fn migrate(connection: &Connection) -> Result<(), CatalogError> {
                 updated_at_ms INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS blob_metadata (
+                blob_id TEXT PRIMARY KEY,
+                size_bytes INTEGER NOT NULL
+            );
+
+            INSERT OR IGNORE INTO blob_metadata (blob_id, size_bytes)
+            SELECT blob_id, size_bytes
+            FROM blob_cache
+            WHERE size_bytes IS NOT NULL;
+
             CREATE TABLE IF NOT EXISTS replication_state (
                 peer_node_id TEXT PRIMARY KEY,
                 payload TEXT NOT NULL
@@ -148,6 +161,8 @@ pub async fn migrate(connection: &Connection) -> Result<(), CatalogError> {
         )
         .await?;
 
+    migrate_operation_blob_sizes(connection).await?;
+
     connection
         .execute(
             "UPDATE schema_meta SET value = ?1 WHERE key = 'catalog_schema_version'",
@@ -156,6 +171,121 @@ pub async fn migrate(connection: &Connection) -> Result<(), CatalogError> {
         .await?;
 
     Ok(())
+}
+
+async fn migrate_operation_blob_sizes(connection: &Connection) -> Result<(), CatalogError> {
+    let mut sizes = BTreeMap::<String, u64>::new();
+    let mut metadata_rows = connection
+        .query("SELECT blob_id, size_bytes FROM blob_metadata", ())
+        .await?;
+    while let Some(row) = metadata_rows.next().await? {
+        let blob_id: String = row.get(0)?;
+        let size_bytes: i64 = row.get(1)?;
+        let size_bytes = u64::try_from(size_bytes).map_err(|_| {
+            CatalogError::Migration(format!(
+                "blob {blob_id} has an invalid negative size in catalog metadata"
+            ))
+        })?;
+        sizes.insert(blob_id, size_bytes);
+    }
+
+    let mut operation_rows = connection
+        .query(
+            "SELECT device_id, sequence, payload FROM operations ORDER BY device_id, sequence",
+            (),
+        )
+        .await?;
+    let mut operations = Vec::new();
+    while let Some(row) = operation_rows.next().await? {
+        operations.push((
+            row.get::<String>(0)?,
+            row.get::<i64>(1)?,
+            row.get::<String>(2)?,
+        ));
+    }
+
+    for (device_id, sequence, payload) in operations {
+        let mut value: Value = serde_json::from_str(&payload).map_err(|error| {
+            CatalogError::Migration(format!(
+                "operation {device_id}:{sequence} contains invalid JSON: {error}"
+            ))
+        })?;
+        let Some(kind) = value.get_mut("kind").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let mut changed = false;
+
+        if let Some(fields) = kind
+            .get_mut("RegisterTrack")
+            .and_then(Value::as_object_mut)
+            .and_then(|register| register.get_mut("track"))
+            .and_then(Value::as_object_mut)
+        {
+            changed |= backfill_operation_size(
+                fields,
+                "blob_id",
+                "blob_size_bytes",
+                &sizes,
+                &device_id,
+                sequence,
+            )?;
+        }
+
+        if let Some(fields) = kind.get_mut("SetCoverArt").and_then(Value::as_object_mut) {
+            changed |= backfill_operation_size(
+                fields,
+                "blob_id",
+                "size_bytes",
+                &sizes,
+                &device_id,
+                sequence,
+            )?;
+        }
+
+        if changed {
+            let payload = serde_json::to_string(&value)?;
+            connection
+                .execute(
+                    "UPDATE operations SET payload = ?3 WHERE device_id = ?1 AND sequence = ?2",
+                    params![device_id, sequence, payload],
+                )
+                .await?;
+        }
+    }
+
+    Ok(())
+}
+
+fn backfill_operation_size(
+    fields: &mut Map<String, Value>,
+    blob_id_field: &str,
+    size_field: &str,
+    sizes: &BTreeMap<String, u64>,
+    device_id: &str,
+    sequence: i64,
+) -> Result<bool, CatalogError> {
+    if fields.contains_key(size_field) {
+        return Ok(false);
+    }
+
+    let blob_id = fields
+        .get(blob_id_field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            CatalogError::Migration(format!(
+                "operation {device_id}:{sequence} is missing {blob_id_field}"
+            ))
+        })?;
+    let size_bytes = sizes.get(blob_id).copied().ok_or_else(|| {
+        CatalogError::Migration(format!(
+            "operation {device_id}:{sequence} references blob {blob_id}, but its exact size is unavailable; re-import or re-pair this library"
+        ))
+    })?;
+    fields.insert(
+        size_field.to_owned(),
+        Value::Number(Number::from(size_bytes)),
+    );
+    Ok(true)
 }
 
 async fn reject_legacy_store_schema(connection: &Connection) -> Result<(), CatalogError> {

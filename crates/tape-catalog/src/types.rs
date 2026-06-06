@@ -37,12 +37,14 @@ pub struct LocalDeviceInfo {
 pub struct CatalogTrackRow {
     pub track_id: TrackId,
     pub blob_id: Option<BlobId>,
+    pub blob_size_bytes: Option<u64>,
     pub title: String,
     pub artist_id: Option<ArtistId>,
     pub artist_name: String,
     pub album_id: Option<AlbumId>,
     pub album_title: Option<String>,
     pub artwork_blob_id: Option<BlobId>,
+    pub artwork_size_bytes: Option<u64>,
     pub artwork_path: Option<PathBuf>,
     pub duration_seconds: Option<u32>,
     pub local_path: Option<PathBuf>,
@@ -96,6 +98,7 @@ pub struct ImportSummary {
 pub struct AddTrack {
     pub track_id: TrackId,
     pub blob_id: BlobId,
+    pub blob_size_bytes: u64,
     pub title: String,
     pub album_id: Option<AlbumId>,
     pub album_title: Option<String>,
@@ -113,6 +116,7 @@ impl From<TrackRegistration> for AddTrack {
         Self {
             track_id: track.track_id,
             blob_id: track.blob_id,
+            blob_size_bytes: track.blob_size_bytes,
             title: track.title,
             album_id: track.album_id,
             album_title: track.album_title,
@@ -132,6 +136,7 @@ impl From<AddTrack> for TrackRegistration {
         Self {
             track_id: track.track_id,
             blob_id: track.blob_id,
+            blob_size_bytes: track.blob_size_bytes,
             title: track.title,
             album_id: track.album_id,
             album_title: track.album_title,
@@ -144,6 +149,12 @@ impl From<AddTrack> for TrackRegistration {
             source: track.source,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlobMetadata {
+    pub blob_id: BlobId,
+    pub size_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

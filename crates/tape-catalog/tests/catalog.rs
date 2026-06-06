@@ -3,8 +3,8 @@ use tape_catalog::{
 };
 use tape_core::{
     AlbumGroupQuery, AlbumId, AlbumSort, ArtistId, BlobId, DeviceId, NodeId, OpId, Operation,
-    OperationKind, Tag, TagId, TagQuery, TrackFilter, TrackId, TrackQuery, TrackSort,
-    TrackSortOrder, TrackSource, VersionVector,
+    OperationKind, Tag, TagId, TagQuery, TrackFilter, TrackId, TrackQuery, TrackRegistration,
+    TrackSort, TrackSortOrder, TrackSource, VersionVector,
 };
 use tempfile::tempdir;
 
@@ -34,6 +34,7 @@ fn track(
     AddTrack {
         track_id: TrackId::from(id),
         blob_id: BlobId::from(format!("blob-{id}")),
+        blob_size_bytes: 1024,
         title: title.to_owned(),
         album_id: album_id.map(AlbumId::from),
         album_title: album_title.map(str::to_owned),
@@ -437,11 +438,11 @@ async fn missing_artwork_blob_ids_returns_referenced_artwork_not_present_in_cach
     let cover_a = BlobId::from("blob-cover-a");
     let cover_b = BlobId::from("blob-cover-b");
     catalog
-        .set_cover_art("track-1", cover_a.clone())
+        .set_cover_art("track-1", cover_a.clone(), 12)
         .await
         .unwrap();
     catalog
-        .set_cover_art("track-2", cover_b.clone())
+        .set_cover_art("track-2", cover_b.clone(), 12)
         .await
         .unwrap();
     catalog
@@ -456,7 +457,20 @@ async fn missing_artwork_blob_ids_returns_referenced_artwork_not_present_in_cach
 
     assert_eq!(
         catalog.missing_artwork_blob_ids().await.unwrap(),
-        vec![cover_b]
+        vec![cover_b.clone()]
+    );
+    assert_eq!(
+        catalog.missing_artwork_blobs().await.unwrap()[0].size_bytes,
+        12
+    );
+    assert_eq!(
+        catalog
+            .blob_metadata(&cover_b)
+            .await
+            .unwrap()
+            .unwrap()
+            .size_bytes,
+        12
     );
 }
 
@@ -496,4 +510,84 @@ async fn legacy_json_state_database_is_rejected_with_migration_error() {
 
     assert!(matches!(error, tape_catalog::CatalogError::Migration(_)));
     assert!(error.to_string().contains("previous catalog format"));
+}
+
+#[tokio::test]
+async fn migration_backfills_exact_sizes_in_existing_operations() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("catalog.db");
+    let database = libsql::Builder::new_local(path.clone())
+        .build()
+        .await
+        .unwrap();
+    let connection = database.connect().unwrap();
+    connection
+        .execute_batch(
+            r#"
+            CREATE TABLE operations (
+                device_id TEXT NOT NULL,
+                sequence INTEGER NOT NULL,
+                timestamp_ms INTEGER NOT NULL DEFAULT 0,
+                payload TEXT NOT NULL,
+                PRIMARY KEY (device_id, sequence)
+            );
+            CREATE TABLE blob_cache (
+                blob_id TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                local_path TEXT,
+                size_bytes INTEGER,
+                updated_at_ms INTEGER NOT NULL
+            );
+            INSERT INTO blob_cache (blob_id, status, size_bytes, updated_at_ms)
+            VALUES ('blob-1', 'missing', 42, 0);
+            "#,
+        )
+        .await
+        .unwrap();
+
+    let operation = Operation {
+        id: OpId::new("desktop", 1),
+        basis: VersionVector::default(),
+        kind: OperationKind::RegisterTrack {
+            track: TrackRegistration::minimal(
+                "track-1",
+                "blob-1",
+                42,
+                "Track",
+                "artist-1",
+                "Artist",
+                TrackSource::Missing,
+            ),
+        },
+    };
+    let mut legacy_payload = serde_json::to_value(operation).unwrap();
+    legacy_payload["kind"]["RegisterTrack"]["track"]
+        .as_object_mut()
+        .unwrap()
+        .remove("blob_size_bytes");
+    connection
+        .execute(
+            "INSERT INTO operations (device_id, sequence, payload) VALUES (?1, ?2, ?3)",
+            libsql::params!["desktop", 1_i64, legacy_payload.to_string()],
+        )
+        .await
+        .unwrap();
+    drop(connection);
+    drop(database);
+
+    let catalog = Catalog::open(CatalogConfig {
+        db_path: path,
+        device_id: DeviceId::from("desktop"),
+        node_id: NodeId::from("node-a"),
+        device_name: "Test Desktop".to_owned(),
+        library_name: "Test Library".to_owned(),
+    })
+    .await
+    .unwrap();
+
+    let operations = catalog.local_operations().await.unwrap();
+    let OperationKind::RegisterTrack { track } = &operations[0].kind else {
+        panic!("expected register track operation");
+    };
+    assert_eq!(track.blob_size_bytes, 42);
 }
