@@ -103,40 +103,6 @@ pub struct PeerConnectionSnapshot {
     pub last_error: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConnectionEvent {
-    PeerStatus(PeerConnectionSnapshot),
-    RequestStarted {
-        peer_id: PeerId,
-        purpose: ConnectionPurpose,
-    },
-    RequestSucceeded {
-        peer_id: PeerId,
-        purpose: ConnectionPurpose,
-    },
-    RequestFailed {
-        peer_id: PeerId,
-        purpose: ConnectionPurpose,
-        message: String,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConnectionPurpose {
-    Probe,
-    MetadataSync,
-    InitialDatabaseFetch,
-    BlobDownload,
-    ArtworkDownload,
-    Pairing,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConnectionProgress {
-    pub received_bytes: Option<u64>,
-    pub total_bytes: Option<u64>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct OpId {
     pub device_id: DeviceId,

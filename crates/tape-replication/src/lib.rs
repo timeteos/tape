@@ -1,6 +1,5 @@
 #![allow(async_fn_in_trait)]
 
-mod blob_transfer;
 mod connection;
 mod discovery;
 mod manager;
@@ -23,15 +22,16 @@ use tokio::net::{TcpListener, TcpStream};
 use tape_catalog::{ApplyOutcome, BlobCacheEntry, BlobCacheStatus, Catalog, PeerReplicationState};
 use tape_core::{BlobId, NodeId, OpId, TagId, TrackId, TrackSource, VersionVector};
 pub use tape_protocol::{
-    BlobPayload, FetchBlob, FetchDatabase, FetchTrackArtwork, HelloRequest, PeerHello,
-    PullOperations, PullOperationsResponse, PushOperations, PushOperationsAck,
+    BlobPayload, ControlRequest, ControlResponse, FetchBlob, FetchDatabase, FetchTrackArtwork,
+    HelloRequest, PeerHello, PullOperations, PullOperationsResponse, PushOperations,
+    PushOperationsAck,
 };
 use tape_protocol::{ReplicationRequest, ReplicationResponse};
 
-pub use blob_transfer::{
-    ArtworkDownloadRequest, BlobDownloadRequest, BlobTransferService, RustBlobTransferService,
+pub use connection::{
+    BroadcastResponse, ConnectionFuture, ConnectionService, ConnectionSnapshot, PeerWatch,
+    RustConnectionService,
 };
-pub use connection::{ConnectionService, ProgressSink, ReplicationFuture, RustConnectionService};
 pub use discovery::{
     AdvertisedLibrary, DiscoveredPeer, DiscoveredPeerService, Discovery, DiscoveryEvent,
     MdnsDiscoveryConfig, PairedPeer, PairingCode, PairingIdentity, PairingServer, PairingSession,
@@ -43,6 +43,8 @@ pub use metadata_sync::{
     MetadataSyncEvent, MetadataSyncFuture, MetadataSyncReason, MetadataSyncService,
     RustMetadataSyncService,
 };
+
+pub type ReplicationFuture<'a, T> = ConnectionFuture<'a, T>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplicationError {
@@ -521,16 +523,28 @@ impl TcpJsonTransport {
             ReplicationError::new(format!("failed to decode peer response: {error}"))
         })
     }
+
+    pub async fn control(
+        &mut self,
+        request: ControlRequest,
+    ) -> Result<ControlResponse, ReplicationError> {
+        match self
+            .send_request(ReplicationRequest::Control(request))
+            .await?
+        {
+            ReplicationResponse::Control(response) => Ok(response),
+            ReplicationResponse::Error { message } => Err(ReplicationError::new(message)),
+            other => Err(ReplicationError::new(format!(
+                "unexpected control response: {other:?}"
+            ))),
+        }
+    }
 }
 
 impl ReplicationTransport for TcpJsonTransport {
     async fn hello(&mut self, request: HelloRequest) -> Result<PeerHello, ReplicationError> {
-        match self
-            .send_request(ReplicationRequest::Hello(request))
-            .await?
-        {
-            ReplicationResponse::Hello(response) => Ok(response),
-            ReplicationResponse::Error { message } => Err(ReplicationError::new(message)),
+        match self.control(ControlRequest::Hello(request)).await? {
+            ControlResponse::Hello(response) => Ok(response),
             other => Err(ReplicationError::new(format!(
                 "unexpected hello response: {other:?}"
             ))),
@@ -542,11 +556,10 @@ impl ReplicationTransport for TcpJsonTransport {
         request: PushOperations,
     ) -> Result<PushOperationsAck, ReplicationError> {
         match self
-            .send_request(ReplicationRequest::PushOperations(request))
+            .control(ControlRequest::PushOperations(request))
             .await?
         {
-            ReplicationResponse::PushOperationsAck(response) => Ok(response),
-            ReplicationResponse::Error { message } => Err(ReplicationError::new(message)),
+            ControlResponse::PushOperations(response) => Ok(response),
             other => Err(ReplicationError::new(format!(
                 "unexpected push response: {other:?}"
             ))),
@@ -558,11 +571,10 @@ impl ReplicationTransport for TcpJsonTransport {
         request: PullOperations,
     ) -> Result<PullOperationsResponse, ReplicationError> {
         match self
-            .send_request(ReplicationRequest::PullOperations(request))
+            .control(ControlRequest::PullOperations(request))
             .await?
         {
-            ReplicationResponse::PullOperations(response) => Ok(response),
-            ReplicationResponse::Error { message } => Err(ReplicationError::new(message)),
+            ControlResponse::PullOperations(response) => Ok(response),
             other => Err(ReplicationError::new(format!(
                 "unexpected pull response: {other:?}"
             ))),
@@ -616,11 +628,24 @@ pub async fn serve_tcp_listener(
         node_id: node_id.into(),
         catalog,
     });
+    let mut connections = tokio::task::JoinSet::new();
 
     loop {
-        let (stream, _) = listener.accept().await.map_err(io_error)?;
-        if let Err(error) = service.handle_connection(stream).await {
-            eprintln!("replication connection error: {error}");
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (stream, _) = accepted.map_err(io_error)?;
+                let service = service.clone();
+                connections.spawn(async move { service.handle_connection(stream).await });
+            }
+            Some(result) = connections.join_next(), if !connections.is_empty() => {
+                match result {
+                    Ok(Err(error)) => eprintln!("replication connection error: {error}"),
+                    Err(error) if !error.is_cancelled() => {
+                        eprintln!("replication connection task failed: {error}");
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 }
@@ -734,7 +759,29 @@ impl TcpReplicationService {
         request: ReplicationRequest,
     ) -> Result<ReplicationResponse, ReplicationError> {
         match request {
-            ReplicationRequest::Hello(request) => {
+            ReplicationRequest::Control(request) => self.handle_control(request).await,
+            ReplicationRequest::FetchBlob(request) => {
+                let payload = read_blob_payload(&self.catalog, &request.blob_id).await?;
+                verify_payload_size("blob", request.size_bytes, payload.size_bytes)?;
+                Ok(ReplicationResponse::Blob(payload))
+            }
+            ReplicationRequest::FetchTrackArtwork(request) => {
+                let payload = read_track_artwork_payload(&self.catalog, &request.track_id).await?;
+                verify_payload_size("track artwork", request.size_bytes, payload.size_bytes)?;
+                Ok(ReplicationResponse::Blob(payload))
+            }
+            ReplicationRequest::FetchDatabase(_) => Err(ReplicationError::new(
+                "database fetch must be handled by the streaming path",
+            )),
+        }
+    }
+
+    async fn handle_control(
+        &self,
+        request: ControlRequest,
+    ) -> Result<ReplicationResponse, ReplicationError> {
+        let response = match request {
+            ControlRequest::Hello(request) => {
                 self.observe_peer(
                     request.node_id.clone(),
                     request.current_clock,
@@ -744,13 +791,13 @@ impl TcpReplicationService {
                 .await?;
 
                 let local_clock = self.catalog.current_clock().await.map_err(catalog_error)?;
-                Ok(ReplicationResponse::Hello(PeerHello {
+                ControlResponse::Hello(PeerHello {
                     device_id: self.catalog.device_id().clone(),
                     node_id: self.node_id.clone(),
                     current_clock: local_clock,
-                }))
+                })
             }
-            ReplicationRequest::PushOperations(request) => {
+            ControlRequest::PushOperations(request) => {
                 let mut accepted = Vec::<OpId>::new();
                 for operation in request.operations {
                     match self
@@ -773,12 +820,12 @@ impl TcpReplicationService {
                 )
                 .await?;
 
-                Ok(ReplicationResponse::PushOperationsAck(PushOperationsAck {
+                ControlResponse::PushOperations(PushOperationsAck {
                     accepted,
                     remote_clock: local_clock,
-                }))
+                })
             }
-            ReplicationRequest::PullOperations(request) => {
+            ControlRequest::PullOperations(request) => {
                 let operations = self
                     .catalog
                     .all_operations()
@@ -797,27 +844,13 @@ impl TcpReplicationService {
                 )
                 .await?;
 
-                Ok(ReplicationResponse::PullOperations(
-                    PullOperationsResponse {
-                        operations,
-                        remote_clock: local_clock,
-                    },
-                ))
+                ControlResponse::PullOperations(PullOperationsResponse {
+                    operations,
+                    remote_clock: local_clock,
+                })
             }
-            ReplicationRequest::FetchBlob(request) => {
-                let payload = read_blob_payload(&self.catalog, &request.blob_id).await?;
-                verify_payload_size("blob", request.size_bytes, payload.size_bytes)?;
-                Ok(ReplicationResponse::Blob(payload))
-            }
-            ReplicationRequest::FetchTrackArtwork(request) => {
-                let payload = read_track_artwork_payload(&self.catalog, &request.track_id).await?;
-                verify_payload_size("track artwork", request.size_bytes, payload.size_bytes)?;
-                Ok(ReplicationResponse::Blob(payload))
-            }
-            ReplicationRequest::FetchDatabase(_) => Err(ReplicationError::new(
-                "database fetch must be handled by the streaming path",
-            )),
-        }
+        };
+        Ok(ReplicationResponse::Control(response))
     }
 
     async fn observe_peer(

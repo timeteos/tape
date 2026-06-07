@@ -1,5 +1,7 @@
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use tape_catalog::KnownPeer;
 use tape_core::{DeviceId, NodeId};
 use tape_replication::{AdvertisedLibrary, DiscoveredPeer, PairingCode, ReplicationManager};
 
@@ -137,6 +139,10 @@ async fn pair_and_download_library(
                     return;
                 }
             };
+            if let Err(error) = remember_peer(&library, &paired).await {
+                publish_setup_error(&state, error.message);
+                return;
+            }
             state.publish_replication_task("Downloading artwork...", None);
             let artwork_state = state.clone();
             if let Err(error) = downloads
@@ -155,6 +161,33 @@ async fn pair_and_download_library(
         }
         Err(error) => publish_setup_error(&state, error.message),
     }
+}
+
+async fn remember_peer(
+    library: &crate::Library,
+    peer: &tape_replication::PairedPeer,
+) -> Result<(), AppError> {
+    library
+        .catalog
+        .upsert_known_peer(&KnownPeer {
+            node_id: peer.node_id.clone(),
+            device_id: peer.device_id.clone(),
+            last_device_name: peer.device_name.clone(),
+            last_replication_address: Some(peer.replication_address.to_string()),
+            last_pairing_address: Some(peer.pairing_address.to_string()),
+            last_seen_at_ms: Some(unix_time_ms()),
+            last_reachable_at_ms: None,
+            last_error: None,
+        })
+        .await
+        .map_err(|error| AppError::new(format!("failed to remember paired peer: {error}")))
+}
+
+fn unix_time_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or_default()
 }
 
 async fn reset_download_state(path: &Path) -> Result<(), AppError> {

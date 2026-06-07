@@ -69,10 +69,22 @@ pub struct BlobPayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ReplicationRequest {
+pub enum ControlRequest {
     Hello(HelloRequest),
     PushOperations(PushOperations),
     PullOperations(PullOperations),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ControlResponse {
+    Hello(PeerHello),
+    PushOperations(PushOperationsAck),
+    PullOperations(PullOperationsResponse),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplicationRequest {
+    Control(ControlRequest),
     FetchBlob(FetchBlob),
     FetchTrackArtwork(FetchTrackArtwork),
     FetchDatabase(FetchDatabase),
@@ -80,9 +92,7 @@ pub enum ReplicationRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReplicationResponse {
-    Hello(PeerHello),
-    PushOperationsAck(PushOperationsAck),
-    PullOperations(PullOperationsResponse),
+    Control(ControlResponse),
     Blob(BlobPayload),
     DatabaseHeader { size_bytes: u64 },
     Error { message: String },

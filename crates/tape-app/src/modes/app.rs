@@ -1,4 +1,3 @@
-use crate::managers::LibraryAdvertiser;
 use crate::managers::{DownloadManager, SyncManager};
 use crate::runtime::RuntimeNode;
 use crate::{
@@ -7,8 +6,10 @@ use crate::{
     TracklistViewModel, ViewNode,
 };
 use std::sync::Arc;
-use std::sync::Mutex;
+use tape_core::{PeerConnectionSnapshot, PeerConnectionState};
 use tape_playback::PlaybackService;
+use tape_replication::PeerWatch;
+use tokio::runtime::Runtime;
 
 #[derive(Clone)]
 pub struct AppView {
@@ -29,7 +30,6 @@ pub(crate) struct AppState {
     pub(crate) downloads: DownloadManager,
     #[allow(dead_code)]
     pub(crate) sync: SyncManager,
-    pub(crate) library_advertiser: Arc<Mutex<Option<LibraryAdvertiser>>>,
     pub(crate) playback: Arc<dyn PlaybackService>,
     player: RuntimeNode<Option<PlayerViewModel>>,
     catalog: RuntimeNode<CatalogViewModel>,
@@ -59,7 +59,6 @@ impl AppState {
             library: active_library,
             downloads,
             sync,
-            library_advertiser: Arc::new(Mutex::new(None)),
             playback,
             player: RuntimeNode::named("app.player", None),
             catalog: RuntimeNode::named("app.catalog", initial_catalog),
@@ -109,28 +108,6 @@ impl AppState {
         self.status.publish(status);
     }
 
-    pub(crate) fn set_library_advertiser(
-        &self,
-        advertiser: LibraryAdvertiser,
-    ) -> Result<(), crate::AppError> {
-        *self
-            .library_advertiser
-            .lock()
-            .map_err(|_| crate::AppError::new("library advertiser is unavailable"))? =
-            Some(advertiser);
-        Ok(())
-    }
-
-    pub(crate) fn take_library_advertiser(
-        &self,
-    ) -> Result<Option<LibraryAdvertiser>, crate::AppError> {
-        Ok(self
-            .library_advertiser
-            .lock()
-            .map_err(|_| crate::AppError::new("library advertiser is unavailable"))?
-            .take())
-    }
-
     pub(crate) fn publish_catalog(&self, catalog: CatalogViewModel) {
         self.catalog.publish(catalog);
     }
@@ -159,6 +136,25 @@ impl AppState {
         self.library_info.publish(library_info);
     }
 
+    pub(crate) fn publish_pairing_code(&self, pairing_code: Option<String>) {
+        let mut replication = self.replication.current();
+        replication.pairing_code = pairing_code;
+        self.publish_replication(replication);
+    }
+
+    pub(crate) fn publish_peer_updates(&self, runtime: &Runtime, mut peers: PeerWatch) {
+        let publisher = ReplicationPublisher {
+            replication: self.replication.clone(),
+            library_info: self.library_info.clone(),
+        };
+        runtime.spawn(async move {
+            publisher.publish_peers(peers.borrow().peers.clone());
+            while peers.changed().await.is_ok() {
+                publisher.publish_peers(peers.borrow().peers.clone());
+            }
+        });
+    }
+
     pub(crate) fn refresh(&self) {
         self.player.refresh();
         self.catalog.refresh();
@@ -168,5 +164,38 @@ impl AppState {
         self.status.refresh();
         self.replication.refresh();
         self.library_info.refresh();
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ReplicationPublisher {
+    replication: RuntimeNode<ReplicationViewModel>,
+    library_info: RuntimeNode<LibraryInfoViewModel>,
+}
+
+impl ReplicationPublisher {
+    pub(crate) fn publish_peers(&self, peers: Vec<PeerConnectionSnapshot>) {
+        let mut replication = self.replication.current();
+        replication.peers = peers
+            .into_iter()
+            .map(|peer| crate::PeerViewModel {
+                id: peer.peer_id.0,
+                name: peer.device_name,
+                status: match peer.state {
+                    PeerConnectionState::Available => crate::PeerStatus::Available,
+                    PeerConnectionState::Offline | PeerConnectionState::Degraded => {
+                        crate::PeerStatus::Offline
+                    }
+                    PeerConnectionState::Unknown | PeerConnectionState::Connecting => {
+                        crate::PeerStatus::Unknown
+                    }
+                },
+            })
+            .collect();
+        self.replication.publish(replication.clone());
+
+        let mut library_info = self.library_info.current();
+        library_info.replication = replication;
+        self.library_info.publish(library_info);
     }
 }

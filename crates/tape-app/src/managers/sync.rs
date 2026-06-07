@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
 use tape_core::PeerId;
+use tape_replication::ConnectionService;
 use tokio::sync::broadcast;
 
 use crate::AppResult;
-use crate::file_transfer::FileTransferService;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SyncJobId(pub String);
@@ -59,18 +59,15 @@ pub enum SyncEvent {
 #[derive(Clone)]
 #[allow(dead_code)]
 pub struct SyncManager {
-    file_transfer: Arc<dyn FileTransferService>,
+    connection: Arc<dyn ConnectionService>,
     events: broadcast::Sender<SyncEvent>,
 }
 
 #[allow(dead_code)]
 impl SyncManager {
-    pub fn new(file_transfer: Arc<dyn FileTransferService>) -> Self {
+    pub fn new(connection: Arc<dyn ConnectionService>) -> Self {
         let (events, _) = broadcast::channel(256);
-        Self {
-            file_transfer,
-            events,
-        }
+        Self { connection, events }
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<SyncEvent> {

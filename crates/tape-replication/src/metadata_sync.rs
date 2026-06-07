@@ -7,12 +7,12 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tape_catalog::{Catalog, KnownPeer, PeerReplicationState};
-use tape_core::{ConnectionPurpose, NodeId, PeerConnectionState, PeerId, VersionVector};
+use tape_core::{NodeId, PeerConnectionState, PeerId, VersionVector};
 use tokio::sync::{Mutex, broadcast};
 
 use crate::{
-    ConnectionService, HelloRequest, PairedPeer, PullOperations, PushOperations, ReplicationError,
-    SyncSummary,
+    ConnectionService, ControlRequest, ControlResponse, HelloRequest, PairedPeer, PullOperations,
+    PushOperations, ReplicationError, SyncSummary,
 };
 
 const LOCAL_OPERATION_DEBOUNCE_MS: i64 = 2_048; // sync is triggered 2 seconds after the last update
@@ -166,6 +166,7 @@ impl RustMetadataSyncService {
         reason: MetadataSyncReason,
     ) -> Result<(), ReplicationError> {
         let peers = self.known_paired_peers().await?;
+        self.inner.connection.set_peers(peers.clone()).await?;
         eprintln!(
             "[tape-replication] metadata sync wakeup reason={reason:?} known_peers={}",
             peers.len()
@@ -278,22 +279,25 @@ impl RustMetadataSyncService {
     async fn sync_once(&self, peer: PairedPeer) -> Result<SyncSummary, ReplicationError> {
         let started_at = unix_time_ms();
         let local_clock_before = self.inner.catalog.current_clock().await?;
-        let hello = self
+        let hello = match self
             .inner
             .connection
-            .hello(
-                peer.clone(),
-                HelloRequest {
+            .request(
+                peer_id_for(&peer),
+                ControlRequest::Hello(HelloRequest {
                     device_id: self.inner.catalog.device_id().clone(),
                     node_id: self.inner.catalog.node_id().clone(),
                     current_clock: local_clock_before.clone(),
-                },
-                ConnectionPurpose::MetadataSync,
+                }),
             )
-            .await;
-
-        let hello = match hello {
-            Ok(hello) => hello,
+            .await
+        {
+            Ok(ControlResponse::Hello(hello)) => hello,
+            Ok(response) => {
+                return Err(ReplicationError::new(format!(
+                    "unexpected hello response: {response:?}"
+                )));
+            }
             Err(error) => {
                 self.write_replication_error(
                     &peer.node_id,
@@ -320,31 +324,41 @@ impl RustMetadataSyncService {
             let push_ack = self
                 .inner
                 .connection
-                .push_operations(
-                    peer.clone(),
-                    PushOperations {
+                .request(
+                    peer_id_for(&peer),
+                    ControlRequest::PushOperations(PushOperations {
                         sender_device_id: self.inner.catalog.device_id().clone(),
                         sender_node_id: self.inner.catalog.node_id().clone(),
                         sender_clock: local_clock_before.clone(),
                         operations: outbound_operations.clone(),
-                    },
+                    }),
                 )
                 .await?;
+            let ControlResponse::PushOperations(push_ack) = push_ack else {
+                return Err(ReplicationError::new(format!(
+                    "unexpected push response: {push_ack:?}"
+                )));
+            };
 
             let local_clock_before_pull = self.inner.catalog.current_clock().await?;
             let pull_response = self
                 .inner
                 .connection
-                .pull_operations(
-                    peer.clone(),
-                    PullOperations {
+                .request(
+                    peer_id_for(&peer),
+                    ControlRequest::PullOperations(PullOperations {
                         sender_device_id: self.inner.catalog.device_id().clone(),
                         sender_node_id: self.inner.catalog.node_id().clone(),
                         sender_clock: local_clock_before_pull.clone(),
                         known_clock: local_clock_before_pull,
-                    },
+                    }),
                 )
                 .await?;
+            let ControlResponse::PullOperations(pull_response) = pull_response else {
+                return Err(ReplicationError::new(format!(
+                    "unexpected pull response: {pull_response:?}"
+                )));
+            };
 
             let mut pulled_operations = 0;
             for operation in pull_response.operations {
@@ -419,9 +433,13 @@ impl RustMetadataSyncService {
     async fn peer_is_available(&self, peer_id: &PeerId) -> bool {
         self.inner
             .connection
-            .status(peer_id.clone())
-            .await
-            .is_some_and(|snapshot| snapshot.state == PeerConnectionState::Available)
+            .watch_peers()
+            .borrow()
+            .peers
+            .iter()
+            .any(|snapshot| {
+                snapshot.peer_id == *peer_id && snapshot.state == PeerConnectionState::Available
+            })
     }
 
     async fn known_paired_peers(&self) -> Result<Vec<PairedPeer>, ReplicationError> {
@@ -488,21 +506,16 @@ fn unix_time_ms() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use crate::{
-        BlobPayload, MdnsDiscoveryConfig, PeerHello, ProgressSink, PullOperationsResponse,
-        PushOperationsAck, ReplicationFuture, ReplicationManager, ReplicationManagerConfig,
-    };
+    use crate::{BroadcastResponse, ConnectionSnapshot, PeerHello, PullOperationsResponse};
     use tape_catalog::{AddTag, CatalogConfig, KnownPeer};
-    use tape_core::{ConnectionEvent, DeviceId, PeerConnectionSnapshot, TagId};
+    use tape_core::{DeviceId, PeerConnectionSnapshot, TagId};
     use tempfile::tempdir;
 
     use super::*;
     struct CountingConnection {
-        manager: Arc<ReplicationManager>,
         state: PeerConnectionState,
         hello_calls: AtomicUsize,
         last_push_operation_count: AtomicUsize,
@@ -522,18 +535,6 @@ mod tests {
 
         fn new(state: PeerConnectionState, delay: Duration) -> Self {
             Self {
-                manager: Arc::new(
-                    ReplicationManager::with_config(ReplicationManagerConfig {
-                        local_node_id: "test-node".into(),
-                        device_id: DeviceId::from("test-device"),
-                        device_name: "Test Device".to_owned(),
-                        mdns: MdnsDiscoveryConfig {
-                            enabled: false,
-                            ..Default::default()
-                        },
-                    })
-                    .unwrap(),
-                ),
                 state,
                 hello_calls: AtomicUsize::new(0),
                 last_push_operation_count: AtomicUsize::new(0),
@@ -560,18 +561,10 @@ mod tests {
     }
 
     impl ConnectionService for CountingConnection {
-        fn subscribe(&self) -> broadcast::Receiver<ConnectionEvent> {
-            let (_tx, rx) = broadcast::channel(1);
-            rx
-        }
-
-        fn status<'a>(
-            &'a self,
-            peer_id: PeerId,
-        ) -> ReplicationFuture<'a, Option<PeerConnectionSnapshot>> {
-            Box::pin(async move {
-                Some(PeerConnectionSnapshot {
-                    peer_id,
+        fn watch_peers(&self) -> crate::PeerWatch {
+            let (_tx, rx) = tokio::sync::watch::channel(ConnectionSnapshot {
+                peers: vec![PeerConnectionSnapshot {
+                    peer_id: PeerId::from("peer-node"),
                     node_id: "peer-node".into(),
                     device_name: "Peer".to_owned(),
                     state: self.state,
@@ -582,128 +575,82 @@ mod tests {
                         None
                     },
                     last_error: None,
-                })
-            })
+                }],
+            });
+            rx
         }
 
-        fn register_peer<'a>(
+        fn start<'a>(
             &'a self,
-            _peer: PairedPeer,
-        ) -> ReplicationFuture<'a, Result<(), ReplicationError>> {
-            Box::pin(async move { Ok(()) })
+            _catalog: Arc<Catalog>,
+        ) -> crate::ConnectionFuture<'a, Result<(), ReplicationError>> {
+            Box::pin(async { Ok(()) })
         }
 
-        fn unregister_peer<'a>(
+        fn start_pairing<'a>(
+            &'a self,
+        ) -> crate::ConnectionFuture<'a, Result<crate::PairingSession, ReplicationError>> {
+            Box::pin(async { Err(ReplicationError::new("not implemented")) })
+        }
+
+        fn stop_pairing<'a>(&'a self) -> crate::ConnectionFuture<'a, Result<(), ReplicationError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_peers<'a>(
+            &'a self,
+            _peers: Vec<PairedPeer>,
+        ) -> crate::ConnectionFuture<'a, Result<(), ReplicationError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn request<'a>(
             &'a self,
             _peer_id: PeerId,
-        ) -> ReplicationFuture<'a, Result<(), ReplicationError>> {
-            Box::pin(async move { Ok(()) })
-        }
-
-        fn probe<'a>(
-            &'a self,
-            peer: PairedPeer,
-        ) -> ReplicationFuture<'a, Result<PeerConnectionSnapshot, ReplicationError>> {
+            request: ControlRequest,
+        ) -> crate::ConnectionFuture<'a, Result<ControlResponse, ReplicationError>> {
             Box::pin(async move {
-                Ok(PeerConnectionSnapshot {
-                    peer_id: peer_id_for(&peer),
-                    node_id: peer.node_id,
-                    device_name: peer.device_name,
-                    state: self.state,
-                    last_checked_at_unix_ms: Some(unix_time_ms()),
-                    last_success_at_unix_ms: None,
-                    last_error: None,
-                })
-            })
-        }
-
-        fn hello<'a>(
-            &'a self,
-            _peer: PairedPeer,
-            _request: HelloRequest,
-            _purpose: ConnectionPurpose,
-        ) -> ReplicationFuture<'a, Result<PeerHello, ReplicationError>> {
-            Box::pin(async move {
-                self.hello_calls.fetch_add(1, Ordering::SeqCst);
-                self.observe_active_sync();
-                if !self.delay.is_zero() {
-                    tokio::time::sleep(self.delay).await;
+                match request {
+                    ControlRequest::Hello(_) => {
+                        self.hello_calls.fetch_add(1, Ordering::SeqCst);
+                        self.observe_active_sync();
+                        if !self.delay.is_zero() {
+                            tokio::time::sleep(self.delay).await;
+                        }
+                        Ok(ControlResponse::Hello(PeerHello {
+                            device_id: DeviceId::from("peer-device"),
+                            node_id: "peer-node".into(),
+                            current_clock: VersionVector::default(),
+                        }))
+                    }
+                    ControlRequest::PushOperations(request) => {
+                        self.last_push_operation_count
+                            .store(request.operations.len(), Ordering::SeqCst);
+                        Ok(ControlResponse::PushOperations(crate::PushOperationsAck {
+                            accepted: request
+                                .operations
+                                .into_iter()
+                                .map(|operation| operation.id)
+                                .collect(),
+                            remote_clock: VersionVector::default(),
+                        }))
+                    }
+                    ControlRequest::PullOperations(_) => {
+                        self.active_syncs.fetch_sub(1, Ordering::SeqCst);
+                        Ok(ControlResponse::PullOperations(PullOperationsResponse {
+                            operations: Vec::new(),
+                            remote_clock: VersionVector::default(),
+                        }))
+                    }
                 }
-                Ok(PeerHello {
-                    device_id: DeviceId::from("peer-device"),
-                    node_id: "peer-node".into(),
-                    current_clock: VersionVector::default(),
-                })
             })
         }
 
-        fn push_operations<'a>(
+        fn broadcast<'a>(
             &'a self,
-            _peer: PairedPeer,
-            request: PushOperations,
-        ) -> ReplicationFuture<'a, Result<PushOperationsAck, ReplicationError>> {
-            Box::pin(async move {
-                self.last_push_operation_count
-                    .store(request.operations.len(), Ordering::SeqCst);
-                Ok(PushOperationsAck {
-                    accepted: request
-                        .operations
-                        .into_iter()
-                        .map(|operation| operation.id)
-                        .collect(),
-                    remote_clock: VersionVector::default(),
-                })
-            })
-        }
-
-        fn pull_operations<'a>(
-            &'a self,
-            _peer: PairedPeer,
-            _request: PullOperations,
-        ) -> ReplicationFuture<'a, Result<PullOperationsResponse, ReplicationError>> {
-            Box::pin(async move {
-                self.active_syncs.fetch_sub(1, Ordering::SeqCst);
-                Ok(PullOperationsResponse {
-                    operations: Vec::new(),
-                    remote_clock: VersionVector::default(),
-                })
-            })
-        }
-
-        fn fetch_database<'a>(
-            &'a self,
-            _peer: PairedPeer,
-            _destination: PathBuf,
-            _size_bytes: u64,
-            _progress: ProgressSink,
-        ) -> ReplicationFuture<'a, Result<u64, ReplicationError>> {
-            Box::pin(async move { Err(ReplicationError::new("not implemented")) })
-        }
-
-        fn fetch_blob<'a>(
-            &'a self,
-            _peer: PairedPeer,
-            _blob_id: tape_core::BlobId,
-            _size_bytes: u64,
-            _blob_root: PathBuf,
-            _progress: ProgressSink,
-        ) -> ReplicationFuture<'a, Result<BlobPayload, ReplicationError>> {
-            Box::pin(async move { Err(ReplicationError::new("not implemented")) })
-        }
-
-        fn fetch_track_artwork<'a>(
-            &'a self,
-            _peer: PairedPeer,
-            _track_id: tape_core::TrackId,
-            _size_bytes: u64,
-            _blob_root: PathBuf,
-            _progress: ProgressSink,
-        ) -> ReplicationFuture<'a, Result<BlobPayload, ReplicationError>> {
-            Box::pin(async move { Err(ReplicationError::new("not implemented")) })
-        }
-
-        fn replication_manager(&self) -> Arc<ReplicationManager> {
-            self.manager.clone()
+            _request: ControlRequest,
+        ) -> crate::ConnectionFuture<'a, Vec<BroadcastResponse>> {
+            Box::pin(async { Vec::new() })
         }
     }
 

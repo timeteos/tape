@@ -9,7 +9,6 @@ use tape_core::{BlobId, DeviceId, NodeId, TrackId, TrackRegistration};
 use tape_import::{ImportPlan, ImportScanProgress};
 
 use crate::library_storage::{ArtworkImageFormat, LibraryStorageService};
-use crate::managers::LibraryAdvertiser;
 use crate::{AppError, AppResult};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,14 +57,6 @@ impl Library {
         .await
         .map_err(catalog_error)?;
         Ok(Self::new(info, catalog, storage))
-    }
-
-    pub(crate) fn advertiser(
-        &self,
-        device_id: impl Into<String>,
-        device_name: impl Into<String>,
-    ) -> AppResult<LibraryAdvertiser> {
-        LibraryAdvertiser::new(self.catalog.clone(), device_id, device_name)
     }
 
     pub(crate) fn artwork_path_for_view(

@@ -21,6 +21,10 @@ use crate::{
     ViewNode,
 };
 use tape_playback::{AudioBackend, DummyAudioBackend, PlaybackEngine};
+use tape_replication::{
+    ConnectionFuture, ConnectionService, ConnectionSnapshot, PairedPeer, PeerWatch,
+    ReplicationError,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TapeAppConfig {
@@ -33,6 +37,7 @@ pub struct TapeAppConfig {
 
 #[derive(Clone)]
 pub struct TapeAppServices {
+    pub connection: Arc<dyn ConnectionService>,
     pub file_transfer: Arc<dyn FileTransferService>,
     pub library_storage: Arc<dyn LibraryStorageService>,
     pub audio_backend: Arc<dyn AudioBackendFactory>,
@@ -41,6 +46,7 @@ pub struct TapeAppServices {
 impl Default for TapeAppServices {
     fn default() -> Self {
         Self {
+            connection: Arc::new(UnavailableConnectionService),
             file_transfer: Arc::new(UnavailableFileTransferService),
             library_storage: Arc::new(UnavailableLibraryStorageService),
             audio_backend: Arc::new(DummyAudioBackendFactory),
@@ -55,11 +61,22 @@ pub trait AudioBackendFactory: Send + Sync {
 impl TapeAppConfig {
     pub fn new(device_id: impl Into<String>, db_path: impl Into<PathBuf>) -> Self {
         let db_path = db_path.into();
+        // Prefer the host name, but keep generated device names stable for this config instance.
+        let device_name = std::env::var("HOSTNAME")
+            .or_else(|_| std::env::var("COMPUTERNAME"))
+            .ok()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| format!("tape-{}", &uuid::Uuid::new_v4().to_string()[..8]));
+        // By default, library files live beside the app database.
+        let files_path = db_path
+            .parent()
+            .map(|parent| parent.join("files"))
+            .unwrap_or_else(|| PathBuf::from("files"));
         Self {
             device_id: device_id.into(),
-            device_name: default_device_name(),
+            device_name,
             library_name: "Tape Library".to_owned(),
-            files_path: default_files_path_for_db(&db_path),
+            files_path,
             db_path,
         }
     }
@@ -91,10 +108,10 @@ pub(crate) struct TapeAppInner {
     pub(crate) services: TapeAppServices,
     #[allow(dead_code)]
     pub(crate) config_store: ConfigStore,
-    pub(crate) _runtime: Runtime,
     pub(crate) command_rx: Mutex<mpsc::UnboundedReceiver<RuntimeCommand>>,
     pub(crate) commands: mpsc::UnboundedSender<RuntimeCommand>,
     pub(crate) state: RuntimeNode<TapeState>,
+    pub(crate) _runtime: Runtime,
 }
 
 #[derive(Clone)]
@@ -158,18 +175,25 @@ impl TapeApp {
                 })?;
             let playback = create_playback_service(&services, &library)
                 .map_err(|error| AppError::new(format!("failed to create playback: {error}")))?;
+            let peers = runtime
+                .block_on(services.start_connections(&library))
+                .map_err(|error| {
+                    AppError::new(format!("failed to start peer connections: {error}"))
+                })?;
             eprintln!("[tape-app] entering app mode from startup");
-            TapeState::App(AppState::new_with_catalog(
+            let state = AppState::new_with_catalog(
                 library,
                 DownloadManager::new(
                     config_store.clone(),
                     services.file_transfer.clone(),
                     services.library_storage.clone(),
                 ),
-                SyncManager::new(services.file_transfer.clone()),
+                SyncManager::new(services.connection.clone()),
                 playback,
                 initial_catalog,
-            ))
+            );
+            state.publish_peer_updates(&runtime, peers);
+            TapeState::App(state)
         } else {
             eprintln!("[tape-app] no active library configured; entering setup");
             eprintln!("[tape-app] entering setup mode from startup");
@@ -260,17 +284,25 @@ impl TapeApp {
                 )));
             }
         };
-        self.set_state(TapeState::App(AppState::new_with_catalog(
+        let peers = self
+            .inner
+            .services
+            .start_connections(&library)
+            .await
+            .map_err(|error| AppError::new(format!("failed to start peer connections: {error}")))?;
+        let state = AppState::new_with_catalog(
             library,
             DownloadManager::new(
                 self.inner.config_store.clone(),
                 self.inner.services.file_transfer.clone(),
                 self.inner.services.library_storage.clone(),
             ),
-            SyncManager::new(self.inner.services.file_transfer.clone()),
+            SyncManager::new(self.inner.services.connection.clone()),
             playback,
             initial_catalog,
-        )));
+        );
+        state.publish_peer_updates(&self.inner._runtime, peers);
+        self.set_state(TapeState::App(state));
         Ok(())
     }
 
@@ -301,10 +333,10 @@ impl TapeApp {
                 config,
                 services,
                 config_store,
-                _runtime: runtime,
                 command_rx: Mutex::new(command_rx),
                 commands,
                 state: RuntimeNode::named("tape.state", state),
+                _runtime: runtime,
             }),
         }
     }
@@ -365,6 +397,62 @@ fn create_playback_service(
 }
 
 struct UnavailableFileTransferService;
+
+struct UnavailableConnectionService;
+
+impl ConnectionService for UnavailableConnectionService {
+    fn watch_peers(&self) -> PeerWatch {
+        let (_tx, rx) = watch::channel(ConnectionSnapshot::default());
+        rx
+    }
+
+    fn start<'a>(
+        &'a self,
+        _catalog: Arc<tape_catalog::Catalog>,
+    ) -> ConnectionFuture<'a, Result<(), ReplicationError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn start_pairing<'a>(
+        &'a self,
+    ) -> ConnectionFuture<'a, Result<tape_replication::PairingSession, ReplicationError>> {
+        Box::pin(async {
+            Err(ReplicationError::new(
+                "connection service is not configured for this app",
+            ))
+        })
+    }
+
+    fn stop_pairing<'a>(&'a self) -> ConnectionFuture<'a, Result<(), ReplicationError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn set_peers<'a>(
+        &'a self,
+        _peers: Vec<PairedPeer>,
+    ) -> ConnectionFuture<'a, Result<(), ReplicationError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn request<'a>(
+        &'a self,
+        _peer_id: tape_core::PeerId,
+        _request: tape_replication::ControlRequest,
+    ) -> ConnectionFuture<'a, Result<tape_replication::ControlResponse, ReplicationError>> {
+        Box::pin(async {
+            Err(ReplicationError::new(
+                "connection service is not configured for this app",
+            ))
+        })
+    }
+
+    fn broadcast<'a>(
+        &'a self,
+        _request: tape_replication::ControlRequest,
+    ) -> ConnectionFuture<'a, Vec<tape_replication::BroadcastResponse>> {
+        Box::pin(async { Vec::new() })
+    }
+}
 
 impl FileTransferService for UnavailableFileTransferService {
     fn subscribe<'a>(
@@ -479,17 +567,35 @@ impl TapeState {
     }
 }
 
-fn default_device_name() -> String {
-    std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .ok()
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| format!("tape-{}", &uuid::Uuid::new_v4().to_string()[..8]))
-}
-
-fn default_files_path_for_db(db_path: &Path) -> PathBuf {
-    db_path
-        .parent()
-        .map(|parent| parent.join("files"))
-        .unwrap_or_else(|| PathBuf::from("files"))
+impl TapeAppServices {
+    async fn start_connections(&self, library: &Library) -> Result<PeerWatch, ReplicationError> {
+        let peers = library
+            .catalog
+            .known_peers()
+            .await
+            .map_err(|error| ReplicationError::new(error.to_string()))?
+            .into_iter()
+            // A peer without a valid network address cannot have a control session yet.
+            .filter_map(|peer| {
+                let replication_address = peer.last_replication_address?.parse().ok()?;
+                let pairing_address = peer
+                    .last_pairing_address
+                    .and_then(|address| address.parse().ok())
+                    .unwrap_or(replication_address);
+                Some(PairedPeer {
+                    node_id: peer.node_id,
+                    device_id: peer.device_id,
+                    device_name: peer.last_device_name,
+                    pairing_address,
+                    replication_address,
+                    library: None,
+                })
+            })
+            .collect();
+        self.connection.set_peers(peers).await?;
+        self.connection
+            .start(Arc::new(library.catalog.clone()))
+            .await?;
+        Ok(self.connection.watch_peers())
+    }
 }
