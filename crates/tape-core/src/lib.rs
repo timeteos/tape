@@ -322,6 +322,11 @@ impl ObservedTagSet {
             .cloned()
             .collect()
     }
+
+    pub fn delete_tag(&mut self, tag_id: &TagId) {
+        self.additions.remove(tag_id);
+        self.removals.remove(tag_id);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -421,6 +426,7 @@ impl CatalogState {
                 );
             }
             OperationKind::AddTagToTrack { track_id, tag_id } => {
+                self.require_tag(tag_id)?;
                 self.require_track(track_id)?
                     .tags
                     .add(tag_id.clone(), operation.id.clone());
@@ -436,21 +442,11 @@ impl CatalogState {
             OperationKind::RenameTag { tag_id, new_name } => {
                 self.require_tag(tag_id)?.name = new_name.clone();
             }
-            OperationKind::MergeTags {
-                source_tag_id,
-                target_tag_id,
-            } => {
-                self.require_tag(source_tag_id)?;
-                self.require_tag(target_tag_id)?;
-
+            OperationKind::DeleteTag { tag_id } => {
+                self.require_tag(tag_id)?;
+                self.tags.remove(tag_id);
                 for track in self.tracks.values_mut() {
-                    let source_live = track.tags.live_adds(source_tag_id);
-                    if source_live.is_empty() {
-                        continue;
-                    }
-
-                    track.tags.add(target_tag_id.clone(), operation.id.clone());
-                    track.tags.remove(source_tag_id, &source_live);
+                    track.tags.delete_tag(tag_id);
                 }
             }
             OperationKind::RecordListen { track_id, count } => {
@@ -547,9 +543,8 @@ pub enum OperationKind {
         tag_id: TagId,
         new_name: String,
     },
-    MergeTags {
-        source_tag_id: TagId,
-        target_tag_id: TagId,
+    DeleteTag {
+        tag_id: TagId,
     },
     RecordListen {
         track_id: TrackId,
@@ -742,6 +737,65 @@ mod tests {
 
         let snapshot = first.snapshot();
         assert_eq!(snapshot.tracks[0].tags, vec![TagId::from("tag-favorite")]);
+    }
+
+    #[test]
+    fn delete_tag_removes_tag_and_track_memberships() {
+        let mut state = CatalogState::default();
+        let register = register_track(&mut state);
+
+        let register_tag = op(
+            "desktop",
+            2,
+            {
+                let mut basis = VersionVector::default();
+                basis.observe(&register.id);
+                basis
+            },
+            OperationKind::RegisterTag {
+                tag: Tag {
+                    id: TagId::from("tag-old"),
+                    name: "old".to_owned(),
+                },
+            },
+        );
+        state.apply(&register_tag).unwrap();
+
+        let add_tag = op(
+            "desktop",
+            3,
+            {
+                let mut basis = VersionVector::default();
+                basis.observe(&register.id);
+                basis.observe(&register_tag.id);
+                basis
+            },
+            OperationKind::AddTagToTrack {
+                track_id: TrackId::from("track-1"),
+                tag_id: TagId::from("tag-old"),
+            },
+        );
+        state.apply(&add_tag).unwrap();
+
+        let delete_tag = op(
+            "desktop",
+            4,
+            {
+                let mut basis = VersionVector::default();
+                basis.observe(&register.id);
+                basis.observe(&register_tag.id);
+                basis.observe(&add_tag.id);
+                basis
+            },
+            OperationKind::DeleteTag {
+                tag_id: TagId::from("tag-old"),
+            },
+        );
+        state.apply(&delete_tag).unwrap();
+
+        let snapshot = state.snapshot();
+        assert!(snapshot.tags.is_empty());
+        assert!(snapshot.tracks[0].tags.is_empty());
     }
 
     #[test]

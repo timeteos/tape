@@ -5,7 +5,7 @@ use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{mpsc, watch};
 
 use crate::commands::RuntimeCommand;
-use crate::controllers::app::catalog;
+use crate::controllers::app::{catalog, tags};
 use crate::file_transfer::{
     FileTransferEvent, FileTransferFuture, FileTransferId, FileTransferRequests,
     FileTransferService, FileTransferState, TransferWatch,
@@ -188,6 +188,9 @@ impl TapeApp {
                 .map_err(|error| {
                     AppError::new(format!("failed to load initial catalog view: {error}"))
                 })?;
+            let initial_tags = runtime
+                .block_on(tags::tags_view(&library))
+                .map_err(|error| AppError::new(format!("failed to load initial tags: {error}")))?;
             eprintln!("[tape-app] entering app mode from startup");
             let state = AppState::new_with_catalog(
                 library,
@@ -195,6 +198,7 @@ impl TapeApp {
                 SyncManager::new(services.connection.clone()),
                 playback,
                 initial_catalog,
+                initial_tags,
             );
             state.publish_peer_updates(&runtime, peers);
             TapeState::App(state)
@@ -303,12 +307,14 @@ impl TapeApp {
             .await
             .map_err(|error| AppError::new(format!("failed to resume downloads: {error}")))?;
         let initial_catalog = catalog::catalog_view(&library, catalog::default_query()).await?;
+        let initial_tags = tags::tags_view(&library).await?;
         let state = AppState::new_with_catalog(
             library,
             downloads,
             SyncManager::new(self.inner.services.connection.clone()),
             playback,
             initial_catalog,
+            initial_tags,
         );
         state.publish_peer_updates(&self.inner._runtime, peers);
         self.set_state(TapeState::App(state));

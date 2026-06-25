@@ -262,6 +262,61 @@ async fn track_queries_filter_sort_and_page_in_sql() {
 }
 
 #[tokio::test]
+async fn tags_can_be_added_to_tracks_and_deleted() {
+    let catalog = test_catalog().await;
+    catalog
+        .add_track(track("track-1", "One More Time", None, None, 1))
+        .await
+        .unwrap();
+    catalog
+        .add_track(track("track-2", "Digital Love", None, None, 2))
+        .await
+        .unwrap();
+    let tag_id = catalog
+        .add_tag(AddTag {
+            tag_id: TagId::from("tag-dance"),
+            name: "dance".to_owned(),
+        })
+        .await
+        .unwrap();
+
+    let summary = catalog
+        .add_tag_to_tracks(
+            vec![TrackId::from("track-1"), TrackId::from("track-2")],
+            tag_id.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(summary.applied, 2);
+
+    let tagged = catalog
+        .tracks(TrackQuery::new().filter(TrackFilter::has_tag(tag_id.clone())))
+        .await
+        .unwrap();
+    assert_eq!(tagged.len(), 2);
+
+    catalog.delete_tag(tag_id.clone()).await.unwrap();
+
+    assert!(catalog.tag(&tag_id).await.unwrap().is_none());
+    assert!(
+        catalog
+            .tracks(TrackQuery::new().filter(TrackFilter::has_tag(tag_id)))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        catalog
+            .track(&TrackId::from("track-1"))
+            .await
+            .unwrap()
+            .unwrap()
+            .tags
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn track_view_rows_sort_by_artist_album_date_album_and_track_number_in_sql() {
     let catalog = test_catalog().await;
     let tracks = [

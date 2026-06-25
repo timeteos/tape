@@ -65,6 +65,17 @@ pub enum AppCommand {
         name: String,
         track_id: Option<TrackId>,
     },
+    RenameTag {
+        tag_id: TagId,
+        name: String,
+    },
+    DeleteTag {
+        tag_id: TagId,
+    },
+    AddTracksToTag {
+        tag_id: TagId,
+        track_ids: Vec<TrackId>,
+    },
 }
 
 #[derive(Debug)]

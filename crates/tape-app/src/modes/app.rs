@@ -50,6 +50,7 @@ impl AppState {
         sync: SyncManager,
         playback: Arc<dyn PlaybackService>,
         initial_catalog: CatalogViewModel,
+        initial_tags: TagsViewModel,
     ) -> Self {
         let library_info = LibraryInfoViewModel {
             library_name: active_library.info.name.clone(),
@@ -66,7 +67,7 @@ impl AppState {
             catalog: RuntimeNode::named("app.catalog", initial_catalog),
             tracklist: RuntimeNode::named("app.tracklist", TracklistViewModel::default()),
             search: RuntimeNode::named("app.search", SearchBarViewModel::default()),
-            tags: RuntimeNode::named("app.tags", TagsViewModel::default()),
+            tags: RuntimeNode::named("app.tags", initial_tags),
             status: RuntimeNode::named("app.status", StatusViewModel::default()),
             replication: RuntimeNode::named("app.replication", ReplicationViewModel::default()),
             library_info: RuntimeNode::named("app.library_info", library_info),
@@ -112,6 +113,14 @@ impl AppState {
 
     pub(crate) fn publish_catalog(&self, catalog: CatalogViewModel) {
         self.catalog.publish(catalog);
+    }
+
+    pub(crate) fn publish_tags(&self, tags: TagsViewModel) {
+        self.tags.publish(tags);
+    }
+
+    pub(crate) fn current_tags(&self) -> TagsViewModel {
+        self.tags.current()
     }
 
     pub(crate) fn publish_player(&self, player: Option<PlayerViewModel>) {

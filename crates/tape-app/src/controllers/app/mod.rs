@@ -3,7 +3,7 @@ pub(crate) mod import;
 mod playback;
 mod replication;
 mod search;
-mod tags;
+pub(crate) mod tags;
 mod tracklist;
 
 use crate::AppError;
@@ -41,8 +41,13 @@ pub(crate) fn handle(app: &TapeApp, state: AppState, command: AppCommand) -> Res
         AppCommand::RefreshAllPeerStatuses => replication::refresh_peer_statuses(&state),
 
         AppCommand::ToggleTrackTag { track_id, tag_id } => {
-            tags::toggle_track_tag(&state, track_id, tag_id)
+            tags::toggle_track_tag(app, &state, track_id, tag_id)
         }
-        AppCommand::CreateTag { name, track_id } => tags::create(&state, name, track_id),
+        AppCommand::CreateTag { name, track_id } => tags::create(app, &state, name, track_id),
+        AppCommand::RenameTag { tag_id, name } => tags::rename(app, &state, tag_id, name),
+        AppCommand::DeleteTag { tag_id } => tags::delete(app, &state, tag_id),
+        AppCommand::AddTracksToTag { tag_id, track_ids } => {
+            tags::add_tracks(app, &state, tag_id, track_ids)
+        }
     }
 }

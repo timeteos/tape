@@ -728,6 +728,24 @@ impl Catalog {
         .await
     }
 
+    pub async fn add_tag_to_tracks(
+        &self,
+        track_ids: Vec<TrackId>,
+        tag_id: impl Into<TagId>,
+    ) -> Result<ApplySummary, CatalogError> {
+        let tag_id = tag_id.into();
+        self.apply_local_batch(
+            track_ids
+                .into_iter()
+                .map(|track_id| OperationKind::AddTagToTrack {
+                    track_id,
+                    tag_id: tag_id.clone(),
+                })
+                .collect(),
+        )
+        .await
+    }
+
     pub async fn remove_tag_from_track(
         &self,
         track_id: impl Into<TrackId>,
@@ -740,6 +758,13 @@ impl Catalog {
             track_id,
             tag_id,
             removed_adds,
+        })
+        .await
+    }
+
+    pub async fn delete_tag(&self, tag_id: impl Into<TagId>) -> Result<ApplyOutcome, CatalogError> {
+        self.apply_local(OperationKind::DeleteTag {
+            tag_id: tag_id.into(),
         })
         .await
     }
@@ -1268,12 +1293,35 @@ impl CatalogService for Catalog {
         Box::pin(async move { Catalog::add_tag_to_track(self, track_id, tag_id).await })
     }
 
+    fn add_tag_to_tracks<'a>(
+        &'a self,
+        track_ids: Vec<TrackId>,
+        tag_id: TagId,
+    ) -> CatalogFuture<'a, Result<ApplySummary, CatalogError>> {
+        Box::pin(async move { Catalog::add_tag_to_tracks(self, track_ids, tag_id).await })
+    }
+
     fn remove_tag_from_track<'a>(
         &'a self,
         track_id: TrackId,
         tag_id: TagId,
     ) -> CatalogFuture<'a, Result<ApplyOutcome, CatalogError>> {
         Box::pin(async move { Catalog::remove_tag_from_track(self, track_id, tag_id).await })
+    }
+
+    fn rename_tag<'a>(
+        &'a self,
+        tag_id: TagId,
+        new_name: String,
+    ) -> CatalogFuture<'a, Result<ApplyOutcome, CatalogError>> {
+        Box::pin(async move { Catalog::rename_tag(self, tag_id, new_name).await })
+    }
+
+    fn delete_tag<'a>(
+        &'a self,
+        tag_id: TagId,
+    ) -> CatalogFuture<'a, Result<ApplyOutcome, CatalogError>> {
+        Box::pin(async move { Catalog::delete_tag(self, tag_id).await })
     }
 
     fn blob_entry<'a>(

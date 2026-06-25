@@ -81,9 +81,26 @@ pub trait CatalogService: Send + Sync {
         tag_id: TagId,
     ) -> CatalogFuture<'a, Result<ApplyOutcome, CatalogError>>;
 
+    fn add_tag_to_tracks<'a>(
+        &'a self,
+        track_ids: Vec<TrackId>,
+        tag_id: TagId,
+    ) -> CatalogFuture<'a, Result<ApplySummary, CatalogError>>;
+
     fn remove_tag_from_track<'a>(
         &'a self,
         track_id: TrackId,
+        tag_id: TagId,
+    ) -> CatalogFuture<'a, Result<ApplyOutcome, CatalogError>>;
+
+    fn rename_tag<'a>(
+        &'a self,
+        tag_id: TagId,
+        new_name: String,
+    ) -> CatalogFuture<'a, Result<ApplyOutcome, CatalogError>>;
+
+    fn delete_tag<'a>(
+        &'a self,
         tag_id: TagId,
     ) -> CatalogFuture<'a, Result<ApplyOutcome, CatalogError>>;
 

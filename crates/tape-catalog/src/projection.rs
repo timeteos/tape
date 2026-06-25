@@ -108,27 +108,14 @@ pub(crate) async fn apply_projection(
             )
             .await?;
         }
-        OperationKind::MergeTags {
-            source_tag_id,
-            target_tag_id,
-        } => {
-            tx.execute(
-                r#"
-                INSERT OR IGNORE INTO track_tags (track_id, tag_id, created_at_ms)
-                SELECT track_id, ?1, ?2 FROM track_tags WHERE tag_id = ?3
-                "#,
-                params![
-                    target_tag_id.0.as_str(),
-                    timestamp_ms,
-                    source_tag_id.0.as_str()
-                ],
-            )
-            .await?;
+        OperationKind::DeleteTag { tag_id } => {
             tx.execute(
                 "DELETE FROM track_tags WHERE tag_id = ?1",
-                params![source_tag_id.0.as_str()],
+                params![tag_id.0.as_str()],
             )
             .await?;
+            tx.execute("DELETE FROM tags WHERE id = ?1", params![tag_id.0.as_str()])
+                .await?;
         }
         OperationKind::RecordListen { track_id, count } => {
             tx.execute(
