@@ -59,6 +59,25 @@ impl Library {
         Ok(Self::new(info, catalog, storage))
     }
 
+    pub async fn create(
+        info: LibraryInfo,
+        device_id: impl Into<String>,
+        device_name: impl Into<String>,
+        storage: Arc<dyn LibraryStorageService>,
+    ) -> AppResult<Self> {
+        let device_id = device_id.into();
+        let catalog = Catalog::create(CatalogConfig {
+            db_path: info.db_path.clone(),
+            device_id: DeviceId(device_id.clone()),
+            node_id: NodeId(format!("node:{device_id}")),
+            device_name: device_name.into(),
+            library_name: info.name.clone(),
+        })
+        .await
+        .map_err(catalog_error)?;
+        Ok(Self::new(info, catalog, storage))
+    }
+
     pub(crate) fn artwork_path_for_view(
         &self,
         blob_id: Option<&BlobId>,

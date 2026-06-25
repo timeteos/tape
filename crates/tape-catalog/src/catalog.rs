@@ -19,7 +19,7 @@ use crate::types::{
     CatalogConfig, CatalogTrackRow, KnownDevice, KnownPeer, LibraryInfo, LocalDeviceInfo, TagUsage,
 };
 use crate::util::{append_limit_offset, create_parent_dir, i64_to_u32, now_ms, option_id};
-use crate::{CatalogError, CatalogFuture, CatalogService, migration, query_sql};
+use crate::{CatalogError, CatalogFuture, CatalogService, query_sql, schema};
 
 #[derive(Clone)]
 pub struct Catalog {
@@ -46,10 +46,41 @@ pub(crate) struct CatalogInner {
     operation_events: broadcast::Sender<CatalogOperationEvent>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CatalogOpenMode {
+    Create,
+    Existing,
+}
+
 impl Catalog {
+    /// Open an existing catalog database without creating schema or rewriting
+    /// database-owned identity rows.
     pub async fn open(config: CatalogConfig) -> Result<Self, CatalogError> {
+        Self::open_with_mode(config, CatalogOpenMode::Existing).await
+    }
+
+    /// Initialize a new catalog database and write its initial library/device
+    /// identity rows.
+    pub async fn create(config: CatalogConfig) -> Result<Self, CatalogError> {
+        Self::open_with_mode(config, CatalogOpenMode::Create).await
+    }
+
+    async fn open_with_mode(
+        config: CatalogConfig,
+        mode: CatalogOpenMode,
+    ) -> Result<Self, CatalogError> {
         let db_existed = config.db_path.exists();
-        if !db_existed {
+        if mode == CatalogOpenMode::Existing
+            && !db_existed
+            && config.db_path != Path::new(":memory:")
+        {
+            return Err(CatalogError::NotFound(format!(
+                "catalog database does not exist: {}",
+                config.db_path.display()
+            )));
+        }
+
+        if mode == CatalogOpenMode::Create && !db_existed {
             eprintln!(
                 "[tape-catalog] catalog database does not exist, creating {}",
                 config.db_path.display()
@@ -63,21 +94,28 @@ impl Catalog {
         let library_name = config.library_name;
         let database = Builder::new_local(config.db_path).build().await?;
         let connection = database.connect()?;
-        migration::migrate(&connection).await?;
-        if !db_existed {
+
+        match mode {
+            CatalogOpenMode::Create => schema::initialize(&connection).await?,
+            CatalogOpenMode::Existing => schema::validate(&connection).await?,
+        }
+
+        if mode == CatalogOpenMode::Create && !db_existed {
             eprintln!(
                 "[tape-catalog] catalog database created {}",
                 db_path.display()
             );
         }
-        ensure_catalog_identity(
-            &connection,
-            &device_id,
-            &node_id,
-            &device_name,
-            &library_name,
-        )
-        .await?;
+        if mode == CatalogOpenMode::Create {
+            ensure_catalog_identity(
+                &connection,
+                &device_id,
+                &node_id,
+                &device_name,
+                &library_name,
+            )
+            .await?;
+        }
         let (operation_events, _) = broadcast::channel(256);
 
         Ok(Self {

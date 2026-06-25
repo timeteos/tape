@@ -1,12 +1,12 @@
 mod blob_cache;
 mod catalog;
 mod error;
-mod migration;
 mod operation_log;
 mod projection;
 mod query_sql;
 mod read_models;
 mod replication_state;
+pub mod schema;
 mod types;
 mod util;
 

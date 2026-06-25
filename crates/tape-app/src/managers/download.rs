@@ -653,7 +653,7 @@ mod tests {
     #[tokio::test]
     async fn track_download_persists_platform_request_and_reconciles_catalog() {
         let tempdir = tempfile::tempdir().unwrap();
-        let catalog = Catalog::open(CatalogConfig {
+        let catalog = Catalog::create(CatalogConfig {
             db_path: tempdir.path().join("catalog.db"),
             device_id: DeviceId::from("device"),
             node_id: NodeId::from("main-node"),

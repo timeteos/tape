@@ -47,7 +47,7 @@ impl ConfigStore {
 
         let database = libsql::Builder::new_local(db_path.clone()).build().await?;
         let connection = database.connect()?;
-        migrate_config_store(&connection).await?;
+        initialize_config_store(&connection).await?;
 
         if !db_existed {
             eprintln!(
@@ -550,7 +550,7 @@ fn create_parent_dir(path: &Path) -> AppResult<()> {
     })
 }
 
-async fn migrate_config_store(connection: &libsql::Connection) -> AppResult<()> {
+async fn initialize_config_store(connection: &libsql::Connection) -> AppResult<()> {
     connection
         .execute(
             r#"

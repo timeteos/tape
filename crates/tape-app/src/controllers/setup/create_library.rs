@@ -20,13 +20,13 @@ pub(crate) fn handle(app: &TapeApp, state: &SetupState, name: String) -> Result<
                 db_path: Some(app.inner.config_store.default_library_db_path()),
                 files_path: Some(app.config().files_path.clone()),
             }))?;
-    let library = open_library(app, library)?;
+    let library = create_library(app, library)?;
     app.enter_app(library);
     Ok(())
 }
 
-fn open_library(app: &TapeApp, info: LibraryInfo) -> Result<Library, AppError> {
-    app.inner._runtime.block_on(app.inner.config_store.load_db(
+fn create_library(app: &TapeApp, info: LibraryInfo) -> Result<Library, AppError> {
+    app.inner._runtime.block_on(Library::create(
         info,
         app.config().device_id.clone(),
         app.config().device_name.clone(),

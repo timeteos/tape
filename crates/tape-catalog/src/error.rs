@@ -7,7 +7,7 @@ pub enum CatalogError {
     Core(CoreCatalogError),
     Store(String),
     Database(String),
-    Migration(String),
+    Schema(String),
     InvalidInput(String),
     NotFound(String),
     Conflict(String),
@@ -21,7 +21,7 @@ impl fmt::Display for CatalogError {
             Self::Core(error) => write!(f, "core catalog error: {error:?}"),
             Self::Store(message)
             | Self::Database(message)
-            | Self::Migration(message)
+            | Self::Schema(message)
             | Self::InvalidInput(message)
             | Self::NotFound(message)
             | Self::Conflict(message)
