@@ -1,10 +1,12 @@
 use gpui::prelude::*;
 use gpui::{Context, ObjectFit, div, img, px, relative};
 use tape_app::{CatalogViewModel, TrackRowViewModel, TracksViewModel};
+use tape_core::TagId;
 
 use crate::components::scrollbar::render_scrollbar;
 use crate::components::uniform_list::uniform_list;
 use crate::helpers::format_millis;
+use crate::icons::Icon;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
@@ -26,8 +28,16 @@ impl TapeRoot {
         let track_id = track.id.clone();
         let download_track_id = track.id.clone();
         let download_track_title = track.title.clone();
+        let tag_menu_track_id = track.id.clone();
+        let tag_menu_track_title = track.title.clone();
+        let tag_menu_tag_ids = track.tag_ids.clone();
         let availability = track.availability.clone();
         let can_download = matches!(availability, tape_app::TrackAvailability::Remote);
+        let tag_button_active = !track.tag_ids.is_empty()
+            || self
+                .track_tag_menu
+                .as_ref()
+                .is_some_and(|menu| menu.track_id == track.id);
         let duration = track
             .duration_ms
             .map(format_millis)
@@ -73,6 +83,20 @@ impl TapeRoot {
                     .text_left()
                     .child(track.artist.clone()),
             )
+            .child(Self::track_tag_button(
+                ("track-tags", index),
+                tag_button_active,
+                cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_track_tag_menu(
+                        tag_menu_track_id.clone(),
+                        tag_menu_track_title.clone(),
+                        tag_menu_tag_ids.clone(),
+                        event.position(),
+                    );
+                    cx.notify();
+                }),
+            ))
             .child(Self::download_status_button(
                 ("track-download", index),
                 availability,
@@ -163,11 +187,148 @@ impl TapeRoot {
             .into_any_element()
     }
 
-    pub(crate) fn render_track_tag_menu_overlay(
-        &self,
-        _cx: &mut Context<Self>,
+    pub(crate) fn track_tag_button(
+        id: impl Into<gpui::ElementId>,
+        active: bool,
+        on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     ) -> gpui::AnyElement {
-        div().into_any_element()
+        let t = theme();
+        div()
+            .id(id)
+            .w(px(28.))
+            .h(px(28.))
+            .flex_none()
+            .rounded_md()
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(if active { t.bg_active } else { t.bg_base })
+            .hover(|style| style.bg(theme().bg_muted))
+            .child(Self::icon_image(Icon::PanelTags, 14.))
+            .on_click(on_click)
+            .into_any_element()
+    }
+
+    pub(crate) fn render_track_tag_menu_overlay(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(menu) = self.track_tag_menu.clone() else {
+            return div().into_any_element();
+        };
+
+        let t = theme();
+        let selected: std::collections::HashSet<TagId> = menu.tag_ids.iter().cloned().collect();
+        let tags = self.tags_view.tags.clone();
+        let track_id = menu.track_id.clone();
+        let left = menu.position.x;
+        let top = menu.position.y + px(8.);
+
+        div()
+            .id("track-tag-menu-overlay")
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .child(
+                div()
+                    .id("track-tag-menu-backdrop")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_track_tag_menu();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .id("track-tag-menu")
+                    .absolute()
+                    .left(left)
+                    .top(top)
+                    .w(px(260.))
+                    .max_h(px(340.))
+                    .overflow_y_scroll()
+                    .px_3()
+                    .py_3()
+                    .bg(t.bg_surface)
+                    .border_1()
+                    .border_color(t.border_modal)
+                    .rounded_lg()
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(menu.track_title),
+                            )
+                            .child(Self::header_button(
+                                "new-tag-from-track-menu",
+                                "New",
+                                false,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.open_new_tag_modal(Some(track_id.clone()));
+                                    this.close_track_tag_menu();
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .when(tags.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .text_sm()
+                                .text_color(t.text_muted)
+                                .child("No tags yet."),
+                        )
+                    })
+                    .children(tags.into_iter().enumerate().map(|(index, tag)| {
+                        let tag_id = tag.id.clone();
+                        let is_selected = selected.contains(&tag.id);
+                        div()
+                            .id(("track-tag-menu-row", index))
+                            .px_2()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(if is_selected {
+                                t.bg_active
+                            } else {
+                                t.bg_surface
+                            })
+                            .hover(|style| style.bg(theme().bg_muted))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_color(if is_selected {
+                                t.text_primary
+                            } else {
+                                t.text_muted
+                            })
+                            .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(if is_selected {
+                                t.accent
+                            } else {
+                                t.text_faint
+                            }))
+                            .child(div().truncate().child(tag.name))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_track_tag_from_menu(tag_id.clone());
+                                cx.notify();
+                            }))
+                    })),
+            )
+            .into_any_element()
     }
 }
 

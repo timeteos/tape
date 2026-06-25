@@ -314,7 +314,7 @@ fn track_query(
 fn track_filter(filter: &CatalogFilter) -> TrackFilter {
     match filter {
         CatalogFilter::Tags(None) => TrackFilter::All,
-        CatalogFilter::Tags(Some(tags)) if tags.is_empty() => TrackFilter::All,
+        CatalogFilter::Tags(Some(tags)) if tags.is_empty() => TrackFilter::has_no_tags(),
         CatalogFilter::Tags(Some(tags)) => TrackFilter::has_all_tags(
             tags.iter()
                 .cloned()
@@ -378,6 +378,7 @@ fn track_row_view(
         title: track.title,
         artist: track.artist_name,
         album: track.album_title,
+        tag_ids: track.tag_ids,
         artwork_path,
         duration_ms: track
             .duration_seconds

@@ -16,7 +16,7 @@ use tape_app::{
     StatusViewModel, TagsViewModel, TapeApp, TapeMode, TrackAvailability, TrackSortAttribute,
     TrackSortSpec, TracklistViewModel,
 };
-use tape_core::TrackId;
+use tape_core::{TagId, TrackId};
 
 use crate::components::scrollbar::{ScrollbarDrag, new_scrollbar_drag};
 
@@ -89,6 +89,7 @@ pub(crate) struct TapeRoot {
     pub(crate) download_prompt: Option<DownloadPrompt>,
     pub(crate) new_tag_modal: Option<NewTagContext>,
     pub(crate) new_tag_draft: String,
+    pub(crate) track_tag_menu: Option<TrackTagMenuContext>,
     pub(crate) connect_library_peer_id: Option<String>,
     pub(crate) connect_library_key: String,
     pub(crate) create_library_name: String,
@@ -122,6 +123,14 @@ pub(crate) enum DownloadPrompt {
 #[derive(Debug, Clone)]
 pub(crate) struct NewTagContext {
     pub(crate) track_id: Option<TrackId>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TrackTagMenuContext {
+    pub(crate) track_id: TrackId,
+    pub(crate) track_title: String,
+    pub(crate) tag_ids: Vec<TagId>,
+    pub(crate) position: gpui::Point<Pixels>,
 }
 
 #[derive(Debug, Clone)]
@@ -267,6 +276,7 @@ impl TapeRoot {
             download_prompt: None,
             new_tag_modal: None,
             new_tag_draft: String::new(),
+            track_tag_menu: None,
             connect_library_peer_id: None,
             connect_library_key: String::new(),
             create_library_name: String::new(),
@@ -575,6 +585,7 @@ impl TapeRoot {
         self.is_filter_panel_open = false;
         self.is_tracklist_panel_open = false;
         self.download_prompt = None;
+        self.track_tag_menu = None;
     }
 
     fn sync_import_modal_from_status(&mut self) {
@@ -836,6 +847,43 @@ impl TapeRoot {
         self.new_tag_draft.clear();
     }
 
+    pub(crate) fn open_track_tag_menu(
+        &mut self,
+        track_id: TrackId,
+        track_title: String,
+        tag_ids: Vec<TagId>,
+        position: gpui::Point<Pixels>,
+    ) {
+        self.track_tag_menu = Some(TrackTagMenuContext {
+            track_id,
+            track_title,
+            tag_ids,
+            position,
+        });
+    }
+
+    pub(crate) fn close_track_tag_menu(&mut self) {
+        self.track_tag_menu = None;
+    }
+
+    pub(crate) fn toggle_track_tag_from_menu(&mut self, tag_id: TagId) {
+        let track_id = {
+            let Some(menu) = self.track_tag_menu.as_mut() else {
+                return;
+            };
+
+            if let Some(index) = menu.tag_ids.iter().position(|id| *id == tag_id) {
+                menu.tag_ids.remove(index);
+            } else {
+                menu.tag_ids.push(tag_id.clone());
+            }
+
+            menu.track_id.clone()
+        };
+
+        self.dispatch(AppCommand::ToggleTrackTag { track_id, tag_id });
+    }
+
     pub(crate) fn apply_new_tag(&mut self) {
         let name = self.new_tag_draft.trim().to_owned();
         if name.is_empty() {
@@ -1049,11 +1097,12 @@ impl TapeRoot {
     }
 
     pub(crate) fn tag_filter(&self) -> CatalogFilter {
-        if self.tags_view.selected_tags.is_empty() {
-            CatalogFilter::Tags(None)
-        } else {
-            CatalogFilter::Tags(Some(self.tags_view.selected_tags.iter().cloned().collect()))
-        }
+        CatalogFilter::Tags(
+            self.tags_view
+                .selected_tags
+                .as_ref()
+                .map(|tags| tags.iter().cloned().collect()),
+        )
     }
 
     pub(crate) fn set_tag_filter(
@@ -1062,8 +1111,7 @@ impl TapeRoot {
     ) {
         self.tags_view.selected_tags = selected_tags
             .as_ref()
-            .map(|tags| tags.iter().cloned().collect())
-            .unwrap_or_default();
+            .map(|tags| tags.iter().cloned().collect());
 
         self.dispatch(AppCommand::SetCatalogQuery(CatalogQuery {
             group_and_sort_by: self.library_group_by(),

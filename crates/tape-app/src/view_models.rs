@@ -109,6 +109,7 @@ pub struct TrackRowViewModel {
     pub title: String,
     pub artist: String,
     pub album: Option<String>,
+    pub tag_ids: Vec<TagId>,
     pub artwork_path: Option<PathBuf>,
     pub duration_ms: Option<u64>,
     pub availability: TrackAvailability,
@@ -185,7 +186,7 @@ pub struct SearchBarViewModel {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TagsViewModel {
     pub tags: Vec<TagViewModel>,
-    pub selected_tags: Vec<TagId>,
+    pub selected_tags: Option<Vec<TagId>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

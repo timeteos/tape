@@ -378,6 +378,7 @@ impl Catalog {
                 artist_name: row.get(5)?,
                 album_id: option_id(row.get::<Option<String>>(6)?),
                 album_title: row.get(7)?,
+                tag_ids: Vec::new(),
                 artwork_blob_id: option_id(row.get::<Option<String>>(8)?),
                 artwork_size_bytes: row.get::<Option<i64>>(9)?.map(|value| value as u64),
                 artwork_path: row.get::<Option<String>>(10)?.map(PathBuf::from),
@@ -392,6 +393,7 @@ impl Catalog {
                     .transpose()?,
             });
         }
+        attach_track_row_tags(&self.inner.connection, &mut tracks).await?;
         Ok(tracks)
     }
 
@@ -1489,6 +1491,37 @@ async fn read_local_device_info(connection: &Connection) -> Result<LocalDeviceIn
         created_at_ms: row.get(3)?,
         updated_at_ms: row.get(4)?,
     })
+}
+
+async fn attach_track_row_tags(
+    connection: &Connection,
+    tracks: &mut [CatalogTrackRow],
+) -> Result<(), CatalogError> {
+    if tracks.is_empty() {
+        return Ok(());
+    }
+
+    let mut sql = String::from("SELECT track_id, tag_id FROM track_tags WHERE track_id IN (");
+    let mut params = Vec::new();
+    for (index, track) in tracks.iter().enumerate() {
+        if index > 0 {
+            sql.push_str(", ");
+        }
+        sql.push('?');
+        params.push(libsql::Value::Text(track.track_id.0.clone()));
+    }
+    sql.push_str(") ORDER BY tag_id ASC");
+
+    let mut rows = connection.query(&sql, params_from_iter(params)).await?;
+    while let Some(row) = rows.next().await? {
+        let track_id = TrackId(row.get(0)?);
+        let tag_id = TagId(row.get(1)?);
+        if let Some(track) = tracks.iter_mut().find(|track| track.track_id == track_id) {
+            track.tag_ids.push(tag_id);
+        }
+    }
+
+    Ok(())
 }
 
 fn blob_status_from_text(value: String) -> Result<BlobCacheStatus, CatalogError> {

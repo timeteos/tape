@@ -1,11 +1,17 @@
+use std::collections::HashSet;
+
 use tape_catalog::AddTag;
 use tape_core::{TagId, TrackId};
 use uuid::Uuid;
 
+use super::catalog;
 use crate::managers::Library;
 use crate::modes::app::AppState;
 use crate::tape::TapeApp;
-use crate::{AppError, AppResult, TagViewModel, TagsViewModel};
+use crate::{
+    AlbumSortAttribute, AppError, AppResult, CatalogFilter, CatalogGroupSort, CatalogQuery,
+    CatalogViewModel, TagViewModel, TagsViewModel,
+};
 
 pub(crate) fn toggle_track_tag(
     app: &TapeApp,
@@ -50,7 +56,7 @@ pub(crate) fn toggle_track_tag(
         }
         Ok::<(), AppError>(())
     })?;
-    refresh_tags(app, state)
+    refresh_tags_and_catalog(app, state)
 }
 
 pub(crate) fn create(
@@ -84,7 +90,7 @@ pub(crate) fn create(
 
         Ok::<(), AppError>(())
     })?;
-    refresh_tags(app, state)
+    refresh_tags_and_catalog(app, state)
 }
 
 pub(crate) fn rename(
@@ -100,7 +106,7 @@ pub(crate) fn rename(
         ._runtime
         .block_on(state.library.catalog.rename_tag(tag_id, name))
         .map_err(catalog_error)?;
-    refresh_tags(app, state)
+    refresh_tags_and_catalog(app, state)
 }
 
 pub(crate) fn delete(app: &TapeApp, state: &AppState, tag_id: TagId) -> Result<(), AppError> {
@@ -110,7 +116,7 @@ pub(crate) fn delete(app: &TapeApp, state: &AppState, tag_id: TagId) -> Result<(
         ._runtime
         .block_on(state.library.catalog.delete_tag(tag_id))
         .map_err(catalog_error)?;
-    refresh_tags(app, state)
+    refresh_tags_and_catalog(app, state)
 }
 
 pub(crate) fn add_tracks(
@@ -128,7 +134,7 @@ pub(crate) fn add_tracks(
         ._runtime
         .block_on(state.library.catalog.add_tag_to_tracks(track_ids, tag_id))
         .map_err(catalog_error)?;
-    refresh_tags(app, state)
+    refresh_tags_and_catalog(app, state)
 }
 
 pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
@@ -141,19 +147,75 @@ pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
                 name: tag.name,
             })
             .collect(),
-        selected_tags: Vec::new(),
+        selected_tags: None,
     })
 }
 
 fn refresh_tags(app: &TapeApp, state: &AppState) -> Result<(), AppError> {
     let selected_tags = state.current_tags().selected_tags;
     let mut tags = app.inner._runtime.block_on(tags_view(&state.library))?;
-    tags.selected_tags = selected_tags
-        .into_iter()
-        .filter(|selected| tags.tags.iter().any(|tag| tag.id == *selected))
-        .collect();
+    tags.selected_tags = selected_tags.map(|selected_tags| {
+        selected_tags
+            .into_iter()
+            .filter(|selected| tags.tags.iter().any(|tag| tag.id == *selected))
+            .collect()
+    });
     state.publish_tags(tags);
     Ok(())
+}
+
+fn refresh_tags_and_catalog(app: &TapeApp, state: &AppState) -> Result<(), AppError> {
+    refresh_tags(app, state)?;
+    let query = current_catalog_query(state);
+    let view = app
+        .inner
+        ._runtime
+        .block_on(catalog::catalog_view(&state.library, query))?;
+    state.publish_catalog(view);
+    Ok(())
+}
+
+fn current_catalog_query(state: &AppState) -> CatalogQuery {
+    match state.current_catalog() {
+        CatalogViewModel::Tracks(view) => CatalogQuery {
+            group_and_sort_by: CatalogGroupSort::Track(view.sort),
+            filter: current_tag_filter(state),
+            requested_range: view.visible_range,
+        },
+        CatalogViewModel::Albums(view) => CatalogQuery {
+            group_and_sort_by: CatalogGroupSort::Album(view.sort),
+            filter: current_tag_filter(state),
+            requested_range: view.visible_range,
+        },
+        CatalogViewModel::Artists(view) => CatalogQuery {
+            group_and_sort_by: CatalogGroupSort::Artist,
+            filter: current_tag_filter(state),
+            requested_range: view.visible_range,
+        },
+        CatalogViewModel::Album(view) => CatalogQuery {
+            group_and_sort_by: CatalogGroupSort::Album(default_album_sort()),
+            filter: CatalogFilter::Album(view.id),
+            requested_range: 0..200,
+        },
+        CatalogViewModel::Artist(view) => CatalogQuery {
+            group_and_sort_by: CatalogGroupSort::Artist,
+            filter: CatalogFilter::Artist(view.id),
+            requested_range: 0..200,
+        },
+    }
+}
+
+fn current_tag_filter(state: &AppState) -> CatalogFilter {
+    CatalogFilter::Tags(
+        state
+            .current_tags()
+            .selected_tags
+            .map(|tags| tags.into_iter().collect::<HashSet<_>>()),
+    )
+}
+
+fn default_album_sort() -> [AlbumSortAttribute; 2] {
+    [Default::default(), Default::default()]
 }
 
 fn ensure_tag_exists(app: &TapeApp, state: &AppState, tag_id: &TagId) -> Result<(), AppError> {

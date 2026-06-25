@@ -43,6 +43,7 @@ pub struct CatalogTrackRow {
     pub artist_name: String,
     pub album_id: Option<AlbumId>,
     pub album_title: Option<String>,
+    pub tag_ids: Vec<TagId>,
     pub artwork_blob_id: Option<BlobId>,
     pub artwork_size_bytes: Option<u64>,
     pub artwork_path: Option<PathBuf>,

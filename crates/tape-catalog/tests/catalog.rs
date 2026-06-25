@@ -223,6 +223,17 @@ async fn track_queries_filter_sort_and_page_in_sql() {
         .unwrap();
     assert_eq!(tagged.len(), 1);
     assert_eq!(tagged[0].tags, vec![tag_id]);
+    let untagged = catalog
+        .tracks(TrackQuery::new().filter(TrackFilter::has_no_tags()))
+        .await
+        .unwrap();
+    assert_eq!(
+        untagged
+            .iter()
+            .map(|track| track.id.0.as_str())
+            .collect::<Vec<_>>(),
+        vec!["track-3", "track-1"]
+    );
     assert_eq!(
         catalog
             .count_tracks(TrackFilter::text("digital"))
@@ -294,6 +305,8 @@ async fn tags_can_be_added_to_tracks_and_deleted() {
         .await
         .unwrap();
     assert_eq!(tagged.len(), 2);
+    let rows = catalog.track_view_rows(TrackQuery::new()).await.unwrap();
+    assert!(rows.iter().all(|row| row.tag_ids == vec![tag_id.clone()]));
 
     catalog.delete_tag(tag_id.clone()).await.unwrap();
 

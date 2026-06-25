@@ -141,8 +141,16 @@ impl TapeRoot {
                 let track_id = track.id.clone();
                 let download_track_id = track.id.clone();
                 let download_track_title = track.title.clone();
+                let tag_menu_track_id = track.id.clone();
+                let tag_menu_track_title = track.title.clone();
+                let tag_menu_tag_ids = track.tag_ids.clone();
                 let availability = track.availability.clone();
                 let can_download = matches!(availability, tape_app::TrackAvailability::Remote);
+                let tag_button_active = !track.tag_ids.is_empty()
+                    || self
+                        .track_tag_menu
+                        .as_ref()
+                        .is_some_and(|menu| menu.track_id == track.id);
                 let duration = track
                     .duration_ms
                     .map(format_millis)
@@ -164,6 +172,20 @@ impl TapeRoot {
                     .gap_2()
                     .child(track_artwork(track.artwork_path.clone()))
                     .child(div().flex_grow().truncate().child(track.title.clone()))
+                    .child(Self::track_tag_button(
+                        ("artist-detail-track-tags", index),
+                        tag_button_active,
+                        cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.open_track_tag_menu(
+                                tag_menu_track_id.clone(),
+                                tag_menu_track_title.clone(),
+                                tag_menu_tag_ids.clone(),
+                                event.position(),
+                            );
+                            cx.notify();
+                        }),
+                    ))
                     .child(Self::download_status_button(
                         ("artist-detail-track-download", index),
                         availability,
