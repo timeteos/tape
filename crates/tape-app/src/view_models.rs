@@ -151,6 +151,7 @@ pub struct ArtistViewModel {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrackAvailability {
     Local(PathBuf),
+    Downloading,
     Remote,
     Missing,
 }

@@ -17,6 +17,7 @@ impl DownloadButtonStatus for TrackAvailability {
     fn download_button_label(&self) -> &'static str {
         match self {
             TrackAvailability::Local(_) => "Local",
+            TrackAvailability::Downloading => "Downloading",
             TrackAvailability::Remote => "Download",
             TrackAvailability::Missing => "Missing",
         }
@@ -27,7 +28,7 @@ impl DownloadButtonStatus for TrackAvailability {
     }
 
     fn is_downloading(&self) -> bool {
-        false
+        matches!(self, TrackAvailability::Downloading)
     }
 
     fn can_start_download(&self) -> bool {

@@ -168,11 +168,6 @@ impl TapeApp {
                 .map_err(|error| {
                     AppError::new(format!("failed to open active library: {error}"))
                 })?;
-            let initial_catalog = runtime
-                .block_on(catalog::catalog_view(&library, catalog::default_query()))
-                .map_err(|error| {
-                    AppError::new(format!("failed to load initial catalog view: {error}"))
-                })?;
             let playback = create_playback_service(&services, &library)
                 .map_err(|error| AppError::new(format!("failed to create playback: {error}")))?;
             let peers = runtime
@@ -180,14 +175,23 @@ impl TapeApp {
                 .map_err(|error| {
                     AppError::new(format!("failed to start peer connections: {error}"))
                 })?;
+            let downloads = DownloadManager::new(
+                config_store.clone(),
+                services.file_transfer.clone(),
+                services.library_storage.clone(),
+            );
+            runtime
+                .block_on(downloads.start(&library))
+                .map_err(|error| AppError::new(format!("failed to resume downloads: {error}")))?;
+            let initial_catalog = runtime
+                .block_on(catalog::catalog_view(&library, catalog::default_query()))
+                .map_err(|error| {
+                    AppError::new(format!("failed to load initial catalog view: {error}"))
+                })?;
             eprintln!("[tape-app] entering app mode from startup");
             let state = AppState::new_with_catalog(
                 library,
-                DownloadManager::new(
-                    config_store.clone(),
-                    services.file_transfer.clone(),
-                    services.library_storage.clone(),
-                ),
+                downloads,
                 SyncManager::new(services.connection.clone()),
                 playback,
                 initial_catalog,
@@ -274,7 +278,6 @@ impl TapeApp {
             library.info.name,
             library.info.db_path.display()
         );
-        let initial_catalog = catalog::catalog_view(&library, catalog::default_query()).await?;
         let playback = match create_playback_service(&self.inner.services, &library) {
             Ok(playback) => playback,
             Err(error) => {
@@ -290,13 +293,19 @@ impl TapeApp {
             .start_connections(&library)
             .await
             .map_err(|error| AppError::new(format!("failed to start peer connections: {error}")))?;
+        let downloads = DownloadManager::new(
+            self.inner.config_store.clone(),
+            self.inner.services.file_transfer.clone(),
+            self.inner.services.library_storage.clone(),
+        );
+        downloads
+            .start(&library)
+            .await
+            .map_err(|error| AppError::new(format!("failed to resume downloads: {error}")))?;
+        let initial_catalog = catalog::catalog_view(&library, catalog::default_query()).await?;
         let state = AppState::new_with_catalog(
             library,
-            DownloadManager::new(
-                self.inner.config_store.clone(),
-                self.inner.services.file_transfer.clone(),
-                self.inner.services.library_storage.clone(),
-            ),
+            downloads,
             SyncManager::new(self.inner.services.connection.clone()),
             playback,
             initial_catalog,

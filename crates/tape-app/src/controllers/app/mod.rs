@@ -32,8 +32,12 @@ pub(crate) fn handle(app: &TapeApp, state: AppState, command: AppCommand) -> Res
         AppCommand::StartPairingServer => replication::start_pairing_server(app, &state),
         AppCommand::CancelPairingServer => replication::cancel_pairing_server(app, &state),
         AppCommand::SyncLibrary => replication::sync_library(&state),
-        AppCommand::DownloadTrack { track_id } => replication::download_track(&state, track_id),
-        AppCommand::DownloadTracks { track_ids } => replication::download_tracks(&state, track_ids),
+        AppCommand::DownloadTrack { track_id } => {
+            replication::download_track(app, &state, track_id)
+        }
+        AppCommand::DownloadTracks { track_ids } => {
+            replication::download_tracks(app, &state, track_ids)
+        }
         AppCommand::RefreshAllPeerStatuses => replication::refresh_peer_statuses(&state),
 
         AppCommand::ToggleTrackTag { track_id, tag_id } => {

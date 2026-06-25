@@ -253,6 +253,7 @@ async fn track_rows_for_queue(
             }
             None => None,
         };
+        let availability = track_availability(state, &track).await?;
 
         rows.push(TrackRowViewModel {
             id: track.id,
@@ -264,7 +265,7 @@ async fn track_rows_for_queue(
                 .duration_seconds
                 .map(u64::from)
                 .map(|seconds| seconds * 1_000),
-            availability: track_availability(state, &track.source).await?,
+            availability,
         });
     }
 
@@ -273,22 +274,29 @@ async fn track_rows_for_queue(
 
 async fn track_availability(
     state: &AppState,
-    source: &TrackSource,
+    track: &tape_core::Track,
 ) -> Result<TrackAvailability, AppError> {
-    match source {
-        TrackSource::LocalFile { path } => Ok(TrackAvailability::Local(path.clone())),
-        TrackSource::CachedBlob { blob_id } | TrackSource::RemoteBlob { blob_id, .. } => {
-            let entry = state
-                .library
-                .catalog
-                .blob_entry(blob_id)
-                .await
-                .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
-            Ok(entry
-                .and_then(|entry| entry.local_path)
-                .map(TrackAvailability::Local)
-                .unwrap_or(TrackAvailability::Remote))
+    let entry = state
+        .library
+        .catalog
+        .blob_entry(&track.blob_id)
+        .await
+        .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
+    match entry {
+        Some(entry) if entry.status == tape_catalog::BlobCacheStatus::Downloading => {
+            Ok(TrackAvailability::Downloading)
         }
-        TrackSource::Missing => Ok(TrackAvailability::Missing),
+        Some(entry) if entry.status == tape_catalog::BlobCacheStatus::Present => Ok(entry
+            .local_path
+            .filter(|path| path.exists())
+            .map(TrackAvailability::Local)
+            .unwrap_or(TrackAvailability::Remote)),
+        _ => match &track.source {
+            TrackSource::LocalFile { path } if path.exists() => {
+                Ok(TrackAvailability::Local(path.clone()))
+            }
+            TrackSource::Missing => Ok(TrackAvailability::Missing),
+            _ => Ok(TrackAvailability::Remote),
+        },
     }
 }

@@ -390,9 +390,12 @@ fn track_row_view(
 fn track_availability(track: &CatalogTrackRow) -> TrackAvailability {
     if track.blob_status == Some(BlobCacheStatus::Present) {
         match &track.local_path {
-            Some(path) => TrackAvailability::Local(path.clone()),
-            None => TrackAvailability::Missing,
+            Some(path) if path.exists() => TrackAvailability::Local(path.clone()),
+            _ if track.blob_id.is_some() => TrackAvailability::Remote,
+            _ => TrackAvailability::Missing,
         }
+    } else if track.blob_status == Some(BlobCacheStatus::Downloading) {
+        TrackAvailability::Downloading
     } else if track.blob_id.is_some() {
         TrackAvailability::Remote
     } else {

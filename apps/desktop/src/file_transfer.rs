@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use base64::Engine;
 use tape_app::{
@@ -122,20 +123,6 @@ impl FileTransferService for DesktopFileTransferService {
 async fn run_transfer(requests: FileTransferRequests, events: watch::Sender<FileTransferEvent>) {
     let transfer_id = requests.transfer_id.clone();
     let total_bytes = requests.total_size_bytes;
-    publish(
-        &events,
-        &transfer_id,
-        requests
-            .file_requests
-            .first()
-            .map(|request| request.source.clone()),
-        FileTransferState::Running {
-            received_bytes: 0,
-            total_bytes,
-        },
-        None,
-    );
-
     let result = run_transfer_inner(&requests, &events, total_bytes).await;
     if matches!(events.borrow().state, FileTransferState::Cancelled) {
         return;
@@ -168,9 +155,20 @@ async fn run_transfer_inner(
         return Ok(());
     }
 
-    let mut transport = TcpJsonTransport::connect(requests.peer.address.as_str())
-        .await
-        .map_err(replication_error)?;
+    let mut transport = connect(requests, events).await;
+    publish(
+        events,
+        &requests.transfer_id,
+        requests
+            .file_requests
+            .first()
+            .map(|request| request.source.clone()),
+        FileTransferState::Running {
+            received_bytes: 0,
+            total_bytes: declared_total_bytes,
+        },
+        None,
+    );
     let mut completed_bytes = 0_u64;
 
     for request in &requests.file_requests {
@@ -239,6 +237,32 @@ async fn run_transfer_inner(
         );
     }
     Ok(())
+}
+
+async fn connect(
+    requests: &FileTransferRequests,
+    events: &watch::Sender<FileTransferEvent>,
+) -> TcpJsonTransport {
+    let mut retry_delay = Duration::from_secs(1);
+    loop {
+        match TcpJsonTransport::connect(requests.peer.address.as_str()).await {
+            Ok(transport) => return transport,
+            Err(error) => {
+                publish(
+                    events,
+                    &requests.transfer_id,
+                    requests
+                        .file_requests
+                        .first()
+                        .map(|request| request.source.clone()),
+                    FileTransferState::WaitingForConnection,
+                    Some(error.message),
+                );
+                tokio::time::sleep(retry_delay).await;
+                retry_delay = (retry_delay * 2).min(Duration::from_secs(30));
+            }
+        }
+    }
 }
 
 fn publish(

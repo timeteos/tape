@@ -20,14 +20,16 @@ impl Catalog {
             return Ok(None);
         };
 
-        let local_path = match &track.source {
-            TrackSource::LocalFile { path } => Some(path.clone()),
-            TrackSource::CachedBlob { blob_id } | TrackSource::RemoteBlob { blob_id, .. } => self
-                .blob_entry(blob_id)
-                .await?
-                .and_then(|entry| entry.local_path),
-            TrackSource::Missing => None,
-        };
+        let cached_path = self
+            .blob_entry(&track.blob_id)
+            .await?
+            .filter(|entry| entry.status == BlobCacheStatus::Present)
+            .and_then(|entry| entry.local_path)
+            .filter(|path| path.exists());
+        let local_path = cached_path.or_else(|| match &track.source {
+            TrackSource::LocalFile { path } if path.exists() => Some(path.clone()),
+            _ => None,
+        });
 
         Ok(local_path.map(|path| ResolvedTrack {
             track_id: track.id.clone(),
@@ -48,14 +50,12 @@ impl Catalog {
         let Some(track) = self.track(track_id).await? else {
             return Ok(None);
         };
-        let playable_locally = match &track.source {
-            TrackSource::LocalFile { .. } => true,
-            TrackSource::CachedBlob { blob_id } | TrackSource::RemoteBlob { blob_id, .. } => self
-                .blob_entry(blob_id)
-                .await?
-                .is_some_and(|entry| entry.status == BlobCacheStatus::Present),
-            TrackSource::Missing => false,
-        };
+        let cached = self.blob_entry(&track.blob_id).await?.is_some_and(|entry| {
+            entry.status == BlobCacheStatus::Present
+                && entry.local_path.is_some_and(|path| path.exists())
+        });
+        let playable_locally =
+            cached || matches!(&track.source, TrackSource::LocalFile { path } if path.exists());
         Ok(Some(TrackPlaybackView {
             track,
             playable_locally,

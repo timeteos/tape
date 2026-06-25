@@ -2,11 +2,13 @@ use crate::managers::{DownloadManager, SyncManager};
 use crate::runtime::RuntimeNode;
 use crate::{
     AppCommand, CatalogViewModel, CommandSender, CommandView, Library, LibraryInfoViewModel,
-    PlayerViewModel, ReplicationViewModel, SearchBarViewModel, StatusViewModel, TagsViewModel,
-    TracklistViewModel, ViewNode,
+    PlayerViewModel, ProgressViewModel, ReplicationTaskViewModel, ReplicationViewModel,
+    SearchBarViewModel, StatusViewModel, TagsViewModel, TrackAvailability, TracklistViewModel,
+    ViewNode,
 };
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use tape_core::{PeerConnectionSnapshot, PeerConnectionState};
+use tape_core::{PeerConnectionSnapshot, PeerConnectionState, TrackId};
 use tape_playback::PlaybackService;
 use tape_replication::PeerWatch;
 use tokio::runtime::Runtime;
@@ -142,6 +144,40 @@ impl AppState {
         self.publish_replication(replication);
     }
 
+    pub(crate) fn publish_download_task(
+        &self,
+        label: impl Into<String>,
+        progress: Option<ProgressViewModel>,
+    ) {
+        let mut replication = self.replication.current();
+        replication.tasks = vec![ReplicationTaskViewModel {
+            label: label.into(),
+            progress,
+        }];
+        replication.last_error = None;
+        self.publish_replication(replication);
+    }
+
+    pub(crate) fn finish_download_task(&self, error: Option<String>) {
+        let mut replication = self.replication.current();
+        replication.tasks.clear();
+        replication.last_error = error.clone();
+        self.publish_replication(replication);
+        if let Some(error) = error {
+            self.publish_last_error(error);
+        }
+    }
+
+    pub(crate) fn publish_track_availability(&self, updates: BTreeMap<TrackId, TrackAvailability>) {
+        let mut catalog = self.catalog.current();
+        update_catalog_availability(&mut catalog, &updates);
+        self.catalog.publish(catalog);
+
+        let mut tracklist = self.tracklist.current();
+        update_track_rows(&mut tracklist.rows, &updates);
+        self.tracklist.publish(tracklist);
+    }
+
     pub(crate) fn publish_peer_updates(&self, runtime: &Runtime, mut peers: PeerWatch) {
         let publisher = ReplicationPublisher {
             replication: self.replication.clone(),
@@ -197,5 +233,32 @@ impl ReplicationPublisher {
         let mut library_info = self.library_info.current();
         library_info.replication = replication;
         self.library_info.publish(library_info);
+    }
+}
+
+fn update_catalog_availability(
+    catalog: &mut CatalogViewModel,
+    updates: &BTreeMap<TrackId, TrackAvailability>,
+) {
+    match catalog {
+        CatalogViewModel::Tracks(view) => update_track_rows(&mut view.rows, updates),
+        CatalogViewModel::Album(view) => update_track_rows(&mut view.tracks, updates),
+        CatalogViewModel::Artist(view) => {
+            for album in &mut view.albums {
+                update_track_rows(&mut album.tracks, updates);
+            }
+        }
+        CatalogViewModel::Albums(_) | CatalogViewModel::Artists(_) => {}
+    }
+}
+
+fn update_track_rows(
+    rows: &mut [crate::TrackRowViewModel],
+    updates: &BTreeMap<TrackId, TrackAvailability>,
+) {
+    for row in rows {
+        if let Some(availability) = updates.get(&row.id) {
+            row.availability = availability.clone();
+        }
     }
 }

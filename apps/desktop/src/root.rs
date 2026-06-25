@@ -11,10 +11,10 @@ use gpui::{
 };
 use tape_app::{
     AppCommand, AppView, CatalogFilter, CatalogGroupSort, CatalogQuery, CatalogViewModel,
-    CommandSender, FALLBACK_TRACK_SORT, ImportProgressPhase, LibraryInfoViewModel, PeerStatus,
-    PlaybackState, PlayerViewModel, ReplicationViewModel, SearchBarViewModel, SetupCommand,
-    SetupView, StateView, StatusViewModel, TagsViewModel, TapeApp, TapeMode, TrackAvailability,
-    TrackSortAttribute, TrackSortSpec, TracklistViewModel,
+    CommandSender, FALLBACK_TRACK_SORT, ImportProgressPhase, LibraryInfoViewModel, PlaybackState,
+    PlayerViewModel, ReplicationViewModel, SearchBarViewModel, SetupCommand, SetupView, StateView,
+    StatusViewModel, TagsViewModel, TapeApp, TapeMode, TrackAvailability, TrackSortAttribute,
+    TrackSortSpec, TracklistViewModel,
 };
 use tape_core::TrackId;
 
@@ -113,9 +113,6 @@ pub(crate) enum LibrarySetupModal {
 
 #[derive(Debug, Clone)]
 pub(crate) enum DownloadPrompt {
-    MainNodeUnavailable {
-        track_title: String,
-    },
     ConfirmDownload {
         track_id: tape_core::TrackId,
         track_title: String,
@@ -641,13 +638,9 @@ impl TapeRoot {
 
         if let Some((track_title, availability)) = self.track_download_prompt_data(&track_id) {
             if matches!(availability, TrackAvailability::Remote) {
-                self.download_prompt = Some(if self.main_node_available_for_download() {
-                    DownloadPrompt::ConfirmDownload {
-                        track_id,
-                        track_title,
-                    }
-                } else {
-                    DownloadPrompt::MainNodeUnavailable { track_title }
+                self.download_prompt = Some(DownloadPrompt::ConfirmDownload {
+                    track_id,
+                    track_title,
                 });
                 return;
             }
@@ -656,26 +649,15 @@ impl TapeRoot {
         self.dispatch(AppCommand::PlayTrack(track_id));
     }
 
-    pub(crate) fn main_node_available_for_download(&self) -> bool {
-        self.replication_view
-            .peers
-            .iter()
-            .any(|peer| peer.status == PeerStatus::Available)
-    }
-
     pub(crate) fn prompt_or_download_track(
         &mut self,
         track_id: tape_core::TrackId,
         track_title: String,
     ) {
-        if self.main_node_available_for_download() {
-            self.download_prompt = Some(DownloadPrompt::ConfirmDownload {
-                track_id,
-                track_title,
-            });
-        } else {
-            self.download_prompt = Some(DownloadPrompt::MainNodeUnavailable { track_title });
-        }
+        self.download_prompt = Some(DownloadPrompt::ConfirmDownload {
+            track_id,
+            track_title,
+        });
     }
 
     fn track_download_prompt_data(
@@ -710,33 +692,6 @@ impl TapeRoot {
 
         let t = theme();
         let content = match prompt {
-            DownloadPrompt::MainNodeUnavailable { track_title } => div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(
-                    div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child("Main node unavailable"),
-                )
-                .child(
-                    div()
-                        .text_color(t.text_muted)
-                        .child(format!(
-                            "\"{track_title}\" is not downloaded locally, and the main node is not currently available for download."
-                        )),
-                )
-                .child(div().flex().justify_end().child(Self::header_button(
-                    "close-download-unavailable",
-                    "OK",
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.download_prompt = None;
-                        cx.notify();
-                    }),
-                )))
-                .into_any_element(),
             DownloadPrompt::ConfirmDownload {
                 track_id,
                 track_title,

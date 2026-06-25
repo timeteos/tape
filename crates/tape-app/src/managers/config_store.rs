@@ -296,13 +296,13 @@ impl ConfigStore {
         file_transfer.reconcile().await?;
         for transfer_id in self.active_file_transfer_ids().await? {
             match file_transfer.subscribe(&transfer_id).await {
-                Ok(watch) => {
-                    let event = watch.borrow().clone();
-                    self.update_file_transfer(&event).await?;
-                }
-                Err(error) => {
-                    self.mark_file_transfer_failed(&transfer_id, &error.message)
-                        .await?;
+                Ok(_) => {}
+                Err(_) => {
+                    // In-process platforms lose worker state when the app exits; the persisted
+                    // request is enough to recreate it. Native background services normally
+                    // return an existing watch and skip this branch.
+                    let requests = self.file_transfer_requests(&transfer_id).await?;
+                    file_transfer.enqueue(requests).await?;
                 }
             }
         }
@@ -483,7 +483,7 @@ impl ConfigStore {
         Ok(())
     }
 
-    async fn active_file_transfer_ids(&self) -> AppResult<Vec<FileTransferId>> {
+    pub(crate) async fn active_file_transfer_ids(&self) -> AppResult<Vec<FileTransferId>> {
         let mut rows = self
             .connection
             .query(

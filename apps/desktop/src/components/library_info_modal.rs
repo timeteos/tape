@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, div, px};
-use tape_app::AppCommand;
+use tape_app::{AppCommand, PeerStatus};
 
 use crate::root::TapeRoot;
 use crate::theme::theme;
@@ -63,6 +63,12 @@ impl TapeRoot {
 
         let t = theme();
         let info = &self.library_info_view;
+        let connected_peers = info
+            .replication
+            .peers
+            .iter()
+            .filter(|peer| peer.status == PeerStatus::Available)
+            .collect::<Vec<_>>();
         let mut rows = vec![
             self.render_library_info_row("Device name", info.device_name.clone()),
             self.render_library_info_row("Device ID", info.device_id.clone()),
@@ -73,6 +79,81 @@ impl TapeRoot {
         rows.push(
             div()
                 .mt_2()
+                .border_t_1()
+                .border_color(t.border)
+                .pt_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child("Connected devices"),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(t.text_muted)
+                                .child(connected_peers.len().to_string()),
+                        ),
+                )
+                .child(if connected_peers.is_empty() {
+                    div()
+                        .text_sm()
+                        .text_color(t.text_muted)
+                        .child("No devices are currently connected.")
+                } else {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .children(connected_peers.into_iter().map(|peer| {
+                            div()
+                                .px_3()
+                                .py_2()
+                                .rounded_md()
+                                .bg(t.bg_input)
+                                .border_1()
+                                .border_color(t.border)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .child(peer.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(t.text_muted)
+                                                .child(peer.id.clone()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(t.text_secondary)
+                                        .child("Connected"),
+                                )
+                        }))
+                })
+                .into_any_element(),
+        );
+
+        rows.push(
+            div()
                 .border_t_1()
                 .border_color(t.border)
                 .pt_3()
