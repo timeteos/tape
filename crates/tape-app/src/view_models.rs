@@ -98,6 +98,7 @@ impl Default for CatalogViewModel {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TracksViewModel {
+    pub total_count: usize,
     pub sort: TrackSortSpec,
     pub rows: Vec<TrackRowViewModel>,
     pub visible_range: Range<usize>,
@@ -116,6 +117,7 @@ pub struct TrackRowViewModel {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AlbumsViewModel {
+    pub total_count: usize,
     pub sort: [AlbumSortAttribute; 2],
     pub rows: Vec<AlbumRowViewModel>,
     pub visible_range: Range<usize>,
@@ -132,6 +134,7 @@ pub struct AlbumViewModel {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ArtistsViewModel {
+    pub total_count: usize,
     pub rows: Vec<ArtistRowViewModel>,
     pub visible_range: Range<usize>,
 }

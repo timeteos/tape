@@ -76,6 +76,9 @@ pub enum AppCommand {
         tag_id: TagId,
         track_ids: Vec<TrackId>,
     },
+    SetTagFilter {
+        tag_ids: Option<Vec<TagId>>,
+    },
 }
 
 #[derive(Debug)]

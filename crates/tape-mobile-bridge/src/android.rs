@@ -6,9 +6,12 @@ use jni::JNIEnv;
 use jni::JavaVM;
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jstring};
-use tape_app::{LibraryGroupBy, TapeAppConfig};
+use tape_app::TapeAppConfig;
 
-use crate::{MobileBridge, MobileBridgeError, MobileBridgeResult, open_android_app_shell};
+use crate::{
+    MobileBridge, MobileBridgeError, MobileBridgeResult, commands::MobileLibraryGroupBy,
+    open_android_app_shell,
+};
 
 static BRIDGE: OnceLock<Mutex<Option<MobileBridge>>> = OnceLock::new();
 
@@ -372,11 +375,11 @@ fn java_optional_string(env: &mut JNIEnv, value: JObject) -> MobileBridgeResult<
     java_string(env, &value).map(Some)
 }
 
-fn parse_group_by(value: String) -> MobileBridgeResult<LibraryGroupBy> {
+fn parse_group_by(value: String) -> MobileBridgeResult<MobileLibraryGroupBy> {
     match value.as_str() {
-        "track" => Ok(LibraryGroupBy::Track),
-        "album" => Ok(LibraryGroupBy::Album),
-        "artist" => Ok(LibraryGroupBy::Artist),
+        "track" => Ok(MobileLibraryGroupBy::Track),
+        "album" => Ok(MobileLibraryGroupBy::Album),
+        "artist" => Ok(MobileLibraryGroupBy::Artist),
         other => Err(MobileBridgeError::new(format!(
             "unknown library group: {other}"
         ))),

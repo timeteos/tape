@@ -49,5 +49,6 @@ pub(crate) fn handle(app: &TapeApp, state: AppState, command: AppCommand) -> Res
         AppCommand::AddTracksToTag { tag_id, track_ids } => {
             tags::add_tracks(app, &state, tag_id, track_ids)
         }
+        AppCommand::SetTagFilter { tag_ids } => tags::set_filter(app, &state, tag_ids),
     }
 }

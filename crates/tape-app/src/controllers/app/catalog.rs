@@ -89,9 +89,21 @@ async fn track_list_view(
     sort: TrackSortSpec,
     requested_range: Range<usize>,
 ) -> AppResult<CatalogViewModel> {
+    let track_filter = track_filter(filter);
+    let total_count = library
+        .catalog
+        .count_tracks(track_filter.clone())
+        .await
+        .map_err(catalog_error)?;
     let rows = library
         .catalog
-        .track_view_rows(track_query(filter, sort, requested_range.clone()))
+        .track_view_rows(
+            TrackQuery::new()
+                .filter(track_filter)
+                .sort_orders(track_sort_orders(sort))
+                .limit(range_limit(&requested_range))
+                .offset(range_offset(&requested_range)),
+        )
         .await
         .map_err(catalog_error)?
         .into_iter()
@@ -99,6 +111,7 @@ async fn track_list_view(
         .collect();
 
     Ok(CatalogViewModel::Tracks(TracksViewModel {
+        total_count,
         sort,
         rows,
         visible_range: requested_range,
@@ -122,7 +135,7 @@ async fn album_list_view(
         )
         .await
         .map_err(catalog_error)?;
-    let rows = groups
+    let rows: Vec<AlbumRowViewModel> = groups
         .into_iter()
         .filter_map(|album| {
             Some(AlbumRowViewModel {
@@ -139,6 +152,7 @@ async fn album_list_view(
         .collect();
 
     Ok(CatalogViewModel::Albums(AlbumsViewModel {
+        total_count: rows.len(),
         sort,
         rows,
         visible_range: requested_range,
@@ -158,7 +172,7 @@ async fn artist_list_view(
         })
         .await
         .map_err(catalog_error)?;
-    let rows = artists
+    let rows: Vec<ArtistRowViewModel> = artists
         .into_iter()
         .map(|artist| ArtistRowViewModel {
             id: artist.id,
@@ -167,6 +181,7 @@ async fn artist_list_view(
         .collect();
 
     Ok(CatalogViewModel::Artists(ArtistsViewModel {
+        total_count: rows.len(),
         rows,
         visible_range: requested_range,
     }))
@@ -297,18 +312,6 @@ async fn artist_view(
         name,
         albums,
     }))
-}
-
-fn track_query(
-    filter: &CatalogFilter,
-    sort: TrackSortSpec,
-    requested_range: Range<usize>,
-) -> TrackQuery {
-    TrackQuery::new()
-        .filter(track_filter(filter))
-        .sort_orders(track_sort_orders(sort))
-        .limit(range_limit(&requested_range))
-        .offset(range_offset(&requested_range))
 }
 
 fn track_filter(filter: &CatalogFilter) -> TrackFilter {

@@ -137,6 +137,37 @@ pub(crate) fn add_tracks(
     refresh_tags_and_catalog(app, state)
 }
 
+pub(crate) fn set_filter(
+    app: &TapeApp,
+    state: &AppState,
+    tag_ids: Option<Vec<TagId>>,
+) -> Result<(), AppError> {
+    let valid_tag_ids = tag_ids.map(|tag_ids| {
+        let known_tags: HashSet<_> = state
+            .current_tags()
+            .tags
+            .into_iter()
+            .map(|tag| tag.id)
+            .collect();
+        tag_ids
+            .into_iter()
+            .filter(|tag_id| known_tags.contains(tag_id))
+            .collect()
+    });
+
+    let mut tags = state.current_tags();
+    tags.selected_tags = valid_tag_ids;
+    state.publish_tags(tags);
+
+    let query = current_catalog_query(state);
+    let view = app
+        .inner
+        ._runtime
+        .block_on(catalog::catalog_view(&state.library, query))?;
+    state.publish_catalog(view);
+    Ok(())
+}
+
 pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
     let tags = library.catalog.list_tags().await.map_err(catalog_error)?;
     Ok(TagsViewModel {

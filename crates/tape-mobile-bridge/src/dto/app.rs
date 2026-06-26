@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use tape_app::{AppState, AppViewModel};
+use tape_app::{AppView, StateView};
 
 use crate::{
     MobileBridgeResult,
@@ -36,33 +36,38 @@ pub struct AppDto {
     pub library_info: LibraryInfoDto,
 }
 
-impl TryFrom<AppState> for AppStateDto {
+impl TryFrom<StateView> for AppStateDto {
     type Error = crate::MobileBridgeError;
 
-    fn try_from(value: AppState) -> MobileBridgeResult<Self> {
+    fn try_from(value: StateView) -> MobileBridgeResult<Self> {
         match value {
-            AppState::Error(status) => Ok(Self::Error(status.view.into())),
-            AppState::Setup(setup) => Ok(Self::Setup(SetupDto {
-                device_name: setup.device_name,
-                device_id: setup.device_id,
-                replication: setup.replication.view.try_into()?,
+            StateView::Loading(message) => Ok(Self::Error(StatusDto {
+                last_error: Some(message.view),
             })),
-            AppState::Home(home) => Ok(Self::Home(home.root.view.try_into()?)),
+            StateView::Error(error) => Ok(Self::Error(StatusDto {
+                last_error: Some(error),
+            })),
+            StateView::Setup(setup) => Ok(Self::Setup(SetupDto {
+                device_name: setup.views.device_name,
+                device_id: setup.views.device_id,
+                replication: setup.views.replication.view.try_into()?,
+            })),
+            StateView::App(app) => Ok(Self::Home(app.views.try_into()?)),
         }
     }
 }
 
-impl TryFrom<AppViewModel> for AppDto {
+impl TryFrom<AppView> for AppDto {
     type Error = crate::MobileBridgeError;
 
-    fn try_from(value: AppViewModel) -> MobileBridgeResult<Self> {
+    fn try_from(value: AppView) -> MobileBridgeResult<Self> {
         Ok(Self {
-            player: value.player.map(PlayerDto::from),
-            library: value.library.try_into()?,
-            tracklist: value.tracklist.try_into()?,
-            search: value.search.into(),
-            tags: value.tags.into(),
-            library_info: value.library_info.try_into()?,
+            player: value.player.view.map(PlayerDto::from),
+            library: value.catalog.view.try_into()?,
+            tracklist: value.tracklist.view.try_into()?,
+            search: value.search.view.into(),
+            tags: value.tags.view.into(),
+            library_info: value.library_info.view.try_into()?,
         })
     }
 }

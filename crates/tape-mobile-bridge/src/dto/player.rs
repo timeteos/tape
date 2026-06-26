@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use tape_app::PlayerViewModel;
+use tape_app::{PlaybackState, PlayerViewModel};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,7 +29,7 @@ impl From<PlayerViewModel> for PlayerDto {
             title: value.title,
             artist: value.artist,
             album: value.album,
-            status: value.status.into(),
+            status: value.state.into(),
             position_ms: value.position_ms,
             duration_ms: value.duration_ms,
             artwork_path: value.artwork_path.map(|path| path.display().to_string()),
@@ -37,12 +37,12 @@ impl From<PlayerViewModel> for PlayerDto {
     }
 }
 
-impl From<tape_playback::PlaybackStatus> for PlaybackStatusDto {
-    fn from(value: tape_playback::PlaybackStatus) -> Self {
+impl From<PlaybackState> for PlaybackStatusDto {
+    fn from(value: PlaybackState) -> Self {
         match value {
-            tape_playback::PlaybackStatus::Stopped => Self::Stopped,
-            tape_playback::PlaybackStatus::Playing => Self::Playing,
-            tape_playback::PlaybackStatus::Paused => Self::Paused,
+            PlaybackState::Stopped => Self::Stopped,
+            PlaybackState::Playing => Self::Playing,
+            PlaybackState::Paused => Self::Paused,
         }
     }
 }
