@@ -38,7 +38,7 @@ impl<'a> TapeController<'a> {
                 setup::handle(self.app, state, command).await
             }
             (TapeState::App(state), RuntimeCommand::App(command)) => {
-                app::handle(self.app, state, command).await
+                app::handle(state, command).await
             }
             _ => Err(AppError::new("command does not match the active app state")),
         };

@@ -80,13 +80,10 @@ impl TapeRoot {
                 .flex_col()
                 .children(album.tracks.iter().enumerate().map(|(index, track)| {
                     let track_id = track.id.clone();
-                    let download_track_id = track.id.clone();
-                    let download_track_title = track.title.clone();
                     let tag_menu_track_id = track.id.clone();
                     let tag_menu_track_title = track.title.clone();
                     let tag_menu_tag_ids = track.tag_ids.clone();
                     let availability = track.availability.clone();
-                    let can_download = matches!(availability, tape_app::TrackAvailability::Remote);
                     let tag_button_active = !track.tag_ids.is_empty()
                         || self
                             .track_tag_menu
@@ -133,20 +130,7 @@ impl TapeRoot {
                                 cx.notify();
                             }),
                         ))
-                        .child(Self::download_status_button(
-                            ("album-detail-track-download", index),
-                            availability,
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                if can_download {
-                                    this.prompt_or_download_track(
-                                        download_track_id.clone(),
-                                        download_track_title.clone(),
-                                    );
-                                }
-                                cx.notify();
-                            }),
-                        ))
+                        .child(Self::availability_badge(&availability))
                         .child(
                             div()
                                 .w(t.duration_column_width)

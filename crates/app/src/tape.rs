@@ -7,13 +7,8 @@ use tokio::sync::{mpsc, watch};
 use crate::commands::{RuntimeCommand, SessionCommand};
 use crate::controllers::app::{catalog, tags};
 use crate::controllers::run_controller;
-use crate::file_transfer::{
-    FileTransferEvent, FileTransferFuture, FileTransferId, FileTransferRequests,
-    FileTransferService, FileTransferState, TransferWatch,
-};
 use crate::library_storage::{ArtworkThumbnailSpec, LibraryStorageFuture, LibraryStorageService};
 use crate::managers::ConfigStore;
-use crate::managers::{DownloadManager, SyncManager};
 use crate::modes::app::AppState;
 use crate::modes::catalog_state::CatalogState;
 use crate::modes::setup::SetupState;
@@ -22,10 +17,6 @@ use crate::{
     AppCommand, AppError, AppView, CommandSender, CommandView, Library, SetupCommand, SetupView,
 };
 use tape_playback::{AudioBackend, DummyAudioBackend, PlaybackEngine};
-use tape_net_legacy::{
-    ConnectionFuture, ConnectionService, ConnectionSnapshot, PairedPeer, PeerWatch,
-    ReplicationError,
-};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TapeAppConfig {
@@ -38,8 +29,6 @@ pub struct TapeAppConfig {
 
 #[derive(Clone)]
 pub struct TapeAppServices {
-    pub connection: Arc<dyn ConnectionService>,
-    pub file_transfer: Arc<dyn FileTransferService>,
     pub library_storage: Arc<dyn LibraryStorageService>,
     pub audio_backend: Arc<dyn AudioBackendFactory>,
 }
@@ -47,8 +36,6 @@ pub struct TapeAppServices {
 impl Default for TapeAppServices {
     fn default() -> Self {
         Self {
-            connection: Arc::new(UnavailableConnectionService),
-            file_transfer: Arc::new(UnavailableFileTransferService),
             library_storage: Arc::new(UnavailableLibraryStorageService),
             audio_backend: Arc::new(DummyAudioBackendFactory),
         }
@@ -172,11 +159,6 @@ impl TapeApp {
         let config_store = runtime
             .block_on(ConfigStore::open(config.db_path.clone()))
             .map_err(|error| AppError::new(format!("failed to open config store: {error}")))?;
-        runtime
-            .block_on(config_store.reconcile_file_transfers(services.file_transfer.as_ref()))
-            .map_err(|error| {
-                AppError::new(format!("failed to reconcile file transfers: {error}"))
-            })?;
 
         let active_library = runtime
             .block_on(config_store.active_library())
@@ -209,7 +191,7 @@ impl TapeApp {
             .map_err(|error| AppError::new(format!("failed to open active library: {error}")))?;
 
         // Entering a library at startup goes through exactly the same path as
-        // entering one later (after creating or pairing a library).
+        // entering one later (after creating a library).
         let loading = TapeState::Loading(format!("Opening {}...", library.info.name));
         let app = Self::with_state(config, services, config_store, runtime, loading);
         app.inner.runtime.block_on(app.enter_app_async(library))?;
@@ -299,21 +281,6 @@ impl TapeApp {
             create_playback_service(&self.inner.services, &library).map_err(|error| {
                 AppError::new(format!("failed to create playback: {}", error.message))
             })?;
-        let peers = self
-            .inner
-            .services
-            .start_connections(&library)
-            .await
-            .map_err(|error| AppError::new(format!("failed to start peer connections: {error}")))?;
-        let downloads = DownloadManager::new(
-            self.inner.config_store.clone(),
-            self.inner.services.file_transfer.clone(),
-            self.inner.services.library_storage.clone(),
-        );
-        downloads
-            .start(&library)
-            .await
-            .map_err(|error| AppError::new(format!("failed to resume downloads: {error}")))?;
         let initial_catalog = catalog::catalog_view(&library, &CatalogState::default())
             .await
             .map_err(|error| {
@@ -325,15 +292,7 @@ impl TapeApp {
         let initial_tags = tags::tags_view(&library).await.map_err(|error| {
             AppError::new(format!("failed to load initial tags: {}", error.message))
         })?;
-        let state = AppState::new_with_catalog(
-            library,
-            downloads,
-            SyncManager::new(self.inner.services.connection.clone()),
-            playback,
-            initial_catalog,
-            initial_tags,
-        );
-        state.publish_peer_updates(&self.inner.runtime, peers);
+        let state = AppState::new_with_catalog(library, playback, initial_catalog, initial_tags);
         let session = self.set_state(TapeState::App(state.clone()));
         state.start_playback_ticker(
             &self.inner.runtime,
@@ -455,104 +414,6 @@ fn create_playback_service(
     )))
 }
 
-struct UnavailableFileTransferService;
-
-struct UnavailableConnectionService;
-
-impl ConnectionService for UnavailableConnectionService {
-    fn watch_peers(&self) -> PeerWatch {
-        let (_tx, rx) = watch::channel(ConnectionSnapshot::default());
-        rx
-    }
-
-    fn start<'a>(
-        &'a self,
-        _catalog: Arc<tape_catalog::Catalog>,
-    ) -> ConnectionFuture<'a, Result<(), ReplicationError>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn start_pairing<'a>(
-        &'a self,
-    ) -> ConnectionFuture<'a, Result<tape_net_legacy::PairingSession, ReplicationError>> {
-        Box::pin(async {
-            Err(ReplicationError::new(
-                "connection service is not configured for this app",
-            ))
-        })
-    }
-
-    fn stop_pairing<'a>(&'a self) -> ConnectionFuture<'a, Result<(), ReplicationError>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn set_peers<'a>(
-        &'a self,
-        _peers: Vec<PairedPeer>,
-    ) -> ConnectionFuture<'a, Result<(), ReplicationError>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn request<'a>(
-        &'a self,
-        _peer_id: tape_core::PeerId,
-        _request: tape_net_legacy::ControlRequest,
-    ) -> ConnectionFuture<'a, Result<tape_net_legacy::ControlResponse, ReplicationError>> {
-        Box::pin(async {
-            Err(ReplicationError::new(
-                "connection service is not configured for this app",
-            ))
-        })
-    }
-
-    fn broadcast<'a>(
-        &'a self,
-        _request: tape_net_legacy::ControlRequest,
-    ) -> ConnectionFuture<'a, Vec<tape_net_legacy::BroadcastResponse>> {
-        Box::pin(async { Vec::new() })
-    }
-}
-
-impl FileTransferService for UnavailableFileTransferService {
-    fn subscribe<'a>(
-        &'a self,
-        transfer_id: &'a FileTransferId,
-    ) -> FileTransferFuture<'a, Result<TransferWatch, AppError>> {
-        Box::pin(async move {
-            let (_tx, rx) = watch::channel(FileTransferEvent {
-                state: FileTransferState::Failed,
-                transfer_id: transfer_id.clone(),
-                source: None,
-                last_error: Some("file transfer service is not configured for this app".to_owned()),
-            });
-            Ok(rx)
-        })
-    }
-
-    fn enqueue<'a>(
-        &'a self,
-        _request: FileTransferRequests,
-    ) -> FileTransferFuture<'a, Result<(), AppError>> {
-        Box::pin(async move {
-            Err(AppError::new(
-                "file transfer service is not configured for this app",
-            ))
-        })
-    }
-
-    fn cancel<'a>(&'a self, _id: FileTransferId) -> FileTransferFuture<'a, Result<(), AppError>> {
-        Box::pin(async move {
-            Err(AppError::new(
-                "file transfer service is not configured for this app",
-            ))
-        })
-    }
-
-    fn reconcile<'a>(&'a self) -> FileTransferFuture<'a, Result<(), AppError>> {
-        Box::pin(async move { Ok(()) })
-    }
-}
-
 struct UnavailableLibraryStorageService;
 
 impl LibraryStorageService for UnavailableLibraryStorageService {
@@ -628,8 +489,7 @@ impl TapeState {
     fn shutdown(&self) {
         match self {
             Self::App(state) => state.shutdown(),
-            Self::Setup(state) => state.shutdown(),
-            Self::Loading(_) | Self::Error(_) => {}
+            Self::Setup(_) | Self::Loading(_) | Self::Error(_) => {}
         }
     }
 
@@ -640,38 +500,5 @@ impl TapeState {
             Self::Setup(_) => TapeMode::Setup,
             Self::App(_) => TapeMode::App,
         }
-    }
-}
-
-impl TapeAppServices {
-    async fn start_connections(&self, library: &Library) -> Result<PeerWatch, ReplicationError> {
-        let peers = library
-            .catalog
-            .known_peers()
-            .await
-            .map_err(|error| ReplicationError::new(error.to_string()))?
-            .into_iter()
-            // A peer without a valid network address cannot have a control session yet.
-            .filter_map(|peer| {
-                let replication_address = peer.last_replication_address?.parse().ok()?;
-                let pairing_address = peer
-                    .last_pairing_address
-                    .and_then(|address| address.parse().ok())
-                    .unwrap_or(replication_address);
-                Some(PairedPeer {
-                    node_id: peer.node_id,
-                    device_id: peer.device_id,
-                    device_name: peer.last_device_name,
-                    pairing_address,
-                    replication_address,
-                    library: None,
-                })
-            })
-            .collect();
-        self.connection.set_peers(peers).await?;
-        self.connection
-            .start(Arc::new(library.catalog.clone()))
-            .await?;
-        Ok(self.connection.watch_peers())
     }
 }

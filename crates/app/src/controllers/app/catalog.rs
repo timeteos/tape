@@ -404,8 +404,6 @@ fn track_availability(track: &CatalogTrackRow) -> TrackAvailability {
             _ if track.blob_id.is_some() => TrackAvailability::Remote,
             _ => TrackAvailability::Missing,
         }
-    } else if track.blob_status == Some(BlobCacheStatus::Downloading) {
-        TrackAvailability::Downloading
     } else if track.blob_id.is_some() {
         TrackAvailability::Remote
     } else {

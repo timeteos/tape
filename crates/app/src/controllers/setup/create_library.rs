@@ -8,12 +8,9 @@ pub(crate) async fn handle(
 ) -> Result<(), AppError> {
     let name = name.trim().to_owned();
     if name.is_empty() {
-        state.publish_status(StatusViewModel {
-            last_error: Some("library name cannot be empty".to_owned()),
-            ..StatusViewModel::default()
-        });
-        return Ok(());
+        return Err(AppError::new("library name cannot be empty"));
     }
+    state.publish_status(StatusViewModel::default());
 
     eprintln!("[tape-app] setup create library requested name={name}");
     let info = app

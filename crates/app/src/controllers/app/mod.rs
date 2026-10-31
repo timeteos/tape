@@ -1,7 +1,6 @@
 pub(crate) mod catalog;
 pub(crate) mod import;
 mod playback;
-mod replication;
 mod search;
 pub(crate) mod tags;
 mod tracklist;
@@ -9,13 +8,8 @@ mod tracklist;
 use crate::AppError;
 use crate::commands::AppCommand;
 use crate::modes::app::AppState;
-use crate::tape::TapeApp;
 
-pub(crate) async fn handle(
-    app: &TapeApp,
-    state: AppState,
-    command: AppCommand,
-) -> Result<(), AppError> {
+pub(crate) async fn handle(state: AppState, command: AppCommand) -> Result<(), AppError> {
     match command {
         AppCommand::SetSearchQuery(query) => search::set_query(&state, query).await,
         AppCommand::SetCatalogQuery(query) => catalog::set_query(&state, query).await,
@@ -32,17 +26,6 @@ pub(crate) async fn handle(
         AppCommand::ActivateTracklistEntry(position) => tracklist::activate(&state, position).await,
         AppCommand::ClearTracklist => tracklist::clear(&state).await,
         AppCommand::RestartCurrentTrack => tracklist::restart_current(&state).await,
-
-        AppCommand::StartPairingServer => replication::start_pairing_server(app, &state).await,
-        AppCommand::CancelPairingServer => replication::cancel_pairing_server(app, &state).await,
-        AppCommand::SyncLibrary => replication::sync_library(&state).await,
-        AppCommand::DownloadTrack { track_id } => {
-            replication::download_track(&state, track_id).await
-        }
-        AppCommand::DownloadTracks { track_ids } => {
-            replication::download_tracks(&state, track_ids).await
-        }
-        AppCommand::RefreshAllPeerStatuses => replication::refresh_peer_statuses(&state).await,
 
         AppCommand::ToggleTrackTag { track_id, tag_id } => {
             tags::toggle_track_tag(&state, track_id, tag_id).await

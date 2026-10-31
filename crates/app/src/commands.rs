@@ -28,6 +28,7 @@ pub enum AppCommand {
 
     // catalog
     SetCatalogQuery(CatalogQuery),
+    RefreshLibrary,
     ImportPath(PathBuf),
 
     // music control
@@ -42,19 +43,6 @@ pub enum AppCommand {
     ActivateTracklistEntry(TrackListPosition),
     ClearTracklist,
     RestartCurrentTrack,
-
-    // network
-    RefreshLibrary,
-    StartPairingServer,
-    CancelPairingServer,
-    SyncLibrary,
-    DownloadTrack {
-        track_id: TrackId,
-    },
-    DownloadTracks {
-        track_ids: Vec<TrackId>,
-    },
-    RefreshAllPeerStatuses,
 
     // tags
     ToggleTrackTag {
@@ -84,9 +72,6 @@ pub enum AppCommand {
 #[derive(Debug)]
 pub enum SetupCommand {
     CreateLibrary { name: String },
-    StartLibraryDiscovery,
-    StopLibraryDiscovery,
-    SubmitPairingCode { peer_id: String, code: String },
 }
 
 #[derive(Debug)]

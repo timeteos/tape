@@ -51,9 +51,8 @@ fn dispatch_enqueues_and_controller_reports_errors_in_status() {
     // The caller only enqueues; the failure is not returned here...
     setup
         .commands
-        .dispatch(SetupCommand::SubmitPairingCode {
-            peer_id: "unknown-peer".to_owned(),
-            code: "ABC123".to_owned(),
+        .dispatch(SetupCommand::CreateLibrary {
+            name: "   ".to_owned(),
         })
         .unwrap();
 
@@ -63,7 +62,7 @@ fn dispatch_enqueues_and_controller_reports_errors_in_status() {
     });
     assert_eq!(
         status.last_error.as_deref(),
-        Some("library is no longer available")
+        Some("library name cannot be empty")
     );
 }
 
@@ -98,7 +97,9 @@ fn commands_from_a_previous_session_are_rejected_even_in_the_same_mode() {
 
     let error = old
         .commands
-        .dispatch(SetupCommand::StopLibraryDiscovery)
+        .dispatch(SetupCommand::CreateLibrary {
+            name: "   ".to_owned(),
+        })
         .unwrap_err();
     assert!(
         error.message.contains("no longer valid"),
@@ -111,7 +112,9 @@ fn commands_from_a_previous_session_are_rejected_even_in_the_same_mode() {
     };
     current
         .commands
-        .dispatch(SetupCommand::StopLibraryDiscovery)
+        .dispatch(SetupCommand::CreateLibrary {
+            name: "   ".to_owned(),
+        })
         .unwrap();
 }
 

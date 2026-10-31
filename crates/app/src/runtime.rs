@@ -90,7 +90,7 @@ impl<V: Clone + PartialEq> RuntimeNode<V> {
 /// so they cannot keep publishing into a state that is no longer displayed.
 ///
 /// One-shot jobs that should run to completion even after a transition
-/// (imports, downloads, the pairing flow that performs the transition itself)
+/// (imports, creating a library, which performs the transition itself)
 /// are deliberately *not* registered here.
 #[derive(Default)]
 pub(crate) struct SessionTasks {

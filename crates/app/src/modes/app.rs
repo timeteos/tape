@@ -1,19 +1,14 @@
-use crate::managers::{DownloadManager, SyncManager};
 use crate::modes::catalog_state::CatalogState;
 use crate::runtime::{RuntimeNode, SessionTasks};
 use crate::{
     AppCommand, CatalogViewModel, CommandSender, CommandView, Library, LibraryInfoViewModel,
-    PlayerViewModel, ProgressViewModel, ReplicationTaskViewModel, ReplicationViewModel,
-    SearchBarViewModel, StatusViewModel, TagsViewModel, TrackAvailability, TracklistViewModel,
+    PlayerViewModel, SearchBarViewModel, StatusViewModel, TagsViewModel, TracklistViewModel,
     ViewNode,
 };
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tape_core::{PeerConnectionSnapshot, PeerConnectionState, TrackId};
 use tape_playback::PlaybackService;
-use tape_net_legacy::PeerWatch;
 use tokio::runtime::Handle;
 
 #[derive(Clone)]
@@ -24,19 +19,12 @@ pub struct AppView {
     pub search: ViewNode<SearchBarViewModel>,
     pub tags: ViewNode<TagsViewModel>,
     pub status: ViewNode<StatusViewModel>,
-    pub replication: ViewNode<ReplicationViewModel>,
     pub library_info: ViewNode<LibraryInfoViewModel>,
 }
 
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) library: Library,
-    pub(crate) downloads: DownloadManager,
-    #[expect(
-        dead_code,
-        reason = "peer sync is not implemented yet (AppCommand::SyncLibrary)"
-    )]
-    pub(crate) sync: SyncManager,
     pub(crate) playback: Arc<dyn PlaybackService>,
     /// What the catalog should show. Source of truth for the catalog query
     /// and the tag selection; never exposed directly to frontends.
@@ -47,7 +35,6 @@ pub(crate) struct AppState {
     search: RuntimeNode<SearchBarViewModel>,
     tags: RuntimeNode<TagsViewModel>,
     status: RuntimeNode<StatusViewModel>,
-    replication: RuntimeNode<ReplicationViewModel>,
     library_info: RuntimeNode<LibraryInfoViewModel>,
     session_tasks: Arc<SessionTasks>,
     /// Set while a ticker-issued `RefreshPlayback` is queued, so a busy
@@ -61,8 +48,6 @@ const PLAYBACK_TICK: Duration = Duration::from_millis(500);
 impl AppState {
     pub(crate) fn new_with_catalog(
         active_library: Library,
-        downloads: DownloadManager,
-        sync: SyncManager,
         playback: Arc<dyn PlaybackService>,
         initial_catalog: CatalogViewModel,
         initial_tags: TagsViewModel,
@@ -75,8 +60,6 @@ impl AppState {
 
         Self {
             library: active_library,
-            downloads,
-            sync,
             playback,
             catalog_state: RuntimeNode::named("app.catalog_state", CatalogState::default()),
             player: RuntimeNode::named("app.player", None),
@@ -85,7 +68,6 @@ impl AppState {
             search: RuntimeNode::named("app.search", SearchBarViewModel::default()),
             tags: RuntimeNode::named("app.tags", initial_tags),
             status: RuntimeNode::named("app.status", StatusViewModel::default()),
-            replication: RuntimeNode::named("app.replication", ReplicationViewModel::default()),
             library_info: RuntimeNode::named("app.library_info", library_info),
             session_tasks: Arc::new(SessionTasks::default()),
             playback_refresh_pending: Arc::new(AtomicBool::new(false)),
@@ -134,7 +116,6 @@ impl AppState {
             search: self.search.view_node(),
             tags: self.tags.view_node(),
             status: self.status.view_node(),
-            replication: self.replication.view_node(),
             library_info: self.library_info.view_node(),
         }
     }
@@ -212,59 +193,6 @@ impl AppState {
     pub(crate) fn current_catalog(&self) -> CatalogViewModel {
         self.catalog.current()
     }
-
-    fn update_replication(&self, f: impl FnOnce(&mut ReplicationViewModel)) {
-        self.replication_publisher().update(f);
-    }
-
-    fn replication_publisher(&self) -> ReplicationPublisher {
-        ReplicationPublisher {
-            replication: self.replication.clone(),
-        }
-    }
-
-    pub(crate) fn publish_pairing_code(&self, pairing_code: Option<String>) {
-        self.update_replication(|replication| replication.pairing_code = pairing_code);
-    }
-
-    pub(crate) fn publish_download_task(
-        &self,
-        label: impl Into<String>,
-        progress: Option<ProgressViewModel>,
-    ) {
-        let task = ReplicationTaskViewModel {
-            label: label.into(),
-            progress,
-        };
-        self.update_replication(|replication| {
-            replication.tasks = vec![task];
-            replication.last_error = None;
-        });
-    }
-
-    pub(crate) fn finish_download_task(&self, error: Option<String>) {
-        self.update_replication(|replication| {
-            replication.tasks.clear();
-            replication.last_error = error;
-        });
-    }
-
-    pub(crate) fn publish_track_availability(&self, updates: BTreeMap<TrackId, TrackAvailability>) {
-        self.catalog
-            .update(|catalog| update_catalog_availability(catalog, &updates));
-        self.tracklist
-            .update(|tracklist| update_track_rows(&mut tracklist.rows, &updates));
-    }
-
-    pub(crate) fn publish_peer_updates(&self, runtime: &Handle, mut peers: PeerWatch) {
-        let publisher = self.replication_publisher();
-        self.session_tasks.spawn(runtime, async move {
-            publisher.publish_peers(peers.borrow().peers.clone());
-            while peers.changed().await.is_ok() {
-                publisher.publish_peers(peers.borrow().peers.clone());
-            }
-        });
-    }
 }
 
 async fn run_playback_ticker(
@@ -288,64 +216,6 @@ async fn run_playback_ticker(
         if commands.dispatch(AppCommand::RefreshPlayback).is_err() {
             // The session is over.
             break;
-        }
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct ReplicationPublisher {
-    replication: RuntimeNode<ReplicationViewModel>,
-}
-
-impl ReplicationPublisher {
-    fn update(&self, f: impl FnOnce(&mut ReplicationViewModel)) {
-        self.replication.update(f);
-    }
-
-    pub(crate) fn publish_peers(&self, peers: Vec<PeerConnectionSnapshot>) {
-        let peers: Vec<crate::PeerViewModel> = peers
-            .into_iter()
-            .map(|peer| crate::PeerViewModel {
-                id: peer.peer_id.0,
-                name: peer.device_name,
-                status: match peer.state {
-                    PeerConnectionState::Available => crate::PeerStatus::Available,
-                    PeerConnectionState::Offline | PeerConnectionState::Degraded => {
-                        crate::PeerStatus::Offline
-                    }
-                    PeerConnectionState::Unknown | PeerConnectionState::Connecting => {
-                        crate::PeerStatus::Unknown
-                    }
-                },
-            })
-            .collect();
-        self.update(|replication| replication.peers = peers);
-    }
-}
-
-fn update_catalog_availability(
-    catalog: &mut CatalogViewModel,
-    updates: &BTreeMap<TrackId, TrackAvailability>,
-) {
-    match catalog {
-        CatalogViewModel::Tracks(view) => update_track_rows(&mut view.rows, updates),
-        CatalogViewModel::Album(view) => update_track_rows(&mut view.tracks, updates),
-        CatalogViewModel::Artist(view) => {
-            for album in &mut view.albums {
-                update_track_rows(&mut album.tracks, updates);
-            }
-        }
-        CatalogViewModel::Albums(_) | CatalogViewModel::Artists(_) => {}
-    }
-}
-
-fn update_track_rows(
-    rows: &mut [crate::TrackRowViewModel],
-    updates: &BTreeMap<TrackId, TrackAvailability>,
-) {
-    for row in rows {
-        if let Some(availability) = updates.get(&row.id) {
-            row.availability = availability.clone();
         }
     }
 }

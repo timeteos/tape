@@ -221,43 +221,6 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
     throw_if_err(&mut env, result);
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativeDownloadTrack(
-    mut env: JNIEnv,
-    _class: JClass,
-    track_id: JString,
-) {
-    let result = run_catching("nativeDownloadTrack", || {
-        let track_id = java_string(&mut env, &track_id)?;
-        with_bridge(|bridge| bridge.download_track(track_id))
-    });
-    throw_if_err(&mut env, result);
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativeStartLibraryDiscovery(
-    mut env: JNIEnv,
-    _class: JClass,
-) {
-    let result = run_catching("nativeStartLibraryDiscovery", || {
-        with_bridge(|bridge| bridge.start_library_discovery())
-    });
-    throw_if_err(&mut env, result);
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativeSubmitPairingCode(
-    mut env: JNIEnv,
-    _class: JClass,
-    code: JString,
-) {
-    let result = run_catching("nativeSubmitPairingCode", || {
-        let code = java_string(&mut env, &code)?;
-        with_bridge(|bridge| bridge.submit_pairing_code(code))
-    });
-    throw_if_err(&mut env, result);
-}
-
 static OBSERVER_JNI: OnceLock<ObserverJniHandle> = OnceLock::new();
 
 struct ObserverJniHandle {

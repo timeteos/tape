@@ -12,9 +12,8 @@ use gpui::{
 use tape_app::{
     AppCommand, AppView, CatalogFilter, CatalogGroupSort, CatalogQuery, CatalogViewModel,
     CommandSender, FALLBACK_TRACK_SORT, ImportProgressPhase, LibraryInfoViewModel, PlayerViewModel,
-    ReplicationViewModel, SearchBarViewModel, Session, SetupCommand, SetupView, StateView,
-    StatusViewModel, TagsViewModel, TapeApp, TapeMode, TrackAvailability, TrackSortAttribute,
-    TrackSortSpec, TracklistViewModel,
+    SearchBarViewModel, Session, SetupCommand, SetupView, StateView, StatusViewModel,
+    TagsViewModel, TapeApp, TapeMode, TrackSortAttribute, TrackSortSpec, TracklistViewModel,
 };
 use tape_core::{TagId, TrackId};
 use tokio::sync::watch;
@@ -79,7 +78,6 @@ pub(crate) struct TapeRoot {
     pub(crate) search_view: SearchBarViewModel,
     pub(crate) tags_view: TagsViewModel,
     pub(crate) status_view: StatusViewModel,
-    pub(crate) replication_view: ReplicationViewModel,
     pub(crate) library_info_view: LibraryInfoViewModel,
     pub(crate) search_query: String,
     pub(crate) search_draft: String,
@@ -87,12 +85,9 @@ pub(crate) struct TapeRoot {
     pub(crate) is_settings_modal_open: bool,
     pub(crate) is_library_info_modal_open: bool,
     pub(crate) library_setup_modal: Option<LibrarySetupModal>,
-    pub(crate) download_prompt: Option<DownloadPrompt>,
     pub(crate) new_tag_modal: Option<NewTagContext>,
     pub(crate) new_tag_draft: String,
     pub(crate) track_tag_menu: Option<TrackTagMenuContext>,
-    pub(crate) connect_library_peer_id: Option<String>,
-    pub(crate) connect_library_key: String,
     pub(crate) create_library_name: String,
     pub(crate) is_filter_panel_open: bool,
     pub(crate) is_tracklist_panel_open: bool,
@@ -113,15 +108,6 @@ pub(crate) struct TapeRoot {
 pub(crate) enum LibrarySetupModal {
     CreateLibrary,
     ImportMusic,
-    ConnectLibrary,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) enum DownloadPrompt {
-    ConfirmDownload {
-        track_id: tape_core::TrackId,
-        track_title: String,
-    },
 }
 
 #[derive(Debug, Clone)]
@@ -171,7 +157,6 @@ fn initial_views(
     SearchBarViewModel,
     TagsViewModel,
     StatusViewModel,
-    ReplicationViewModel,
     LibraryInfoViewModel,
 ) {
     match state {
@@ -186,7 +171,6 @@ fn initial_views(
                 last_error: Some(message.clone()),
                 ..StatusViewModel::default()
             },
-            ReplicationViewModel::default(),
             LibraryInfoViewModel::default(),
         ),
         StateView::Error(error) => (
@@ -200,7 +184,6 @@ fn initial_views(
                 last_error: Some(error.clone()),
                 ..StatusViewModel::default()
             },
-            ReplicationViewModel::default(),
             LibraryInfoViewModel::default(),
         ),
         StateView::Setup(setup) => (
@@ -211,7 +194,6 @@ fn initial_views(
             SearchBarViewModel::default(),
             TagsViewModel::default(),
             setup.views.status.view.clone(),
-            setup.views.replication.view.clone(),
             LibraryInfoViewModel::default(),
         ),
         StateView::App(app) => (
@@ -222,7 +204,6 @@ fn initial_views(
             app.views.search.view.clone(),
             app.views.tags.view.clone(),
             app.views.status.view.clone(),
-            app.views.replication.view.clone(),
             app.views.library_info.view.clone(),
         ),
     }
@@ -255,7 +236,6 @@ impl TapeRoot {
             search_view,
             tags_view,
             status_view,
-            replication_view,
             library_info_view,
         ) = initial_views(&state);
         let (app_commands, setup_commands) = command_facades(&state);
@@ -273,18 +253,14 @@ impl TapeRoot {
             search_view,
             tags_view,
             status_view,
-            replication_view,
             library_info_view,
             is_search_modal_open: false,
             is_settings_modal_open: false,
             is_library_info_modal_open: false,
             library_setup_modal: None,
-            download_prompt: None,
             new_tag_modal: None,
             new_tag_draft: String::new(),
             track_tag_menu: None,
-            connect_library_peer_id: None,
-            connect_library_key: String::new(),
             create_library_name: String::new(),
             is_filter_panel_open: false,
             is_tracklist_panel_open: false,
@@ -304,7 +280,7 @@ impl TapeRoot {
     }
 
     /// Rebuild the view whenever the app core transitions to a new session
-    /// (setup -> app after pairing, library switch, error, ...), no matter
+    /// (setup -> app after creating a library, library switch, error, ...), no matter
     /// which thread made the transition.
     fn spawn_session_watch(mut sessions: watch::Receiver<Session>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
@@ -340,7 +316,6 @@ impl TapeRoot {
 
     fn spawn_setup_subscriptions(&mut self, setup: SetupView, cx: &mut Context<Self>) {
         let mut status_updates = setup.status.updates;
-        let mut replication_updates = setup.replication.updates;
 
         self.session_tasks.push(cx.spawn(async move |this, cx| {
             loop {
@@ -356,26 +331,6 @@ impl TapeRoot {
                 });
             }
         }));
-
-        self.session_tasks.push(cx.spawn(async move |this, cx| {
-            loop {
-                if replication_updates.changed().await.is_err() {
-                    break;
-                }
-                let next_view = replication_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    if let Some(peer_id) = this.connect_library_peer_id.as_ref() {
-                        if !next_view.peers.iter().any(|peer| &peer.id == peer_id) {
-                            this.connect_library_peer_id = None;
-                            this.connect_library_key.clear();
-                        }
-                    }
-                    this.replication_view = next_view;
-                    this.local_error = None;
-                    cx.notify();
-                });
-            }
-        }));
     }
 
     fn spawn_app_subscriptions(&mut self, app: AppView, cx: &mut Context<Self>) {
@@ -385,7 +340,6 @@ impl TapeRoot {
         let mut search_updates = app.search.updates;
         let mut tags_updates = app.tags.updates;
         let mut status_updates = app.status.updates;
-        let mut replication_updates = app.replication.updates;
         let mut library_info_updates = app.library_info.updates;
 
         self.session_tasks.push(cx.spawn(async move |this, cx| {
@@ -427,7 +381,6 @@ impl TapeRoot {
                     if matches!(this.import_state, ImportState::Importing { .. }) {
                         this.import_state = ImportState::Idle;
                         this.library_setup_modal = None;
-                        this.connect_library_key.clear();
                     }
 
                     cx.notify();
@@ -502,21 +455,6 @@ impl TapeRoot {
 
         self.session_tasks.push(cx.spawn(async move |this, cx| {
             loop {
-                if replication_updates.changed().await.is_err() {
-                    break;
-                }
-
-                let next_view = replication_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    this.replication_view = next_view;
-                    this.local_error = None;
-                    cx.notify();
-                });
-            }
-        }));
-
-        self.session_tasks.push(cx.spawn(async move |this, cx| {
-            loop {
                 if library_info_updates.changed().await.is_err() {
                     break;
                 }
@@ -540,15 +478,12 @@ impl TapeRoot {
             search_view,
             tags_view,
             status_view,
-            replication_view,
             library_info_view,
         ) = initial_views(state);
 
         self.app_mode = app_mode;
         if app_mode == TapeMode::App {
             self.library_setup_modal = None;
-            self.connect_library_peer_id = None;
-            self.connect_library_key.clear();
         }
         self.player_view = player_view;
         self.catalog_view = catalog_view;
@@ -561,14 +496,12 @@ impl TapeRoot {
         self.tags_view = tags_view;
         self.status_view = status_view;
         self.sync_import_modal_from_status();
-        self.replication_view = replication_view;
         self.library_info_view = library_info_view;
         let (app_commands, setup_commands) = command_facades(state);
         self.app_commands = app_commands;
         self.setup_commands = setup_commands;
         self.is_filter_panel_open = false;
         self.is_tracklist_panel_open = false;
-        self.download_prompt = None;
         self.track_tag_menu = None;
     }
 
@@ -582,7 +515,6 @@ impl TapeRoot {
         if import_finished && matches!(self.import_state, ImportState::Importing { .. }) {
             self.import_state = ImportState::Idle;
             self.library_setup_modal = None;
-            self.connect_library_key.clear();
         }
     }
 
@@ -613,152 +545,7 @@ impl TapeRoot {
     }
 
     pub(crate) fn activate_track_from_view(&mut self, track_id: impl Into<tape_core::TrackId>) {
-        let track_id = track_id.into();
-
-        if let Some((track_title, availability)) = self.track_download_prompt_data(&track_id) {
-            if matches!(availability, TrackAvailability::Remote) {
-                self.download_prompt = Some(DownloadPrompt::ConfirmDownload {
-                    track_id,
-                    track_title,
-                });
-                return;
-            }
-        }
-
-        self.dispatch(AppCommand::PlayTrack(track_id));
-    }
-
-    pub(crate) fn prompt_or_download_track(
-        &mut self,
-        track_id: tape_core::TrackId,
-        track_title: String,
-    ) {
-        self.download_prompt = Some(DownloadPrompt::ConfirmDownload {
-            track_id,
-            track_title,
-        });
-    }
-
-    fn track_download_prompt_data(
-        &self,
-        track_id: &tape_core::TrackId,
-    ) -> Option<(String, TrackAvailability)> {
-        match &self.catalog_view {
-            CatalogViewModel::Tracks(data) => data
-                .rows
-                .iter()
-                .find(|track| track.id == *track_id)
-                .map(|track| (track.title.clone(), track.availability.clone())),
-            CatalogViewModel::Album(detail) => detail
-                .tracks
-                .iter()
-                .find(|track| track.id == *track_id)
-                .map(|track| (track.title.clone(), track.availability.clone())),
-            CatalogViewModel::Artist(detail) => detail
-                .albums
-                .iter()
-                .flat_map(|album| album.tracks.iter())
-                .find(|track| track.id == *track_id)
-                .map(|track| (track.title.clone(), track.availability.clone())),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn render_download_prompt(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let Some(prompt) = self.download_prompt.clone() else {
-            return div().into_any_element();
-        };
-
-        let t = theme();
-        let content = match prompt {
-            DownloadPrompt::ConfirmDownload {
-                track_id,
-                track_title,
-            } => div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(
-                    div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child("Download track?"),
-                )
-                .child(
-                    div()
-                        .text_color(t.text_muted)
-                        .child(format!(
-                            "\"{track_title}\" is not downloaded locally. Do you want to download it from the main node?"
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(Self::header_button(
-                            "cancel-download-prompt",
-                            "No",
-                            false,
-                            cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.download_prompt = None;
-                                cx.notify();
-                            }),
-                        ))
-                        .child(Self::header_button(
-                            "confirm-download-prompt",
-                            "Yes",
-                            false,
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.dispatch(AppCommand::DownloadTrack {
-                                    track_id: track_id.clone(),
-                                });
-                                this.download_prompt = None;
-                                cx.notify();
-                            }),
-                        )),
-                )
-                .into_any_element(),
-        };
-
-        div()
-            .id("download-prompt-modal")
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .bg(t.bg_overlay),
-            )
-            .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .justify_center()
-                    .items_center()
-                    .child(
-                        div()
-                            .w(px(460.))
-                            .px_4()
-                            .py_4()
-                            .bg(t.bg_surface)
-                            .border_1()
-                            .border_color(t.border_modal)
-                            .rounded_xl()
-                            .shadow_lg()
-                            .child(content),
-                    ),
-            )
-            .into_any_element()
+        self.dispatch(AppCommand::PlayTrack(track_id.into()));
     }
 
     pub(crate) fn toggle_playback(&mut self) {
@@ -1147,9 +934,6 @@ impl TapeRoot {
 
         if self.library_setup_modal.is_some() {
             let consumed = match self.library_setup_modal {
-                Some(LibrarySetupModal::ConnectLibrary) => {
-                    self.handle_connect_library_key_down(event)
-                }
                 Some(LibrarySetupModal::CreateLibrary) => {
                     self.handle_create_library_key_down(event)
                 }
@@ -1433,7 +1217,6 @@ impl Render for TapeRoot {
             .key_context(
                 if self.is_search_modal_open
                     || self.library_setup_modal.is_some()
-                    || self.download_prompt.is_some()
                     || self.new_tag_modal.is_some()
                 {
                     "TapeSearch"
@@ -1516,15 +1299,9 @@ impl Render for TapeRoot {
                                                 .gap_3()
                                                 .child(self.render_content_header(cx))
                                                 .when_some(
-                                                    self.local_error
-                                                        .clone()
-                                                        .or_else(|| {
-                                                            self.status_view.last_error.clone()
-                                                        })
-                                                        .or_else(|| {
-                                                            // Download failures.
-                                                            self.replication_view.last_error.clone()
-                                                        }),
+                                                    self.local_error.clone().or_else(|| {
+                                                        self.status_view.last_error.clone()
+                                                    }),
                                                     |this, error| {
                                                         this.child(
                                                             div()
@@ -1577,7 +1354,6 @@ impl Render for TapeRoot {
             .child(self.render_library_setup_modal(cx))
             .child(self.render_settings_modal(cx))
             .child(self.render_library_info_modal(cx))
-            .child(self.render_download_prompt(cx))
             .child(self.render_new_tag_modal(cx));
 
         let frame_elapsed = frame_start.elapsed();

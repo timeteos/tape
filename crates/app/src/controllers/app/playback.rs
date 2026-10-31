@@ -269,9 +269,6 @@ async fn track_availability(
         .await
         .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
     match entry {
-        Some(entry) if entry.status == tape_catalog::BlobCacheStatus::Downloading => {
-            Ok(TrackAvailability::Downloading)
-        }
         Some(entry) if entry.status == tape_catalog::BlobCacheStatus::Present => Ok(entry
             .local_path
             .filter(|path| path.exists())

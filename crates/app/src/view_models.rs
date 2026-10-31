@@ -154,9 +154,11 @@ pub struct ArtistViewModel {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrackAvailability {
+    /// The audio file is on this device.
     Local(PathBuf),
-    Downloading,
+    /// The track is in the catalog, but its audio file is not on this device.
     Remote,
+    /// No audio file is known for this track.
     Missing,
 }
 
@@ -200,10 +202,6 @@ pub struct TagViewModel {
 
 /// General, user-facing status. `last_error` is where failures of commands,
 /// playback, imports and catalog work are reported.
-///
-/// Failures of replication flows (discovery, pairing, downloads) are reported
-/// in `ReplicationViewModel::last_error` instead, next to the replication
-/// progress they belong to. Each error is published in exactly one place.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StatusViewModel {
     pub last_error: Option<String>,
@@ -227,42 +225,6 @@ pub enum ImportProgressPhase {
     Scanning,
     Committing,
     Finished,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ReplicationViewModel {
-    pub is_discovering: bool,
-    pub pairing_code: Option<String>,
-    pub peers: Vec<PeerViewModel>,
-    pub tasks: Vec<ReplicationTaskViewModel>,
-    pub last_error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PeerViewModel {
-    pub id: String,
-    pub name: String,
-    pub status: PeerStatus,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PeerStatus {
-    #[default]
-    Unknown,
-    Available,
-    Offline,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReplicationTaskViewModel {
-    pub label: String,
-    pub progress: Option<ProgressViewModel>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProgressViewModel {
-    pub completed: u64,
-    pub total: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

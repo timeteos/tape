@@ -1,13 +1,11 @@
 use std::collections::HashSet;
-use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tape_app::{
     AlbumSortAttribute, AppCommand, AppView, CatalogFilter, CatalogGroupSort, CatalogQuery,
     CatalogViewModel, CommandView, DEFAULT_TRACK_SORT, LibraryInfoViewModel, PlayerViewModel,
-    ReplicationViewModel, SearchBarViewModel, SetupCommand, SetupView, StateView, StatusViewModel,
-    TagsViewModel, TapeApp, TracklistViewModel,
+    SearchBarViewModel, StateView, StatusViewModel, TagsViewModel, TapeApp, TracklistViewModel,
 };
 use tape_core::TagId;
 use tokio::sync::watch;
@@ -114,39 +112,6 @@ impl MobileBridge {
         self.dispatch_app(AppCommand::Seek(position_ms))
     }
 
-    pub fn download_track(&self, track_id: impl Into<String>) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::DownloadTrack {
-            track_id: track_id.into().into(),
-        })
-    }
-
-    pub fn start_library_discovery(&self) -> MobileBridgeResult<()> {
-        self.dispatch_setup(SetupCommand::StartLibraryDiscovery)
-    }
-
-    pub fn submit_pairing_code(&self, code: impl Into<String>) -> MobileBridgeResult<()> {
-        let setup = self.setup_command_view()?;
-        let peers = setup.views.replication.view.peers;
-        let peer_id = match peers.as_slice() {
-            [peer] => peer.id.clone(),
-            [] => {
-                return Err(crate::MobileBridgeError::new(
-                    "no library peer is available for pairing",
-                ));
-            }
-            _ => {
-                return Err(crate::MobileBridgeError::new(
-                    "multiple library peers are available; mobile pairing needs a peer selection",
-                ));
-            }
-        };
-
-        self.dispatch_setup(SetupCommand::SubmitPairingCode {
-            peer_id,
-            code: code.into(),
-        })
-    }
-
     /// Start watching all view model channels and call the provided callback whenever any changes.
     /// The callback just notifies; the caller should fetch the snapshot separately.
     pub fn start_observing(&self, callback: SnapshotCallback) {
@@ -197,7 +162,6 @@ impl MobileBridge {
                             r = wait_changed(&mut receivers.tracklist) => r,
                             r = wait_changed(&mut receivers.search) => r,
                             r = wait_changed(&mut receivers.status) => r,
-                            r = wait_changed(&mut receivers.replication) => r,
                             r = wait_changed(&mut receivers.library_info) => r,
                             r = wait_changed(&mut receivers.tags) => r,
                         };
@@ -230,25 +194,11 @@ impl MobileBridge {
         Ok(())
     }
 
-    fn dispatch_setup(&self, command: SetupCommand) -> MobileBridgeResult<()> {
-        self.setup_command_view()?.commands.dispatch(command)?;
-        Ok(())
-    }
-
     fn app_command_view(&self) -> MobileBridgeResult<CommandView<AppCommand, AppView>> {
         match self.shell.view_state() {
             StateView::App(app) => Ok(app),
             _ => Err(crate::MobileBridgeError::new(
                 "app commands are not available in the active mode",
-            )),
-        }
-    }
-
-    fn setup_command_view(&self) -> MobileBridgeResult<CommandView<SetupCommand, SetupView>> {
-        match self.shell.view_state() {
-            StateView::Setup(setup) => Ok(setup),
-            _ => Err(crate::MobileBridgeError::new(
-                "setup commands are not available in the active mode",
             )),
         }
     }
@@ -260,7 +210,6 @@ struct SnapshotReceivers {
     tracklist: Option<watch::Receiver<TracklistViewModel>>,
     search: Option<watch::Receiver<SearchBarViewModel>>,
     status: Option<watch::Receiver<StatusViewModel>>,
-    replication: Option<watch::Receiver<ReplicationViewModel>>,
     library_info: Option<watch::Receiver<LibraryInfoViewModel>>,
     tags: Option<watch::Receiver<TagsViewModel>>,
 }
@@ -273,7 +222,6 @@ impl SnapshotReceivers {
             tracklist: None,
             search: None,
             status: None,
-            replication: None,
             library_info: None,
             tags: None,
         };
@@ -282,7 +230,6 @@ impl SnapshotReceivers {
             StateView::Loading(_) | StateView::Error(_) => {}
             StateView::Setup(setup) => {
                 receivers.status = Some(setup.views.status.updates);
-                receivers.replication = Some(setup.views.replication.updates);
             }
             StateView::App(app) => {
                 receivers.catalog = Some(app.views.catalog.updates);
@@ -290,7 +237,6 @@ impl SnapshotReceivers {
                 receivers.tracklist = Some(app.views.tracklist.updates);
                 receivers.search = Some(app.views.search.updates);
                 receivers.status = Some(app.views.status.updates);
-                receivers.replication = Some(app.views.replication.updates);
                 receivers.library_info = Some(app.views.library_info.updates);
                 receivers.tags = Some(app.views.tags.updates);
             }
@@ -340,14 +286,4 @@ fn tag_filter(tags: &TagsViewModel) -> CatalogFilter {
             .as_ref()
             .map(|tags| tags.iter().cloned().collect::<HashSet<_>>()),
     )
-}
-
-#[allow(dead_code)]
-fn requested_range(app: &AppView) -> Range<usize> {
-    match &app.catalog.view {
-        CatalogViewModel::Tracks(view) => view.visible_range.clone(),
-        CatalogViewModel::Albums(view) => view.visible_range.clone(),
-        CatalogViewModel::Artists(view) => view.visible_range.clone(),
-        CatalogViewModel::Album(_) | CatalogViewModel::Artist(_) => 0..200,
-    }
 }

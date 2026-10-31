@@ -53,7 +53,6 @@ pub struct LibraryViewDto {
 #[serde(rename_all = "camelCase")]
 pub enum TrackAvailabilityDto {
     ReadyLocal,
-    Downloading,
     RemoteOnly,
     Missing,
 }
@@ -200,8 +199,6 @@ pub struct LibraryInfoDto {
     pub device_name: String,
     pub device_id: String,
     pub library_name: String,
-    pub is_main_node: bool,
-    pub local_storage_bytes: u64,
     pub database_path: String,
     pub files_path: String,
 }
@@ -302,7 +299,6 @@ impl From<TrackAvailability> for TrackAvailabilityDto {
     fn from(value: TrackAvailability) -> Self {
         match value {
             TrackAvailability::Local(_) => Self::ReadyLocal,
-            TrackAvailability::Downloading => Self::Downloading,
             TrackAvailability::Remote => Self::RemoteOnly,
             TrackAvailability::Missing => Self::Missing,
         }
@@ -527,8 +523,6 @@ impl TryFrom<LibraryInfoViewModel> for LibraryInfoDto {
             device_name: value.device_name,
             device_id: value.device_id,
             library_name: value.library_name,
-            is_main_node: false,
-            local_storage_bytes: 0,
             database_path: value.database_path.display().to_string(),
             files_path: value.files_path.display().to_string(),
         })

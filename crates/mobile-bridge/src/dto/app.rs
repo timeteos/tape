@@ -4,8 +4,7 @@ use tape_app::{AppView, StateView};
 use crate::{
     MobileBridgeResult,
     dto::{
-        LibraryInfoDto, LibraryViewDto, PlayerDto, ReplicationViewDto, SearchBarDto, StatusDto,
-        TagsDto, TracklistDto,
+        LibraryInfoDto, LibraryViewDto, PlayerDto, SearchBarDto, StatusDto, TagsDto, TracklistDto,
     },
 };
 
@@ -22,7 +21,6 @@ pub enum AppStateDto {
 pub struct SetupDto {
     pub device_name: String,
     pub device_id: String,
-    pub replication: ReplicationViewDto,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,7 +48,6 @@ impl TryFrom<StateView> for AppStateDto {
             StateView::Setup(setup) => Ok(Self::Setup(SetupDto {
                 device_name: setup.views.device_name,
                 device_id: setup.views.device_id,
-                replication: setup.views.replication.view.try_into()?,
             })),
             StateView::App(app) => Ok(Self::Home(app.views.try_into()?)),
         }

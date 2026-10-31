@@ -3,11 +3,8 @@ use std::sync::Arc;
 
 use clap::Parser;
 use tape_app::{AppError, AudioBackendFactory, TapeApp, TapeAppConfig, TapeAppServices};
-use tape_core::{DeviceId, NodeId};
 use tape_playback::{AudioBackend, RodioAudioBackend};
-use tape_net_legacy::RustConnectionService;
 
-mod file_transfer;
 mod library_storage;
 
 #[derive(Debug, Parser)]
@@ -40,16 +37,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("[tape] using config database {}", db_path.display());
     let config = TapeAppConfig::new(args.device_id, db_path);
     let files_path = config.files_path.clone();
-    let connection = RustConnectionService::with_identity(
-        NodeId(format!("node:{}", config.device_id)),
-        DeviceId(config.device_id.clone()),
-        config.device_name.clone(),
-    )?;
     let app = TapeApp::open_with_services(
         config,
         TapeAppServices {
-            connection: Arc::new(connection),
-            file_transfer: Arc::new(file_transfer::DesktopFileTransferService::new()),
             library_storage: Arc::new(library_storage::DesktopLibraryStorageService::new(
                 files_path,
             )),
