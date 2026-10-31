@@ -1,5 +1,11 @@
 # tape-catalog
 
+> **Design decision:** the `operations` table is the replicated source of truth;
+> the business tables are a read model projected from it, and the projection must
+> not depend on the arrival order of concurrent operations. See
+> [ADR 0001](../../docs/decisions/0001-sql-tables-are-the-read-model.md).
+
+
 ## But
 
 Moteur métier du catalogue musical répliqué.

@@ -1,5 +1,11 @@
 # tape-replication
 
+> **Design decision:** this crate is being split up (discovery, transfer,
+> network) and its metadata sync is replaced by a standalone protocol crate. See
+> [ADR 0001](../../docs/decisions/0001-sql-tables-are-the-read-model.md) and
+> [ADR 0002](../../docs/decisions/0002-crate-layout.md).
+
+
 ## But
 
 Gérer la réplication entre appareils.

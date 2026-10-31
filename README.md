@@ -47,6 +47,8 @@ Le `catalog node` est la couche qui maintient le catalogue musical local, appliq
 
 Le projet est organisé en workspace Rust.
 
+Les décisions d'architecture sont consignées dans [`docs/decisions`](docs/decisions/README.md) : la base SQL comme modèle de lecture projeté depuis le journal d'opérations ([0001](docs/decisions/0001-sql-tables-are-the-read-model.md)) et le découpage des crates ([0002](docs/decisions/0002-crate-layout.md)).
+
 ### Vue d'ensemble
 
 ```text
