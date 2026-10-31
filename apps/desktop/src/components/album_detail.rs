@@ -114,7 +114,7 @@ impl TapeRoot {
                         .child(track_artwork(track.artwork_path.clone()))
                         .child(
                             div()
-                                .flex_grow()
+                                .flex_grow(1.)
                                 .truncate()
                                 .text_left()
                                 .child(track.title.clone()),

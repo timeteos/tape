@@ -24,7 +24,7 @@ fn workspace_root() -> PathBuf {
 
 async fn test_catalog(device_id: &str) -> Arc<Catalog> {
     let dir = tempdir().unwrap();
-    let catalog = Catalog::open(CatalogConfig {
+    let catalog = Catalog::create(CatalogConfig {
         db_path: dir.path().join("catalog.db"),
         device_id: device_id.into(),
         node_id: format!("{device_id}-node").into(),

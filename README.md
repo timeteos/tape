@@ -66,11 +66,20 @@ tape/
     tape-storage/
 ```
 
-On a fresh install, to build it I need (on latest ubuntu) :
-- apt install pkg-config
-- apt-get install libasound2-dev
-and even though I don't really target X11 I have to
-- apt-get install libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+The Rust toolchain is pinned in `rust-toolchain.toml`; rustup installs it when
+running Cargo. On Ubuntu, install the native build dependencies:
+
+```sh
+sudo apt-get install build-essential pkg-config libclang-dev libasound2-dev \
+  libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig-dev \
+  libwayland-dev libssl-dev libzstd-dev
+cargo check --workspace --all-targets --locked
+cargo test --workspace --locked
+```
+
+Both Wayland and X11 backends are enabled. GPUI and its platform backend are
+pinned to the same Zed release revision. See [DEPENDENCY_UPGRADES.md](DEPENDENCY_UPGRADES.md)
+for the upgrade audit, remaining migrations, and validation details.
 
 
 ### `apps/desktop`

@@ -61,7 +61,7 @@ impl TapeRoot {
             .child(track_artwork(track.artwork_path.clone()))
             .child(
                 div()
-                    .flex_grow()
+                    .flex_grow(1.)
                     .flex_basis(relative(0.38))
                     .truncate()
                     .text_left()
@@ -69,7 +69,7 @@ impl TapeRoot {
             )
             .child(
                 div()
-                    .flex_grow()
+                    .flex_grow(1.)
                     .flex_basis(relative(0.28))
                     .truncate()
                     .text_left()
@@ -77,7 +77,7 @@ impl TapeRoot {
             )
             .child(
                 div()
-                    .flex_grow()
+                    .flex_grow(1.)
                     .flex_basis(relative(0.24))
                     .truncate()
                     .text_left()

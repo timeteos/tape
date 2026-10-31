@@ -43,7 +43,7 @@ pub(crate) fn render_scrollbar(
     let container_bounds = scroll_handle.bounds();
     let container_height = container_bounds.size.height;
     let max_scroll = scroll_handle.max_offset();
-    let content_height = container_height + max_scroll.height;
+    let content_height = container_height + max_scroll.y;
     let current_offset_y = scroll_handle.offset().y; // negative while scrolled
 
     // Nothing to scroll – hide the scrollbar entirely.
@@ -57,8 +57,8 @@ pub(crate) fn render_scrollbar(
     let thumb_height = (container_height * thumb_ratio).max(min_thumb);
     let track_space = container_height - thumb_height;
 
-    let scroll_fraction = if max_scroll.height > px(0.) {
-        (-current_offset_y / max_scroll.height).clamp(0., 1.)
+    let scroll_fraction = if max_scroll.y > px(0.) {
+        (-current_offset_y / max_scroll.y).clamp(0., 1.)
     } else {
         0.0
     };
@@ -88,7 +88,7 @@ pub(crate) fn render_scrollbar(
                 let click_y = ev.position.y - bounds.origin.y;
                 let fraction = (click_y / bounds.size.height).clamp(0., 1.);
                 let max = handle_for_track.max_offset();
-                handle_for_track.set_offset(point(px(0.), -(max.height * fraction)));
+                handle_for_track.set_offset(point(px(0.), -(max.y * fraction)));
                 cx.notify(notify_id);
             },
         )
@@ -164,7 +164,7 @@ pub(crate) fn render_scrollbar(
                                     }
                                     let thumb_y = ev.position.y - bounds.origin.y - offset_in_thumb;
                                     let fraction = (thumb_y / track_h).clamp(0., 1.);
-                                    handle.set_offset(point(px(0.), -(max.height * fraction)));
+                                    handle.set_offset(point(px(0.), -(max.y * fraction)));
                                     cx.notify(notify_id);
                                 }
                             });

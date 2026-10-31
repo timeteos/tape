@@ -1,6 +1,7 @@
 [package]
 name = "tape-mobile-bridge"
 edition.workspace = true
+rust-version.workspace = true
 version.workspace = true
 
 [lib]

@@ -141,7 +141,7 @@ impl TapeRoot {
 
                     div()
                         .id(("sort", index))
-                        .flex_grow()
+                        .flex_grow(1.)
                         .flex_basis(relative(basis))
                         .truncate()
                         .text_left()

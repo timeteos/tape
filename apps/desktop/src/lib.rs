@@ -7,8 +7,8 @@ mod theme;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Application, Bounds, Focusable, KeyBinding, TitlebarOptions, WindowBackgroundAppearance,
-    WindowBounds, WindowDecorations, WindowOptions, actions, px, size,
+    App, Bounds, Focusable, KeyBinding, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
+    WindowDecorations, WindowOptions, actions, px, size,
 };
 use tape_app::{AppError, TapeApp};
 
@@ -54,7 +54,7 @@ actions!(
 );
 
 pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
-    Application::new()
+    gpui_platform::application()
         .with_assets(UiAssets::new())
         .run(move |cx: &mut App| {
             cx.bind_keys([
@@ -90,7 +90,7 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                 },
                 move |window, cx| {
                     let view = cx.new(|cx| TapeRoot::new(app_shell, cx));
-                    view.focus_handle(cx).focus(window);
+                    view.focus_handle(cx).focus(window, cx);
                     view
                 },
             )

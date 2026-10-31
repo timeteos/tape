@@ -656,7 +656,7 @@ mod tests {
 
     async fn test_catalog() -> Arc<Catalog> {
         let dir = tempdir().unwrap();
-        let catalog = Catalog::open(CatalogConfig {
+        let catalog = Catalog::create(CatalogConfig {
             db_path: dir.path().join("catalog.db"),
             device_id: DeviceId::from("test-device"),
             node_id: "test-node".into(),

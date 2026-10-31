@@ -15,7 +15,7 @@ npx expo run:android
 npx expo prebuild --platform android --clean
 ```
 
-The mobile app is pinned to `bun@1.3.13` via `packageManager` and `bun.lock`.
+The mobile app is pinned to `bun@1.4.4` via `packageManager` and `bun.lock`.
 Run Expo commands from `apps/mobile`, because this repository does not have a
 root Expo project.
 
@@ -154,7 +154,7 @@ The standalone `tape-discovery` module remains available for platform-native dis
 ## Development Notes
 
 - **Java 17 required** for Android builds (Java 25 is too new for Gradle)
-- **Expo SDK 54** / React Native 0.81
+- **Expo SDK 55** / React Native 0.83.10
 - **New Architecture enabled** (`newArchEnabled: true` in app.json)
 - **Cannot use Expo Go** once native modules are added — must use dev client (`npx expo run:android`)
 - Build artifacts: `android/app/build/outputs/apk/debug/app-debug.apk`

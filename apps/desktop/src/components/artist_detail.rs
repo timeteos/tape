@@ -171,7 +171,7 @@ impl TapeRoot {
                     .items_center()
                     .gap_2()
                     .child(track_artwork(track.artwork_path.clone()))
-                    .child(div().flex_grow().truncate().child(track.title.clone()))
+                    .child(div().flex_grow(1.).truncate().child(track.title.clone()))
                     .child(Self::track_tag_button(
                         ("artist-detail-track-tags", index),
                         tag_button_active,

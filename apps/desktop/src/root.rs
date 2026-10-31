@@ -6,7 +6,7 @@ use gpui::prelude::*;
 use gpui::{
     App, Bounds, Context, CursorStyle, FocusHandle, Focusable, HitboxBehavior, KeyDownEvent,
     MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Render, ResizeEdge, ScrollStrategy,
-    SharedString, Tiling, Timer, UniformListScrollHandle, Window, canvas, div, point, px, relative,
+    SharedString, Tiling, UniformListScrollHandle, Window, canvas, div, point, px, relative,
     transparent_black,
 };
 use tape_app::{
@@ -326,7 +326,9 @@ impl TapeRoot {
     fn spawn_player_refresh(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
-                Timer::after(Duration::from_millis(500)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
                 let _ = this.update(cx, |this, cx| {
                     let should_refresh = this.app_mode == TapeMode::App
                         && this

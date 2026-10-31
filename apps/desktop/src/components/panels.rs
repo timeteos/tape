@@ -115,7 +115,7 @@ impl TapeRoot {
                                 .child(
                                     div()
                                         .id(("tag-panel-text", index))
-                                        .flex_grow()
+                                        .flex_grow(1.)
                                         .truncate()
                                         .cursor_pointer()
                                         .child(tag.name)
@@ -222,7 +222,7 @@ impl TapeRoot {
                                             .gap_2()
                                             .child(
                                                 div()
-                                                    .flex_grow()
+                                                    .flex_grow(1.)
                                                     .truncate()
                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                     .child(entry.title),
