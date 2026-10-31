@@ -49,11 +49,12 @@ crates/
     replication/        tape-replication   operation-log sync protocol
 ```
 
-Target crates not created yet: `data/libraries` (the library registry, today
-in `tape-app`'s config store), `net/discovery` (mDNS + pairing),
+Target crates not created yet: `data/libraries` (the registry of the
+libraries on this device, today in `tape-app`'s config store), `net/discovery` (mDNS + pairing),
 `net/transfer` (blobs and database files, both client and server side),
-`net/identity` (device keys and trusted peers), `data/blobs`
-(content-addressed file store), and `testkit` if simulation helpers end up
+`net/identity` (device keys and trusted peers), `data/storage`
+(blob id to file, shared by all libraries of a device, see
+[0003](0003-device-storage.md)), and `testkit` if simulation helpers end up
 shared by several crates. They are built on `tape-network`; nothing is
 ported from the previous networking code, which was deleted.
 
@@ -64,13 +65,13 @@ flowchart TD
     desktop[apps/desktop]
     bridge[mobile-bridge]
     app[tape-app]
-    libraries[libraries<br/>registry, config.db]
+    libraries[libraries<br/>registry, device db]
     import[import]
     playback[playback]
     transfer[transfer<br/>blobs + .db, both sides]
     replication[replication<br/>op-log sync protocol]
     discovery[discovery<br/>mDNS + pairing]
-    blobs[blobs<br/>content-addressed files]
+    storage[storage<br/>blob id -> file, per device]
     catalog[catalog<br/>per-library SQLite]
     network[network<br/>traits, tcp/http, sim]
     identity[identity<br/>device keys, trust]
@@ -84,9 +85,10 @@ flowchart TD
     app --> replication
     app --> discovery
     app --> catalog
-    import --> blobs
-    playback --> blobs
-    transfer --> blobs
+    app --> storage
+    import --> storage
+    playback --> storage
+    transfer --> storage
     transfer --> network
     replication --> network
     discovery --> network
@@ -114,8 +116,9 @@ Every crate may depend on `tape-core`; it is omitted from the graph.
 6. **Platform differences are injected, not compiled in.** Mobile-specific
    behaviour (background downloads, sandboxed file storage, local-network
    permissions) is provided by implementations of traits owned by the crates
-   above, selected by the app. Crates that need one: `transfer`, `blobs`,
-   `network`.
+   above, selected by the app. Crates that need one: `transfer`, `storage`,
+   `network`. Why each one differs on mobile is explained in
+   [0003](0003-device-storage.md).
 7. **Time and randomness are injected in protocol crates**, so simulations
    can be replayed exactly from a seed.
 8. **Messages carry the library id.** One device can host several libraries;

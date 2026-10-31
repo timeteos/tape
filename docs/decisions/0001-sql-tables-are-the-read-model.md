@@ -51,7 +51,9 @@ catalog only through the `OpLog` trait).
 ## Consequences
 
 These rules follow from the decision and must hold in the code. Each one
-should be backed by a test that links back to this record.
+should be backed by a test that links back to this record. The list of
+operations and how each one is written into the tables is in
+[`docs/operations.md`](../operations.md).
 
 ### 1. The projection depends on the *set* of operations, not on arrival order
 
@@ -64,17 +66,50 @@ SQL:
 
 | Data | Rule | What the SQL must do |
 |------|------|----------------------|
-| Tag on a track (add / remove) | Observed-remove set: a removal only cancels the additions it had observed | Store the add operations behind each `(track, tag)` link; a removal deletes those adds, the link is live while at least one add remains. A plain `DELETE` is wrong. |
-| Tag name, track title, cover art | Last writer wins, with a deterministic tie-break | Store a version (e.g. Lamport counter + device id) next to the value and update only `WHERE excluded.version > version`. Updating in arrival order is wrong. |
+| Tag on a track (add / remove) | Observed-remove set: a removal only cancels the additions it had observed | Store each add operation behind a `(track, tag)` link; a removal deletes the adds it cites, the link is live while at least one add remains. A plain `DELETE` of the link is wrong. |
+| Tag name, track title, cover art | Last writer wins, with a deterministic tie-break | Store a version next to the value and update only `WHERE new_version > version`. Updating in arrival order is wrong. The version is `(weight of the operation's basis, author device id)`: it needs no new field and it orders every operation after everything its author had seen. |
 | Listen count, listening time | Counter | `+=` is correct: operation ids guarantee each operation is applied exactly once. |
-| Deleting a tag vs. a concurrent use of it | To be decided (delete-wins or add-wins) | Must not depend on order, and must not leave dangling rows or fail the apply. |
-| Registering an existing track id | To be decided | Must not reset fields edited by other operations. |
+| Deleting a tag vs. a concurrent use of it (tagging a track with it, renaming it, untagging, deleting it again) | Delete wins: a deleted tag stays deleted | Keep a tombstone for the deleted tag id. Operations that target a tombstoned tag stay in the log but change no table, and never fail. Creating a tag with the same name later creates a new tag id. |
+| The same audio file imported on two devices | Registrations merge; edits beat registrations | The track id is the hash of the audio file, so both devices emit a `RegisterTrack` for the *same* track id, concurrently, possibly with different metadata (another importer version). Whichever arrives second must not reset what the other device did meanwhile (a renamed title, tags, listens, cover art). Registration values get the lowest versions, `(0, author device id, sequence)`; any edit of the track has a higher one, because the edit's basis contains a registration. Tags, counters and cover art are never written by a registration. |
+| Album and artist rows shared by several tracks | Same as registrations; visible while used | `RegisterTrack` creates them as a side effect, and several registrations (of different tracks) write the same album title or year. These fields follow the registration rule above. An album or artist is shown while at least one track refers to it; deciding that is a query, not a `DELETE` triggered by the last track. |
+
+Each independently editable field has its own version: a cover change must
+not block a concurrent title change. Values that only make sense together
+(a cover's blob id and size) share one.
+
+Applying an operation, appending it to the log and advancing the clock happen
+in one transaction, so a crash cannot apply an operation twice.
+
+Not decided yet (each needs a rule in this table before the operation exists):
+
+- **Two tags with the same name.** Two devices offline both create "jazz".
+  Tag ids are random today, so the library ends up with two "jazz" tags.
+  Either that is accepted (the user merges them), or tag ids become the hash
+  of the normalized name so both creations are the same tag (but then a
+  deleted name can never be created again, since its tombstone is permanent).
+- **Deleting a track.** Delete must win over concurrent edits, and the track
+  id is the hash of the file: importing the same file again after a deletion
+  produces the same id. Re-importing then needs an explicit "restore" that
+  saw the deletion, otherwise old offline edits would bring the track back.
+- **Album and artist edits, compilations.** Album ids are hashes of
+  `(artist, album title)`, so a compilation with many artists splits into
+  several albums, and renaming an album would change its id. Fixing either
+  means giving albums an identity that does not come from their names.
+- **Playlists or any ordered list.** Positions need a dedicated ordered-list
+  structure; indexes shift under concurrent inserts.
+
+Device identity: a device id must never write two different operations with
+the same sequence number. A device restored from a backup or cloned onto a
+new phone takes a new device id. Receiving an id already known with a
+different content is corruption, not a duplicate.
 
 Known violations at the time of writing (both reproduced by tests):
 
 - a removal relayed by a third device is applied before the addition it
-  cancels, so the tag reappears on that device only;
-- two concurrent renames of the same tag end up swapped between two devices.
+  cancels, so the tag reappears on that device only (fixed on the protocol
+  side by causal delivery);
+- two concurrent renames of the same tag end up swapped between two devices
+  (the SQL updates in arrival order instead of comparing versions).
 
 ### 2. The tables can be rebuilt from the log
 
@@ -82,27 +117,38 @@ Replaying the whole log into empty tables must produce the same tables as the
 incremental path. This is how schema migrations and corruption are handled,
 and it is a cheap test: *rebuild == incremental*.
 
-### 3. `tape_core::CatalogState` is the reference model, not production code
+### 3. A second, in-memory implementation of the rules checks the SQL
 
-The in-memory model in `tape-core` is the executable specification of the
-merge rules. It is used as a test oracle (differential tests: for any
-sequence of operations, the SQL projection and the model produce the same
-snapshot) and as the target of any formal verification. It must not be used
-to serve views, and the SQL projection must not grow rules the model does not
-have.
+The merge rules above are hard to check by reading SQL, and a bug in them is
+silent: two devices just show different libraries and nobody notices. So the
+same rules are written a second time, as a small in-memory model made of maps
+and sets (`tape_core::CatalogState`), where they are short and easy to read.
 
-### 4. Local-only columns are explicit
+Tests then compare the two: generate random histories of operations
+(several devices, concurrent edits, random delivery orders), apply each
+history both to the SQL tables and to the model, and check that both give the
+same library. Any difference is a bug in one of them.
 
-Some columns legitimately differ between devices and are excluded from
-convergence checks. They must never be written by replicated operations in a
-way other devices rely on:
+The model exists only for these tests: the app never uses it to show
+anything. When a rule changes, it changes in the model first, then in the
+SQL.
 
-- `tracks.file_path`, blob cache status (`blob_cache`), download state;
-- `tags.last_used`, `tags.sort_by` (local ordering preferences);
-- `created_at_ms` / `updated_at_ms` bookkeeping columns (local receipt time);
-- `local_device`.
+### 4. Library tables never mention files
 
-Any new local-only column is added to this list.
+A library database describes music, not where a device stores it. Tracks and
+cover art refer to audio and image content by blob id (the hash of the file).
+Which files a device holds, and where, is the business of the device's
+storage, shared by all its libraries ([0003](0003-device-storage.md)).
+Consequences:
+
+- replicated operations carry no paths: `RegisterTrack.source` (which can hold
+  a local file path) is removed;
+- whether a track is playable here, downloadable from a peer, or missing is
+  computed by asking the storage, never stored in the library tables;
+- the only columns that may differ between devices are local preferences
+  (`tags.last_used`, `tags.sort_by`) and bookkeeping timestamps
+  (`created_at_ms`, `updated_at_ms`). They are excluded from convergence
+  checks. Any new one is added to this list.
 
 ### 5. Bootstrapping a device copies a consistent snapshot
 

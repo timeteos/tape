@@ -40,7 +40,10 @@ pub struct Page {
 /// - `missing_from` returns operations in causal order (any order in which
 ///   they were appended is one; [`crate::causal::causal_sort`] gives another).
 pub trait OpLog: Send + Sync + 'static {
-    /// The set of operations in the log, as a clock.
+    /// The last sequence number this log holds from each device: "everything
+    /// up to the laptop's 42nd operation and the phone's 17th". Because logs
+    /// have no gaps (see the trait docs), this one small map describes the
+    /// whole log, and a peer sends only what comes after it.
     fn clock(&self) -> impl Future<Output = Result<VersionVector, LogError>> + Send;
 
     /// Up to `limit` operations not contained in `known`, in causal order.
