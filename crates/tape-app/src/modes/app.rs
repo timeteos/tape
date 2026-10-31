@@ -11,7 +11,7 @@ use std::sync::Arc;
 use tape_core::{PeerConnectionSnapshot, PeerConnectionState, TrackId};
 use tape_playback::PlaybackService;
 use tape_replication::PeerWatch;
-use tokio::runtime::Runtime;
+use tokio::runtime::Handle;
 
 #[derive(Clone)]
 pub struct AppView {
@@ -187,7 +187,7 @@ impl AppState {
             .update(|tracklist| update_track_rows(&mut tracklist.rows, &updates));
     }
 
-    pub(crate) fn publish_peer_updates(&self, runtime: &Runtime, mut peers: PeerWatch) {
+    pub(crate) fn publish_peer_updates(&self, runtime: &Handle, mut peers: PeerWatch) {
         let publisher = self.replication_publisher();
         runtime.spawn(async move {
             publisher.publish_peers(peers.borrow().peers.clone());

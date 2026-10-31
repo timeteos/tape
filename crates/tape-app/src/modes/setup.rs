@@ -9,7 +9,6 @@ use tape_core::{DeviceId, NodeId};
 use tape_replication::{
     DiscoveredPeer, DiscoveredPeerService, DiscoveryEvent, PairingCode, ReplicationManager,
 };
-use tokio::runtime::Runtime;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
@@ -72,6 +71,12 @@ impl SetupState {
         self.status.publish(status);
     }
 
+    pub(crate) fn publish_last_error(&self, message: impl Into<String>) {
+        let message = message.into();
+        self.status
+            .update(|status| status.last_error = Some(message));
+    }
+
     pub(crate) fn publish_replication_task(
         &self,
         label: impl Into<String>,
@@ -95,10 +100,7 @@ impl SetupState {
         });
     }
 
-    pub(crate) fn start_library_discovery_subscription(
-        &self,
-        runtime: &Runtime,
-    ) -> Result<(), AppError> {
+    pub(crate) fn start_library_discovery_subscription(&self) -> Result<(), AppError> {
         {
             let subscription = self
                 .discovery_subscription
@@ -119,7 +121,7 @@ impl SetupState {
         let device_name = self.device_name.clone();
         let local_node_id = NodeId(format!("node:{device_id}"));
         let (cancel_tx, cancel_rx) = watch::channel(false);
-        let task = runtime.spawn(async move {
+        let task = tokio::spawn(async move {
             eprintln!("[tape-app] setup discovery task starting");
             state
                 .run_library_discovery_subscription(

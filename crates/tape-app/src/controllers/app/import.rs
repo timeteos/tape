@@ -5,7 +5,7 @@ use crate::controllers::app::catalog;
 use crate::modes::app::AppState;
 use crate::{AppError, ImportProgressPhase, ImportProgressViewModel, StatusViewModel};
 
-pub(crate) fn import_path(state: &AppState, path: PathBuf) -> Result<(), AppError> {
+pub(crate) async fn import_path(state: &AppState, path: PathBuf) -> Result<(), AppError> {
     start_import(state.clone(), path);
     Ok(())
 }

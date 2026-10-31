@@ -610,12 +610,12 @@ impl TapeRoot {
             return;
         };
 
+        // Dispatch only enqueues: the command runs on the app's controller task,
+        // results arrive through the view-model subscriptions and failures are
+        // reported in `status_view.last_error`.
         if let Err(error) = commands.dispatch(command) {
             self.local_error = Some(error.message);
-            return;
         }
-
-        self.handle_pending_commands();
     }
 
     pub(crate) fn dispatch_setup(&mut self, command: SetupCommand) {
@@ -627,22 +627,6 @@ impl TapeRoot {
 
         if let Err(error) = commands.dispatch(command) {
             self.local_error = Some(error.message);
-            return;
-        }
-
-        self.handle_pending_commands();
-    }
-
-    fn handle_pending_commands(&mut self) {
-        loop {
-            match self.app_shell.handle_next_command() {
-                Ok(true) => {}
-                Ok(false) => break,
-                Err(error) => {
-                    self.local_error = Some(error.message);
-                    break;
-                }
-            }
         }
     }
 

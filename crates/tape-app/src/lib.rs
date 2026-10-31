@@ -7,6 +7,8 @@ mod managers;
 mod modes;
 mod runtime;
 mod tape;
+#[cfg(test)]
+mod tests;
 mod view_models;
 
 pub use commands::{AppCommand, CatalogFilter, CatalogQuery, SetupCommand};

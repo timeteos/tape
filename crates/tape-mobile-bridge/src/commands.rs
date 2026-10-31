@@ -228,12 +228,12 @@ impl MobileBridge {
 
     fn dispatch_app(&self, command: AppCommand) -> MobileBridgeResult<()> {
         self.app_command_view()?.commands.dispatch(command)?;
-        self.handle_pending_commands()
+        Ok(())
     }
 
     fn dispatch_setup(&self, command: SetupCommand) -> MobileBridgeResult<()> {
         self.setup_command_view()?.commands.dispatch(command)?;
-        self.handle_pending_commands()
+        Ok(())
     }
 
     fn app_command_view(&self) -> MobileBridgeResult<CommandView<AppCommand, AppView>> {
@@ -252,15 +252,6 @@ impl MobileBridge {
                 "setup commands are not available in the active mode",
             )),
         }
-    }
-
-    fn handle_pending_commands(&self) -> MobileBridgeResult<()> {
-        loop {
-            if !self.shell.handle_next_command()? {
-                break;
-            }
-        }
-        Ok(())
     }
 }
 

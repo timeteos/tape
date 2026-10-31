@@ -7,20 +7,18 @@ use uuid::Uuid;
 use super::catalog;
 use crate::managers::Library;
 use crate::modes::app::AppState;
-use crate::tape::TapeApp;
 use crate::{
     AlbumSortAttribute, AppError, AppResult, CatalogFilter, CatalogGroupSort, CatalogQuery,
     CatalogViewModel, TagViewModel, TagsViewModel,
 };
 
-pub(crate) fn toggle_track_tag(
-    app: &TapeApp,
+pub(crate) async fn toggle_track_tag(
     state: &AppState,
     track_id: TrackId,
     tag_id: TagId,
 ) -> Result<(), AppError> {
     // todo : lots of awaiting in this function, could be better
-    app.inner._runtime.block_on(async {
+    (async {
         let tag = state
             .library
             .catalog
@@ -55,12 +53,12 @@ pub(crate) fn toggle_track_tag(
                 .map_err(catalog_error)?;
         }
         Ok::<(), AppError>(())
-    })?;
-    refresh_tags_and_catalog(app, state)
+    })
+    .await?;
+    refresh_tags_and_catalog(state).await
 }
 
-pub(crate) fn create(
-    app: &TapeApp,
+pub(crate) async fn create(
     state: &AppState,
     name: String,
     track_id: Option<TrackId>,
@@ -68,7 +66,7 @@ pub(crate) fn create(
     let name = tag_name(name)?;
     let tag_id = TagId(format!("tag:{}", Uuid::new_v4()));
 
-    app.inner._runtime.block_on(async {
+    (async {
         state
             .library
             .catalog
@@ -89,38 +87,37 @@ pub(crate) fn create(
         }
 
         Ok::<(), AppError>(())
-    })?;
-    refresh_tags_and_catalog(app, state)
+    })
+    .await?;
+    refresh_tags_and_catalog(state).await
 }
 
-pub(crate) fn rename(
-    app: &TapeApp,
-    state: &AppState,
-    tag_id: TagId,
-    name: String,
-) -> Result<(), AppError> {
+pub(crate) async fn rename(state: &AppState, tag_id: TagId, name: String) -> Result<(), AppError> {
     let name = tag_name(name)?;
-    ensure_tag_exists(app, state, &tag_id)?;
+    ensure_tag_exists(state, &tag_id).await?;
 
-    app.inner
-        ._runtime
-        .block_on(state.library.catalog.rename_tag(tag_id, name))
+    state
+        .library
+        .catalog
+        .rename_tag(tag_id, name)
+        .await
         .map_err(catalog_error)?;
-    refresh_tags_and_catalog(app, state)
+    refresh_tags_and_catalog(state).await
 }
 
-pub(crate) fn delete(app: &TapeApp, state: &AppState, tag_id: TagId) -> Result<(), AppError> {
-    ensure_tag_exists(app, state, &tag_id)?;
+pub(crate) async fn delete(state: &AppState, tag_id: TagId) -> Result<(), AppError> {
+    ensure_tag_exists(state, &tag_id).await?;
 
-    app.inner
-        ._runtime
-        .block_on(state.library.catalog.delete_tag(tag_id))
+    state
+        .library
+        .catalog
+        .delete_tag(tag_id)
+        .await
         .map_err(catalog_error)?;
-    refresh_tags_and_catalog(app, state)
+    refresh_tags_and_catalog(state).await
 }
 
-pub(crate) fn add_tracks(
-    app: &TapeApp,
+pub(crate) async fn add_tracks(
     state: &AppState,
     tag_id: TagId,
     track_ids: Vec<TrackId>,
@@ -128,17 +125,18 @@ pub(crate) fn add_tracks(
     if track_ids.is_empty() {
         return Ok(());
     }
-    ensure_tag_exists(app, state, &tag_id)?;
+    ensure_tag_exists(state, &tag_id).await?;
 
-    app.inner
-        ._runtime
-        .block_on(state.library.catalog.add_tag_to_tracks(track_ids, tag_id))
+    state
+        .library
+        .catalog
+        .add_tag_to_tracks(track_ids, tag_id)
+        .await
         .map_err(catalog_error)?;
-    refresh_tags_and_catalog(app, state)
+    refresh_tags_and_catalog(state).await
 }
 
-pub(crate) fn set_filter(
-    app: &TapeApp,
+pub(crate) async fn set_filter(
     state: &AppState,
     tag_ids: Option<Vec<TagId>>,
 ) -> Result<(), AppError> {
@@ -158,10 +156,7 @@ pub(crate) fn set_filter(
     state.update_tags(|tags| tags.selected_tags = valid_tag_ids);
 
     let query = current_catalog_query(state);
-    let view = app
-        .inner
-        ._runtime
-        .block_on(catalog::catalog_view(&state.library, query))?;
+    let view = catalog::catalog_view(&state.library, query).await?;
     state.publish_catalog(view);
     Ok(())
 }
@@ -180,8 +175,8 @@ pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
     })
 }
 
-fn refresh_tags(app: &TapeApp, state: &AppState) -> Result<(), AppError> {
-    let fresh = app.inner._runtime.block_on(tags_view(&state.library))?;
+async fn refresh_tags(state: &AppState) -> Result<(), AppError> {
+    let fresh = tags_view(&state.library).await?;
     // Keep the selection made by the user, minus tags that no longer exist,
     // in the same atomic update that installs the fresh tag list.
     state.update_tags(|tags| {
@@ -199,13 +194,10 @@ fn refresh_tags(app: &TapeApp, state: &AppState) -> Result<(), AppError> {
     Ok(())
 }
 
-pub(crate) fn refresh_tags_and_catalog(app: &TapeApp, state: &AppState) -> Result<(), AppError> {
-    refresh_tags(app, state)?;
+pub(crate) async fn refresh_tags_and_catalog(state: &AppState) -> Result<(), AppError> {
+    refresh_tags(state).await?;
     let query = current_catalog_query(state);
-    let view = app
-        .inner
-        ._runtime
-        .block_on(catalog::catalog_view(&state.library, query))?;
+    let view = catalog::catalog_view(&state.library, query).await?;
     state.publish_catalog(view);
     Ok(())
 }
@@ -253,11 +245,12 @@ fn default_album_sort() -> [AlbumSortAttribute; 2] {
     [Default::default(), Default::default()]
 }
 
-fn ensure_tag_exists(app: &TapeApp, state: &AppState, tag_id: &TagId) -> Result<(), AppError> {
-    let exists = app
-        .inner
-        ._runtime
-        .block_on(state.library.catalog.tag(tag_id))
+async fn ensure_tag_exists(state: &AppState, tag_id: &TagId) -> Result<(), AppError> {
+    let exists = state
+        .library
+        .catalog
+        .tag(tag_id)
+        .await
         .map_err(catalog_error)?
         .is_some();
     if exists {

@@ -9,7 +9,6 @@ use tape_core::{
 
 use crate::managers::Library;
 use crate::modes::app::AppState;
-use crate::tape::TapeApp;
 use crate::{
     AlbumRowViewModel, AlbumSortAttribute, AlbumViewModel, AlbumsViewModel, AppError, AppResult,
     ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogFilter, CatalogGroupSort,
@@ -20,15 +19,8 @@ use crate::{
 const TRACK_ARTWORK_EDGE_PX: u32 = 64;
 const ALBUM_ARTWORK_EDGE_PX: u32 = 256;
 
-pub(crate) fn set_query(
-    app: &TapeApp,
-    state: &AppState,
-    query: CatalogQuery,
-) -> Result<(), AppError> {
-    let view = app
-        .inner
-        ._runtime
-        .block_on(catalog_view(&state.library, query))?;
+pub(crate) async fn set_query(state: &AppState, query: CatalogQuery) -> Result<(), AppError> {
+    let view = catalog_view(&state.library, query).await?;
 
     state.publish_catalog(view);
     Ok(())
@@ -39,8 +31,8 @@ pub(crate) fn set_query(
 /// This used to republish every view model unchanged, which woke every
 /// subscriber without new data. It now re-runs the queries so that "refresh"
 /// actually picks up changes made outside the current command flow.
-pub(crate) fn refresh(app: &TapeApp, state: &AppState) -> Result<(), AppError> {
-    super::tags::refresh_tags_and_catalog(app, state)
+pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
+    super::tags::refresh_tags_and_catalog(state).await
 }
 
 pub(crate) async fn catalog_view(

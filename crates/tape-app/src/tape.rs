@@ -1,11 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use tokio::runtime::{Builder, Runtime};
+use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::sync::{mpsc, watch};
 
 use crate::commands::RuntimeCommand;
 use crate::controllers::app::{catalog, tags};
+use crate::controllers::run_controller;
 use crate::file_transfer::{
     FileTransferEvent, FileTransferFuture, FileTransferId, FileTransferRequests,
     FileTransferService, FileTransferState, TransferWatch,
@@ -108,10 +109,23 @@ pub(crate) struct TapeAppInner {
     pub(crate) services: TapeAppServices,
     #[allow(dead_code)]
     pub(crate) config_store: ConfigStore,
-    pub(crate) command_rx: Mutex<mpsc::UnboundedReceiver<RuntimeCommand>>,
     pub(crate) commands: mpsc::UnboundedSender<RuntimeCommand>,
     pub(crate) state: RuntimeNode<TapeState>,
-    pub(crate) _runtime: Runtime,
+    /// Handle to the app runtime, for spawning background work from any thread.
+    pub(crate) runtime: Handle,
+    /// The runtime itself; only taken out in `Drop`.
+    owned_runtime: Option<Runtime>,
+}
+
+impl Drop for TapeAppInner {
+    fn drop(&mut self) {
+        // The last `TapeApp` may be released on one of the runtime's own worker
+        // threads (e.g. by the controller task). A plain `Runtime` drop blocks
+        // and panics in that context; `shutdown_background` does neither.
+        if let Some(runtime) = self.owned_runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -200,7 +214,7 @@ impl TapeApp {
                 initial_catalog,
                 initial_tags,
             );
-            state.publish_peer_updates(&runtime, peers);
+            state.publish_peer_updates(runtime.handle(), peers);
             TapeState::App(state)
         } else {
             eprintln!("[tape-app] no active library configured; entering setup");
@@ -269,12 +283,6 @@ impl TapeApp {
         self.set_state(TapeState::Error(message.into()));
     }
 
-    pub fn enter_app(&self, library: Library) {
-        if let Err(error) = self.inner._runtime.block_on(self.enter_app_async(library)) {
-            self.show_error(error.message);
-        }
-    }
-
     pub(crate) async fn enter_app_async(&self, library: Library) -> Result<(), AppError> {
         eprintln!(
             "[tape-app] entering app mode library_id={} name={} db={}",
@@ -316,7 +324,7 @@ impl TapeApp {
             initial_catalog,
             initial_tags,
         );
-        state.publish_peer_updates(&self.inner._runtime, peers);
+        state.publish_peer_updates(&self.inner.runtime, peers);
         self.set_state(TapeState::App(state));
         Ok(())
     }
@@ -342,18 +350,19 @@ impl TapeApp {
         state: TapeState,
     ) -> Self {
         let (commands, command_rx) = mpsc::unbounded_channel();
+        let handle = runtime.handle().clone();
+        let inner = Arc::new(TapeAppInner {
+            config,
+            services,
+            config_store,
+            commands,
+            state: RuntimeNode::named("tape.state", state),
+            runtime: handle.clone(),
+            owned_runtime: Some(runtime),
+        });
+        handle.spawn(run_controller(Arc::downgrade(&inner), command_rx));
 
-        Self {
-            inner: Arc::new(TapeAppInner {
-                config,
-                services,
-                config_store,
-                command_rx: Mutex::new(command_rx),
-                commands,
-                state: RuntimeNode::named("tape.state", state),
-                _runtime: runtime,
-            }),
-        }
+        Self { inner }
     }
 
     fn command_sender<C>(
@@ -572,6 +581,15 @@ impl LibraryStorageService for UnavailableLibraryStorageService {
 }
 
 impl TapeState {
+    /// Surface an error from a command handler in the active mode's status.
+    pub(crate) fn report_error(&self, message: String) {
+        match self {
+            Self::App(state) => state.publish_last_error(message),
+            Self::Setup(state) => state.publish_last_error(message),
+            Self::Loading(_) | Self::Error(_) => {}
+        }
+    }
+
     pub(crate) fn mode(&self) -> TapeMode {
         match self {
             Self::Loading(_) => TapeMode::Loading,

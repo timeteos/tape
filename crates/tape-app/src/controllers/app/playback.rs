@@ -3,7 +3,6 @@ use tape_core::TrackSource;
 use tape_playback::{PlaybackError, PlaybackSnapshot, PlaybackStatus};
 
 use crate::modes::app::AppState;
-use crate::tape::TapeApp;
 use crate::{
     AppError, CatalogViewModel, PlayerViewModel, TrackAvailability, TrackRowViewModel,
     TracklistViewModel,
@@ -11,80 +10,69 @@ use crate::{
 
 const PLAYER_ARTWORK_EDGE_PX: u32 = 256;
 
-pub(crate) fn play_track(
-    app: &TapeApp,
-    state: &AppState,
-    track_id: TrackId,
-) -> Result<(), AppError> {
+pub(crate) async fn play_track(state: &AppState, track_id: TrackId) -> Result<(), AppError> {
     eprintln!("[tape-app] playback play track id={}", track_id.0);
     let result = match queue_from_current_catalog(state, &track_id) {
-        Some((queue, start_at)) => app.inner._runtime.block_on(async {
-            state.playback.replace_queue(queue, Some(start_at)).await?;
-            state.playback.play().await
-        }),
-        None => app
-            .inner
-            ._runtime
-            .block_on(state.playback.play_track(track_id)),
+        Some((queue, start_at)) => {
+            (async {
+                state.playback.replace_queue(queue, Some(start_at)).await?;
+                state.playback.play().await
+            })
+            .await
+        }
+        None => state.playback.play_track(track_id).await,
     };
-    publish_result(app, state, result)
+    publish_result(state, result).await
 }
 
-pub(crate) fn toggle(app: &TapeApp, state: &AppState) -> Result<(), AppError> {
-    let snapshot = app.inner._runtime.block_on(state.playback.snapshot());
+pub(crate) async fn toggle(state: &AppState) -> Result<(), AppError> {
+    let snapshot = state.playback.snapshot().await;
     let result = match snapshot {
         Ok(snapshot) if snapshot.status == PlaybackStatus::Playing => {
             eprintln!("[tape-app] playback pause");
-            app.inner._runtime.block_on(state.playback.pause())
+            state.playback.pause().await
         }
         Ok(_) => {
             eprintln!("[tape-app] playback play");
-            app.inner._runtime.block_on(state.playback.play())
+            state.playback.play().await
         }
         Err(error) => Err(error),
     };
-    publish_result(app, state, result)
+    publish_result(state, result).await
 }
 
-pub(crate) fn seek(app: &TapeApp, state: &AppState, position_ms: u64) -> Result<(), AppError> {
+pub(crate) async fn seek(state: &AppState, position_ms: u64) -> Result<(), AppError> {
     eprintln!("[tape-app] playback seek position_ms={position_ms}");
-    let result = app
-        .inner
-        ._runtime
-        .block_on(state.playback.seek(position_ms));
-    publish_result(app, state, result)
+    let result = state.playback.seek(position_ms).await;
+    publish_result(state, result).await
 }
 
-pub(crate) fn previous(app: &TapeApp, state: &AppState) -> Result<(), AppError> {
+pub(crate) async fn previous(state: &AppState) -> Result<(), AppError> {
     eprintln!("[tape-app] playback previous");
-    let result = app.inner._runtime.block_on(state.playback.previous());
-    publish_result(app, state, result)
+    let result = state.playback.previous().await;
+    publish_result(state, result).await
 }
 
-pub(crate) fn skip(app: &TapeApp, state: &AppState) -> Result<(), AppError> {
+pub(crate) async fn skip(state: &AppState) -> Result<(), AppError> {
     eprintln!("[tape-app] playback skip");
-    let result = app.inner._runtime.block_on(state.playback.skip());
-    publish_result(app, state, result)
+    let result = state.playback.skip().await;
+    publish_result(state, result).await
 }
 
-pub(crate) fn refresh(app: &TapeApp, state: &AppState) -> Result<(), AppError> {
-    let result = app.inner._runtime.block_on(state.playback.snapshot());
-    publish_result(app, state, result)
+pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
+    let result = state.playback.snapshot().await;
+    publish_result(state, result).await
 }
 
-fn publish_result(
-    app: &TapeApp,
+async fn publish_result(
     state: &AppState,
     result: Result<PlaybackSnapshot, PlaybackError>,
 ) -> Result<(), AppError> {
     match result {
         Ok(snapshot) => {
-            let view = app
-                .inner
-                ._runtime
-                .block_on(player_view_model(state, &snapshot))?;
+            let view = player_view_model(state, &snapshot).await?;
             state.publish_player(view);
-            publish_tracklist_if_queue_changed(app, state, &snapshot)?;
+            publish_tracklist_if_queue_changed(state, &snapshot).await?;
         }
         Err(error) => {
             eprintln!("[tape-app] playback error: {error}");
@@ -95,8 +83,7 @@ fn publish_result(
     Ok(())
 }
 
-fn publish_tracklist_if_queue_changed(
-    app: &TapeApp,
+async fn publish_tracklist_if_queue_changed(
     state: &AppState,
     snapshot: &PlaybackSnapshot,
 ) -> Result<(), AppError> {
@@ -113,10 +100,7 @@ fn publish_tracklist_if_queue_changed(
         return Ok(());
     }
 
-    let tracklist = app
-        .inner
-        ._runtime
-        .block_on(tracklist_view_model(state, snapshot))?;
+    let tracklist = tracklist_view_model(state, snapshot).await?;
     state.publish_tracklist(tracklist);
     Ok(())
 }

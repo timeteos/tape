@@ -7,11 +7,11 @@ use crate::modes::app::AppState;
 use crate::tape::TapeApp;
 use crate::{AppError, TrackAvailability};
 
-pub(crate) fn start_pairing_server(app: &TapeApp, state: &AppState) -> Result<(), AppError> {
+pub(crate) async fn start_pairing_server(app: &TapeApp, state: &AppState) -> Result<(), AppError> {
     eprintln!("[tape-app] app command start pairing advertisement");
     let state = state.clone();
     let connection = app.inner.services.connection.clone();
-    app.inner._runtime.spawn(async move {
+    tokio::spawn(async move {
         match connection.start_pairing().await {
             Ok(session) => {
                 eprintln!(
@@ -27,11 +27,11 @@ pub(crate) fn start_pairing_server(app: &TapeApp, state: &AppState) -> Result<()
     Ok(())
 }
 
-pub(crate) fn cancel_pairing_server(app: &TapeApp, state: &AppState) -> Result<(), AppError> {
+pub(crate) async fn cancel_pairing_server(app: &TapeApp, state: &AppState) -> Result<(), AppError> {
     eprintln!("[tape-app] app command stop pairing advertisement");
     let state = state.clone();
     let connection = app.inner.services.connection.clone();
-    app.inner._runtime.spawn(async move {
+    tokio::spawn(async move {
         if let Err(error) = connection.stop_pairing().await {
             state.publish_last_error(error.message);
         }
@@ -40,27 +40,22 @@ pub(crate) fn cancel_pairing_server(app: &TapeApp, state: &AppState) -> Result<(
     Ok(())
 }
 
-pub(crate) fn sync_library(state: &AppState) -> Result<(), AppError> {
+pub(crate) async fn sync_library(state: &AppState) -> Result<(), AppError> {
     not_implemented(state, "sync library")
 }
 
-pub(crate) fn download_track(
-    app: &TapeApp,
-    state: &AppState,
-    track_id: TrackId,
-) -> Result<(), AppError> {
-    download_tracks(app, state, vec![track_id])
+pub(crate) async fn download_track(state: &AppState, track_id: TrackId) -> Result<(), AppError> {
+    download_tracks(state, vec![track_id]).await
 }
 
-pub(crate) fn download_tracks(
-    app: &TapeApp,
+pub(crate) async fn download_tracks(
     state: &AppState,
     track_ids: Vec<TrackId>,
 ) -> Result<(), AppError> {
     let downloads = state.downloads.clone();
     let library = state.library.clone();
     let state = state.clone();
-    app.inner._runtime.spawn(async move {
+    tokio::spawn(async move {
         let event_state = state.clone();
         let event_track_ids = track_ids.clone();
         let result = downloads
@@ -81,7 +76,7 @@ pub(crate) fn download_tracks(
     Ok(())
 }
 
-pub(crate) fn refresh_peer_statuses(state: &AppState) -> Result<(), AppError> {
+pub(crate) async fn refresh_peer_statuses(state: &AppState) -> Result<(), AppError> {
     not_implemented(state, "refresh peer statuses")
 }
 

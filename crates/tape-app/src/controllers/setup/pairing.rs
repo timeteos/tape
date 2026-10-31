@@ -9,7 +9,7 @@ use crate::managers::{DownloadEvent, DownloadJobState, DownloadManager};
 use crate::modes::setup::SetupState;
 use crate::{AppError, ProgressViewModel, StatusViewModel, TapeApp};
 
-pub(crate) fn submit_code(
+pub(crate) async fn submit_code(
     app: &TapeApp,
     state: &SetupState,
     peer_id: String,
@@ -33,7 +33,7 @@ pub(crate) fn submit_code(
     let device_id = app.config().device_id.clone();
     let device_name = app.config().device_name.clone();
 
-    app.inner._runtime.spawn(pair_and_download_library(
+    tokio::spawn(pair_and_download_library(
         app.clone(),
         state,
         peer,
