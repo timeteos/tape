@@ -3,7 +3,15 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tokio::sync::watch;
 
-use crate::{SetupCommand, StateView, StatusViewModel, TapeApp, TapeAppConfig, TapeMode};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use tape_core::BlobId;
+
+use crate::{
+    AppResult, ArtworkThumbnailSpec, LibraryStorageFuture, LibraryStorageService, SetupCommand,
+    StateView, StatusViewModel, TapeApp, TapeAppConfig, TapeAppServices, TapeMode,
+};
 
 pub(crate) fn open_test_app() -> (TempDir, TapeApp) {
     let dir = tempfile::tempdir().unwrap();
@@ -105,4 +113,106 @@ fn commands_from_a_previous_session_are_rejected_even_in_the_same_mode() {
         .commands
         .dispatch(SetupCommand::StopLibraryDiscovery)
         .unwrap();
+}
+
+/// Library storage rooted in a temporary directory.
+struct TempLibraryStorage {
+    root: PathBuf,
+}
+
+impl TempLibraryStorage {
+    fn path(&self, kind: &str, blob_id: &BlobId) -> PathBuf {
+        self.root.join(kind).join(blob_id.0.replace(':', "_"))
+    }
+}
+
+impl LibraryStorageService for TempLibraryStorage {
+    fn ensure_roots<'a>(&'a self) -> LibraryStorageFuture<'a, AppResult<()>> {
+        Box::pin(async move {
+            std::fs::create_dir_all(&self.root)
+                .map_err(|error| crate::AppError::new(error.to_string()))
+        })
+    }
+
+    fn artwork_thumbnail_specs(&self) -> Vec<ArtworkThumbnailSpec> {
+        Vec::new()
+    }
+
+    fn audio_path(&self, blob_id: &BlobId, _file_extension: Option<&str>) -> PathBuf {
+        self.path("audio", blob_id)
+    }
+
+    fn audio_uri(&self, blob_id: &BlobId, file_extension: Option<&str>) -> String {
+        self.audio_path(blob_id, file_extension)
+            .display()
+            .to_string()
+    }
+
+    fn artwork_original_path(&self, blob_id: &BlobId, _file_extension: Option<&str>) -> PathBuf {
+        self.path("artwork", blob_id)
+    }
+
+    fn artwork_original_uri(&self, blob_id: &BlobId, file_extension: Option<&str>) -> String {
+        self.artwork_original_path(blob_id, file_extension)
+            .display()
+            .to_string()
+    }
+
+    fn artwork_thumbnail_path(&self, blob_id: &BlobId, _spec: ArtworkThumbnailSpec) -> PathBuf {
+        self.path("thumbs", blob_id)
+    }
+
+    fn artwork_thumbnail_uri(&self, blob_id: &BlobId, spec: ArtworkThumbnailSpec) -> String {
+        self.artwork_thumbnail_path(blob_id, spec)
+            .display()
+            .to_string()
+    }
+}
+
+fn open_with_storage(dir: &Path) -> TapeApp {
+    TapeApp::open_with_services(
+        TapeAppConfig::new("test-device", dir.join("tape.db")),
+        TapeAppServices {
+            library_storage: Arc::new(TempLibraryStorage {
+                root: dir.join("files"),
+            }),
+            ..TapeAppServices::default()
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn created_library_and_reopened_library_enter_the_app_the_same_way() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let app = open_with_storage(dir.path());
+    let sessions = app.watch_session();
+    let StateView::Setup(setup) = app.view_state() else {
+        panic!("a fresh app should start in setup mode");
+    };
+    setup
+        .commands
+        .dispatch(SetupCommand::CreateLibrary {
+            name: "Test library".to_owned(),
+        })
+        .unwrap();
+    wait_for(sessions, |session| session.mode == TapeMode::App);
+    let StateView::App(created) = app.view_state() else {
+        panic!("creating a library should enter the app");
+    };
+    drop(app);
+
+    // Startup with an active library goes through the same entry path.
+    let reopened = open_with_storage(dir.path());
+    assert_eq!(reopened.mode(), TapeMode::App);
+    let StateView::App(reopened_view) = reopened.view_state() else {
+        panic!("reopening should enter the app directly");
+    };
+    assert_eq!(
+        reopened_view.views.library_info.view,
+        created.views.library_info.view
+    );
+    assert_eq!(reopened_view.views.catalog.view, created.views.catalog.view);
+    assert_eq!(reopened_view.views.tags.view, created.views.tags.view);
 }

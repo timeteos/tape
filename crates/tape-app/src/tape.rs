@@ -183,73 +183,42 @@ impl TapeApp {
         let active_library = runtime
             .block_on(config_store.active_library())
             .map_err(|error| AppError::new(format!("failed to read active library: {error}")))?;
-        let initial_state = if let Some(library_info) = active_library {
-            eprintln!(
-                "[tape-app] opening active library id={} name={} db={}",
-                library_info.id,
-                library_info.name,
-                library_info.db_path.display()
-            );
-            let library = runtime
-                .block_on(config_store.load_db(
-                    library_info,
-                    config.device_id.clone(),
-                    config.device_name.clone(),
-                    services.library_storage.clone(),
-                ))
-                .map_err(|error| {
-                    AppError::new(format!("failed to open active library: {error}"))
-                })?;
-            let playback = create_playback_service(&services, &library)
-                .map_err(|error| AppError::new(format!("failed to create playback: {error}")))?;
-            let peers = runtime
-                .block_on(services.start_connections(&library))
-                .map_err(|error| {
-                    AppError::new(format!("failed to start peer connections: {error}"))
-                })?;
-            let downloads = DownloadManager::new(
-                config_store.clone(),
-                services.file_transfer.clone(),
-                services.library_storage.clone(),
-            );
-            runtime
-                .block_on(downloads.start(&library))
-                .map_err(|error| AppError::new(format!("failed to resume downloads: {error}")))?;
-            let initial_catalog = runtime
-                .block_on(catalog::catalog_view(&library, &CatalogState::default()))
-                .map_err(|error| {
-                    AppError::new(format!("failed to load initial catalog view: {error}"))
-                })?;
-            let initial_tags = runtime
-                .block_on(tags::tags_view(&library))
-                .map_err(|error| AppError::new(format!("failed to load initial tags: {error}")))?;
-            eprintln!("[tape-app] entering app mode from startup");
-            let state = AppState::new_with_catalog(
-                library,
-                downloads,
-                SyncManager::new(services.connection.clone()),
-                playback,
-                initial_catalog,
-                initial_tags,
-            );
-            state.publish_peer_updates(runtime.handle(), peers);
-            TapeState::App(state)
-        } else {
+        let Some(library_info) = active_library else {
             eprintln!("[tape-app] no active library configured; entering setup");
-            eprintln!("[tape-app] entering setup mode from startup");
-            TapeState::Setup(SetupState::new(
-                config.device_name.clone(),
-                config.device_id.clone(),
-            ))
+            let setup = SetupState::new(config.device_name.clone(), config.device_id.clone());
+            return Ok(Self::with_state(
+                config,
+                services,
+                config_store,
+                runtime,
+                TapeState::Setup(setup),
+            ));
         };
 
-        Ok(Self::with_state(
-            config,
-            services,
-            config_store,
-            runtime,
-            initial_state,
-        ))
+        eprintln!(
+            "[tape-app] opening active library id={} name={} db={}",
+            library_info.id,
+            library_info.name,
+            library_info.db_path.display()
+        );
+        let library = runtime
+            .block_on(config_store.load_db(
+                library_info,
+                config.device_id.clone(),
+                config.device_name.clone(),
+                services.library_storage.clone(),
+            ))
+            .map_err(|error| AppError::new(format!("failed to open active library: {error}")))?;
+
+        // Entering a library at startup goes through exactly the same path as
+        // entering one later (after creating or pairing a library).
+        let loading = TapeState::Loading(RuntimeNode::named(
+            "loading.message",
+            format!("Opening {}...", library.info.name),
+        ));
+        let app = Self::with_state(config, services, config_store, runtime, loading);
+        app.inner.runtime.block_on(app.enter_app_async(library))?;
+        Ok(app)
     }
 
     pub fn open_with_audio_backend(
@@ -334,15 +303,10 @@ impl TapeApp {
             library.info.name,
             library.info.db_path.display()
         );
-        let playback = match create_playback_service(&self.inner.services, &library) {
-            Ok(playback) => playback,
-            Err(error) => {
-                return Err(AppError::new(format!(
-                    "failed to create playback: {}",
-                    error.message
-                )));
-            }
-        };
+        let playback =
+            create_playback_service(&self.inner.services, &library).map_err(|error| {
+                AppError::new(format!("failed to create playback: {}", error.message))
+            })?;
         let peers = self
             .inner
             .services
@@ -358,8 +322,17 @@ impl TapeApp {
             .start(&library)
             .await
             .map_err(|error| AppError::new(format!("failed to resume downloads: {error}")))?;
-        let initial_catalog = catalog::catalog_view(&library, &CatalogState::default()).await?;
-        let initial_tags = tags::tags_view(&library).await?;
+        let initial_catalog = catalog::catalog_view(&library, &CatalogState::default())
+            .await
+            .map_err(|error| {
+                AppError::new(format!(
+                    "failed to load initial catalog view: {}",
+                    error.message
+                ))
+            })?;
+        let initial_tags = tags::tags_view(&library).await.map_err(|error| {
+            AppError::new(format!("failed to load initial tags: {}", error.message))
+        })?;
         let state = AppState::new_with_catalog(
             library,
             downloads,
