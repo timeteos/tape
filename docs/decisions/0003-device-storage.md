@@ -30,16 +30,21 @@ consequence 4). To play a track, the app asks the storage for the file behind
 the track's blob id. Identical files are stored once per device, whatever the
 number of libraries that contain them.
 
-The reference count of a blob is the number of libraries that use it. It is
-stored as one row per `(blob, library)` rather than as an integer, so that
-recording a reference twice is harmless: the library database and the device
-database are two files, an update of both cannot be atomic, and an
-interrupted import is simply redone. A device can rebuild these rows at any
-time by listing the blob ids each library uses.
+The storage does what it is told and nothing else: asked to delete a file,
+it deletes it. Deciding *when* a file can go is the app's job, because it
+depends on things the storage does not know. A track is not its file: on
+mobile, the library shows tracks whose files are not on the phone, and the
+user can remove downloaded files to free space without deleting the tracks.
+Conversely, deleting a track does not have to delete its file, which another
+track or another library may use.
 
-A blob that no library references any more can be deleted, but only if the
-storage owns the file (it downloaded or copied it into its own folder). Files
-the user imported in place stay where they are: they belong to the user.
+To help the app decide, the storage keeps a reference count per blob: the
+number of libraries that use it. It is stored as one row per
+`(blob, library)` rather than as an integer, so that recording a reference
+twice is harmless: the library database and the device database are two
+files, an update of both cannot be atomic, and an interrupted import is
+simply redone. A device can rebuild these rows at any time by listing the
+blob ids each library uses.
 
 ### Why storage and network are abstracted
 
@@ -74,14 +79,17 @@ are two reasons:
 - **One storage per library.** Each library would hold its own copy of a file
   shared with another library.
 - **An integer reference counter.** Not idempotent: retrying an interrupted
-  import counts the same reference twice, and the blob is never deleted.
+  import counts the same reference twice.
+- **The storage deciding on its own when to delete a file.** It would need
+  to know about tracks, downloads and the user's choices, which are the
+  app's.
 
 ## Consequences
 
 - Target crates: `data/libraries` (the `libraries` table) and `data/storage`
   (the `storage` table and the platform-specific file access). The catalog
   depends on neither; `tape-app` wires them together.
-- Removing a library from a device removes its references; the files no
-  other library uses are deleted if the storage owns them.
+- Removing a library from a device removes its references; the app then
+  asks the storage to delete the files no other library uses.
 - Track availability (here / on a peer / missing) is a query on the storage,
   not a column of the library.

@@ -4,7 +4,8 @@ Every change to a library is recorded as an **operation**. Operations are
 appended to the library's log, sent to the other devices, and applied to the
 SQL tables on every device ([ADR 0001](decisions/0001-sql-tables-are-the-read-model.md)).
 This document lists every kind of operation and what it does to the tables.
-The Rust definitions are `OperationKind` in `crates/core/src/lib.rs`.
+The Rust definitions are `OperationKind` in `crates/core/src/lib.rs`; the
+differences between this document and the code are listed at the end.
 
 ## What every operation carries
 
@@ -16,8 +17,11 @@ Operation {
 }
 ```
 
-Two values are derived from these fields and used by the merge rules:
+Three things are derived from these fields:
 
+- **Ids of tracks and tags.** A track or a tag is identified by the id of
+  the operation that created it, e.g. `laptop/42`. Devices number their own
+  operations, so ids never collide even when devices are offline.
 - **Concurrent:** two operations are concurrent when neither was in the
   other's basis (two devices edited offline). Only concurrent operations can
   conflict; for the others, the order is known.
@@ -29,61 +33,80 @@ Two values are derived from these fields and used by the merge rules:
 
 ## The tables
 
-Target schema, replicated part only. Local columns (preferences, timestamps)
-are left out; there are no file paths ([ADR 0001](decisions/0001-sql-tables-are-the-read-model.md),
+Replicated part only. Local columns (preferences, timestamps) are left out;
+there are no file paths ([ADR 0001](decisions/0001-sql-tables-are-the-read-model.md),
 consequence 4).
 
 ```text
-tracks          id, blob_id, size,
-                title,  title_version,
-                artist_id, album_id, track_number, disc_number, year, duration,
-                registration_version,
+tracks          id, blob_id, size, duration,          set once, by the import
+                title,         title_version,         one version per
+                artist,        artist_version,        editable field
+                album,         album_version,
+                album_artist,  album_artist_version,
+                track_number,  track_number_version,
+                disc_number,   disc_number_version,
+                year,          year_version,
                 cover_blob_id, cover_size, cover_version,
                 listen_count, listening_seconds
-albums          id, title, artist_id, year            (derived from tracks)
-artists         id, name, sort_name                   (derived from tracks)
-tags            id, name, name_version
-deleted_tags    id                                    (tombstones)
-track_tag_adds  track_id, tag_id, add_device, add_sequence
+deleted_tracks  id                                    tombstones
+tags            id, name, name_version,
+                display_name                          name, or "name - 1" if taken
+deleted_tags    id                                    tombstones
+track_tag_adds  track_id, tag_id, add_id              one row per AddTagToTrack
+albums          computed from tracks (album, album_artist), local ids
+artists         computed from tracks (artist, album_artist), local ids
 ```
 
 A track carries a tag when it has at least one row in `track_tag_adds` for
-that tag. This is how removals made on one device do not cancel tags added
+that tag. This is how a removal made on one device does not cancel a tag added
 concurrently on another (see `RemoveTagFromTrack`).
+
+Albums and artists are not replicated: they are groupings of tracks, kept in
+tables only so that views can list and sort them quickly.
 
 ## The operations
 
 ### `RegisterTrack`: a track was imported
 
-Emitted once per imported audio file. Fields: track id (`track:` + hash of the
-file), blob id and size, title, artist id and name, album id and title,
-track and disc number, year, duration.
+Emitted once per imported audio file. Fields: blob id and size, duration,
+title, artist, album, album artist, track and disc number, year.
 
-- Inserts the `tracks` row, and the `artists` and `albums` rows if they do not
-  exist yet. Ids of albums and artists are hashes of their names, so the same
-  album imported twice gives the same row.
-- Its values have the lowest version, `(0, device, sequence)`. If the row
-  already exists (the same file was imported on another device), each field is
-  kept or replaced by comparing versions: two registrations are ordered by
-  device then sequence, and any edit beats any registration. Counters, tags
-  and cover art are never touched.
-- The album title, year and artist name it carries follow the same rule on the
-  `albums` and `artists` rows, which several tracks share. An album or artist
-  is listed while at least one track refers to it.
+- Inserts a `tracks` row whose id is this operation's id. Every editable field
+  starts with this operation's version, so any later edit wins over it.
+- The same file imported twice (on two devices offline, or after deleting its
+  track) gives two different tracks pointing to the same blob. A re-imported
+  track starts with no tags and no listens.
 
 ### `UpdateTrackMetadata`: the user edited a track
 
-Fields: track id, new title (more fields will follow the same pattern).
+Fields: track id and, for each editable field, an `Option`: `None` leaves the
+field unchanged. Fields that can be emptied (album, album artist, numbers,
+year) are `Option<Option<T>>`: `Some(None)` empties them. Title and artist
+cannot be empty.
 
-- `UPDATE tracks SET title = ?, title_version = ? WHERE id = ? AND ? > title_version`
+- For each field given: `UPDATE tracks SET field = ?, field_version = ?
+  WHERE id = ? AND ? > field_version`.
+- Editing an album (renaming it, setting "Various Artists" as album artist to
+  group a compilation) is one `UpdateTrackMetadata` per track of the album.
+- Ignored if the track was deleted.
 
 ### `SetCoverArt`: a track got its cover art
 
 Emitted by the import when it finds artwork in the file, or when the user picks
 an image. Fields: track id, blob id and size of the image.
 
-- Same as a title edit, on `cover_blob_id`, `cover_size`, `cover_version`. The
-  image itself is a blob, fetched like audio files.
+- Same rule as a field edit, on `cover_blob_id`, `cover_size`, `cover_version`.
+  The image itself is a blob, stored and fetched like audio files.
+
+### `DeleteTrack`: the user deleted a track
+
+Fields: track id.
+
+- Inserts the id in `deleted_tracks`, deletes the `tracks` row and its
+  `track_tag_adds` rows. Operations on that track that arrive later (edits,
+  tags, listens made concurrently on another device) change nothing.
+- Deletes no file: whether the blob can go is the app's decision
+  ([ADR 0003](decisions/0003-device-storage.md)).
 
 ### `RecordListen` / `RecordListeningTime`: a track was played
 
@@ -91,20 +114,26 @@ Emitted by playback. Fields: track id, a count or a number of seconds.
 
 - `UPDATE tracks SET listen_count = listen_count + ?`. Order does not matter
   for additions, and each operation is applied once per device.
+- Ignored if the track was deleted.
 
 ### `RegisterTag`: the user created a tag
 
-Fields: tag id (random), name.
+Fields: name. The tag id is this operation's id.
 
-- Inserts the `tags` row with `name_version` = the operation's version.
-  Ignored if the id is in `deleted_tags`.
+- Inserts the `tags` row with `name_version` = this operation's version.
+- If another live tag has the same name, the one with the higher version
+  gets the display name "jazz - 1" ("jazz - 2" for a third, and so on).
+  This is recomputed whenever a tag is created, renamed or deleted, so it
+  does not depend on arrival order. The app prevents duplicates on one
+  device; this only happens when two devices create "jazz" offline.
 
 ### `RenameTag`: the user renamed a tag
 
 Fields: tag id, new name.
 
-- `UPDATE tags SET name = ?, name_version = ? WHERE id = ? AND ? > name_version`.
-  Ignored if the tag was deleted.
+- `UPDATE tags SET name = ?, name_version = ? WHERE id = ? AND ? > name_version`,
+  then the display names of tags sharing the old or new name are recomputed.
+- Ignored if the tag was deleted.
 
 ### `DeleteTag`: the user deleted a tag
 
@@ -119,8 +148,8 @@ Fields: tag id.
 
 Fields: track id, tag id.
 
-- Inserts `(track, tag, this operation's id)` into `track_tag_adds`. Ignored if
-  the tag was deleted.
+- Inserts `(track, tag, this operation's id)` into `track_tag_adds`. Ignored
+  if the track or the tag was deleted.
 
 ### `RemoveTagFromTrack`: the user untagged a track
 
@@ -133,33 +162,27 @@ author saw on this track (`removed_adds`).
 - Causal delivery guarantees the cited additions were applied before the
   removal.
 
+## Not modelled yet
+
+- The order of tracks in a playlist. Unordered playlists are tags.
+- Renaming the library: not possible for now.
+
 ## Gaps between this document and the code
 
-The current SQL projection (`crates/data/catalog/src/projection.rs`) predates
-these rules:
+The current code predates these rules:
 
 | Rule | Current code | Effect |
 |------|--------------|--------|
-| Versions on title, tag name, cover | Updates in arrival order | Two concurrent renames end up swapped between devices |
+| Ids from the creating operation | Track ids are the hash of the file, tag ids are random, album and artist ids are hashes of their names | Importing the same file twice merges two tracks into one; re-importing after a deletion would bring back the old track |
+| Versions on every editable field | Title, tag name and cover are updated in arrival order; other fields cannot be edited | Two concurrent renames end up swapped between devices |
 | `track_tag_adds` | One `track_tags` row per link, removed by a plain `DELETE` | A removal also cancels additions it never saw |
-| Tombstones for deleted tags | None | Tagging a track with a tag deleted concurrently fails, or leaves a link to a missing tag |
-| Registration merge | `RegisterTrack` overwrites every field | Importing a file on a second device resets the title edited on the first |
+| Tombstones | No `DeleteTrack`; `DeleteTag` deletes rows | Tagging a track with a tag deleted concurrently fails, or leaves a link to a missing tag |
+| Same-name tags | Not handled | Two "jazz" tags, indistinguishable |
+| Albums and artists computed from tracks | Upserted by every registration, in arrival order, never removed | Devices disagree on an album's year; albums with no track left stay listed |
 | No paths | `RegisterTrack.source` and `tracks.file_path` | A local path is replicated to other devices |
-| Albums and artists | Every registration overwrites title, year, name in arrival order; rows are never removed | Devices disagree on an album's year; albums with no track left stay listed |
+| Clearable fields | `UpdateTrackMetadata { title: Option<String> }` only | No way to empty a field |
 
 The in-memory model (`tape_core::CatalogState`) has the same gaps (it even
 resets a track's tags, listens and cover on a second registration) and must
-be fixed first, since it is the reference the SQL is tested against.
-
-## Not modelled yet
-
-These operations will be needed; their merge rules are open questions in
-[ADR 0001](decisions/0001-sql-tables-are-the-read-model.md):
-
-- deleting a track, and importing the same file again after that;
-- editing an album or an artist, and grouping compilations;
-- two tags created with the same name on two devices;
-- playlists;
-- clearing a field (today a missing title in `UpdateTrackMetadata` means
-  "unchanged", there is no way to say "empty");
-- renaming the library.
+be fixed first, since it is the reference the SQL is tested against. It also
+has to move out of the shipped code (ADR 0001, consequence 3).

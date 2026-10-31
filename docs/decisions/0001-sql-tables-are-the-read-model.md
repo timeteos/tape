@@ -67,41 +67,35 @@ SQL:
 | Data | Rule | What the SQL must do |
 |------|------|----------------------|
 | Tag on a track (add / remove) | Observed-remove set: a removal only cancels the additions it had observed | Store each add operation behind a `(track, tag)` link; a removal deletes the adds it cites, the link is live while at least one add remains. A plain `DELETE` of the link is wrong. |
-| Tag name, track title, cover art | Last writer wins, with a deterministic tie-break | Store a version next to the value and update only `WHERE new_version > version`. Updating in arrival order is wrong. The version is `(weight of the operation's basis, author device id)`: it needs no new field and it orders every operation after everything its author had seen. |
+| Each editable track field (title, artist, album, numbers, year, cover), tag name | Last writer wins, with a deterministic tie-break, per field | Store a version next to each value and update only `WHERE new_version > version`. Updating in arrival order is wrong. The version is `(weight of the operation's basis, author device id)`: it needs no new field and it orders every operation after everything its author had seen. Values that only make sense together (a cover's blob id and size) share one version. |
 | Listen count, listening time | Counter | `+=` is correct: operation ids guarantee each operation is applied exactly once. |
-| Deleting a tag vs. a concurrent use of it (tagging a track with it, renaming it, untagging, deleting it again) | Delete wins: a deleted tag stays deleted | Keep a tombstone for the deleted tag id. Operations that target a tombstoned tag stay in the log but change no table, and never fail. Creating a tag with the same name later creates a new tag id. |
-| The same audio file imported on two devices | Registrations merge; edits beat registrations | The track id is the hash of the audio file, so both devices emit a `RegisterTrack` for the *same* track id, concurrently, possibly with different metadata (another importer version). Whichever arrives second must not reset what the other device did meanwhile (a renamed title, tags, listens, cover art). Registration values get the lowest versions, `(0, author device id, sequence)`; any edit of the track has a higher one, because the edit's basis contains a registration. Tags, counters and cover art are never written by a registration. |
-| Album and artist rows shared by several tracks | Same as registrations; visible while used | `RegisterTrack` creates them as a side effect, and several registrations (of different tracks) write the same album title or year. These fields follow the registration rule above. An album or artist is shown while at least one track refers to it; deciding that is a query, not a `DELETE` triggered by the last track. |
+| Deleting a tag vs. a concurrent use of it (tagging a track with it, renaming it, untagging, deleting it again) | Delete wins: a deleted tag stays deleted | Keep a tombstone for the deleted tag id. Operations that target it stay in the log but change no table, and never fail. |
+| Deleting a track vs. a concurrent use of it (edit, tag, listen) | Delete wins | Same as tags: a tombstone, and later operations on that track id change nothing. Importing the file again creates a *new* track: no tags, no listens (iTunes does the same). |
+| Two tags with the same name (created or renamed concurrently) | Both are kept; the one with the higher version is shown as "jazz - 1" | The displayed name is computed from the set of live tags, so it does not depend on which creation arrived first. No operation is emitted to rename it. |
+| The same audio file imported on two devices | Two tracks | Each import creates its own track; both point to the same blob, which a device stores once ([0003](0003-device-storage.md)). The user deletes the duplicate. |
 
-Each independently editable field has its own version: a cover change must
-not block a concurrent title change. Values that only make sense together
-(a cover's blob id and size) share one.
+**Ids.** A track or a tag is identified by the id of the operation that
+created it, `(device, sequence)`: an integer incremented by each device, so
+ids are unique without devices talking to each other. A single incremental
+integer would not be: two devices offline would both create track 57.
+
+**Albums and artists are not replicated entities.** They are computed from
+the fields of the tracks (album title, album artist, artist), and their
+tables are projections whose ids are local. Editing an album or grouping a
+compilation is one track edit per track of the album. A track imported
+concurrently with such an edit keeps the old values; that is visible and the
+user can edit it.
 
 Applying an operation, appending it to the log and advancing the clock happen
 in one transaction, so a crash cannot apply an operation twice.
-
-Not decided yet (each needs a rule in this table before the operation exists):
-
-- **Two tags with the same name.** Two devices offline both create "jazz".
-  Tag ids are random today, so the library ends up with two "jazz" tags.
-  Either that is accepted (the user merges them), or tag ids become the hash
-  of the normalized name so both creations are the same tag (but then a
-  deleted name can never be created again, since its tombstone is permanent).
-- **Deleting a track.** Delete must win over concurrent edits, and the track
-  id is the hash of the file: importing the same file again after a deletion
-  produces the same id. Re-importing then needs an explicit "restore" that
-  saw the deletion, otherwise old offline edits would bring the track back.
-- **Album and artist edits, compilations.** Album ids are hashes of
-  `(artist, album title)`, so a compilation with many artists splits into
-  several albums, and renaming an album would change its id. Fixing either
-  means giving albums an identity that does not come from their names.
-- **Playlists or any ordered list.** Positions need a dedicated ordered-list
-  structure; indexes shift under concurrent inserts.
 
 Device identity: a device id must never write two different operations with
 the same sequence number. A device restored from a backup or cloned onto a
 new phone takes a new device id. Receiving an id already known with a
 different content is corruption, not a duplicate.
+
+Not decided yet: the order of tracks in a playlist. Unordered playlists are
+tags.
 
 Known violations at the time of writing (both reproduced by tests):
 
@@ -132,6 +126,11 @@ same library. Any difference is a bug in one of them.
 The model exists only for these tests: the app never uses it to show
 anything. When a rule changes, it changes in the model first, then in the
 SQL.
+
+Code that only runs in tests is not compiled into the shipped app: it lives
+behind `#[cfg(test)]`, or in a crate that only appears in
+`[dev-dependencies]`. The model is in `tape-core` today, which the app
+depends on, so it currently ships; it has to move.
 
 ### 4. Library tables never mention files
 
