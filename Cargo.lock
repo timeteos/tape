@@ -7142,7 +7142,6 @@ dependencies = [
  "tape-import",
  "tape-net-legacy",
  "tape-playback",
- "tape-storage",
  "tempfile",
  "tokio",
  "uuid",
@@ -7207,7 +7206,6 @@ dependencies = [
  "tape-core",
  "tape-import",
  "tape-protocol",
- "tape-storage",
  "tempfile",
  "tokio",
 ]
@@ -7246,19 +7244,6 @@ dependencies = [
  "tape-core",
  "tape-network",
  "tokio",
-]
-
-[[package]]
-name = "tape-storage"
-version = "0.1.0"
-dependencies = [
- "libsql",
- "serde",
- "tape-catalog",
- "tape-core",
- "tempfile",
- "tokio",
- "uuid",
 ]
 
 [[package]]

@@ -63,7 +63,6 @@ tape/
     mobile-bridge/   tape-mobile-bridge
     data/
       catalog/       tape-catalog
-      storage/       tape-storage
     media/
       import/        tape-import
       playback/      tape-playback

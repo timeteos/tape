@@ -12,9 +12,10 @@ their responsibilities:
   database transfer, and two copies of the metadata sync logic, all wired
   directly to SQLite (`tape-catalog`). None of it can be tested without real
   sockets and real databases.
-- `tape-catalog` depends on `tape-playback` (backwards), `tape-storage`
-  depends on `tape-catalog` only for an error type, and `tape-replication`
-  extracts artwork with `lofty`, which is import's job.
+- `tape-catalog` depends on `tape-playback` (backwards), and
+  `tape-replication` extracts artwork with `lofty`, which is import's job.
+- `tape-storage` (a library registry) was no longer used by any crate: the
+  registry lives in `tape-app`'s config store (`config.db`). It was deleted.
 
 Some parts are independent and need to be developed and tested in isolation:
 importing files, synchronizing devices, and turning UI commands into views.
@@ -40,7 +41,6 @@ crates/
   mobile-bridge/        tape-mobile-bridge FFI for the mobile app
   data/
     catalog/            tape-catalog       per-library SQLite: operation log + read model (0001)
-    storage/            tape-storage       library registry (config.db); becomes `libraries`
   media/
     import/             tape-import        scanning + metadata extraction
     playback/           tape-playback      audio engine
@@ -51,7 +51,8 @@ crates/
     protocol/           tape-protocol      message types of the legacy crate
 ```
 
-Target crates not created yet: `net/discovery` (mDNS + pairing),
+Target crates not created yet: `data/libraries` (the library registry, today
+in `tape-app`'s config store), `net/discovery` (mDNS + pairing),
 `net/transfer` (blobs and database files, both client and server side),
 `net/identity` (device keys and trusted peers), `data/blobs`
 (content-addressed file store), and `testkit` if simulation helpers end up
