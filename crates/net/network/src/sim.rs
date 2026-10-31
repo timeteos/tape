@@ -285,7 +285,9 @@ fn link(a: &PeerId, b: &PeerId) -> (PeerId, PeerId) {
 }
 
 fn lock(state: &Mutex<SimState>) -> MutexGuard<'_, SimState> {
-    state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[cfg(test)]

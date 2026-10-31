@@ -135,7 +135,8 @@ async fn concurrent_syncs_into_the_same_device_are_safe() {
     c.replicator.sync_with(&a.id).await.unwrap();
     a.log.record(tag("late"));
 
-    let (first, second) = tokio::join!(a.replicator.sync_with(&b.id), c.replicator.sync_with(&b.id));
+    let (first, second) =
+        tokio::join!(a.replicator.sync_with(&b.id), c.replicator.sync_with(&b.id));
     first.unwrap();
     second.unwrap();
 
@@ -216,5 +217,8 @@ async fn garbage_from_a_peer_is_answered_with_an_error() {
         .await
         .unwrap();
     let response: Response = serde_json::from_slice(&bytes).unwrap();
-    assert!(matches!(response, Response::Error(RemoteError::BadRequest(_))));
+    assert!(matches!(
+        response,
+        Response::Error(RemoteError::BadRequest(_))
+    ));
 }

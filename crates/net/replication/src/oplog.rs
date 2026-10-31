@@ -52,8 +52,10 @@ pub trait OpLog: Send + Sync + 'static {
 
     /// Append operations received from a peer, in the given (causal) order,
     /// skipping the ones already present.
-    fn append(&self, operations: Vec<Operation>)
-    -> impl Future<Output = Result<(), LogError>> + Send;
+    fn append(
+        &self,
+        operations: Vec<Operation>,
+    ) -> impl Future<Output = Result<(), LogError>> + Send;
 }
 
 /// In-memory [`OpLog`] for tests and simulations.
@@ -83,7 +85,13 @@ impl MemoryLog {
     /// Create a local operation on top of everything this log has seen.
     pub fn record(&self, kind: OperationKind) -> Operation {
         let mut inner = self.lock();
-        let sequence = inner.clock.by_device.get(&self.device).copied().unwrap_or(0) + 1;
+        let sequence = inner
+            .clock
+            .by_device
+            .get(&self.device)
+            .copied()
+            .unwrap_or(0)
+            + 1;
         let operation = Operation {
             id: OpId::new(self.device.clone(), sequence),
             basis: inner.clock.clone(),
@@ -104,7 +112,9 @@ impl MemoryLog {
     }
 
     fn lock(&self) -> MutexGuard<'_, MemoryLogInner> {
-        self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 

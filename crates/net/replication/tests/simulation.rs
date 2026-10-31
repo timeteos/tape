@@ -103,9 +103,23 @@ async fn simulate(seed: u64) {
 
     for node in &nodes {
         let operations = node.log.operations();
-        assert_eq!(node.ids(), created, "seed {seed}: {} has the wrong operations", node.id);
-        assert_eq!(operations.len(), created.len(), "seed {seed}: {} has duplicates", node.id);
+        assert_eq!(
+            node.ids(),
+            created,
+            "seed {seed}: {} has the wrong operations",
+            node.id
+        );
+        assert_eq!(
+            operations.len(),
+            created.len(),
+            "seed {seed}: {} has duplicates",
+            node.id
+        );
         let replay = select_ready(&VersionVector::default(), operations);
-        assert_eq!(replay.stopped_at, None, "seed {seed}: {} order is not causal", node.id);
+        assert_eq!(
+            replay.stopped_at, None,
+            "seed {seed}: {} order is not causal",
+            node.id
+        );
     }
 }

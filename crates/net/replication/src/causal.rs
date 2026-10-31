@@ -131,7 +131,10 @@ mod tests {
         let b1 = op("b", 1, &[("a", 2)]);
         assert_eq!(readiness(&clock(&[("a", 2)]), &b1), Readiness::Ready);
         assert_eq!(readiness(&clock(&[("a", 1)]), &b1), Readiness::Missing);
-        assert_eq!(readiness(&clock(&[("a", 2), ("b", 1)]), &b1), Readiness::Duplicate);
+        assert_eq!(
+            readiness(&clock(&[("a", 2), ("b", 1)]), &b1),
+            Readiness::Duplicate
+        );
     }
 
     #[test]
@@ -141,7 +144,10 @@ mod tests {
         assert_eq!(readiness(&clock(&[("a", 1)]), &a3), Readiness::Missing);
         // An operation that skips its author's previous one is never valid.
         let skipping = op("a", 3, &[("a", 1)]);
-        assert!(matches!(readiness(&clock(&[("a", 2)]), &skipping), Readiness::Invalid(_)));
+        assert!(matches!(
+            readiness(&clock(&[("a", 2)]), &skipping),
+            Readiness::Invalid(_)
+        ));
     }
 
     #[test]

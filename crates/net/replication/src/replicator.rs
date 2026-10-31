@@ -36,9 +36,17 @@ pub struct SyncReport {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncEvent {
-    Started { peer: PeerId },
-    Finished { peer: PeerId, report: SyncReport },
-    Failed { peer: PeerId, error: ReplicationError },
+    Started {
+        peer: PeerId,
+    },
+    Finished {
+        peer: PeerId,
+        report: SyncReport,
+    },
+    Failed {
+        peer: PeerId,
+        error: ReplicationError,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,7 +179,14 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
 
         let Response::Hello {
             clock: mut peer_clock,
-        } = self.call(peer, Request::Hello { library: library.clone() }).await?
+        } = self
+            .call(
+                peer,
+                Request::Hello {
+                    library: library.clone(),
+                },
+            )
+            .await?
         else {
             return Err(unexpected("Hello"));
         };
@@ -262,7 +277,10 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
     }
 
     async fn call(&self, peer: &PeerId, request: Request) -> Result<Response, ReplicationError> {
-        let bytes = self.network.request(peer, PROTOCOL, encode(&request)).await?;
+        let bytes = self
+            .network
+            .request(peer, PROTOCOL, encode(&request))
+            .await?;
         match decode::<Response>(&bytes).map_err(ReplicationError::Protocol)? {
             Response::Error(error) => Err(ReplicationError::Remote(error)),
             response => Ok(response),
