@@ -1,4 +1,5 @@
 use crate::managers::{DownloadManager, SyncManager};
+use crate::modes::catalog_state::CatalogState;
 use crate::runtime::{RuntimeNode, SessionTasks};
 use crate::{
     AppCommand, CatalogViewModel, CommandSender, CommandView, Library, LibraryInfoViewModel,
@@ -33,6 +34,9 @@ pub(crate) struct AppState {
     #[allow(dead_code)]
     pub(crate) sync: SyncManager,
     pub(crate) playback: Arc<dyn PlaybackService>,
+    /// What the catalog should show. Source of truth for the catalog query
+    /// and the tag selection; never exposed directly to frontends.
+    catalog_state: RuntimeNode<CatalogState>,
     player: RuntimeNode<Option<PlayerViewModel>>,
     catalog: RuntimeNode<CatalogViewModel>,
     tracklist: RuntimeNode<TracklistViewModel>,
@@ -64,6 +68,7 @@ impl AppState {
             downloads,
             sync,
             playback,
+            catalog_state: RuntimeNode::named("app.catalog_state", CatalogState::default()),
             player: RuntimeNode::named("app.player", None),
             catalog: RuntimeNode::named("app.catalog", initial_catalog),
             tracklist: RuntimeNode::named("app.tracklist", TracklistViewModel::default()),
@@ -119,8 +124,31 @@ impl AppState {
             .update(|status| status.last_error = Some(message));
     }
 
-    pub(crate) fn publish_catalog(&self, catalog: CatalogViewModel) {
-        self.catalog.publish(catalog);
+    pub(crate) fn catalog_state(&self) -> CatalogState {
+        self.catalog_state.current()
+    }
+
+    pub(crate) fn update_catalog_state(&self, f: impl FnOnce(&mut CatalogState)) {
+        self.catalog_state.update(f);
+    }
+
+    /// Publish a catalog view (and the matching tag selection) computed for
+    /// `computed_for`, unless the catalog state has changed since.
+    ///
+    /// The check and the publish happen under the catalog state's read lock,
+    /// so a newer state cannot be installed in between. Whoever installs a
+    /// newer state reloads and publishes after us, so views computed for
+    /// different states can never be published out of order.
+    pub(crate) fn publish_catalog_for(&self, computed_for: &CatalogState, view: CatalogViewModel) {
+        self.catalog_state.read(|current| {
+            if current != computed_for {
+                eprintln!("[tape-app] discarding catalog view computed for an outdated query");
+                return;
+            }
+            self.catalog.publish(view);
+            let selected_tags = current.selected_tags.clone();
+            self.tags.update(|tags| tags.selected_tags = selected_tags);
+        });
     }
 
     pub(crate) fn update_tags(&self, f: impl FnOnce(&mut TagsViewModel)) {

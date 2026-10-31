@@ -26,6 +26,12 @@ impl<V: Clone> RuntimeNode<V> {
         self.tx.borrow().clone()
     }
 
+    /// Run `f` on the current value while holding the channel's read lock.
+    /// Writers to this node wait until `f` returns.
+    pub(crate) fn read<R>(&self, f: impl FnOnce(&V) -> R) -> R {
+        f(&self.tx.borrow())
+    }
+
     pub(crate) fn view_node(&self) -> ViewNode<V> {
         ViewNode {
             view: self.current(),

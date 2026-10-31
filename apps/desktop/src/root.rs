@@ -1114,15 +1114,15 @@ impl TapeRoot {
         &mut self,
         selected_tags: Option<std::collections::HashSet<tape_core::TagId>>,
     ) {
+        // The selection is owned by the core and comes back through
+        // `tags_view.selected_tags` with the filtered catalog. Mirror it
+        // optimistically so a quick second click builds on this one.
         self.tags_view.selected_tags = selected_tags
             .as_ref()
             .map(|tags| tags.iter().cloned().collect());
-
-        self.dispatch(AppCommand::SetCatalogQuery(CatalogQuery {
-            group_and_sort_by: self.library_group_by(),
-            filter: CatalogFilter::Tags(selected_tags),
-            requested_range: 0..200,
-        }));
+        self.dispatch(AppCommand::SetTagFilter {
+            tag_ids: selected_tags.map(|tags| tags.into_iter().collect()),
+        });
     }
 
     pub(crate) fn handle_key_down(

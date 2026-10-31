@@ -7,10 +7,7 @@ use uuid::Uuid;
 use super::catalog;
 use crate::managers::Library;
 use crate::modes::app::AppState;
-use crate::{
-    AlbumSortAttribute, AppError, AppResult, CatalogFilter, CatalogGroupSort, CatalogQuery,
-    CatalogViewModel, TagViewModel, TagsViewModel,
-};
+use crate::{AppError, AppResult, TagViewModel, TagsViewModel};
 
 pub(crate) async fn toggle_track_tag(
     state: &AppState,
@@ -140,25 +137,21 @@ pub(crate) async fn set_filter(
     state: &AppState,
     tag_ids: Option<Vec<TagId>>,
 ) -> Result<(), AppError> {
+    let known_tags: HashSet<_> = state
+        .current_tags()
+        .tags
+        .into_iter()
+        .map(|tag| tag.id)
+        .collect();
     let valid_tag_ids = tag_ids.map(|tag_ids| {
-        let known_tags: HashSet<_> = state
-            .current_tags()
-            .tags
-            .into_iter()
-            .map(|tag| tag.id)
-            .collect();
         tag_ids
             .into_iter()
             .filter(|tag_id| known_tags.contains(tag_id))
             .collect()
     });
 
-    state.update_tags(|tags| tags.selected_tags = valid_tag_ids);
-
-    let query = current_catalog_query(state);
-    let view = catalog::catalog_view(&state.library, query).await?;
-    state.publish_catalog(view);
-    Ok(())
+    state.update_catalog_state(|catalog| catalog.set_selected_tags(valid_tag_ids));
+    catalog::reload(state).await
 }
 
 pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
@@ -177,72 +170,18 @@ pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
 
 async fn refresh_tags(state: &AppState) -> Result<(), AppError> {
     let fresh = tags_view(&state.library).await?;
-    // Keep the selection made by the user, minus tags that no longer exist,
-    // in the same atomic update that installs the fresh tag list.
-    state.update_tags(|tags| {
-        let selected_tags = tags.selected_tags.take().map(|selected_tags| {
-            selected_tags
-                .into_iter()
-                .filter(|selected| fresh.tags.iter().any(|tag| tag.id == *selected))
-                .collect()
-        });
-        *tags = TagsViewModel {
-            tags: fresh.tags,
-            selected_tags,
-        };
+    // The selection lives in the catalog state; drop tags that no longer
+    // exist there. The tag view's `selected_tags` is re-derived on reload.
+    state.update_catalog_state(|catalog| {
+        catalog.retain_tags(|selected| fresh.tags.iter().any(|tag| tag.id == *selected))
     });
+    state.update_tags(|tags| tags.tags = fresh.tags);
     Ok(())
 }
 
 pub(crate) async fn refresh_tags_and_catalog(state: &AppState) -> Result<(), AppError> {
     refresh_tags(state).await?;
-    let query = current_catalog_query(state);
-    let view = catalog::catalog_view(&state.library, query).await?;
-    state.publish_catalog(view);
-    Ok(())
-}
-
-fn current_catalog_query(state: &AppState) -> CatalogQuery {
-    match state.current_catalog() {
-        CatalogViewModel::Tracks(view) => CatalogQuery {
-            group_and_sort_by: CatalogGroupSort::Track(view.sort),
-            filter: current_tag_filter(state),
-            requested_range: view.visible_range,
-        },
-        CatalogViewModel::Albums(view) => CatalogQuery {
-            group_and_sort_by: CatalogGroupSort::Album(view.sort),
-            filter: current_tag_filter(state),
-            requested_range: view.visible_range,
-        },
-        CatalogViewModel::Artists(view) => CatalogQuery {
-            group_and_sort_by: CatalogGroupSort::Artist,
-            filter: current_tag_filter(state),
-            requested_range: view.visible_range,
-        },
-        CatalogViewModel::Album(view) => CatalogQuery {
-            group_and_sort_by: CatalogGroupSort::Album(default_album_sort()),
-            filter: CatalogFilter::Album(view.id),
-            requested_range: 0..200,
-        },
-        CatalogViewModel::Artist(view) => CatalogQuery {
-            group_and_sort_by: CatalogGroupSort::Artist,
-            filter: CatalogFilter::Artist(view.id),
-            requested_range: 0..200,
-        },
-    }
-}
-
-fn current_tag_filter(state: &AppState) -> CatalogFilter {
-    CatalogFilter::Tags(
-        state
-            .current_tags()
-            .selected_tags
-            .map(|tags| tags.into_iter().collect::<HashSet<_>>()),
-    )
-}
-
-fn default_album_sort() -> [AlbumSortAttribute; 2] {
-    [Default::default(), Default::default()]
+    catalog::reload(state).await
 }
 
 async fn ensure_tag_exists(state: &AppState, tag_id: &TagId) -> Result<(), AppError> {

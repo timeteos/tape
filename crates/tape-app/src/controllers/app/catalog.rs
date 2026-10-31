@@ -9,20 +9,27 @@ use tape_core::{
 
 use crate::managers::Library;
 use crate::modes::app::AppState;
+use crate::modes::catalog_state::CatalogState;
 use crate::{
     AlbumRowViewModel, AlbumSortAttribute, AlbumViewModel, AlbumsViewModel, AppError, AppResult,
     ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogFilter, CatalogGroupSort,
-    CatalogQuery, CatalogViewModel, DEFAULT_TRACK_SORT, SortOrder, TrackAvailability,
-    TrackRowViewModel, TrackSortAttribute, TrackSortSpec, TracksViewModel,
+    CatalogQuery, CatalogViewModel, SortOrder, TrackAvailability, TrackRowViewModel,
+    TrackSortAttribute, TrackSortSpec, TracksViewModel,
 };
 
 const TRACK_ARTWORK_EDGE_PX: u32 = 64;
 const ALBUM_ARTWORK_EDGE_PX: u32 = 256;
 
 pub(crate) async fn set_query(state: &AppState, query: CatalogQuery) -> Result<(), AppError> {
-    let view = catalog_view(&state.library, query).await?;
+    state.update_catalog_state(|catalog| catalog.apply_query(query));
+    reload(state).await
+}
 
-    state.publish_catalog(view);
+/// Recompute the catalog view from the stored catalog state and publish it.
+pub(crate) async fn reload(state: &AppState) -> Result<(), AppError> {
+    let catalog_state = state.catalog_state();
+    let view = catalog_view(&state.library, catalog_state.query()).await?;
+    state.publish_catalog_for(&catalog_state, view);
     Ok(())
 }
 
@@ -68,15 +75,7 @@ pub(crate) async fn catalog_view(
 }
 
 pub(crate) fn default_query() -> CatalogQuery {
-    CatalogQuery {
-        group_and_sort_by: CatalogGroupSort::Track(default_track_sort()),
-        filter: CatalogFilter::Tags(None),
-        requested_range: 0..200,
-    }
-}
-
-pub(crate) fn default_track_sort() -> TrackSortSpec {
-    DEFAULT_TRACK_SORT
+    CatalogState::default().query()
 }
 
 async fn track_list_view(

@@ -91,12 +91,13 @@ pub(crate) fn start_import(state: AppState, path: PathBuf) {
                         failed_paths: summary.failed_paths,
                     }),
                 });
-                match runtime.block_on(catalog::catalog_view(&library, catalog::default_query())) {
-                    Ok(view) => state.publish_catalog(view),
-                    Err(error) => state.publish_status(StatusViewModel {
+                // Reload with the user's current query instead of resetting the
+                // catalog to the default view.
+                if let Err(error) = runtime.block_on(catalog::reload(&state)) {
+                    state.publish_status(StatusViewModel {
                         last_error: Some(error.message),
                         import: None,
-                    }),
+                    });
                 }
             }
             Err(error) => {
