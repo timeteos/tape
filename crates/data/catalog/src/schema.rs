@@ -5,7 +5,7 @@ use crate::CatalogError;
 // SQLite row structs mirror stored column shapes. Domain types are applied by
 // catalog and read-model code at the application boundary.
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 2;
+pub const CATALOG_SCHEMA_VERSION: i64 = 3;
 
 pub async fn initialize(connection: &Connection) -> Result<(), CatalogError> {
     let sql = initialization_sql();
@@ -14,8 +14,6 @@ pub async fn initialize(connection: &Connection) -> Result<(), CatalogError> {
 }
 
 pub async fn validate(connection: &Connection) -> Result<(), CatalogError> {
-    reject_legacy_store_schema(connection).await?;
-
     for table in TABLES {
         if !table_exists(connection, table).await? {
             return Err(CatalogError::Database(format!(
@@ -40,8 +38,6 @@ pub fn initialization_sql() -> String {
         schema_meta::INSERT_DEFAULT_VERSION_SQL,
         library_info::CREATE_TABLE_SQL,
         local_device::CREATE_TABLE_SQL,
-        devices::CREATE_TABLE_SQL,
-        known_peers::CREATE_TABLE_SQL,
         operations::CREATE_TABLE_SQL,
         tracks::CREATE_TABLE_SQL,
         tags::CREATE_TABLE_SQL,
@@ -50,8 +46,6 @@ pub fn initialization_sql() -> String {
         artists::CREATE_TABLE_SQL,
         blob_cache::CREATE_TABLE_SQL,
         blob_metadata::CREATE_TABLE_SQL,
-        blob_metadata::BACKFILL_FROM_BLOB_CACHE_SQL,
-        replication_state::CREATE_TABLE_SQL,
     ];
     statements.extend(indexes::CREATE_SQL);
     statements.join("\n\n")
@@ -88,24 +82,6 @@ async fn read_schema_version(connection: &Connection) -> Result<i64, CatalogErro
     })
 }
 
-async fn reject_legacy_store_schema(connection: &Connection) -> Result<(), CatalogError> {
-    if table_exists(connection, "catalog_state").await? {
-        return Err(CatalogError::Schema(
-            "This database uses Tape's previous catalog format and cannot be opened by this build. Start with a new --db path or re-import the library into a fresh catalog.".to_owned(),
-        ));
-    }
-
-    if table_exists(connection, "operations").await?
-        && !table_has_column(connection, "operations", "timestamp_ms").await?
-    {
-        return Err(CatalogError::Schema(
-            "This database has an older operation log schema and cannot be opened by this build. Start with a new --db path or re-import the library into a fresh catalog.".to_owned(),
-        ));
-    }
-
-    Ok(())
-}
-
 async fn table_exists(connection: &Connection, table: &str) -> Result<bool, CatalogError> {
     let mut rows = connection
         .query(
@@ -116,29 +92,10 @@ async fn table_exists(connection: &Connection, table: &str) -> Result<bool, Cata
     Ok(rows.next().await?.is_some())
 }
 
-async fn table_has_column(
-    connection: &Connection,
-    table: &str,
-    column: &str,
-) -> Result<bool, CatalogError> {
-    let mut rows = connection
-        .query(&format!("PRAGMA table_info({table})"), ())
-        .await?;
-    while let Some(row) = rows.next().await? {
-        let name: String = row.get(1)?;
-        if name == column {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 pub const TABLES: &[&str] = &[
     schema_meta::TABLE,
     library_info::TABLE,
     local_device::TABLE,
-    devices::TABLE,
-    known_peers::TABLE,
     operations::TABLE,
     tracks::TABLE,
     tags::TABLE,
@@ -147,7 +104,6 @@ pub const TABLES: &[&str] = &[
     artists::TABLE,
     blob_cache::TABLE,
     blob_metadata::TABLE,
-    replication_state::TABLE,
 ];
 
 pub mod schema_meta {
@@ -241,77 +197,6 @@ pub mod local_device {
                 device_name TEXT NOT NULL,
                 created_at_ms INTEGER NOT NULL,
                 updated_at_ms INTEGER NOT NULL
-            );
-            "#;
-}
-
-pub mod devices {
-    pub const TABLE: &str = "devices";
-
-    pub mod col {
-        pub const DEVICE_ID: &str = "device_id";
-        pub const NODE_ID: &str = "node_id";
-        pub const DISPLAY_NAME: &str = "display_name";
-        pub const ADDED_AT_MS: &str = "added_at_ms";
-        pub const UPDATED_AT_MS: &str = "updated_at_ms";
-    }
-
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct Row {
-        pub device_id: String,
-        pub node_id: String,
-        pub display_name: String,
-        pub added_at_ms: i64,
-        pub updated_at_ms: i64,
-    }
-
-    pub const CREATE_TABLE_SQL: &str = r#"
-            CREATE TABLE IF NOT EXISTS devices (
-                device_id TEXT PRIMARY KEY,
-                node_id TEXT NOT NULL UNIQUE,
-                display_name TEXT NOT NULL,
-                added_at_ms INTEGER NOT NULL,
-                updated_at_ms INTEGER NOT NULL
-            );
-            "#;
-}
-
-pub mod known_peers {
-    pub const TABLE: &str = "known_peers";
-
-    pub mod col {
-        pub const NODE_ID: &str = "node_id";
-        pub const DEVICE_ID: &str = "device_id";
-        pub const LAST_DEVICE_NAME: &str = "last_device_name";
-        pub const LAST_REPLICATION_ADDRESS: &str = "last_replication_address";
-        pub const LAST_PAIRING_ADDRESS: &str = "last_pairing_address";
-        pub const LAST_SEEN_AT_MS: &str = "last_seen_at_ms";
-        pub const LAST_REACHABLE_AT_MS: &str = "last_reachable_at_ms";
-        pub const LAST_ERROR: &str = "last_error";
-    }
-
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct Row {
-        pub node_id: String,
-        pub device_id: String,
-        pub last_device_name: String,
-        pub last_replication_address: Option<String>,
-        pub last_pairing_address: Option<String>,
-        pub last_seen_at_ms: Option<i64>,
-        pub last_reachable_at_ms: Option<i64>,
-        pub last_error: Option<String>,
-    }
-
-    pub const CREATE_TABLE_SQL: &str = r#"
-            CREATE TABLE IF NOT EXISTS known_peers (
-                node_id TEXT PRIMARY KEY,
-                device_id TEXT NOT NULL,
-                last_device_name TEXT NOT NULL,
-                last_replication_address TEXT,
-                last_pairing_address TEXT,
-                last_seen_at_ms INTEGER,
-                last_reachable_at_ms INTEGER,
-                last_error TEXT
             );
             "#;
 }
@@ -599,40 +484,9 @@ pub mod blob_metadata {
                 size_bytes INTEGER NOT NULL
             );
             "#;
-
-    pub const BACKFILL_FROM_BLOB_CACHE_SQL: &str = r#"
-            INSERT OR IGNORE INTO blob_metadata (blob_id, size_bytes)
-            SELECT blob_id, size_bytes
-            FROM blob_cache
-            WHERE size_bytes IS NOT NULL;
-            "#;
-}
-
-pub mod replication_state {
-    pub const TABLE: &str = "replication_state";
-
-    pub mod col {
-        pub const PEER_NODE_ID: &str = "peer_node_id";
-        pub const PAYLOAD: &str = "payload";
-    }
-
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct Row {
-        pub peer_node_id: String,
-        pub payload: String,
-    }
-
-    pub const CREATE_TABLE_SQL: &str = r#"
-            CREATE TABLE IF NOT EXISTS replication_state (
-                peer_node_id TEXT PRIMARY KEY,
-                payload TEXT NOT NULL
-            );
-            "#;
 }
 
 pub mod indexes {
-    pub const IDX_DEVICES_NODE: &str = "idx_devices_node";
-    pub const IDX_KNOWN_PEERS_DEVICE: &str = "idx_known_peers_device";
     pub const IDX_TRACK_TAGS_TAG_TRACK: &str = "idx_track_tags_tag_track";
     pub const IDX_TRACKS_ALBUM: &str = "idx_tracks_album";
     pub const IDX_TRACKS_ARTIST: &str = "idx_tracks_artist";
@@ -643,8 +497,6 @@ pub mod indexes {
     pub const IDX_OPERATIONS_TIMESTAMP: &str = "idx_operations_timestamp";
 
     pub const CREATE_SQL: &[&str] = &[
-        "CREATE INDEX IF NOT EXISTS idx_devices_node ON devices(node_id);",
-        "CREATE INDEX IF NOT EXISTS idx_known_peers_device ON known_peers(device_id);",
         "CREATE INDEX IF NOT EXISTS idx_track_tags_tag_track ON track_tags(tag_id, track_id);",
         "CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album_id);",
         "CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist_id);",

@@ -6,10 +6,10 @@ use tape_playback::{
     PlaybackCatalog, PlaybackError, PlaybackErrorKind, ResolvedPlaybackSource, ResolvedTrack,
 };
 
+use crate::CatalogError;
 use crate::catalog::Catalog;
 use crate::types::{BlobCacheEntry, BlobCacheStatus};
 use crate::util::now_ms;
-use crate::{CatalogError, TrackPlaybackView};
 
 impl Catalog {
     pub async fn resolved_playback_track(
@@ -40,25 +40,6 @@ impl Catalog {
                 .map(u64::from)
                 .map(|seconds| seconds * 1_000),
             source: ResolvedPlaybackSource::LocalPath(path),
-        }))
-    }
-
-    pub async fn playback_track(
-        &self,
-        track_id: &TrackId,
-    ) -> Result<Option<TrackPlaybackView>, CatalogError> {
-        let Some(track) = self.track(track_id).await? else {
-            return Ok(None);
-        };
-        let cached = self.blob_entry(&track.blob_id).await?.is_some_and(|entry| {
-            entry.status == BlobCacheStatus::Present
-                && entry.local_path.is_some_and(|path| path.exists())
-        });
-        let playable_locally =
-            cached || matches!(&track.source, TrackSource::LocalFile { path } if path.exists());
-        Ok(Some(TrackPlaybackView {
-            track,
-            playable_locally,
         }))
     }
 
@@ -159,27 +140,6 @@ impl Catalog {
         Ok(())
     }
 
-    pub async fn reset_downloading_blobs_to_missing(&self) -> Result<u64, CatalogError> {
-        let changed = self
-            .inner
-            .connection
-            .execute(
-                r#"
-                UPDATE blob_cache
-                SET
-                    status = 'missing',
-                    local_path = NULL,
-                    size_bytes = NULL,
-                    updated_at_ms = ?1
-                WHERE status = 'downloading'
-                "#,
-                params![now_ms()?],
-            )
-            .await?;
-
-        Ok(changed)
-    }
-
     pub async fn local_storage_bytes(&self) -> Result<u64, CatalogError> {
         let mut rows = self
             .inner
@@ -237,7 +197,6 @@ impl PlaybackCatalog for Catalog {
 fn blob_status(value: String) -> Result<BlobCacheStatus, CatalogError> {
     match value.as_str() {
         "missing" => Ok(BlobCacheStatus::Missing),
-        "downloading" => Ok(BlobCacheStatus::Downloading),
         "present" => Ok(BlobCacheStatus::Present),
         other => Err(CatalogError::Database(format!(
             "unknown blob cache status {other}"
@@ -248,7 +207,6 @@ fn blob_status(value: String) -> Result<BlobCacheStatus, CatalogError> {
 fn blob_status_text(status: &BlobCacheStatus) -> &'static str {
     match status {
         BlobCacheStatus::Missing => "missing",
-        BlobCacheStatus::Downloading => "downloading",
         BlobCacheStatus::Present => "present",
     }
 }

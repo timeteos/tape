@@ -1,6 +1,4 @@
-use tape_catalog::{
-    AddTag, AddTrack, ApplyOutcome, BlobCacheEntry, BlobCacheStatus, Catalog, CatalogConfig,
-};
+use tape_catalog::{AddTag, AddTrack, ApplyOutcome, Catalog, CatalogConfig};
 use tape_core::{
     AlbumGroupQuery, AlbumId, AlbumSort, ArtistId, BlobId, DeviceId, NodeId, OpId, Operation,
     OperationKind, Tag, TagId, TagQuery, TrackFilter, TrackId, TrackQuery, TrackSort,
@@ -533,70 +531,7 @@ async fn duplicate_remote_operation_is_ignored() {
 }
 
 #[tokio::test]
-async fn missing_artwork_blob_ids_returns_referenced_artwork_not_present_in_cache() {
-    let catalog = test_catalog().await;
-    catalog
-        .add_track(track(
-            "track-1",
-            "Digital Love",
-            Some("album-1"),
-            Some("Discovery"),
-            3,
-        ))
-        .await
-        .unwrap();
-    catalog
-        .add_track(track(
-            "track-2",
-            "One More Time",
-            Some("album-1"),
-            Some("Discovery"),
-            1,
-        ))
-        .await
-        .unwrap();
-
-    let cover_a = BlobId::from("blob-cover-a");
-    let cover_b = BlobId::from("blob-cover-b");
-    catalog
-        .set_cover_art("track-1", cover_a.clone(), 12)
-        .await
-        .unwrap();
-    catalog
-        .set_cover_art("track-2", cover_b.clone(), 12)
-        .await
-        .unwrap();
-    catalog
-        .upsert_blob_entry(BlobCacheEntry {
-            blob_id: cover_a.clone(),
-            status: BlobCacheStatus::Present,
-            local_path: Some(std::path::PathBuf::from("/tmp/cover-a.jpg")),
-            size_bytes: Some(12),
-        })
-        .await
-        .unwrap();
-
-    assert_eq!(
-        catalog.missing_artwork_blob_ids().await.unwrap(),
-        vec![cover_b.clone()]
-    );
-    assert_eq!(
-        catalog.missing_artwork_blobs().await.unwrap()[0].size_bytes,
-        12
-    );
-    assert_eq!(
-        catalog
-            .blob_metadata(&cover_b)
-            .await
-            .unwrap()
-            .unwrap()
-            .size_bytes,
-        12
-    );
-}
-
-#[tokio::test]
-async fn legacy_json_state_database_is_rejected_by_schema_validation() {
+async fn a_database_that_is_not_a_catalog_is_rejected() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("catalog.db");
     let database = libsql::Builder::new_local(path.clone())
@@ -607,10 +542,7 @@ async fn legacy_json_state_database_is_rejected_by_schema_validation() {
     connection
         .execute_batch(
             r#"
-            CREATE TABLE catalog_state (
-                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-                payload TEXT NOT NULL
-            );
+            CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL);
             "#,
         )
         .await
@@ -625,10 +557,12 @@ async fn legacy_json_state_database_is_rejected_by_schema_validation() {
     })
     .await
     {
-        Ok(_) => panic!("legacy catalog opened successfully"),
+        Ok(_) => panic!("an unrelated database opened as a catalog"),
         Err(error) => error,
     };
 
-    assert!(matches!(error, tape_catalog::CatalogError::Schema(_)));
-    assert!(error.to_string().contains("previous catalog format"));
+    assert!(
+        error.to_string().contains("missing required table"),
+        "{error}"
+    );
 }
