@@ -12,11 +12,12 @@ use gpui::{
 use tape_app::{
     AppCommand, AppView, CatalogFilter, CatalogGroupSort, CatalogQuery, CatalogViewModel,
     CommandSender, FALLBACK_TRACK_SORT, ImportProgressPhase, LibraryInfoViewModel, PlaybackState,
-    PlayerViewModel, ReplicationViewModel, SearchBarViewModel, SetupCommand, SetupView, StateView,
-    StatusViewModel, TagsViewModel, TapeApp, TapeMode, TrackAvailability, TrackSortAttribute,
-    TrackSortSpec, TracklistViewModel,
+    PlayerViewModel, ReplicationViewModel, SearchBarViewModel, Session, SetupCommand, SetupView,
+    StateView, StatusViewModel, TagsViewModel, TapeApp, TapeMode, TrackAvailability,
+    TrackSortAttribute, TrackSortSpec, TracklistViewModel,
 };
 use tape_core::{TagId, TrackId};
+use tokio::sync::watch;
 
 use crate::components::scrollbar::{ScrollbarDrag, new_scrollbar_drag};
 
@@ -240,6 +241,8 @@ fn command_facades(
 
 impl TapeRoot {
     pub(crate) fn new(app_shell: TapeApp, cx: &mut Context<Self>) -> Self {
+        // Subscribe before reading the initial state so no transition is missed.
+        let sessions = app_shell.watch_session();
         let state = app_shell.view_state();
         let (
             app_mode,
@@ -291,8 +294,29 @@ impl TapeRoot {
         };
 
         this.spawn_state_subscriptions(state, cx);
+        Self::spawn_session_watch(sessions, cx);
 
         this
+    }
+
+    /// Rebuild the view whenever the app core transitions to a new session
+    /// (setup -> app after pairing, library switch, error, ...), no matter
+    /// which thread made the transition.
+    fn spawn_session_watch(mut sessions: watch::Receiver<Session>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            while sessions.changed().await.is_ok() {
+                let updated = this.update(cx, |this, cx| {
+                    let state = this.app_shell.view_state();
+                    this.apply_state_snapshot(&state);
+                    this.spawn_state_subscriptions(state, cx);
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn spawn_state_subscriptions(&self, state: StateView, cx: &mut Context<Self>) {
@@ -1345,13 +1369,6 @@ impl Focusable for TapeRoot {
 
 impl Render for TapeRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mode = self.app_shell.mode();
-        if self.app_mode != mode {
-            let state = self.app_shell.view_state();
-            self.apply_state_snapshot(&state);
-            self.spawn_state_subscriptions(state, cx);
-        }
-
         let frame_start = Instant::now();
         // TODO(ui-maint): the root view still mixes command dispatch, transient UI state and
         // service-backed state. Push more of this into `tape-app` as view models/commands.

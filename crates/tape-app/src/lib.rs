@@ -29,5 +29,7 @@ pub use managers::{
 pub use modes::app::AppView;
 pub use modes::setup::SetupView;
 pub use runtime::{CommandSender, CommandView, ViewNode};
-pub use tape::{AudioBackendFactory, StateView, TapeApp, TapeAppConfig, TapeAppServices, TapeMode};
+pub use tape::{
+    AudioBackendFactory, Session, StateView, TapeApp, TapeAppConfig, TapeAppServices, TapeMode,
+};
 pub use view_models::*;

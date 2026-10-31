@@ -91,6 +91,19 @@ pub enum TapeMode {
     App,
 }
 
+/// Identifies one period of time spent in a single `TapeState`.
+///
+/// Every state transition (entering setup, entering the app with a library,
+/// showing an error, ...) starts a new session with a larger `generation`,
+/// even when the mode stays the same (e.g. switching from one library to
+/// another). Frontends watch it with [`TapeApp::watch_session`] and re-read
+/// [`TapeApp::view_state`] whenever it changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Session {
+    pub generation: u64,
+    pub mode: TapeMode,
+}
+
 #[derive(Clone)]
 pub enum StateView {
     Loading(ViewNode<String>),
@@ -111,6 +124,10 @@ pub(crate) struct TapeAppInner {
     pub(crate) config_store: ConfigStore,
     pub(crate) commands: mpsc::UnboundedSender<RuntimeCommand>,
     pub(crate) state: RuntimeNode<TapeState>,
+    /// Published after `state` on every transition; see [`Session`].
+    session: watch::Sender<Session>,
+    /// Serializes transitions so `state` and `session` always move together.
+    transition: Mutex<()>,
     /// Handle to the app runtime, for spawning background work from any thread.
     pub(crate) runtime: Handle,
     /// The runtime itself; only taken out in `Drop`.
@@ -264,6 +281,21 @@ impl TapeApp {
         self.inner.state.current().mode()
     }
 
+    /// The current session (generation + mode).
+    pub fn session(&self) -> Session {
+        *self.inner.session.borrow()
+    }
+
+    /// Subscribe to state transitions.
+    ///
+    /// The receiver is notified after the new state is installed, so calling
+    /// [`TapeApp::view_state`] once `changed()` resolves always observes the
+    /// new state (or a newer one). Subscribe *before* reading the initial
+    /// `view_state()` so that no transition can slip in between.
+    pub fn watch_session(&self) -> watch::Receiver<Session> {
+        self.inner.session.subscribe()
+    }
+
     pub fn config(&self) -> &TapeAppConfig {
         &self.inner.config
     }
@@ -338,8 +370,21 @@ impl TapeApp {
     }
 
     fn set_state(&self, state: TapeState) {
-        eprintln!("[tape-app] publishing app state mode={:?}", state.mode());
+        let _transition = self
+            .inner
+            .transition
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let session = Session {
+            generation: self.inner.session.borrow().generation + 1,
+            mode: state.mode(),
+        };
+        eprintln!(
+            "[tape-app] publishing app state mode={:?} generation={}",
+            session.mode, session.generation
+        );
         self.inner.state.replace(state);
+        self.inner.session.send_replace(session);
     }
 
     fn with_state(
@@ -351,12 +396,18 @@ impl TapeApp {
     ) -> Self {
         let (commands, command_rx) = mpsc::unbounded_channel();
         let handle = runtime.handle().clone();
+        let (session, _) = watch::channel(Session {
+            generation: 0,
+            mode: state.mode(),
+        });
         let inner = Arc::new(TapeAppInner {
             config,
             services,
             config_store,
             commands,
             state: RuntimeNode::named("tape.state", state),
+            session,
+            transition: Mutex::new(()),
             runtime: handle.clone(),
             owned_runtime: Some(runtime),
         });

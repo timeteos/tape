@@ -3,7 +3,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tokio::sync::watch;
 
-use crate::{SetupCommand, StateView, StatusViewModel, TapeApp, TapeAppConfig};
+use crate::{SetupCommand, StateView, StatusViewModel, TapeApp, TapeAppConfig, TapeMode};
 
 pub(crate) fn open_test_app() -> (TempDir, TapeApp) {
     let dir = tempfile::tempdir().unwrap();
@@ -57,4 +57,24 @@ fn dispatch_enqueues_and_controller_reports_errors_in_status() {
         status.last_error.as_deref(),
         Some("library is no longer available")
     );
+}
+
+#[test]
+fn state_transitions_are_observable_from_another_thread() {
+    let (_dir, app) = open_test_app();
+    let sessions = app.watch_session();
+    let initial = app.session();
+    assert_eq!(initial.mode, TapeMode::Setup);
+
+    // A transition made by background work (here: another thread) must wake
+    // subscribers without anything else having to happen in the UI.
+    let background = app.clone();
+    std::thread::spawn(move || background.enter_setup())
+        .join()
+        .unwrap();
+
+    let next = wait_for(sessions, |session| session.generation > initial.generation);
+    // Same mode, new session: a frontend must still rebuild its subscriptions.
+    assert_eq!(next.mode, TapeMode::Setup);
+    assert!(matches!(app.view_state(), StateView::Setup(_)));
 }
