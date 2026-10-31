@@ -19,7 +19,6 @@ pub struct CatalogConfig {
 pub struct LibraryInfo {
     pub library_id: String,
     pub library_name: String,
-    pub main_node_id: NodeId,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }

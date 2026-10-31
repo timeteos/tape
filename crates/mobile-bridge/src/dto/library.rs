@@ -102,16 +102,6 @@ pub enum AlbumSortAttributeDto {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum AlbumDownloadStatusDto {
-    Downloaded,
-    Downloading,
-    Partial,
-    NotDownloaded,
-    Empty,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AlbumRowDto {
     pub album_id: Option<String>,
     pub album_title: String,
@@ -119,7 +109,6 @@ pub struct AlbumRowDto {
     pub artwork_path: Option<String>,
     pub track_count: u32,
     pub track_ids: Vec<String>,
-    pub download_status: AlbumDownloadStatusDto,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -346,7 +335,6 @@ impl TryFrom<AlbumRowViewModel> for AlbumRowDto {
             artwork_path: value.artwork_path.map(|path| path.display().to_string()),
             track_count: 0,
             track_ids: Vec::new(),
-            download_status: AlbumDownloadStatusDto::Empty,
         })
     }
 }
@@ -401,7 +389,6 @@ impl TryFrom<AlbumViewModel> for AlbumDetailDto {
                 .map(|path| path.display().to_string()),
             track_count,
             track_ids,
-            download_status: AlbumDownloadStatusDto::Empty,
         };
 
         Ok(Self {
@@ -481,7 +468,6 @@ impl TryFrom<ArtistViewModel> for ArtistDetailDto {
                     artwork_path: album.artwork_path.map(|path| path.display().to_string()),
                     track_count: u32::try_from(tracks.len())?,
                     track_ids,
-                    download_status: AlbumDownloadStatusDto::Empty,
                 };
                 Ok(ArtistAlbumDto {
                     album: album_row,

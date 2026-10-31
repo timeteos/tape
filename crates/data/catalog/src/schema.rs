@@ -140,7 +140,6 @@ pub mod library_info {
         pub const ID: &str = "id";
         pub const LIBRARY_ID: &str = "library_id";
         pub const LIBRARY_NAME: &str = "library_name";
-        pub const MAIN_NODE_ID: &str = "main_node_id";
         pub const CREATED_AT_MS: &str = "created_at_ms";
         pub const UPDATED_AT_MS: &str = "updated_at_ms";
     }
@@ -150,7 +149,6 @@ pub mod library_info {
         pub id: i64,
         pub library_id: String,
         pub library_name: String,
-        pub main_node_id: String,
         pub created_at_ms: i64,
         pub updated_at_ms: i64,
     }
@@ -160,7 +158,6 @@ pub mod library_info {
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 library_id TEXT NOT NULL,
                 library_name TEXT NOT NULL,
-                main_node_id TEXT NOT NULL,
                 created_at_ms INTEGER NOT NULL,
                 updated_at_ms INTEGER NOT NULL
             );

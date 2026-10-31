@@ -769,13 +769,12 @@ async fn ensure_catalog_identity(
                 id,
                 library_id,
                 library_name,
-                main_node_id,
                 created_at_ms,
                 updated_at_ms
             )
-            VALUES (1, ?1, ?2, ?3, ?4, ?4)
+            VALUES (1, ?1, ?2, ?3, ?3)
             "#,
-            params![library_id, library_name, node_id.0.as_str(), now],
+            params![library_id, library_name, now],
         )
         .await?;
 
@@ -819,7 +818,7 @@ async fn ensure_catalog_identity(
 async fn read_library_info(connection: &Connection) -> Result<LibraryInfo, CatalogError> {
     let mut rows = connection
         .query(
-            "SELECT library_id, library_name, main_node_id, created_at_ms, updated_at_ms FROM library_info WHERE id = 1 LIMIT 1",
+            "SELECT library_id, library_name, created_at_ms, updated_at_ms FROM library_info WHERE id = 1 LIMIT 1",
             (),
         )
         .await?;
@@ -833,9 +832,8 @@ async fn read_library_info(connection: &Connection) -> Result<LibraryInfo, Catal
     Ok(LibraryInfo {
         library_id: row.get(0)?,
         library_name: row.get(1)?,
-        main_node_id: NodeId(row.get(2)?),
-        created_at_ms: row.get(3)?,
-        updated_at_ms: row.get(4)?,
+        created_at_ms: row.get(2)?,
+        updated_at_ms: row.get(3)?,
     })
 }
 
