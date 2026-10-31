@@ -15,6 +15,7 @@ use crate::library_storage::{ArtworkThumbnailSpec, LibraryStorageFuture, Library
 use crate::managers::ConfigStore;
 use crate::managers::{DownloadManager, SyncManager};
 use crate::modes::app::AppState;
+use crate::modes::catalog_state::CatalogState;
 use crate::modes::setup::SetupState;
 use crate::runtime::RuntimeNode;
 use crate::{
@@ -215,7 +216,7 @@ impl TapeApp {
                 .block_on(downloads.start(&library))
                 .map_err(|error| AppError::new(format!("failed to resume downloads: {error}")))?;
             let initial_catalog = runtime
-                .block_on(catalog::catalog_view(&library, catalog::default_query()))
+                .block_on(catalog::catalog_view(&library, &CatalogState::default()))
                 .map_err(|error| {
                     AppError::new(format!("failed to load initial catalog view: {error}"))
                 })?;
@@ -357,7 +358,7 @@ impl TapeApp {
             .start(&library)
             .await
             .map_err(|error| AppError::new(format!("failed to resume downloads: {error}")))?;
-        let initial_catalog = catalog::catalog_view(&library, catalog::default_query()).await?;
+        let initial_catalog = catalog::catalog_view(&library, &CatalogState::default()).await?;
         let initial_tags = tags::tags_view(&library).await?;
         let state = AppState::new_with_catalog(
             library,

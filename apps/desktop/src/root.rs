@@ -1573,7 +1573,15 @@ impl Render for TapeRoot {
                                                 )
                                                 .child(match &self.catalog_view {
                                                     CatalogViewModel::Tracks(data)
-                                                        if data.rows.is_empty() =>
+                                                        if data.rows.is_empty()
+                                                            && self
+                                                                .search_view
+                                                                .query
+                                                                .is_empty()
+                                                            && self
+                                                                .tags_view
+                                                                .selected_tags
+                                                                .is_none() =>
                                                     {
                                                         self.render_empty_library(cx)
                                                     }

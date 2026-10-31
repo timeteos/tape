@@ -110,10 +110,6 @@ impl AppState {
         }
     }
 
-    pub(crate) fn set_search_query(&self, query: String) {
-        self.search.publish(SearchBarViewModel { query });
-    }
-
     pub(crate) fn publish_status(&self, status: StatusViewModel) {
         self.status.publish(status);
     }
@@ -148,6 +144,9 @@ impl AppState {
             self.catalog.publish(view);
             let selected_tags = current.selected_tags.clone();
             self.tags.update(|tags| tags.selected_tags = selected_tags);
+            self.search.publish(SearchBarViewModel {
+                query: current.search.clone(),
+            });
         });
     }
 

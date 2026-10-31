@@ -28,7 +28,7 @@ pub(crate) async fn set_query(state: &AppState, query: CatalogQuery) -> Result<(
 /// Recompute the catalog view from the stored catalog state and publish it.
 pub(crate) async fn reload(state: &AppState) -> Result<(), AppError> {
     let catalog_state = state.catalog_state();
-    let view = catalog_view(&state.library, catalog_state.query()).await?;
+    let view = catalog_view(&state.library, &catalog_state).await?;
     state.publish_catalog_for(&catalog_state, view);
     Ok(())
 }
@@ -44,11 +44,13 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
 
 pub(crate) async fn catalog_view(
     library: &Library,
-    query: CatalogQuery,
+    catalog_state: &CatalogState,
 ) -> AppResult<CatalogViewModel> {
+    let query = catalog_state.query();
+    let search = catalog_state.search.as_str();
     eprintln!(
-        "[tape-app] loading catalog view group={:?} filter={:?} range={:?}",
-        query.group_and_sort_by, query.filter, query.requested_range
+        "[tape-app] loading catalog view group={:?} filter={:?} search={:?} range={:?}",
+        query.group_and_sort_by, query.filter, search, query.requested_range
     );
 
     let view = match &query.filter {
@@ -58,10 +60,10 @@ pub(crate) async fn catalog_view(
         }
         CatalogFilter::Tags(_) => match query.group_and_sort_by {
             CatalogGroupSort::Track(sort) => {
-                track_list_view(library, &query.filter, sort, query.requested_range).await?
+                track_list_view(library, &query.filter, search, sort, query.requested_range).await?
             }
             CatalogGroupSort::Album(sort) => {
-                album_list_view(library, &query.filter, sort, query.requested_range).await?
+                album_list_view(library, &query.filter, search, sort, query.requested_range).await?
             }
             CatalogGroupSort::Artist => artist_list_view(library, query.requested_range).await?,
         },
@@ -74,17 +76,14 @@ pub(crate) async fn catalog_view(
     Ok(view)
 }
 
-pub(crate) fn default_query() -> CatalogQuery {
-    CatalogState::default().query()
-}
-
 async fn track_list_view(
     library: &Library,
     filter: &CatalogFilter,
+    search: &str,
     sort: TrackSortSpec,
     requested_range: Range<usize>,
 ) -> AppResult<CatalogViewModel> {
-    let track_filter = track_filter(filter);
+    let track_filter = track_filter(filter, search);
     let total_count = library
         .catalog
         .count_tracks(track_filter.clone())
@@ -116,6 +115,7 @@ async fn track_list_view(
 async fn album_list_view(
     library: &Library,
     filter: &CatalogFilter,
+    search: &str,
     sort: [AlbumSortAttribute; 2],
     requested_range: Range<usize>,
 ) -> AppResult<CatalogViewModel> {
@@ -123,7 +123,7 @@ async fn album_list_view(
         .catalog
         .album_groups(
             AlbumGroupQuery::new()
-                .tracks_matching(track_filter(filter))
+                .tracks_matching(track_filter(filter, search))
                 .sort(album_sorts(sort))
                 .limit(range_limit(&requested_range))
                 .offset(range_offset(&requested_range)),
@@ -309,7 +309,18 @@ async fn artist_view(
     }))
 }
 
-fn track_filter(filter: &CatalogFilter) -> TrackFilter {
+fn track_filter(filter: &CatalogFilter, search: &str) -> TrackFilter {
+    let base = scope_track_filter(filter);
+    if search.is_empty() {
+        base
+    } else if base == TrackFilter::All {
+        TrackFilter::text(search)
+    } else {
+        TrackFilter::and(vec![base, TrackFilter::text(search)])
+    }
+}
+
+fn scope_track_filter(filter: &CatalogFilter) -> TrackFilter {
     match filter {
         CatalogFilter::Tags(None) => TrackFilter::All,
         CatalogFilter::Tags(Some(tags)) if tags.is_empty() => TrackFilter::has_no_tags(),
@@ -424,5 +435,31 @@ fn catalog_view_summary(view: &CatalogViewModel) -> String {
             let tracks: usize = view.albums.iter().map(|album| album.tracks.len()).sum();
             format!("artist albums={} tracks={}", view.albums.len(), tracks)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tape_core::TagId;
+
+    #[test]
+    fn search_text_narrows_the_library_filter() {
+        assert_eq!(
+            track_filter(&CatalogFilter::Tags(None), ""),
+            TrackFilter::All
+        );
+        assert_eq!(
+            track_filter(&CatalogFilter::Tags(None), "miles"),
+            TrackFilter::text("miles")
+        );
+        let tags = CatalogFilter::Tags(Some([TagId::from("tag:jazz")].into()));
+        assert_eq!(
+            track_filter(&tags, "miles"),
+            TrackFilter::and(vec![
+                TrackFilter::has_all_tags(vec![TagId::from("tag:jazz")]),
+                TrackFilter::text("miles"),
+            ])
+        );
     }
 }
