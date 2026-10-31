@@ -383,8 +383,10 @@ impl TapeApp {
             "[tape-app] publishing app state mode={:?} generation={}",
             session.mode, session.generation
         );
+        let previous = self.inner.state.current();
         self.inner.state.replace(state);
         self.inner.session.send_replace(session);
+        previous.shutdown();
     }
 
     fn with_state(
@@ -637,6 +639,14 @@ impl TapeState {
         match self {
             Self::App(state) => state.publish_last_error(message),
             Self::Setup(state) => state.publish_last_error(message),
+            Self::Loading(_) | Self::Error(_) => {}
+        }
+    }
+
+    fn shutdown(&self) {
+        match self {
+            Self::App(state) => state.shutdown(),
+            Self::Setup(state) => state.shutdown(),
             Self::Loading(_) | Self::Error(_) => {}
         }
     }

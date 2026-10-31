@@ -1,4 +1,9 @@
+use std::future::Future;
+use std::sync::Mutex;
+
+use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
+use tokio::task::AbortHandle;
 
 use crate::AppError;
 use crate::commands::RuntimeCommand;
@@ -74,6 +79,48 @@ impl<V: Clone + PartialEq> RuntimeNode<V> {
     }
 }
 
+/// Long-lived background tasks that belong to one app session (e.g. the peer
+/// status watcher of an open library). They are aborted when the session ends
+/// so they cannot keep publishing into a state that is no longer displayed.
+///
+/// One-shot jobs that should run to completion even after a transition
+/// (imports, downloads, the pairing flow that performs the transition itself)
+/// are deliberately *not* registered here.
+#[derive(Default)]
+pub(crate) struct SessionTasks {
+    inner: Mutex<SessionTasksInner>,
+}
+
+#[derive(Default)]
+struct SessionTasksInner {
+    closed: bool,
+    handles: Vec<AbortHandle>,
+}
+
+impl SessionTasks {
+    pub(crate) fn spawn<F>(&self, runtime: &Handle, future: F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let handle = runtime.spawn(future).abort_handle();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.closed {
+            handle.abort();
+        } else {
+            inner.handles.retain(|handle| !handle.is_finished());
+            inner.handles.push(handle);
+        }
+    }
+
+    pub(crate) fn abort_all(&self) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.closed = true;
+        for handle in inner.handles.drain(..) {
+            handle.abort();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct ViewNode<V> {
     pub view: V,
@@ -142,7 +189,33 @@ impl<C, V: Clone> Clone for CommandView<C, V> {
 
 #[cfg(test)]
 mod tests {
-    use super::RuntimeNode;
+    use super::{RuntimeNode, SessionTasks};
+
+    #[test]
+    fn aborting_session_tasks_stops_them_and_later_spawns() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let tasks = SessionTasks::default();
+
+        let (running_tx, running_rx) = tokio::sync::oneshot::channel::<()>();
+        tasks.spawn(runtime.handle(), async move {
+            let _keep_alive = running_tx;
+            std::future::pending::<()>().await;
+        });
+        tasks.abort_all();
+        // The sender is dropped when the aborted task is dropped.
+        assert!(runtime.block_on(running_rx).is_err());
+
+        let (late_tx, late_rx) = tokio::sync::oneshot::channel::<()>();
+        tasks.spawn(runtime.handle(), async move {
+            let _keep_alive = late_tx;
+            std::future::pending::<()>().await;
+        });
+        assert!(runtime.block_on(late_rx).is_err());
+    }
 
     #[test]
     fn concurrent_updates_are_not_lost() {

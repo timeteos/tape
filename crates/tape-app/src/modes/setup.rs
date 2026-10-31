@@ -67,6 +67,17 @@ impl SetupState {
         }
     }
 
+    /// Stop the work owned by this session (library discovery). Called when
+    /// the app transitions away from setup.
+    pub(crate) fn shutdown(&self) {
+        if let Err(error) = self.stop_library_discovery_subscription() {
+            eprintln!(
+                "[tape-app] failed to stop setup discovery: {}",
+                error.message
+            );
+        }
+    }
+
     pub(crate) fn publish_status(&self, status: StatusViewModel) {
         self.status.publish(status);
     }

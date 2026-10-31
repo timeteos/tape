@@ -6,7 +6,7 @@ use gpui::prelude::*;
 use gpui::{
     App, Bounds, Context, CursorStyle, FocusHandle, Focusable, HitboxBehavior, KeyDownEvent,
     MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Render, ResizeEdge, ScrollStrategy,
-    SharedString, Tiling, UniformListScrollHandle, Window, canvas, div, point, px, relative,
+    SharedString, Task, Tiling, UniformListScrollHandle, Window, canvas, div, point, px, relative,
     transparent_black,
 };
 use tape_app::{
@@ -104,6 +104,9 @@ pub(crate) struct TapeRoot {
     pub(crate) local_error: Option<String>,
     pub(crate) track_scroll_handle: UniformListScrollHandle,
     pub(crate) scrollbar_drag: ScrollbarDrag,
+    /// Subscriptions bound to the current core session; replaced (and thereby
+    /// cancelled) on every session change.
+    session_tasks: Vec<Task<()>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,7 +259,7 @@ impl TapeRoot {
             library_info_view,
         ) = initial_views(&state);
         let (app_commands, setup_commands) = command_facades(&state);
-        let this = Self {
+        let mut this = Self {
             app_shell,
             app_mode,
             app_commands,
@@ -291,6 +294,7 @@ impl TapeRoot {
             local_error: None,
             track_scroll_handle: UniformListScrollHandle::default(),
             scrollbar_drag: new_scrollbar_drag(),
+            session_tasks: Vec::new(),
         };
 
         this.spawn_state_subscriptions(state, cx);
@@ -319,11 +323,14 @@ impl TapeRoot {
         .detach();
     }
 
-    fn spawn_state_subscriptions(&self, state: StateView, cx: &mut Context<Self>) {
+    fn spawn_state_subscriptions(&mut self, state: StateView, cx: &mut Context<Self>) {
+        // Dropping the previous session's tasks cancels them, so subscriptions
+        // to a replaced state cannot keep running (and writing stale views).
+        self.session_tasks.clear();
         match state {
             StateView::Loading(message) => {
                 let mut message_updates = message.updates;
-                cx.spawn(async move |this, cx| {
+                self.session_tasks.push(cx.spawn(async move |this, cx| {
                     loop {
                         if message_updates.changed().await.is_err() {
                             break;
@@ -335,8 +342,7 @@ impl TapeRoot {
                             cx.notify();
                         });
                     }
-                })
-                .detach();
+                }));
             }
             StateView::Error(_) => {}
             StateView::Setup(setup) => self.spawn_setup_subscriptions(setup.views, cx),
@@ -347,8 +353,8 @@ impl TapeRoot {
         }
     }
 
-    fn spawn_player_refresh(&self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
+    fn spawn_player_refresh(&mut self, cx: &mut Context<Self>) {
+        self.session_tasks.push(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(500))
@@ -366,15 +372,14 @@ impl TapeRoot {
                     }
                 });
             }
-        })
-        .detach();
+        }));
     }
 
-    fn spawn_setup_subscriptions(&self, setup: SetupView, cx: &mut Context<Self>) {
+    fn spawn_setup_subscriptions(&mut self, setup: SetupView, cx: &mut Context<Self>) {
         let mut status_updates = setup.status.updates;
         let mut replication_updates = setup.replication.updates;
 
-        cx.spawn(async move |this, cx| {
+        self.session_tasks.push(cx.spawn(async move |this, cx| {
             loop {
                 if status_updates.changed().await.is_err() {
                     break;
@@ -387,10 +392,9 @@ impl TapeRoot {
                     cx.notify();
                 });
             }
-        })
-        .detach();
+        }));
 
-        cx.spawn(async move |this, cx| {
+        self.session_tasks.push(cx.spawn(async move |this, cx| {
             loop {
                 if replication_updates.changed().await.is_err() {
                     break;
@@ -408,11 +412,10 @@ impl TapeRoot {
                     cx.notify();
                 });
             }
-        })
-        .detach();
+        }));
     }
 
-    fn spawn_app_subscriptions(&self, app: AppView, cx: &mut Context<Self>) {
+    fn spawn_app_subscriptions(&mut self, app: AppView, cx: &mut Context<Self>) {
         let mut player_updates = app.player.updates;
         let mut catalog_updates = app.catalog.updates;
         let mut tracklist_updates = app.tracklist.updates;
@@ -422,7 +425,7 @@ impl TapeRoot {
         let mut replication_updates = app.replication.updates;
         let mut library_info_updates = app.library_info.updates;
 
-        cx.spawn(async move |this, cx| {
+        self.session_tasks.push(cx.spawn(async move |this, cx| {
             loop {
                 if player_updates.changed().await.is_err() {
                     break;
@@ -435,10 +438,9 @@ impl TapeRoot {
                     cx.notify();
                 });
             }
-        })
-        .detach();
+        }));
 
-        cx.spawn(async move |this, cx| {
+        self.session_tasks.push(cx.spawn(async move |this, cx| {
             loop {
                 if catalog_updates.changed().await.is_err() {
                     break;
@@ -468,10 +470,9 @@ impl TapeRoot {
                     cx.notify();
                 });
             }
-        })
-        .detach();
+        }));
 
-        cx.spawn(async move |this, cx| {
+        self.session_tasks.push(cx.spawn(async move |this, cx| {
             loop {
                 if tracklist_updates.changed().await.is_err() {
                     break;
@@ -484,10 +485,9 @@ impl TapeRoot {
                     cx.notify();
                 });
             }
-        })
-        .detach();
+        }));
 
-        cx.spawn(async move |this, cx| {
+        self.session_tasks.push(cx.spawn(async move |this, cx| {
             loop {
                 if search_updates.changed().await.is_err() {
                     break;
@@ -504,10 +504,9 @@ impl TapeRoot {
                     cx.notify();
                 });
             }
-        })
-        .detach();
+        }));
 
-        cx.spawn(async move |this, cx| {
+        self.session_tasks.push(cx.spawn(async move |this, cx| {
             loop {
                 if tags_updates.changed().await.is_err() {
                     break;
@@ -520,10 +519,9 @@ impl TapeRoot {
                     cx.notify();
                 });
             }
-        })
-        .detach();
+        }));
 
-        cx.spawn(async move |this, cx| {
+        self.session_tasks.push(cx.spawn(async move |this, cx| {
             loop {
                 if status_updates.changed().await.is_err() {
                     break;
@@ -537,10 +535,9 @@ impl TapeRoot {
                     cx.notify();
                 });
             }
-        })
-        .detach();
+        }));
 
-        cx.spawn(async move |this, cx| {
+        self.session_tasks.push(cx.spawn(async move |this, cx| {
             loop {
                 if replication_updates.changed().await.is_err() {
                     break;
@@ -553,10 +550,9 @@ impl TapeRoot {
                     cx.notify();
                 });
             }
-        })
-        .detach();
+        }));
 
-        cx.spawn(async move |this, cx| {
+        self.session_tasks.push(cx.spawn(async move |this, cx| {
             loop {
                 if library_info_updates.changed().await.is_err() {
                     break;
@@ -569,8 +565,7 @@ impl TapeRoot {
                     cx.notify();
                 });
             }
-        })
-        .detach();
+        }));
     }
 
     fn apply_state_snapshot(&mut self, state: &StateView) {

@@ -1,5 +1,5 @@
 use crate::managers::{DownloadManager, SyncManager};
-use crate::runtime::RuntimeNode;
+use crate::runtime::{RuntimeNode, SessionTasks};
 use crate::{
     AppCommand, CatalogViewModel, CommandSender, CommandView, Library, LibraryInfoViewModel,
     PlayerViewModel, ProgressViewModel, ReplicationTaskViewModel, ReplicationViewModel,
@@ -41,6 +41,7 @@ pub(crate) struct AppState {
     status: RuntimeNode<StatusViewModel>,
     replication: RuntimeNode<ReplicationViewModel>,
     library_info: RuntimeNode<LibraryInfoViewModel>,
+    session_tasks: Arc<SessionTasks>,
 }
 
 impl AppState {
@@ -71,7 +72,14 @@ impl AppState {
             status: RuntimeNode::named("app.status", StatusViewModel::default()),
             replication: RuntimeNode::named("app.replication", ReplicationViewModel::default()),
             library_info: RuntimeNode::named("app.library_info", library_info),
+            session_tasks: Arc::new(SessionTasks::default()),
         }
+    }
+
+    /// Stop the long-lived tasks owned by this session. Called when the app
+    /// transitions away from this state.
+    pub(crate) fn shutdown(&self) {
+        self.session_tasks.abort_all();
     }
 
     pub(crate) fn to_view(&self) -> AppView {
@@ -189,7 +197,7 @@ impl AppState {
 
     pub(crate) fn publish_peer_updates(&self, runtime: &Handle, mut peers: PeerWatch) {
         let publisher = self.replication_publisher();
-        runtime.spawn(async move {
+        self.session_tasks.spawn(runtime, async move {
             publisher.publish_peers(peers.borrow().peers.clone());
             while peers.changed().await.is_ok() {
                 publisher.publish_peers(peers.borrow().peers.clone());
