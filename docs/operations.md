@@ -11,9 +11,10 @@ differences between this document and the code are listed at the end.
 
 ```text
 Operation {
-    id:    (device, sequence)   "the 42nd operation written by the laptop"
-    basis: version vector       what its author had seen when writing it
-    kind:  one of the kinds below
+    id:        (device, sequence)  "the 42nd operation written by the laptop"
+    basis:     version vector      what its author had seen when writing it
+    timestamp: milliseconds        hybrid clock, see below
+    kind:      one of the kinds below
 }
 ```
 
@@ -25,11 +26,35 @@ Three things are derived from these fields:
 - **Concurrent:** two operations are concurrent when neither was in the
   other's basis (two devices edited offline). Only concurrent operations can
   conflict; for the others, the order is known.
-- **Version** `(weight of basis, device)`, where the weight is the sum of the
-  basis counters. It is a deterministic "who wrote last": an operation always
-  has a higher version than everything its author had seen (its basis has at
-  least one more operation in it), and the device id breaks ties between
-  concurrent operations. Two operations of the same device never tie.
+- **Version** `(timestamp, device)`: the deterministic "who wrote last" used
+  wherever the last writer wins. The device id breaks ties between equal
+  timestamps.
+
+### The timestamp
+
+The author sets it once, when it creates the operation, and it never
+changes:
+
+```text
+timestamp = max(author's wall clock in ms, highest timestamp the author has seen + 1)
+```
+
+- When clocks are roughly right (devices sync their time), concurrent edits
+  are decided by real time: the latest edit wins, as users expect.
+- When a clock is wrong, causality still holds: an operation's timestamp is
+  always above everything its author had seen, so "I edited it after seeing
+  your edit" always wins.
+- Convergence never depends on clocks: every device compares the same stored
+  numbers. A wrong clock can only pick the wrong winner between two
+  concurrent edits of the same field.
+- A device whose clock is far ahead (set to 2030) would win every concurrent
+  edit and drag everyone's timestamps forward. To contain it, a device
+  refuses to *create* an operation when the highest timestamp it has seen is
+  more than a day ahead of its own clock, and tells the user their clock or a
+  peer's looks wrong. This check happens when writing, never when applying,
+  so it cannot make devices diverge.
+- It also gives every change a real date ("renamed 3 days ago on the
+  phone").
 
 ## The tables
 
