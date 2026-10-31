@@ -2,6 +2,12 @@
 
 Cross-platform mobile app (Android & iOS) for [Tape](../../README.md), a personal music player with local library sync between devices.
 
+> **Out of date with the Rust core.** Networking (pairing, joining a library,
+> downloads) was removed from the core and the mobile bridge to be rebuilt
+> on `tape-network` (see [ADR 0002](../../docs/decisions/0002-crate-layout.md)).
+> The bridge no longer exports the pairing and download entry points, and the
+> mobile app has not been updated: it does not build against the bridge as is.
+
 ## Quick Start
 
 ```bash
@@ -106,29 +112,15 @@ The important boundary is that subsystem traits live in their own crates, while 
 assembles the concrete app services. Android-specific code stays in the Android Expo module/JNI
 bridge, and desktop-specific code stays in the desktop binary entrypoint.
 
-#### Pairing database import on Android
+#### Lesson kept from the removed database bootstrap
 
-Initial pairing transfers a catalog database snapshot from the main node, then ingests it into
-Android's local catalog. The path is intentionally split into three steps:
-
-1. The main node exports a stable SQLite snapshot before streaming it. `tape-catalog` runs
-   `PRAGMA wal_checkpoint(TRUNCATE)`, copies the catalog DB to a temporary transfer file, fsyncs it,
-   and `tape-replication` streams that snapshot instead of the live DB file. This avoids sending a
-   main database file whose current contents still depend on WAL sidecar state.
-2. Android downloads and promotes the snapshot through the catalog storage configured by `TapeApp`.
-   The incoming and
-   import-ready files live under `<context.filesDir>/tape/database-imports`, next to the real catalog
-   DB, not under `cacheDir`. The promoted file is fsynced before libsql opens it.
-3. `tape-catalog::Catalog::ingest_database` attaches the downloaded snapshot to the existing local
-   catalog connection with `ATTACH DATABASE ... AS incoming_catalog` and copies rows using
-   `INSERT ... SELECT` statements inside one destination transaction.
-
-The third step is important. Android/libsql produced `SQLite failure: disk I/O error` when the app
-opened the downloaded DB through a second libsql connection and copied rows through Rust into the
-local catalog transaction. Both files were valid SQLite databases and device storage was available,
-but writes into `<context.filesDir>/tape/tape.db` failed during the cross-connection row copy. Keeping
-the import inside the destination SQLite connection fixed the failure and gives table-specific errors
-(`copy tracks failed`, `copy albums failed`, etc.) if a future import breaks.
+If copying a catalog database between devices comes back: on Android, copy
+the rows inside the destination SQLite connection (`ATTACH DATABASE ... AS
+incoming_catalog`, then `INSERT ... SELECT` in one transaction). Copying rows
+through Rust across two libsql connections failed with `SQLite failure: disk
+I/O error` on device, although both files were valid. Export the source with
+`PRAGMA wal_checkpoint(TRUNCATE)` first so the file does not depend on WAL
+sidecar state, and keep the files under `filesDir`, not `cacheDir`.
 
 ---
 
@@ -142,8 +134,6 @@ The mobile app bridges into these Rust crates from the workspace:
 | `tape-app` | TapeApp, commands, subscriptions, view models | Linked on Android |
 | `tape-core` | Shared types (NodeId, DeviceId, TrackId, etc.) | Linked through Rust bridge |
 | `tape-catalog` | Business logic, operations journal, materialized state | Linked through Rust bridge |
-| `tape-protocol` | Replication request/response types | Linked through Rust bridge |
-| `tape-replication` | Sync engine, blob transfer | Linked through Rust bridge |
 
 `crates/mobile-bridge` is compiled as both an `rlib` and an Android `cdylib`. The Expo module Kotlin code calls it through JNI.
 

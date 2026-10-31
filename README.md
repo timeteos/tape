@@ -69,8 +69,6 @@ tape/
     net/
       network/       tape-network
       replication/   tape-replication
-      legacy/        tape-net-legacy
-      protocol/      tape-protocol
 ```
 
 The Rust toolchain is pinned in `rust-toolchain.toml`; rustup installs it when
@@ -104,25 +102,24 @@ Il n'y a pas de communication HTTP locale entre ces composants. Ils vivent dans 
 - le binaire ouvre maintenant une vraie fenêtre native ;
 - il utilise maintenant `GPUI` comme toolkit de rendu ;
 - il sait ouvrir la base locale, importer des fichiers, lister les morceaux par pistes/albums/artistes, rechercher, afficher une tracklist applicative et piloter le player réel ;
-- il expose le setup initial d'un nouvel appareil par découverte mDNS, pairing court et transfert direct du fichier `.db` du main node ;
+- la synchronisation entre appareils est en cours de réécriture (voir `tape-replication`) : pour l'instant, une bibliothèque vit sur un seul appareil ;
 - il peut être lancé depuis la racine avec `cargo run tape`, ou avec des flags comme `cargo run tape --device_id desktop --db ./catalog.db`.
 
 ### `tape-app`
 
-Couche d'orchestration interne du binaire final. Elle assemble la UI, le player, le catalog node, le stockage et la réplication.
+Couche d'orchestration interne du binaire final. Elle assemble la UI, le player, le catalog node et le stockage.
 
 État actuel :
 - la crate ouvre maintenant le catalogue local `libsql` ;
 - elle instancie le `catalog` et le `player` ;
-- elle expose maintenant des commandes UI non bloquantes et des subscriptions séparées par surface (`player`, `library`, `tracklist`, `search`, `tags`, `status`, `replication`, `library_info`) ;
-- elle prépare des view models dédiés pour les pistes, albums, artistes, la barre player, la réplication et l'information de bibliothèque ;
+- elle expose maintenant des commandes UI non bloquantes et des subscriptions séparées par surface (`player`, `library`, `tracklist`, `search`, `tags`, `status`, `library_info`) ;
+- elle prépare des view models dédiés pour les pistes, albums, artistes, la barre player et l'information de bibliothèque ;
 - elle porte maintenant une tracklist applicative explicite, calculée depuis la vue courante au clic ;
 - cette tracklist n'est plus entièrement envoyée à la UI ; seule une fenêtre utile de `64` entrées est projetée ;
-- elle sait télécharger des pistes et albums depuis le main node pairé, avec statut local `Downloaded` / `Downloading` / `Download` ;
-- elle restaure les pairs connus depuis le catalogue et peut lancer le téléchargement de pochettes d'album manquantes en arrière-plan ;
+- chaque piste indique où se trouve son fichier audio : `Local`, `Remote` (sur un autre appareil) ou `Missing` ;
 - elle expose les tags à la UI, permet de créer un tag et d'ajouter/retirer un tag sur une piste ;
 - le suivi de position player y est actuellement rafraîchi toutes les `500ms` ;
-- dette technique actuelle : le filtrage/renommage des tags et le téléchargement par tag ne sont pas encore branchés dans la UI.
+- dette technique actuelle : le renommage des tags n'est pas encore branché dans la UI.
 
 ### `tape-catalog`
 
@@ -133,7 +130,7 @@ Cette couche :
 - maintient le journal d'opérations ;
 - matérialise l'état courant du catalogue ;
 - expose recherche, filtrage et navigation ;
-- persiste l'identité de bibliothèque, les appareils connus, les pairs, le cache local des blobs et les projections de lecture dans la base `libsql` ;
+- persiste l'identité de bibliothèque, l'appareil local, le cache local des blobs et les projections de lecture dans la base `libsql` (voir [ADR 0001](docs/decisions/0001-sql-tables-are-the-read-model.md)) ;
 - prépare les changements à répliquer.
 
 Le terme `catalog` remplace ici `library`, trop ambigu en Rust, et `node`, trop centré sur le réseau. Le `node` est une instance embarquée de ce moteur de catalogue plus sa couche de réplication.
@@ -212,39 +209,25 @@ La UI desktop sur `GPUI`, rangée dans `apps/desktop`.
 
 État actuel :
 - elle affiche les vues pistes, albums, détail album, artistes et détail artiste ;
-- elle propose un onboarding vide avec import local ou connexion à une bibliothèque existante ;
-- elle affiche la recherche, les contrôles player, le panneau tracklist, les statuts de téléchargement et les modaux de pairing/import/download ;
+- elle propose un onboarding vide avec création de bibliothèque puis import local ;
+- elle affiche la recherche, les contrôles player, le panneau tracklist et le modal d'import ;
 - elle affiche les tags, permet d'en créer depuis le panneau tags ou depuis une piste, et expose un menu de tags par piste.
 
-### `tape-net-legacy` (anciennement `tape-replication`)
+### `tape-network` et `tape-replication`
 
-La réplication n'intervient qu'entre appareils.
+La communication entre appareils, réécrite pour être testable sans réseau réel :
+- `tape-network` définit le trait de transport et un réseau simulé (partitions, messages perdus ou dupliqués) ;
+- `tape-replication` implémente l'échange du journal d'opérations (`tape.replication/1`), testé par simulation.
 
-Elle synchronise :
-- le journal d'opérations ;
-- l'état de convergence ;
-- les demandes et statuts de transfert ;
-- les blobs audio explicites ;
-- les pochettes d'album par piste ;
-- le fichier `.db` complet pour le setup initial d'un nouvel appareil.
-
-Elle ne sert pas d'interface locale entre la UI et le catalog node.
-
-Le protocole actuel est volontairement simple. À terme, la couche devra probablement distinguer :
-- signal de réveil / notification ;
-- synchronisation métier par journal d'opérations ;
-- transfert de blobs ;
-- politique locale de téléchargement.
+Ni l'une ni l'autre ne sont encore branchées dans l'app. Voir leurs README et l'[ADR 0002](docs/decisions/0002-crate-layout.md). La découverte, le pairing et le transfert de fichiers (`discovery`, `transfer`, `identity`) restent à construire sur `tape-network`.
 
 
 ## TODO
 
 - Raffiner la base `GPUI` actuelle : input texte plus complet, modaux plus riches, virtualisation de listes si nécessaire, et surfaces additionnelles pour import/tags/sync/download.
 - Enrichir la référence de vue envoyée à `tape-app` quand les vrais filtres tags arriveront, pour que la dérivation de tracklist reste correcte même avec chargement partiel.
-- Remplacer le polling de `sync watch` par un vrai mécanisme de réveil entre nœuds. Le bon modèle visé reste probablement `notify/wakeup + pull`, pas du push aveugle d'opérations.
-- Remplacer le transport TCP JSON actuel par une couche mieux structurée dès que le protocole cesse d'être expérimental. Le format actuel est acceptable pour valider la réplication, pas comme point final.
+- Déclencher la synchronisation par un mécanisme de réveil entre appareils (`notify/wakeup + pull`) au-dessus de `tape-replication`, plutôt que par polling.
 - Ajouter une vraie file de transferts de blobs : priorités, reprise après interruption, limite de bande passante, état détaillé par téléchargement.
-- Ajouter des tests réseau déterministes avec `turmoil` pour couvrir partitions, reconnexions, doublons et réordonnancement.
 - Découper davantage le player actuel en couches plus nettes : décodage média, pipeline audio, devices de sortie, contrôleurs système, queue et session.
 - Implémenter l'interaction tags dans `tape-app` et la UI desktop : liste des tags, sélection de filtres, création/renommage, ajout/retrait sur piste, puis intégration à la dérivation de tracklist.
 - Évaluer explicitement les crates externes suivantes pour les prochaines phases :
@@ -254,13 +237,6 @@ Le protocole actuel est volontairement simple. À terme, la couche devra probabl
   - surveillance filesystem : `notify`
   - checkpoints binaires légers hors base si nécessaire : `postcard`
 
-
-## TODO sync
-- rendre la synchronisation indépendante du protocole de connection (assume a Trait like .send(), .read() or .pull())
-
-## TODO connection
-- make connection it's own module that can send event to the app/UI to inform about connection status
-- maybe it should handle downloads status too
 
 ## TODO UI proche
 

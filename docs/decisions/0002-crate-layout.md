@@ -47,8 +47,6 @@ crates/
   net/
     network/            tape-network       transport traits + simulated network
     replication/        tape-replication   operation-log sync protocol
-    legacy/             tape-net-legacy    previous networking crate, being split up
-    protocol/           tape-protocol      message types of the legacy crate
 ```
 
 Target crates not created yet: `data/libraries` (the library registry, today
@@ -56,8 +54,8 @@ in `tape-app`'s config store), `net/discovery` (mDNS + pairing),
 `net/transfer` (blobs and database files, both client and server side),
 `net/identity` (device keys and trusted peers), `data/blobs`
 (content-addressed file store), and `testkit` if simulation helpers end up
-shared by several crates. They are carved out of `tape-net-legacy`, which is
-deleted once empty.
+shared by several crates. They are built on `tape-network`; nothing is
+ported from the previous networking code, which was deleted.
 
 ### Dependency graph (target)
 
@@ -136,8 +134,11 @@ Every crate may depend on `tape-core`; it is omitted from the graph.
 
 - Workspace members are listed per group (`crates/net/*`, ...). A glob over
   `crates/*` would also match the group folders, which have no `Cargo.toml`.
-- The old networking crate keeps working under the name `tape-net-legacy`
-  while its parts move out; its metadata sync code is not used by the app and
-  is replaced by `tape-replication`.
+- The previous networking crates (`tape-replication` as it was, and
+  `tape-protocol`) were deleted together with the app features built on
+  them (joining a library, pairing, peer status, downloads), rather than
+  kept until replaced: code meant to be thrown away makes it impossible to
+  tell the design from what is being removed. Those features come back on
+  top of `tape-network`.
 - Build scripts that list crate paths (the Android Gradle build) watch the
   whole `crates/` folder instead of individual crates.

@@ -48,15 +48,14 @@ TapeAppInner
 AppState
   Library           active library catalog connection
   RuntimeNode       player, catalog, tracklist, search, tags, status,
-                    replication, library info
+                    library info
 
 SetupState
-  RuntimeNode       setup status and replication
+  RuntimeNode       setup status
 ```
 
 `ConfigStore` owns the app DB connection used for library records, settings, and future persisted
-app state. Its replication helper can use primitives from `tape-replication` if that logic stays
-small enough to keep in the manager.
+app state.
 
 `LibraryInfo` is value metadata. `Library` is the active library handle: `LibraryInfo` plus a
 `libsql::Connection` to that library catalog. A library connection only exists inside `AppState`,
@@ -75,7 +74,6 @@ App mode publishes granular nodes:
 - search
 - tags
 - status
-- replication
 - library info
 
 There is no root app view node. A controller that rebuilds projections after DB changes publishes
@@ -103,7 +101,6 @@ controllers/app/
   mod.rs
   catalog.rs
   playback.rs
-  replication.rs
   search.rs
   tags.rs
   tracklist.rs

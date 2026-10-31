@@ -23,9 +23,8 @@ Il constitue la frontière entre :
 - logique de tags et de merge ;
 - projection locale pour le player ;
 - prise en compte de la présence locale d'un blob dans les tables du catalogue ;
-- persistance de l'identité de bibliothèque, de l'appareil local et des pairs connus ;
+- persistance de l'identité de bibliothèque et de l'appareil local ;
 - projections albums/artistes et métadonnées de pochette ;
-- ingestion d'une base distante pour le setup initial d'un nouvel appareil (ingest_database) ;
 
 Concrètement, cette crate doit rester proche d'un "service applicatif du catalogue", pas d'un "ORM", pas d'un "transport", et pas d'une "UI model layer".
 
@@ -35,10 +34,10 @@ Concrètement, cette crate doit rester proche d'un "service applicatif du catalo
 - API async orientée opérations et requêtes
 - méthodes de commande locales : `register_track(TrackRegistration)`, `register_tag`, `add_tag_to_track`, `remove_tag_from_track`, `rename_tag`, `record_listen`, `record_listening_time`, `set_cover_art`, etc.
 - lecture : `tracks`, `search_tracks`, `tracks_with_tag`, `track`, `tags`, `tag_usage`, `tag`, `albums`, `album_groups`, `artists`, `playback_view`
-- identité/peers : `library_info`, `local_device_info`, `known_devices`, `known_peers`, `upsert_known_peer`
+- identité : `library_info`, `local_device_info`
 - accès : `db_path` — accès au chemin du fichier de base de données local
 - intégration player : `resolved_playback_track` + implémentation de `PlaybackCatalog`
-- bootstrap : `ingest_database(source_path)` — copie toutes les tables de projection (artists, albums, tags, tracks, track_tags) depuis un fichier `.db` source dans le catalogue courant, sans créer d'opérations. Utilisé pour le bootstrap initial d'un nouvel appareil.
+- journal d'opérations : `current_clock`, `all_operations`, `apply_remote_operations`, `subscribe_operations` — la base de l'adaptateur `OpLog` de `tape-replication`
 
 Style d'interface visé :
 - commandes explicites en entrée ;

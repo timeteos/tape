@@ -100,7 +100,7 @@ way other devices rely on:
 - `tracks.file_path`, blob cache status (`blob_cache`), download state;
 - `tags.last_used`, `tags.sort_by` (local ordering preferences);
 - `created_at_ms` / `updated_at_ms` bookkeeping columns (local receipt time);
-- `local_device`, `known_peers`, `replication_state`, `devices`.
+- `local_device`.
 
 Any new local-only column is added to this list.
 

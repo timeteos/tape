@@ -23,4 +23,4 @@ discovery and transfer). See [ADR 0002](../../../docs/decisions/0002-crate-layou
 
 - know what a payload means: protocol crates own their messages and encoding;
 - open sockets yet. The real LAN implementation (with authentication of
-  paired devices) will move here from `tape-net-legacy`.
+  paired devices) is still to be written.
