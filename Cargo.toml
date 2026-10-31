@@ -27,6 +27,7 @@ tape-net-legacy = { path = "crates/net/legacy" }
 tape-network = { path = "crates/net/network" }
 tape-playback = { path = "crates/media/playback" }
 tape-protocol = { path = "crates/net/protocol" }
+tape-replication = { path = "crates/net/replication" }
 tape-storage = { path = "crates/data/storage" }
 
 # External crates.

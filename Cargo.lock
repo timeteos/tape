@@ -7238,6 +7238,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tape-replication"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tape-core",
+ "tape-network",
+ "tokio",
+]
+
+[[package]]
 name = "tape-storage"
 version = "0.1.0"
 dependencies = [

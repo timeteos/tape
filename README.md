@@ -68,6 +68,8 @@ tape/
       import/        tape-import
       playback/      tape-playback
     net/
+      network/       tape-network
+      replication/   tape-replication
       legacy/        tape-net-legacy
       protocol/      tape-protocol
 ```
