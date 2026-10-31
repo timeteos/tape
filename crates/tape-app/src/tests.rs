@@ -78,3 +78,31 @@ fn state_transitions_are_observable_from_another_thread() {
     assert_eq!(next.mode, TapeMode::Setup);
     assert!(matches!(app.view_state(), StateView::Setup(_)));
 }
+
+#[test]
+fn commands_from_a_previous_session_are_rejected_even_in_the_same_mode() {
+    let (_dir, app) = open_test_app();
+    let StateView::Setup(old) = app.view_state() else {
+        panic!("a fresh app should start in setup mode");
+    };
+
+    app.enter_setup();
+
+    let error = old
+        .commands
+        .dispatch(SetupCommand::StopLibraryDiscovery)
+        .unwrap_err();
+    assert!(
+        error.message.contains("no longer valid"),
+        "{}",
+        error.message
+    );
+
+    let StateView::Setup(current) = app.view_state() else {
+        panic!("expected setup mode");
+    };
+    current
+        .commands
+        .dispatch(SetupCommand::StopLibraryDiscovery)
+        .unwrap();
+}

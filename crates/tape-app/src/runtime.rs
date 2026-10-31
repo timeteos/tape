@@ -6,8 +6,8 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 
 use crate::AppError;
-use crate::commands::RuntimeCommand;
-use crate::tape::{TapeMode, TapeState};
+use crate::commands::{RuntimeCommand, SessionCommand};
+use crate::tape::Session;
 
 #[derive(Clone)]
 pub(crate) struct RuntimeNode<V> {
@@ -127,10 +127,16 @@ pub struct ViewNode<V> {
     pub updates: watch::Receiver<V>,
 }
 
+/// Sends commands for one specific app session.
+///
+/// A sender is bound to the session (generation) it was created for. Once the
+/// app transitions to another session, even one with the same mode, dispatch
+/// fails, and anything already queued for the old session is discarded by the
+/// controller instead of being applied to the new state.
 pub struct CommandSender<C> {
-    tx: mpsc::UnboundedSender<RuntimeCommand>,
-    state: watch::Receiver<TapeState>,
-    expected_mode: TapeMode,
+    tx: mpsc::UnboundedSender<SessionCommand>,
+    session: watch::Receiver<Session>,
+    generation: u64,
     map: fn(C) -> RuntimeCommand,
 }
 
@@ -138,8 +144,8 @@ impl<C> Clone for CommandSender<C> {
     fn clone(&self) -> Self {
         Self {
             tx: self.tx.clone(),
-            state: self.state.clone(),
-            expected_mode: self.expected_mode,
+            session: self.session.clone(),
+            generation: self.generation,
             map: self.map,
         }
     }
@@ -147,28 +153,31 @@ impl<C> Clone for CommandSender<C> {
 
 impl<C> CommandSender<C> {
     pub(crate) fn new(
-        tx: mpsc::UnboundedSender<RuntimeCommand>,
-        state: watch::Receiver<TapeState>,
-        expected_mode: TapeMode,
+        tx: mpsc::UnboundedSender<SessionCommand>,
+        session: watch::Receiver<Session>,
+        generation: u64,
         map: fn(C) -> RuntimeCommand,
     ) -> Self {
         Self {
             tx,
-            state,
-            expected_mode,
+            session,
+            generation,
             map,
         }
     }
 
     pub fn dispatch(&self, command: C) -> Result<(), AppError> {
-        if self.state.borrow().mode() != self.expected_mode {
+        if self.session.borrow().generation != self.generation {
             return Err(AppError::new(
-                "command is no longer valid for the active app mode",
+                "command is no longer valid for the active app session",
             ));
         }
 
         self.tx
-            .send((self.map)(command))
+            .send(SessionCommand {
+                generation: self.generation,
+                command: (self.map)(command),
+            })
             .map_err(|_| AppError::new("application controller is no longer running"))
     }
 }

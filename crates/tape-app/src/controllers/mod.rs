@@ -6,7 +6,7 @@ use std::sync::Weak;
 use tokio::sync::mpsc;
 
 use crate::AppError;
-use crate::commands::RuntimeCommand;
+use crate::commands::{RuntimeCommand, SessionCommand};
 use crate::tape::{TapeApp, TapeAppInner, TapeState};
 
 pub(crate) struct TapeController<'a> {
@@ -18,8 +18,22 @@ impl<'a> TapeController<'a> {
         Self { app }
     }
 
-    pub(crate) async fn handle(&self, command: RuntimeCommand) -> Result<(), AppError> {
-        match (self.app.inner.state.current(), command) {
+    /// Handle one command. Errors are reported into the status of the state the
+    /// command ran against (not whatever state is current once it finishes).
+    pub(crate) async fn handle(&self, command: SessionCommand) {
+        let (session, state) = self.app.current_session_state();
+        if session.generation != command.generation {
+            // Queued for a session that has since been replaced (e.g. a click
+            // on the old library right before switching libraries). Applying
+            // it to the new state would act on the wrong data, so drop it.
+            eprintln!(
+                "[tape-app] dropping command for stale session generation={} current={}",
+                command.generation, session.generation
+            );
+            return;
+        }
+
+        let result = match (state.clone(), command.command) {
             (TapeState::Setup(state), RuntimeCommand::Setup(command)) => {
                 setup::handle(self.app, state, command).await
             }
@@ -27,6 +41,10 @@ impl<'a> TapeController<'a> {
                 app::handle(self.app, state, command).await
             }
             _ => Err(AppError::new("command does not match the active app state")),
+        };
+        if let Err(error) = result {
+            eprintln!("[tape-app] command failed: {}", error.message);
+            state.report_error(error.message);
         }
     }
 }
@@ -43,7 +61,7 @@ impl<'a> TapeController<'a> {
 /// `TapeApp` shuts the runtime (and this task) down.
 pub(crate) async fn run_controller(
     app: Weak<TapeAppInner>,
-    mut commands: mpsc::UnboundedReceiver<RuntimeCommand>,
+    mut commands: mpsc::UnboundedReceiver<SessionCommand>,
 ) {
     eprintln!("[tape-app] controller started");
     while let Some(command) = commands.recv().await {
@@ -51,10 +69,7 @@ pub(crate) async fn run_controller(
             break;
         };
         let app = TapeApp { inner };
-        if let Err(error) = TapeController::new(&app).handle(command).await {
-            eprintln!("[tape-app] command failed: {}", error.message);
-            app.inner.state.current().report_error(error.message);
-        }
+        TapeController::new(&app).handle(command).await;
     }
     eprintln!("[tape-app] controller stopped");
 }

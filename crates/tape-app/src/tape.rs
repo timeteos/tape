@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::sync::{mpsc, watch};
 
-use crate::commands::RuntimeCommand;
+use crate::commands::{RuntimeCommand, SessionCommand};
 use crate::controllers::app::{catalog, tags};
 use crate::controllers::run_controller;
 use crate::file_transfer::{
@@ -122,7 +122,7 @@ pub(crate) struct TapeAppInner {
     pub(crate) services: TapeAppServices,
     #[allow(dead_code)]
     pub(crate) config_store: ConfigStore,
-    pub(crate) commands: mpsc::UnboundedSender<RuntimeCommand>,
+    pub(crate) commands: mpsc::UnboundedSender<SessionCommand>,
     pub(crate) state: RuntimeNode<TapeState>,
     /// Published after `state` on every transition; see [`Session`].
     session: watch::Sender<Session>,
@@ -265,16 +265,27 @@ impl TapeApp {
     }
 
     pub fn view_state(&self) -> StateView {
-        match self.inner.state.current() {
+        let (session, state) = self.current_session_state();
+        match state {
             TapeState::Loading(message) => StateView::Loading(message.view_node()),
             TapeState::Error(message) => StateView::Error(message),
             TapeState::Setup(setup) => StateView::Setup(
-                setup.to_command_view(self.command_sender(TapeMode::Setup, RuntimeCommand::Setup)),
+                setup.to_command_view(self.command_sender(session, RuntimeCommand::Setup)),
             ),
             TapeState::App(app) => StateView::App(
-                app.to_command_view(self.command_sender(TapeMode::App, RuntimeCommand::App)),
+                app.to_command_view(self.command_sender(session, RuntimeCommand::App)),
             ),
         }
+    }
+
+    /// A consistent snapshot of the current session and its state.
+    pub(crate) fn current_session_state(&self) -> (Session, TapeState) {
+        let _transition = self
+            .inner
+            .transition
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (self.session(), self.inner.state.current())
     }
 
     pub fn mode(&self) -> TapeMode {
@@ -420,13 +431,13 @@ impl TapeApp {
 
     fn command_sender<C>(
         &self,
-        expected_mode: TapeMode,
+        session: Session,
         map: fn(C) -> RuntimeCommand,
     ) -> CommandSender<C> {
         CommandSender::new(
             self.inner.commands.clone(),
-            self.inner.state.view_node().updates,
-            expected_mode,
+            self.inner.session.subscribe(),
+            session.generation,
             map,
         )
     }

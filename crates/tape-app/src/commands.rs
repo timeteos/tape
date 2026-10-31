@@ -90,8 +90,14 @@ pub enum SetupCommand {
 }
 
 #[derive(Debug)]
-#[allow(dead_code)]
 pub(crate) enum RuntimeCommand {
     App(AppCommand),
     Setup(SetupCommand),
+}
+
+/// A command tagged with the session generation it was dispatched for.
+#[derive(Debug)]
+pub(crate) struct SessionCommand {
+    pub(crate) generation: u64,
+    pub(crate) command: RuntimeCommand,
 }
