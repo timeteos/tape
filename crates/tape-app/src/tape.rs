@@ -334,7 +334,11 @@ impl TapeApp {
             initial_tags,
         );
         state.publish_peer_updates(&self.inner.runtime, peers);
-        self.set_state(TapeState::App(state));
+        let session = self.set_state(TapeState::App(state.clone()));
+        state.start_playback_ticker(
+            &self.inner.runtime,
+            self.command_sender(session, RuntimeCommand::App),
+        );
         Ok(())
     }
 
@@ -346,7 +350,7 @@ impl TapeApp {
         )));
     }
 
-    fn set_state(&self, state: TapeState) {
+    fn set_state(&self, state: TapeState) -> Session {
         let _transition = self
             .inner
             .transition
@@ -364,6 +368,7 @@ impl TapeApp {
         self.inner.state.replace(state);
         self.inner.session.send_replace(session);
         previous.shutdown();
+        session
     }
 
     fn with_state(

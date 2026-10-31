@@ -61,6 +61,7 @@ pub(crate) async fn skip(state: &AppState) -> Result<(), AppError> {
 
 pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
     let result = state.playback.snapshot().await;
+    state.playback_refreshed();
     publish_result(state, result).await
 }
 

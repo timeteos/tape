@@ -1,6 +1,6 @@
 use std::ops::Range;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
@@ -11,10 +11,10 @@ use gpui::{
 };
 use tape_app::{
     AppCommand, AppView, CatalogFilter, CatalogGroupSort, CatalogQuery, CatalogViewModel,
-    CommandSender, FALLBACK_TRACK_SORT, ImportProgressPhase, LibraryInfoViewModel, PlaybackState,
-    PlayerViewModel, ReplicationViewModel, SearchBarViewModel, Session, SetupCommand, SetupView,
-    StateView, StatusViewModel, TagsViewModel, TapeApp, TapeMode, TrackAvailability,
-    TrackSortAttribute, TrackSortSpec, TracklistViewModel,
+    CommandSender, FALLBACK_TRACK_SORT, ImportProgressPhase, LibraryInfoViewModel, PlayerViewModel,
+    ReplicationViewModel, SearchBarViewModel, Session, SetupCommand, SetupView, StateView,
+    StatusViewModel, TagsViewModel, TapeApp, TapeMode, TrackAvailability, TrackSortAttribute,
+    TrackSortSpec, TracklistViewModel,
 };
 use tape_core::{TagId, TrackId};
 use tokio::sync::watch;
@@ -332,32 +332,10 @@ impl TapeRoot {
             StateView::Loading(_) | StateView::Error(_) => {}
             StateView::Setup(setup) => self.spawn_setup_subscriptions(setup.views, cx),
             StateView::App(app) => {
+                // Player position updates are pushed by the core while playing.
                 self.spawn_app_subscriptions(app.views, cx);
-                self.spawn_player_refresh(cx);
             }
         }
-    }
-
-    fn spawn_player_refresh(&mut self, cx: &mut Context<Self>) {
-        self.session_tasks.push(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(500))
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    let should_refresh = this.app_mode == TapeMode::App
-                        && this
-                            .player_view
-                            .as_ref()
-                            .is_some_and(|player| player.state == PlaybackState::Playing);
-
-                    if should_refresh {
-                        this.dispatch(AppCommand::RefreshPlayback);
-                        cx.notify();
-                    }
-                });
-            }
-        }));
     }
 
     fn spawn_setup_subscriptions(&mut self, setup: SetupView, cx: &mut Context<Self>) {

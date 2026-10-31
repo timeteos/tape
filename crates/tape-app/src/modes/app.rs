@@ -9,6 +9,8 @@ use crate::{
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use tape_core::{PeerConnectionSnapshot, PeerConnectionState, TrackId};
 use tape_playback::PlaybackService;
 use tape_replication::PeerWatch;
@@ -48,7 +50,13 @@ pub(crate) struct AppState {
     replication: RuntimeNode<ReplicationViewModel>,
     library_info: RuntimeNode<LibraryInfoViewModel>,
     session_tasks: Arc<SessionTasks>,
+    /// Set while a ticker-issued `RefreshPlayback` is queued, so a busy
+    /// controller doesn't accumulate a backlog of identical refreshes.
+    playback_refresh_pending: Arc<AtomicBool>,
 }
+
+/// How often the player position is refreshed while something is playing.
+const PLAYBACK_TICK: Duration = Duration::from_millis(500);
 
 impl AppState {
     pub(crate) fn new_with_catalog(
@@ -80,7 +88,36 @@ impl AppState {
             replication: RuntimeNode::named("app.replication", ReplicationViewModel::default()),
             library_info: RuntimeNode::named("app.library_info", library_info),
             session_tasks: Arc::new(SessionTasks::default()),
+            playback_refresh_pending: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Keep the player view (position, auto-advance to the next track) up to
+    /// date while playing, independently of any frontend.
+    ///
+    /// The tick goes through the controller queue as `RefreshPlayback`, so it
+    /// is serialized with play/pause/seek commands and can never publish a
+    /// snapshot taken before a command over that command's result.
+    pub(crate) fn start_playback_ticker(
+        &self,
+        runtime: &Handle,
+        commands: CommandSender<AppCommand>,
+    ) {
+        self.session_tasks.spawn(
+            runtime,
+            run_playback_ticker(
+                self.player.clone(),
+                self.playback_refresh_pending.clone(),
+                commands,
+                PLAYBACK_TICK,
+            ),
+        );
+    }
+
+    /// Called by the `RefreshPlayback` handler once the refresh has run.
+    pub(crate) fn playback_refreshed(&self) {
+        self.playback_refresh_pending
+            .store(false, Ordering::Release);
     }
 
     /// Stop the long-lived tasks owned by this session. Called when the app
@@ -230,6 +267,31 @@ impl AppState {
     }
 }
 
+async fn run_playback_ticker(
+    player: RuntimeNode<Option<PlayerViewModel>>,
+    pending: Arc<AtomicBool>,
+    commands: CommandSender<AppCommand>,
+    period: Duration,
+) {
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        let playing = player.read(|player| {
+            player
+                .as_ref()
+                .is_some_and(|player| player.state == crate::PlaybackState::Playing)
+        });
+        if !playing || pending.swap(true, Ordering::AcqRel) {
+            continue;
+        }
+        if commands.dispatch(AppCommand::RefreshPlayback).is_err() {
+            // The session is over.
+            break;
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct ReplicationPublisher {
     replication: RuntimeNode<ReplicationViewModel>,
@@ -285,5 +347,56 @@ fn update_track_rows(
         if let Some(availability) = updates.get(&row.id) {
             row.availability = availability.clone();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::RuntimeCommand;
+    use crate::tape::{Session, TapeMode};
+    use tokio::sync::{mpsc, watch};
+
+    #[tokio::test]
+    async fn ticker_refreshes_only_while_playing_and_never_piles_up() {
+        const TICK: Duration = Duration::from_millis(20);
+        let player = RuntimeNode::named("test.player", None::<PlayerViewModel>);
+        let pending = Arc::new(AtomicBool::new(false));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (_session_tx, session_rx) = watch::channel(Session {
+            generation: 1,
+            mode: TapeMode::App,
+        });
+        let commands = CommandSender::new(tx, session_rx, 1, RuntimeCommand::App);
+        let ticker = tokio::spawn(run_playback_ticker(
+            player.clone(),
+            pending.clone(),
+            commands,
+            TICK,
+        ));
+
+        // Nothing is playing: no refreshes.
+        tokio::time::sleep(TICK * 5).await;
+        assert!(rx.try_recv().is_err());
+
+        // Playing: one refresh is queued, and no more while it is pending.
+        player.publish(Some(PlayerViewModel {
+            state: crate::PlaybackState::Playing,
+            ..PlayerViewModel::default()
+        }));
+        tokio::time::sleep(TICK * 5).await;
+        let command = rx.try_recv().expect("a refresh should be queued");
+        assert!(matches!(
+            command.command,
+            RuntimeCommand::App(AppCommand::RefreshPlayback)
+        ));
+        assert!(rx.try_recv().is_err());
+
+        // Once handled, the next tick queues another one.
+        pending.store(false, Ordering::Release);
+        tokio::time::sleep(TICK * 3).await;
+        assert!(rx.try_recv().is_ok());
+
+        ticker.abort();
     }
 }
