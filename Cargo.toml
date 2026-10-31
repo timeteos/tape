@@ -24,6 +24,7 @@ tape-catalog = { path = "crates/data/catalog" }
 tape-core = { path = "crates/core" }
 tape-import = { path = "crates/media/import" }
 tape-net-legacy = { path = "crates/net/legacy" }
+tape-network = { path = "crates/net/network" }
 tape-playback = { path = "crates/media/playback" }
 tape-protocol = { path = "crates/net/protocol" }
 tape-storage = { path = "crates/data/storage" }
