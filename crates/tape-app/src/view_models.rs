@@ -198,6 +198,12 @@ pub struct TagViewModel {
     pub name: String,
 }
 
+/// General, user-facing status. `last_error` is where failures of commands,
+/// playback, imports and catalog work are reported.
+///
+/// Failures of replication flows (discovery, pairing, downloads) are reported
+/// in `ReplicationViewModel::last_error` instead, next to the replication
+/// progress they belong to. Each error is published in exactly one place.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StatusViewModel {
     pub last_error: Option<String>,
@@ -266,6 +272,4 @@ pub struct LibraryInfoViewModel {
     pub library_name: String,
     pub database_path: PathBuf,
     pub files_path: PathBuf,
-    pub last_error: Option<String>,
-    pub replication: ReplicationViewModel,
 }

@@ -182,7 +182,6 @@ impl AppState {
     fn replication_publisher(&self) -> ReplicationPublisher {
         ReplicationPublisher {
             replication: self.replication.clone(),
-            library_info: self.library_info.clone(),
         }
     }
 
@@ -206,14 +205,10 @@ impl AppState {
     }
 
     pub(crate) fn finish_download_task(&self, error: Option<String>) {
-        let replication_error = error.clone();
         self.update_replication(|replication| {
             replication.tasks.clear();
-            replication.last_error = replication_error;
+            replication.last_error = error;
         });
-        if let Some(error) = error {
-            self.publish_last_error(error);
-        }
     }
 
     pub(crate) fn publish_track_availability(&self, updates: BTreeMap<TrackId, TrackAvailability>) {
@@ -237,24 +232,11 @@ impl AppState {
 #[derive(Clone)]
 pub(crate) struct ReplicationPublisher {
     replication: RuntimeNode<ReplicationViewModel>,
-    library_info: RuntimeNode<LibraryInfoViewModel>,
 }
 
 impl ReplicationPublisher {
-    /// Atomically mutate the replication view and mirror it into
-    /// `library_info.replication`.
-    ///
-    /// The mirror is written while the replication node's write lock is still
-    /// held, so two concurrent writers cannot leave the mirror holding an older
-    /// value than the replication node itself. Lock order is always
-    /// replication -> library_info.
     fn update(&self, f: impl FnOnce(&mut ReplicationViewModel)) {
-        self.replication.update(|replication| {
-            f(replication);
-            let mirrored = replication.clone();
-            self.library_info
-                .update(|library_info| library_info.replication = mirrored);
-        });
+        self.replication.update(f);
     }
 
     pub(crate) fn publish_peers(&self, peers: Vec<PeerConnectionSnapshot>) {

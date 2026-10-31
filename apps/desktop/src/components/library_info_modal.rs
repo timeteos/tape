@@ -63,8 +63,8 @@ impl TapeRoot {
 
         let t = theme();
         let info = &self.library_info_view;
-        let connected_peers = info
-            .replication
+        let connected_peers = self
+            .replication_view
             .peers
             .iter()
             .filter(|peer| peer.status == PeerStatus::Available)

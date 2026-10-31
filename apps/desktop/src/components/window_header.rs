@@ -160,19 +160,16 @@ impl TapeRoot {
     }
 
     fn header_library_status(&self) -> String {
-        if self.library_info_view.last_error.is_some()
-            || self.library_info_view.replication.last_error.is_some()
-        {
+        if self.replication_view.last_error.is_some() {
             return "Needs attention".to_owned();
         }
 
-        if !self.library_info_view.replication.tasks.is_empty() {
+        if !self.replication_view.tasks.is_empty() {
             return "Working".to_owned();
         }
 
         if self
-            .library_info_view
-            .replication
+            .replication_view
             .peers
             .iter()
             .any(|peer| peer.status == PeerStatus::Available)
@@ -180,7 +177,7 @@ impl TapeRoot {
             return "Connected".to_owned();
         }
 
-        if !self.library_info_view.replication.peers.is_empty() {
+        if !self.replication_view.peers.is_empty() {
             return "Offline".to_owned();
         }
 
@@ -188,8 +185,7 @@ impl TapeRoot {
     }
 
     fn connected_to_main_node(&self) -> bool {
-        self.library_info_view
-            .replication
+        self.replication_view
             .peers
             .iter()
             .any(|peer| peer.status == PeerStatus::Available)

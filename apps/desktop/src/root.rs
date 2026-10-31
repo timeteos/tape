@@ -1553,9 +1553,15 @@ impl Render for TapeRoot {
                                                 .gap_3()
                                                 .child(self.render_content_header(cx))
                                                 .when_some(
-                                                    self.local_error.clone().or_else(|| {
-                                                        self.status_view.last_error.clone()
-                                                    }),
+                                                    self.local_error
+                                                        .clone()
+                                                        .or_else(|| {
+                                                            self.status_view.last_error.clone()
+                                                        })
+                                                        .or_else(|| {
+                                                            // Download failures.
+                                                            self.replication_view.last_error.clone()
+                                                        }),
                                                     |this, error| {
                                                         this.child(
                                                             div()

@@ -229,11 +229,7 @@ fn library_name(name: Option<String>) -> String {
 }
 
 fn publish_setup_error(state: &SetupState, message: String) {
-    state.publish_replication_error(message.clone());
-    state.publish_status(StatusViewModel {
-        last_error: Some(message),
-        ..StatusViewModel::default()
-    });
+    state.publish_replication_error(message);
 }
 
 fn publish_initial_database_download_event(state: &SetupState, event: DownloadEvent) {
