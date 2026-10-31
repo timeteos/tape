@@ -72,7 +72,7 @@ iOS implementation is stubbed (Network.framework `NWBrowser`).
 
 ### `modules/tape-mobile-bridge/`
 
-Thin Expo module around `crates/tape-mobile-bridge`.
+Thin Expo module around `crates/mobile-bridge`.
 
 On Android it:
 - compiles the Rust crate as `libtape_mobile_bridge.so` for Android ABIs;
@@ -97,7 +97,7 @@ Native filesystem APIs:
    - artwork/cache root: `<context.cacheDir>/tape`
    - database import staging: `<context.filesDir>/tape/database-imports`
 4. Kotlin calls JNI `nativeOpen(deviceId, dbPath, filesPath, cachePath)`.
-5. `crates/tape-mobile-bridge` configures `TapeAppConfig` with the Android app-private files/cache
+5. `crates/mobile-bridge` configures `TapeAppConfig` with the Android app-private files/cache
    paths and passes the Android audio backend to `TapeApp`.
 6. The bridge calls `tape_app::TapeApp::open_with_audio_backend(config, backend)` and stores the resulting
    `MobileBridge` in a process-global slot.
@@ -145,7 +145,7 @@ The mobile app bridges into these Rust crates from the workspace:
 | `tape-protocol` | Replication request/response types | Linked through Rust bridge |
 | `tape-replication` | Sync engine, blob transfer | Linked through Rust bridge |
 
-`crates/tape-mobile-bridge` is compiled as both an `rlib` and an Android `cdylib`. The Expo module Kotlin code calls it through JNI.
+`crates/mobile-bridge` is compiled as both an `rlib` and an Android `cdylib`. The Expo module Kotlin code calls it through JNI.
 
 The standalone `tape-discovery` module remains available for platform-native discovery experiments, but the main mobile app UI talks to the Rust-backed app bridge.
 

@@ -1,0 +1,22 @@
+[package]
+name = "tape-app"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+image.workspace = true
+libsql.workspace = true
+lofty.workspace = true
+rand.workspace = true
+tape-catalog.workspace = true
+tape-core.workspace = true
+tape-import.workspace = true
+tape-playback.workspace = true
+tape-net-legacy.workspace = true
+tape-storage.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

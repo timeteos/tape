@@ -54,13 +54,7 @@ def androidTargets = [
 ]
 
 tasks.register("buildRustBridge") {
-  inputs.dir(file("${repoRoot}/crates/tape-mobile-bridge"))
-  inputs.dir(file("${repoRoot}/crates/tape-app"))
-  inputs.dir(file("${repoRoot}/crates/tape-catalog"))
-  inputs.dir(file("${repoRoot}/crates/tape-core"))
-  inputs.dir(file("${repoRoot}/crates/tape-playback"))
-  inputs.dir(file("${repoRoot}/crates/tape-protocol"))
-  inputs.dir(file("${repoRoot}/crates/tape-replication"))
+  inputs.dir(file("${repoRoot}/crates"))
   inputs.file(file("${repoRoot}/Cargo.toml"))
   inputs.file(file("${repoRoot}/Cargo.lock"))
   outputs.dir(generatedJniLibsDir)

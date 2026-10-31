@@ -1,0 +1,16 @@
+[package]
+name = "tape-storage"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+libsql.workspace = true
+serde.workspace = true
+tape-catalog.workspace = true
+tape-core.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

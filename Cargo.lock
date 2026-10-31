@@ -7123,8 +7123,8 @@ dependencies = [
  "smallvec",
  "tape-app",
  "tape-core",
+ "tape-net-legacy",
  "tape-playback",
- "tape-replication",
  "tokio",
  "turso",
 ]
@@ -7140,8 +7140,8 @@ dependencies = [
  "tape-catalog",
  "tape-core",
  "tape-import",
+ "tape-net-legacy",
  "tape-playback",
- "tape-replication",
  "tape-storage",
  "tempfile",
  "tokio",
@@ -7193,25 +7193,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tape-playback"
-version = "0.1.0"
-dependencies = [
- "rodio",
- "tape-core",
- "tokio",
-]
-
-[[package]]
-name = "tape-protocol"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "serde",
- "tape-core",
-]
-
-[[package]]
-name = "tape-replication"
+name = "tape-net-legacy"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
@@ -7228,6 +7210,24 @@ dependencies = [
  "tape-storage",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "tape-playback"
+version = "0.1.0"
+dependencies = [
+ "rodio",
+ "tape-core",
+ "tokio",
+]
+
+[[package]]
+name = "tape-protocol"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "serde",
+ "tape-core",
 ]
 
 [[package]]

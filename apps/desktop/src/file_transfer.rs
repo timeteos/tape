@@ -9,7 +9,7 @@ use tape_app::{
     FileTransferRequests, FileTransferService, FileTransferSource, FileTransferState,
     TransferWatch,
 };
-use tape_replication::{FetchBlob, ReplicationTransport, TcpJsonTransport};
+use tape_net_legacy::{FetchBlob, ReplicationTransport, TcpJsonTransport};
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
 
@@ -330,7 +330,7 @@ async fn write_file_atomically(path: &Path, bytes: &[u8]) -> AppResult<()> {
     Ok(())
 }
 
-fn replication_error(error: tape_replication::ReplicationError) -> AppError {
+fn replication_error(error: tape_net_legacy::ReplicationError) -> AppError {
     AppError::new(format!("replication error: {}", error.message))
 }
 

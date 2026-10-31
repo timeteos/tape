@@ -209,10 +209,10 @@ To build release: `npx expo run:android --variant release` (note: ~18 min build 
 
 | File | Role |
 |------|------|
-| `crates/tape-mobile-bridge/src/commands.rs` | `MobileBridge` — Rust bridge API, observer lifecycle |
-| `crates/tape-mobile-bridge/src/android.rs` | JNI exports, snapshot callback |
-| `crates/tape-app/src/controllers/refresh.rs` | `set_library_track_visible_range`, publish range logic |
-| `crates/tape-app/src/controllers/state.rs` | Buffer/publish size constants |
+| `crates/mobile-bridge/src/commands.rs` | `MobileBridge` — Rust bridge API, observer lifecycle |
+| `crates/mobile-bridge/src/android.rs` | JNI exports, snapshot callback |
+| `crates/app/src/controllers/refresh.rs` | `set_library_track_visible_range`, publish range logic |
+| `crates/app/src/controllers/state.rs` | Buffer/publish size constants |
 | `modules/tape-mobile-bridge/android/.../TapeMobileBridgeModule.kt` | Expo module, events, JNI declarations |
 | `modules/tape-mobile-bridge/src/index.ts` | JS bridge bindings |
 | `src/tape/client.ts` | `TapeMobileClient` interface and implementation |

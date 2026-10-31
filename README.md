@@ -58,14 +58,18 @@ tape/
     desktop/
     mobile/
   crates/
-    tape-app/
-    tape-catalog/
-    tape-core/
-    tape-import/
-    tape-playback/
-    tape-protocol/
-    tape-replication/
-    tape-storage/
+    core/            tape-core
+    app/             tape-app
+    mobile-bridge/   tape-mobile-bridge
+    data/
+      catalog/       tape-catalog
+      storage/       tape-storage
+    media/
+      import/        tape-import
+      playback/      tape-playback
+    net/
+      legacy/        tape-net-legacy
+      protocol/      tape-protocol
 ```
 
 The Rust toolchain is pinned in `rust-toolchain.toml`; rustup installs it when
@@ -211,7 +215,7 @@ La UI desktop sur `GPUI`, rangée dans `apps/desktop`.
 - elle affiche la recherche, les contrôles player, le panneau tracklist, les statuts de téléchargement et les modaux de pairing/import/download ;
 - elle affiche les tags, permet d'en créer depuis le panneau tags ou depuis une piste, et expose un menu de tags par piste.
 
-### `tape-replication`
+### `tape-net-legacy` (anciennement `tape-replication`)
 
 La réplication n'intervient qu'entre appareils.
 

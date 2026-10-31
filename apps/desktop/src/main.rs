@@ -5,7 +5,7 @@ use clap::Parser;
 use tape_app::{AppError, AudioBackendFactory, TapeApp, TapeAppConfig, TapeAppServices};
 use tape_core::{DeviceId, NodeId};
 use tape_playback::{AudioBackend, RodioAudioBackend};
-use tape_replication::RustConnectionService;
+use tape_net_legacy::RustConnectionService;
 
 mod file_transfer;
 mod library_storage;

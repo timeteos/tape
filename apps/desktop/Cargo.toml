@@ -19,9 +19,9 @@ clap.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 smallvec = "1"
-tape-app = { path = "../../crates/tape-app" }
-tape-core = { path = "../../crates/tape-core" }
-tape-playback = { path = "../../crates/tape-playback" }
-tape-replication = { path = "../../crates/tape-replication" }
+tape-app.workspace = true
+tape-core.workspace = true
+tape-playback.workspace = true
+tape-net-legacy.workspace = true
 tokio.workspace = true
 turso = "0.8.3"
