@@ -20,7 +20,6 @@ use crate::modes::setup::SetupState;
 use crate::runtime::RuntimeNode;
 use crate::{
     AppCommand, AppError, AppView, CommandSender, CommandView, Library, SetupCommand, SetupView,
-    ViewNode,
 };
 use tape_playback::{AudioBackend, DummyAudioBackend, PlaybackEngine};
 use tape_replication::{
@@ -107,7 +106,7 @@ pub struct Session {
 
 #[derive(Clone)]
 pub enum StateView {
-    Loading(ViewNode<String>),
+    Loading(String),
     Error(String),
     Setup(CommandView<SetupCommand, SetupView>),
     App(CommandView<AppCommand, AppView>),
@@ -121,7 +120,6 @@ pub struct TapeApp {
 pub(crate) struct TapeAppInner {
     pub(crate) config: TapeAppConfig,
     pub(crate) services: TapeAppServices,
-    #[allow(dead_code)]
     pub(crate) config_store: ConfigStore,
     pub(crate) commands: mpsc::UnboundedSender<SessionCommand>,
     pub(crate) state: RuntimeNode<TapeState>,
@@ -148,7 +146,7 @@ impl Drop for TapeAppInner {
 
 #[derive(Clone)]
 pub(crate) enum TapeState {
-    Loading(RuntimeNode<String>),
+    Loading(String),
     Error(String),
     Setup(SetupState),
     App(AppState),
@@ -212,10 +210,7 @@ impl TapeApp {
 
         // Entering a library at startup goes through exactly the same path as
         // entering one later (after creating or pairing a library).
-        let loading = TapeState::Loading(RuntimeNode::named(
-            "loading.message",
-            format!("Opening {}...", library.info.name),
-        ));
+        let loading = TapeState::Loading(format!("Opening {}...", library.info.name));
         let app = Self::with_state(config, services, config_store, runtime, loading);
         app.inner.runtime.block_on(app.enter_app_async(library))?;
         Ok(app)
@@ -237,7 +232,7 @@ impl TapeApp {
     pub fn view_state(&self) -> StateView {
         let (session, state) = self.current_session_state();
         match state {
-            TapeState::Loading(message) => StateView::Loading(message.view_node()),
+            TapeState::Loading(message) => StateView::Loading(message),
             TapeState::Error(message) => StateView::Error(message),
             TapeState::Setup(setup) => StateView::Setup(
                 setup.to_command_view(self.command_sender(session, RuntimeCommand::Setup)),
@@ -286,10 +281,7 @@ impl TapeApp {
     }
 
     pub fn show_loading(&self, message: impl Into<String>) {
-        self.set_state(TapeState::Loading(RuntimeNode::named(
-            "loading.message",
-            message.into(),
-        )));
+        self.set_state(TapeState::Loading(message.into()));
     }
 
     pub fn show_error(&self, message: impl Into<String>) {

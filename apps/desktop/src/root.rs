@@ -183,7 +183,7 @@ fn initial_views(
             SearchBarViewModel::default(),
             TagsViewModel::default(),
             StatusViewModel {
-                last_error: Some(message.view.clone()),
+                last_error: Some(message.clone()),
                 ..StatusViewModel::default()
             },
             ReplicationViewModel::default(),
@@ -328,23 +328,8 @@ impl TapeRoot {
         // to a replaced state cannot keep running (and writing stale views).
         self.session_tasks.clear();
         match state {
-            StateView::Loading(message) => {
-                let mut message_updates = message.updates;
-                self.session_tasks.push(cx.spawn(async move |this, cx| {
-                    loop {
-                        if message_updates.changed().await.is_err() {
-                            break;
-                        }
-                        let next_message = message_updates.borrow().clone();
-                        let _ = this.update(cx, |this, cx| {
-                            this.status_view.last_error = Some(next_message);
-                            this.local_error = None;
-                            cx.notify();
-                        });
-                    }
-                }));
-            }
-            StateView::Error(_) => {}
+            // Static per session: a new message is a new session.
+            StateView::Loading(_) | StateView::Error(_) => {}
             StateView::Setup(setup) => self.spawn_setup_subscriptions(setup.views, cx),
             StateView::App(app) => {
                 self.spawn_app_subscriptions(app.views, cx);

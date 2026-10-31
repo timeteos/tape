@@ -13,7 +13,6 @@ use crate::file_transfer::{
 use crate::{AppError, AppResult, LibraryStorageService};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct CreateLibraryInput {
     pub name: String,
     pub db_path: Option<PathBuf>,
@@ -21,7 +20,6 @@ pub struct CreateLibraryInput {
 }
 
 #[derive(Clone)]
-#[allow(dead_code)]
 pub(crate) struct ConfigStore {
     pub db_path: PathBuf,
     pub(crate) connection: Arc<libsql::Connection>,
@@ -33,7 +31,6 @@ pub(crate) struct BlobTransferInput {
     pub size_bytes: u64,
 }
 
-#[allow(dead_code)]
 impl ConfigStore {
     pub(crate) async fn open(db_path: PathBuf) -> AppResult<Self> {
         create_parent_dir(&db_path)?;
@@ -359,14 +356,6 @@ impl ConfigStore {
             .ok_or_else(|| AppError::new("created library record could not be loaded"))?;
         self.set_active_library(library.id).await?;
         Ok(library)
-    }
-
-    pub fn replicate(&self, _origin: LibraryInfo, _user_entered_code: String) -> Library {
-        todo!()
-    }
-
-    pub fn delete_library(&self, _lib_id: i64) -> bool {
-        todo!()
     }
 
     // User settings and app-state persistence belong here too.

@@ -192,7 +192,6 @@ impl MobileBridge {
                                     false
                                 }
                             },
-                            r = wait_changed(&mut receivers.loading) => r,
                             r = wait_changed(&mut receivers.catalog) => r,
                             r = wait_changed(&mut receivers.player) => r,
                             r = wait_changed(&mut receivers.tracklist) => r,
@@ -256,7 +255,6 @@ impl MobileBridge {
 }
 
 struct SnapshotReceivers {
-    loading: Option<watch::Receiver<String>>,
     catalog: Option<watch::Receiver<CatalogViewModel>>,
     player: Option<watch::Receiver<Option<PlayerViewModel>>>,
     tracklist: Option<watch::Receiver<TracklistViewModel>>,
@@ -270,7 +268,6 @@ struct SnapshotReceivers {
 impl SnapshotReceivers {
     fn from_state(state: StateView) -> Self {
         let mut receivers = Self {
-            loading: None,
             catalog: None,
             player: None,
             tracklist: None,
@@ -282,10 +279,7 @@ impl SnapshotReceivers {
         };
 
         match state {
-            StateView::Loading(message) => {
-                receivers.loading = Some(message.updates);
-            }
-            StateView::Error(_) => {}
+            StateView::Loading(_) | StateView::Error(_) => {}
             StateView::Setup(setup) => {
                 receivers.status = Some(setup.views.status.updates);
                 receivers.replication = Some(setup.views.replication.updates);

@@ -57,13 +57,15 @@ pub enum SyncEvent {
 }
 
 #[derive(Clone)]
-#[allow(dead_code)]
 pub struct SyncManager {
+    #[expect(
+        dead_code,
+        reason = "peer sync is not implemented yet (AppCommand::SyncLibrary)"
+    )]
     connection: Arc<dyn ConnectionService>,
     events: broadcast::Sender<SyncEvent>,
 }
 
-#[allow(dead_code)]
 impl SyncManager {
     pub fn new(connection: Arc<dyn ConnectionService>) -> Self {
         let (events, _) = broadcast::channel(256);

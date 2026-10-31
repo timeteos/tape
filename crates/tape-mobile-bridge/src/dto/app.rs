@@ -42,7 +42,7 @@ impl TryFrom<StateView> for AppStateDto {
     fn try_from(value: StateView) -> MobileBridgeResult<Self> {
         match value {
             StateView::Loading(message) => Ok(Self::Error(StatusDto {
-                last_error: Some(message.view),
+                last_error: Some(message),
             })),
             StateView::Error(error) => Ok(Self::Error(StatusDto {
                 last_error: Some(error),

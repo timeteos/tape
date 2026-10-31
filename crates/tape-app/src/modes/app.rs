@@ -29,9 +29,11 @@ pub struct AppView {
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) library: Library,
-    #[allow(dead_code)]
     pub(crate) downloads: DownloadManager,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "peer sync is not implemented yet (AppCommand::SyncLibrary)"
+    )]
     pub(crate) sync: SyncManager,
     pub(crate) playback: Arc<dyn PlaybackService>,
     /// What the catalog should show. Source of truth for the catalog query
