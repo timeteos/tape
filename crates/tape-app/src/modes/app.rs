@@ -106,17 +106,17 @@ impl AppState {
     }
 
     pub(crate) fn publish_last_error(&self, message: impl Into<String>) {
-        let mut status = self.status.current();
-        status.last_error = Some(message.into());
-        self.status.publish(status);
+        let message = message.into();
+        self.status
+            .update(|status| status.last_error = Some(message));
     }
 
     pub(crate) fn publish_catalog(&self, catalog: CatalogViewModel) {
         self.catalog.publish(catalog);
     }
 
-    pub(crate) fn publish_tags(&self, tags: TagsViewModel) {
-        self.tags.publish(tags);
+    pub(crate) fn update_tags(&self, f: impl FnOnce(&mut TagsViewModel)) {
+        self.tags.update(f);
     }
 
     pub(crate) fn current_tags(&self) -> TagsViewModel {
@@ -139,18 +139,19 @@ impl AppState {
         self.catalog.current()
     }
 
-    pub(crate) fn publish_replication(&self, replication: ReplicationViewModel) {
-        self.replication.publish(replication.clone());
+    fn update_replication(&self, f: impl FnOnce(&mut ReplicationViewModel)) {
+        self.replication_publisher().update(f);
+    }
 
-        let mut library_info = self.library_info.current();
-        library_info.replication = replication;
-        self.library_info.publish(library_info);
+    fn replication_publisher(&self) -> ReplicationPublisher {
+        ReplicationPublisher {
+            replication: self.replication.clone(),
+            library_info: self.library_info.clone(),
+        }
     }
 
     pub(crate) fn publish_pairing_code(&self, pairing_code: Option<String>) {
-        let mut replication = self.replication.current();
-        replication.pairing_code = pairing_code;
-        self.publish_replication(replication);
+        self.update_replication(|replication| replication.pairing_code = pairing_code);
     }
 
     pub(crate) fn publish_download_task(
@@ -158,40 +159,36 @@ impl AppState {
         label: impl Into<String>,
         progress: Option<ProgressViewModel>,
     ) {
-        let mut replication = self.replication.current();
-        replication.tasks = vec![ReplicationTaskViewModel {
+        let task = ReplicationTaskViewModel {
             label: label.into(),
             progress,
-        }];
-        replication.last_error = None;
-        self.publish_replication(replication);
+        };
+        self.update_replication(|replication| {
+            replication.tasks = vec![task];
+            replication.last_error = None;
+        });
     }
 
     pub(crate) fn finish_download_task(&self, error: Option<String>) {
-        let mut replication = self.replication.current();
-        replication.tasks.clear();
-        replication.last_error = error.clone();
-        self.publish_replication(replication);
+        let replication_error = error.clone();
+        self.update_replication(|replication| {
+            replication.tasks.clear();
+            replication.last_error = replication_error;
+        });
         if let Some(error) = error {
             self.publish_last_error(error);
         }
     }
 
     pub(crate) fn publish_track_availability(&self, updates: BTreeMap<TrackId, TrackAvailability>) {
-        let mut catalog = self.catalog.current();
-        update_catalog_availability(&mut catalog, &updates);
-        self.catalog.publish(catalog);
-
-        let mut tracklist = self.tracklist.current();
-        update_track_rows(&mut tracklist.rows, &updates);
-        self.tracklist.publish(tracklist);
+        self.catalog
+            .update(|catalog| update_catalog_availability(catalog, &updates));
+        self.tracklist
+            .update(|tracklist| update_track_rows(&mut tracklist.rows, &updates));
     }
 
     pub(crate) fn publish_peer_updates(&self, runtime: &Runtime, mut peers: PeerWatch) {
-        let publisher = ReplicationPublisher {
-            replication: self.replication.clone(),
-            library_info: self.library_info.clone(),
-        };
+        let publisher = self.replication_publisher();
         runtime.spawn(async move {
             publisher.publish_peers(peers.borrow().peers.clone());
             while peers.changed().await.is_ok() {
@@ -219,9 +216,24 @@ pub(crate) struct ReplicationPublisher {
 }
 
 impl ReplicationPublisher {
+    /// Atomically mutate the replication view and mirror it into
+    /// `library_info.replication`.
+    ///
+    /// The mirror is written while the replication node's write lock is still
+    /// held, so two concurrent writers cannot leave the mirror holding an older
+    /// value than the replication node itself. Lock order is always
+    /// replication -> library_info.
+    fn update(&self, f: impl FnOnce(&mut ReplicationViewModel)) {
+        self.replication.update(|replication| {
+            f(replication);
+            let mirrored = replication.clone();
+            self.library_info
+                .update(|library_info| library_info.replication = mirrored);
+        });
+    }
+
     pub(crate) fn publish_peers(&self, peers: Vec<PeerConnectionSnapshot>) {
-        let mut replication = self.replication.current();
-        replication.peers = peers
+        let peers: Vec<crate::PeerViewModel> = peers
             .into_iter()
             .map(|peer| crate::PeerViewModel {
                 id: peer.peer_id.0,
@@ -237,11 +249,7 @@ impl ReplicationPublisher {
                 },
             })
             .collect();
-        self.replication.publish(replication.clone());
-
-        let mut library_info = self.library_info.current();
-        library_info.replication = replication;
-        self.library_info.publish(library_info);
+        self.update(|replication| replication.peers = peers);
     }
 }
 

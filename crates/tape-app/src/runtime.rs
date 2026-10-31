@@ -33,6 +33,17 @@ impl<V: Clone> RuntimeNode<V> {
         self.tx.send_replace(next);
     }
 
+    /// Atomically mutate the current value in place and notify subscribers.
+    ///
+    /// Use this instead of `current()` + `publish()` whenever the new value is
+    /// derived from the old one: the closure runs while the channel's write
+    /// lock is held, so concurrent writers cannot overwrite each other's
+    /// changes.
+    pub(crate) fn update(&self, f: impl FnOnce(&mut V)) {
+        eprintln!("[tape-app] runtime node updated name={}", self.name);
+        self.tx.send_modify(f);
+    }
+
     pub(crate) fn refresh(&self) {
         self.publish(self.current());
     }
@@ -101,5 +112,29 @@ impl<C, V: Clone> Clone for CommandView<C, V> {
             commands: self.commands.clone(),
             views: self.views.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RuntimeNode;
+
+    #[test]
+    fn concurrent_updates_are_not_lost() {
+        let node = RuntimeNode::named("test.counter", 0_u64);
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let node = node.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..500 {
+                        node.update(|value| *value += 1);
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert_eq!(node.current(), 8 * 500);
     }
 }

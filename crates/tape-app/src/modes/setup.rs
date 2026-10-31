@@ -77,20 +77,22 @@ impl SetupState {
         label: impl Into<String>,
         progress: Option<crate::ProgressViewModel>,
     ) {
-        let mut replication = self.replication.current();
-        replication.tasks = vec![ReplicationTaskViewModel {
+        let task = ReplicationTaskViewModel {
             label: label.into(),
             progress,
-        }];
-        replication.last_error = None;
-        self.replication.publish(replication);
+        };
+        self.replication.update(|replication| {
+            replication.tasks = vec![task];
+            replication.last_error = None;
+        });
     }
 
     pub(crate) fn publish_replication_error(&self, message: impl Into<String>) {
-        let mut replication = self.replication.current();
-        replication.tasks.clear();
-        replication.last_error = Some(message.into());
-        self.replication.publish(replication);
+        let message = message.into();
+        self.replication.update(|replication| {
+            replication.tasks.clear();
+            replication.last_error = Some(message);
+        });
     }
 
     pub(crate) fn start_library_discovery_subscription(
@@ -152,7 +154,11 @@ impl SetupState {
             subscription.task.abort();
         }
         self.clear_discovered_libraries()?;
-        self.replication.publish(ReplicationViewModel::default());
+        self.replication.update(|replication| {
+            replication.is_discovering = false;
+            replication.peers.clear();
+            replication.last_error = None;
+        });
         Ok(())
     }
 
@@ -202,11 +208,16 @@ impl SetupState {
         Ok(())
     }
 
+    /// Publish the discovery fields of the replication view.
+    ///
+    /// The discovered-library lock is held while publishing so that two
+    /// concurrent publishers (the discovery task and a command handler) cannot
+    /// publish their peer snapshots out of order. Only discovery-owned fields
+    /// are touched; pairing tasks published concurrently are preserved.
     fn publish_discovery_view(&self, is_discovering: bool, last_error: Option<String>) {
-        let peers = self
-            .discovered_libraries
-            .lock()
-            .ok()
+        let discovered = self.discovered_libraries.lock();
+        let peers = discovered
+            .as_ref()
             .map(|peers| {
                 peers
                     .iter()
@@ -219,12 +230,12 @@ impl SetupState {
             })
             .unwrap_or_default();
 
-        self.replication.publish(ReplicationViewModel {
-            is_discovering,
-            peers,
-            last_error,
-            ..ReplicationViewModel::default()
+        self.replication.update(|replication| {
+            replication.is_discovering = is_discovering;
+            replication.peers = peers;
+            replication.last_error = last_error;
         });
+        drop(discovered);
     }
 
     async fn run_library_discovery_subscription(

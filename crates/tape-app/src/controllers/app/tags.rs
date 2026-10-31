@@ -155,9 +155,7 @@ pub(crate) fn set_filter(
             .collect()
     });
 
-    let mut tags = state.current_tags();
-    tags.selected_tags = valid_tag_ids;
-    state.publish_tags(tags);
+    state.update_tags(|tags| tags.selected_tags = valid_tag_ids);
 
     let query = current_catalog_query(state);
     let view = app
@@ -183,15 +181,21 @@ pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
 }
 
 fn refresh_tags(app: &TapeApp, state: &AppState) -> Result<(), AppError> {
-    let selected_tags = state.current_tags().selected_tags;
-    let mut tags = app.inner._runtime.block_on(tags_view(&state.library))?;
-    tags.selected_tags = selected_tags.map(|selected_tags| {
-        selected_tags
-            .into_iter()
-            .filter(|selected| tags.tags.iter().any(|tag| tag.id == *selected))
-            .collect()
+    let fresh = app.inner._runtime.block_on(tags_view(&state.library))?;
+    // Keep the selection made by the user, minus tags that no longer exist,
+    // in the same atomic update that installs the fresh tag list.
+    state.update_tags(|tags| {
+        let selected_tags = tags.selected_tags.take().map(|selected_tags| {
+            selected_tags
+                .into_iter()
+                .filter(|selected| fresh.tags.iter().any(|tag| tag.id == *selected))
+                .collect()
+        });
+        *tags = TagsViewModel {
+            tags: fresh.tags,
+            selected_tags,
+        };
     });
-    state.publish_tags(tags);
     Ok(())
 }
 
