@@ -196,17 +196,6 @@ impl AppState {
             }
         });
     }
-
-    pub(crate) fn refresh(&self) {
-        self.player.refresh();
-        self.catalog.refresh();
-        self.tracklist.refresh();
-        self.search.refresh();
-        self.tags.refresh();
-        self.status.refresh();
-        self.replication.refresh();
-        self.library_info.refresh();
-    }
 }
 
 #[derive(Clone)]

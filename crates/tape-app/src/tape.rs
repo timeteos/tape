@@ -331,7 +331,7 @@ impl TapeApp {
 
     fn set_state(&self, state: TapeState) {
         eprintln!("[tape-app] publishing app state mode={:?}", state.mode());
-        self.inner.state.publish(state);
+        self.inner.state.replace(state);
     }
 
     fn with_state(

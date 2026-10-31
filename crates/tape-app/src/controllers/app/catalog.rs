@@ -34,9 +34,13 @@ pub(crate) fn set_query(
     Ok(())
 }
 
-pub(crate) fn refresh(state: &AppState) -> Result<(), AppError> {
-    state.refresh();
-    Ok(())
+/// Reload the catalog and tags from the library database.
+///
+/// This used to republish every view model unchanged, which woke every
+/// subscriber without new data. It now re-runs the queries so that "refresh"
+/// actually picks up changes made outside the current command flow.
+pub(crate) fn refresh(app: &TapeApp, state: &AppState) -> Result<(), AppError> {
+    super::tags::refresh_tags_and_catalog(app, state)
 }
 
 pub(crate) async fn catalog_view(

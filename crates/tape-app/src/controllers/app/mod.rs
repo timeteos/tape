@@ -15,7 +15,7 @@ pub(crate) fn handle(app: &TapeApp, state: AppState, command: AppCommand) -> Res
     match command {
         AppCommand::SetSearchQuery(query) => search::set_query(&state, query),
         AppCommand::SetCatalogQuery(query) => catalog::set_query(app, &state, query),
-        AppCommand::RefreshLibrary => catalog::refresh(&state),
+        AppCommand::RefreshLibrary => catalog::refresh(app, &state),
         AppCommand::ImportPath(path) => import::import_path(&state, path),
 
         AppCommand::PlayTrack(track_id) => playback::play_track(app, &state, track_id),

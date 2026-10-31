@@ -28,24 +28,49 @@ impl<V: Clone> RuntimeNode<V> {
         }
     }
 
-    pub(crate) fn publish(&self, next: V) {
-        eprintln!("[tape-app] runtime node published name={}", self.name);
+    /// Unconditionally replace the value and notify subscribers.
+    ///
+    /// Only for values that cannot be compared (the root `TapeState`); view
+    /// models should use [`RuntimeNode::publish`] so no-op writes are dropped.
+    pub(crate) fn replace(&self, next: V) {
+        eprintln!("[tape-app] runtime node replaced name={}", self.name);
         self.tx.send_replace(next);
     }
+}
 
-    /// Atomically mutate the current value in place and notify subscribers.
+impl<V: Clone + PartialEq> RuntimeNode<V> {
+    /// Publish `next`, notifying subscribers only if it differs from the
+    /// current value.
+    pub(crate) fn publish(&self, next: V) {
+        let changed = self.tx.send_if_modified(|current| {
+            if *current == next {
+                false
+            } else {
+                *current = next;
+                true
+            }
+        });
+        if changed {
+            eprintln!("[tape-app] runtime node published name={}", self.name);
+        }
+    }
+
+    /// Atomically mutate the current value in place, notifying subscribers
+    /// only if the mutation actually changed it.
     ///
     /// Use this instead of `current()` + `publish()` whenever the new value is
     /// derived from the old one: the closure runs while the channel's write
     /// lock is held, so concurrent writers cannot overwrite each other's
     /// changes.
     pub(crate) fn update(&self, f: impl FnOnce(&mut V)) {
-        eprintln!("[tape-app] runtime node updated name={}", self.name);
-        self.tx.send_modify(f);
-    }
-
-    pub(crate) fn refresh(&self) {
-        self.publish(self.current());
+        let changed = self.tx.send_if_modified(|current| {
+            let before = current.clone();
+            f(current);
+            *current != before
+        });
+        if changed {
+            eprintln!("[tape-app] runtime node updated name={}", self.name);
+        }
     }
 }
 
@@ -136,5 +161,18 @@ mod tests {
             thread.join().unwrap();
         }
         assert_eq!(node.current(), 8 * 500);
+    }
+
+    #[test]
+    fn unchanged_values_do_not_notify_subscribers() {
+        let node = RuntimeNode::named("test.dedupe", String::from("a"));
+        let updates = node.view_node().updates;
+
+        node.publish(String::from("a"));
+        node.update(|value| value.make_ascii_lowercase());
+        assert!(!updates.has_changed().unwrap());
+
+        node.publish(String::from("b"));
+        assert!(updates.has_changed().unwrap());
     }
 }

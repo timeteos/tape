@@ -199,7 +199,7 @@ fn refresh_tags(app: &TapeApp, state: &AppState) -> Result<(), AppError> {
     Ok(())
 }
 
-fn refresh_tags_and_catalog(app: &TapeApp, state: &AppState) -> Result<(), AppError> {
+pub(crate) fn refresh_tags_and_catalog(app: &TapeApp, state: &AppState) -> Result<(), AppError> {
     refresh_tags(app, state)?;
     let query = current_catalog_query(state);
     let view = app
