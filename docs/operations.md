@@ -11,21 +11,43 @@ differences between this document and the code are listed at the end.
 
 ```text
 Operation {
-    id:        (device, sequence)  "the 42nd operation written by the laptop"
-    basis:     version vector      what its author had seen when writing it
-    timestamp: milliseconds        hybrid clock, see below
-    kind:      one of the kinds below
+    id:        (device: u64, sequence: u32)   12 bytes   "the laptop's 42nd operation"
+    timestamp: u64, milliseconds               8 bytes   hybrid clock, see below
+    kind:      u8 + the kind's fields                    see "The operations"
 }
 ```
 
-Three things are derived from these fields:
+- **Device id:** a random `u64` drawn once by each device. With a handful of
+  devices per library a collision is practically impossible. A device
+  restored from a backup draws a new one (ADR 0001).
+- **Ids of tracks and tags:** the id of the operation that created them,
+  e.g. `laptop/42`. Devices number their own operations, so ids never collide
+  even when devices are offline.
+- **Size:** every field is fixed-size except text (names, titles), which is a
+  plain `String`. Operations are encoded in binary, not JSON, and the
+  replication protocol compresses each page of operations.
 
-- **Ids of tracks and tags.** A track or a tag is identified by the id of
-  the operation that created it, e.g. `laptop/42`. Devices number their own
-  operations, so ids never collide even when devices are offline.
-- **Concurrent:** two operations are concurrent when neither was in the
+### What an operation's author had seen (its basis)
+
+Merge rules need to know what the author of an operation had seen when it
+wrote it: an untag only cancels the tags its author had seen, and an
+operation can only be applied after everything it depends on. Operations do
+not carry this information themselves, because a version vector grows with
+the number of devices. Instead:
+
+- A device's view of the others only changes when it syncs. So before its
+  first operation after learning new operations, a device writes an
+  **`Observed { clock }`** operation recording what it now knows. That is
+  one per sync, not one per edit.
+- The **basis** of an operation is then implied: its author's latest
+  `Observed` clock, plus the author's own previous operations.
+- **Concurrent:** two operations are concurrent when neither is in the
   other's basis (two devices edited offline). Only concurrent operations can
   conflict; for the others, the order is known.
+- **Causal delivery** becomes a simple rule: an operation can be applied once
+  its author's previous operation has been, and an `Observed` once its clock
+  is covered by what this device has applied. By induction, every operation
+  is applied after its whole basis.
 - **Version** `(timestamp, device)`: the deterministic "who wrote last" used
   wherever the last writer wins. The device id breaks ties between equal
   timestamps.
@@ -77,14 +99,17 @@ deleted_tracks  id                                    tombstones
 tags            id, name, name_version,
                 display_name                          name, or "name - 1" if taken
 deleted_tags    id                                    tombstones
-track_tag_adds  track_id, tag_id, add_id              one row per AddTagToTrack
+track_tag_adds  track_id, tag_id, device, last_add     one row per device that tagged it
+observed        author, device, sequence              each author's latest Observed clock
 albums          computed from tracks (album, album_artist), local ids
 artists         computed from tracks (artist, album_artist), local ids
 ```
 
 A track carries a tag when it has at least one row in `track_tag_adds` for
-that tag. This is how a removal made on one device does not cancel a tag added
-concurrently on another (see `RemoveTagFromTrack`).
+that tag. Each row remembers the sequence of the latest `AddTagToTrack` a
+device made for this `(track, tag)`: that is all a removal needs to decide
+whether it saw that device's additions (see `RemoveTagFromTrack`). The table
+has at most one row per device for each tagged track.
 
 Albums and artists are not replicated: they are groupings of tracks, kept in
 tables only so that views can list and sort them quickly.
@@ -102,17 +127,17 @@ title, artist, album, album artist, track and disc number, year.
   track) gives two different tracks pointing to the same blob. A re-imported
   track starts with no tags and no listens.
 
-### `UpdateTrackMetadata`: the user edited a track
+### `SetTrackField` / `ClearTrackField`: the user edited a track
 
-Fields: track id and, for each editable field, an `Option`: `None` leaves the
-field unchanged. Fields that can be emptied (album, album artist, numbers,
-year) are `Option<Option<T>>`: `Some(None)` empties them. Title and artist
-cannot be empty.
+Fields: track id, which field (`u8`), and for `SetTrackField` the new value
+(a `String` for title, artist, album, album artist; an integer for numbers
+and year). One operation per field, since each field has its own version.
+`ClearTrackField` empties a field; title and artist cannot be cleared.
 
-- For each field given: `UPDATE tracks SET field = ?, field_version = ?
-  WHERE id = ? AND ? > field_version`.
+- `UPDATE tracks SET field = ?, field_version = ? WHERE id = ? AND ? > field_version`
+  (`NULL` for a clear).
 - Editing an album (renaming it, setting "Various Artists" as album artist to
-  group a compilation) is one `UpdateTrackMetadata` per track of the album.
+  group a compilation) is one operation per track of the album.
 - Ignored if the track was deleted.
 
 ### `SetCoverArt`: a track got its cover art
@@ -173,19 +198,29 @@ Fields: tag id.
 
 Fields: track id, tag id.
 
-- Inserts `(track, tag, this operation's id)` into `track_tag_adds`. Ignored
-  if the track or the tag was deleted.
+- Sets `last_add` to this operation's sequence in the row
+  `(track, tag, author device)` of `track_tag_adds`, creating it if needed.
+  Ignored if the track or the tag was deleted.
 
 ### `RemoveTagFromTrack`: the user untagged a track
 
-Fields: track id, tag id, and the ids of the `AddTagToTrack` operations the
-author saw on this track (`removed_adds`).
+Fields: track id, tag id.
 
-- Deletes exactly those rows from `track_tag_adds`. If another device tagged
-  the track concurrently, its row was not cited and remains, so the tag stays:
-  the user who removed it had never seen that addition.
-- Causal delivery guarantees the cited additions were applied before the
-  removal.
+- Cancels the additions its author had seen: for each row of `(track, tag)`
+  in `track_tag_adds`, delete it if the remover's basis covers `last_add`
+  (that device's latest addition). If that device tagged the track again
+  after what the remover saw, the row stays, and so does the tag: the user who
+  removed it had never seen that addition.
+- The remover's basis is read from the `observed` table (its latest
+  `Observed`), plus its own operations.
+
+### `Observed`: what a device knew when it resumed writing
+
+Fields: a clock (the last sequence seen from each device). Written
+automatically before a device's first operation after a sync, never by the
+user. This is the only operation whose size grows with the number of devices.
+
+- Replaces the author's row set in `observed`. Changes nothing visible.
 
 ## Not modelled yet
 
@@ -198,6 +233,9 @@ The current code predates these rules:
 
 | Rule | Current code | Effect |
 |------|--------------|--------|
+| Implied basis, `Observed` | Every operation carries its full version vector | Each operation grows with the number of devices |
+| Binary, fixed-size fields | JSON, device ids are strings | A tag operation is hundreds of bytes instead of about 45 |
+| Untag is `(track, tag)` | `RemoveTagFromTrack` carries the list of additions it cancels | The operation grows with the track's tagging history |
 | Ids from the creating operation | Track ids are the hash of the file, tag ids are random, album and artist ids are hashes of their names | Importing the same file twice merges two tracks into one; re-importing after a deletion would bring back the old track |
 | Versions on every editable field | Title, tag name and cover are updated in arrival order; other fields cannot be edited | Two concurrent renames end up swapped between devices |
 | `track_tag_adds` | One `track_tags` row per link, removed by a plain `DELETE` | A removal also cancels additions it never saw |
@@ -205,7 +243,7 @@ The current code predates these rules:
 | Same-name tags | Not handled | Two "jazz" tags, indistinguishable |
 | Albums and artists computed from tracks | Upserted by every registration, in arrival order, never removed | Devices disagree on an album's year; albums with no track left stay listed |
 | No paths | `RegisterTrack.source` and `tracks.file_path` | A local path is replicated to other devices |
-| Clearable fields | `UpdateTrackMetadata { title: Option<String> }` only | No way to empty a field |
+| One operation per field, clearable | `UpdateTrackMetadata { title: Option<String> }` only | No way to edit other fields or to empty one |
 
 The in-memory model (`tape_core::CatalogState`) has the same gaps (it even
 resets a track's tags, listens and cover on a second registration) and must
