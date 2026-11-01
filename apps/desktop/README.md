@@ -36,7 +36,7 @@ Interface actuelle concrète :
 
 Lancement depuis la racine :
 - `cargo run tape`
-- `cargo run tape --device_id desktop --db ./config.db`
+- `cargo run tape --db ./config.db` (each config database is its own device: two `--db` give two devices on one machine)
 
 ## Dépendances
 

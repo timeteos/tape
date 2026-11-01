@@ -24,7 +24,7 @@ pub(crate) async fn handle(
         .await?;
     let library = Library::create(
         info,
-        app.config().device_id.clone(),
+        app.inner.device_id,
         app.config().device_name.clone(),
         app.inner.services.library_storage.clone(),
     )

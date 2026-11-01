@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use libsql::params;
+use tape_core::ops::DeviceId;
 
 use super::{Library, LibraryInfo};
 use crate::{AppError, AppResult, LibraryStorageService};
@@ -111,7 +112,7 @@ impl ConfigStore {
     pub async fn load_db(
         &self,
         input: LibraryInfo,
-        device_id: impl Into<String>,
+        device_id: DeviceId,
         device_name: impl Into<String>,
         storage: Arc<dyn LibraryStorageService>,
     ) -> AppResult<Library> {
@@ -170,6 +171,65 @@ impl ConfigStore {
     }
 
     // User settings and app-state persistence belong here too.
+
+    /// This device's id, used in every library it opens.
+    ///
+    /// Drawn at random the first time. The store also keeps a fingerprint
+    /// of `machine_id` (an identifier the operating system gives this
+    /// machine): when the data directory turns up on another machine
+    /// (copied, or restored there by a phone backup), the fingerprint no
+    /// longer matches and a new id is drawn, so two machines never write
+    /// operations under the same id (docs/operations.md, "Device ids").
+    pub(crate) async fn device_id(&self, machine_id: &str) -> AppResult<DeviceId> {
+        let fingerprint = machine_fingerprint(machine_id);
+        let stored_id = self
+            .meta("device_id")
+            .await?
+            .and_then(|text| parse_device_id(&text));
+        let stored_fingerprint = self.meta("machine_fingerprint").await?;
+        if let Some(id) = stored_id
+            && stored_fingerprint.as_deref() == Some(fingerprint.as_str())
+        {
+            return Ok(id);
+        }
+        let id = DeviceId(rand::random::<u64>());
+        if let Some(previous) = stored_id {
+            eprintln!(
+                "[tape-app] this data directory was used on another machine as device {:016x}; \
+                 this machine becomes device {:016x}",
+                previous.0, id.0
+            );
+        }
+        self.set_meta("device_id", &format!("{:016x}", id.0))
+            .await?;
+        self.set_meta("machine_fingerprint", &fingerprint).await?;
+        Ok(id)
+    }
+
+    async fn meta(&self, key: &str) -> AppResult<Option<String>> {
+        let mut rows = self
+            .connection
+            .query("SELECT value FROM config_store_meta WHERE key = ?1", [key])
+            .await?;
+        match rows.next().await? {
+            Some(row) => Ok(Some(row.get(0)?)),
+            None => Ok(None),
+        }
+    }
+
+    async fn set_meta(&self, key: &str, value: &str) -> AppResult<()> {
+        self.connection
+            .execute(
+                r#"
+                INSERT INTO config_store_meta (key, value)
+                VALUES (?1, ?2)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                "#,
+                [key, value],
+            )
+            .await?;
+        Ok(())
+    }
 
     async fn set_active_library(&self, library_id: u64) -> AppResult<()> {
         self.connection
@@ -266,6 +326,19 @@ async fn initialize_config_store(connection: &libsql::Connection) -> AppResult<(
     Ok(())
 }
 
+/// A hash of the machine id, so that the raw identifier is not stored.
+fn machine_fingerprint(machine_id: &str) -> String {
+    let hash = blake3::derive_key("tape 2026-11 machine fingerprint", machine_id.as_bytes());
+    hash[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn parse_device_id(text: &str) -> Option<DeviceId> {
+    u64::from_str_radix(text, 16).ok().map(DeviceId)
+}
+
 fn library_info_from_row(row: libsql::Row) -> AppResult<LibraryInfo> {
     let id: i64 = row.get(0)?;
     let name = row.get(1)?;
@@ -334,5 +407,37 @@ mod tests {
         assert_eq!(created.db_path, library_db);
         assert_eq!(store.libraries().await.unwrap(), vec![created.clone()]);
         assert_eq!(store.active_library().await.unwrap(), Some(created));
+    }
+
+    #[tokio::test]
+    async fn the_device_id_is_kept_on_the_same_machine_and_redrawn_on_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.db");
+        let store = ConfigStore::open(path.clone()).await.unwrap();
+        let first = store.device_id("machine-a").await.unwrap();
+        assert_eq!(store.device_id("machine-a").await.unwrap(), first);
+        drop(store);
+
+        // Reopened on the same machine (restarted, or restored from a
+        // backup there): same id.
+        let store = ConfigStore::open(path.clone()).await.unwrap();
+        assert_eq!(store.device_id("machine-a").await.unwrap(), first);
+
+        // The same directory on another machine: a new id, kept from then
+        // on.
+        let second = store.device_id("machine-b").await.unwrap();
+        assert_ne!(second, first);
+        assert_eq!(store.device_id("machine-b").await.unwrap(), second);
+    }
+
+    #[tokio::test]
+    async fn two_fresh_stores_draw_different_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = ConfigStore::open(dir.path().join("a.db")).await.unwrap();
+        let b = ConfigStore::open(dir.path().join("b.db")).await.unwrap();
+        assert_ne!(
+            a.device_id("machine").await.unwrap(),
+            b.device_id("machine").await.unwrap()
+        );
     }
 }

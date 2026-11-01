@@ -90,9 +90,10 @@ Applying an operation, appending it to the log and advancing the clock happen
 in one transaction, so a crash cannot apply an operation twice.
 
 Device identity: a device id must never write two different operations with
-the same sequence number. A device restored from a backup or cloned onto a
-new phone takes a new device id. Receiving an id already known with a
-different content is corruption, not a duplicate.
+the same sequence number. A device keeps a fingerprint of its machine next to
+its id and draws a new id when its data turns up on another machine (copied
+or restored there); see [`docs/operations.md`](../operations.md) for the
+remaining case, a backup restored on the same machine.
 
 Not decided yet: the order of tracks in a playlist. Unordered playlists are
 tags.

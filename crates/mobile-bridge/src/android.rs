@@ -33,7 +33,7 @@ fn lock_bridge_slot() -> MutexGuard<'static, Option<MobileBridge>> {
 pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativeOpen(
     mut env: JNIEnv,
     module: JObject,
-    device_id: JString,
+    machine_id: JString,
     device_name: JString,
     db_path: JString,
     files_path: JString,
@@ -42,14 +42,15 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
     let result = run_catching("nativeOpen", || {
         crate::playback::install_android_media3_bridge(&mut env, module)
             .map_err(MobileBridgeError::new)?;
-        let device_id = java_string(&mut env, &device_id)?;
+        // "android-<ANDROID_ID>": identifies this phone, not the device in a library.
+        let machine_id = java_string(&mut env, &machine_id)?;
         let device_name = java_string(&mut env, &device_name)?;
         let db_path = PathBuf::from(java_string(&mut env, &db_path)?);
         let files_path = PathBuf::from(java_string(&mut env, &files_path)?);
         let cache_path = PathBuf::from(java_string(&mut env, &cache_path)?);
         eprintln!(
-            "[tape-mobile-bridge] nativeOpen device_id={} device_name={} db_path={} files_path={} cache_path={}",
-            device_id,
+            "[tape-mobile-bridge] nativeOpen machine_id={} device_name={} db_path={} files_path={} cache_path={}",
+            machine_id,
             device_name,
             db_path.display(),
             files_path.display(),
@@ -59,7 +60,7 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
         let mut slot = lock_bridge_slot();
 
         if slot.is_none() {
-            let mut config = TapeAppConfig::new(device_id, db_path);
+            let mut config = TapeAppConfig::new(machine_id, db_path);
             config.device_name = device_name;
             config.files_path = files_path;
             *slot = Some(open_android_app_shell(config, cache_path)?);

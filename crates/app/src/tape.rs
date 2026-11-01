@@ -16,11 +16,21 @@ use crate::runtime::RuntimeNode;
 use crate::{
     AppCommand, AppError, AppView, CommandSender, CommandView, Library, SetupCommand, SetupView,
 };
+use tape_core::ops::DeviceId;
 use tape_playback::{AudioBackend, DummyAudioBackend, PlaybackEngine};
+
+/// How the UI shows a device id: 16 hex digits, as in track ids.
+pub(crate) fn device_text(id: DeviceId) -> String {
+    format!("{:016x}", id.0)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TapeAppConfig {
-    pub device_id: String,
+    /// An identifier the operating system gives this machine (Linux
+    /// `/etc/machine-id`, Android `ANDROID_ID`, ...). Not the device id:
+    /// that one is drawn at random and kept in the config store, and only
+    /// compared against this to notice the data moved to another machine.
+    pub machine_id: String,
     pub device_name: String,
     pub db_path: PathBuf,
     pub library_name: String,
@@ -47,7 +57,7 @@ pub trait AudioBackendFactory: Send + Sync {
 }
 
 impl TapeAppConfig {
-    pub fn new(device_id: impl Into<String>, db_path: impl Into<PathBuf>) -> Self {
+    pub fn new(machine_id: impl Into<String>, db_path: impl Into<PathBuf>) -> Self {
         let db_path = db_path.into();
         // Prefer the host name, but keep generated device names stable for this config instance.
         let device_name = std::env::var("HOSTNAME")
@@ -61,7 +71,7 @@ impl TapeAppConfig {
             .map(|parent| parent.join("files"))
             .unwrap_or_else(|| PathBuf::from("files"));
         Self {
-            device_id: device_id.into(),
+            machine_id: machine_id.into(),
             device_name,
             library_name: "Tape Library".to_owned(),
             files_path,
@@ -106,6 +116,8 @@ pub struct TapeApp {
 
 pub(crate) struct TapeAppInner {
     pub(crate) config: TapeAppConfig,
+    /// This device's id in every library (see `ConfigStore::device_id`).
+    pub(crate) device_id: DeviceId,
     pub(crate) services: TapeAppServices,
     pub(crate) config_store: ConfigStore,
     pub(crate) commands: mpsc::UnboundedSender<SessionCommand>,
@@ -159,15 +171,19 @@ impl TapeApp {
         let config_store = runtime
             .block_on(ConfigStore::open(config.db_path.clone()))
             .map_err(|error| AppError::new(format!("failed to open config store: {error}")))?;
+        let device_id = runtime
+            .block_on(config_store.device_id(&config.machine_id))
+            .map_err(|error| AppError::new(format!("failed to read the device id: {error}")))?;
 
         let active_library = runtime
             .block_on(config_store.active_library())
             .map_err(|error| AppError::new(format!("failed to read active library: {error}")))?;
         let Some(library_info) = active_library else {
             eprintln!("[tape-app] no active library configured; entering setup");
-            let setup = SetupState::new(config.device_name.clone(), config.device_id.clone());
+            let setup = SetupState::new(config.device_name.clone(), device_text(device_id));
             return Ok(Self::with_state(
                 config,
+                device_id,
                 services,
                 config_store,
                 runtime,
@@ -184,7 +200,7 @@ impl TapeApp {
         let library = runtime
             .block_on(config_store.load_db(
                 library_info,
-                config.device_id.clone(),
+                device_id,
                 config.device_name.clone(),
                 services.library_storage.clone(),
             ))
@@ -193,7 +209,7 @@ impl TapeApp {
         // Entering a library at startup goes through exactly the same path as
         // entering one later (after creating a library).
         let loading = TapeState::Loading(format!("Opening {}...", library.info.name));
-        let app = Self::with_state(config, services, config_store, runtime, loading);
+        let app = Self::with_state(config, device_id, services, config_store, runtime, loading);
         app.inner.runtime.block_on(app.enter_app_async(library))?;
         Ok(app)
     }
@@ -305,7 +321,7 @@ impl TapeApp {
         eprintln!("[tape-app] entering setup mode");
         self.set_state(TapeState::Setup(SetupState::new(
             self.inner.config.device_name.clone(),
-            self.inner.config.device_id.clone(),
+            device_text(self.inner.device_id),
         )));
     }
 
@@ -332,6 +348,7 @@ impl TapeApp {
 
     fn with_state(
         config: TapeAppConfig,
+        device_id: DeviceId,
         services: TapeAppServices,
         config_store: ConfigStore,
         runtime: Runtime,
@@ -345,6 +362,7 @@ impl TapeApp {
         });
         let inner = Arc::new(TapeAppInner {
             config,
+            device_id,
             services,
             config_store,
             commands,

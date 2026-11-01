@@ -53,6 +53,7 @@ impl AppState {
         initial_tags: TagsViewModel,
     ) -> Self {
         let library_info = LibraryInfoViewModel {
+            device_id: crate::tape::device_text(active_library.device_id()),
             library_name: active_library.info.name.clone(),
             database_path: active_library.info.db_path.clone(),
             ..LibraryInfoViewModel::default()

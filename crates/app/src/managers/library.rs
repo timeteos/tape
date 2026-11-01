@@ -43,11 +43,11 @@ impl Library {
 
     pub async fn open(
         info: LibraryInfo,
-        device_id: impl Into<String>,
+        device_id: DeviceId,
         device_name: impl Into<String>,
         storage: Arc<dyn LibraryStorageService>,
     ) -> AppResult<Self> {
-        let catalog = Catalog::open(catalog_config(&info, &device_id.into(), device_name.into()))
+        let catalog = Catalog::open(catalog_config(&info, device_id, device_name.into()))
             .await
             .map_err(catalog_error)?;
         Ok(Self::new(info, catalog, storage))
@@ -55,14 +55,18 @@ impl Library {
 
     pub async fn create(
         info: LibraryInfo,
-        device_id: impl Into<String>,
+        device_id: DeviceId,
         device_name: impl Into<String>,
         storage: Arc<dyn LibraryStorageService>,
     ) -> AppResult<Self> {
-        let catalog = Catalog::create(catalog_config(&info, &device_id.into(), device_name.into()))
+        let catalog = Catalog::create(catalog_config(&info, device_id, device_name.into()))
             .await
             .map_err(catalog_error)?;
         Ok(Self::new(info, catalog, storage))
+    }
+
+    pub fn device_id(&self) -> DeviceId {
+        self.catalog.device_id()
     }
 
     /// This library's log, as the replication protocol reads and appends
@@ -368,26 +372,14 @@ pub struct LibraryImportSummary {
     pub failed_paths: usize,
 }
 
-fn catalog_config(info: &LibraryInfo, device_id: &str, device_name: String) -> CatalogConfig {
+fn catalog_config(info: &LibraryInfo, device_id: DeviceId, device_name: String) -> CatalogConfig {
     CatalogConfig {
         db_path: info.db_path.clone(),
-        device_id: device_id_of(device_id),
+        device_id,
         device_name,
         library_id: info.id.to_string(),
         library_name: info.name.clone(),
     }
-}
-
-/// The app identifies a device by a random string (config.db); operations
-/// use a `u64`. Derived with FNV-1a, so the same string always gives the
-/// same id.
-fn device_id_of(text: &str) -> DeviceId {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in text.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    DeviceId(hash)
 }
 
 fn catalog_error(error: tape_catalog::CatalogError) -> AppError {

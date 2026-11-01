@@ -103,7 +103,7 @@ Il n'y a pas de communication HTTP locale entre ces composants. Ils vivent dans 
 - il utilise maintenant `GPUI` comme toolkit de rendu ;
 - il sait ouvrir la base locale, importer des fichiers, lister les morceaux par pistes/albums/artistes, rechercher, afficher une tracklist applicative et piloter le player réel ;
 - la synchronisation entre appareils est en cours de réécriture (voir `tape-replication`) : pour l'instant, une bibliothèque vit sur un seul appareil ;
-- il peut être lancé depuis la racine avec `cargo run tape`, ou avec des flags comme `cargo run tape --device_id desktop --db ./catalog.db`.
+- il peut être lancé depuis la racine avec `cargo run tape`, ou avec des flags comme `cargo run tape --db ./catalog.db`.
 
 ### `tape-app`
 
