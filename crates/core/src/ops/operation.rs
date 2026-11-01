@@ -30,10 +30,16 @@ impl Operation {
         if self.id.sequence == 0 {
             return Err(InvalidOperation::ZeroSequence);
         }
+        if let Some(len) = self.texts().map(str::len).find(|len| *len > MAX_TEXT_BYTES) {
+            return Err(InvalidOperation::TextTooLong(len));
+        }
         match &self.kind {
             OperationKind::Observed { clock } => {
                 if clock.get(self.id.device) != 0 {
                     return Err(InvalidOperation::ObservedOwnOperations);
+                }
+                if clock.len() > MAX_DEVICES {
+                    return Err(InvalidOperation::TooManyDevices(clock.len()));
                 }
             }
             OperationKind::RegisterTrack(track) => {
@@ -67,7 +73,42 @@ impl Operation {
         }
         Ok(())
     }
+
+    /// Every text the operation carries.
+    fn texts(&self) -> impl Iterator<Item = &str> {
+        let texts: Vec<&str> = match &self.kind {
+            OperationKind::RegisterTrack(track) => [
+                Some(track.title.as_str()),
+                Some(track.artist.as_str()),
+                track.album.as_deref(),
+                track.album_artist.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            OperationKind::SetTrackField { value, .. } => match value {
+                TrackValue::Title(text)
+                | TrackValue::Artist(text)
+                | TrackValue::Album(text)
+                | TrackValue::AlbumArtist(text) => vec![text.as_str()],
+                _ => Vec::new(),
+            },
+            OperationKind::RegisterTag { name } | OperationKind::RenameTag { name, .. } => {
+                vec![name.as_str()]
+            }
+            _ => Vec::new(),
+        };
+        texts.into_iter()
+    }
 }
+
+/// Longest text an operation can carry, in UTF-8 bytes (its length is
+/// encoded on 16 bits).
+pub const MAX_TEXT_BYTES: usize = u16::MAX as usize;
+
+/// Most devices an `Observed` clock can list (its length is encoded on 8
+/// bits).
+pub const MAX_DEVICES: usize = u8::MAX as usize;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OperationKind {
@@ -206,6 +247,8 @@ pub enum InvalidOperation {
     /// An empty title, artist or tag name.
     EmptyRequiredText,
     NotClearable(TrackField),
+    TextTooLong(usize),
+    TooManyDevices(usize),
 }
 
 impl fmt::Display for InvalidOperation {
@@ -217,6 +260,8 @@ impl fmt::Display for InvalidOperation {
             }
             Self::EmptyRequiredText => f.write_str("title, artist and tag names cannot be empty"),
             Self::NotClearable(field) => write!(f, "{field:?} cannot be cleared"),
+            Self::TextTooLong(len) => write!(f, "text of {len} bytes exceeds {MAX_TEXT_BYTES}"),
+            Self::TooManyDevices(len) => write!(f, "clock of {len} devices exceeds {MAX_DEVICES}"),
         }
     }
 }

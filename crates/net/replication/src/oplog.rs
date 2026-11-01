@@ -7,11 +7,9 @@ use std::fmt;
 use std::future::Future;
 use std::sync::{Mutex, MutexGuard};
 
-use tape_core::DeviceId;
-
-use tape_core::legacy::{OpId, Operation, OperationKind, VersionVector};
-
-use crate::causal::{Readiness, readiness};
+use tape_core::ops::{
+    Author, Clock, DeviceId, Operation, OperationKind, Readiness, Timestamp, WriteError, readiness,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogError(pub String);
@@ -39,19 +37,19 @@ pub struct Page {
 ///   only appends causally ready operations);
 /// - `append` is atomic and skips operations already present, because two
 ///   syncs running at the same time may deliver the same operations;
-/// - `missing_from` returns operations in causal order (any order in which
-///   they were appended is one; [`crate::causal::causal_sort`] gives another).
+/// - `missing_from` returns operations in causal order (the order in which
+///   they were appended is one).
 pub trait OpLog: Send + Sync + 'static {
     /// The last sequence number this log holds from each device: "everything
     /// up to the laptop's 42nd operation and the phone's 17th". Because logs
     /// have no gaps (see the trait docs), this one small map describes the
     /// whole log, and a peer sends only what comes after it.
-    fn clock(&self) -> impl Future<Output = Result<VersionVector, LogError>> + Send;
+    fn clock(&self) -> impl Future<Output = Result<Clock, LogError>> + Send;
 
     /// Up to `limit` operations not contained in `known`, in causal order.
     fn missing_from(
         &self,
-        known: &VersionVector,
+        known: &Clock,
         limit: usize,
     ) -> impl Future<Output = Result<Page, LogError>> + Send;
 
@@ -67,44 +65,41 @@ pub trait OpLog: Send + Sync + 'static {
 ///
 /// It checks causality on every append and fails loudly on a violation, so
 /// a protocol bug that delivers operations out of order cannot go unnoticed.
+/// Local operations are written through an [`Author`], so `Observed`
+/// operations and timestamps are produced as on a real device.
 pub struct MemoryLog {
-    device: DeviceId,
     inner: Mutex<MemoryLogInner>,
 }
 
-#[derive(Default)]
 struct MemoryLogInner {
+    author: Author,
     /// In application order, which is a causal order.
     operations: Vec<Operation>,
-    clock: VersionVector,
+    /// A fake wall clock: one millisecond per local operation.
+    wall: u64,
 }
 
 impl MemoryLog {
-    pub fn new(device: impl Into<DeviceId>) -> Self {
+    pub fn new(device: DeviceId) -> Self {
         Self {
-            device: device.into(),
-            inner: Mutex::new(MemoryLogInner::default()),
+            inner: Mutex::new(MemoryLogInner {
+                author: Author::new(device),
+                operations: Vec::new(),
+                wall: 1_000,
+            }),
         }
     }
 
-    /// Create a local operation on top of everything this log has seen.
-    pub fn record(&self, kind: OperationKind) -> Operation {
+    /// A local user action. Returns what was appended: an `Observed` first
+    /// if this log received operations since its previous local one, then
+    /// the operation.
+    pub fn write(&self, kind: OperationKind) -> Result<Vec<Operation>, WriteError> {
         let mut inner = self.lock();
-        let sequence = inner
-            .clock
-            .by_device
-            .get(&self.device)
-            .copied()
-            .unwrap_or(0)
-            + 1;
-        let operation = Operation {
-            id: OpId::new(self.device.clone(), sequence),
-            basis: inner.clock.clone(),
-            kind,
-        };
-        inner.clock.observe(&operation.id);
-        inner.operations.push(operation.clone());
-        operation
+        inner.wall += 1;
+        let wall = Timestamp(inner.wall);
+        let written = inner.author.write(wall, kind)?;
+        inner.operations.extend(written.iter().cloned());
+        Ok(written)
     }
 
     /// All operations, in the order they were applied.
@@ -112,8 +107,8 @@ impl MemoryLog {
         self.lock().operations.clone()
     }
 
-    pub fn current_clock(&self) -> VersionVector {
-        self.lock().clock.clone()
+    pub fn current_clock(&self) -> Clock {
+        self.lock().author.applied().clone()
     }
 
     fn lock(&self) -> MutexGuard<'_, MemoryLogInner> {
@@ -124,17 +119,17 @@ impl MemoryLog {
 }
 
 impl OpLog for MemoryLog {
-    async fn clock(&self) -> Result<VersionVector, LogError> {
+    async fn clock(&self) -> Result<Clock, LogError> {
         Ok(self.current_clock())
     }
 
-    async fn missing_from(&self, known: &VersionVector, limit: usize) -> Result<Page, LogError> {
+    async fn missing_from(&self, known: &Clock, limit: usize) -> Result<Page, LogError> {
         let inner = self.lock();
         // A subsequence of a causal order is still a causal order.
         let mut missing = inner
             .operations
             .iter()
-            .filter(|operation| !known.contains(&operation.id));
+            .filter(|operation| !known.contains(operation.id));
         let operations: Vec<Operation> = missing.by_ref().take(limit).cloned().collect();
         Ok(Page {
             operations,
@@ -144,22 +139,22 @@ impl OpLog for MemoryLog {
 
     async fn append(&self, operations: Vec<Operation>) -> Result<(), LogError> {
         let mut inner = self.lock();
-        let mut staged = inner.clock.clone();
+        let mut staged = inner.author.applied().clone();
         for operation in &operations {
             match readiness(&staged, operation) {
-                Readiness::Ready => staged.observe(&operation.id),
+                Readiness::Ready => staged.observe(operation.id),
                 Readiness::Duplicate => {}
                 other => {
                     return Err(LogError(format!(
-                        "causality violation: {}:{} appended while {other:?}",
-                        operation.id.device_id.0, operation.id.sequence
+                        "causality violation: {} appended while {other:?}",
+                        operation.id
                     )));
                 }
             }
         }
         for operation in operations {
-            if !inner.clock.contains(&operation.id) {
-                inner.clock.observe(&operation.id);
+            if !inner.author.applied().contains(operation.id) {
+                inner.author.observe(&operation);
                 inner.operations.push(operation);
             }
         }

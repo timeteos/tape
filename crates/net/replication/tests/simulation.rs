@@ -6,7 +6,9 @@
 //!   failures (a causality violation would surface as a storage error, since
 //!   `MemoryLog` refuses out-of-order appends);
 //! - once the network heals and everyone syncs, every device holds exactly
-//!   the operations that were created, each once, in a causal order.
+//!   the operations that were created, each once, in a causal order (each
+//!   operation after its whole basis, checked independently of the
+//!   readiness rule the protocol uses).
 //!
 //! A failure prints its seed; rerun it alone with `SIM_SEED=<seed>`.
 
@@ -15,7 +17,7 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::{Node, tag};
-use tape_core::legacy::{OpId, VersionVector};
+use tape_core::ops::{Bases, Clock, OpId};
 use tape_network::sim::{SimConfig, SimNetwork, SimRng};
 use tape_replication::{ReplicationError, ReplicatorConfig, select_ready};
 
@@ -67,8 +69,11 @@ async fn simulate(seed: u64) {
         let b = (a + 1 + rng.below(DEVICES - 1)) % DEVICES;
         match rng.below(100) {
             0..45 => {
-                let op = nodes[a].log.record(tag(&format!("s{seed}-{step}")));
-                created.insert(op.id);
+                let written = nodes[a]
+                    .log
+                    .write(tag(&format!("s{seed}-{step}")))
+                    .expect("the fake clock never runs behind");
+                created.extend(written.iter().map(|op| op.id));
             }
             45..80 => {
                 let result = nodes[a].replicator.sync_with(&nodes[b].id).await;
@@ -115,11 +120,26 @@ async fn simulate(seed: u64) {
             "seed {seed}: {} has duplicates",
             node.id
         );
-        let replay = select_ready(&VersionVector::default(), operations);
+        let replay = select_ready(&Clock::new(), operations);
         assert_eq!(
             replay.stopped_at, None,
             "seed {seed}: {} order is not causal",
             node.id
         );
+        // Independently of the readiness rule: every operation comes after
+        // its whole basis (its author's latest Observed and previous
+        // operations).
+        let mut seen = Clock::new();
+        let mut bases = Bases::new();
+        for operation in node.log.operations() {
+            assert!(
+                seen.covers(&bases.basis(&operation)),
+                "seed {seed}: {} has {} before part of its basis",
+                node.id,
+                operation.id
+            );
+            seen.observe(operation.id);
+            bases.record(&operation);
+        }
     }
 }

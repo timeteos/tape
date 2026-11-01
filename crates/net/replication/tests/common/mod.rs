@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use tape_core::legacy::{OpId, OperationKind, Tag};
+use tape_core::ops::{DeviceId, OpId, Operation, OperationKind};
 use tape_network::PeerId;
 use tape_network::sim::{SimNetwork, SimNode};
 use tape_replication::{LibraryId, MemoryLog, Replicator, ReplicatorConfig};
@@ -31,7 +31,7 @@ impl Node {
 
     pub fn with(net: &SimNetwork, name: &str, library: &str, config: ReplicatorConfig) -> Self {
         let network = Arc::new(net.add_node(name));
-        let log = Arc::new(MemoryLog::new(name));
+        let log = Arc::new(MemoryLog::new(device(name)));
         let replicator = Arc::new(
             Replicator::new(LibraryId::from(library), log.clone(), network).with_config(config),
         );
@@ -48,20 +48,41 @@ impl Node {
         self.log.operations().into_iter().map(|op| op.id).collect()
     }
 
-    pub fn position(&self, id: &OpId) -> usize {
+    pub fn position(&self, id: OpId) -> usize {
         self.log
             .operations()
             .iter()
-            .position(|op| &op.id == id)
-            .unwrap_or_else(|| panic!("{} does not have {id:?}", self.id))
+            .position(|op| op.id == id)
+            .unwrap_or_else(|| panic!("{} does not have {id}", self.id))
     }
+
+    /// A local user action; returns the operation (not an `Observed` that
+    /// may precede it).
+    pub fn record(&self, kind: OperationKind) -> Operation {
+        record(&self.log, kind)
+    }
+}
+
+pub fn record(log: &MemoryLog, kind: OperationKind) -> Operation {
+    log.write(kind)
+        .expect("the fake clock never runs behind")
+        .pop()
+        .expect("write returns the operation")
+}
+
+/// A stable device id for a test node name.
+pub fn device(name: &str) -> DeviceId {
+    // FNV-1a.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    DeviceId(hash)
 }
 
 pub fn tag(name: &str) -> OperationKind {
     OperationKind::RegisterTag {
-        tag: Tag {
-            id: name.into(),
-            name: name.to_owned(),
-        },
+        name: name.to_owned(),
     }
 }

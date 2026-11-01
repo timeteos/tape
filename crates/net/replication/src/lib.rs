@@ -8,8 +8,10 @@
 //! # What the protocol guarantees
 //!
 //! - **Causal delivery:** an operation is appended only after its whole
-//!   causal past (its `basis`). Consequence: every log is prefix-closed per
-//!   author, so a clock is an exact description of a log's contents.
+//!   causal past (its basis: its author's previous operations and latest
+//!   `Observed`, see [`tape_core::ops`]). Consequence: every log is
+//!   prefix-closed per author, so a clock is an exact description of a log's
+//!   contents.
 //! - **No loss, no duplicates:** an operation appended anywhere eventually
 //!   reaches every device that keeps syncing with a connected set of peers,
 //!   and is appended once per device.
@@ -38,7 +40,7 @@ mod messages;
 mod oplog;
 mod replicator;
 
-pub use causal::{Readiness, Selection, basis_weight, causal_sort, readiness, select_ready};
+pub use causal::{Selection, select_ready};
 pub use messages::{LibraryId, PROTOCOL, RemoteError, Request, Response};
 pub use oplog::{LogError, MemoryLog, OpLog, Page};
 pub use replicator::{

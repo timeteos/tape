@@ -11,8 +11,9 @@ the adapter from the catalog (not written yet).
 ## Guarantees
 
 - **Causal delivery:** an operation is appended only after its whole causal
-  past (its `basis`), so every log has no gaps per author and a clock exactly
-  describes a log.
+  past (its basis: its author's previous operations and latest `Observed`,
+  see `docs/operations.md`), so every log has no gaps per author and a clock
+  exactly describes a log.
 - **No loss, no duplicates:** operations reach every device that keeps
   syncing with a connected set of peers, once each.
 - **Log convergence:** two devices that synced, with no new edits in
@@ -33,11 +34,11 @@ catalog's job (ADR 0001).
   - `start_server()` answers peers.
   - `handle(request)` is the server side without any network.
 - `OpLog`: `clock`, `missing_from(known, limit)`, `append(ops)`. `MemoryLog`
-  is the in-memory implementation; it refuses out-of-order appends.
-- Pure helpers:
-  - `readiness`, `select_ready`;
-  - `causal_sort`: sorts by the total of the `basis` counters, which storage
-    can index to serve operations in causal order.
+  is the in-memory implementation; it refuses out-of-order appends and
+  writes local operations through `tape_core::ops::Author`, so `Observed`
+  operations appear as on a real device.
+- `select_ready`: the causally ready prefix of a received page. The rule
+  itself is `tape_core::ops::readiness`.
 
 ## Messages
 
@@ -48,10 +49,13 @@ catalog's job (ADR 0001).
 | `Push { library, operations }` | `Pushed { clock, stopped_at }` |
 | anything malformed or for another library | `Error(RemoteError)` |
 
+Messages use the binary encoding of `tape_core::ops::wire`: a tag byte, then
+fixed-size fields, text as a `u16` length and UTF-8, operations as in the
+log.
+
 ## Tests
 
-- `src/causal.rs`: readiness rules; `causal_sort` on random shuffled
-  histories.
+- `src/causal.rs`, `src/messages.rs`: page selection, message round trips.
 - `tests/sync.rs`: scenarios:
   - both directions;
   - relayed removal;
@@ -64,12 +68,16 @@ catalog's job (ADR 0001).
   - malformed requests.
 - `tests/simulation.rs`: 300 seeds × 200 steps on 4 devices, with partitions,
   lost requests and responses, duplicated requests and concurrent syncs.
+  Each final log is checked to have every operation after its whole basis,
+  independently of the readiness rule.
   Rerun one seed with `SIM_SEED=<n> cargo test -p tape-replication --test simulation`.
 
 ## Next
 
-- the `OpLog` adapter over `tape-catalog`, with a `basis_weight` column so
-  `missing_from` is an indexed query;
+- the `OpLog` adapter over `tape-catalog`. Appending order is a causal
+  order, so `missing_from` is "operations with `sequence > known[device]`,
+  in appending order": an index on `(device, sequence)` and a local
+  appending counter are enough;
 - wiring into `tape-app`: when to sync (startup, after local edits, when a
   peer appears), with time injected;
 - a formal model of the exchange (Stateright or TLA+).

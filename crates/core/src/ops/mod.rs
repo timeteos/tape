@@ -19,7 +19,10 @@ mod operation;
 pub mod wire;
 
 pub use author::{Author, MAX_CLOCK_LEAD_MS, WriteError};
-pub use causal::{Bases, Readiness, causal_order, readiness};
+pub use causal::{Bases, Ordered, Readiness, causal_order, readiness};
 pub use clock::{Clock, Timestamp, Version};
 pub use ids::{BlobId, DeviceId, OpId, TagId, TrackId};
-pub use operation::{InvalidOperation, NewTrack, Operation, OperationKind, TrackField, TrackValue};
+pub use operation::{
+    InvalidOperation, MAX_DEVICES, MAX_TEXT_BYTES, NewTrack, Operation, OperationKind, TrackField,
+    TrackValue,
+};

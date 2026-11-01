@@ -7179,8 +7179,6 @@ dependencies = [
 name = "tape-replication"
 version = "0.1.0"
 dependencies = [
- "serde",
- "serde_json",
  "tape-core",
  "tape-network",
  "tokio",

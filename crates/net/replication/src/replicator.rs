@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::causal::select_ready;
-use crate::messages::{LibraryId, PROTOCOL, RemoteError, Request, Response, decode, encode};
+use crate::messages::{LibraryId, PROTOCOL, RemoteError, Request, Response};
 use crate::oplog::{LogError, OpLog};
 
 /// Upper bound on a page served to a peer, whatever it asks for.
@@ -119,11 +119,16 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
         let this = Arc::clone(self);
         tokio::spawn(async move {
             while let Some(request) = incoming.recv().await {
-                let response = match decode::<Request>(request.payload()) {
+                let response = match Request::decode(request.payload()) {
                     Ok(decoded) => this.handle(decoded).await,
-                    Err(error) => Response::Error(RemoteError::BadRequest(error)),
+                    Err(error) => Response::Error(RemoteError::BadRequest(error.to_string())),
                 };
-                request.respond(encode(&response));
+                let bytes = response.encode().unwrap_or_else(|error| {
+                    Response::Error(RemoteError::Storage(error.to_string()))
+                        .encode()
+                        .expect("a short error always encodes")
+                });
+                request.respond(bytes);
             }
         })
     }
@@ -205,8 +210,7 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
             let selection = select_ready(&known, operations);
             if let Some(id) = selection.stopped_at {
                 return Err(ReplicationError::Protocol(format!(
-                    "peer sent {}:{} before its dependencies",
-                    id.device_id.0, id.sequence
+                    "peer sent {id} before its dependencies"
                 )));
             }
             report.pulled += selection.ready.len();
@@ -235,10 +239,7 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
                 return Err(unexpected("Pushed"));
             };
             if let Some(id) = stopped_at {
-                return Err(ReplicationError::Protocol(format!(
-                    "peer refused {}:{}",
-                    id.device_id.0, id.sequence
-                )));
+                return Err(ReplicationError::Protocol(format!("peer refused {id}")));
             }
             let before = peer_clock.clone();
             peer_clock.merge(&clock);
@@ -277,11 +278,13 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
     }
 
     async fn call(&self, peer: &PeerId, request: Request) -> Result<Response, ReplicationError> {
-        let bytes = self
-            .network
-            .request(peer, PROTOCOL, encode(&request))
-            .await?;
-        match decode::<Response>(&bytes).map_err(ReplicationError::Protocol)? {
+        let payload = request
+            .encode()
+            .map_err(|error| ReplicationError::Log(LogError(error.to_string())))?;
+        let bytes = self.network.request(peer, PROTOCOL, payload).await?;
+        match Response::decode(&bytes)
+            .map_err(|error| ReplicationError::Protocol(error.to_string()))?
+        {
             Response::Error(error) => Err(ReplicationError::Remote(error)),
             response => Ok(response),
         }

@@ -4,8 +4,8 @@ mod common;
 
 use std::collections::{BTreeSet, HashSet};
 
-use common::{Node, tag};
-use tape_core::legacy::{OpId, OperationKind, VersionVector};
+use common::{Node, device, record, tag};
+use tape_core::ops::{Clock, OpId, OperationKind, TagId, TrackId};
 use tape_network::sim::{SimConfig, SimNetwork};
 use tape_replication::{
     LibraryId, MemoryLog, RemoteError, ReplicationError, ReplicatorConfig, Request, Response,
@@ -17,9 +17,9 @@ async fn two_devices_exchange_operations_in_both_directions() {
     let net = SimNetwork::new(1, SimConfig::RELIABLE);
     let a = Node::new(&net, "a");
     let b = Node::new(&net, "b");
-    a.log.record(tag("jazz"));
-    a.log.record(tag("rock"));
-    b.log.record(tag("folk"));
+    a.record(tag("jazz"));
+    a.record(tag("rock"));
+    b.record(tag("folk"));
 
     let report = a.replicator.sync_with(&b.id).await.unwrap();
 
@@ -42,22 +42,24 @@ async fn a_relayed_removal_arrives_after_the_addition_it_cancels() {
     let alpha = Node::new(&net, "alpha");
     let beta = Node::new(&net, "beta");
 
-    zeta.log.record(tag("g"));
-    let add = zeta.log.record(OperationKind::AddTagToTrack {
-        track_id: "t1".into(),
-        tag_id: "g".into(),
-    });
+    let tag_id = TagId(zeta.record(tag("g")).id);
+    // The log does not check targets; any track id will do.
+    let track = TrackId(OpId::new(device("zeta"), 99));
+    let add = zeta.record(OperationKind::AddTagToTrack { track, tag: tag_id });
     alpha.replicator.sync_with(&zeta.id).await.unwrap();
-    let remove = alpha.log.record(OperationKind::RemoveTagFromTrack {
-        track_id: "t1".into(),
-        tag_id: "g".into(),
-        removed_adds: BTreeSet::from([add.id.clone()]),
-    });
+    let remove = alpha.record(OperationKind::RemoveTagFromTrack { track, tag: tag_id });
 
     beta.replicator.sync_with(&alpha.id).await.unwrap();
 
     assert_eq!(beta.ids(), alpha.ids());
-    assert!(beta.position(&add.id) < beta.position(&remove.id));
+    assert!(beta.position(add.id) < beta.position(remove.id));
+    // Alpha wrote an Observed before the removal, so beta knows the removal
+    // was written after seeing the addition.
+    let observed = beta.position(remove.id) - 1;
+    assert!(matches!(
+        beta.log.operations()[observed].kind,
+        OperationKind::Observed { .. }
+    ));
 }
 
 #[tokio::test]
@@ -67,10 +69,10 @@ async fn large_histories_travel_in_pages() {
     let a = Node::with(&net, "a", "library", small_pages);
     let b = Node::with(&net, "b", "library", small_pages);
     for i in 0..10 {
-        a.log.record(tag(&format!("a{i}")));
+        a.record(tag(&format!("a{i}")));
     }
     for i in 0..7 {
-        b.log.record(tag(&format!("b{i}")));
+        b.record(tag(&format!("b{i}")));
     }
 
     let report = b.replicator.sync_with(&a.id).await.unwrap();
@@ -84,7 +86,7 @@ async fn a_peer_serving_another_library_is_rejected() {
     let net = SimNetwork::new(1, SimConfig::RELIABLE);
     let a = Node::with(&net, "a", "jazz", ReplicatorConfig::default());
     let b = Node::with(&net, "b", "work", ReplicatorConfig::default());
-    a.log.record(tag("x"));
+    a.record(tag("x"));
 
     let error = a.replicator.sync_with(&b.id).await.unwrap_err();
 
@@ -109,13 +111,13 @@ async fn duplicated_requests_do_not_duplicate_operations() {
     let a = Node::with(&net, "a", "library", ReplicatorConfig { page_size: 2 });
     let b = Node::new(&net, "b");
     for i in 0..5 {
-        a.log.record(tag(&format!("a{i}")));
+        a.record(tag(&format!("a{i}")));
     }
 
     a.replicator.sync_with(&b.id).await.unwrap();
 
     let ops = b.log.operations();
-    let unique: HashSet<_> = ops.iter().map(|op| op.id.clone()).collect();
+    let unique: HashSet<_> = ops.iter().map(|op| op.id).collect();
     assert_eq!(ops.len(), 5);
     assert_eq!(unique.len(), 5);
 }
@@ -128,19 +130,19 @@ async fn concurrent_syncs_into_the_same_device_are_safe() {
     let b = Node::with(&net, "b", "library", pages);
     let c = Node::with(&net, "c", "library", pages);
     for i in 0..6 {
-        a.log.record(tag(&format!("a{i}")));
-        c.log.record(tag(&format!("c{i}")));
+        a.record(tag(&format!("a{i}")));
+        c.record(tag(&format!("c{i}")));
     }
     // c already knows some of a's operations, so both push overlapping sets.
     c.replicator.sync_with(&a.id).await.unwrap();
-    a.log.record(tag("late"));
+    a.record(tag("late"));
 
     let (first, second) =
         tokio::join!(a.replicator.sync_with(&b.id), c.replicator.sync_with(&b.id));
     first.unwrap();
     second.unwrap();
 
-    let expected: BTreeSet<OpId> = a.ids().union(&c.ids()).cloned().collect();
+    let expected: BTreeSet<OpId> = a.ids().union(&c.ids()).copied().collect();
     assert_eq!(b.ids(), expected);
     assert_eq!(b.log.operations().len(), expected.len());
 }
@@ -153,8 +155,8 @@ async fn sync_all_reports_each_reachable_peer() {
     let c = Node::new(&net, "c");
     let _lonely = Node::new(&net, "d");
     net.partition(&a.id, &"d".into());
-    b.log.record(tag("b"));
-    c.log.record(tag("c"));
+    b.record(tag("b"));
+    c.record(tag("c"));
 
     let mut events = a.replicator.sync_all();
     let mut seen = Vec::new();
@@ -179,10 +181,10 @@ async fn sync_all_reports_each_reachable_peer() {
 async fn a_push_stops_at_the_first_operation_whose_dependencies_are_missing() {
     let net = SimNetwork::new(1, SimConfig::RELIABLE);
     let b = Node::new(&net, "b");
-    let author = MemoryLog::new("a");
-    let first = author.record(tag("one"));
-    let second = author.record(tag("two"));
-    let third = author.record(tag("three"));
+    let author = MemoryLog::new(device("a"));
+    let first = record(&author, tag("one"));
+    let second = record(&author, tag("two"));
+    let third = record(&author, tag("three"));
 
     let response = b
         .replicator
@@ -192,8 +194,8 @@ async fn a_push_stops_at_the_first_operation_whose_dependencies_are_missing() {
         })
         .await;
 
-    let mut expected_clock = VersionVector::default();
-    expected_clock.observe(&first.id);
+    let mut expected_clock = Clock::new();
+    expected_clock.observe(first.id);
     assert_eq!(
         response,
         Response::Pushed {
@@ -216,7 +218,7 @@ async fn garbage_from_a_peer_is_answered_with_an_error() {
         .request(&"b".into(), tape_replication::PROTOCOL, b"{oops".to_vec())
         .await
         .unwrap();
-    let response: Response = serde_json::from_slice(&bytes).unwrap();
+    let response = Response::decode(&bytes).unwrap();
     assert!(matches!(
         response,
         Response::Error(RemoteError::BadRequest(_))
