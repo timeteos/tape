@@ -53,15 +53,6 @@ pub(crate) async fn apply(
         OperationKind::ClearTrackField { track, field } => {
             clear_field(connection, *track, *field, &version).await
         }
-        OperationKind::SetCoverArt { track, blob, size } => {
-            connection
-                .execute(
-                    "UPDATE tracks SET cover_blob_id = ?1, cover_size = ?2, cover_v = ?3 WHERE id = ?4 AND cover_v < ?3",
-                    params![blob_key(*blob), *size as i64, version, track_key(*track)],
-                )
-                .await?;
-            derived::refresh_track(connection, *track, None).await
-        }
         OperationKind::DeleteTrack { track } => delete_track(connection, *track).await,
         OperationKind::RecordListen { track, count } => {
             connection
@@ -143,15 +134,17 @@ async fn register_track(
     derived::refresh_track(connection, id, None).await
 }
 
-fn field_column(field: TrackField) -> &'static str {
+/// The columns a field is stored in, and its version column.
+fn field_columns(field: TrackField) -> (&'static [&'static str], &'static str) {
     match field {
-        TrackField::Title => "title",
-        TrackField::Artist => "artist",
-        TrackField::Album => "album",
-        TrackField::AlbumArtist => "album_artist",
-        TrackField::TrackNumber => "track_number",
-        TrackField::DiscNumber => "disc_number",
-        TrackField::Year => "year",
+        TrackField::Title => (&["title"], "title_v"),
+        TrackField::Artist => (&["artist"], "artist_v"),
+        TrackField::Album => (&["album"], "album_v"),
+        TrackField::AlbumArtist => (&["album_artist"], "album_artist_v"),
+        TrackField::TrackNumber => (&["track_number"], "track_number_v"),
+        TrackField::DiscNumber => (&["disc_number"], "disc_number_v"),
+        TrackField::Year => (&["year"], "year_v"),
+        TrackField::Cover => (&["cover_blob_id", "cover_size"], "cover_v"),
     }
 }
 
@@ -161,17 +154,20 @@ async fn set_field(
     value: &TrackValue,
     version: &[u8],
 ) -> Result<(), CatalogError> {
-    let column = field_column(value.field());
-    let sql_value = match value {
+    let values = match value {
         TrackValue::Title(text)
         | TrackValue::Artist(text)
         | TrackValue::Album(text)
-        | TrackValue::AlbumArtist(text) => libsql::Value::Text(text.clone()),
+        | TrackValue::AlbumArtist(text) => vec![libsql::Value::Text(text.clone())],
         TrackValue::TrackNumber(number)
         | TrackValue::DiscNumber(number)
-        | TrackValue::Year(number) => libsql::Value::Integer(i64::from(*number)),
+        | TrackValue::Year(number) => vec![libsql::Value::Integer(i64::from(*number))],
+        TrackValue::Cover { blob, size } => vec![
+            libsql::Value::Text(blob_key(*blob)),
+            libsql::Value::Integer(*size as i64),
+        ],
     };
-    write_field(connection, track, column, sql_value, version).await
+    write_field(connection, track, value.field(), values, version).await
 }
 
 async fn clear_field(
@@ -183,36 +179,38 @@ async fn clear_field(
     if !field.is_clearable() {
         return Ok(());
     }
-    write_field(
-        connection,
-        track,
-        field_column(field),
-        libsql::Value::Null,
-        version,
-    )
-    .await
+    let (columns, _) = field_columns(field);
+    let nulls = vec![libsql::Value::Null; columns.len()];
+    write_field(connection, track, field, nulls, version).await
 }
 
+/// Last writer wins: the new values are written only if `version` is
+/// higher than the field's.
 async fn write_field(
     connection: &Connection,
     track: TrackId,
-    column: &str,
-    value: libsql::Value,
+    field: TrackField,
+    values: Vec<libsql::Value>,
     version: &[u8],
 ) -> Result<(), CatalogError> {
+    let (columns, version_column) = field_columns(field);
+    debug_assert_eq!(columns.len(), values.len());
     let before = derived::grouping(connection, track).await?;
+    let assignments: String = columns
+        .iter()
+        .enumerate()
+        .map(|(i, column)| format!("{column} = ?{}, ", i + 3))
+        .collect();
     let sql = format!(
-        "UPDATE tracks SET {column} = ?1, {column}_v = ?2 WHERE id = ?3 AND {column}_v < ?2"
+        "UPDATE tracks SET {assignments}{version_column} = ?1 WHERE id = ?2 AND {version_column} < ?1"
     );
+    let mut parameters = vec![
+        libsql::Value::Blob(version.to_vec()),
+        libsql::Value::Text(track_key(track)),
+    ];
+    parameters.extend(values);
     connection
-        .execute(
-            &sql,
-            libsql::params_from_iter([
-                value,
-                libsql::Value::Blob(version.to_vec()),
-                libsql::Value::Text(track_key(track)),
-            ]),
-        )
+        .execute(&sql, libsql::params_from_iter(parameters))
         .await?;
     derived::refresh_track(connection, track, before).await
 }

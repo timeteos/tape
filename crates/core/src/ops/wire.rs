@@ -89,15 +89,14 @@ mod kind {
     pub const REGISTER_TRACK: u8 = 1;
     pub const SET_TRACK_FIELD: u8 = 2;
     pub const CLEAR_TRACK_FIELD: u8 = 3;
-    pub const SET_COVER_ART: u8 = 4;
-    pub const DELETE_TRACK: u8 = 5;
-    pub const RECORD_LISTEN: u8 = 6;
-    pub const RECORD_LISTENING_TIME: u8 = 7;
-    pub const REGISTER_TAG: u8 = 8;
-    pub const RENAME_TAG: u8 = 9;
-    pub const DELETE_TAG: u8 = 10;
-    pub const ADD_TAG_TO_TRACK: u8 = 11;
-    pub const REMOVE_TAG_FROM_TRACK: u8 = 12;
+    pub const DELETE_TRACK: u8 = 4;
+    pub const RECORD_LISTEN: u8 = 5;
+    pub const RECORD_LISTENING_TIME: u8 = 6;
+    pub const REGISTER_TAG: u8 = 7;
+    pub const RENAME_TAG: u8 = 8;
+    pub const DELETE_TAG: u8 = 9;
+    pub const ADD_TAG_TO_TRACK: u8 = 10;
+    pub const REMOVE_TAG_FROM_TRACK: u8 = 11;
 }
 
 /// The byte that identifies an operation's kind in its encoding (the last
@@ -108,7 +107,6 @@ pub fn kind_code(kind: &OperationKind) -> u8 {
         OperationKind::RegisterTrack(_) => kind::REGISTER_TRACK,
         OperationKind::SetTrackField { .. } => kind::SET_TRACK_FIELD,
         OperationKind::ClearTrackField { .. } => kind::CLEAR_TRACK_FIELD,
-        OperationKind::SetCoverArt { .. } => kind::SET_COVER_ART,
         OperationKind::DeleteTrack { .. } => kind::DELETE_TRACK,
         OperationKind::RecordListen { .. } => kind::RECORD_LISTEN,
         OperationKind::RecordListeningTime { .. } => kind::RECORD_LISTENING_TIME,
@@ -132,6 +130,7 @@ fn field_tag(field: TrackField) -> u8 {
         TrackField::TrackNumber => 4,
         TrackField::DiscNumber => 5,
         TrackField::Year => 6,
+        TrackField::Cover => 7,
     }
 }
 
@@ -253,18 +252,16 @@ impl Encoder {
                     TrackValue::TrackNumber(number)
                     | TrackValue::DiscNumber(number)
                     | TrackValue::Year(number) => self.u32(*number),
+                    TrackValue::Cover { blob, size } => {
+                        self.bytes.extend_from_slice(&blob.0);
+                        self.u64(*size);
+                    }
                 }
             }
             OperationKind::ClearTrackField { track, field } => {
                 self.u8(kind::CLEAR_TRACK_FIELD);
                 self.op_id(track.0);
                 self.u8(field_tag(*field));
-            }
-            OperationKind::SetCoverArt { track, blob, size } => {
-                self.u8(kind::SET_COVER_ART);
-                self.op_id(track.0);
-                self.bytes.extend_from_slice(&blob.0);
-                self.u64(*size);
             }
             OperationKind::DeleteTrack { track } => {
                 self.u8(kind::DELETE_TRACK);
@@ -463,17 +460,16 @@ impl<'a> Decoder<'a> {
                     TrackField::TrackNumber => TrackValue::TrackNumber(self.u32()?),
                     TrackField::DiscNumber => TrackValue::DiscNumber(self.u32()?),
                     TrackField::Year => TrackValue::Year(self.u32()?),
+                    TrackField::Cover => TrackValue::Cover {
+                        blob: self.blob()?,
+                        size: self.u64()?,
+                    },
                 };
                 OperationKind::SetTrackField { track, value }
             }
             kind::CLEAR_TRACK_FIELD => OperationKind::ClearTrackField {
                 track: self.track()?,
                 field: field_from_tag(self.u8()?)?,
-            },
-            kind::SET_COVER_ART => OperationKind::SetCoverArt {
-                track: self.track()?,
-                blob: self.blob()?,
-                size: self.u64()?,
             },
             kind::DELETE_TRACK => OperationKind::DeleteTrack {
                 track: self.track()?,
@@ -566,10 +562,16 @@ mod tests {
                 track: TRACK,
                 field: TrackField::Album,
             },
-            OperationKind::SetCoverArt {
+            OperationKind::SetTrackField {
                 track: TRACK,
-                blob: BlobId([1; 32]),
-                size: 4096,
+                value: TrackValue::Cover {
+                    blob: BlobId([1; 32]),
+                    size: 4096,
+                },
+            },
+            OperationKind::ClearTrackField {
+                track: TRACK,
+                field: TrackField::Cover,
             },
             OperationKind::DeleteTrack { track: TRACK },
             OperationKind::RecordListen {

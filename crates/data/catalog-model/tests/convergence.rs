@@ -62,7 +62,6 @@ fn every_device_converges_on_random_histories() {
         "RegisterTrack",
         "SetTrackField",
         "ClearTrackField",
-        "SetCoverArt",
         "DeleteTrack",
         "RecordListen",
         "RecordListeningTime",

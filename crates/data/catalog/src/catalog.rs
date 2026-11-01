@@ -295,10 +295,12 @@ impl Catalog {
     ) -> Result<(), CatalogError> {
         let mut kinds = Vec::with_capacity(covers.len());
         for (track, blob, size) in covers {
-            kinds.push(OperationKind::SetCoverArt {
+            kinds.push(OperationKind::SetTrackField {
                 track: track_op_id(&track)?,
-                blob: blob_op_id(&blob)?,
-                size,
+                value: TrackValue::Cover {
+                    blob: blob_op_id(&blob)?,
+                    size,
+                },
             });
         }
         self.write(kinds).await.map(drop)
@@ -710,7 +712,6 @@ async fn check_live_targets(
     let (track, tag) = match &operation.kind {
         OperationKind::SetTrackField { track, .. }
         | OperationKind::ClearTrackField { track, .. }
-        | OperationKind::SetCoverArt { track, .. }
         | OperationKind::DeleteTrack { track }
         | OperationKind::RecordListen { track, .. }
         | OperationKind::RecordListeningTime { track, .. } => (Some(*track), None),

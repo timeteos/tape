@@ -157,26 +157,22 @@ title, artist, album, album artist, track and disc number, year.
   track) gives two different tracks pointing to the same blob. A re-imported
   track starts with no tags and no listens.
 
-### `SetTrackField` / `ClearTrackField`: the user edited a track
+### `SetTrackField` / `ClearTrackField`: a field of a track changed
 
-Fields: track id, which field (`u8`), and for `SetTrackField` the new value
-(a `String` for title, artist, album, album artist; an integer for numbers
-and year). One operation per field, since each field has its own version.
-`ClearTrackField` empties a field; title and artist cannot be cleared.
+Fields: track id, which field (`u8`), and for `SetTrackField` the new value:
+a `String` for title, artist, album, album artist; an integer for numbers
+and year; a blob id and size for the cover art. One operation per field,
+since each field has its own version. `ClearTrackField` empties a field;
+title and artist cannot be cleared.
 
 - `UPDATE tracks SET field = ?, field_version = ? WHERE id = ? AND ? > field_version`
-  (`NULL` for a clear).
+  (`NULL` for a clear). The cover is stored in two columns (`cover_blob_id`,
+  `cover_size`) under one version, `cover_version`.
+- The user edits fields; the import sets the cover when it finds artwork in
+  the file. The image itself is a blob, stored and fetched like audio files.
 - Editing an album (renaming it, setting "Various Artists" as album artist to
   group a compilation) is one operation per track of the album.
 - Ignored if the track was deleted.
-
-### `SetCoverArt`: a track got its cover art
-
-Emitted by the import when it finds artwork in the file, or when the user picks
-an image. Fields: track id, blob id and size of the image.
-
-- Same rule as a field edit, on `cover_blob_id`, `cover_size`, `cover_version`.
-  The image itself is a blob, stored and fetched like audio files.
 
 ### `DeleteTrack`: the user deleted a track
 

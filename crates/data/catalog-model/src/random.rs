@@ -65,7 +65,6 @@ pub fn kind_name(kind: &OperationKind) -> &'static str {
         OperationKind::RegisterTrack(_) => "RegisterTrack",
         OperationKind::SetTrackField { .. } => "SetTrackField",
         OperationKind::ClearTrackField { .. } => "ClearTrackField",
-        OperationKind::SetCoverArt { .. } => "SetCoverArt",
         OperationKind::DeleteTrack { .. } => "DeleteTrack",
         OperationKind::RecordListen { .. } => "RecordListen",
         OperationKind::RecordListeningTime { .. } => "RecordListeningTime",
@@ -130,12 +129,15 @@ impl Sim {
                     TrackField::TrackNumber,
                     TrackField::DiscNumber,
                     TrackField::Year,
+                    TrackField::Cover,
                 ])?,
             },
-            36..=39 => OperationKind::SetCoverArt {
+            36..=39 => OperationKind::SetTrackField {
                 track: *rng.pick(&tracks)?,
-                blob: BlobId([100 + rng.below(3) as u8; 32]),
-                size: 500,
+                value: TrackValue::Cover {
+                    blob: BlobId([100 + rng.below(3) as u8; 32]),
+                    size: 500,
+                },
             },
             40..=42 => OperationKind::DeleteTrack {
                 track: *rng.pick(&tracks)?,

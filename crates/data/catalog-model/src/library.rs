@@ -163,7 +163,6 @@ impl Library {
             | OperationKind::RegisterTag { .. } => {}
             OperationKind::SetTrackField { track, .. }
             | OperationKind::ClearTrackField { track, .. }
-            | OperationKind::SetCoverArt { track, .. }
             | OperationKind::DeleteTrack { track }
             | OperationKind::RecordListen { track, .. }
             | OperationKind::RecordListeningTime { track, .. } => {
@@ -213,11 +212,6 @@ impl Library {
             OperationKind::ClearTrackField { track, field } => {
                 if let Some(track) = self.tracks.get_mut(track) {
                     clear_field(track, *field, version);
-                }
-            }
-            OperationKind::SetCoverArt { track, blob, size } => {
-                if let Some(track) = self.tracks.get_mut(track) {
-                    track.cover.set(Some((*blob, *size)), version);
                 }
             }
             OperationKind::DeleteTrack { track } => {
@@ -281,6 +275,7 @@ fn set_field(track: &mut TrackState, value: &TrackValue, version: Version) {
         TrackValue::TrackNumber(number) => track.track_number.set(Some(*number), version),
         TrackValue::DiscNumber(number) => track.disc_number.set(Some(*number), version),
         TrackValue::Year(number) => track.year.set(Some(*number), version),
+        TrackValue::Cover { blob, size } => track.cover.set(Some((*blob, *size)), version),
     }
 }
 
@@ -293,5 +288,6 @@ fn clear_field(track: &mut TrackState, field: TrackField, version: Version) {
         TrackField::TrackNumber => track.track_number.set(None, version),
         TrackField::DiscNumber => track.disc_number.set(None, version),
         TrackField::Year => track.year.set(None, version),
+        TrackField::Cover => track.cover.set(None, version),
     }
 }

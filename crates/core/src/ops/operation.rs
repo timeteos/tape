@@ -63,8 +63,7 @@ impl Operation {
                     return Err(InvalidOperation::EmptyRequiredText);
                 }
             }
-            OperationKind::SetCoverArt { .. }
-            | OperationKind::DeleteTrack { .. }
+            OperationKind::DeleteTrack { .. }
             | OperationKind::RecordListen { .. }
             | OperationKind::RecordListeningTime { .. }
             | OperationKind::DeleteTag { .. }
@@ -121,7 +120,7 @@ pub enum OperationKind {
     },
     /// A track was imported. The track id is this operation's id.
     RegisterTrack(NewTrack),
-    /// The user edited one field of a track.
+    /// The user (or the import, for the cover) set one field of a track.
     SetTrackField {
         track: TrackId,
         value: TrackValue,
@@ -130,11 +129,6 @@ pub enum OperationKind {
     ClearTrackField {
         track: TrackId,
         field: TrackField,
-    },
-    SetCoverArt {
-        track: TrackId,
-        blob: BlobId,
-        size: u64,
     },
     DeleteTrack {
         track: TrackId,
@@ -195,10 +189,12 @@ pub enum TrackField {
     TrackNumber,
     DiscNumber,
     Year,
+    /// The cover art: an image blob and its size, one version for both.
+    Cover,
 }
 
 impl TrackField {
-    pub const ALL: [TrackField; 7] = [
+    pub const ALL: [TrackField; 8] = [
         TrackField::Title,
         TrackField::Artist,
         TrackField::Album,
@@ -206,6 +202,7 @@ impl TrackField {
         TrackField::TrackNumber,
         TrackField::DiscNumber,
         TrackField::Year,
+        TrackField::Cover,
     ];
 
     /// Title and artist cannot be empty.
@@ -224,6 +221,7 @@ pub enum TrackValue {
     TrackNumber(u32),
     DiscNumber(u32),
     Year(u32),
+    Cover { blob: BlobId, size: u64 },
 }
 
 impl TrackValue {
@@ -236,6 +234,7 @@ impl TrackValue {
             TrackValue::TrackNumber(_) => TrackField::TrackNumber,
             TrackValue::DiscNumber(_) => TrackField::DiscNumber,
             TrackValue::Year(_) => TrackField::Year,
+            TrackValue::Cover { .. } => TrackField::Cover,
         }
     }
 }
