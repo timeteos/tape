@@ -7122,6 +7122,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tape-catalog-model"
+version = "0.1.0"
+dependencies = [
+ "tape-core",
+]
+
+[[package]]
 name = "tape-core"
 version = "0.1.0"
 dependencies = [

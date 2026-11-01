@@ -129,7 +129,8 @@ tags            id, name, name_version,
 deleted_tags    id                                    tombstones
 track_tag_adds  track_id, tag_id, device, last_add     one row per device that tagged it
 observed        author, device, sequence              each author's latest Observed clock
-albums          computed from tracks (album, album_artist), local ids
+albums          computed from tracks (album, album_artist), local ids;
+                year = the earliest year among its tracks
 artists         computed from tracks (artist, album_artist), local ids
 ```
 
@@ -204,6 +205,9 @@ Fields: name. The tag id is this operation's id.
   This is recomputed whenever a tag is created, renamed or deleted, so it
   does not depend on arrival order. The app prevents duplicates on one
   device; this only happens when two devices create "jazz" offline.
+- The suffix is only displayed: a tag the user really named "jazz - 1" can
+  show the same text as a numbered "jazz". The app should refuse a name that
+  equals an existing display name.
 
 ### `RenameTag`: the user renamed a tag
 
@@ -273,7 +277,7 @@ The current code predates these rules:
 | No paths | `RegisterTrack.source` and `tracks.file_path` | A local path is replicated to other devices |
 | One operation per field, clearable | `UpdateTrackMetadata { title: Option<String> }` only | No way to edit other fields or to empty one |
 
-The in-memory model (`tape_core::CatalogState`) has the same gaps (it even
-resets a track's tags, listens and cover on a second registration) and must
-be fixed first, since it is the reference the SQL is tested against. It also
-has to move out of the shipped code (ADR 0001, consequence 3).
+The operation types of this document are in `tape_core::ops`; the catalog
+still uses the previous ones (`tape_core::legacy`) until its projection is
+rewritten. The reference model, `crates/data/catalog-model`, implements this
+document and is what the rewritten SQL will be tested against.

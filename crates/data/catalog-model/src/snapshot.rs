@@ -1,0 +1,146 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use tape_core::ops::{BlobId, TagId, TrackId};
+
+use crate::library::Library;
+
+/// The replicated content of a library, as views would show it. Two devices
+/// that applied the same operations must produce equal snapshots.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Snapshot {
+    pub tracks: BTreeMap<TrackId, TrackView>,
+    pub tags: BTreeMap<TagId, TagView>,
+    pub albums: BTreeSet<AlbumView>,
+    pub artists: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackView {
+    pub blob: BlobId,
+    pub size: u64,
+    pub duration_seconds: Option<u32>,
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
+    pub year: Option<u32>,
+    pub cover: Option<(BlobId, u64)>,
+    pub listen_count: u64,
+    pub listening_seconds: u64,
+    pub tags: BTreeSet<TagId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagView {
+    pub name: String,
+    /// `name`, or `name - k` when `k` live tags with the same name have a
+    /// lower name version.
+    pub display_name: String,
+}
+
+/// Albums are not replicated: they group tracks by album title and album
+/// artist (the track artist when there is none).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AlbumView {
+    pub artist: String,
+    pub title: String,
+    /// The earliest year among its tracks.
+    pub year: Option<u32>,
+    pub tracks: usize,
+}
+
+pub(crate) fn build(library: &Library) -> Snapshot {
+    let mut tracks: BTreeMap<TrackId, TrackView> = library
+        .tracks
+        .iter()
+        .map(|(id, track)| {
+            let view = TrackView {
+                blob: track.blob,
+                size: track.size,
+                duration_seconds: track.duration_seconds,
+                title: track.title.value.clone(),
+                artist: track.artist.value.clone(),
+                album: track.album.value.clone(),
+                album_artist: track.album_artist.value.clone(),
+                track_number: track.track_number.value,
+                disc_number: track.disc_number.value,
+                year: track.year.value,
+                cover: track.cover.value,
+                listen_count: track.listen_count,
+                listening_seconds: track.listening_seconds,
+                tags: BTreeSet::new(),
+            };
+            (*id, view)
+        })
+        .collect();
+    for (track, tag) in library.tag_adds.keys() {
+        if let Some(view) = tracks.get_mut(track) {
+            view.tags.insert(*tag);
+        }
+    }
+
+    let mut by_name: BTreeMap<&str, Vec<(tape_core::ops::Version, TagId)>> = BTreeMap::new();
+    for (id, tag) in &library.tags {
+        by_name
+            .entry(tag.name.value.as_str())
+            .or_default()
+            .push((tag.name.version, *id));
+    }
+    let mut tags = BTreeMap::new();
+    for (name, mut same_name) in by_name {
+        same_name.sort();
+        for (rank, (_, id)) in same_name.into_iter().enumerate() {
+            let display_name = if rank == 0 {
+                name.to_owned()
+            } else {
+                format!("{name} - {rank}")
+            };
+            tags.insert(
+                id,
+                TagView {
+                    name: name.to_owned(),
+                    display_name,
+                },
+            );
+        }
+    }
+
+    let mut albums: BTreeMap<(String, String), (Option<u32>, usize)> = BTreeMap::new();
+    let mut artists = BTreeSet::new();
+    for track in tracks.values() {
+        artists.insert(track.artist.clone());
+        if let Some(album_artist) = &track.album_artist {
+            artists.insert(album_artist.clone());
+        }
+        if let Some(title) = &track.album {
+            let artist = track
+                .album_artist
+                .clone()
+                .unwrap_or_else(|| track.artist.clone());
+            let entry = albums.entry((artist, title.clone())).or_insert((None, 0));
+            entry.0 = match (entry.0, track.year) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            entry.1 += 1;
+        }
+    }
+    let albums = albums
+        .into_iter()
+        .map(|((artist, title), (year, tracks))| AlbumView {
+            artist,
+            title,
+            year,
+            tracks,
+        })
+        .collect();
+
+    Snapshot {
+        tracks,
+        tags,
+        albums,
+        artists,
+    }
+}

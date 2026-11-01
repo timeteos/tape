@@ -36,11 +36,12 @@ apps/
   desktop/              tape (GPUI binary)
   mobile/               Expo app
 crates/
-  core/                 tape-core          ids, Operation, VersionVector, reference merge model
+  core/                 tape-core          ids, operations, clocks, wire encoding
   app/                  tape-app           commands -> views, wires the crates together
   mobile-bridge/        tape-mobile-bridge FFI for the mobile app
   data/
     catalog/            tape-catalog       per-library SQLite: operation log + read model (0001)
+    catalog-model/      tape-catalog-model reference merge model, test-only (0001)
   media/
     import/             tape-import        scanning + metadata extraction
     playback/           tape-playback      audio engine

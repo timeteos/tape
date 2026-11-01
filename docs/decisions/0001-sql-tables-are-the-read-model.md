@@ -116,7 +116,7 @@ and it is a cheap test: *rebuild == incremental*.
 The merge rules above are hard to check by reading SQL, and a bug in them is
 silent: two devices just show different libraries and nobody notices. So the
 same rules are written a second time, as a small in-memory model made of maps
-and sets (`tape_core::CatalogState`), where they are short and easy to read.
+and sets (the `tape-catalog-model` crate), where they are short and easy to read.
 
 Tests then compare the two: generate random histories of operations
 (several devices, concurrent edits, random delivery orders), apply each
@@ -129,8 +129,8 @@ SQL.
 
 Code that only runs in tests is not compiled into the shipped app: it lives
 behind `#[cfg(test)]`, or in a crate that only appears in
-`[dev-dependencies]`. The model is in `tape-core` today, which the app
-depends on, so it currently ships; it has to move.
+`[dev-dependencies]`. `tape-catalog-model` is such a crate: nothing but
+tests depends on it.
 
 ### 4. Library tables never mention files
 
