@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use tape_catalog::{BlobCacheEntry, BlobCacheStatus, Catalog, CatalogConfig};
-use tape_core::legacy::TrackRegistration;
-use tape_core::{BlobId, DeviceId, NodeId, TrackId};
+use tape_core::ops::{DeviceId, NewTrack};
+use tape_core::{BlobId, TrackId};
 use tape_import::{ImportPlan, ImportScanProgress};
 
 use crate::library_storage::{ArtworkImageFormat, LibraryStorageService};
@@ -47,16 +47,9 @@ impl Library {
         device_name: impl Into<String>,
         storage: Arc<dyn LibraryStorageService>,
     ) -> AppResult<Self> {
-        let device_id = device_id.into();
-        let catalog = Catalog::open(CatalogConfig {
-            db_path: info.db_path.clone(),
-            device_id: DeviceId(device_id.clone()),
-            node_id: NodeId(format!("node:{device_id}")),
-            device_name: device_name.into(),
-            library_name: info.name.clone(),
-        })
-        .await
-        .map_err(catalog_error)?;
+        let catalog = Catalog::open(catalog_config(&info, &device_id.into(), device_name.into()))
+            .await
+            .map_err(catalog_error)?;
         Ok(Self::new(info, catalog, storage))
     }
 
@@ -66,16 +59,9 @@ impl Library {
         device_name: impl Into<String>,
         storage: Arc<dyn LibraryStorageService>,
     ) -> AppResult<Self> {
-        let device_id = device_id.into();
-        let catalog = Catalog::create(CatalogConfig {
-            db_path: info.db_path.clone(),
-            device_id: DeviceId(device_id.clone()),
-            node_id: NodeId(format!("node:{device_id}")),
-            device_name: device_name.into(),
-            library_name: info.name.clone(),
-        })
-        .await
-        .map_err(catalog_error)?;
+        let catalog = Catalog::create(catalog_config(&info, &device_id.into(), device_name.into()))
+            .await
+            .map_err(catalog_error)?;
         Ok(Self::new(info, catalog, storage))
     }
 
@@ -133,13 +119,13 @@ impl Library {
         let mut planned_blob_ids = BTreeSet::new();
         let mut planned_artwork_blob_ids = BTreeSet::new();
         let mut tracks_to_register = Vec::new();
+        // Aligned with `tracks_to_register`.
+        let mut artwork_of_new_tracks = Vec::new();
         let mut blobs_to_upsert = Vec::new();
         let mut artworks_to_store = Vec::new();
-        let mut cover_art_to_set = Vec::new();
 
         for candidate in plan.tracks {
-            let blob_id = candidate.track.blob_id.clone();
-            let track_id = candidate.track.track_id.clone();
+            let blob_id = candidate.blob.blob_id.clone();
             if !planned_blob_ids.insert(blob_id.clone()) {
                 eprintln!(
                     "[tape-app] import duplicate blob in plan blob_id={} path={}",
@@ -150,40 +136,36 @@ impl Library {
                 continue;
             }
 
-            let existing_track = self
+            // A file already in the library is not imported again; only
+            // where this device finds it is refreshed.
+            let existing_tracks = self
                 .catalog
-                .track(&candidate.track.track_id)
+                .tracks_with_blob(&blob_id)
                 .await
                 .map_err(catalog_error)?;
-            let existing_blob = self
-                .catalog
-                .blob_entry(&blob_id)
-                .await
-                .map_err(catalog_error)?;
-
-            if let Some(artwork) = candidate.artwork.clone() {
-                if planned_artwork_blob_ids.insert(artwork.blob_id.clone()) {
-                    artworks_to_store.push(artwork.clone());
-                }
-                if existing_track
-                    .as_ref()
-                    .is_none_or(|track| track.cover_art.as_ref() != Some(&artwork.blob_id))
-                {
-                    cover_art_to_set.push((track_id, artwork.blob_id, artwork.size_bytes));
-                }
-            }
-
-            if existing_track.is_none() {
-                tracks_to_register.push(candidate.track);
-                blobs_to_upsert.push(present_blob_entry(&candidate.blob));
-            } else {
+            if !existing_tracks.is_empty() {
+                let existing_blob = self
+                    .catalog
+                    .blob_entry(&blob_id)
+                    .await
+                    .map_err(catalog_error)?;
                 self.classify_existing_blob(
                     &candidate.blob,
                     existing_blob,
                     &mut summary,
                     &mut blobs_to_upsert,
                 )?;
+                continue;
             }
+
+            if let Some(artwork) = &candidate.artwork
+                && planned_artwork_blob_ids.insert(artwork.blob_id.clone())
+            {
+                artworks_to_store.push(artwork.clone());
+            }
+            artwork_of_new_tracks.push(candidate.artwork);
+            tracks_to_register.push(candidate.track);
+            blobs_to_upsert.push(present_blob_entry(&candidate.blob));
         }
 
         summary.ignored_paths = plan.ignored.len();
@@ -196,18 +178,23 @@ impl Library {
             blobs_to_upsert.len() + artworks_to_store.len()
         );
 
-        let track_summary = self.register_tracks(tracks_to_register).await?;
-        summary.imported_tracks = track_summary.applied as usize;
-        if track_summary.duplicates > 0 {
-            summary.already_known += track_summary.duplicates as usize;
-        }
+        let new_track_ids = self.register_tracks(tracks_to_register).await?;
+        summary.imported_tracks = new_track_ids.len();
 
         let artwork_entries = self.store_artworks(artworks_to_store).await?;
         summary.imported_artworks = artwork_entries.len();
         blobs_to_upsert.extend(artwork_entries);
         self.upsert_blobs(blobs_to_upsert).await?;
-        let cover_summary = self.set_cover_art(cover_art_to_set).await?;
-        summary.cover_art_updates = cover_summary.applied as usize;
+
+        let covers: Vec<_> = new_track_ids
+            .into_iter()
+            .zip(artwork_of_new_tracks)
+            .filter_map(|(track, artwork)| {
+                artwork.map(|artwork| (track, artwork.blob_id, artwork.size_bytes))
+            })
+            .collect();
+        summary.cover_art_updates = covers.len();
+        self.set_cover_art(covers).await?;
 
         eprintln!(
             "[tape-app] import commit finished imported={} artworks={} cover_updates={} already_known={} refreshed_paths={} duplicate_paths={} ignored={} failures={}",
@@ -257,12 +244,9 @@ impl Library {
         Ok(())
     }
 
-    async fn register_tracks(
-        &self,
-        tracks: Vec<TrackRegistration>,
-    ) -> AppResult<tape_catalog::ApplySummary> {
+    async fn register_tracks(&self, tracks: Vec<NewTrack>) -> AppResult<Vec<TrackId>> {
         if tracks.is_empty() {
-            return Ok(tape_catalog::ApplySummary::default());
+            return Ok(Vec::new());
         }
 
         eprintln!("[tape-app] registering {} imported tracks", tracks.len());
@@ -350,12 +334,9 @@ impl Library {
         Ok(())
     }
 
-    async fn set_cover_art(
-        &self,
-        entries: Vec<(TrackId, BlobId, u64)>,
-    ) -> AppResult<tape_catalog::ApplySummary> {
+    async fn set_cover_art(&self, entries: Vec<(TrackId, BlobId, u64)>) -> AppResult<()> {
         if entries.is_empty() {
-            return Ok(tape_catalog::ApplySummary::default());
+            return Ok(());
         }
 
         eprintln!(
@@ -379,6 +360,28 @@ pub struct LibraryImportSummary {
     pub duplicate_paths: usize,
     pub ignored_paths: usize,
     pub failed_paths: usize,
+}
+
+fn catalog_config(info: &LibraryInfo, device_id: &str, device_name: String) -> CatalogConfig {
+    CatalogConfig {
+        db_path: info.db_path.clone(),
+        device_id: device_id_of(device_id),
+        device_name,
+        library_id: info.id.to_string(),
+        library_name: info.name.clone(),
+    }
+}
+
+/// The app identifies a device by a random string (config.db); operations
+/// use a `u64`. Derived with FNV-1a, so the same string always gives the
+/// same id.
+fn device_id_of(text: &str) -> DeviceId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    DeviceId(hash)
 }
 
 fn catalog_error(error: tape_catalog::CatalogError) -> AppError {

@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 
 use libsql::params;
-use tape_core::legacy::TrackSource;
 use tape_core::{BlobId, TrackId};
 use tape_playback::{
     PlaybackCatalog, PlaybackError, PlaybackErrorKind, ResolvedPlaybackSource, ResolvedTrack,
@@ -21,21 +20,17 @@ impl Catalog {
             return Ok(None);
         };
 
-        let cached_path = self
+        let local_path = self
             .blob_entry(&track.blob_id)
             .await?
             .filter(|entry| entry.status == BlobCacheStatus::Present)
             .and_then(|entry| entry.local_path)
             .filter(|path| path.exists());
-        let local_path = cached_path.or_else(|| match &track.source {
-            TrackSource::LocalFile { path } if path.exists() => Some(path.clone()),
-            _ => None,
-        });
 
         Ok(local_path.map(|path| ResolvedTrack {
             track_id: track.id.clone(),
             title: track.title.clone(),
-            artist_name: track.artist_name.clone(),
+            artist_name: track.artist.clone(),
             duration_ms: track
                 .duration_seconds
                 .map(u64::from)
@@ -61,7 +56,7 @@ impl Catalog {
         };
         Ok(Some(BlobCacheEntry {
             blob_id: blob_id.clone(),
-            status: blob_status(row.get::<String>(0)?)?,
+            status: blob_status(&row.get::<String>(0)?)?,
             local_path: row.get::<Option<String>>(1)?.map(PathBuf::from),
             size_bytes: row.get::<Option<i64>>(2)?.map(|value| value as u64),
         }))
@@ -88,7 +83,7 @@ impl Catalog {
                         .as_ref()
                         .map(|path| path.to_string_lossy().to_string()),
                     entry.size_bytes.map(|value| value as i64),
-                    now_ms()?
+                    now_ms() as i64
                 ],
             )
             .await?;
@@ -107,9 +102,8 @@ impl Catalog {
             "[tape-catalog] upserting {} blob cache entries",
             entries.len()
         );
-        let _guard = self.inner.mutation_lock.lock().await;
         let tx = self.inner.connection.transaction().await?;
-        let timestamp_ms = now_ms()?;
+        let timestamp_ms = now_ms() as i64;
 
         for entry in entries {
             tx.execute(
@@ -177,7 +171,7 @@ impl PlaybackCatalog for Catalog {
         track_id: &TrackId,
         count: u64,
     ) -> Result<(), PlaybackError> {
-        self.record_listen(track_id.clone(), count)
+        self.record_listen(track_id, u32::try_from(count).unwrap_or(u32::MAX))
             .await
             .map_err(catalog_error_to_playback_error)?;
         Ok(())
@@ -188,15 +182,15 @@ impl PlaybackCatalog for Catalog {
         track_id: &TrackId,
         seconds: u64,
     ) -> Result<(), PlaybackError> {
-        self.record_listening_time(track_id.clone(), seconds)
+        self.record_listening_time(track_id, u32::try_from(seconds).unwrap_or(u32::MAX))
             .await
             .map_err(catalog_error_to_playback_error)?;
         Ok(())
     }
 }
 
-fn blob_status(value: String) -> Result<BlobCacheStatus, CatalogError> {
-    match value.as_str() {
+pub(crate) fn blob_status(value: &str) -> Result<BlobCacheStatus, CatalogError> {
+    match value {
         "missing" => Ok(BlobCacheStatus::Missing),
         "present" => Ok(BlobCacheStatus::Present),
         other => Err(CatalogError::Database(format!(

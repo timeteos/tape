@@ -1,5 +1,4 @@
 use tape_core::TrackId;
-use tape_core::legacy::TrackSource;
 use tape_playback::{PlaybackError, PlaybackSnapshot, PlaybackStatus};
 
 use crate::modes::app::AppState;
@@ -164,9 +163,9 @@ async fn player_view_model(
         .unwrap_or_else(|| resolved_track.title.clone());
     let artist = track
         .as_ref()
-        .map(|track| track.artist_name.clone())
+        .map(|track| track.artist.clone())
         .unwrap_or_else(|| resolved_track.artist_name.clone());
-    let album = track.as_ref().and_then(|track| track.album_title.clone());
+    let album = track.as_ref().and_then(|track| track.album.clone());
     let duration_ms = track
         .as_ref()
         .and_then(|track| track.duration_seconds)
@@ -243,8 +242,8 @@ async fn track_rows_for_queue(
         rows.push(TrackRowViewModel {
             id: track.id,
             title: track.title,
-            artist: track.artist_name,
-            album: track.album_title,
+            artist: track.artist,
+            album: track.album,
             tag_ids: track.tags,
             artwork_path,
             duration_ms: track
@@ -258,9 +257,11 @@ async fn track_rows_for_queue(
     Ok(rows)
 }
 
+/// Whether this device has the track's file. Without peers to download
+/// from yet, a track whose file is not here is missing.
 async fn track_availability(
     state: &AppState,
-    track: &tape_core::legacy::Track,
+    track: &tape_catalog::Track,
 ) -> Result<TrackAvailability, AppError> {
     let entry = state
         .library
@@ -268,18 +269,10 @@ async fn track_availability(
         .blob_entry(&track.blob_id)
         .await
         .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
-    match entry {
-        Some(entry) if entry.status == tape_catalog::BlobCacheStatus::Present => Ok(entry
-            .local_path
-            .filter(|path| path.exists())
-            .map(TrackAvailability::Local)
-            .unwrap_or(TrackAvailability::Remote)),
-        _ => match &track.source {
-            TrackSource::LocalFile { path } if path.exists() => {
-                Ok(TrackAvailability::Local(path.clone()))
-            }
-            TrackSource::Missing => Ok(TrackAvailability::Missing),
-            _ => Ok(TrackAvailability::Remote),
-        },
-    }
+    Ok(entry
+        .filter(|entry| entry.status == tape_catalog::BlobCacheStatus::Present)
+        .and_then(|entry| entry.local_path)
+        .filter(|path| path.exists())
+        .map(TrackAvailability::Local)
+        .unwrap_or(TrackAvailability::Missing))
 }

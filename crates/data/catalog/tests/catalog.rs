@@ -1,568 +1,295 @@
-use tape_catalog::{AddTag, AddTrack, ApplyOutcome, Catalog, CatalogConfig};
-use tape_core::legacy::{OpId, Operation, OperationKind, Tag, TrackSource, VersionVector};
-use tape_core::{
-    AlbumGroupQuery, AlbumId, AlbumSort, ArtistId, BlobId, DeviceId, NodeId, TagId, TagQuery,
-    TrackFilter, TrackId, TrackQuery, TrackSort, TrackSortOrder,
+//! The catalog's API: writing, reading, reopening, and exchanging
+//! operations between two catalogs.
+
+mod common;
+
+use common::{memory_catalog, snapshot};
+use tape_catalog::{Catalog, CatalogConfig, CatalogError};
+use tape_core::ops::{
+    self, Clock, DeviceId, NewTrack, OpId, Operation, OperationKind, Timestamp, TrackValue,
 };
-use tempfile::tempdir;
+use tape_core::{AlbumGroupQuery, BlobId, TagQuery, TrackFilter, TrackQuery};
 
-async fn test_catalog() -> Catalog {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("catalog.db");
-    let catalog = Catalog::create(CatalogConfig {
-        db_path: path,
-        device_id: DeviceId::from("desktop"),
-        node_id: NodeId::from("node-a"),
-        device_name: "Test Desktop".to_owned(),
-        library_name: "Test Library".to_owned(),
-    })
-    .await
-    .unwrap();
-    std::mem::forget(dir);
-    catalog
-}
+const LAPTOP: DeviceId = DeviceId(0x1a);
+const PHONE: DeviceId = DeviceId(0x2b);
 
-fn track(
-    id: &str,
-    title: &str,
-    album_id: Option<&str>,
-    album_title: Option<&str>,
-    track_number: u32,
-) -> AddTrack {
-    AddTrack {
-        track_id: TrackId::from(id),
-        blob_id: BlobId::from(format!("blob-{id}")),
-        blob_size_bytes: 1024,
-        title: title.to_owned(),
-        album_id: album_id.map(AlbumId::from),
-        album_title: album_title.map(str::to_owned),
-        artist_id: ArtistId::from("artist-1"),
-        artist_name: "Daft Punk".to_owned(),
-        track_number: Some(track_number),
-        disc_number: Some(1),
-        release_year: Some(2001),
-        duration_seconds: Some(240),
-        source: TrackSource::Missing,
+fn new_track(title: &str, album: &str, blob: u8) -> NewTrack {
+    NewTrack {
+        blob: ops::BlobId([blob; 32]),
+        size: 4_000,
+        duration_seconds: Some(200),
+        title: title.into(),
+        artist: "Daft Punk".into(),
+        album: Some(album.into()),
+        album_artist: None,
+        track_number: Some(u32::from(blob)),
+        disc_number: None,
+        year: Some(2001),
     }
 }
 
-#[tokio::test]
-async fn add_track_inserts_operation_and_projection_row() {
-    let catalog = test_catalog().await;
-    let id = catalog
-        .add_track(track(
-            "track-1",
-            "Digital Love",
-            Some("album-1"),
-            Some("Discovery"),
-            3,
-        ))
+/// Send everything `to` is missing from `from`, as the protocol would.
+async fn sync(from: &Catalog, to: &Catalog) {
+    let (operations, more) = from
+        .missing_from(&to.clock().await.unwrap(), 10_000)
         .await
         .unwrap();
-
-    assert_eq!(id, TrackId::from("track-1"));
-    let track = catalog.track(&id).await.unwrap().unwrap();
-    assert_eq!(track.title, "Digital Love");
-    assert_eq!(track.album_title.as_deref(), Some("Discovery"));
-
-    let operations = catalog.local_operations().await.unwrap();
-    assert_eq!(operations.len(), 1);
-    assert_eq!(operations[0].id.sequence, 1);
+    assert!(!more);
+    to.append(operations).await.unwrap();
 }
 
 #[tokio::test]
-async fn open_missing_catalog_does_not_create_database() {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("missing.db");
-
-    let error = match Catalog::open(CatalogConfig {
-        db_path: path.clone(),
-        device_id: DeviceId::from("desktop"),
-        node_id: NodeId::from("node-a"),
-        device_name: "Test Desktop".to_owned(),
-        library_name: "Test Library".to_owned(),
-    })
-    .await
-    {
-        Ok(_) => panic!("missing catalog opened successfully"),
-        Err(error) => error,
-    };
-
-    assert!(matches!(error, tape_catalog::CatalogError::NotFound(_)));
-    assert!(!path.exists());
-}
-
-#[tokio::test]
-async fn open_existing_catalog_does_not_rewrite_local_identity() {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("catalog.db");
-    let catalog = Catalog::create(CatalogConfig {
-        db_path: path.clone(),
-        device_id: DeviceId::from("desktop"),
-        node_id: NodeId::from("node-a"),
-        device_name: "Test Desktop".to_owned(),
-        library_name: "Test Library".to_owned(),
-    })
-    .await
-    .unwrap();
-    let original_device = catalog.local_device_info().await.unwrap();
-    drop(catalog);
-
-    let opened = Catalog::open(CatalogConfig {
-        db_path: path,
-        device_id: DeviceId::from("phone"),
-        node_id: NodeId::from("node-b"),
-        device_name: "Test Phone".to_owned(),
-        library_name: "Test Library".to_owned(),
-    })
-    .await
-    .unwrap();
-
-    assert_eq!(opened.device_id(), &DeviceId::from("phone"));
-    assert_eq!(opened.node_id(), &NodeId::from("node-b"));
-    assert_eq!(opened.local_device_info().await.unwrap(), original_device);
-}
-
-#[tokio::test]
-async fn local_operations_emit_operation_events_after_commit() {
-    let catalog = test_catalog().await;
-    let mut events = catalog.subscribe_operations();
-
-    catalog
-        .add_tag(AddTag {
-            tag_id: TagId::from("tag-local"),
-            name: "local".to_owned(),
-        })
+async fn tracks_and_tags_are_written_and_read_back() {
+    let catalog = memory_catalog(LAPTOP).await;
+    let tracks = catalog
+        .register_tracks(vec![
+            new_track("One More Time", "Discovery", 1),
+            new_track("Aerodynamic", "Discovery", 2),
+            new_track("Da Funk", "Homework", 3),
+        ])
         .await
         .unwrap();
+    assert_eq!(tracks.len(), 3);
 
-    let event = tokio::time::timeout(std::time::Duration::from_secs(1), events.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(event.operation.id.device_id, DeviceId::from("desktop"));
-    assert_eq!(event.operation.id.sequence, 1);
-}
-
-#[tokio::test]
-async fn remote_operations_do_not_emit_local_operation_events() {
-    let catalog = test_catalog().await;
-    let mut events = catalog.subscribe_operations();
-    let operation = Operation {
-        id: OpId::new("phone", 1),
-        basis: VersionVector::default(),
-        kind: OperationKind::RegisterTag {
-            tag: Tag {
-                id: TagId::from("tag-remote"),
-                name: "remote".to_owned(),
-            },
-        },
-    };
-
-    assert_eq!(
-        catalog.apply_remote_operation(operation).await.unwrap(),
-        ApplyOutcome::Applied
-    );
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(50), events.recv())
-            .await
-            .is_err()
-    );
-}
-
-#[tokio::test]
-async fn track_queries_filter_sort_and_page_in_sql() {
-    let catalog = test_catalog().await;
-    catalog
-        .add_track(track(
-            "track-1",
-            "Around the World",
-            Some("album-1"),
-            Some("Homework"),
-            1,
-        ))
-        .await
-        .unwrap();
-    catalog
-        .add_track(track(
-            "track-2",
-            "Digital Love",
-            Some("album-2"),
-            Some("Discovery"),
-            3,
-        ))
-        .await
-        .unwrap();
-    catalog
-        .add_track(track(
-            "track-3",
-            "Aerodynamic",
-            Some("album-2"),
-            Some("Discovery"),
-            2,
-        ))
-        .await
-        .unwrap();
-    let tag_id = catalog
-        .add_tag(AddTag {
-            tag_id: TagId::from("tag-dance"),
-            name: "dance".to_owned(),
-        })
-        .await
-        .unwrap();
-    catalog
-        .add_tag_to_track(&TrackId::from("track-2"), &tag_id)
-        .await
-        .unwrap();
+    let tag = catalog.create_tag("french house").await.unwrap();
+    catalog.add_tag_to_tracks(&tag, &tracks[..2]).await.unwrap();
 
     let tagged = catalog
-        .tracks(TrackQuery::new().filter(TrackFilter::has_tag(tag_id.clone())))
+        .count_tracks(TrackFilter::has_tag(tag.clone()))
         .await
         .unwrap();
-    assert_eq!(tagged.len(), 1);
-    assert_eq!(tagged[0].tags, vec![tag_id]);
-    let untagged = catalog
-        .tracks(TrackQuery::new().filter(TrackFilter::has_no_tags()))
+    assert_eq!(tagged, 2);
+    let rows = catalog.track_view_rows(TrackQuery::new()).await.unwrap();
+    let one_more_time = rows
+        .iter()
+        .find(|row| row.title == "One More Time")
+        .unwrap();
+    assert_eq!(one_more_time.tag_ids, vec![tag.clone()]);
+    assert_eq!(one_more_time.album_title.as_deref(), Some("Discovery"));
+
+    let albums = catalog.album_groups(AlbumGroupQuery::new()).await.unwrap();
+    let counts: Vec<_> = albums
+        .iter()
+        .map(|album| (album.title.as_str(), album.track_count))
+        .collect();
+    assert_eq!(counts, vec![("Discovery", 2), ("Homework", 1)]);
+
+    let usage = catalog.tag_usage(TagQuery::new()).await.unwrap();
+    assert_eq!(usage[0].track_count, 2);
+    assert_eq!(usage[0].tag.display_name, "french house");
+
+    catalog
+        .remove_tag_from_track(&tag, &tracks[0])
         .await
         .unwrap();
-    assert_eq!(
-        untagged
-            .iter()
-            .map(|track| track.id.0.as_str())
-            .collect::<Vec<_>>(),
-        vec!["track-3", "track-1"]
-    );
+    catalog.delete_track(&tracks[2]).await.unwrap();
+    assert_eq!(catalog.count_tracks(TrackFilter::All).await.unwrap(), 2);
     assert_eq!(
         catalog
-            .count_tracks(TrackFilter::text("digital"))
+            .count_tracks(TrackFilter::has_tag(tag))
             .await
             .unwrap(),
         1
     );
-    assert_eq!(catalog.count_tracks(TrackFilter::All).await.unwrap(), 3);
-
-    let discovery = catalog
-        .tracks(
-            TrackQuery::new()
-                .filter(TrackFilter::album("album-2"))
-                .sort([TrackSort::TrackNumber]),
-        )
-        .await
-        .unwrap();
+    // The album of the deleted track is gone.
     assert_eq!(
-        discovery
-            .iter()
-            .map(|track| track.id.0.as_str())
-            .collect::<Vec<_>>(),
-        vec!["track-3", "track-2"]
-    );
-
-    let page = catalog
-        .tracks(
-            TrackQuery::new()
-                .sort([TrackSort::Title])
-                .limit(1)
-                .offset(1),
-        )
-        .await
-        .unwrap();
-    assert_eq!(page.len(), 1);
-    assert_eq!(page[0].title, "Around the World");
-}
-
-#[tokio::test]
-async fn tags_can_be_added_to_tracks_and_deleted() {
-    let catalog = test_catalog().await;
-    catalog
-        .add_track(track("track-1", "One More Time", None, None, 1))
-        .await
-        .unwrap();
-    catalog
-        .add_track(track("track-2", "Digital Love", None, None, 2))
-        .await
-        .unwrap();
-    let tag_id = catalog
-        .add_tag(AddTag {
-            tag_id: TagId::from("tag-dance"),
-            name: "dance".to_owned(),
-        })
-        .await
-        .unwrap();
-
-    let summary = catalog
-        .add_tag_to_tracks(
-            vec![TrackId::from("track-1"), TrackId::from("track-2")],
-            tag_id.clone(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(summary.applied, 2);
-
-    let tagged = catalog
-        .tracks(TrackQuery::new().filter(TrackFilter::has_tag(tag_id.clone())))
-        .await
-        .unwrap();
-    assert_eq!(tagged.len(), 2);
-    let rows = catalog.track_view_rows(TrackQuery::new()).await.unwrap();
-    assert!(rows.iter().all(|row| row.tag_ids == vec![tag_id.clone()]));
-
-    catalog.delete_tag(tag_id.clone()).await.unwrap();
-
-    assert!(catalog.tag(&tag_id).await.unwrap().is_none());
-    assert!(
         catalog
-            .tracks(TrackQuery::new().filter(TrackFilter::has_tag(tag_id)))
+            .album_groups(AlbumGroupQuery::new())
             .await
             .unwrap()
-            .is_empty()
-    );
-    assert!(
-        catalog
-            .track(&TrackId::from("track-1"))
-            .await
-            .unwrap()
-            .unwrap()
-            .tags
-            .is_empty()
+            .len(),
+        1
     );
 }
 
 #[tokio::test]
-async fn track_view_rows_sort_by_artist_album_date_album_and_track_number_in_sql() {
-    let catalog = test_catalog().await;
-    let tracks = [
-        sorted_track("track-1", "Alpha", "First", 2020, 1),
-        sorted_track("track-2", "Zed", "Older", 2010, 1),
-        sorted_track("track-3", "Zed", "Newer B", 2020, 1),
-        sorted_track("track-4", "Zed", "Newer B", 2020, 2),
-        sorted_track("track-5", "Zed", "Newer A", 2020, 1),
-    ];
-
-    for track in tracks {
-        catalog.add_track(track).await.unwrap();
-    }
-
-    let rows = catalog
-        .track_view_rows(TrackQuery::new().sort_orders([
-            TrackSortOrder::new(TrackSort::Artist, true),
-            TrackSortOrder::new(TrackSort::AlbumReleaseDate, true),
-            TrackSortOrder::new(TrackSort::Album, true),
-            TrackSortOrder::new(TrackSort::TrackNumber, true),
-        ]))
+async fn edits_to_a_missing_track_are_refused_and_nothing_is_written() {
+    let catalog = memory_catalog(LAPTOP).await;
+    let ghost = tape_core::TrackId::from(ops::TrackId(OpId::new(LAPTOP, 99)));
+    let error = catalog
+        .set_track_field(&ghost, TrackValue::Title("x".into()))
         .await
-        .unwrap();
-
-    assert_eq!(
-        rows.iter()
-            .map(|track| track.track_id.0.as_str())
-            .collect::<Vec<_>>(),
-        vec!["track-1", "track-2", "track-5", "track-3", "track-4"]
-    );
+        .unwrap_err();
+    assert!(matches!(error, CatalogError::NotFound(_)), "{error:?}");
+    assert!(catalog.operations().await.unwrap().is_empty());
+    assert!(catalog.clock().await.unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn tag_usage_orders_by_last_used_and_counts_tracks() {
-    let catalog = test_catalog().await;
-    catalog
-        .add_track(track("track-1", "One More Time", None, None, 1))
-        .await
-        .unwrap();
-    catalog
-        .add_track(track("track-2", "Digital Love", None, None, 2))
-        .await
-        .unwrap();
-    catalog
-        .add_tag(AddTag {
-            tag_id: TagId::from("tag-first"),
-            name: "first".to_owned(),
-        })
-        .await
-        .unwrap();
-    catalog
-        .add_tag(AddTag {
-            tag_id: TagId::from("tag-second"),
-            name: "second".to_owned(),
-        })
-        .await
-        .unwrap();
-
-    let usage = catalog.tag_usage(TagQuery::new()).await.unwrap();
-    assert_eq!(
-        usage
-            .iter()
-            .map(|tag| (tag.tag.id.0.as_str(), tag.last_used, tag.track_count))
-            .collect::<Vec<_>>(),
-        vec![("tag-second", 2, 0), ("tag-first", 1, 0)]
-    );
-
-    catalog
-        .add_tag_to_track("track-1", "tag-first")
-        .await
-        .unwrap();
-    catalog
-        .add_tag_to_track("track-1", "tag-second")
-        .await
-        .unwrap();
-    catalog
-        .add_tag_to_track("track-2", "tag-second")
-        .await
-        .unwrap();
-
-    let usage = catalog.tag_usage(TagQuery::new()).await.unwrap();
-    assert_eq!(
-        usage
-            .iter()
-            .map(|tag| tag.tag.id.0.as_str())
-            .collect::<Vec<_>>(),
-        vec!["tag-second", "tag-first"]
-    );
-    assert_eq!(usage[0].last_used, 4);
-    assert_eq!(usage[0].track_count, 2);
-    assert_eq!(usage[1].last_used, 2);
-    assert_eq!(usage[1].track_count, 1);
-}
-
-fn sorted_track(
-    id: &str,
-    artist_name: &str,
-    album_title: &str,
-    release_year: i32,
-    track_number: u32,
-) -> AddTrack {
-    let mut track = track(
-        id,
-        id,
-        Some(&format!("album-{artist_name}-{album_title}-{release_year}")),
-        Some(album_title),
-        track_number,
-    );
-    track.artist_id = ArtistId::from(format!("artist-{artist_name}"));
-    track.artist_name = artist_name.to_owned();
-    track.release_year = Some(release_year);
-    track
-}
-
-#[tokio::test]
-async fn album_groups_count_tracks_and_honor_track_filters() {
-    let catalog = test_catalog().await;
-    catalog
-        .add_track(track(
-            "track-1",
-            "One More Time",
-            Some("album-1"),
-            Some("Discovery"),
-            1,
-        ))
-        .await
-        .unwrap();
-    catalog
-        .add_track(track(
-            "track-2",
-            "Aerodynamic",
-            Some("album-1"),
-            Some("Discovery"),
-            2,
-        ))
-        .await
-        .unwrap();
-    catalog
-        .add_track(track(
-            "track-3",
-            "Rollin'",
-            Some("album-2"),
-            Some("Homework"),
-            7,
-        ))
-        .await
-        .unwrap();
-    catalog
-        .add_tag(AddTag {
-            tag_id: TagId::from("tag-favorite"),
-            name: "favorite".to_owned(),
-        })
-        .await
-        .unwrap();
-    catalog
-        .add_tag_to_track(&TrackId::from("track-1"), &TagId::from("tag-favorite"))
-        .await
-        .unwrap();
-
-    let groups = catalog
-        .album_groups(
-            AlbumGroupQuery::new()
-                .tracks_matching(TrackFilter::has_tag("tag-favorite"))
-                .sort([AlbumSort::Title]),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(groups.len(), 1);
-    assert_eq!(groups[0].title, "Discovery");
-    assert_eq!(groups[0].track_count, 1);
-    assert_eq!(groups[0].total_duration_seconds, Some(240));
-}
-
-#[tokio::test]
-async fn duplicate_remote_operation_is_ignored() {
-    let catalog = test_catalog().await;
-    let operation = Operation {
-        id: OpId::new("phone", 1),
-        basis: VersionVector::default(),
-        kind: OperationKind::RegisterTag {
-            tag: Tag {
-                id: TagId::from("tag-remote"),
-                name: "remote".to_owned(),
-            },
-        },
+async fn a_reopened_catalog_continues_its_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = CatalogConfig {
+        db_path: dir.path().join("library.db"),
+        device_id: LAPTOP,
+        device_name: "laptop".into(),
+        library_id: "lib".into(),
+        library_name: "Library".into(),
     };
+    let phone = memory_catalog(PHONE).await;
+    phone.create_tag("from the phone").await.unwrap();
 
+    let catalog = Catalog::create(config.clone()).await.unwrap();
+    sync(&phone, &catalog).await;
+    catalog.create_tag("one").await.unwrap(); // Observed + tag
+    drop(catalog);
+
+    let reopened = Catalog::open(config).await.unwrap();
     assert_eq!(
-        catalog
-            .apply_remote_operation(operation.clone())
-            .await
-            .unwrap(),
-        ApplyOutcome::Applied
+        reopened.library_info().await.unwrap().library_name,
+        "Library"
     );
-    assert_eq!(
-        catalog.apply_remote_operation(operation).await.unwrap(),
-        ApplyOutcome::Duplicate
-    );
-    assert_eq!(catalog.tags(TagQuery::new()).await.unwrap().len(), 1);
+    let written = reopened
+        .write(vec![OperationKind::RegisterTag { name: "two".into() }])
+        .await
+        .unwrap();
+    // No new Observed (nothing new was learned), and the sequence continues.
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0].id, OpId::new(LAPTOP, 3));
 }
 
 #[tokio::test]
-async fn a_database_that_is_not_a_catalog_is_rejected() {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("catalog.db");
-    let database = libsql::Builder::new_local(path.clone())
-        .build()
+async fn opening_a_file_that_is_not_a_catalog_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("other.db");
+    let database = libsql::Builder::new_local(&path).build().await.unwrap();
+    database
+        .connect()
+        .unwrap()
+        .execute("CREATE TABLE something (x INTEGER)", ())
         .await
         .unwrap();
-    let connection = database.connect().unwrap();
-    connection
-        .execute_batch(
-            r#"
-            CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL);
-            "#,
-        )
-        .await
-        .unwrap();
-
-    let error = match Catalog::open(CatalogConfig {
+    let result = Catalog::open(CatalogConfig {
         db_path: path,
-        device_id: DeviceId::from("desktop"),
-        node_id: NodeId::from("node-a"),
-        device_name: "Test Desktop".to_owned(),
-        library_name: "Test Library".to_owned(),
+        device_id: LAPTOP,
+        device_name: "laptop".into(),
+        library_id: "lib".into(),
+        library_name: "Library".into(),
     })
-    .await
-    {
-        Ok(_) => panic!("an unrelated database opened as a catalog"),
-        Err(error) => error,
-    };
+    .await;
+    assert!(matches!(result, Err(CatalogError::Schema(_))));
+}
 
+#[tokio::test]
+async fn two_catalogs_converge_on_concurrent_renames_and_untags() {
+    let laptop = memory_catalog(LAPTOP).await;
+    let phone = memory_catalog(PHONE).await;
+    let track = laptop
+        .register_tracks(vec![new_track("Song", "Album", 1)])
+        .await
+        .unwrap()
+        .remove(0);
+    let tag = laptop.create_tag("jazz").await.unwrap();
+    laptop
+        .add_tag_to_tracks(&tag, std::slice::from_ref(&track))
+        .await
+        .unwrap();
+    sync(&laptop, &phone).await;
+
+    // Concurrently: the laptop renames and untags; the phone renames later
+    // in time and tags the track again.
+    let tag_op = ops::TagId::try_from(&tag).unwrap();
+    let track_op = ops::TrackId::try_from(&track).unwrap();
+    laptop
+        .write_at(
+            Timestamp(u64::MAX / 4),
+            vec![
+                OperationKind::RenameTag {
+                    tag: tag_op,
+                    name: "Jazz".into(),
+                },
+                OperationKind::RemoveTagFromTrack {
+                    track: track_op,
+                    tag: tag_op,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    phone
+        .write_at(
+            Timestamp(u64::MAX / 4 + 10),
+            vec![
+                OperationKind::RenameTag {
+                    tag: tag_op,
+                    name: "Smooth jazz".into(),
+                },
+                OperationKind::AddTagToTrack {
+                    track: track_op,
+                    tag: tag_op,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    sync(&laptop, &phone).await;
+    sync(&phone, &laptop).await;
+
+    let snapshot_laptop = snapshot(&laptop).await;
+    assert_eq!(snapshot_laptop, snapshot(&phone).await);
+    assert_eq!(snapshot_laptop.tags[&tag_op].name, "Smooth jazz");
+    // The phone's addition was not seen by the laptop's untag.
+    assert!(snapshot_laptop.tracks[&track_op].tags.contains(&tag_op));
+}
+
+#[tokio::test]
+async fn append_skips_duplicates_and_refuses_what_is_not_ready() {
+    let laptop = memory_catalog(LAPTOP).await;
+    let phone = memory_catalog(PHONE).await;
+    laptop.create_tag("a").await.unwrap();
+    laptop.create_tag("b").await.unwrap();
+    let operations: Vec<Operation> = laptop.operations().await.unwrap();
+
+    assert!(matches!(
+        phone.append(vec![operations[1].clone()]).await,
+        Err(CatalogError::NotReady(_))
+    ));
     assert!(
-        error.to_string().contains("missing required table"),
-        "{error}"
+        phone.operations().await.unwrap().is_empty(),
+        "all or nothing"
+    );
+    assert_eq!(phone.append(operations.clone()).await.unwrap(), 2);
+    assert_eq!(phone.append(operations).await.unwrap(), 0);
+
+    let mut invalid = laptop.operations().await.unwrap().remove(0);
+    invalid.id = OpId::new(DeviceId(7), 1);
+    invalid.kind = OperationKind::RegisterTag {
+        name: String::new(),
+    };
+    assert!(matches!(
+        phone.append(vec![invalid]).await,
+        Err(CatalogError::InvalidOperation(..))
+    ));
+}
+
+#[tokio::test]
+async fn missing_operations_come_in_pages_in_causal_order() {
+    let laptop = memory_catalog(LAPTOP).await;
+    for i in 0..5 {
+        laptop.create_tag(format!("t{i}")).await.unwrap();
+    }
+    let mut known = Clock::new();
+    known.observe(OpId::new(LAPTOP, 2));
+    let (page, more) = laptop.missing_from(&known, 2).await.unwrap();
+    let ids: Vec<_> = page.iter().map(|op| op.id.sequence).collect();
+    assert_eq!(ids, vec![3, 4]);
+    assert!(more);
+    let (page, more) = laptop.missing_from(&known, 10).await.unwrap();
+    assert_eq!(page.len(), 3);
+    assert!(!more);
+}
+
+#[tokio::test]
+async fn blob_ids_round_trip_between_views_and_operations() {
+    let catalog = memory_catalog(LAPTOP).await;
+    let track = catalog
+        .register_tracks(vec![new_track("Song", "Album", 9)])
+        .await
+        .unwrap()
+        .remove(0);
+    let stored = catalog.track(&track).await.unwrap().unwrap();
+    assert_eq!(stored.blob_id, BlobId::from(ops::BlobId([9; 32])));
+    assert_eq!(
+        catalog.tracks_with_blob(&stored.blob_id).await.unwrap(),
+        vec![track]
     );
 }

@@ -1,19 +1,7 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tape_core::legacy::TrackSource;
-
 use crate::CatalogError;
-
-pub(crate) fn source_from_row(
-    _kind: String,
-    payload: Option<String>,
-) -> Result<TrackSource, CatalogError> {
-    match payload {
-        Some(payload) => Ok(serde_json::from_str(&payload)?),
-        None => Ok(TrackSource::Missing),
-    }
-}
 
 pub(crate) fn option_id<T>(value: Option<String>) -> Option<T>
 where
@@ -46,35 +34,21 @@ pub(crate) fn append_limit_offset(
     }
 }
 
-pub(crate) fn sort_key(value: &str) -> String {
-    value.trim().to_lowercase()
-}
-
-pub(crate) fn now_ms() -> Result<i64, CatalogError> {
-    let duration = SystemTime::now()
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|error| {
-            CatalogError::Database(format!("system clock before unix epoch: {error}"))
-        })?;
-    Ok(duration.as_millis() as i64)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 pub(crate) fn create_parent_dir(path: &Path) -> Result<(), CatalogError> {
     if path == Path::new(":memory:") {
         return Ok(());
     }
-
     if let Some(parent) = path.parent() {
-        if !parent.exists() {
-            eprintln!(
-                "[tape-catalog] catalog directory does not exist, creating {}",
-                parent.display()
-            );
-        }
         std::fs::create_dir_all(parent).map_err(|error| {
             CatalogError::Database(format!("failed to create catalog directory: {error}"))
         })?;
     }
-
     Ok(())
 }

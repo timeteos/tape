@@ -9,8 +9,10 @@
 //!   replicated content of a library as views would show it.
 //! - [`Replica`]: a device in tests: a library, the [`Author`] that writes its
 //!   operations, and its log.
+//! - [`random`]: random histories between several replicas.
 
 mod library;
+pub mod random;
 mod replica;
 mod snapshot;
 

@@ -1,246 +1,359 @@
-use libsql::{Transaction, params};
-use tape_core::legacy::{Operation, OperationKind, TrackRegistration, TrackSource};
+//! Applying an operation to the tables: the rules of docs/operations.md,
+//! one function per kind. `tape-catalog-model` implements the same rules in
+//! memory; `tests/model.rs` checks that both always agree.
+//!
+//! Operations reach here causally ready (checked by the caller), so every
+//! track or tag they target was registered before; a missing row means it
+//! was deleted, and the operation changes nothing.
+
+use libsql::{Connection, params};
+use tape_core::ops::{
+    BlobId, NewTrack, OpId, Operation, OperationKind, TagId, TrackField, TrackId, TrackValue,
+    Version,
+};
 
 use crate::CatalogError;
-use crate::util::sort_key;
+use crate::derived;
+use crate::log::{self, device_to_sql};
 
-pub(crate) async fn apply_projection(
-    tx: &Transaction,
+/// A version as stored: timestamp then device, big-endian, so that byte
+/// order is version order.
+pub(crate) fn version_bytes(version: Version) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(16);
+    bytes.extend_from_slice(&version.timestamp.0.to_be_bytes());
+    bytes.extend_from_slice(&version.device.0.to_be_bytes());
+    bytes
+}
+
+pub(crate) fn track_key(track: TrackId) -> String {
+    track.0.to_text()
+}
+
+pub(crate) fn tag_key(tag: TagId) -> String {
+    tag.0.to_text()
+}
+
+pub(crate) fn blob_key(blob: BlobId) -> String {
+    blob.to_text()
+}
+
+pub(crate) async fn apply(
+    connection: &Connection,
     operation: &Operation,
-    timestamp_ms: i64,
 ) -> Result<(), CatalogError> {
+    let version = version_bytes(operation.version());
     match &operation.kind {
-        OperationKind::RegisterTag { tag } => {
-            tx.execute(
-                r#"
-                INSERT INTO tags (id, name, sort_by, last_used, created_at_ms, updated_at_ms)
-                VALUES (
-                    ?1,
-                    ?2,
-                    'track',
-                    COALESCE((SELECT MAX(last_used) FROM tags), 0) + 1,
-                    ?3,
-                    ?3
-                )
-                ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at_ms = excluded.updated_at_ms
-                "#,
-                params![tag.id.0.as_str(), tag.name.as_str(), timestamp_ms],
-            )
-            .await?;
+        OperationKind::Observed { .. } => Ok(()),
+        OperationKind::RegisterTrack(track) => {
+            register_track(connection, operation, track, &version).await
         }
-        OperationKind::RegisterTrack { track } => {
-            upsert_blob_metadata(tx, &track.blob_id, track.blob_size_bytes).await?;
-            upsert_artist_from_track(tx, track, timestamp_ms).await?;
-            upsert_album_from_track(tx, track, timestamp_ms).await?;
-            let (source_kind, source_payload) = source_to_row(&track.source)?;
-            tx.execute(
-                r#"
-                INSERT INTO tracks (
-                    id, blob_id, file_path, title, artist_id, artist_name, album_id, album_title,
-                    track_number, disc_number, duration_seconds, release_year, cover_art_blob_id,
-                    source_kind, source_payload, listen_count, listening_seconds, created_at_ms, updated_at_ms
-                )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL, ?13, ?14, 0, 0, ?15, ?15)
-                ON CONFLICT(id) DO UPDATE SET
-                    blob_id = excluded.blob_id,
-                    file_path = excluded.file_path,
-                    title = excluded.title,
-                    artist_id = excluded.artist_id,
-                    artist_name = excluded.artist_name,
-                    album_id = excluded.album_id,
-                    album_title = excluded.album_title,
-                    track_number = excluded.track_number,
-                    disc_number = excluded.disc_number,
-                    duration_seconds = excluded.duration_seconds,
-                    release_year = excluded.release_year,
-                    source_kind = excluded.source_kind,
-                    source_payload = excluded.source_payload,
-                    updated_at_ms = excluded.updated_at_ms
-                "#,
-                params![
-                    track.track_id.0.as_str(),
-                    track.blob_id.0.as_str(),
-                    source_file_path(&track.source),
-                    track.title.as_str(),
-                    track.artist_id.0.as_str(),
-                    track.artist_name.as_str(),
-                    track.album_id.as_ref().map(|id| id.0.as_str()),
-                    track.album_title.as_deref(),
-                    track.track_number.map(i64::from),
-                    track.disc_number.map(i64::from),
-                    track.duration_seconds.map(i64::from),
-                    track.release_year,
-                    source_kind,
-                    source_payload,
-                    timestamp_ms,
-                ],
-            )
-            .await?;
+        OperationKind::SetTrackField { track, value } => {
+            set_field(connection, *track, value, &version).await
         }
-        OperationKind::AddTagToTrack { track_id, tag_id } => {
-            tx.execute(
-                r#"
-                INSERT OR IGNORE INTO track_tags (track_id, tag_id, created_at_ms)
-                VALUES (?1, ?2, ?3)
-                "#,
-                params![track_id.0.as_str(), tag_id.0.as_str(), timestamp_ms],
-            )
-            .await?;
-            tx.execute(
-                "UPDATE tags SET last_used = last_used + 1, updated_at_ms = ?1 WHERE id = ?2",
-                params![timestamp_ms, tag_id.0.as_str()],
-            )
-            .await?;
+        OperationKind::ClearTrackField { track, field } => {
+            clear_field(connection, *track, *field, &version).await
         }
-        OperationKind::RemoveTagFromTrack {
-            track_id, tag_id, ..
-        } => {
-            tx.execute(
-                "DELETE FROM track_tags WHERE track_id = ?1 AND tag_id = ?2",
-                params![track_id.0.as_str(), tag_id.0.as_str()],
-            )
-            .await?;
-        }
-        OperationKind::RenameTag { tag_id, new_name } => {
-            tx.execute(
-                "UPDATE tags SET name = ?1, updated_at_ms = ?2 WHERE id = ?3",
-                params![new_name.as_str(), timestamp_ms, tag_id.0.as_str()],
-            )
-            .await?;
-        }
-        OperationKind::DeleteTag { tag_id } => {
-            tx.execute(
-                "DELETE FROM track_tags WHERE tag_id = ?1",
-                params![tag_id.0.as_str()],
-            )
-            .await?;
-            tx.execute("DELETE FROM tags WHERE id = ?1", params![tag_id.0.as_str()])
-                .await?;
-        }
-        OperationKind::RecordListen { track_id, count } => {
-            tx.execute(
-                "UPDATE tracks SET listen_count = listen_count + ?1, updated_at_ms = ?2 WHERE id = ?3",
-                params![*count as i64, timestamp_ms, track_id.0.as_str()],
-            )
-            .await?;
-        }
-        OperationKind::RecordListeningTime { track_id, seconds } => {
-            tx.execute(
-                "UPDATE tracks SET listening_seconds = listening_seconds + ?1, updated_at_ms = ?2 WHERE id = ?3",
-                params![*seconds as i64, timestamp_ms, track_id.0.as_str()],
-            )
-            .await?;
-        }
-        OperationKind::UpdateTrackMetadata { track_id, title } => {
-            if let Some(title) = title {
-                tx.execute(
-                    "UPDATE tracks SET title = ?1, updated_at_ms = ?2 WHERE id = ?3",
-                    params![title.as_str(), timestamp_ms, track_id.0.as_str()],
+        OperationKind::SetCoverArt { track, blob, size } => {
+            connection
+                .execute(
+                    "UPDATE tracks SET cover_blob_id = ?1, cover_size = ?2, cover_v = ?3 WHERE id = ?4 AND cover_v < ?3",
+                    params![blob_key(*blob), *size as i64, version, track_key(*track)],
                 )
                 .await?;
-            }
+            derived::refresh_track(connection, *track, None).await
         }
-        OperationKind::SetCoverArt {
-            track_id,
-            blob_id,
-            size_bytes,
-        } => {
-            upsert_blob_metadata(tx, blob_id, *size_bytes).await?;
-            tx.execute(
-                "UPDATE tracks SET cover_art_blob_id = ?1, updated_at_ms = ?2 WHERE id = ?3",
-                params![blob_id.0.as_str(), timestamp_ms, track_id.0.as_str()],
-            )
-            .await?;
+        OperationKind::DeleteTrack { track } => delete_track(connection, *track).await,
+        OperationKind::RecordListen { track, count } => {
+            connection
+                .execute(
+                    "UPDATE tracks SET listen_count = listen_count + ?1 WHERE id = ?2",
+                    params![i64::from(*count), track_key(*track)],
+                )
+                .await?;
+            Ok(())
+        }
+        OperationKind::RecordListeningTime { track, seconds } => {
+            connection
+                .execute(
+                    "UPDATE tracks SET listening_seconds = listening_seconds + ?1 WHERE id = ?2",
+                    params![i64::from(*seconds), track_key(*track)],
+                )
+                .await?;
+            Ok(())
+        }
+        OperationKind::RegisterTag { name } => {
+            connection
+                .execute(
+                    r#"INSERT INTO tags (id, name, name_v, display_name, last_used)
+                       VALUES (?1, ?2, ?3, ?2, COALESCE((SELECT MAX(last_used) FROM tags), 0) + 1)"#,
+                    params![tag_key(TagId(operation.id)), name.as_str(), version],
+                )
+                .await?;
+            derived::refresh_display_names(connection, name).await
+        }
+        OperationKind::RenameTag { tag, name } => {
+            rename_tag(connection, *tag, name, &version).await
+        }
+        OperationKind::DeleteTag { tag } => delete_tag(connection, *tag).await,
+        OperationKind::AddTagToTrack { track, tag } => {
+            add_tag(connection, operation.id, *track, *tag).await
+        }
+        OperationKind::RemoveTagFromTrack { track, tag } => {
+            remove_tag(connection, operation, *track, *tag).await
         }
     }
-    Ok(())
 }
 
-async fn upsert_blob_metadata(
-    tx: &Transaction,
-    blob_id: &tape_core::BlobId,
-    size_bytes: u64,
+async fn register_track(
+    connection: &Connection,
+    operation: &Operation,
+    track: &NewTrack,
+    version: &[u8],
 ) -> Result<(), CatalogError> {
-    tx.execute(
-        r#"
-        INSERT INTO blob_metadata (blob_id, size_bytes)
-        VALUES (?1, ?2)
-        ON CONFLICT(blob_id) DO UPDATE SET size_bytes = excluded.size_bytes
-        "#,
-        params![blob_id.0.as_str(), size_bytes as i64],
-    )
-    .await?;
-    Ok(())
+    let id = TrackId(operation.id);
+    // "Added at" is the registration's timestamp, so a rebuild gives the
+    // same value.
+    let added_at_ms = operation.timestamp.0 as i64;
+    connection
+        .execute(
+            r#"INSERT INTO tracks (
+                   id, blob_id, size, duration_seconds,
+                   title, title_v, artist, artist_v, album, album_v, album_artist, album_artist_v,
+                   track_number, track_number_v, disc_number, disc_number_v, year, year_v,
+                   cover_blob_id, cover_size, cover_v, artist_id, album_id, created_at_ms)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?11, ?6, ?11, ?7, ?11, ?8, ?11, ?9, ?11, ?10, ?11, ?12, ?11,
+                       NULL, NULL, ?11, '', NULL, ?13)"#,
+            params![
+                track_key(id),
+                blob_key(track.blob),
+                track.size as i64,
+                track.duration_seconds.map(i64::from),
+                track.title.as_str(),
+                track.artist.as_str(),
+                track.album.as_deref(),
+                track.album_artist.as_deref(),
+                track.track_number.map(i64::from),
+                track.disc_number.map(i64::from),
+                version.to_vec(),
+                track.year.map(i64::from),
+                added_at_ms,
+            ],
+        )
+        .await?;
+    derived::refresh_track(connection, id, None).await
 }
 
-async fn upsert_artist_from_track(
-    tx: &Transaction,
-    track: &TrackRegistration,
-    timestamp_ms: i64,
-) -> Result<(), CatalogError> {
-    tx.execute(
-        r#"
-        INSERT INTO artists (id, name, sort_name, created_at_ms, updated_at_ms)
-        VALUES (?1, ?2, ?3, ?4, ?4)
-        ON CONFLICT(id) DO UPDATE SET name = excluded.name, sort_name = excluded.sort_name, updated_at_ms = excluded.updated_at_ms
-        "#,
-        params![
-            track.artist_id.0.as_str(),
-            track.artist_name.as_str(),
-            sort_key(&track.artist_name).as_str(),
-            timestamp_ms,
-        ],
-    )
-    .await?;
-    Ok(())
+fn field_column(field: TrackField) -> &'static str {
+    match field {
+        TrackField::Title => "title",
+        TrackField::Artist => "artist",
+        TrackField::Album => "album",
+        TrackField::AlbumArtist => "album_artist",
+        TrackField::TrackNumber => "track_number",
+        TrackField::DiscNumber => "disc_number",
+        TrackField::Year => "year",
+    }
 }
 
-async fn upsert_album_from_track(
-    tx: &Transaction,
-    track: &TrackRegistration,
-    timestamp_ms: i64,
+async fn set_field(
+    connection: &Connection,
+    track: TrackId,
+    value: &TrackValue,
+    version: &[u8],
 ) -> Result<(), CatalogError> {
-    let Some(album_id) = &track.album_id else {
+    let column = field_column(value.field());
+    let sql_value = match value {
+        TrackValue::Title(text)
+        | TrackValue::Artist(text)
+        | TrackValue::Album(text)
+        | TrackValue::AlbumArtist(text) => libsql::Value::Text(text.clone()),
+        TrackValue::TrackNumber(number)
+        | TrackValue::DiscNumber(number)
+        | TrackValue::Year(number) => libsql::Value::Integer(i64::from(*number)),
+    };
+    write_field(connection, track, column, sql_value, version).await
+}
+
+async fn clear_field(
+    connection: &Connection,
+    track: TrackId,
+    field: TrackField,
+    version: &[u8],
+) -> Result<(), CatalogError> {
+    if !field.is_clearable() {
         return Ok(());
-    };
-    let title = track.album_title.as_deref().unwrap_or("Unknown Album");
-    tx.execute(
-        r#"
-        INSERT INTO albums (id, title, artist_id, year, cover_art_blob_id, created_at_ms, updated_at_ms)
-        VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?5)
-        ON CONFLICT(id) DO UPDATE SET
-            title = excluded.title,
-            artist_id = excluded.artist_id,
-            year = excluded.year,
-            updated_at_ms = excluded.updated_at_ms
-        "#,
-        params![
-            album_id.0.as_str(),
-            title,
-            track.artist_id.0.as_str(),
-            track.release_year,
-            timestamp_ms,
-        ],
+    }
+    write_field(
+        connection,
+        track,
+        field_column(field),
+        libsql::Value::Null,
+        version,
     )
-    .await?;
+    .await
+}
+
+async fn write_field(
+    connection: &Connection,
+    track: TrackId,
+    column: &str,
+    value: libsql::Value,
+    version: &[u8],
+) -> Result<(), CatalogError> {
+    let before = derived::grouping(connection, track).await?;
+    let sql = format!(
+        "UPDATE tracks SET {column} = ?1, {column}_v = ?2 WHERE id = ?3 AND {column}_v < ?2"
+    );
+    connection
+        .execute(
+            &sql,
+            libsql::params_from_iter([
+                value,
+                libsql::Value::Blob(version.to_vec()),
+                libsql::Value::Text(track_key(track)),
+            ]),
+        )
+        .await?;
+    derived::refresh_track(connection, track, before).await
+}
+
+async fn delete_track(connection: &Connection, track: TrackId) -> Result<(), CatalogError> {
+    let key = track_key(track);
+    let before = derived::grouping(connection, track).await?;
+    connection
+        .execute(
+            "INSERT OR IGNORE INTO deleted_tracks (id) VALUES (?1)",
+            [key.as_str()],
+        )
+        .await?;
+    connection
+        .execute(
+            "DELETE FROM track_tag_adds WHERE track_id = ?1",
+            [key.as_str()],
+        )
+        .await?;
+    connection
+        .execute("DELETE FROM tracks WHERE id = ?1", [key.as_str()])
+        .await?;
+    if let Some(before) = before {
+        derived::refresh_groups(connection, &[before]).await?;
+    }
     Ok(())
 }
 
-pub(crate) fn source_to_row(source: &TrackSource) -> Result<(&'static str, String), CatalogError> {
-    let kind = match source {
-        TrackSource::LocalFile { .. } => "local_file",
-        TrackSource::CachedBlob { .. } => "cached_blob",
-        TrackSource::RemoteBlob { .. } => "remote_blob",
-        TrackSource::Missing => "missing",
+async fn rename_tag(
+    connection: &Connection,
+    tag: TagId,
+    name: &str,
+    version: &[u8],
+) -> Result<(), CatalogError> {
+    let key = tag_key(tag);
+    let mut rows = connection
+        .query("SELECT name FROM tags WHERE id = ?1", [key.as_str()])
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(()); // deleted
     };
-    Ok((kind, serde_json::to_string(source)?))
+    let old_name: String = row.get(0)?;
+    drop(rows);
+    connection
+        .execute(
+            "UPDATE tags SET name = ?1, name_v = ?2 WHERE id = ?3 AND name_v < ?2",
+            params![name, version.to_vec(), key.as_str()],
+        )
+        .await?;
+    derived::refresh_display_names(connection, &old_name).await?;
+    derived::refresh_display_names(connection, name).await
 }
 
-fn source_file_path(source: &TrackSource) -> Option<String> {
-    match source {
-        TrackSource::LocalFile { path } => Some(path.to_string_lossy().to_string()),
-        TrackSource::CachedBlob { .. } | TrackSource::RemoteBlob { .. } | TrackSource::Missing => {
-            None
+async fn delete_tag(connection: &Connection, tag: TagId) -> Result<(), CatalogError> {
+    let key = tag_key(tag);
+    let mut rows = connection
+        .query("SELECT name FROM tags WHERE id = ?1", [key.as_str()])
+        .await?;
+    let name: Option<String> = match rows.next().await? {
+        Some(row) => Some(row.get(0)?),
+        None => None,
+    };
+    drop(rows);
+    connection
+        .execute(
+            "INSERT OR IGNORE INTO deleted_tags (id) VALUES (?1)",
+            [key.as_str()],
+        )
+        .await?;
+    connection
+        .execute(
+            "DELETE FROM track_tag_adds WHERE tag_id = ?1",
+            [key.as_str()],
+        )
+        .await?;
+    connection
+        .execute("DELETE FROM tags WHERE id = ?1", [key.as_str()])
+        .await?;
+    if let Some(name) = name {
+        derived::refresh_display_names(connection, &name).await?;
+    }
+    Ok(())
+}
+
+async fn add_tag(
+    connection: &Connection,
+    id: OpId,
+    track: TrackId,
+    tag: TagId,
+) -> Result<(), CatalogError> {
+    // Only for a live track and a live tag: a deleted one has no row.
+    connection
+        .execute(
+            r#"INSERT INTO track_tag_adds (track_id, tag_id, device, last_add)
+               SELECT ?1, ?2, ?3, ?4
+               WHERE EXISTS (SELECT 1 FROM tracks WHERE id = ?1)
+                 AND EXISTS (SELECT 1 FROM tags WHERE id = ?2)
+               ON CONFLICT (track_id, tag_id, device) DO UPDATE SET last_add = MAX(last_add, excluded.last_add)"#,
+            params![track_key(track), tag_key(tag), device_to_sql(id.device), i64::from(id.sequence)],
+        )
+        .await?;
+    // Local ordering preference: recently used tags first.
+    connection
+        .execute(
+            "UPDATE tags SET last_used = (SELECT MAX(last_used) FROM tags) + 1 WHERE id = ?1",
+            [tag_key(tag)],
+        )
+        .await?;
+    Ok(())
+}
+
+async fn remove_tag(
+    connection: &Connection,
+    operation: &Operation,
+    track: TrackId,
+    tag: TagId,
+) -> Result<(), CatalogError> {
+    // Cancel each device's latest addition if the remover had seen it.
+    let basis = log::basis(connection, operation).await?;
+    let mut rows = connection
+        .query(
+            "SELECT device, last_add FROM track_tag_adds WHERE track_id = ?1 AND tag_id = ?2",
+            params![track_key(track), tag_key(tag)],
+        )
+        .await?;
+    let mut seen = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let device = log::device_from_sql(row.get(0)?);
+        let last_add: i64 = row.get(1)?;
+        if basis.contains(OpId::new(device, last_add as u32)) {
+            seen.push(device);
         }
     }
+    drop(rows);
+    for device in seen {
+        connection
+            .execute(
+                "DELETE FROM track_tag_adds WHERE track_id = ?1 AND tag_id = ?2 AND device = ?3",
+                params![track_key(track), tag_key(tag), device_to_sql(device)],
+            )
+            .await?;
+    }
+    Ok(())
 }

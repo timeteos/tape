@@ -100,6 +100,29 @@ mod kind {
     pub const REMOVE_TAG_FROM_TRACK: u8 = 12;
 }
 
+/// The byte that identifies an operation's kind in its encoding (the last
+/// byte of the header). Storage can index it.
+pub fn kind_code(kind: &OperationKind) -> u8 {
+    match kind {
+        OperationKind::Observed { .. } => kind::OBSERVED,
+        OperationKind::RegisterTrack(_) => kind::REGISTER_TRACK,
+        OperationKind::SetTrackField { .. } => kind::SET_TRACK_FIELD,
+        OperationKind::ClearTrackField { .. } => kind::CLEAR_TRACK_FIELD,
+        OperationKind::SetCoverArt { .. } => kind::SET_COVER_ART,
+        OperationKind::DeleteTrack { .. } => kind::DELETE_TRACK,
+        OperationKind::RecordListen { .. } => kind::RECORD_LISTEN,
+        OperationKind::RecordListeningTime { .. } => kind::RECORD_LISTENING_TIME,
+        OperationKind::RegisterTag { .. } => kind::REGISTER_TAG,
+        OperationKind::RenameTag { .. } => kind::RENAME_TAG,
+        OperationKind::DeleteTag { .. } => kind::DELETE_TAG,
+        OperationKind::AddTagToTrack { .. } => kind::ADD_TAG_TO_TRACK,
+        OperationKind::RemoveTagFromTrack { .. } => kind::REMOVE_TAG_FROM_TRACK,
+    }
+}
+
+/// [`kind_code`] of `Observed`.
+pub const OBSERVED_KIND: u8 = kind::OBSERVED;
+
 fn field_tag(field: TrackField) -> u8 {
     match field {
         TrackField::Title => 0,

@@ -7114,7 +7114,7 @@ version = "0.1.0"
 dependencies = [
  "libsql",
  "serde",
- "serde_json",
+ "tape-catalog-model",
  "tape-core",
  "tape-playback",
  "tempfile",

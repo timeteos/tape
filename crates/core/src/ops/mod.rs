@@ -8,8 +8,9 @@
 //!   applied, and what its author had seen when writing it.
 //! - [`wire`]: the binary encoding, fixed-size except for text.
 //!
-//! The ids here (`DeviceId`, `TrackId`, ...) are not the string ids at the
-//! crate root, which belong to the legacy model and the current views.
+//! The ids here (`DeviceId`, `TrackId`, ...) are typed. The string ids at the
+//! crate root are what views and the UI use as opaque keys; `From` /
+//! `TryFrom` convert between the two (a track is `"<device hex>-<sequence>"`).
 
 mod author;
 mod causal;
@@ -21,7 +22,7 @@ pub mod wire;
 pub use author::{Author, MAX_CLOCK_LEAD_MS, WriteError};
 pub use causal::{Bases, Ordered, Readiness, causal_order, readiness};
 pub use clock::{Clock, Timestamp, Version};
-pub use ids::{BlobId, DeviceId, OpId, TagId, TrackId};
+pub use ids::{BlobId, DeviceId, OpId, ParseIdError, TagId, TrackId};
 pub use operation::{
     InvalidOperation, MAX_DEVICES, MAX_TEXT_BYTES, NewTrack, Operation, OperationKind, TrackField,
     TrackValue,

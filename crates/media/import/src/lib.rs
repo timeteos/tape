@@ -7,8 +7,8 @@ use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::prelude::{Accessor, AudioFile, TaggedFileExt};
 use lofty::read_from_path;
 use lofty::tag::ItemKey;
-use tape_core::legacy::{TrackRegistration, TrackSource};
-use tape_core::{AlbumId, ArtistId, BlobId, TrackId};
+use tape_core::BlobId;
+use tape_core::ops::{self, NewTrack};
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,7 +52,8 @@ pub struct FailedPath {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportTrackCandidate {
     pub source_path: PathBuf,
-    pub track: TrackRegistration,
+    /// The fields of the `RegisterTrack` operation to write.
+    pub track: NewTrack,
     pub blob: BlobImportCandidate,
     pub artwork: Option<ArtworkImportCandidate>,
 }
@@ -203,7 +204,7 @@ fn inspect_import_candidate(path: &Path) -> Result<ImportTrackCandidate, ImportE
     Ok(ImportTrackCandidate {
         source_path: path.clone(),
         blob: BlobImportCandidate {
-            blob_id: inspected.track.blob_id.clone(),
+            blob_id: inspected.blob_id,
             source_path: path,
             size_bytes: inspected.size_bytes,
             file_extension: inspected.file_extension,
@@ -214,7 +215,8 @@ fn inspect_import_candidate(path: &Path) -> Result<ImportTrackCandidate, ImportE
 }
 
 struct InspectedAudioFile {
-    track: TrackRegistration,
+    track: NewTrack,
+    blob_id: BlobId,
     tagged_file: lofty::file::TaggedFile,
     size_bytes: u64,
     file_extension: Option<String>,
@@ -250,20 +252,20 @@ fn inspect_audio_file(path: &Path) -> Result<InspectedAudioFile, ImportError> {
     });
     let track_number = tag.and_then(|tag| tag.track());
     let disc_number = tag.and_then(|tag| tag.disk());
-    let release_year = tag
-        .and_then(|tag| tag.date().map(|timestamp| i32::from(timestamp.year)))
+    let album_artist = tag.and_then(|tag| {
+        tag.get_string(ItemKey::AlbumArtist)
+            .map(|artist| artist.trim().to_owned())
+            .filter(|artist| !artist.is_empty())
+    });
+    let year = tag
+        .and_then(|tag| tag.date().map(|timestamp| u32::from(timestamp.year)))
         .or_else(|| {
             tag.and_then(|tag| {
                 tag.get_string(ItemKey::Year)
-                    .and_then(|year| year.trim().parse::<i32>().ok())
+                    .and_then(|year| year.trim().parse::<u32>().ok())
             })
         });
     let duration_seconds = u32::try_from(tagged_file.properties().duration().as_secs()).ok();
-    let artist_id = stable_named_id("artist", [&artist_name]);
-    let album_id = album_title
-        .as_deref()
-        .map(|album| stable_named_id("album", [&artist_name, album]));
-    let blob_hex = blob_id.0.trim_start_matches("blake3:");
     let size_bytes = std::fs::metadata(path)
         .map_err(|error| ImportError::new(format!("failed to read file metadata: {error}")))?
         .len();
@@ -271,23 +273,23 @@ fn inspect_audio_file(path: &Path) -> Result<InspectedAudioFile, ImportError> {
         .extension()
         .and_then(|extension| extension.to_str())
         .map(|extension| extension.to_ascii_lowercase());
+    let blob = ops::BlobId::parse_text(&blob_id.0)
+        .map_err(|error| ImportError::new(format!("unexpected blob id: {error}")))?;
 
     Ok(InspectedAudioFile {
-        track: TrackRegistration {
-            track_id: TrackId(format!("track:{blob_hex}")),
-            blob_id: blob_id.clone(),
-            blob_size_bytes: size_bytes,
+        track: NewTrack {
+            blob,
+            size: size_bytes,
+            duration_seconds,
             title,
-            album_id: album_id.map(AlbumId),
-            album_title,
-            artist_id: ArtistId(artist_id),
-            artist_name,
+            artist: artist_name,
+            album: album_title,
+            album_artist,
             track_number,
             disc_number,
-            release_year,
-            duration_seconds,
-            source: TrackSource::CachedBlob { blob_id },
+            year,
         },
+        blob_id,
         tagged_file,
         size_bytes,
         file_extension,
@@ -543,15 +545,6 @@ fn fallback_title(path: &Path) -> String {
         .unwrap_or_else(|| "Unknown Title".to_owned())
 }
 
-fn stable_named_id<const N: usize>(prefix: &str, components: [&str; N]) -> String {
-    let normalized = components
-        .iter()
-        .map(|component| component.trim().to_lowercase())
-        .collect::<Vec<_>>()
-        .join("\u{1f}");
-    format!("{prefix}:{}", blake3::hash(normalized.as_bytes()).to_hex())
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -583,10 +576,10 @@ mod tests {
 
         let candidate = &plan.tracks[0];
         assert_eq!(candidate.track.title, "Hyper-Ballad");
-        assert_eq!(candidate.track.artist_name, "Björk");
-        assert_eq!(candidate.track.album_title.as_deref(), Some("Post"));
+        assert_eq!(candidate.track.artist, "Björk");
+        assert_eq!(candidate.track.album.as_deref(), Some("Post"));
         assert_eq!(candidate.track.track_number, Some(2));
-        assert_eq!(candidate.track.release_year, Some(1995));
+        assert_eq!(candidate.track.year, Some(1995));
         assert!(candidate.track.duration_seconds.is_some());
         assert_eq!(candidate.blob.source_path, path.canonicalize().unwrap());
         assert_eq!(candidate.blob.file_extension.as_deref(), Some("flac"));

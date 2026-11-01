@@ -14,17 +14,13 @@ pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
     let where_sql = builder.track_filter(&query.filter, "tracks")?;
     let mut sql = String::from(
         r#"
-        SELECT tracks.id, tracks.blob_id, audio_metadata.size_bytes, tracks.file_path, tracks.title, tracks.artist_id,
-               tracks.artist_name, tracks.album_id, tracks.album_title, tracks.track_number,
-               tracks.disc_number, tracks.duration_seconds, tracks.release_year,
-               tracks.cover_art_blob_id, artwork_metadata.size_bytes, tracks.source_kind, tracks.source_payload,
-               tracks.listen_count, tracks.listening_seconds
+        SELECT tracks.id, tracks.blob_id, tracks.size, tracks.duration_seconds, tracks.title,
+               tracks.artist_id, tracks.artist, tracks.album_id, tracks.album, tracks.album_artist,
+               tracks.track_number, tracks.disc_number, tracks.year,
+               tracks.cover_blob_id, tracks.cover_size, tracks.listen_count, tracks.listening_seconds
         FROM tracks
         LEFT JOIN albums ON albums.id = tracks.album_id
         LEFT JOIN artists ON artists.id = tracks.artist_id
-        LEFT JOIN blob_metadata audio_metadata ON audio_metadata.blob_id = tracks.blob_id
-        LEFT JOIN blob_metadata artwork_metadata
-            ON artwork_metadata.blob_id = COALESCE(tracks.cover_art_blob_id, albums.cover_art_blob_id)
         "#,
     );
 
@@ -50,30 +46,31 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
         SELECT
             tracks.id,
             tracks.blob_id,
-            audio_metadata.size_bytes,
+            tracks.size,
             tracks.title,
-            artists.id,
-            COALESCE(artists.name, tracks.artist_name, ''),
-            albums.id,
-            COALESCE(albums.title, tracks.album_title),
-            COALESCE(tracks.cover_art_blob_id, albums.cover_art_blob_id),
-            artwork_metadata.size_bytes,
+            tracks.artist_id,
+            tracks.artist,
+            tracks.album_id,
+            tracks.album,
+            COALESCE(tracks.cover_blob_id, albums.cover_art_blob_id),
+            COALESCE(
+                tracks.cover_size,
+                (SELECT covered.cover_size FROM tracks covered
+                 WHERE covered.cover_blob_id = albums.cover_art_blob_id LIMIT 1)
+            ),
             CASE
                 WHEN artwork_cache.status = 'present' THEN artwork_cache.local_path
                 ELSE NULL
             END,
             tracks.duration_seconds,
-            COALESCE(audio_cache.local_path, tracks.file_path),
+            audio_cache.local_path,
             audio_cache.status
         FROM tracks
         LEFT JOIN albums ON albums.id = tracks.album_id
         LEFT JOIN artists ON artists.id = tracks.artist_id
         LEFT JOIN blob_cache audio_cache ON audio_cache.blob_id = tracks.blob_id
-        LEFT JOIN blob_metadata audio_metadata ON audio_metadata.blob_id = tracks.blob_id
         LEFT JOIN blob_cache artwork_cache
-            ON artwork_cache.blob_id = COALESCE(tracks.cover_art_blob_id, albums.cover_art_blob_id)
-        LEFT JOIN blob_metadata artwork_metadata
-            ON artwork_metadata.blob_id = COALESCE(tracks.cover_art_blob_id, albums.cover_art_blob_id)
+            ON artwork_cache.blob_id = COALESCE(tracks.cover_blob_id, albums.cover_art_blob_id)
         "#,
     );
 
@@ -118,8 +115,7 @@ pub fn album_groups_query(
     let mut sql = String::from(
         r#"
         SELECT albums.id, albums.title, artists.id, artists.name, albums.year,
-               COALESCE(albums.cover_art_blob_id, MIN(tracks.cover_art_blob_id)),
-               COUNT(tracks.id), SUM(tracks.duration_seconds)
+               albums.cover_art_blob_id, COUNT(tracks.id), SUM(tracks.duration_seconds)
         FROM albums
         LEFT JOIN artists ON artists.id = albums.artist_id
         JOIN tracks ON tracks.album_id = albums.id
@@ -206,7 +202,7 @@ impl SqlBuilder {
                 self.params.push(Value::Text(needle.clone()));
                 self.params.push(Value::Text(needle));
                 Ok(Some(format!(
-                    "(lower({track_alias}.title) LIKE ? OR lower({track_alias}.artist_name) LIKE ? OR lower(COALESCE({track_alias}.album_title, '')) LIKE ?)"
+                    "(lower({track_alias}.title) LIKE ? OR lower({track_alias}.artist) LIKE ? OR lower(COALESCE({track_alias}.album, '')) LIKE ?)"
                 )))
             }
             TrackFilter::And(filters) => self.boolean_filters(filters, "AND", track_alias),
@@ -251,13 +247,13 @@ fn track_order_by(sort: &[TrackSortOrder]) -> String {
         match sort.sort {
             TrackSort::Title => fields.push(format!("tracks.title COLLATE NOCASE {direction}")),
             TrackSort::Album => fields.push(format!(
-                "COALESCE(albums.title, tracks.album_title) COLLATE NOCASE {direction}"
+                "COALESCE(albums.title, tracks.album) COLLATE NOCASE {direction}"
             )),
-            TrackSort::AlbumReleaseDate => fields.push(format!(
-                "COALESCE(albums.year, tracks.release_year) {direction}"
-            )),
+            TrackSort::AlbumReleaseDate => {
+                fields.push(format!("COALESCE(albums.year, tracks.year) {direction}"))
+            }
             TrackSort::Artist => fields.push(format!(
-                "COALESCE(artists.sort_name, tracks.artist_name) COLLATE NOCASE {direction}"
+                "COALESCE(artists.sort_name, tracks.artist) COLLATE NOCASE {direction}"
             )),
             TrackSort::Duration => fields.push(format!("tracks.duration_seconds {direction}")),
             TrackSort::TrackNumber => {

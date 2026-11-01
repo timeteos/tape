@@ -283,25 +283,21 @@ Found while implementing and reviewing the model; each needs a decision.
   wrote. Fine for years of normal use; a library that sees thousands of
   devices would need compaction.
 
-## Gaps between this document and the code
+## Where this is implemented
 
-The current code predates these rules:
+- `tape_core::ops`: the operations, clocks, the writing side (`Author`), the
+  receiving side (`readiness`, `Bases`) and the binary encoding.
+- `crates/data/catalog-model`: the rules of this document in memory, the
+  reference (test-only).
+- `crates/data/catalog`: the rules in SQL (`src/projection.rs`,
+  `src/derived.rs`). `tests/model.rs` checks on random histories that it
+  always shows what the model shows, and that rebuilding the tables from the
+  log gives the same tables.
+- `crates/net/replication`: the protocol that exchanges operations.
 
-| Rule | Current code | Effect |
-|------|--------------|--------|
-| Implied basis, `Observed` | Every operation carries its full version vector | Each operation grows with the number of devices |
-| Binary, fixed-size fields | JSON, device ids are strings | A tag operation is hundreds of bytes instead of about 45 |
-| Untag is `(track, tag)` | `RemoveTagFromTrack` carries the list of additions it cancels | The operation grows with the track's tagging history |
-| Ids from the creating operation | Track ids are the hash of the file, tag ids are random, album and artist ids are hashes of their names | Importing the same file twice merges two tracks into one; re-importing after a deletion would bring back the old track |
-| Versions on every editable field | Title, tag name and cover are updated in arrival order; other fields cannot be edited | Two concurrent renames end up swapped between devices |
-| `track_tag_adds` | One `track_tags` row per link, removed by a plain `DELETE` | A removal also cancels additions it never saw |
-| Tombstones | No `DeleteTrack`; `DeleteTag` deletes rows | Tagging a track with a tag deleted concurrently fails, or leaves a link to a missing tag |
-| Same-name tags | Not handled | Two "jazz" tags, indistinguishable |
-| Albums and artists computed from tracks | Upserted by every registration, in arrival order, never removed | Devices disagree on an album's year; albums with no track left stay listed |
-| No paths | `RegisterTrack.source` and `tracks.file_path` | A local path is replicated to other devices |
-| One operation per field, clearable | `UpdateTrackMetadata { title: Option<String> }` only | No way to edit other fields or to empty one |
+Known differences:
 
-The operation types of this document are in `tape_core::ops`; the catalog
-still uses the previous ones (`tape_core::legacy`) until its projection is
-rewritten. The reference model, `crates/data/catalog-model`, implements this
-document and is what the rewritten SQL will be tested against.
+- Views and the UI identify tracks and tags by strings: a track created by
+  `laptop/42` is `"<laptop as 16 hex digits>-42"` (`tape_core::TrackId`).
+- `blob_cache` (which files this device has) is still a table of the library
+  database; it moves to the device storage (ADR 0003).

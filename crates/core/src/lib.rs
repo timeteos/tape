@@ -1,7 +1,6 @@
 pub mod album;
 pub mod artist;
 pub mod feistel;
-pub mod legacy;
 pub mod ops;
 pub mod query;
 pub mod tracklist;
@@ -15,6 +14,8 @@ pub use query::{
 
 use serde::{Deserialize, Serialize};
 
+/// The ids views and the UI use: opaque strings. Tracks and tags convert
+/// from and to the typed ids of [`ops`] (`From` / `TryFrom`).
 macro_rules! string_id {
     ($name:ident) => {
         #[derive(
@@ -43,8 +44,6 @@ macro_rules! string_id {
     };
 }
 
-string_id!(DeviceId);
-string_id!(NodeId);
 string_id!(TrackId);
 string_id!(AlbumId);
 string_id!(ArtistId);

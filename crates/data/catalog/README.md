@@ -1,110 +1,45 @@
 # tape-catalog
 
-> **Design decision:** the `operations` table is the replicated source of truth;
-> the business tables are a read model projected from it, and the projection must
-> not depend on the arrival order of concurrent operations. See
-> [ADR 0001](../../../docs/decisions/0001-sql-tables-are-the-read-model.md).
+One library on this device: its operation log, and the SQL tables projected
+from it. See [ADR 0001](../../../docs/decisions/0001-sql-tables-are-the-read-model.md)
+and [docs/operations.md](../../../docs/operations.md).
 
+## What it does
 
-## But
+- **Writes** user actions as operations of this device (`write`, and helpers
+  such as `register_tracks`, `create_tag`, `add_tag_to_tracks`,
+  `set_track_field`, `delete_track`), applied in one transaction. The
+  `Author` that numbers them is restored from the log when the catalog opens.
+- **Appends** operations received from peers (`append`), each causally
+  ready, and serves its own (`clock`, `missing_from`) — what the replication
+  protocol's `OpLog` needs; the app provides the adapter.
+- **Projects** every operation into the tables with the merge rules of the
+  spec (`src/projection.rs`), and computes albums, artists and tag display
+  names locally (`src/derived.rs`).
+- **Reads** for views: `tracks`, `track_view_rows`, `count_tracks`,
+  `album_groups`, `albums`, `artists`, `tags`, `tag_usage`.
+- **Rebuilds** the tables from the log (`rebuild`).
 
-Moteur métier du catalogue musical répliqué.
+It also keeps `blob_cache`, which files this device has. That is local data
+and moves to the device storage ([ADR 0003](../../../docs/decisions/0003-device-storage.md)).
 
-Il constitue la frontière entre :
-- le modèle synchronisé partagé entre appareils ;
-- les adaptateurs locaux comme l'import, la réplication, le player et la UI.
+## Tables
 
-## Possède
+| Table | Role |
+|-------|------|
+| `operations` | the log, in local appending order (a causal order); each operation in the binary encoding of `tape_core::ops::wire` |
+| `observed` | each author's latest `Observed` clock, needed by untags |
+| `tracks`, `tags` | current values, each editable field with its version (`*_v`, 16 bytes, compared as bytes) |
+| `deleted_tracks`, `deleted_tags` | tombstones: delete wins |
+| `track_tag_adds` | per (track, tag, device), that device's latest addition; `track_tags` is a view over it |
+| `albums`, `artists` | computed from tracks, local ids |
+| `blob_cache` | local: files present on this device |
 
-- application des opérations ;
-- génération des opérations locales pour un `device_id` donné ;
-- matérialisation de l'état courant ;
-- requêtes de recherche et de navigation ;
-- logique de tags et de merge ;
-- projection locale pour le player ;
-- prise en compte de la présence locale d'un blob dans les tables du catalogue ;
-- persistance de l'identité de bibliothèque et de l'appareil local ;
-- projections albums/artistes et métadonnées de pochette ;
+## Tests
 
-Concrètement, cette crate doit rester proche d'un "service applicatif du catalogue", pas d'un "ORM", pas d'un "transport", et pas d'une "UI model layer".
-
-## Interfaces publiques
-
-- `Catalog`
-- API async orientée opérations et requêtes
-- méthodes de commande locales : `register_track(TrackRegistration)`, `register_tag`, `add_tag_to_track`, `remove_tag_from_track`, `rename_tag`, `record_listen`, `record_listening_time`, `set_cover_art`, etc.
-- lecture : `tracks`, `search_tracks`, `tracks_with_tag`, `track`, `tags`, `tag_usage`, `tag`, `albums`, `album_groups`, `artists`, `playback_view`
-- identité : `library_info`, `local_device_info`
-- accès : `db_path` — accès au chemin du fichier de base de données local
-- intégration player : `resolved_playback_track` + implémentation de `PlaybackCatalog`
-- journal d'opérations : `current_clock`, `all_operations`, `apply_remote_operations`, `subscribe_operations` — la base de l'adaptateur `OpLog` de `tape-replication`
-
-Style d'interface visé :
-- commandes explicites en entrée ;
-- projections de lecture stables en sortie ;
-- aucune exposition directe du journal brut au profit d'opérations métier validées.
-
-## Dépendances
-
-- `tape-core`
-- `tape-playback`
-
-## Découpage interne visé
-
-Le repo `inspiration/hummingbird` confirme qu'il faut garder séparés :
-- le scan / import ;
-- le modèle stocké ;
-- les projections de lecture ;
-- la lecture audio ;
-- les contrôleurs de l'OS.
-
-Pour Tape, `tape-catalog` doit donc rester centré sur :
-- les commandes métier ;
-- les projections de lecture ;
-- l'application du journal ;
-- les décisions locales de visibilité/disponibilité.
-
-État actuel :
-- le catalogue sait déjà fournir une piste résolue pour le player ;
-- il enregistre aussi les métriques d'écoute produites par `tape-playback`.
-- les tags sont déjà des opérations synchronisées et des projections SQL (`tags`, `track_tags`) ;
-- la projection `tags` porte maintenant un compteur local `last_used`, incrémenté à chaque ajout de tag à une piste, et `tag_usage` expose aussi le nombre de pistes par tag ;
-- les requêtes peuvent filtrer par un tag, un ensemble "any" ou un ensemble "all" via `TrackFilter` ;
-- la partie manquante pour la prochaine phase est l'intégration des filtres tags dans la vue bibliothèque/tracklist et les commandes UI de renommage.
-
-Il ne doit pas absorber :
-- le scan de dossiers ;
-- le protocole réseau ;
-- la file de transferts de blobs ;
-- les settings UI.
-
-## TODO
-
-- Ajouter les projections/commandes nécessaires aux filtres composables, à la sélection active et à l'état de téléchargement par tag.
-- Définir plus finement les politiques de merge des champs éditables au-delà du seul titre.
-- Exposer une vraie politique de sélection locale "tracks to download" sans faire dépendre le modèle métier d'un appareil précis.
-- Préparer les hooks nécessaires à l'enrichissement automatique sans écraser silencieusement les éditions manuelles.
-- Exposer l'état utile aux autres couches pour remplacer progressivement les conventions temporaires du CLI, notamment autour du téléchargement et du suivi de réplication.
-- Garder séparés le modèle synchronisé et les préoccupations locales de wakeup/transport : le catalogue doit savoir quoi synchroniser, pas comment réveiller un pair.
-- switch to Turso, and use a Materialized View for usual requests (tracks for instance)
-```sql
-CREATE MATERIALIZED VIEW track_listing AS
-SELECT
-    t.id AS track_id,
-    t.name AS track_name,
-
-    t.album_id,
-    al.name AS album_name,
-
-    t.artist_id,
-    ar.name AS artist_name
-FROM track t
-JOIN album al ON al.id = t.album_id
-JOIN artist ar ON ar.id = t.artist_id;
-```
-
-## Ne doit pas faire
-
-- transport réseau ;
-- rendu UI ;
-- sortie audio.
+- `tests/model.rs`: random histories (`tape_catalog_model::random`), each
+  device's log appended to a fresh catalog; the catalog must show what the
+  model shows, and `rebuild` must leave every projected table unchanged.
+  `CATALOG_SEED=<n>` replays one seed.
+- `tests/catalog.rs`: the API (writing and reading, reopening, two catalogs
+  syncing, refusals, paging).

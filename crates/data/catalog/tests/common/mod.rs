@@ -1,0 +1,98 @@
+#![allow(dead_code)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use tape_catalog::{Catalog, CatalogConfig};
+use tape_catalog_model::{AlbumView, Snapshot, TagView, TrackView};
+use tape_core::ops::{self, DeviceId};
+use tape_core::{AlbumGroupQuery, ArtistQuery, TagQuery, TrackQuery};
+
+/// A catalog in memory.
+pub async fn memory_catalog(device: DeviceId) -> Catalog {
+    Catalog::create(CatalogConfig {
+        db_path: ":memory:".into(),
+        device_id: device,
+        device_name: "test device".into(),
+        library_id: "library".into(),
+        library_name: "Test library".into(),
+    })
+    .await
+    .expect("an in-memory catalog opens")
+}
+
+/// What the catalog shows, in the reference model's terms, so the two can be
+/// compared.
+pub async fn snapshot(catalog: &Catalog) -> Snapshot {
+    let mut tracks = BTreeMap::new();
+    for track in catalog.tracks(TrackQuery::new()).await.unwrap() {
+        let id = ops::TrackId::try_from(&track.id).unwrap();
+        let cover = match (&track.cover_art, track.cover_art_size_bytes) {
+            (Some(blob), Some(size)) => Some((ops::BlobId::try_from(blob).unwrap(), size)),
+            _ => None,
+        };
+        let tags: BTreeSet<ops::TagId> = track
+            .tags
+            .iter()
+            .map(|tag| ops::TagId::try_from(tag).unwrap())
+            .collect();
+        tracks.insert(
+            id,
+            TrackView {
+                blob: ops::BlobId::try_from(&track.blob_id).unwrap(),
+                size: track.size_bytes,
+                duration_seconds: track.duration_seconds,
+                title: track.title,
+                artist: track.artist,
+                album: track.album,
+                album_artist: track.album_artist,
+                track_number: track.track_number,
+                disc_number: track.disc_number,
+                year: track.year,
+                cover,
+                listen_count: track.listen_count,
+                listening_seconds: track.listening_seconds,
+                tags,
+            },
+        );
+    }
+    let tags = catalog
+        .tag_usage(TagQuery::new())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|usage| {
+            (
+                ops::TagId::try_from(&usage.tag.id).unwrap(),
+                TagView {
+                    name: usage.tag.name,
+                    display_name: usage.tag.display_name,
+                },
+            )
+        })
+        .collect();
+    let albums = catalog
+        .album_groups(AlbumGroupQuery::new())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|group| AlbumView {
+            artist: group.artist_name.unwrap_or_default(),
+            title: group.title,
+            year: group.year.map(|year| year as u32),
+            tracks: group.track_count as usize,
+        })
+        .collect();
+    let artists = catalog
+        .artists(ArtistQuery::new())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|artist| artist.name)
+        .collect();
+    Snapshot {
+        tracks,
+        tags,
+        albums,
+        artists,
+    }
+}

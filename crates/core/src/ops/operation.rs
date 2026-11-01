@@ -86,13 +86,14 @@ impl Operation {
             .into_iter()
             .flatten()
             .collect(),
-            OperationKind::SetTrackField { value, .. } => match value {
-                TrackValue::Title(text)
-                | TrackValue::Artist(text)
-                | TrackValue::Album(text)
-                | TrackValue::AlbumArtist(text) => vec![text.as_str()],
-                _ => Vec::new(),
-            },
+            OperationKind::SetTrackField {
+                value:
+                    TrackValue::Title(text)
+                    | TrackValue::Artist(text)
+                    | TrackValue::Album(text)
+                    | TrackValue::AlbumArtist(text),
+                ..
+            } => vec![text.as_str()],
             OperationKind::RegisterTag { name } | OperationKind::RenameTag { name, .. } => {
                 vec![name.as_str()]
             }

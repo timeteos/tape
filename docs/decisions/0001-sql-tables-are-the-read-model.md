@@ -41,7 +41,7 @@ catalog only through the `OpLog` trait).
 
 - **Event sourcing all the way:** views computed from the log on demand.
   Simplest to reason about, too slow for large libraries.
-- **An in-memory model as the read model** (`tape_core::CatalogState`).
+- **An in-memory model as the read model** (keeping the whole library in memory, as `tape-catalog-model` does for tests).
   Requires loading the whole library at startup and duplicates what SQL
   already does well (sorting, filtering, pagination).
 - **Replicating table rows** (row-level sync, last-writer-wins per row).
@@ -97,13 +97,11 @@ different content is corruption, not a duplicate.
 Not decided yet: the order of tracks in a playlist. Unordered playlists are
 tags.
 
-Known violations at the time of writing (both reproduced by tests):
-
-- a removal relayed by a third device is applied before the addition it
-  cancels, so the tag reappears on that device only (fixed on the protocol
-  side by causal delivery);
-- two concurrent renames of the same tag end up swapped between two devices
-  (the SQL updates in arrival order instead of comparing versions).
+Both divergences found in the first SQL projection (a removal relayed by a
+third device cancelling a tag it never saw, and concurrent renames ending up
+swapped between devices) are fixed: the projection was rewritten from these
+rules and is checked against the reference model on random histories
+(`crates/data/catalog/tests/model.rs`).
 
 ### 2. The tables can be rebuilt from the log
 

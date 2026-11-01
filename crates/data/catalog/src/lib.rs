@@ -1,10 +1,13 @@
+//! One library on this device: its operation log and the SQL tables
+//! projected from it (ADR 0001, docs/operations.md).
+
 mod blob_cache;
 mod catalog;
+mod derived;
 mod error;
-mod operation_log;
+mod log;
 mod projection;
 mod query_sql;
-mod read_models;
 pub mod schema;
 mod types;
 mod util;
@@ -12,6 +15,6 @@ mod util;
 pub use catalog::{Catalog, CatalogOperationEvent};
 pub use error::CatalogError;
 pub use types::{
-    AddTag, AddTrack, ApplyOutcome, ApplySummary, BlobCacheEntry, BlobCacheStatus, CatalogConfig,
-    CatalogTrackRow, LibraryInfo, LocalDeviceInfo, TagUsage,
+    BlobCacheEntry, BlobCacheStatus, CatalogConfig, CatalogTrackRow, LibraryInfo, LocalDeviceInfo,
+    Tag, TagUsage, Track,
 };

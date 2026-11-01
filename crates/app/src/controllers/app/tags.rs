@@ -1,8 +1,6 @@
 use std::collections::HashSet;
 
-use tape_catalog::AddTag;
 use tape_core::{TagId, TrackId};
-use uuid::Uuid;
 
 use super::catalog;
 use crate::managers::Library;
@@ -38,14 +36,14 @@ pub(crate) async fn toggle_track_tag(
             state
                 .library
                 .catalog
-                .remove_tag_from_track(track_id, tag_id)
+                .remove_tag_from_track(&tag_id, &track_id)
                 .await
                 .map_err(catalog_error)?;
         } else {
             state
                 .library
                 .catalog
-                .add_tag_to_track(track_id, tag_id)
+                .add_tag_to_tracks(&tag_id, &[track_id])
                 .await
                 .map_err(catalog_error)?;
         }
@@ -61,16 +59,12 @@ pub(crate) async fn create(
     track_id: Option<TrackId>,
 ) -> Result<(), AppError> {
     let name = tag_name(name)?;
-    let tag_id = TagId(format!("tag:{}", Uuid::new_v4()));
 
     (async {
-        state
+        let tag_id = state
             .library
             .catalog
-            .add_tag(AddTag {
-                tag_id: tag_id.clone(),
-                name,
-            })
+            .create_tag(name)
             .await
             .map_err(catalog_error)?;
 
@@ -78,7 +72,7 @@ pub(crate) async fn create(
             state
                 .library
                 .catalog
-                .add_tag_to_track(track_id, tag_id)
+                .add_tag_to_tracks(&tag_id, &[track_id])
                 .await
                 .map_err(catalog_error)?;
         }
@@ -96,7 +90,7 @@ pub(crate) async fn rename(state: &AppState, tag_id: TagId, name: String) -> Res
     state
         .library
         .catalog
-        .rename_tag(tag_id, name)
+        .rename_tag(&tag_id, name)
         .await
         .map_err(catalog_error)?;
     refresh_tags_and_catalog(state).await
@@ -108,7 +102,7 @@ pub(crate) async fn delete(state: &AppState, tag_id: TagId) -> Result<(), AppErr
     state
         .library
         .catalog
-        .delete_tag(tag_id)
+        .delete_tag(&tag_id)
         .await
         .map_err(catalog_error)?;
     refresh_tags_and_catalog(state).await
@@ -127,7 +121,7 @@ pub(crate) async fn add_tracks(
     state
         .library
         .catalog
-        .add_tag_to_tracks(track_ids, tag_id)
+        .add_tag_to_tracks(&tag_id, &track_ids)
         .await
         .map_err(catalog_error)?;
     refresh_tags_and_catalog(state).await
@@ -161,7 +155,7 @@ pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
             .into_iter()
             .map(|tag| TagViewModel {
                 id: tag.id,
-                name: tag.name,
+                name: tag.display_name,
             })
             .collect(),
         selected_tags: None,
