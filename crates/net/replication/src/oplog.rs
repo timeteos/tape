@@ -7,7 +7,9 @@ use std::fmt;
 use std::future::Future;
 use std::sync::{Mutex, MutexGuard};
 
-use tape_core::{DeviceId, OpId, Operation, OperationKind, VersionVector};
+use tape_core::DeviceId;
+
+use tape_core::legacy::{OpId, Operation, OperationKind, VersionVector};
 
 use crate::causal::{Readiness, readiness};
 

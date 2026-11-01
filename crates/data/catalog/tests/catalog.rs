@@ -1,8 +1,8 @@
 use tape_catalog::{AddTag, AddTrack, ApplyOutcome, Catalog, CatalogConfig};
+use tape_core::legacy::{OpId, Operation, OperationKind, Tag, TrackSource, VersionVector};
 use tape_core::{
-    AlbumGroupQuery, AlbumId, AlbumSort, ArtistId, BlobId, DeviceId, NodeId, OpId, Operation,
-    OperationKind, Tag, TagId, TagQuery, TrackFilter, TrackId, TrackQuery, TrackSort,
-    TrackSortOrder, TrackSource, VersionVector,
+    AlbumGroupQuery, AlbumId, AlbumSort, ArtistId, BlobId, DeviceId, NodeId, TagId, TagQuery,
+    TrackFilter, TrackId, TrackQuery, TrackSort, TrackSortOrder,
 };
 use tempfile::tempdir;
 

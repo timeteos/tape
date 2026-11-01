@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use libsql::params;
-use tape_core::{BlobId, TrackId, TrackSource};
+use tape_core::legacy::TrackSource;
+use tape_core::{BlobId, TrackId};
 use tape_playback::{
     PlaybackCatalog, PlaybackError, PlaybackErrorKind, ResolvedPlaybackSource, ResolvedTrack,
 };

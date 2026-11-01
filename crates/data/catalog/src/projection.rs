@@ -1,5 +1,5 @@
 use libsql::{Transaction, params};
-use tape_core::{Operation, OperationKind, TrackRegistration, TrackSource};
+use tape_core::legacy::{Operation, OperationKind, TrackRegistration, TrackSource};
 
 use crate::CatalogError;
 use crate::util::sort_key;

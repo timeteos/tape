@@ -1,5 +1,6 @@
 use libsql::{Connection, Rows, params_from_iter};
-use tape_core::{ArtistId, BlobId, TagId, Track, TrackId};
+use tape_core::legacy::Track;
+use tape_core::{ArtistId, BlobId, TagId, TrackId};
 
 use crate::CatalogError;
 use crate::util::{option_id, source_from_row};

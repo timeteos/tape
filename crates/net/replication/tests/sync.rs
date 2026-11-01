@@ -5,7 +5,7 @@ mod common;
 use std::collections::{BTreeSet, HashSet};
 
 use common::{Node, tag};
-use tape_core::{OpId, OperationKind, VersionVector};
+use tape_core::legacy::{OpId, OperationKind, VersionVector};
 use tape_network::sim::{SimConfig, SimNetwork};
 use tape_replication::{
     LibraryId, MemoryLog, RemoteError, ReplicationError, ReplicatorConfig, Request, Response,

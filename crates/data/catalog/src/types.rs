@@ -1,10 +1,8 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use tape_core::{
-    AlbumId, ArtistId, BlobId, DeviceId, NodeId, Tag, TagId, TrackId, TrackRegistration,
-    TrackSource,
-};
+use tape_core::legacy::{Tag, TrackRegistration, TrackSource};
+use tape_core::{AlbumId, ArtistId, BlobId, DeviceId, NodeId, TagId, TrackId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogConfig {

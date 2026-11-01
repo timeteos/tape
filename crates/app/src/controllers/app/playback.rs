@@ -1,5 +1,5 @@
 use tape_core::TrackId;
-use tape_core::TrackSource;
+use tape_core::legacy::TrackSource;
 use tape_playback::{PlaybackError, PlaybackSnapshot, PlaybackStatus};
 
 use crate::modes::app::AppState;
@@ -260,7 +260,7 @@ async fn track_rows_for_queue(
 
 async fn track_availability(
     state: &AppState,
-    track: &tape_core::Track,
+    track: &tape_core::legacy::Track,
 ) -> Result<TrackAvailability, AppError> {
     let entry = state
         .library

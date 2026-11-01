@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use tape_catalog::{BlobCacheEntry, BlobCacheStatus, Catalog, CatalogConfig};
-use tape_core::{BlobId, DeviceId, NodeId, TrackId, TrackRegistration};
+use tape_core::legacy::TrackRegistration;
+use tape_core::{BlobId, DeviceId, NodeId, TrackId};
 use tape_import::{ImportPlan, ImportScanProgress};
 
 use crate::library_storage::{ArtworkImageFormat, LibraryStorageService};

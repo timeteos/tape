@@ -7,7 +7,8 @@ use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::prelude::{Accessor, AudioFile, TaggedFileExt};
 use lofty::read_from_path;
 use lofty::tag::ItemKey;
-use tape_core::{AlbumId, ArtistId, BlobId, TrackId, TrackRegistration, TrackSource};
+use tape_core::legacy::{TrackRegistration, TrackSource};
+use tape_core::{AlbumId, ArtistId, BlobId, TrackId};
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

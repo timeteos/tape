@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use tape_core::{OpId, OperationKind, Tag};
+use tape_core::legacy::{OpId, OperationKind, Tag};
 use tape_network::PeerId;
 use tape_network::sim::{SimNetwork, SimNode};
 use tape_replication::{LibraryId, MemoryLog, Replicator, ReplicatorConfig};

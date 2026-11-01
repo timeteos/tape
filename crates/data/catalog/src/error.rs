@@ -1,6 +1,6 @@
 use std::fmt;
 
-use tape_core::{CatalogError as CoreCatalogError, OpId};
+use tape_core::legacy::{CatalogError as CoreCatalogError, OpId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CatalogError {

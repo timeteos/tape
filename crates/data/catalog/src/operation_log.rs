@@ -1,5 +1,6 @@
 use libsql::{Connection, Transaction, params};
-use tape_core::{DeviceId, OpId, Operation, VersionVector};
+use tape_core::DeviceId;
+use tape_core::legacy::{OpId, Operation, VersionVector};
 
 use crate::CatalogError;
 

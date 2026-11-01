@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tape_core::TrackSource;
+use tape_core::legacy::TrackSource;
 
 use crate::CatalogError;
 

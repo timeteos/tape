@@ -7,7 +7,7 @@
 //! no gaps), which is what makes `VersionVector::contains` (a per-author
 //! maximum) a correct membership test.
 
-use tape_core::{OpId, Operation, VersionVector};
+use tape_core::legacy::{OpId, Operation, VersionVector};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Readiness {
@@ -100,7 +100,8 @@ pub fn basis_weight(clock: &VersionVector) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tape_core::{DeviceId, OperationKind, TrackId};
+    use tape_core::legacy::OperationKind;
+    use tape_core::{DeviceId, TrackId};
     use tape_network::sim::SimRng;
 
     fn op(author: &str, sequence: u64, basis: &[(&str, u64)]) -> Operation {

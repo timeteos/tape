@@ -2,10 +2,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use libsql::{Builder, Connection, params, params_from_iter};
+use tape_core::legacy::{
+    OpId, Operation, OperationKind, Tag, Track, TrackRegistration, VersionVector,
+};
 use tape_core::{
     Album, AlbumGroup, AlbumGroupQuery, AlbumId, AlbumQuery, Artist, ArtistId, ArtistQuery, BlobId,
-    DeviceId, NodeId, OpId, Operation, OperationKind, Tag, TagId, TagQuery, Track, TrackFilter,
-    TrackId, TrackQuery, TrackRegistration, TrackSort, VersionVector,
+    DeviceId, NodeId, TagId, TagQuery, TrackFilter, TrackId, TrackQuery, TrackSort,
 };
 use tokio::sync::{Mutex, broadcast};
 

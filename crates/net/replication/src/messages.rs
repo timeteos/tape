@@ -1,7 +1,7 @@
 //! Wire messages of `tape.replication/1`.
 
 use serde::{Deserialize, Serialize};
-use tape_core::{OpId, Operation, VersionVector};
+use tape_core::legacy::{OpId, Operation, VersionVector};
 use tape_network::Protocol;
 
 /// Protocol identifier. Bump the version on any incompatible message change.
@@ -95,7 +95,7 @@ pub(crate) fn decode<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tape_core::{OperationKind, Tag};
+    use tape_core::legacy::{OperationKind, Tag};
 
     #[test]
     fn messages_round_trip() {
