@@ -21,6 +21,11 @@ catalogs over the simulated network.
   between, hold the same set of operations.
 - **Idempotence:** lost responses, duplicated requests, retries and
   concurrent syncs are all safe.
+- **Clocks:** an operation dated more than a day ahead of the receiver's
+  clock is held back with what depends on it, treated as not received, and
+  reported on both sides (`SyncReport::held`, `held_by_peer`). It is
+  delivered once the receiver's clock catches up (`docs/operations.md`,
+  "The timestamp").
 
 Not guaranteed here: identical *catalogs*. That requires the SQL projection
 to be independent of the order of concurrent operations, which is the
@@ -28,8 +33,9 @@ catalog's job (ADR 0001).
 
 ## Public API
 
-- `Replicator::new(library, log, network)`
-  - `sync_with(peer)` returns a `SyncReport`: pulls, then pushes.
+- `Replicator::new(library, log, network)`, `with_wall_clock` for tests
+  - `sync_with(peer)` returns a `SyncReport`: pulls, then pushes, and what
+    each side held back.
   - `sync_all()` returns a stream of `SyncEvent` (`Started` / `Finished` /
     `Failed`) for every reachable peer.
   - `start_server()` answers peers.
@@ -38,8 +44,8 @@ catalog's job (ADR 0001).
   is the in-memory implementation; it refuses out-of-order appends and
   writes local operations through `tape_core::ops::Author`, so `Observed`
   operations appear as on a real device.
-- `select_ready`: the causally ready prefix of a received page. The rule
-  itself is `tape_core::ops::readiness`.
+- `select_ready`: what can be appended from a received page, and what is
+  held back. The rule itself is `tape_core::ops::readiness`.
 
 ## Messages
 
@@ -47,7 +53,7 @@ catalog's job (ADR 0001).
 |---------|----------|
 | `Hello { library }` | `Hello { clock }` |
 | `Pull { library, known, limit }` | `Operations { operations, more }`, in causal order |
-| `Push { library, operations }` | `Pushed { clock, stopped_at }` |
+| `Push { library, operations, held }` | `Pushed { clock, stopped_at, held }` |
 | anything malformed or for another library | `Error(RemoteError)` |
 
 Messages use the binary encoding of `tape_core::ops::wire`: a tag byte, then
@@ -66,6 +72,7 @@ log.
   - concurrent syncs;
   - `sync_all`;
   - pushes that are not causally ready;
+  - devices whose clock is ten days ahead;
   - malformed requests.
 - `tests/simulation.rs`: 300 seeds × 200 steps on 4 devices, with partitions,
   lost requests and responses, duplicated requests and concurrent syncs.

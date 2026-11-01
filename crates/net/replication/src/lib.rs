@@ -20,6 +20,11 @@
 //! - **Idempotence:** any step can be lost, repeated or retried (lost
 //!   responses, duplicated requests, concurrent syncs) without breaking the
 //!   above.
+//! - **Wrong clocks are contained:** an operation dated more than a day
+//!   ahead of the receiver's clock is held back with what depends on it
+//!   ([`Selection::held`]) and reported in the [`SyncReport`]. It is
+//!   delivered once the receiver's clock catches up, so delivery is delayed,
+//!   never lost.
 //!
 //! # What it does not guarantee
 //!
@@ -33,7 +38,7 @@
 //! `sync_with(peer)`: `Hello` (get the peer's clock), then `Pull` pages of
 //! operations this log is missing, then `Push` pages of operations the peer
 //! is missing. Pages are in causal order; the receiver appends the causally
-//! ready prefix of each page and reports where it stopped.
+//! ready prefix of each page, minus what it holds back, and reports both.
 
 mod causal;
 mod messages;
@@ -44,5 +49,5 @@ pub use causal::{Selection, select_ready};
 pub use messages::{LibraryId, PROTOCOL, RemoteError, Request, Response};
 pub use oplog::{LogError, MemoryLog, OpLog, Page};
 pub use replicator::{
-    MAX_PAGE, ReplicationError, Replicator, ReplicatorConfig, SyncEvent, SyncReport,
+    MAX_PAGE, ReplicationError, Replicator, ReplicatorConfig, SyncEvent, SyncReport, WallClock,
 };

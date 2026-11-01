@@ -98,11 +98,21 @@ timestamp = max(author's wall clock in ms, highest timestamp the author has seen
   numbers. A wrong clock can only pick the wrong winner between two
   concurrent edits of the same field.
 - A device whose clock is far ahead (set to 2030) would win every concurrent
-  edit and drag everyone's timestamps forward. To contain it, a device
-  refuses to *create* an operation when the highest timestamp it has seen is
-  more than a day ahead of its own clock, and tells the user their clock or a
-  peer's looks wrong. This check happens when writing, never when applying,
-  so it cannot make devices diverge.
+  edit and drag everyone's timestamps forward. To contain it, a device does
+  not apply an operation dated more than a day ahead of its own clock: it
+  holds it back, with everything that depends on it (the author's later
+  operations, and those of devices that accepted it), as if it had not
+  received it yet. The sync reports it on both sides, and the app tells the
+  user that the clock of that device looks wrong and that its changes are
+  ignored. Nothing is lost: the operation is applied once the receiver's
+  clock reaches its date minus a day. Devices may disagree for a while on
+  what they hold back (their clocks differ), never on what they applied.
+- A device whose clock is fixed after writing such operations stays stuck:
+  its later operations depend on them, and it refuses to write when what it
+  has seen is more than a day ahead of its clock. The user resets it (it
+  re-syncs under a new device id and loses the changes it made meanwhile).
+  The same refusal stops a device whose clock fell behind (reset to 1970)
+  from writing until its clock is fixed.
 - It also gives every change a real date ("renamed 3 days ago on the
   phone").
 
@@ -258,26 +268,21 @@ is encoded on 16 bits).
 - The order of tracks in a playlist. Unordered playlists are tags.
 - Renaming the library: not possible for now.
 
+## Decided limitations
+
+- **No authentication of operations.** Every device of a library belongs to
+  the user or someone close, and any device may already do anything (there
+  are no permissions), so a device has no reason to forge another's
+  operations. Only paired devices are served; operations are not signed.
+- **Devices are never retired.** `Observed` lists every device that ever
+  wrote, which is fine for years of normal use. Compaction is not planned.
+
 ## Open questions
 
-Found while implementing and reviewing the model; each needs a decision.
-
-- **One far-future timestamp blocks writing.** A device refuses to write when
-  what it has seen is more than a day ahead of its clock. An operation
-  written by a device whose clock said 2030 therefore stops every device that
-  receives it from writing until 2030, and the log cannot forget it. It needs
-  an escape hatch, e.g. the user confirms their clock is right and the device
-  writes anyway, its timestamps dragged forward.
-- **Forged operations.** Any peer can push operations under another device's
-  id, including ours. Only peers trusted for the library should be served,
-  and ideally operations are signed by their author (`net/identity`).
 - **Same id, different content.** An operation whose id is already known is
-  skipped as a duplicate without comparing its content, so a device that
-  reused its id (restored from a backup) goes unnoticed. ADR 0001 calls this
-  corruption; detecting it means comparing content on duplicates.
-- **Devices are never retired.** `Observed` lists every device that ever
-  wrote. Fine for years of normal use; a library that sees thousands of
-  devices would need compaction.
+  skipped as a duplicate without comparing its content. Two devices sharing
+  one device id (a copied data directory, a restored backup) would write
+  different operations under the same ids and diverge silently.
 
 ## Where this is implemented
 

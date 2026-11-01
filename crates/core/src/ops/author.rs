@@ -7,10 +7,26 @@ use super::clock::{Clock, Timestamp};
 use super::ids::{DeviceId, OpId};
 use super::operation::{Operation, OperationKind};
 
-/// A device refuses to write when the highest timestamp it has seen is this
-/// far ahead of its own clock: either its clock or a peer's is wrong, and
-/// writing would drag every later timestamp along.
+/// How far ahead of a device's clock an operation may be dated. Beyond it,
+/// one of the two clocks is wrong:
+/// - a device does not apply an operation dated further ahead of its clock
+///   (see [`is_from_the_future`]): it holds it back until its own clock
+///   catches up, so a device whose clock says 2030 cannot win every edit;
+/// - a device refuses to write when the highest timestamp it has seen is
+///   further ahead of its clock, since its timestamps would be dragged along.
 pub const MAX_CLOCK_LEAD_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// The operation is dated more than [`MAX_CLOCK_LEAD_MS`] after `wall`, this
+/// device's clock. Receivers hold it back, with everything that depends on
+/// it, and tell the user which device's clock looks wrong.
+///
+/// This depends on the receiver's clock, so devices may disagree for a while
+/// on whether an operation is applicable. They never diverge: an operation
+/// held back is treated as not received yet, and every device accepts it
+/// once its clock reaches the operation's date minus the allowed lead.
+pub fn is_from_the_future(operation: &Operation, wall: Timestamp) -> bool {
+    operation.timestamp.0 > wall.0.saturating_add(MAX_CLOCK_LEAD_MS)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteError {
@@ -26,8 +42,9 @@ impl fmt::Display for WriteError {
         match self {
             Self::ClockBehind { seen, wall } => write!(
                 f,
-                "this device's clock ({} ms) is far behind an operation it has seen ({} ms): \
-                 either this clock or another device's is wrong",
+                "this device's clock ({} ms) is more than a day behind an operation it has \
+                 seen ({} ms): either this clock is wrong, or it was wrong when this device \
+                 wrote that operation",
                 wall.0, seen.0
             ),
             Self::SequenceExhausted => f.write_str("this device cannot write more operations"),

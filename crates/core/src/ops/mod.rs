@@ -19,7 +19,7 @@ mod ids;
 mod operation;
 pub mod wire;
 
-pub use author::{Author, MAX_CLOCK_LEAD_MS, WriteError};
+pub use author::{Author, MAX_CLOCK_LEAD_MS, WriteError, is_from_the_future};
 pub use causal::{Bases, Ordered, Readiness, causal_order, readiness};
 pub use clock::{Clock, Timestamp, Version};
 pub use ids::{BlobId, DeviceId, OpId, ParseIdError, TagId, TrackId};

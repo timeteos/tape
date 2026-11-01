@@ -102,6 +102,12 @@ impl MemoryLog {
         Ok(written)
     }
 
+    /// Set the fake wall clock, in milliseconds (it advances by one per
+    /// local operation).
+    pub fn set_wall(&self, ms: u64) {
+        self.lock().wall = ms;
+    }
+
     /// All operations, in the order they were applied.
     pub fn operations(&self) -> Vec<Operation> {
         self.lock().operations.clone()

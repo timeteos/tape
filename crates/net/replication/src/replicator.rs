@@ -2,7 +2,9 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use tape_core::ops::{Clock, Timestamp};
 use tape_network::{Network, NetworkError, PeerId};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -26,12 +28,19 @@ impl Default for ReplicatorConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SyncReport {
     /// Operations received from the peer and appended locally.
     pub pulled: usize,
-    /// Operations sent to the peer and acknowledged.
+    /// Operations sent to the peer and acknowledged (applied or held back).
     pub pushed: usize,
+    /// Operations from the peer that this device held back: dated more than
+    /// a day ahead of its clock, or depending on one that is. The latest
+    /// held back from each device. Not empty means a clock is wrong (this
+    /// device's or the author's): the app tells the user.
+    pub held: Clock,
+    /// Operations of this device's log that the peer held back.
+    pub held_by_peer: Clock,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,12 +93,23 @@ impl From<LogError> for ReplicationError {
     }
 }
 
+/// This device's clock, in milliseconds since the Unix epoch.
+pub type WallClock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
+
+fn system_clock() -> Timestamp {
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    Timestamp(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+}
+
 /// Replicates one library's operation log with peers.
 pub struct Replicator<L, N> {
     library: LibraryId,
     log: Arc<L>,
     network: Arc<N>,
     config: ReplicatorConfig,
+    wall_clock: WallClock,
 }
 
 impl<L: OpLog, N: Network> Replicator<L, N> {
@@ -99,11 +119,19 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
             log,
             network,
             config: ReplicatorConfig::default(),
+            wall_clock: Arc::new(system_clock),
         }
     }
 
     pub fn with_config(mut self, config: ReplicatorConfig) -> Self {
         self.config = config;
+        self
+    }
+
+    /// Replace the system clock, used to hold back operations dated too far
+    /// in the future (tests).
+    pub fn with_wall_clock(mut self, wall_clock: WallClock) -> Self {
+        self.wall_clock = wall_clock;
         self
     }
 
@@ -161,12 +189,20 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
                     more: page.more,
                 }
             }
-            Request::Push { operations, .. } => {
-                let selection = select_ready(&self.log.clock().await?, operations);
+            Request::Push {
+                operations, held, ..
+            } => {
+                let selection = select_ready(
+                    &self.log.clock().await?,
+                    held,
+                    operations,
+                    (self.wall_clock)(),
+                );
                 self.log.append(selection.ready).await?;
                 Response::Pushed {
                     clock: self.log.clock().await?,
                     stopped_at: selection.stopped_at,
+                    held: selection.held,
                 }
             }
         })
@@ -197,17 +233,27 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
         };
 
         loop {
-            let known = self.log.clock().await?;
+            let applied = self.log.clock().await?;
+            // Operations held back are treated as received for the rest of
+            // this sync, so that the peer does not send them again.
+            let mut known = applied.clone();
+            known.merge(&report.held);
             let request = Request::Pull {
                 library: library.clone(),
-                known: known.clone(),
+                known,
                 limit,
             };
             let Response::Operations { operations, more } = self.call(peer, request).await? else {
                 return Err(unexpected("Operations"));
             };
             let received = operations.len();
-            let selection = select_ready(&known, operations);
+            let selection = select_ready(
+                &applied,
+                std::mem::take(&mut report.held),
+                operations,
+                (self.wall_clock)(),
+            );
+            report.held = selection.held;
             if let Some(id) = selection.stopped_at {
                 return Err(ReplicationError::Protocol(format!(
                     "peer sent {id} before its dependencies"
@@ -234,8 +280,14 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
             let request = Request::Push {
                 library: library.clone(),
                 operations: page.operations,
+                held: report.held_by_peer.clone(),
             };
-            let Response::Pushed { clock, stopped_at } = self.call(peer, request).await? else {
+            let Response::Pushed {
+                clock,
+                stopped_at,
+                held,
+            } = self.call(peer, request).await?
+            else {
                 return Err(unexpected("Pushed"));
             };
             if let Some(id) = stopped_at {
@@ -243,6 +295,10 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
             }
             let before = peer_clock.clone();
             peer_clock.merge(&clock);
+            // What the peer held back counts as delivered for this sync; the
+            // next sync offers it again.
+            peer_clock.merge(&held);
+            report.held_by_peer.merge(&held);
             if peer_clock == before {
                 return Err(ReplicationError::Protocol(
                     "peer acknowledged a push without applying it".to_owned(),

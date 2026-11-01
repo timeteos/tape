@@ -17,7 +17,7 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::{Node, tag};
-use tape_core::ops::{Bases, Clock, OpId};
+use tape_core::ops::{Bases, Clock, OpId, Timestamp};
 use tape_network::sim::{SimConfig, SimNetwork, SimRng};
 use tape_replication::{ReplicationError, ReplicatorConfig, select_ready};
 
@@ -120,7 +120,7 @@ async fn simulate(seed: u64) {
             "seed {seed}: {} has duplicates",
             node.id
         );
-        let replay = select_ready(&Clock::new(), operations);
+        let replay = select_ready(&Clock::new(), Clock::new(), operations, Timestamp(u64::MAX));
         assert_eq!(
             replay.stopped_at, None,
             "seed {seed}: {} order is not causal",

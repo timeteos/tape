@@ -35,6 +35,9 @@ pub enum Request {
     Push {
         library: LibraryId,
         operations: Vec<Operation>,
+        /// What the peer held back on the previous pages of this sync
+        /// (`Pushed::held`), so that it also holds back what depends on it.
+        held: Clock,
     },
 }
 
@@ -67,10 +70,12 @@ impl Request {
             Self::Push {
                 library,
                 operations,
+                held,
             } => {
                 out.u8(2);
                 out.text(&library.0)?;
                 encode_operations(&mut out, operations)?;
+                out.clock(held)?;
             }
         }
         Ok(out.finish())
@@ -90,6 +95,7 @@ impl Request {
             2 => Self::Push {
                 library: LibraryId(input.text()?),
                 operations: decode_operations(&mut input)?,
+                held: input.clock()?,
             },
             tag => {
                 return Err(DecodeError::UnknownTag {
@@ -119,6 +125,10 @@ pub enum Response {
         /// Set when an operation was not causally ready (its dependencies
         /// were missing) or invalid: it and everything after it was skipped.
         stopped_at: Option<OpId>,
+        /// Operations held back since the start of this push: dated too far
+        /// in the future, or depending on one that is (see
+        /// [`crate::Selection::held`]). The latest held back from each device.
+        held: Clock,
     },
     Error(RemoteError),
 }
@@ -136,7 +146,11 @@ impl Response {
                 encode_operations(&mut out, operations)?;
                 out.bool(*more);
             }
-            Self::Pushed { clock, stopped_at } => {
+            Self::Pushed {
+                clock,
+                stopped_at,
+                held,
+            } => {
                 out.u8(2);
                 out.clock(clock)?;
                 match stopped_at {
@@ -146,6 +160,7 @@ impl Response {
                         out.op_id(*id);
                     }
                 }
+                out.clock(held)?;
             }
             Self::Error(error) => {
                 out.u8(3);
@@ -190,6 +205,7 @@ impl Response {
                         });
                     }
                 },
+                held: input.clock()?,
             },
             3 => Self::Error(match input.u8()? {
                 0 => RemoteError::WrongLibrary {
@@ -295,6 +311,7 @@ mod tests {
             Request::Push {
                 library: "lib".into(),
                 operations: vec![operation.clone()],
+                held: clock.clone(),
             },
         ];
         for request in requests {
@@ -312,8 +329,9 @@ mod tests {
                 more: true,
             },
             Response::Pushed {
-                clock,
+                clock: clock.clone(),
                 stopped_at: Some(OpId::new(device, 3)),
+                held: clock,
             },
             Response::Error(RemoteError::WrongLibrary {
                 served: "other".into(),

@@ -3,9 +3,11 @@
 mod common;
 
 use std::collections::{BTreeSet, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use common::{Node, device, record, tag};
-use tape_core::ops::{Clock, OpId, OperationKind, TagId, TrackId};
+use tape_core::ops::{Clock, MAX_CLOCK_LEAD_MS, OpId, OperationKind, TagId, Timestamp, TrackId};
 use tape_network::sim::{SimConfig, SimNetwork};
 use tape_replication::{
     LibraryId, MemoryLog, RemoteError, ReplicationError, ReplicatorConfig, Request, Response,
@@ -60,6 +62,82 @@ async fn a_relayed_removal_arrives_after_the_addition_it_cancels() {
         beta.log.operations()[observed].kind,
         OperationKind::Observed { .. }
     ));
+}
+
+/// "x" and "y" have clocks ten days ahead. The others hold back their
+/// operations, and whatever depends on them, until their own clock catches
+/// up, and both sides of a sync learn about it. Pages of two operations, so
+/// that what is held back spans several pages.
+#[tokio::test]
+async fn operations_from_the_future_wait_until_the_clocks_catch_up() {
+    const TEN_DAYS: u64 = 10 * 24 * 60 * 60 * 1000;
+    let net = SimNetwork::new(1, SimConfig::RELIABLE);
+    let pages = ReplicatorConfig { page_size: 2 };
+    let now = Arc::new(AtomicU64::new(1_000));
+    let clock = |offset: u64| {
+        let now = now.clone();
+        Arc::new(move || Timestamp(now.load(Ordering::SeqCst) + offset))
+            as tape_replication::WallClock
+    };
+    let a = Node::with_wall_clock(&net, "a", pages, clock(0));
+    let b = Node::with_wall_clock(&net, "b", pages, clock(0));
+    let x = Node::with_wall_clock(&net, "x", pages, clock(TEN_DAYS));
+    let y = Node::with_wall_clock(&net, "y", pages, clock(TEN_DAYS));
+    x.log.set_wall(TEN_DAYS);
+    y.log.set_wall(TEN_DAYS);
+
+    a.record(tag("a1"));
+    b.record(tag("b1"));
+    y.record(tag("y1"));
+    // b accepts nothing from y (y/1 is dated ten days ahead) and y is told;
+    // y accepts b/1 (dates in the past are fine).
+    let report = y.replicator.sync_with(&b.id).await.unwrap();
+    assert_eq!(
+        report.held_by_peer,
+        [(device("y"), 1)].into_iter().collect()
+    );
+    assert_eq!(report.pulled, 1);
+    assert_eq!(b.log.current_clock().get(device("y")), 0);
+
+    for i in 0..3 {
+        x.record(tag(&format!("x{i}")));
+    }
+    // y accepts x's operations (its clock is just as wrong), then writes
+    // after them: an Observed covering x's operations, then a tag.
+    y.replicator.sync_with(&x.id).await.unwrap();
+    y.record(tag("y2"));
+
+    // a pulls from y: b/1, relayed by y, is applied; everything from x and
+    // y is held back. a's push to y still works.
+    let report = a.replicator.sync_with(&y.id).await.unwrap();
+    let held: Clock = [(device("x"), 3), (device("y"), 3)].into_iter().collect();
+    assert_eq!(report.held, held);
+    assert_eq!(report.pulled, 1);
+    assert_eq!(a.log.current_clock().get(device("b")), 1);
+    assert_eq!(a.log.current_clock().get(device("x")), 0);
+    assert_eq!(a.log.current_clock().get(device("y")), 0);
+    assert_eq!(report.pushed, 1);
+
+    // y pushes to b again: b holds back the same operations, y is told, and
+    // b receives a/1 through y.
+    let report = y.replicator.sync_with(&b.id).await.unwrap();
+    assert_eq!(report.held_by_peer, held);
+    assert_eq!(b.log.current_clock().get(device("x")), 0);
+    assert_eq!(b.log.current_clock().get(device("a")), 1);
+
+    // Nine days later is not enough: the earliest of their operations is
+    // still more than a day ahead.
+    now.store(TEN_DAYS - MAX_CLOCK_LEAD_MS, Ordering::SeqCst);
+    let report = a.replicator.sync_with(&y.id).await.unwrap();
+    assert!(!report.held.is_empty());
+
+    // Once the clocks catch up, everything is delivered.
+    now.store(TEN_DAYS - MAX_CLOCK_LEAD_MS + 100, Ordering::SeqCst);
+    let report = a.replicator.sync_with(&y.id).await.unwrap();
+    assert!(report.held.is_empty());
+    b.replicator.sync_with(&a.id).await.unwrap();
+    assert_eq!(a.ids(), y.ids());
+    assert_eq!(b.ids(), y.ids());
 }
 
 #[tokio::test]
@@ -191,6 +269,7 @@ async fn a_push_stops_at_the_first_operation_whose_dependencies_are_missing() {
         .handle(Request::Push {
             library: "library".into(),
             operations: vec![first.clone(), third.clone(), second],
+            held: Clock::new(),
         })
         .await;
 
@@ -201,6 +280,7 @@ async fn a_push_stops_at_the_first_operation_whose_dependencies_are_missing() {
         Response::Pushed {
             clock: expected_clock,
             stopped_at: Some(third.id),
+            held: Clock::new(),
         }
     );
     assert_eq!(b.log.operations(), vec![first]);

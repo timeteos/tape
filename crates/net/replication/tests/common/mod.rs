@@ -6,7 +6,7 @@ use std::sync::Arc;
 use tape_core::ops::{DeviceId, OpId, Operation, OperationKind};
 use tape_network::PeerId;
 use tape_network::sim::{SimNetwork, SimNode};
-use tape_replication::{LibraryId, MemoryLog, Replicator, ReplicatorConfig};
+use tape_replication::{LibraryId, MemoryLog, Replicator, ReplicatorConfig, WallClock};
 use tokio::task::JoinHandle;
 
 pub type SimReplicator = Replicator<MemoryLog, SimNode>;
@@ -30,11 +30,34 @@ impl Node {
     }
 
     pub fn with(net: &SimNetwork, name: &str, library: &str, config: ReplicatorConfig) -> Self {
+        Self::build(net, name, library, config, None)
+    }
+
+    /// A node whose replicator reads `wall_clock` instead of the system's.
+    pub fn with_wall_clock(
+        net: &SimNetwork,
+        name: &str,
+        config: ReplicatorConfig,
+        wall_clock: WallClock,
+    ) -> Self {
+        Self::build(net, name, "library", config, Some(wall_clock))
+    }
+
+    fn build(
+        net: &SimNetwork,
+        name: &str,
+        library: &str,
+        config: ReplicatorConfig,
+        wall_clock: Option<WallClock>,
+    ) -> Self {
         let network = Arc::new(net.add_node(name));
         let log = Arc::new(MemoryLog::new(device(name)));
-        let replicator = Arc::new(
-            Replicator::new(LibraryId::from(library), log.clone(), network).with_config(config),
-        );
+        let mut replicator =
+            Replicator::new(LibraryId::from(library), log.clone(), network).with_config(config);
+        if let Some(wall_clock) = wall_clock {
+            replicator = replicator.with_wall_clock(wall_clock);
+        }
+        let replicator = Arc::new(replicator);
         let server = replicator.start_server();
         Self {
             id: PeerId::from(name),
