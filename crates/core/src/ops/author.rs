@@ -47,8 +47,10 @@ pub struct Author {
     device: DeviceId,
     /// Every operation applied on this device, including its own.
     applied: Clock,
-    /// The clock of this device's latest `Observed` (other devices only).
+    /// The clock of this device's latest `Observed` (other devices only),
+    /// and that operation's sequence.
     last_observed: Clock,
+    last_observed_sequence: u32,
     /// Highest timestamp seen or written.
     latest: Timestamp,
 }
@@ -60,7 +62,28 @@ impl Author {
             device,
             applied: Clock::new(),
             last_observed: Clock::new(),
+            last_observed_sequence: 0,
             latest: Timestamp(0),
+        }
+    }
+
+    /// An author for a device that already has operations in this library,
+    /// from what its storage knows: every applied operation (`applied`), its
+    /// own latest `Observed` (clock and sequence, if any), and the highest
+    /// timestamp among applied operations.
+    pub fn restore(
+        device: DeviceId,
+        applied: Clock,
+        last_observed: Option<(Clock, u32)>,
+        latest: Timestamp,
+    ) -> Self {
+        let (last_observed, last_observed_sequence) = last_observed.unwrap_or_default();
+        Self {
+            device,
+            applied,
+            last_observed,
+            last_observed_sequence,
+            latest,
         }
     }
 
@@ -80,9 +103,11 @@ impl Author {
         self.applied.observe(operation.id);
         self.latest = self.latest.max(operation.timestamp);
         if operation.author() == self.device
+            && operation.id.sequence > self.last_observed_sequence
             && let OperationKind::Observed { clock } = &operation.kind
         {
             self.last_observed = clock.clone();
+            self.last_observed_sequence = operation.id.sequence;
         }
     }
 
@@ -116,7 +141,7 @@ impl Author {
             .get(self.device)
             .checked_add(1)
             .ok_or(WriteError::SequenceExhausted)?;
-        let timestamp = Timestamp(wall.0.max(self.latest.0 + 1));
+        let timestamp = Timestamp(wall.0.max(self.latest.0.saturating_add(1)));
         let operation = Operation {
             id: OpId::new(self.device, sequence),
             timestamp,
@@ -166,6 +191,31 @@ mod tests {
         assert_eq!(written[1].timestamp, Timestamp(5002));
         // Nothing new learned: no second Observed.
         assert_eq!(laptop.write(Timestamp(6000), tag("c")).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_restored_author_continues_where_it_stopped() {
+        let mut phone = Author::new(PHONE);
+        let from_phone = phone.write(Timestamp(5000), tag("p")).unwrap();
+        let mut laptop = Author::new(LAPTOP);
+        laptop.observe(&from_phone[0]);
+        let written = laptop.write(Timestamp(6000), tag("a")).unwrap();
+        let OperationKind::Observed { clock } = &written[0].kind else {
+            panic!("expected an Observed first");
+        };
+
+        let mut restored = Author::restore(
+            LAPTOP,
+            laptop.applied().clone(),
+            Some((clock.clone(), written[0].id.sequence)),
+            written[1].timestamp,
+        );
+        // Replaying an older own operation does not move anything back.
+        restored.observe(&written[0]);
+        let next = restored.write(Timestamp(1000), tag("b")).unwrap();
+        assert_eq!(next.len(), 1, "no new Observed: nothing new was learned");
+        assert_eq!(next[0].id, OpId::new(LAPTOP, 3));
+        assert!(next[0].timestamp > written[1].timestamp);
     }
 
     #[test]

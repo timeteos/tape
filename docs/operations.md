@@ -129,7 +129,8 @@ tags            id, name, name_version,
 deleted_tags    id                                    tombstones
 track_tag_adds  track_id, tag_id, device, last_add     one row per device that tagged it
 observed        author, device, sequence              each author's latest Observed clock
-albums          computed from tracks (album, album_artist), local ids;
+albums          computed from tracks: grouped by (album, album artist, or
+                the track artist when there is none), local ids;
                 year = the earliest year among its tracks
 artists         computed from tracks (artist, album_artist), local ids
 ```
@@ -250,7 +251,9 @@ Fields: track id, tag id.
 
 Fields: a clock (the last sequence seen from each device). Written
 automatically before a device's first operation after a sync, never by the
-user. This is the only operation whose size grows with the number of devices.
+user. This is the only operation whose size grows with the number of devices:
+it lists every device that ever wrote in the library (up to 65,535; the count
+is encoded on 16 bits).
 
 - Replaces the author's row set in `observed`. Changes nothing visible.
 
@@ -258,6 +261,27 @@ user. This is the only operation whose size grows with the number of devices.
 
 - The order of tracks in a playlist. Unordered playlists are tags.
 - Renaming the library: not possible for now.
+
+## Open questions
+
+Found while implementing and reviewing the model; each needs a decision.
+
+- **One far-future timestamp blocks writing.** A device refuses to write when
+  what it has seen is more than a day ahead of its clock. An operation
+  written by a device whose clock said 2030 therefore stops every device that
+  receives it from writing until 2030, and the log cannot forget it. It needs
+  an escape hatch, e.g. the user confirms their clock is right and the device
+  writes anyway, its timestamps dragged forward.
+- **Forged operations.** Any peer can push operations under another device's
+  id, including ours. Only peers trusted for the library should be served,
+  and ideally operations are signed by their author (`net/identity`).
+- **Same id, different content.** An operation whose id is already known is
+  skipped as a duplicate without comparing its content, so a device that
+  reused its id (restored from a backup) goes unnoticed. ADR 0001 calls this
+  corruption; detecting it means comparing content on duplicates.
+- **Devices are never retired.** `Observed` lists every device that ever
+  wrote. Fine for years of normal use; a library that sees thousands of
+  devices would need compaction.
 
 ## Gaps between this document and the code
 

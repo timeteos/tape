@@ -106,9 +106,9 @@ impl Operation {
 /// encoded on 16 bits).
 pub const MAX_TEXT_BYTES: usize = u16::MAX as usize;
 
-/// Most devices an `Observed` clock can list (its length is encoded on 8
-/// bits).
-pub const MAX_DEVICES: usize = u8::MAX as usize;
+/// Most devices an `Observed` clock can list (its length is encoded on 16
+/// bits). Clocks list every device that ever wrote in the library.
+pub const MAX_DEVICES: usize = u16::MAX as usize;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OperationKind {

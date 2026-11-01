@@ -6,7 +6,8 @@
 //! ids      track / tag id = device u64 | sequence u32               12 bytes
 //!          blob id = 32 bytes
 //! option   u8 (0 = none, 1 = some) followed by the value
-//! clock    u8 entry count, then (device u64 | sequence u32) per entry
+//! clock    u16 entry count, then (device u64 | sequence u32) per entry,
+//!          devices in increasing order, sequences > 0
 //! ```
 //!
 //! [`Encoder`] and [`Decoder`] are public so that protocol crates can frame
@@ -31,7 +32,7 @@ impl fmt::Display for EncodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TextTooLong(len) => write!(f, "text of {len} bytes exceeds {}", u16::MAX),
-            Self::TooManyDevices(len) => write!(f, "clock of {len} devices exceeds {}", u8::MAX),
+            Self::TooManyDevices(len) => write!(f, "clock of {len} devices exceeds {}", u16::MAX),
         }
     }
 }
@@ -41,9 +42,15 @@ impl std::error::Error for EncodeError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
     Truncated,
-    UnknownTag { what: &'static str, tag: u8 },
+    UnknownTag {
+        what: &'static str,
+        tag: u8,
+    },
     InvalidText,
     TrailingBytes(usize),
+    /// A clock whose devices are not strictly increasing or that has a zero
+    /// sequence: a value `encode` never produces.
+    NonCanonicalClock,
 }
 
 impl fmt::Display for DecodeError {
@@ -53,6 +60,9 @@ impl fmt::Display for DecodeError {
             Self::UnknownTag { what, tag } => write!(f, "unknown {what} {tag}"),
             Self::InvalidText => f.write_str("text is not valid UTF-8"),
             Self::TrailingBytes(count) => write!(f, "{count} unexpected bytes after the value"),
+            Self::NonCanonicalClock => {
+                f.write_str("clock entries are not in increasing order or have a zero sequence")
+            }
         }
     }
 }
@@ -158,8 +168,8 @@ impl Encoder {
 
     pub fn clock(&mut self, clock: &Clock) -> Result<(), EncodeError> {
         let len =
-            u8::try_from(clock.len()).map_err(|_| EncodeError::TooManyDevices(clock.len()))?;
-        self.u8(len);
+            u16::try_from(clock.len()).map_err(|_| EncodeError::TooManyDevices(clock.len()))?;
+        self.bytes.extend_from_slice(&len.to_le_bytes());
         for (device, sequence) in clock.iter() {
             self.op_id(OpId::new(device, sequence));
         }
@@ -353,10 +363,16 @@ impl<'a> Decoder<'a> {
     }
 
     pub fn clock(&mut self) -> Result<Clock, DecodeError> {
-        let len = self.u8()?;
+        let len = u16::from_le_bytes(self.take()?);
         let mut clock = Clock::new();
+        let mut previous: Option<DeviceId> = None;
         for _ in 0..len {
-            clock.observe(self.op_id()?);
+            let entry = self.op_id()?;
+            if entry.sequence == 0 || previous.is_some_and(|device| device >= entry.device) {
+                return Err(DecodeError::NonCanonicalClock);
+            }
+            previous = Some(entry.device);
+            clock.observe(entry);
         }
         Ok(clock)
     }
@@ -624,6 +640,33 @@ mod tests {
             decode(&unknown),
             Err(DecodeError::UnknownTag { .. })
         ));
+    }
+
+    #[test]
+    fn only_canonical_clocks_decode() {
+        let observed = |entries: &[(u64, u32)]| {
+            let mut bytes = encode(&op(OperationKind::Observed {
+                clock: Clock::new(),
+            }))
+            .unwrap();
+            bytes.truncate(HEADER_SIZE);
+            bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            for (device, sequence) in entries {
+                bytes.extend_from_slice(&device.to_le_bytes());
+                bytes.extend_from_slice(&sequence.to_le_bytes());
+            }
+            decode(&bytes)
+        };
+        assert!(observed(&[(8, 1), (9, 4)]).is_ok());
+        assert_eq!(
+            observed(&[(9, 4), (9, 2)]),
+            Err(DecodeError::NonCanonicalClock)
+        );
+        assert_eq!(
+            observed(&[(9, 4), (8, 2)]),
+            Err(DecodeError::NonCanonicalClock)
+        );
+        assert_eq!(observed(&[(8, 0)]), Err(DecodeError::NonCanonicalClock));
     }
 
     #[test]
