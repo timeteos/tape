@@ -48,6 +48,34 @@ the number of devices. Instead:
   its author's previous operation has been, and an `Observed` once its clock
   is covered by what this device has applied. By induction, every operation
   is applied after its whole basis.
+
+Example, the laptop's log:
+
+```text
+laptop/1   RegisterTag "jazz"
+laptop/2   AddTagToTrack
+laptop/3   Observed { phone: 40 }              synced with the phone
+laptop/4   RenameTag
+laptop/5   AddTagToTrack
+laptop/6   Observed { phone: 52, tablet: 7 }   synced again
+laptop/7   RemoveTagFromTrack
+```
+
+The basis of `laptop/5` is its author's latest `Observed` before it
+(`laptop/3`) plus its own previous operations: `{ phone: 40, laptop: 4 }`.
+That is exactly the version vector it would have carried.
+
+The basis is what the author knew *when it wrote the operation*, not what it
+knows now. The laptop knows `phone: 52` today, but when it wrote `laptop/5`
+it knew `phone: 40`. If the phone tagged a track at `phone/45`, an untag
+written at `laptop/5` must not cancel it (the laptop had not seen it), while
+the untag at `laptop/7` does. Each `Observed` freezes the author's knowledge
+at that point of its log.
+
+To apply operations, a device only keeps each author's latest `Observed`
+(the `observed` table). Operations from one author are applied in order, so
+when `laptop/5` is applied, the laptop's latest known `Observed` is still
+`laptop/3`; it becomes `laptop/6` only after `laptop/5`.
 - **Version** `(timestamp, device)`: the deterministic "who wrote last" used
   wherever the last writer wins. The device id breaks ties between equal
   timestamps.
