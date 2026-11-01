@@ -13,8 +13,11 @@ tape-catalog.workspace = true
 tape-core.workspace = true
 tape-import.workspace = true
 tape-playback.workspace = true
+tape-replication.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+tape-network.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }

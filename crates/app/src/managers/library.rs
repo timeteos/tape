@@ -65,6 +65,12 @@ impl Library {
         Ok(Self::new(info, catalog, storage))
     }
 
+    /// This library's log, as the replication protocol reads and appends
+    /// it.
+    pub fn replication_log(&self) -> crate::CatalogLog {
+        crate::CatalogLog::new(self.catalog.clone())
+    }
+
     pub(crate) fn artwork_path_for_view(
         &self,
         blob_id: Option<&BlobId>,

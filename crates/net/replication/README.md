@@ -5,8 +5,9 @@ See [ADR 0001](../../../docs/decisions/0001-sql-tables-are-the-read-model.md)
 and [ADR 0002](../../../docs/decisions/0002-crate-layout.md).
 
 It depends on neither SQLite nor sockets: peers are reached through
-`tape_network::Network`, storage through the `OpLog` trait. The app provides
-the adapter from the catalog (not written yet).
+`tape_network::Network`, storage through the `OpLog` trait. The adapter from
+the catalog is `tape_app::CatalogLog`; a test there replicates three SQLite
+catalogs over the simulated network.
 
 ## Guarantees
 
@@ -74,10 +75,7 @@ log.
 
 ## Next
 
-- the `OpLog` adapter over `tape-catalog`. Appending order is a causal
-  order, so `missing_from` is "operations with `sequence > known[device]`,
-  in appending order": an index on `(device, sequence)` and a local
-  appending counter are enough;
+- a real `Network` (TCP), discovery and pairing;
 - wiring into `tape-app`: when to sync (startup, after local edits, when a
   peer appears), with time injected;
 - a formal model of the exchange (Stateright or TLA+).

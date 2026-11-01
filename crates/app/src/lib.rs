@@ -4,6 +4,7 @@ mod error;
 mod library_storage;
 mod managers;
 mod modes;
+mod replication;
 mod runtime;
 mod tape;
 #[cfg(test)]
@@ -18,6 +19,7 @@ pub use library_storage::{
 pub use managers::{CreateLibraryInput, Library, LibraryImportSummary, LibraryInfo};
 pub use modes::app::AppView;
 pub use modes::setup::SetupView;
+pub use replication::CatalogLog;
 pub use runtime::{CommandSender, CommandView, ViewNode};
 pub use tape::{
     AudioBackendFactory, Session, StateView, TapeApp, TapeAppConfig, TapeAppServices, TapeMode,
