@@ -128,3 +128,21 @@ The current public surface centers on:
 - `SetupView`, `AppView`, `ViewNode`, `CommandView`
 - `LibraryInfo`, `Library`
 - view models in `src/view_models.rs`
+
+## Syncing with other devices
+
+`src/sync.rs`, see [ADR 0004](../../docs/decisions/0004-network-and-pairing.md):
+
+- the config store keeps this device's key pair (a new one when the data
+  turns up on another machine), each library's global id, and the last
+  addresses of other devices;
+- `TapeAppConfig::network_port` turns syncing on (`None` in tests unless
+  they need it, `0` for any free port);
+- each open library serves the replication protocol and syncs with its
+  members (the `devices` of its catalog) at once, every 30 s and shortly
+  after each local change; operations received from others refresh the
+  views;
+- `AppCommand::InviteDevice` shows a pairing code in `LibraryInfoViewModel`
+  and makes the device that uses it a member; `SetupCommand::JoinLibrary`
+  creates the library from a code and syncs it; `AppCommand::RemoveDevice`
+  removes a member for good.

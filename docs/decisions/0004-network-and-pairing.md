@@ -1,6 +1,7 @@
 # 0004: Network and pairing
 
-Status: proposed
+Status: accepted, implemented (background downloads and address exchange
+between peers are not yet)
 
 ## Context
 
@@ -41,13 +42,12 @@ Modules of `tape-network`:
 | Module | What | Platform specific |
 |--------|------|-------------------|
 | `lib.rs` | `Network` trait, `PeerId`, `Protocol`, errors | no |
-| `sim` | simulated network (exists) | no |
+| `sim` | simulated network | no |
 | `identity` | this device's key pair and certificate | no |
-| `trust` | `TrustStore` trait: is this key trusted, for which libraries | no (implemented by the app) |
-| `transport` | `LanNetwork`: TLS over TCP, HTTP/2, implements `Network` | no |
+| `lan` | `LanNetwork`: TLS over TCP, HTTP/2, implements `Network`; the `Peers` trait (trusted keys and addresses, implemented by the app) | no |
+| `tls` | TLS configuration and certificate checks (private) | no |
 | `pairing_code` | encoding of the pairing code (IP + token), pure functions | no |
-| `pairing` | the pairing ceremony over the transport | no |
-| `addresses` | last known addresses of peers, local interfaces | no |
+| `pairing` | the pairing ceremony over the transport; the local addresses to put in a code | no |
 
 Nothing in it is platform specific. The heavy dependencies (TLS, HTTP)
 sit behind a cargo feature, so
@@ -55,38 +55,37 @@ sit behind a cargo feature, so
 
 ### 2. API
 
-The `Network` trait stays as it is, with two changes:
+The `Network` trait stays as it is. On the real network:
 
-- **`PeerId` becomes a public key** (the SHA-256 of the device's public key,
-  32 bytes, shown as a short base32 string), instead of a free string. A
-  peer's id is then proven by the TLS handshake: `Incoming::from()` is a
-  verified identity, never a claim.
-- **`peers()` lists trusted peers currently reachable**, not every device
-  on the network.
+- **A peer's id is its device id** (16 hex digits), which is the hash of
+  its public key. It is proven by the TLS handshake: `Incoming::from()` is
+  a verified identity, never a claim.
+- **`peers()` lists trusted peers with an open connection**, not every
+  device on the network.
 
 Everything else is concrete API of `LanNetwork`, not trait methods, because
 only the app calls it:
 
 ```rust
 impl LanNetwork {
-    pub async fn start(identity: Identity, trust: Arc<dyn TrustStore>,
-                       addresses: Arc<dyn AddressBook>) -> Result<Self, NetworkError>;
+    pub async fn start(identity: Identity, peers: Arc<dyn Peers>, config: LanConfig)
+        -> Result<Self, LanError>;
 
-    /// "Add a device": returns the code to show (`XXXX-XXXX`), then waits
-    /// for one device to join with it.
-    pub async fn invite(&self, library: LibraryId) -> Result<Invitation, NetworkError>;
+    /// "Add a device": the code to show (`invitation.code.to_display()`),
+    /// and the devices that proved it (`invitation.requests`), which the app
+    /// adds to the library before accepting them.
+    pub fn invite(&self, library: InvitedLibrary, address: Ipv4Addr)
+        -> Result<Invitation, PairingError>;
     /// "Join a library" on the new device, with the code typed by the user.
-    pub async fn join(&self, code: &str) -> Result<Joined, PairingError>;
+    pub async fn join(&self, code: &str, device_name: &str) -> Result<Joined, PairingError>;
 }
 
-pub trait TrustStore: Send + Sync {
-    fn libraries_shared_with(&self, peer: &PeerId) -> Vec<LibraryId>;
-}
-
-/// Last known addresses of peers, kept by the app in the config store.
-pub trait AddressBook: Send + Sync {
-    fn get(&self, peer: &PeerId) -> Vec<SocketAddrV4>;
-    fn set(&self, peer: &PeerId, addresses: Vec<SocketAddrV4>);
+/// Implemented by the app: the members of its libraries, and the addresses
+/// it remembers (config store).
+pub trait Peers: Send + Sync + 'static {
+    fn trusted_key(&self, peer: &PeerId) -> Option<DeviceKey>;
+    fn addresses(&self, peer: &PeerId) -> Vec<SocketAddr>;
+    fn remember_address(&self, peer: &PeerId, address: SocketAddr);
 }
 ```
 
@@ -184,18 +183,19 @@ It is never logged. Incoming pairing attempts are rate-limited.
 pairing devices find each other through what they already know, without
 discovery:
 
-- each device remembers the last addresses of its peers (`AddressBook`, in
+- each device remembers the last addresses of its peers (`Peers`, kept in
   its config store; addresses are facts of the local network, not
-  replicated);
-- when two devices connect, each tells the other its current addresses and
-  the last addresses it knows of their common peers. A device whose address
+  replicated); every request carries the port its sender listens on, so a
+  device that calls us is remembered at an address we can call back;
+- (not implemented yet) when two devices connect, each tells the other the
+  last addresses it knows of their common peers. A device whose address
   changed is found again as soon as it reaches any peer that did not move;
 - if every address changed at once, the user shows a code on one device and
   types it on the other, as for pairing: for a device that is already a
   member, the code only carries the address.
 
-mDNS can be added later behind `AddressBook` if addresses turn out to
-change too often in practice.
+mDNS can be added later behind `Peers` if addresses turn out to change
+too often in practice.
 
 **Does the code differ per platform?** No. Transport, pairing and reading
 the local interfaces (`getifaddrs`) are the same Rust code on desktop,
@@ -276,6 +276,22 @@ permissions.
 - **Joining a large library**: the whole log is sent at the first sync
   (about 2 MB for 10,000 tracks). A database snapshot can come later if
   that is too slow.
+
+## Implementation
+
+- `tape-network` (feature `lan`): `identity`, `lan`, `tls`, `pairing`,
+  `pairing_code`; tested over localhost (`tests/lan.rs`), including
+  untrusted devices, an impostor at a known address, wrong codes and the
+  attempt limit. `tape-replication/tests/lan.rs` pairs two devices and
+  replicates over the real network.
+- `tape-app` (`src/sync.rs`): the device's key in the config store, each
+  library's global id, `Peers` from the members of the open library;
+  `InviteDevice` / `JoinLibrary`; each open library syncs with its members
+  at once, every 30 s and after local changes. A test runs two apps that
+  pair and exchange edits.
+- Desktop: "Join a library" on the setup screen; devices, "Add a device"
+  and "Remove" in the library info. It listens on 47474 (`--port`,
+  `--offline`).
 
 ## Consequences
 

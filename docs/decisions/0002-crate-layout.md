@@ -51,13 +51,15 @@ crates/
 ```
 
 Target crates not created yet: `data/libraries` (the registry of the
-libraries on this device, today in `tape-app`'s config store), `net/discovery` (mDNS + pairing),
+libraries on this device, today in `tape-app`'s config store),
 `net/transfer` (blobs and database files, both client and server side),
-`net/identity` (device keys and trusted peers), `data/storage`
+`data/storage`
 (blob id to file, shared by all libraries of a device, see
 [0003](0003-device-storage.md)), and `testkit` if simulation helpers end up
 shared by several crates. They are built on `tape-network`; nothing is
-ported from the previous networking code, which was deleted.
+ported from the previous networking code, which was deleted. Device keys,
+trust and pairing live in `tape-network` itself, and there is no discovery
+([0004](0004-network-and-pairing.md)).
 
 ### Dependency graph (target)
 
@@ -71,11 +73,9 @@ flowchart TD
     playback[playback]
     transfer[transfer<br/>blobs + .db, both sides]
     replication[replication<br/>op-log sync protocol]
-    discovery[discovery<br/>mDNS + pairing]
     storage[storage<br/>blob id -> file, per device]
     catalog[catalog<br/>per-library SQLite]
-    network[network<br/>traits, tcp/http, sim]
-    identity[identity<br/>device keys, trust]
+    network[network<br/>traits, sim, TLS transport,<br/>device keys, pairing]
 
     desktop --> app
     bridge --> app
@@ -84,7 +84,6 @@ flowchart TD
     app --> playback
     app --> transfer
     app --> replication
-    app --> discovery
     app --> catalog
     app --> storage
     import --> storage
@@ -92,9 +91,6 @@ flowchart TD
     transfer --> storage
     transfer --> network
     replication --> network
-    discovery --> network
-    discovery --> identity
-    network --> identity
 ```
 
 Every crate may depend on `tape-core`; it is omitted from the graph.

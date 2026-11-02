@@ -103,7 +103,7 @@ Il n'y a pas de communication HTTP locale entre ces composants. Ils vivent dans 
 - il utilise maintenant `GPUI` comme toolkit de rendu ;
 - il sait ouvrir la base locale, importer des fichiers, lister les morceaux par pistes/albums/artistes, rechercher, afficher une tracklist applicative et piloter le player réel ;
 - la synchronisation entre appareils est en cours de réécriture (voir `tape-replication`) : pour l'instant, une bibliothèque vit sur un seul appareil ;
-- il peut être lancé depuis la racine avec `cargo run tape`, ou avec des flags comme `cargo run tape --db ./catalog.db`.
+- il peut être lancé depuis la racine avec `cargo run tape`, ou avec des flags comme `cargo run tape --db ./catalog.db` (`--port 0` pour lancer une deuxième instance sur la même machine, `--offline` pour ne pas synchroniser).
 
 ### `tape-app`
 
@@ -219,7 +219,7 @@ La communication entre appareils, réécrite pour être testable sans réseau r�
 - `tape-network` définit le trait de transport et un réseau simulé (partitions, messages perdus ou dupliqués) ;
 - `tape-replication` implémente l'échange du journal d'opérations (`tape.replication/1`), testé par simulation.
 
-Ni l'une ni l'autre ne sont encore branchées dans l'app. Voir leurs README et l'[ADR 0002](docs/decisions/0002-crate-layout.md). La découverte, le pairing et le transfert de fichiers (`discovery`, `transfer`, `identity`) restent à construire sur `tape-network`.
+Avec la feature `lan`, `tape-network` fournit aussi le vrai réseau : TLS 1.3 sur TCP entre appareils appairés, et le pairing par un code de 8 caractères qui contient l'adresse de l'appareil et un jeton ([ADR 0004](docs/decisions/0004-network-and-pairing.md)). L'app synchronise la bibliothèque ouverte avec ses autres appareils (au démarrage, toutes les 30 s et après chaque modification) ; sur desktop, « Rejoindre une bibliothèque » à l'accueil et « Ajouter un appareil » dans les infos de la bibliothèque. Le transfert des fichiers audio (`transfer`) reste à construire.
 
 
 ## TODO
