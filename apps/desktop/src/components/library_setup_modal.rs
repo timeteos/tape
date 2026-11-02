@@ -16,6 +16,7 @@ impl TapeRoot {
             LibrarySetupModal::CreateLibrary => {
                 self.create_library_name = self.app_shell.config().library_name.clone();
             }
+            LibrarySetupModal::JoinLibrary => self.join_code.clear(),
             LibrarySetupModal::ImportMusic => {}
         }
         self.library_setup_modal = Some(modal);
@@ -24,7 +25,50 @@ impl TapeRoot {
     pub(crate) fn close_library_setup_modal(&mut self) {
         self.library_setup_modal = None;
         self.create_library_name.clear();
+        self.join_code.clear();
         self.import_state = ImportState::Idle;
+    }
+
+    pub(crate) fn submit_join_library(&mut self) {
+        let code = self.join_code.trim().to_owned();
+        if code.is_empty() {
+            self.local_error = Some("Type the code shown on the other device.".to_owned());
+            return;
+        }
+        self.dispatch_setup(SetupCommand::JoinLibrary { code });
+    }
+
+    pub(crate) fn handle_join_library_key_down(&mut self, event: &KeyDownEvent) -> bool {
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                self.close_library_setup_modal();
+                true
+            }
+            "enter" => {
+                self.submit_join_library();
+                true
+            }
+            "backspace" => {
+                self.join_code.pop();
+                true
+            }
+            _ => {
+                let modifiers = event.keystroke.modifiers;
+                if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
+                    return false;
+                }
+                let Some(text) = &event.keystroke.key_char else {
+                    return false;
+                };
+                if !text.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                    return false;
+                }
+                if self.join_code.len() < 16 {
+                    self.join_code.push_str(&text.to_ascii_uppercase());
+                }
+                true
+            }
+        }
     }
 
     pub(crate) fn submit_create_library(&mut self) {
@@ -119,6 +163,9 @@ impl TapeRoot {
                                 LibrarySetupModal::CreateLibrary => {
                                     self.render_create_library_modal_body(cx)
                                 }
+                                LibrarySetupModal::JoinLibrary => {
+                                    self.render_join_library_modal_body(cx)
+                                }
                                 LibrarySetupModal::ImportMusic => {
                                     self.render_import_music_modal_body(cx)
                                 }
@@ -182,6 +229,63 @@ impl TapeRoot {
                     false,
                     cx.listener(|this, _, _, cx| {
                         this.submit_create_library();
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        ]
+    }
+
+    fn render_join_library_modal_body(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let t = theme();
+        vec![
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child("Join a library")
+                .into_any_element(),
+            div()
+                .text_color(t.text_muted)
+                .child(
+                    "On a device that has the library, open the library info and choose \
+                     \"Add a device\", then type the code it shows. Both devices must be on \
+                     the same network.",
+                )
+                .into_any_element(),
+            div()
+                .w_full()
+                .min_h(px(40.))
+                .px_3()
+                .py_2()
+                .bg(t.bg_input)
+                .border_1()
+                .border_color(t.border_input)
+                .rounded_md()
+                .text_xl()
+                .child(if self.join_code.is_empty() {
+                    "XXXX-XXXX".to_owned()
+                } else {
+                    format!("{}|", self.join_code)
+                })
+                .into_any_element(),
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(Self::header_button(
+                    "cancel-join-library",
+                    "Cancel",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.close_library_setup_modal();
+                        cx.notify();
+                    }),
+                ))
+                .child(Self::header_button(
+                    "confirm-join-library",
+                    "Join",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.submit_join_library();
                         cx.notify();
                     }),
                 ))

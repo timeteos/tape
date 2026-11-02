@@ -1,6 +1,8 @@
 use gpui::prelude::*;
 use gpui::{Context, div, px};
 
+use tape_app::AppCommand;
+
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
@@ -54,12 +56,13 @@ impl TapeRoot {
         }
 
         let info = &self.library_info_view;
-        let rows = vec![
+        let mut rows = vec![
             self.render_library_info_row("Device name", info.device_name.clone()),
             self.render_library_info_row("Device ID", info.device_id.clone()),
             self.render_library_info_row("Database path", info.database_path.display().to_string()),
             self.render_library_info_row("Files path", info.files_path.display().to_string()),
         ];
+        rows.extend(self.render_devices_section(cx));
 
         self.render_header_modal(
             "library-info-modal",
@@ -130,6 +133,110 @@ impl TapeRoot {
                     ),
             )
             .into_any_element()
+    }
+
+    /// The members of the library, and adding one with a pairing code.
+    fn render_devices_section(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let t = theme();
+        let info = &self.library_info_view;
+        let mut children = vec![
+            div()
+                .pt_2()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child("Devices")
+                .into_any_element(),
+        ];
+        for device in &info.devices {
+            let status = if device.this_device {
+                "this device"
+            } else if device.reachable {
+                "connected"
+            } else {
+                "not reachable"
+            };
+            let mut row = div()
+                .id(gpui::SharedString::from(format!("device-{}", device.id)))
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .text_color(t.text_primary)
+                        .child(device.name.clone()),
+                )
+                .child(div().text_sm().text_color(t.text_muted).child(status));
+            if !device.this_device {
+                let device_id = device.id.clone();
+                row = row.child(Self::header_button(
+                    "remove-device",
+                    "Remove",
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.dispatch(AppCommand::RemoveDevice {
+                            device_id: device_id.clone(),
+                        });
+                        cx.notify();
+                    }),
+                ));
+            }
+            children.push(row.into_any_element());
+        }
+        if let Some(code) = &info.invitation_code {
+            children.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .py_3()
+                    .child(
+                        div()
+                            .text_3xl()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(code.clone()),
+                    )
+                    .child(div().text_sm().text_color(t.text_muted).child(
+                        "On the other device, choose \"Join a library\" and type this code. \
+                         It works once, for 5 minutes, on this network.",
+                    ))
+                    .child(Self::header_button(
+                        "cancel-invitation",
+                        "Cancel",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.dispatch(AppCommand::CancelInvitation);
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+        } else {
+            children.push(
+                div()
+                    .flex()
+                    .child(Self::header_button(
+                        "invite-device",
+                        "Add a device",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.dispatch(AppCommand::InviteDevice);
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+        }
+        if let Some(message) = &info.devices_message {
+            children.push(
+                div()
+                    .text_sm()
+                    .text_color(t.text_muted)
+                    .child(message.clone())
+                    .into_any_element(),
+            );
+        }
+        children
     }
 
     fn render_library_info_row(&self, label: &'static str, value: String) -> gpui::AnyElement {
