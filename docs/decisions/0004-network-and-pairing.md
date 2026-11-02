@@ -103,13 +103,19 @@ does not handle Ed25519 certificates well. The device id of the operations
 becomes derived from the public key (its first 8 bytes of hash), so a device
 has one identity instead of two that must change together.
 
-**Who is trusted: library members, replicated.** Pairing is done for a
-library ("add a device to this library"). The members of a library are
-recorded in the library itself, as two new operations:
+**Who is trusted: library members, replicated (decided).** Trust is
+transitive: a device paired with any member is trusted by all of them.
+Pairing is done for a library ("add a device to this library"), and the
+members of a library are recorded in the library itself, with merge rules
+like the rest ([`docs/operations.md`](../operations.md)):
 
-- `AddDevice { key, name }`: written by the member that ran the pairing;
-- `RemoveDevice { key }`: "this phone was lost", from any member. Removal
-  wins over a concurrent addition, like other deletions.
+- `AddDevice { key, name }`: written by the member that ran the pairing,
+  and by the creator of the library for itself;
+- `RenameDevice { device, name }`: last writer wins;
+- `RemoveDevice { device }`: "this phone was lost", from any member, or
+  "leave this library" from the device itself. Removal wins over anything
+  concurrent and is permanent for that key: a device that comes back resets
+  its identity (new key) and is paired again.
 
 Consequences: pairing once with any member is enough, every other member
 learns the new device at its next sync; removing a device reaches everyone
@@ -275,5 +281,6 @@ permissions.
 
 - Replaces the `identity` and `discovery` crates planned in 0002; there is
   no discovery.
-- Adds `AddDevice` / `RemoveDevice` to `docs/operations.md`.
+- Adds `AddDevice`, `RenameDevice` and `RemoveDevice` to
+  `docs/operations.md`.
 - `PeerId` changes type; the simulation derives keys from node names.

@@ -144,6 +144,8 @@ tags            id, name, name_version,
 deleted_tags    id                                    tombstones
 track_tag_adds  track_id, tag_id, device, last_add     one row per device that tagged it
 observed        author, device, sequence              each author's latest Observed clock
+devices         id, key, name, name_version           members of the library
+removed_devices id                                    tombstones
 albums          computed from tracks: grouped by (album, album artist, or
                 the track artist when there is none), local ids;
                 year = the earliest year among its tracks
@@ -158,6 +160,12 @@ has at most one row per device for each tagged track.
 
 Albums and artists are not replicated: they are groupings of tracks, kept in
 tables only so that views can list and sort them quickly.
+
+`devices` lists who may sync this library: a device accepts connections
+only from members of its libraries ([ADR 0004](decisions/0004-network-and-pairing.md)).
+Being in this table is not needed to write operations: an operation is
+applied whoever its author is, since every device of a library is trusted
+alike (see "Decided limitations").
 
 ## The operations
 
@@ -257,6 +265,42 @@ Fields: track id, tag id.
   removed it had never seen that addition.
 - The remover's basis is read from the `observed` table (its latest
   `Observed`), plus its own operations.
+
+### `AddDevice`: a device joined the library
+
+Fields: the device's public key (P-256, compressed, 33 bytes) and its name.
+Written by the member that ran the pairing, and by the device that creates
+the library, for itself, as the library's first operation.
+
+- The device id is derived from the key (the first 8 bytes of its BLAKE3
+  hash), the same id the device writes its operations under.
+- Inserts the `devices` row with `name_version` = this operation's version.
+  If the row exists (two members added the same device concurrently), only
+  the name is updated, if the version is higher.
+- Ignored if the device was removed: a removed key never becomes a member
+  again. A device that comes back (a lost phone found) resets its identity,
+  which draws a new key, and is paired again.
+
+### `RenameDevice`: the user renamed a device
+
+Fields: device id, new name.
+
+- `UPDATE devices SET name = ?, name_version = ? WHERE id = ? AND ? > name_version`.
+- Ignored if the device was removed.
+
+### `RemoveDevice`: a device was removed from the library
+
+Fields: device id. Written by any member ("this phone was lost"), or by the
+device itself to leave the library.
+
+- Inserts the id in `removed_devices` and deletes the `devices` row. The
+  removal wins over everything concurrent: a later `AddDevice` or
+  `RenameDevice` for it changes nothing.
+- It takes effect as it propagates: a member that has not received it yet
+  still syncs with the removed device. The removed device keeps its copy of
+  the library; it can no longer sync it.
+- Operations the removed device wrote before anyone refused it are applied
+  like any other.
 
 ### `Observed`: what a device knew when it resumed writing
 
