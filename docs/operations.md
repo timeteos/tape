@@ -325,6 +325,11 @@ is encoded on 16 bits).
   operations. Only paired devices are served; operations are not signed.
 - **Devices are never retired.** `Observed` lists every device that ever
   wrote, which is fine for years of normal use. Compaction is not planned.
+  If it ever is, the member list (`devices`) makes it possible: a removed
+  device can be left out of clocks once the latest `Observed` of every
+  current member covers its last operation. Not before: a member that has
+  not received its operations yet could receive an operation depending on
+  them (renaming a tag it created) before them.
 
 - **A backup restored on the same machine keeps its device id.** If the
   device wrote and synced operations after the backup, and writes again
