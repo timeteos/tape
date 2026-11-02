@@ -2,8 +2,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use std::collections::HashMap;
+use std::net::SocketAddr;
+
 use libsql::params;
 use tape_core::ops::DeviceId;
+use tape_network::PeerId;
+use tape_network::identity::Identity;
 
 use super::{Library, LibraryInfo};
 use crate::{AppError, AppResult, LibraryStorageService};
@@ -13,6 +18,9 @@ pub struct CreateLibraryInput {
     pub name: String,
     pub db_path: Option<PathBuf>,
     pub files_path: Option<PathBuf>,
+    /// The library's id on every device: `None` for a new library (one is
+    /// drawn), the inviter's for a library joined with a pairing code.
+    pub library_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -54,7 +62,7 @@ impl ConfigStore {
             .connection
             .query(
                 r#"
-                SELECT id, name, db_path, created_at_ms, last_synced_ms
+                SELECT id, name, db_path, created_at_ms, last_synced_ms, library_id
                 FROM libraries
                 ORDER BY created_at_ms ASC, id ASC
                 "#,
@@ -74,7 +82,7 @@ impl ConfigStore {
             .connection
             .query(
                 r#"
-                SELECT libraries.id, libraries.name, libraries.db_path, libraries.created_at_ms, libraries.last_synced_ms
+                SELECT libraries.id, libraries.name, libraries.db_path, libraries.created_at_ms, libraries.last_synced_ms, libraries.library_id
                 FROM libraries
                 JOIN config_store_meta ON config_store_meta.key = 'active_library_id'
                     AND config_store_meta.value = CAST(libraries.id AS TEXT)
@@ -146,6 +154,9 @@ impl ConfigStore {
 
         let now = system_time_to_ms(SystemTime::now())?;
         let db_path_text = db_path.to_string_lossy().to_string();
+        let library_id = input
+            .library_id
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         eprintln!(
             "[tape-app] adding library record name={} db={}",
             name,
@@ -154,11 +165,11 @@ impl ConfigStore {
         self.connection
             .execute(
                 r#"
-                INSERT INTO libraries (name, db_path, created_at_ms, last_synced_ms)
-                VALUES (?1, ?2, ?3, NULL)
-                ON CONFLICT(db_path) DO UPDATE SET name = excluded.name
+                INSERT INTO libraries (name, db_path, created_at_ms, last_synced_ms, library_id)
+                VALUES (?1, ?2, ?3, NULL, ?4)
+                ON CONFLICT(db_path) DO UPDATE SET name = excluded.name, library_id = excluded.library_id
                 "#,
-                params![name.as_str(), db_path_text.as_str(), now],
+                params![name.as_str(), db_path_text.as_str(), now, library_id.as_str()],
             )
             .await?;
 
@@ -172,38 +183,80 @@ impl ConfigStore {
 
     // User settings and app-state persistence belong here too.
 
-    /// This device's id, used in every library it opens.
+    /// This device's key pair, used in every library it opens: its public
+    /// key is the device's identity on the network, and its hash the device
+    /// id of its operations.
     ///
-    /// Drawn at random the first time. The store also keeps a fingerprint
-    /// of `machine_id` (an identifier the operating system gives this
+    /// Generated the first time. The store also keeps a fingerprint of
+    /// `machine_id` (an identifier the operating system gives this
     /// machine): when the data directory turns up on another machine
     /// (copied, or restored there by a phone backup), the fingerprint no
-    /// longer matches and a new id is drawn, so two machines never write
-    /// operations under the same id (docs/operations.md, "Device ids").
-    pub(crate) async fn device_id(&self, machine_id: &str) -> AppResult<DeviceId> {
+    /// longer matches and a new key is generated, so two machines never
+    /// share an identity (docs/operations.md, "Device id").
+    pub(crate) async fn device_identity(&self, machine_id: &str) -> AppResult<Identity> {
         let fingerprint = machine_fingerprint(machine_id);
-        let stored_id = self
-            .meta("device_id")
+        let stored = self
+            .meta("device_key")
             .await?
-            .and_then(|text| parse_device_id(&text));
+            .and_then(|text| hex_decode(&text))
+            .and_then(|der| Identity::from_pkcs8(&der).ok());
         let stored_fingerprint = self.meta("machine_fingerprint").await?;
-        if let Some(id) = stored_id
+        if let Some(identity) = &stored
             && stored_fingerprint.as_deref() == Some(fingerprint.as_str())
         {
-            return Ok(id);
+            return Ok(identity.clone());
         }
-        let id = DeviceId(rand::random::<u64>());
-        if let Some(previous) = stored_id {
+        let identity = Identity::generate().map_err(|error| AppError::new(error.to_string()))?;
+        if let Some(previous) = stored {
             eprintln!(
-                "[tape-app] this data directory was used on another machine as device {:016x}; \
-                 this machine becomes device {:016x}",
-                previous.0, id.0
+                "[tape-app] this data directory was used on another machine as device {}; \
+                 this machine becomes device {}",
+                previous.device_id(),
+                identity.device_id()
             );
         }
-        self.set_meta("device_id", &format!("{:016x}", id.0))
+        self.set_meta("device_key", &hex_encode(identity.pkcs8()))
             .await?;
         self.set_meta("machine_fingerprint", &fingerprint).await?;
-        Ok(id)
+        Ok(identity)
+    }
+
+    /// Last known addresses of other devices, the most recent first.
+    pub(crate) async fn peer_addresses(&self) -> AppResult<HashMap<PeerId, Vec<SocketAddr>>> {
+        let mut rows = self
+            .connection
+            .query(
+                "SELECT peer, address FROM peer_addresses ORDER BY peer, seen_ms DESC",
+                (),
+            )
+            .await?;
+        let mut addresses: HashMap<PeerId, Vec<SocketAddr>> = HashMap::new();
+        while let Some(row) = rows.next().await? {
+            let peer: String = row.get(0)?;
+            let address: String = row.get(1)?;
+            if let Ok(address) = address.parse() {
+                addresses.entry(PeerId(peer)).or_default().push(address);
+            }
+        }
+        Ok(addresses)
+    }
+
+    pub(crate) async fn remember_address(
+        &self,
+        peer: &PeerId,
+        address: SocketAddr,
+    ) -> AppResult<()> {
+        let now = system_time_to_ms(SystemTime::now())?;
+        self.connection
+            .execute(
+                r#"
+                INSERT INTO peer_addresses (peer, address, seen_ms) VALUES (?1, ?2, ?3)
+                ON CONFLICT(peer, address) DO UPDATE SET seen_ms = excluded.seen_ms
+                "#,
+                params![peer.0.as_str(), address.to_string(), now],
+            )
+            .await?;
+        Ok(())
     }
 
     async fn meta(&self, key: &str) -> AppResult<Option<String>> {
@@ -250,7 +303,7 @@ impl ConfigStore {
             .connection
             .query(
                 r#"
-                SELECT id, name, db_path, created_at_ms, last_synced_ms
+                SELECT id, name, db_path, created_at_ms, last_synced_ms, library_id
                 FROM libraries
                 WHERE db_path = ?1
                 LIMIT 1
@@ -307,7 +360,8 @@ async fn initialize_config_store(connection: &libsql::Connection) -> AppResult<(
                 name TEXT NOT NULL,
                 db_path TEXT NOT NULL UNIQUE,
                 created_at_ms INTEGER NOT NULL,
-                last_synced_ms INTEGER
+                last_synced_ms INTEGER,
+                library_id TEXT NOT NULL
             )
             "#,
             (),
@@ -316,15 +370,45 @@ async fn initialize_config_store(connection: &libsql::Connection) -> AppResult<(
     connection
         .execute(
             r#"
-            INSERT INTO config_store_meta (key, value)
-            VALUES ('schema_version', '2')
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            CREATE TABLE IF NOT EXISTS peer_addresses (
+                peer TEXT NOT NULL,
+                address TEXT NOT NULL,
+                seen_ms INTEGER NOT NULL,
+                PRIMARY KEY (peer, address)
+            )
             "#,
             (),
         )
         .await?;
+    let mut rows = connection
+        .query(
+            "SELECT value FROM config_store_meta WHERE key = 'schema_version'",
+            (),
+        )
+        .await?;
+    let version: Option<String> = match rows.next().await? {
+        Some(row) => Some(row.get(0)?),
+        None => None,
+    };
+    drop(rows);
+    if let Some(version) = version
+        && version != CONFIG_SCHEMA_VERSION
+    {
+        return Err(AppError::new(format!(
+            "this config database comes from an older build (schema {version}, expected \
+             {CONFIG_SCHEMA_VERSION}); delete the app's data directory"
+        )));
+    }
+    connection
+        .execute(
+            "INSERT OR IGNORE INTO config_store_meta (key, value) VALUES ('schema_version', ?1)",
+            [CONFIG_SCHEMA_VERSION],
+        )
+        .await?;
     Ok(())
 }
+
+const CONFIG_SCHEMA_VERSION: &str = "3";
 
 /// A hash of the machine id, so that the raw identifier is not stored.
 fn machine_fingerprint(machine_id: &str) -> String {
@@ -335,8 +419,18 @@ fn machine_fingerprint(machine_id: &str) -> String {
         .collect()
 }
 
-fn parse_device_id(text: &str) -> Option<DeviceId> {
-    u64::from_str_radix(text, 16).ok().map(DeviceId)
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn hex_decode(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect()
 }
 
 fn library_info_from_row(row: libsql::Row) -> AppResult<LibraryInfo> {
@@ -345,9 +439,11 @@ fn library_info_from_row(row: libsql::Row) -> AppResult<LibraryInfo> {
     let db_path = PathBuf::from(row.get::<String>(2)?);
     let created_at_ms = row.get(3)?;
     let last_synced_ms = row.get::<Option<i64>>(4)?;
+    let library_id = row.get(5)?;
 
     Ok(LibraryInfo {
         id: u64::try_from(id).map_err(|_| AppError::new("library id is negative"))?,
+        library_id,
         name,
         created_at: system_time_from_ms(created_at_ms)?,
         db_path,
@@ -370,7 +466,7 @@ fn system_time_from_ms(timestamp_ms: i64) -> AppResult<SystemTime> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConfigStore, CreateLibraryInput};
+    use super::{ConfigStore, CreateLibraryInput, PeerId, SocketAddr};
 
     #[tokio::test]
     async fn open_creates_parent_directory_and_database_file() {
@@ -400,6 +496,7 @@ mod tests {
                 name: "Tape Library".to_owned(),
                 db_path: Some(library_db.clone()),
                 files_path: None,
+                library_id: None,
             })
             .await
             .unwrap();
@@ -410,24 +507,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_device_id_is_kept_on_the_same_machine_and_redrawn_on_another() {
+    async fn the_device_identity_is_kept_on_the_same_machine_and_redrawn_on_another() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.db");
         let store = ConfigStore::open(path.clone()).await.unwrap();
-        let first = store.device_id("machine-a").await.unwrap();
-        assert_eq!(store.device_id("machine-a").await.unwrap(), first);
+        let key = |store: &ConfigStore, machine: &'static str| {
+            let store = store.clone();
+            async move { store.device_identity(machine).await.unwrap().key() }
+        };
+        let first = key(&store, "machine-a").await;
+        assert_eq!(key(&store, "machine-a").await, first);
         drop(store);
 
         // Reopened on the same machine (restarted, or restored from a
-        // backup there): same id.
+        // backup there): same identity.
         let store = ConfigStore::open(path.clone()).await.unwrap();
-        assert_eq!(store.device_id("machine-a").await.unwrap(), first);
+        assert_eq!(key(&store, "machine-a").await, first);
 
-        // The same directory on another machine: a new id, kept from then
-        // on.
-        let second = store.device_id("machine-b").await.unwrap();
+        // The same directory on another machine: a new identity, kept from
+        // then on.
+        let second = key(&store, "machine-b").await;
         assert_ne!(second, first);
-        assert_eq!(store.device_id("machine-b").await.unwrap(), second);
+        assert_eq!(key(&store, "machine-b").await, second);
+    }
+
+    #[tokio::test]
+    async fn addresses_are_remembered_most_recent_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::open(dir.path().join("config.db"))
+            .await
+            .unwrap();
+        let peer = PeerId::from("00000000000000aa");
+        let old: SocketAddr = "192.168.1.20:47474".parse().unwrap();
+        let new: SocketAddr = "192.168.1.31:47474".parse().unwrap();
+        store.remember_address(&peer, old).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        store.remember_address(&peer, new).await.unwrap();
+        assert_eq!(store.peer_addresses().await.unwrap()[&peer], vec![new, old]);
     }
 
     #[tokio::test]
@@ -436,8 +552,8 @@ mod tests {
         let a = ConfigStore::open(dir.path().join("a.db")).await.unwrap();
         let b = ConfigStore::open(dir.path().join("b.db")).await.unwrap();
         assert_ne!(
-            a.device_id("machine").await.unwrap(),
-            b.device_id("machine").await.unwrap()
+            a.device_identity("machine").await.unwrap().key(),
+            b.device_identity("machine").await.unwrap().key()
         );
     }
 }

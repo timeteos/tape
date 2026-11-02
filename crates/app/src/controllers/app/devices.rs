@@ -1,0 +1,81 @@
+//! The members of the library: inviting a device, removing one.
+
+use tape_core::ops::DeviceId;
+use tape_network::pairing::{INVITATION_LIFETIME, InvitedLibrary, private_addresses};
+
+use crate::modes::app::AppState;
+use crate::sync::refresh_members;
+use crate::{AppError, AppResult};
+
+/// Open an invitation and show its code. When a device joins with it, it
+/// becomes a member (`AddDevice`) and is accepted.
+pub(crate) async fn invite(state: &AppState) -> AppResult<()> {
+    let network = state.network.clone();
+    let lan = network
+        .lan
+        .clone()
+        .ok_or_else(|| AppError::new("syncing is unavailable on this device"))?;
+    let address = *private_addresses()
+        .first()
+        .ok_or_else(|| AppError::new("this device is not on a local network"))?;
+    let library = InvitedLibrary {
+        id: state.library.info.library_id.clone(),
+        name: state.library.info.name.clone(),
+    };
+    let mut invitation = lan
+        .invite(library, address)
+        .map_err(|error| AppError::new(error.to_string()))?;
+    state.publish_invitation(Some(invitation.code.to_display()), None);
+
+    let state = state.clone();
+    let runtime = tokio::runtime::Handle::current();
+    state.clone().spawn_session_task(&runtime, async move {
+        let request = tokio::select! {
+            request = invitation.requests.recv() => request,
+            _ = tokio::time::sleep(INVITATION_LIFETIME) => None,
+        };
+        let Some(request) = request else {
+            lan.cancel_invitation();
+            state.publish_invitation(None, None);
+            return;
+        };
+        let name = request.name.clone();
+        match state.library.catalog.add_device(request.key, &name).await {
+            Ok(_) => {
+                refresh_members(&state, &state.library, &network).await;
+                request.accept();
+                state.publish_invitation(None, Some(format!("{name} joined the library")));
+            }
+            Err(error) => {
+                request.decline();
+                state.publish_invitation(None, Some(format!("{name} could not join: {error:?}")));
+            }
+        }
+    });
+    Ok(())
+}
+
+pub(crate) fn cancel_invitation(state: &AppState) -> AppResult<()> {
+    if let Some(lan) = &state.network.lan {
+        lan.cancel_invitation();
+    }
+    state.publish_invitation(None, None);
+    Ok(())
+}
+
+pub(crate) async fn remove(state: &AppState, device_id: &str) -> AppResult<()> {
+    let device = u64::from_str_radix(device_id, 16)
+        .map(DeviceId)
+        .map_err(|_| AppError::new(format!("not a device id: {device_id}")))?;
+    if device == state.network.identity.device_id() {
+        return Err(AppError::new("this device cannot remove itself"));
+    }
+    state
+        .library
+        .catalog
+        .remove_device(device)
+        .await
+        .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
+    refresh_members(state, &state.library, &state.network).await;
+    Ok(())
+}

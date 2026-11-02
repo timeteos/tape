@@ -234,4 +234,20 @@ pub struct LibraryInfoViewModel {
     pub library_name: String,
     pub database_path: PathBuf,
     pub files_path: PathBuf,
+    /// The members of the library, by name.
+    pub devices: Vec<DeviceViewModel>,
+    /// The pairing code to show while an invitation is open (`XXXX-XXXX`).
+    pub invitation_code: Option<String>,
+    /// The latest news about devices ("Phone joined the library").
+    pub devices_message: Option<String>,
+}
+
+/// A member of the library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceViewModel {
+    pub id: String,
+    pub name: String,
+    pub this_device: bool,
+    /// The last sync with it succeeded.
+    pub reachable: bool,
 }

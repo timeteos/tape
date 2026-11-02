@@ -13,6 +13,7 @@ use crate::modes::app::AppState;
 use crate::modes::catalog_state::CatalogState;
 use crate::modes::setup::SetupState;
 use crate::runtime::RuntimeNode;
+use crate::sync::{AppNetwork, refresh_members, start_library_sync};
 use crate::{
     AppCommand, AppError, AppView, CommandSender, CommandView, Library, SetupCommand, SetupView,
 };
@@ -35,6 +36,9 @@ pub struct TapeAppConfig {
     pub db_path: PathBuf,
     pub library_name: String,
     pub files_path: PathBuf,
+    /// Port to sync with other devices on (`tape_network::lan::DEFAULT_PORT`
+    /// in the apps, `0` for any free port); `None` disables syncing.
+    pub network_port: Option<u16>,
 }
 
 #[derive(Clone)]
@@ -76,6 +80,7 @@ impl TapeAppConfig {
             library_name: "Tape Library".to_owned(),
             files_path,
             db_path,
+            network_port: None,
         }
     }
 }
@@ -116,8 +121,8 @@ pub struct TapeApp {
 
 pub(crate) struct TapeAppInner {
     pub(crate) config: TapeAppConfig,
-    /// This device's id in every library (see `ConfigStore::device_id`).
-    pub(crate) device_id: DeviceId,
+    /// This device's identity and network (see `crate::sync`).
+    pub(crate) network: Arc<AppNetwork>,
     pub(crate) services: TapeAppServices,
     pub(crate) config_store: ConfigStore,
     pub(crate) commands: mpsc::UnboundedSender<SessionCommand>,
@@ -171,9 +176,16 @@ impl TapeApp {
         let config_store = runtime
             .block_on(ConfigStore::open(config.db_path.clone()))
             .map_err(|error| AppError::new(format!("failed to open config store: {error}")))?;
-        let device_id = runtime
-            .block_on(config_store.device_id(&config.machine_id))
-            .map_err(|error| AppError::new(format!("failed to read the device id: {error}")))?;
+        let identity = runtime
+            .block_on(config_store.device_identity(&config.machine_id))
+            .map_err(|error| AppError::new(format!("failed to read the device key: {error}")))?;
+        let device_id = identity.device_id();
+        let network = Arc::new(runtime.block_on(AppNetwork::start(
+            identity,
+            config_store.clone(),
+            config.network_port,
+            runtime.handle().clone(),
+        )));
 
         let active_library = runtime
             .block_on(config_store.active_library())
@@ -183,7 +195,7 @@ impl TapeApp {
             let setup = SetupState::new(config.device_name.clone(), device_text(device_id));
             return Ok(Self::with_state(
                 config,
-                device_id,
+                network,
                 services,
                 config_store,
                 runtime,
@@ -209,7 +221,7 @@ impl TapeApp {
         // Entering a library at startup goes through exactly the same path as
         // entering one later (after creating a library).
         let loading = TapeState::Loading(format!("Opening {}...", library.info.name));
-        let app = Self::with_state(config, device_id, services, config_store, runtime, loading);
+        let app = Self::with_state(config, network, services, config_store, runtime, loading);
         app.inner.runtime.block_on(app.enter_app_async(library))?;
         Ok(app)
     }
@@ -308,9 +320,23 @@ impl TapeApp {
         let initial_tags = tags::tags_view(&library).await.map_err(|error| {
             AppError::new(format!("failed to load initial tags: {}", error.message))
         })?;
-        let state = AppState::new_with_catalog(library, playback, initial_catalog, initial_tags);
+        let state = AppState::new_with_catalog(
+            library,
+            playback,
+            initial_catalog,
+            initial_tags,
+            self.inner.network.clone(),
+        );
+        // The member list is part of the first view.
+        refresh_members(&state, &state.library, &self.inner.network).await;
         let session = self.set_state(TapeState::App(state.clone()));
         state.start_playback_ticker(
+            &self.inner.runtime,
+            self.command_sender(session, RuntimeCommand::App),
+        );
+        start_library_sync(
+            &state,
+            &self.inner.network,
             &self.inner.runtime,
             self.command_sender(session, RuntimeCommand::App),
         );
@@ -321,7 +347,7 @@ impl TapeApp {
         eprintln!("[tape-app] entering setup mode");
         self.set_state(TapeState::Setup(SetupState::new(
             self.inner.config.device_name.clone(),
-            device_text(self.inner.device_id),
+            device_text(self.inner.network.identity.device_id()),
         )));
     }
 
@@ -348,7 +374,7 @@ impl TapeApp {
 
     fn with_state(
         config: TapeAppConfig,
-        device_id: DeviceId,
+        network: Arc<AppNetwork>,
         services: TapeAppServices,
         config_store: ConfigStore,
         runtime: Runtime,
@@ -362,7 +388,7 @@ impl TapeApp {
         });
         let inner = Arc::new(TapeAppInner {
             config,
-            device_id,
+            network,
             services,
             config_store,
             commands,

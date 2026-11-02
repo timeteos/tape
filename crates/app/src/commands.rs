@@ -67,11 +67,26 @@ pub enum AppCommand {
     SetTagFilter {
         tag_ids: Option<Vec<TagId>>,
     },
+
+    // devices
+    /// Show a pairing code to add a device to this library.
+    InviteDevice,
+    CancelInvitation,
+    /// The device may no longer sync this library (a lost phone).
+    RemoveDevice {
+        device_id: String,
+    },
 }
 
 #[derive(Debug)]
 pub enum SetupCommand {
-    CreateLibrary { name: String },
+    CreateLibrary {
+        name: String,
+    },
+    /// Join a library shown on another device, with its pairing code.
+    JoinLibrary {
+        code: String,
+    },
 }
 
 #[derive(Debug)]

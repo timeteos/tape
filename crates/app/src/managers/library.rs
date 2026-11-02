@@ -14,7 +14,10 @@ use crate::{AppError, AppResult};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibraryInfo {
+    /// Local: this device's record of the library.
     pub id: u64,
+    /// The library's id on every device that has it.
+    pub library_id: String,
     pub name: String,
     pub created_at: SystemTime,
     pub db_path: PathBuf,
@@ -377,7 +380,7 @@ fn catalog_config(info: &LibraryInfo, device_id: DeviceId, device_name: String) 
         db_path: info.db_path.clone(),
         device_id,
         device_name,
-        library_id: info.id.to_string(),
+        library_id: info.library_id.clone(),
         library_name: info.name.clone(),
     }
 }

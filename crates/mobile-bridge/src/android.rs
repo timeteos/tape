@@ -63,6 +63,7 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
             let mut config = TapeAppConfig::new(machine_id, db_path);
             config.device_name = device_name;
             config.files_path = files_path;
+            config.network_port = Some(tape_network::lan::DEFAULT_PORT);
             *slot = Some(open_android_app_shell(config, cache_path)?);
             eprintln!("[tape-mobile-bridge] nativeOpen completed");
         } else {

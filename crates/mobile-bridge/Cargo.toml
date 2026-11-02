@@ -12,6 +12,7 @@ serde_json.workspace = true
 serde.workspace = true
 tape-app.workspace = true
 tape-core.workspace = true
+tape-network.workspace = true
 tape-playback.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "macros", "time"] }
 

@@ -20,15 +20,25 @@ pub(crate) async fn handle(
             name,
             db_path: Some(app.inner.config_store.default_library_db_path()),
             files_path: Some(app.config().files_path.clone()),
+            library_id: None,
         })
         .await?;
+    let identity = &app.inner.network.identity;
+    let device_name = app.config().device_name.clone();
     let library = Library::create(
         info,
-        app.inner.device_id,
-        app.config().device_name.clone(),
+        identity.device_id(),
+        device_name.clone(),
         app.inner.services.library_storage.clone(),
     )
     .await?;
+    // The creator is the library's first member (docs/operations.md,
+    // AddDevice).
+    library
+        .catalog
+        .add_device(identity.key(), device_name)
+        .await
+        .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
     if let Err(error) = app.enter_app_async(library).await {
         app.show_error(error.message);
     }

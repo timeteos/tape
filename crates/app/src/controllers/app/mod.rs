@@ -1,4 +1,5 @@
 pub(crate) mod catalog;
+mod devices;
 pub(crate) mod import;
 mod playback;
 mod search;
@@ -37,5 +38,9 @@ pub(crate) async fn handle(state: AppState, command: AppCommand) -> Result<(), A
             tags::add_tracks(&state, tag_id, track_ids).await
         }
         AppCommand::SetTagFilter { tag_ids } => tags::set_filter(&state, tag_ids).await,
+
+        AppCommand::InviteDevice => devices::invite(&state).await,
+        AppCommand::CancelInvitation => devices::cancel_invitation(&state),
+        AppCommand::RemoveDevice { device_id } => devices::remove(&state, &device_id).await,
     }
 }

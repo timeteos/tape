@@ -7369,6 +7369,7 @@ dependencies = [
  "smallvec",
  "tape-app",
  "tape-core",
+ "tape-network",
  "tape-playback",
  "tokio",
  "turso",
@@ -7442,6 +7443,7 @@ dependencies = [
  "serde_json",
  "tape-app",
  "tape-core",
+ "tape-network",
  "tape-playback",
  "tokio",
 ]

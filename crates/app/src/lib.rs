@@ -6,6 +6,7 @@ mod managers;
 mod modes;
 mod replication;
 mod runtime;
+mod sync;
 mod tape;
 #[cfg(test)]
 mod tests;

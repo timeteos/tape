@@ -308,3 +308,135 @@ fn imported_tracks_can_be_tagged_and_survive_a_reopen() {
     assert_eq!(reopened_rows.len(), imported);
     assert_eq!(reopened_rows, track_rows(&catalog));
 }
+
+fn open_networked(dir: &Path, name: &str) -> TapeApp {
+    let mut config = TapeAppConfig::new(format!("machine of {name}"), dir.join("tape.db"));
+    config.device_name = name.to_owned();
+    config.network_port = Some(0);
+    TapeApp::open_with_services(
+        config,
+        TapeAppServices {
+            library_storage: Arc::new(TempLibraryStorage {
+                root: dir.join("files"),
+            }),
+            ..TapeAppServices::default()
+        },
+    )
+    .unwrap()
+}
+
+fn tag_names(tags: &crate::TagsViewModel) -> Vec<String> {
+    let mut names: Vec<String> = tags.tags.iter().map(|tag| tag.name.clone()).collect();
+    names.sort();
+    names
+}
+
+/// Two apps on this machine: the laptop creates a library and shows a code,
+/// the phone joins with it, and edits then flow both ways on their own.
+#[test]
+fn a_device_joins_with_the_code_and_edits_flow_both_ways() {
+    use crate::tape::TapeState;
+    use tape_network::pairing_code::PairingCode;
+
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let laptop = open_networked(laptop_dir.path(), "Laptop");
+    let phone = open_networked(phone_dir.path(), "Phone");
+
+    let sessions = laptop.watch_session();
+    let StateView::Setup(setup) = laptop.view_state() else {
+        panic!("a fresh app starts in setup mode");
+    };
+    setup
+        .commands
+        .dispatch(SetupCommand::CreateLibrary {
+            name: "Music".to_owned(),
+        })
+        .unwrap();
+    wait_for(sessions, |session| session.mode == TapeMode::App);
+    let StateView::App(laptop_view) = laptop.view_state() else {
+        panic!("expected the app");
+    };
+    laptop_view
+        .commands
+        .dispatch(crate::AppCommand::CreateTag {
+            name: "jazz".to_owned(),
+            track_id: None,
+        })
+        .unwrap();
+    wait_for(laptop_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["jazz"]
+    });
+
+    laptop_view
+        .commands
+        .dispatch(crate::AppCommand::InviteDevice)
+        .unwrap();
+    let info = wait_for(laptop_view.views.library_info.updates.clone(), |info| {
+        info.invitation_code.is_some()
+    });
+    let code = PairingCode::parse(info.invitation_code.as_deref().unwrap()).unwrap();
+
+    // The phone joins. Its code carries the laptop's LAN address; the test
+    // reaches the laptop on localhost instead.
+    let port = laptop
+        .inner
+        .network
+        .lan
+        .as_ref()
+        .unwrap()
+        .local_addr()
+        .port();
+    let (_, TapeState::Setup(phone_setup)) = phone.current_session_state() else {
+        panic!("a fresh app starts in setup mode");
+    };
+    let phone_sessions = phone.watch_session();
+    phone
+        .inner
+        .runtime
+        .block_on(crate::controllers::join_at(
+            &phone,
+            &phone_setup,
+            &code,
+            std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        ))
+        .unwrap();
+    wait_for(phone_sessions, |session| session.mode == TapeMode::App);
+    let StateView::App(phone_view) = phone.view_state() else {
+        panic!("joining enters the app");
+    };
+
+    // The first sync brings the library, including both members.
+    wait_for(phone_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["jazz"]
+    });
+    let members = |info: &crate::LibraryInfoViewModel| {
+        let mut names: Vec<String> = info.devices.iter().map(|d| d.name.clone()).collect();
+        names.sort();
+        names
+    };
+    let phone_info = wait_for(phone_view.views.library_info.updates.clone(), |info| {
+        members(info) == ["Laptop", "Phone"]
+    });
+    assert_eq!(phone_info.library_name, "Music");
+    let laptop_info = wait_for(laptop_view.views.library_info.updates.clone(), |info| {
+        members(info) == ["Laptop", "Phone"]
+    });
+    assert_eq!(
+        laptop_info.devices_message.as_deref(),
+        Some("Phone joined the library")
+    );
+    assert_eq!(laptop_info.invitation_code, None);
+
+    // An edit on the phone reaches the laptop without anyone asking.
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::CreateTag {
+            name: "rock".to_owned(),
+            track_id: None,
+        })
+        .unwrap();
+    wait_for(laptop_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["jazz", "rock"]
+    });
+}
