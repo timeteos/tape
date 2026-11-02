@@ -190,6 +190,19 @@ pub struct LibraryInfoDto {
     pub library_name: String,
     pub database_path: String,
     pub files_path: String,
+    pub devices: Vec<DeviceDto>,
+    /// The pairing code to show while an invitation is open.
+    pub invitation_code: Option<String>,
+    pub devices_message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceDto {
+    pub id: String,
+    pub name: String,
+    pub this_device: bool,
+    pub reachable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -511,6 +524,18 @@ impl TryFrom<LibraryInfoViewModel> for LibraryInfoDto {
             library_name: value.library_name,
             database_path: value.database_path.display().to_string(),
             files_path: value.files_path.display().to_string(),
+            devices: value
+                .devices
+                .into_iter()
+                .map(|device| DeviceDto {
+                    id: device.id,
+                    name: device.name,
+                    this_device: device.this_device,
+                    reachable: device.reachable,
+                })
+                .collect(),
+            invitation_code: value.invitation_code,
+            devices_message: value.devices_message,
         })
     }
 }

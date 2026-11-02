@@ -318,10 +318,7 @@ impl Inner {
 
     /// An open connection to a trusted peer, made if needed. A cached
     /// connection is reused only while its key is still trusted.
-    async fn connection(
-        self: &Arc<Self>,
-        peer: &PeerId,
-    ) -> Result<Sender, NetworkError> {
+    async fn connection(self: &Arc<Self>, peer: &PeerId) -> Result<Sender, NetworkError> {
         let trusted = self.peers.trusted_key(peer);
         let cached = lock(&self.connections).get(peer).cloned();
         if let Some((key, mut sender)) = cached {
