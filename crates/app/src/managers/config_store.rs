@@ -221,6 +221,18 @@ impl ConfigStore {
         Ok(identity)
     }
 
+    /// This device's name: the one stored, or `default` stored the first
+    /// time, so that it stays the same from one launch to the next.
+    pub(crate) async fn device_name(&self, default: &str) -> AppResult<String> {
+        if let Some(name) = self.meta("device_name").await?
+            && !name.trim().is_empty()
+        {
+            return Ok(name);
+        }
+        self.set_meta("device_name", default).await?;
+        Ok(default.to_owned())
+    }
+
     /// Last known addresses of other devices, the most recent first.
     pub(crate) async fn peer_addresses(&self) -> AppResult<HashMap<PeerId, Vec<SocketAddr>>> {
         let mut rows = self
@@ -254,6 +266,18 @@ impl ConfigStore {
                 ON CONFLICT(peer, address) DO UPDATE SET seen_ms = excluded.seen_ms
                 "#,
                 params![peer.0.as_str(), address.to_string(), now],
+            )
+            .await?;
+        // Keep the most recent few.
+        self.connection
+            .execute(
+                r#"
+                DELETE FROM peer_addresses WHERE peer = ?1 AND address NOT IN (
+                    SELECT address FROM peer_addresses WHERE peer = ?1
+                    ORDER BY seen_ms DESC LIMIT ?2
+                )
+                "#,
+                params![peer.0.as_str(), crate::sync::MAX_ADDRESSES as i64],
             )
             .await?;
         Ok(())
@@ -544,6 +568,15 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         store.remember_address(&peer, new).await.unwrap();
         assert_eq!(store.peer_addresses().await.unwrap()[&peer], vec![new, old]);
+        // Only the most recent few are kept.
+        for last in 40..50u8 {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            let address = SocketAddr::from(([192, 168, 1, last], 47474));
+            store.remember_address(&peer, address).await.unwrap();
+        }
+        let kept = &store.peer_addresses().await.unwrap()[&peer];
+        assert_eq!(kept.len(), crate::sync::MAX_ADDRESSES);
+        assert_eq!(kept[0], SocketAddr::from(([192, 168, 1, 49], 47474)));
     }
 
     #[tokio::test]

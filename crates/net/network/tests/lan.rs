@@ -200,7 +200,7 @@ async fn pairing_with_the_right_code_exchanges_keys_and_the_library() {
     let phone = Device::start().await;
     let mut invitation = laptop
         .network
-        .invite(library(), Ipv4Addr::new(192, 168, 1, 20))
+        .invite(library(), "Laptop", Ipv4Addr::new(192, 168, 1, 20))
         .unwrap();
     assert_eq!(invitation.code.address(), Ipv4Addr::new(192, 168, 1, 20));
     let code = code_for(&invitation);
@@ -221,6 +221,7 @@ async fn pairing_with_the_right_code_exchanges_keys_and_the_library() {
     assert_eq!(key, phone.network.identity().key());
     assert_eq!(name, "Phone");
     assert_eq!(joined.inviter, laptop.network.identity().key());
+    assert_eq!(joined.inviter_name, "Laptop");
     assert_eq!(joined.library, library());
     assert_eq!(joined.address, laptop.address());
 
@@ -240,7 +241,7 @@ async fn a_wrong_code_is_refused_and_three_close_the_invitation() {
     let phone = Device::start().await;
     let invitation = laptop
         .network
-        .invite(library(), Ipv4Addr::new(10, 0, 0, 2))
+        .invite(library(), "Laptop", Ipv4Addr::new(10, 0, 0, 2))
         .unwrap();
     let right = code_for(&invitation);
     let wrong = PairingCode::new(right.address(), right.token() ^ 1, right.length()).unwrap();
@@ -271,7 +272,7 @@ async fn a_wrong_code_then_the_right_one_pairs() {
     let phone = Device::start().await;
     let mut invitation = laptop
         .network
-        .invite(library(), Ipv4Addr::new(10, 0, 0, 2))
+        .invite(library(), "Laptop", Ipv4Addr::new(10, 0, 0, 2))
         .unwrap();
     let right = code_for(&invitation);
     let wrong = PairingCode::new(right.address(), right.token() ^ 1, right.length()).unwrap();
@@ -299,7 +300,7 @@ async fn the_inviting_app_can_decline() {
     let phone = Device::start().await;
     let mut invitation = laptop
         .network
-        .invite(library(), Ipv4Addr::new(10, 0, 0, 2))
+        .invite(library(), "Laptop", Ipv4Addr::new(10, 0, 0, 2))
         .unwrap();
     let code = code_for(&invitation);
     let inviter = tokio::spawn(async move {
@@ -321,7 +322,7 @@ async fn joining_without_an_open_invitation_fails() {
     let phone = Device::start().await;
     let invitation = laptop
         .network
-        .invite(library(), Ipv4Addr::new(10, 0, 0, 2))
+        .invite(library(), "Laptop", Ipv4Addr::new(10, 0, 0, 2))
         .unwrap();
     let code = code_for(&invitation);
     laptop.network.cancel_invitation();

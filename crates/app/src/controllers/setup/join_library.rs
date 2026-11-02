@@ -47,7 +47,7 @@ pub(crate) async fn join_at(
         })
         .await?;
     // An empty library: the first sync brings everything, including this
-    // device's membership, written by the inviter.
+    // device's own membership, written by the inviter.
     let library = Library::create(
         info,
         network.identity.device_id(),
@@ -55,6 +55,13 @@ pub(crate) async fn join_at(
         app.inner.services.library_storage.clone(),
     )
     .await?;
+    // The inviter is a member: recorded at once, so that this device keeps
+    // trusting it even if the app stops before the first sync.
+    library
+        .catalog
+        .add_device(joined.inviter, joined.inviter_name)
+        .await
+        .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
     if let Err(error) = app.enter_app_async(library).await {
         app.show_error(error.message);
     }

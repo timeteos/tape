@@ -67,6 +67,11 @@ impl TapeAppConfig {
         let device_name = std::env::var("HOSTNAME")
             .or_else(|_| std::env::var("COMPUTERNAME"))
             .ok()
+            .or_else(|| {
+                std::fs::read_to_string("/etc/hostname")
+                    .ok()
+                    .map(|name| name.trim().to_owned())
+            })
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| format!("tape-{}", &uuid::Uuid::new_v4().to_string()[..8]));
         // By default, library files live beside the app database.
@@ -176,12 +181,17 @@ impl TapeApp {
         let config_store = runtime
             .block_on(ConfigStore::open(config.db_path.clone()))
             .map_err(|error| AppError::new(format!("failed to open config store: {error}")))?;
+        let mut config = config;
+        config.device_name = runtime
+            .block_on(config_store.device_name(&config.device_name))
+            .map_err(|error| AppError::new(format!("failed to read the device name: {error}")))?;
         let identity = runtime
             .block_on(config_store.device_identity(&config.machine_id))
             .map_err(|error| AppError::new(format!("failed to read the device key: {error}")))?;
         let device_id = identity.device_id();
         let network = Arc::new(runtime.block_on(AppNetwork::start(
             identity,
+            config.device_name.clone(),
             config_store.clone(),
             config.network_port,
             runtime.handle().clone(),

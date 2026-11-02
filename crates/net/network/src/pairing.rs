@@ -27,6 +27,7 @@
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -105,6 +106,9 @@ pub struct InvitedLibrary {
 /// An open invitation: show `code`, then wait for a device on `requests`.
 #[derive(Debug)]
 pub struct Invitation {
+    /// Identifies this invitation, to close it without touching a newer one
+    /// ([`LanNetwork::close_invitation`]).
+    pub id: u64,
     pub code: PairingCode,
     pub requests: mpsc::Receiver<JoinRequest>,
 }
@@ -136,6 +140,7 @@ impl JoinRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Joined {
     pub inviter: DeviceKey,
+    pub inviter_name: String,
     /// Where to sync with the inviter.
     pub address: SocketAddr,
     pub library: InvitedLibrary,
@@ -145,17 +150,36 @@ pub struct Joined {
 #[derive(Debug, Default)]
 pub(crate) struct Host {
     open: Mutex<Option<Open>>,
+    generations: AtomicU64,
 }
 
-#[derive(Debug)]
 struct Open {
+    /// Exchanges act only on the invitation they started with.
+    generation: u64,
     password: String,
     library: InvitedLibrary,
+    inviter_name: String,
     expires: Instant,
+    /// Reserved when a guess is checked, so that concurrent exchanges
+    /// cannot test more codes than this.
     attempts_left: u8,
     requests: mpsc::Sender<JoinRequest>,
-    /// One exchange at a time.
-    busy: bool,
+}
+
+impl fmt::Debug for Open {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Open")
+            .field("generation", &self.generation)
+            .field("library", &self.library)
+            .field("attempts_left", &self.attempts_left)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What an exchange needs from the invitation it started with.
+struct Turn {
+    generation: u64,
+    password: String,
 }
 
 impl LanNetwork {
@@ -165,26 +189,46 @@ impl LanNetwork {
     pub fn invite(
         &self,
         library: InvitedLibrary,
+        inviter_name: &str,
         address: Ipv4Addr,
     ) -> Result<Invitation, PairingError> {
         let bits = pairing_code::token_bits(DEFAULT_LENGTH)?;
         let token = rand::random::<u64>() & ((1 << bits) - 1);
         let code = PairingCode::new(address, token, DEFAULT_LENGTH)?;
         let (sender, requests) = mpsc::channel(1);
-        *lock(&self.inner().pairing.open) = Some(Open {
+        let host = &self.inner().pairing;
+        let generation = host.generations.fetch_add(1, Ordering::Relaxed) + 1;
+        *lock(&host.open) = Some(Open {
+            generation,
             password: code.to_text(),
             library,
+            inviter_name: inviter_name.to_owned(),
             expires: Instant::now() + INVITATION_LIFETIME,
             attempts_left: MAX_ATTEMPTS,
             requests: sender,
-            busy: false,
         });
-        Ok(Invitation { code, requests })
+        Ok(Invitation {
+            id: generation,
+            code,
+            requests,
+        })
     }
 
     /// Close the open invitation, if any.
     pub fn cancel_invitation(&self) {
         *lock(&self.inner().pairing.open) = None;
+    }
+
+    /// Close invitation `id` if it is still the open one. Returns whether it
+    /// was.
+    pub fn close_invitation(&self, id: u64) -> bool {
+        let mut open = lock(&self.inner().pairing.open);
+        if open.as_ref().is_some_and(|open| open.generation == id) {
+            *open = None;
+            true
+        } else {
+            false
+        }
     }
 
     /// Join a library with a code typed by the user. The inviter is
@@ -271,9 +315,10 @@ async fn join(
     let welcome = read_frame(&mut stream)
         .await
         .map_err(|_| PairingError::Declined)?;
-    let library = decode_welcome(&welcome).ok_or(PairingError::Declined)?;
+    let (library, inviter_name) = decode_welcome(&welcome).ok_or(PairingError::Declined)?;
     Ok(Joined {
         inviter,
+        inviter_name,
         address,
         library,
     })
@@ -288,35 +333,14 @@ pub(crate) async fn serve<S>(
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let Some((password, library, requests)) = take_turn(&inner) else {
-        // No open invitation (none, expired, used, or busy): say so with an
-        // empty reply, after reading the joiner's message so that closing
-        // does not reset the connection before the reply is read.
-        let refuse = async {
-            read_frame(&mut stream).await?;
-            write_frame(&mut stream, &[]).await?;
-            let _ = stream.shutdown().await;
-            Ok::<_, PairingError>(())
-        };
-        let _ = tokio::time::timeout(EXCHANGE_TIMEOUT, refuse).await;
+    let Some(turn) = take_turn(&inner) else {
+        refuse(&mut stream).await;
         return;
     };
-    let exchange = tokio::time::timeout(
-        EXCHANGE_TIMEOUT,
-        prove(&inner, &mut stream, &password, joiner),
-    )
-    .await;
-    let name = match exchange {
-        Ok(Ok(name)) => name,
-        Ok(Err(Proof::Wrong)) => {
-            finish_turn(&inner, true);
-            return;
-        }
-        // No guess was made: an attempt is not used.
-        Ok(Err(Proof::Broken)) | Err(_) => {
-            finish_turn(&inner, false);
-            return;
-        }
+    let exchange =
+        tokio::time::timeout(EXCHANGE_TIMEOUT, prove(&inner, &mut stream, &turn, joiner));
+    let Ok(Ok((name, requests, library, inviter_name))) = exchange.await else {
+        return;
     };
     let (decision, decided) = oneshot::channel();
     let request = JoinRequest {
@@ -331,99 +355,123 @@ pub(crate) async fn serve<S>(
             Ok(Ok(true))
         );
     if accepted {
-        *lock(&inner.pairing.open) = None;
-        let _ = write_frame(&mut stream, &encode_welcome(&library)).await;
+        let welcome = encode_welcome(&library, &inviter_name);
+        let _ = write_frame(&mut stream, &welcome).await;
         let _ = stream.shutdown().await;
-    } else {
-        finish_turn(&inner, false);
     }
 }
 
-enum Proof {
-    /// The joiner's tag did not match: a wrong code (or an attacker's
-    /// guess). Counts as an attempt.
-    Wrong,
-    /// The connection failed before a guess was made.
-    Broken,
+/// No usable invitation (none, expired, used, out of attempts): say so with
+/// an empty reply, after reading the joiner's message so that closing does
+/// not reset the connection before the reply is read.
+async fn refuse<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) {
+    let refusal = async {
+        read_frame(stream).await?;
+        write_frame(stream, &[]).await?;
+        let _ = stream.shutdown().await;
+        Ok::<_, PairingError>(())
+    };
+    let _ = tokio::time::timeout(EXCHANGE_TIMEOUT, refusal).await;
 }
 
+/// The key exchange and the joiner's proof. On success the invitation is
+/// used: it is closed, and its channel to the app returned.
 async fn prove<S>(
     inner: &Inner,
     stream: &mut tokio_rustls::server::TlsStream<S>,
-    password: &str,
+    turn: &Turn,
     joiner: DeviceKey,
-) -> Result<String, Proof>
+) -> Result<(String, mpsc::Sender<JoinRequest>, InvitedLibrary, String), PairingError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
+    let broken = |_| PairingError::Protocol("pairing exchange failed".to_owned());
     let (_, connection) = stream.get_ref();
-    let exporter = exporter(connection.export_keying_material([0; 32], EXPORTER_LABEL, None))
-        .map_err(|_| Proof::Broken)?;
+    let exporter = exporter(connection.export_keying_material([0; 32], EXPORTER_LABEL, None))?;
     let inviter = inner.identity.key();
 
-    let message = read_frame(stream).await.map_err(|_| Proof::Broken)?;
+    let message = read_frame(stream).await?;
     let (spake, reply) = Spake2::<Ed25519Group>::start_a(
-        &Password::new(password),
+        &Password::new(&turn.password),
         &SpakeIdentity::new(b"tape inviter"),
         &SpakeIdentity::new(b"tape joiner"),
     );
-    write_frame(stream, &reply)
-        .await
-        .map_err(|_| Proof::Broken)?;
-    let key = spake.finish(&message).map_err(|_| Proof::Broken)?;
+    write_frame(stream, &reply).await?;
+    let key = spake.finish(&message).map_err(broken)?;
     let key = hmac::Key::new(hmac::HMAC_SHA256, &key);
 
-    let their_tag = read_frame(stream).await.map_err(|_| Proof::Broken)?;
+    let their_tag = read_frame(stream).await?;
+    // Checking the tag is a guess of the code: it uses an attempt.
+    if !reserve_attempt(inner, turn.generation) {
+        return Err(PairingError::WrongCode);
+    }
     hmac::verify(
         &key,
         &transcript(b"joiner", &exporter, &inviter, &joiner),
         &their_tag,
     )
-    .map_err(|_| Proof::Wrong)?;
+    .map_err(|_| PairingError::WrongCode)?;
+    let (requests, library, inviter_name) =
+        claim(inner, turn.generation).ok_or(PairingError::WrongCode)?;
     write_frame(
         stream,
         tag(&key, b"inviter", &exporter, &inviter, &joiner).as_ref(),
     )
-    .await
-    .map_err(|_| Proof::Broken)?;
-    let name = read_frame(stream).await.map_err(|_| Proof::Broken)?;
-    String::from_utf8(name)
+    .await?;
+    let name = read_frame(stream).await?;
+    let name = String::from_utf8(name)
         .ok()
         .filter(|name| !name.trim().is_empty())
-        .ok_or(Proof::Broken)
+        .ok_or_else(|| PairingError::Protocol("no device name".to_owned()))?;
+    Ok((name, requests, library, inviter_name))
 }
 
-/// Start an exchange if an invitation is open, not expired, and not busy.
-fn take_turn(inner: &Inner) -> Option<(String, InvitedLibrary, mpsc::Sender<JoinRequest>)> {
+/// Start an exchange if an invitation is open, not expired, and has
+/// attempts left.
+fn take_turn(inner: &Inner) -> Option<Turn> {
     let mut open = lock(&inner.pairing.open);
-    let invitation = open.as_mut()?;
-    if invitation.expires <= Instant::now() {
+    let invitation = open.as_ref()?;
+    if invitation.expires <= Instant::now() || invitation.attempts_left == 0 {
         *open = None;
         return None;
     }
-    if invitation.busy {
-        return None;
-    }
-    invitation.busy = true;
-    Some((
-        invitation.password.clone(),
-        invitation.library.clone(),
-        invitation.requests.clone(),
-    ))
+    Some(Turn {
+        generation: invitation.generation,
+        password: invitation.password.clone(),
+    })
 }
 
-/// End an exchange that did not pair. A wrong code uses an attempt.
-fn finish_turn(inner: &Inner, wrong_code: bool) {
+/// Use an attempt of the invitation `generation`; the last one closes it.
+/// `false` if that invitation is no longer open or has no attempts left.
+fn reserve_attempt(inner: &Inner, generation: u64) -> bool {
     let mut open = lock(&inner.pairing.open);
-    if let Some(invitation) = open.as_mut() {
-        invitation.busy = false;
-        if wrong_code {
-            invitation.attempts_left = invitation.attempts_left.saturating_sub(1);
-            if invitation.attempts_left == 0 {
-                *open = None;
-            }
-        }
+    let Some(invitation) = open.as_mut().filter(|open| open.generation == generation) else {
+        return false;
+    };
+    if invitation.attempts_left == 0 || invitation.expires <= Instant::now() {
+        *open = None;
+        return false;
     }
+    invitation.attempts_left -= 1;
+    true
+}
+
+/// Close the invitation `generation` after a right code, returning what the
+/// exchange needs to finish. `None` if another exchange used it first.
+fn claim(
+    inner: &Inner,
+    generation: u64,
+) -> Option<(mpsc::Sender<JoinRequest>, InvitedLibrary, String)> {
+    let mut open = lock(&inner.pairing.open);
+    if open.as_ref()?.generation != generation {
+        return None;
+    }
+    let invitation = open.take()?;
+    Some((
+        invitation.requests,
+        invitation.library,
+        invitation.inviter_name,
+    ))
 }
 
 fn exporter(result: Result<[u8; 32], rustls::Error>) -> Result<[u8; 32], PairingError> {
@@ -454,27 +502,30 @@ fn tag(
     hmac::sign(key, &transcript(role, exporter, inviter, joiner))
 }
 
-fn encode_welcome(library: &InvitedLibrary) -> Vec<u8> {
+fn encode_welcome(library: &InvitedLibrary, inviter_name: &str) -> Vec<u8> {
     let mut bytes = Vec::new();
-    for text in [&library.id, &library.name] {
+    for text in [library.id.as_str(), library.name.as_str(), inviter_name] {
         bytes.extend_from_slice(&(text.len() as u16).to_le_bytes());
         bytes.extend_from_slice(text.as_bytes());
     }
     bytes
 }
 
-fn decode_welcome(mut bytes: &[u8]) -> Option<InvitedLibrary> {
+fn decode_welcome(mut bytes: &[u8]) -> Option<(InvitedLibrary, String)> {
     let mut texts = Vec::new();
-    for _ in 0..2 {
+    for _ in 0..3 {
         let (length, rest) = bytes.split_first_chunk::<2>()?;
         let length = u16::from_le_bytes(*length) as usize;
         let (text, rest) = rest.split_at_checked(length)?;
         texts.push(String::from_utf8(text.to_vec()).ok()?);
         bytes = rest;
     }
+    let inviter_name = texts.pop()?;
     let name = texts.pop()?;
     let id = texts.pop()?;
-    bytes.is_empty().then_some(InvitedLibrary { id, name })
+    bytes
+        .is_empty()
+        .then_some((InvitedLibrary { id, name }, inviter_name))
 }
 
 async fn write_frame<S: AsyncWrite + Unpin>(
@@ -559,7 +610,10 @@ mod tests {
             id: "lib-1".into(),
             name: "Musique é".into(),
         };
-        assert_eq!(decode_welcome(&encode_welcome(&library)), Some(library));
+        assert_eq!(
+            decode_welcome(&encode_welcome(&library, "Laptop")),
+            Some((library, "Laptop".to_owned()))
+        );
         assert_eq!(decode_welcome(&[1, 0]), None);
         assert_eq!(decode_welcome(&[]), None);
     }
@@ -588,7 +642,9 @@ mod tests {
             id: "l".into(),
             name: "Music".into(),
         };
-        let invitation = laptop.invite(library, Ipv4Addr::new(10, 0, 0, 2)).unwrap();
+        let invitation = laptop
+            .invite(library, "Laptop", Ipv4Addr::new(10, 0, 0, 2))
+            .unwrap();
         lock(&laptop.inner().pairing.open).as_mut().unwrap().expires = Instant::now();
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, laptop.local_addr().port()));
         assert_eq!(

@@ -119,10 +119,11 @@ like the rest ([`docs/operations.md`](../operations.md)):
 Consequences: pairing once with any member is enough, every other member
 learns the new device at its next sync; removing a device reaches everyone
 the same way; and the trust store is a query on the libraries
-(`tape-app` implements `TrustStore`). A device accepts a TLS connection
-from any key that is a member of at least one of its libraries, and the
-replication server checks the library of each request (already in every
-message).
+(`tape-app` implements `Peers`). For now a device syncs only the library
+it has open, so it accepts connections from the members of that library;
+trust is checked on every request, so a removed device is refused at once,
+even on an open connection. The replication server checks the library of
+each request (already in every message).
 
 **The pairing code.** The inviting device shows a code of 8 characters
 that carries both its local address and a one-time token, so the joining
@@ -262,6 +263,10 @@ permissions.
   both devices in front of the user and relies on them actually comparing.
 
 ## Open questions
+
+- **The device's private key is stored in clear** in its config database,
+  like the rest of the app's data. A platform keystore (Android Keystore,
+  macOS Keychain) would protect it from other apps; not done.
 
 - **Over the internet: Tailscale, later.** Local network only for now
   (decided). Tailscale looks cheap to support: devices of a tailnet reach

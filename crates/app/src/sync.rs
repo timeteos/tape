@@ -35,10 +35,15 @@ pub(crate) const SYNC_INTERVAL: Duration = Duration::from_secs(30);
 /// edits (an import) is sent together.
 const CHANGE_DELAY: Duration = Duration::from_millis(500);
 /// Addresses kept per peer.
-const MAX_ADDRESSES: usize = 4;
+pub(crate) const MAX_ADDRESSES: usize = 4;
+/// Longest a sync with one peer may take, so that a peer that stalls does
+/// not hold up the others.
+const SYNC_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(crate) struct AppNetwork {
     pub(crate) identity: Identity,
+    /// This device's name, shown to the others.
+    pub(crate) device_name: String,
     pub(crate) peers: Arc<AppPeers>,
     pub(crate) lan: Option<Arc<LanNetwork>>,
 }
@@ -47,14 +52,18 @@ impl AppNetwork {
     /// Start listening on `port`; `None` disables the network.
     pub(crate) async fn start(
         identity: Identity,
+        device_name: String,
         store: ConfigStore,
         port: Option<u16>,
         runtime: Handle,
     ) -> Self {
-        let addresses = store.peer_addresses().await.unwrap_or_else(|error| {
+        let mut addresses = store.peer_addresses().await.unwrap_or_else(|error| {
             eprintln!("[tape-app] cannot read known addresses: {}", error.message);
             HashMap::new()
         });
+        for known in addresses.values_mut() {
+            known.truncate(MAX_ADDRESSES);
+        }
         let peers = Arc::new(AppPeers {
             own: identity.key(),
             members: RwLock::new(HashMap::new()),
@@ -87,6 +96,7 @@ impl AppNetwork {
         };
         Self {
             identity,
+            device_name,
             peers,
             lan,
         }
@@ -249,8 +259,10 @@ async fn sync_round(
     refresh_members(state, library, network).await;
     let mut synced = Vec::new();
     for peer in network.peers.sync_targets() {
-        match replicator.sync_with(&peer).await {
-            Ok(report) => {
+        let result = tokio::time::timeout(SYNC_TIMEOUT, replicator.sync_with(&peer)).await;
+        match result {
+            Err(_) => eprintln!("[tape-app] sync with {peer} timed out"),
+            Ok(Ok(report)) => {
                 if report.pulled > 0 || report.pushed > 0 {
                     eprintln!(
                         "[tape-app] synced with {peer}: {} received, {} sent",
@@ -259,7 +271,7 @@ async fn sync_round(
                 }
                 synced.push(peer);
             }
-            Err(error) => eprintln!("[tape-app] sync with {peer} failed: {error}"),
+            Ok(Err(error)) => eprintln!("[tape-app] sync with {peer} failed: {error}"),
         }
     }
     state.publish_reachable(synced);

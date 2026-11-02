@@ -23,36 +23,69 @@ pub(crate) async fn invite(state: &AppState) -> AppResult<()> {
         name: state.library.info.name.clone(),
     };
     let mut invitation = lan
-        .invite(library, address)
+        .invite(library, &network.device_name, address)
         .map_err(|error| AppError::new(error.to_string()))?;
     state.publish_invitation(Some(invitation.code.to_display()), None);
 
     let state = state.clone();
     let runtime = tokio::runtime::Handle::current();
     state.clone().spawn_session_task(&runtime, async move {
+        // Closed if the session ends first (another library opened).
+        let _close = CloseInvitation {
+            lan: lan.clone(),
+            id: invitation.id,
+        };
         let request = tokio::select! {
             request = invitation.requests.recv() => request,
             _ = tokio::time::sleep(INVITATION_LIFETIME) => None,
         };
         let Some(request) = request else {
-            lan.cancel_invitation();
-            state.publish_invitation(None, None);
+            // Expired, or replaced by a newer invitation (which shows its
+            // own code).
+            if lan.close_invitation(invitation.id) {
+                state.publish_invitation(None, None);
+            }
             return;
         };
         let name = request.name.clone();
-        match state.library.catalog.add_device(request.key, &name).await {
-            Ok(_) => {
-                refresh_members(&state, &state.library, &network).await;
-                request.accept();
-                state.publish_invitation(None, Some(format!("{name} joined the library")));
-            }
-            Err(error) => {
-                request.decline();
-                state.publish_invitation(None, Some(format!("{name} could not join: {error:?}")));
-            }
+        let added = state.library.catalog.add_device(request.key, &name).await;
+        let member = match &added {
+            Ok(_) => state
+                .library
+                .catalog
+                .devices()
+                .await
+                .is_ok_and(|devices| devices.iter().any(|device| device.key == request.key)),
+            Err(_) => false,
+        };
+        if member {
+            refresh_members(&state, &state.library, &network).await;
+            request.accept();
+            state.publish_invitation(None, Some(format!("{name} joined the library")));
+        } else {
+            request.decline();
+            let reason = match added {
+                Err(error) => format!("{name} could not join: {error:?}"),
+                // AddDevice is ignored for a removed key.
+                Ok(_) => format!(
+                    "{name} was removed from this library before; reset its data to add it again"
+                ),
+            };
+            state.publish_invitation(None, Some(reason));
         }
     });
     Ok(())
+}
+
+struct CloseInvitation {
+    lan: std::sync::Arc<tape_network::lan::LanNetwork>,
+    id: u64,
+}
+
+impl Drop for CloseInvitation {
+    fn drop(&mut self) {
+        self.lan.close_invitation(self.id);
+    }
 }
 
 pub(crate) fn cancel_invitation(state: &AppState) -> AppResult<()> {

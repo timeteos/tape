@@ -71,6 +71,7 @@ async fn two_devices_pair_then_replicate() {
                 id: "library-1".into(),
                 name: "Music".into(),
             },
+            "Laptop",
             Ipv4Addr::new(192, 168, 1, 20),
         )
         .unwrap();
