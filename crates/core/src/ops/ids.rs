@@ -1,14 +1,50 @@
 use std::fmt;
 
-/// A device, in every library it belongs to. A random `u64` drawn once by the
-/// device: with a handful of devices per library a collision is practically
-/// impossible. A device restored from a backup draws a new one.
+/// A device, in every library it belongs to: derived from its public key
+/// ([`DeviceKey::device_id`]). With a handful of devices per library a
+/// collision is practically impossible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DeviceId(pub u64);
 
 impl fmt::Display for DeviceId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:016x}", self.0)
+    }
+}
+
+/// A device's public key: P-256, SEC1 compressed (a `0x02` or `0x03` byte,
+/// then the 32-byte x coordinate). Proves who a peer is on the network
+/// (ADR 0004); its hash is the device id.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DeviceKey(pub [u8; 33]);
+
+impl DeviceKey {
+    /// The first 8 bytes of the key's BLAKE3 hash, big-endian.
+    pub fn device_id(&self) -> DeviceId {
+        let hash = blake3::hash(&self.0);
+        let (first, _) = hash.as_bytes().split_first_chunk::<8>().expect("32 bytes");
+        DeviceId(u64::from_be_bytes(*first))
+    }
+
+    /// Has the prefix of a compressed point. Whether it is on the curve is
+    /// checked by the network when the key is used.
+    pub fn is_well_formed(&self) -> bool {
+        matches!(self.0[0], 0x02 | 0x03)
+    }
+}
+
+impl fmt::Display for DeviceKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for byte in self.0 {
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for DeviceKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "DeviceKey({self})")
     }
 }
 
@@ -182,5 +218,21 @@ mod tests {
             assert!(OpId::parse_text(bad).is_err(), "{bad}");
         }
         assert!(BlobId::parse_text("blake3:00").is_err());
+    }
+}
+
+#[cfg(test)]
+mod device_key_tests {
+    use super::*;
+
+    #[test]
+    fn the_device_id_is_the_start_of_the_key_hash() {
+        let key = DeviceKey([2; 33]);
+        let hash = blake3::hash(&key.0);
+        let expected = u64::from_be_bytes(hash.as_bytes()[..8].try_into().unwrap());
+        assert_eq!(key.device_id(), DeviceId(expected));
+        assert_ne!(DeviceKey([3; 33]).device_id(), key.device_id());
+        assert!(key.is_well_formed());
+        assert!(!DeviceKey([4; 33]).is_well_formed());
     }
 }

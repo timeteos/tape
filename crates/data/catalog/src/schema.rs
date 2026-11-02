@@ -2,7 +2,7 @@
 //!
 //! - `operations` is the replicated truth; `observed` keeps each author's
 //!   latest `Observed` clock, which untags need.
-//! - `tracks`, `tags`, `track_tag_adds` and the tombstones are the projection
+//! - `tracks`, `tags`, `track_tag_adds`, `devices` and the tombstones are the projection
 //!   of the log. Each editable field has a version column (`*_v`): 16 bytes,
 //!   timestamp then device id, big-endian, so that SQLite's byte comparison
 //!   orders versions.
@@ -15,7 +15,7 @@ use libsql::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 4;
+pub const CATALOG_SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE schema_meta (
@@ -96,6 +96,16 @@ CREATE TABLE tags (
 
 CREATE TABLE deleted_tags (id TEXT PRIMARY KEY);
 
+-- Members of the library: the devices that may sync it.
+CREATE TABLE devices (
+    id INTEGER PRIMARY KEY,
+    key BLOB NOT NULL,
+    name TEXT NOT NULL,
+    name_v BLOB NOT NULL
+);
+
+CREATE TABLE removed_devices (id INTEGER PRIMARY KEY);
+
 CREATE TABLE track_tag_adds (
     track_id TEXT NOT NULL,
     tag_id TEXT NOT NULL,
@@ -149,6 +159,8 @@ pub const PROJECTION_TABLES: &[&str] = &[
     "tags",
     "deleted_tags",
     "track_tag_adds",
+    "devices",
+    "removed_devices",
     "albums",
     "artists",
 ];
@@ -164,6 +176,8 @@ const REQUIRED_TABLES: &[&str] = &[
     "tags",
     "deleted_tags",
     "track_tag_adds",
+    "devices",
+    "removed_devices",
     "albums",
     "artists",
     "blob_cache",

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use tape_core::ops::DeviceId;
+use tape_core::ops::{DeviceId, DeviceKey};
 use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +18,14 @@ pub struct LibraryInfo {
     pub library_id: String,
     pub library_name: String,
     pub created_at_ms: i64,
+}
+
+/// A member of the library: a device that may sync it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    pub id: DeviceId,
+    pub key: DeviceKey,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

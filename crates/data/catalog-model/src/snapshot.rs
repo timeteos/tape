@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use tape_core::ops::{BlobId, TagId, TrackId};
+use tape_core::ops::{BlobId, DeviceId, DeviceKey, TagId, TrackId};
 
 use crate::library::Library;
 
@@ -12,6 +12,14 @@ pub struct Snapshot {
     pub tags: BTreeMap<TagId, TagView>,
     pub albums: BTreeSet<AlbumView>,
     pub artists: BTreeSet<String>,
+    /// Members of the library.
+    pub devices: BTreeMap<DeviceId, DeviceView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceView {
+    pub key: DeviceKey,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,10 +145,23 @@ pub(crate) fn build(library: &Library) -> Snapshot {
         })
         .collect();
 
+    let devices = library
+        .devices
+        .iter()
+        .map(|(id, device)| {
+            let view = DeviceView {
+                key: device.key,
+                name: device.name.value.clone(),
+            };
+            (*id, view)
+        })
+        .collect();
+
     Snapshot {
         tracks,
         tags,
         albums,
         artists,
+        devices,
     }
 }

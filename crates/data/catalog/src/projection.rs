@@ -92,6 +92,46 @@ pub(crate) async fn apply(
         OperationKind::RemoveTagFromTrack { track, tag } => {
             remove_tag(connection, operation, *track, *tag).await
         }
+        OperationKind::AddDevice { key, name } => {
+            connection
+                .execute(
+                    r#"INSERT INTO devices (id, key, name, name_v)
+                       SELECT ?1, ?2, ?3, ?4
+                       WHERE NOT EXISTS (SELECT 1 FROM removed_devices WHERE id = ?1)
+                       ON CONFLICT (id) DO UPDATE SET name = excluded.name, name_v = excluded.name_v
+                       WHERE excluded.name_v > devices.name_v"#,
+                    params![
+                        device_to_sql(key.device_id()),
+                        key.0.to_vec(),
+                        name.as_str(),
+                        version
+                    ],
+                )
+                .await?;
+            Ok(())
+        }
+        OperationKind::RenameDevice { device, name } => {
+            connection
+                .execute(
+                    "UPDATE devices SET name = ?1, name_v = ?2 WHERE id = ?3 AND name_v < ?2",
+                    params![name.as_str(), version, device_to_sql(*device)],
+                )
+                .await?;
+            Ok(())
+        }
+        OperationKind::RemoveDevice { device } => {
+            let id = device_to_sql(*device);
+            connection
+                .execute(
+                    "INSERT OR IGNORE INTO removed_devices (id) VALUES (?1)",
+                    [id],
+                )
+                .await?;
+            connection
+                .execute("DELETE FROM devices WHERE id = ?1", [id])
+                .await?;
+            Ok(())
+        }
     }
 }
 

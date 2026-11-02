@@ -1,7 +1,7 @@
 use std::fmt;
 
 use super::clock::{Clock, Timestamp, Version};
-use super::ids::{BlobId, DeviceId, OpId, TagId, TrackId};
+use super::ids::{BlobId, DeviceId, DeviceKey, OpId, TagId, TrackId};
 
 /// One change to a library. See `docs/operations.md` for what each kind does
 /// to the tables.
@@ -58,12 +58,23 @@ impl Operation {
                     return Err(InvalidOperation::NotClearable(*field));
                 }
             }
-            OperationKind::RegisterTag { name } | OperationKind::RenameTag { name, .. } => {
+            OperationKind::RegisterTag { name }
+            | OperationKind::RenameTag { name, .. }
+            | OperationKind::RenameDevice { name, .. } => {
                 if name.is_empty() {
                     return Err(InvalidOperation::EmptyRequiredText);
                 }
             }
-            OperationKind::DeleteTrack { .. }
+            OperationKind::AddDevice { key, name } => {
+                if !key.is_well_formed() {
+                    return Err(InvalidOperation::BadDeviceKey);
+                }
+                if name.is_empty() {
+                    return Err(InvalidOperation::EmptyRequiredText);
+                }
+            }
+            OperationKind::RemoveDevice { .. }
+            | OperationKind::DeleteTrack { .. }
             | OperationKind::RecordListen { .. }
             | OperationKind::RecordListeningTime { .. }
             | OperationKind::DeleteTag { .. }
@@ -93,9 +104,10 @@ impl Operation {
                     | TrackValue::AlbumArtist(text),
                 ..
             } => vec![text.as_str()],
-            OperationKind::RegisterTag { name } | OperationKind::RenameTag { name, .. } => {
-                vec![name.as_str()]
-            }
+            OperationKind::RegisterTag { name }
+            | OperationKind::RenameTag { name, .. }
+            | OperationKind::AddDevice { name, .. }
+            | OperationKind::RenameDevice { name, .. } => vec![name.as_str()],
             _ => Vec::new(),
         };
         texts.into_iter()
@@ -161,6 +173,20 @@ pub enum OperationKind {
     RemoveTagFromTrack {
         track: TrackId,
         tag: TagId,
+    },
+    /// A device joined the library: it may sync it from now on. Its id is
+    /// [`DeviceKey::device_id`].
+    AddDevice {
+        key: DeviceKey,
+        name: String,
+    },
+    RenameDevice {
+        device: DeviceId,
+        name: String,
+    },
+    /// The device may no longer sync this library, for good.
+    RemoveDevice {
+        device: DeviceId,
     },
 }
 
@@ -244,8 +270,10 @@ pub enum InvalidOperation {
     ZeroSequence,
     /// An `Observed` clock with an entry for its own author.
     ObservedOwnOperations,
-    /// An empty title, artist or tag name.
+    /// An empty title, artist, tag name or device name.
     EmptyRequiredText,
+    /// A device key that is not a compressed P-256 point.
+    BadDeviceKey,
     NotClearable(TrackField),
     TextTooLong(usize),
     TooManyDevices(usize),
@@ -258,7 +286,10 @@ impl fmt::Display for InvalidOperation {
             Self::ObservedOwnOperations => {
                 f.write_str("an Observed clock cannot list its author's own operations")
             }
-            Self::EmptyRequiredText => f.write_str("title, artist and tag names cannot be empty"),
+            Self::EmptyRequiredText => {
+                f.write_str("title, artist, tag and device names cannot be empty")
+            }
+            Self::BadDeviceKey => f.write_str("not a compressed P-256 public key"),
             Self::NotClearable(field) => write!(f, "{field:?} cannot be cleared"),
             Self::TextTooLong(len) => write!(f, "text of {len} bytes exceeds {MAX_TEXT_BYTES}"),
             Self::TooManyDevices(len) => write!(f, "clock of {len} devices exceeds {MAX_DEVICES}"),

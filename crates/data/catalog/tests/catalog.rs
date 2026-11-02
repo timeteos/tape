@@ -293,3 +293,51 @@ async fn blob_ids_round_trip_between_views_and_operations() {
         vec![track]
     );
 }
+
+#[tokio::test]
+async fn members_are_added_renamed_and_removed_for_good() {
+    let laptop = memory_catalog(LAPTOP).await;
+    let phone = memory_catalog(PHONE).await;
+    let key = |n: u8| {
+        let mut key = [n; 33];
+        key[0] = 0x02;
+        ops::DeviceKey(key)
+    };
+
+    let laptop_id = laptop.add_device(key(1), "Laptop").await.unwrap();
+    let phone_id = laptop.add_device(key(2), "Phone").await.unwrap();
+    assert_eq!(phone_id, key(2).device_id());
+    sync(&laptop, &phone).await;
+    phone.rename_device(phone_id, "My phone").await.unwrap();
+    sync(&phone, &laptop).await;
+
+    let names: Vec<_> = laptop
+        .devices()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|device| (device.id, device.name))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            (laptop_id, "Laptop".to_owned()),
+            (phone_id, "My phone".to_owned())
+        ]
+    );
+
+    laptop.remove_device(phone_id).await.unwrap();
+    // Adding the removed key again changes nothing.
+    laptop.add_device(key(2), "Phone").await.unwrap();
+    sync(&laptop, &phone).await;
+    for catalog in [&laptop, &phone] {
+        let devices = catalog.devices().await.unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].key, key(1));
+    }
+    assert!(matches!(
+        phone.rename_device(phone_id, "Lost").await,
+        Err(CatalogError::NotFound(_))
+    ));
+    assert_eq!(snapshot(&laptop).await, snapshot(&phone).await);
+}

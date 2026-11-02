@@ -32,6 +32,7 @@ and moves to the device storage ([ADR 0003](../../../docs/decisions/0003-device-
 | `tracks`, `tags` | current values, each editable field with its version (`*_v`, 16 bytes, compared as bytes) |
 | `deleted_tracks`, `deleted_tags` | tombstones: delete wins |
 | `track_tag_adds` | per (track, tag, device), that device's latest addition; `track_tags` is a view over it |
+| `devices`, `removed_devices` | members of the library (who may sync it) and their tombstones; a removed key never comes back |
 | `albums`, `artists` | computed from tracks, local ids |
 | `blob_cache` | local: files present on this device |
 

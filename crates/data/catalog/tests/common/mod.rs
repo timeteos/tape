@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use tape_catalog::{Catalog, CatalogConfig};
-use tape_catalog_model::{AlbumView, Snapshot, TagView, TrackView};
+use tape_catalog_model::{AlbumView, DeviceView, Snapshot, TagView, TrackView};
 use tape_core::ops::{self, DeviceId};
 use tape_core::{AlbumGroupQuery, ArtistQuery, TagQuery, TrackQuery};
 
@@ -89,10 +89,26 @@ pub async fn snapshot(catalog: &Catalog) -> Snapshot {
         .into_iter()
         .map(|artist| artist.name)
         .collect();
+    let devices = catalog
+        .devices()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|device| {
+            (
+                device.id,
+                DeviceView {
+                    key: device.key,
+                    name: device.name,
+                },
+            )
+        })
+        .collect();
     Snapshot {
         tracks,
         tags,
         albums,
         artists,
+        devices,
     }
 }

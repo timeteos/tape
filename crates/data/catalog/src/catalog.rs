@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use libsql::{Builder, Connection, params, params_from_iter};
 use tape_core::ops::{
-    self, Author, Clock, DeviceId, NewTrack, Operation, OperationKind, Readiness, Timestamp,
-    TrackField, TrackValue, readiness,
+    self, Author, Clock, DeviceId, DeviceKey, NewTrack, Operation, OperationKind, Readiness,
+    Timestamp, TrackField, TrackValue, readiness,
 };
 use tape_core::{
     Album, AlbumGroup, AlbumGroupQuery, AlbumId, AlbumQuery, Artist, ArtistId, ArtistQuery, BlobId,
@@ -13,7 +13,7 @@ use tape_core::{
 use tokio::sync::{Mutex, broadcast};
 
 use crate::types::{
-    CatalogConfig, CatalogTrackRow, LibraryInfo, LocalDeviceInfo, Tag, TagUsage, Track,
+    CatalogConfig, CatalogTrackRow, Device, LibraryInfo, LocalDeviceInfo, Tag, TagUsage, Track,
 };
 use crate::util::{append_limit_offset, create_parent_dir, i64_to_u32, now_ms, option_id};
 use crate::{CatalogError, log, projection, query_sql, schema};
@@ -645,6 +645,67 @@ impl Catalog {
             .collect())
     }
 
+    // ---- Members ----------------------------------------------------------
+
+    /// Make a device a member of the library (pairing, or this device when
+    /// it creates the library). Ignored if that key was removed.
+    pub async fn add_device(
+        &self,
+        key: DeviceKey,
+        name: impl Into<String>,
+    ) -> Result<DeviceId, CatalogError> {
+        self.write(vec![OperationKind::AddDevice {
+            key,
+            name: name.into(),
+        }])
+        .await?;
+        Ok(key.device_id())
+    }
+
+    pub async fn rename_device(
+        &self,
+        device: DeviceId,
+        name: impl Into<String>,
+    ) -> Result<(), CatalogError> {
+        self.write(vec![OperationKind::RenameDevice {
+            device,
+            name: name.into(),
+        }])
+        .await
+        .map(drop)
+    }
+
+    /// The device may no longer sync this library, for good.
+    pub async fn remove_device(&self, device: DeviceId) -> Result<(), CatalogError> {
+        self.write(vec![OperationKind::RemoveDevice { device }])
+            .await
+            .map(drop)
+    }
+
+    /// The members of the library, by name.
+    pub async fn devices(&self) -> Result<Vec<Device>, CatalogError> {
+        let mut rows = self
+            .inner
+            .connection
+            .query(
+                "SELECT id, key, name FROM devices ORDER BY name COLLATE NOCASE, id",
+                (),
+            )
+            .await?;
+        let mut devices = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let key: Vec<u8> = row.get(1)?;
+            let key = <[u8; 33]>::try_from(key.as_slice())
+                .map_err(|_| CatalogError::Database("device key of the wrong size".to_owned()))?;
+            devices.push(Device {
+                id: log::device_from_sql(row.get(0)?),
+                key: DeviceKey(key),
+                name: row.get(2)?,
+            });
+        }
+        Ok(devices)
+    }
+
     pub async fn list_tags(&self) -> Result<Vec<Tag>, CatalogError> {
         self.tags(TagQuery::new()).await
     }
@@ -704,11 +765,24 @@ async fn connect(path: &Path) -> Result<Connection, CatalogError> {
     Ok(database.connect()?)
 }
 
-/// A local user action may only target a live track or tag.
+/// A local user action may only target a live track, tag or device.
 async fn check_live_targets(
     connection: &Connection,
     operation: &Operation,
 ) -> Result<(), CatalogError> {
+    if let OperationKind::RenameDevice { device, .. } | OperationKind::RemoveDevice { device } =
+        &operation.kind
+    {
+        let mut rows = connection
+            .query(
+                "SELECT 1 FROM devices WHERE id = ?1",
+                [log::device_to_sql(*device)],
+            )
+            .await?;
+        if rows.next().await?.is_none() {
+            return Err(CatalogError::NotFound(format!("device {device}")));
+        }
+    }
     let (track, tag) = match &operation.kind {
         OperationKind::SetTrackField { track, .. }
         | OperationKind::ClearTrackField { track, .. }
@@ -722,7 +796,10 @@ async fn check_live_targets(
         | OperationKind::RemoveTagFromTrack { track, tag } => (Some(*track), Some(*tag)),
         OperationKind::Observed { .. }
         | OperationKind::RegisterTrack(_)
-        | OperationKind::RegisterTag { .. } => (None, None),
+        | OperationKind::RegisterTag { .. }
+        | OperationKind::AddDevice { .. }
+        | OperationKind::RenameDevice { .. }
+        | OperationKind::RemoveDevice { .. } => (None, None),
     };
     if let Some(track) = track {
         let key = projection::track_key(track);

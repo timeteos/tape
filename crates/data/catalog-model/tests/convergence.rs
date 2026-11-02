@@ -70,6 +70,9 @@ fn every_device_converges_on_random_histories() {
         "DeleteTag",
         "AddTagToTrack",
         "RemoveTagFromTrack",
+        "AddDevice",
+        "RenameDevice",
+        "RemoveDevice",
     ] {
         assert!(
             totals.get(kind).copied().unwrap_or(0) > 50,

@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use tape_catalog_model::Replica;
-use tape_core::ops::{OperationKind, TrackField, TrackValue};
+use tape_core::ops::{DeviceKey, OperationKind, TrackField, TrackValue};
 
 #[test]
 fn a_removal_keeps_an_addition_its_author_had_not_seen() {
@@ -420,4 +420,74 @@ fn listens_add_up_across_devices() {
     assert_eq!(view.listen_count, 5);
     assert_eq!(view.listening_seconds, 60);
     assert_eq!(laptop.snapshot(), phone.snapshot());
+}
+
+fn key(n: u8) -> DeviceKey {
+    let mut key = [n; 33];
+    key[0] = 0x03;
+    DeviceKey(key)
+}
+
+fn add_device(replica: &mut Replica, at: u64, key: DeviceKey, name: &str) {
+    write(
+        replica,
+        at,
+        OperationKind::AddDevice {
+            key,
+            name: name.into(),
+        },
+    );
+}
+
+#[test]
+fn a_device_added_on_two_devices_is_one_member_named_by_the_latest() {
+    // docs/operations.md, AddDevice: the id comes from the key, the name is
+    // last-writer-wins.
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    add_device(&mut phone, 1_000, key(9), "Tablet");
+    add_device(&mut laptop, 1_001, key(9), "My tablet");
+    sync_both(&mut phone, &mut laptop);
+
+    let devices = phone.snapshot().devices;
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[&key(9).device_id()].name, "My tablet");
+    assert_eq!(devices[&key(9).device_id()].key, key(9));
+    assert_eq!(phone.snapshot(), laptop.snapshot());
+}
+
+#[test]
+fn removing_a_device_wins_over_its_concurrent_rename_and_is_permanent() {
+    // docs/operations.md, RemoveDevice.
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    add_device(&mut phone, 1_000, key(9), "Tablet");
+    sync(&phone, &mut laptop);
+    let tablet = key(9).device_id();
+
+    write(
+        &mut laptop,
+        2_000,
+        OperationKind::RemoveDevice { device: tablet },
+    );
+    write(
+        &mut phone,
+        2_001,
+        OperationKind::RenameDevice {
+            device: tablet,
+            name: "Old tablet".into(),
+        },
+    );
+    sync_both(&mut phone, &mut laptop);
+    assert!(phone.snapshot().devices.is_empty());
+    assert_eq!(phone.snapshot(), laptop.snapshot());
+
+    // Adding the same key again, even later and knowingly, changes nothing.
+    add_device(&mut phone, 3_000, key(9), "Tablet");
+    sync_both(&mut phone, &mut laptop);
+    assert!(laptop.snapshot().devices.is_empty());
+    // A new key (the device reset its identity) is a new member.
+    add_device(&mut phone, 3_001, key(10), "Tablet");
+    sync_both(&mut phone, &mut laptop);
+    assert_eq!(laptop.snapshot().devices.len(), 1);
 }

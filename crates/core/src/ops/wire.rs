@@ -16,7 +16,7 @@
 use std::fmt;
 
 use super::clock::{Clock, Timestamp};
-use super::ids::{BlobId, DeviceId, OpId, TagId, TrackId};
+use super::ids::{BlobId, DeviceId, DeviceKey, OpId, TagId, TrackId};
 use super::operation::{NewTrack, Operation, OperationKind, TrackField, TrackValue};
 
 /// Size of the fields every operation starts with.
@@ -97,6 +97,9 @@ mod kind {
     pub const DELETE_TAG: u8 = 9;
     pub const ADD_TAG_TO_TRACK: u8 = 10;
     pub const REMOVE_TAG_FROM_TRACK: u8 = 11;
+    pub const ADD_DEVICE: u8 = 12;
+    pub const RENAME_DEVICE: u8 = 13;
+    pub const REMOVE_DEVICE: u8 = 14;
 }
 
 /// The byte that identifies an operation's kind in its encoding (the last
@@ -115,6 +118,9 @@ pub fn kind_code(kind: &OperationKind) -> u8 {
         OperationKind::DeleteTag { .. } => kind::DELETE_TAG,
         OperationKind::AddTagToTrack { .. } => kind::ADD_TAG_TO_TRACK,
         OperationKind::RemoveTagFromTrack { .. } => kind::REMOVE_TAG_FROM_TRACK,
+        OperationKind::AddDevice { .. } => kind::ADD_DEVICE,
+        OperationKind::RenameDevice { .. } => kind::RENAME_DEVICE,
+        OperationKind::RemoveDevice { .. } => kind::REMOVE_DEVICE,
     }
 }
 
@@ -299,6 +305,20 @@ impl Encoder {
                 self.u8(kind::REMOVE_TAG_FROM_TRACK);
                 self.op_id(track.0);
                 self.op_id(tag.0);
+            }
+            OperationKind::AddDevice { key, name } => {
+                self.u8(kind::ADD_DEVICE);
+                self.bytes.extend_from_slice(&key.0);
+                self.text(name)?;
+            }
+            OperationKind::RenameDevice { device, name } => {
+                self.u8(kind::RENAME_DEVICE);
+                self.u64(device.0);
+                self.text(name)?;
+            }
+            OperationKind::RemoveDevice { device } => {
+                self.u8(kind::REMOVE_DEVICE);
+                self.u64(device.0);
             }
         }
         Ok(())
@@ -496,6 +516,17 @@ impl<'a> Decoder<'a> {
                 track: self.track()?,
                 tag: self.tag()?,
             },
+            kind::ADD_DEVICE => OperationKind::AddDevice {
+                key: DeviceKey(self.take()?),
+                name: self.text()?,
+            },
+            kind::RENAME_DEVICE => OperationKind::RenameDevice {
+                device: DeviceId(self.u64()?),
+                name: self.text()?,
+            },
+            kind::REMOVE_DEVICE => OperationKind::RemoveDevice {
+                device: DeviceId(self.u64()?),
+            },
             tag => {
                 return Err(DecodeError::UnknownTag {
                     what: "operation kind",
@@ -598,6 +629,17 @@ mod tests {
                 track: TRACK,
                 tag: TAG,
             },
+            OperationKind::AddDevice {
+                key: DeviceKey([3; 33]),
+                name: "Phone".into(),
+            },
+            OperationKind::RenameDevice {
+                device: DeviceId(77),
+                name: "Old phone".into(),
+            },
+            OperationKind::RemoveDevice {
+                device: DeviceId(77),
+            },
         ]
     }
 
@@ -639,6 +681,19 @@ mod tests {
                 tag: TAG
             }),
             45
+        );
+        assert_eq!(
+            size(OperationKind::RemoveDevice {
+                device: DeviceId(1)
+            }),
+            HEADER_SIZE + 8
+        );
+        assert_eq!(
+            size(OperationKind::AddDevice {
+                key: DeviceKey([2; 33]),
+                name: "Phone".into()
+            }),
+            HEADER_SIZE + 33 + 2 + 5
         );
         assert_eq!(
             size(OperationKind::SetTrackField {
