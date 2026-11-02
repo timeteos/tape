@@ -9,6 +9,7 @@
 //! The [`sim`] module provides an in-memory network with partitions and lost
 //! or duplicated messages, used to test protocols deterministically.
 
+pub mod pairing_code;
 pub mod sim;
 
 use std::collections::BTreeSet;
