@@ -31,6 +31,7 @@ const RANGES: [(Ipv4Addr, u32); 3] = [
 
 /// Number of encodable addresses: 17,891,328.
 pub const ADDRESS_COUNT: u32 = (1 << 24) + (1 << 20) + (1 << 16);
+const _: () = assert!(ADDRESS_COUNT <= 1 << ADDRESS_BITS);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PairingCodeError {
@@ -225,7 +226,6 @@ mod tests {
             assert_eq!(decode_address(id), Ok(ip(address)), "{id}");
         }
         assert_eq!(ADDRESS_COUNT, 17_891_328);
-        assert!(ADDRESS_COUNT < 1 << ADDRESS_BITS);
     }
 
     #[test]
