@@ -1,0 +1,29 @@
+//! The operations a library is made of, as specified in `docs/operations.md`.
+//!
+//! - [`Operation`]: an id, a timestamp and a kind. No basis: the basis of an
+//!   operation is implied by its author's latest [`OperationKind::Observed`].
+//! - [`Author`]: the writing side. Numbers a device's operations, sets their
+//!   hybrid timestamps and inserts `Observed` operations when needed.
+//! - [`readiness`] and [`Bases`]: the receiving side. When an operation can be
+//!   applied, and what its author had seen when writing it.
+//! - [`wire`]: the binary encoding, fixed-size except for text.
+//!
+//! The ids here (`DeviceId`, `TrackId`, ...) are typed. The string ids at the
+//! crate root are what views and the UI use as opaque keys; `From` /
+//! `TryFrom` convert between the two (a track is `"<device hex>-<sequence>"`).
+
+mod author;
+mod causal;
+mod clock;
+mod ids;
+mod operation;
+pub mod wire;
+
+pub use author::{Author, MAX_CLOCK_LEAD_MS, WriteError, is_from_the_future};
+pub use causal::{Bases, Ordered, Readiness, causal_order, readiness};
+pub use clock::{Clock, Timestamp, Version};
+pub use ids::{BlobId, DeviceId, OpId, ParseIdError, TagId, TrackId};
+pub use operation::{
+    InvalidOperation, MAX_DEVICES, MAX_TEXT_BYTES, NewTrack, Operation, OperationKind, TrackField,
+    TrackValue,
+};

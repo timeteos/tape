@@ -69,7 +69,7 @@ those platforms.
 
 The Android bridge still directly uses **jni 0.21.1**; **0.22.4** is available.
 Its API migration affects `JNIEnv`, thread attachment and native entry points in
-`crates/tape-mobile-bridge/src/{android,playback}.rs`. It needs Android target
+`crates/mobile-bridge/src/{android,playback}.rs`. It needs Android target
 compilation and a device/emulator test of discovery, pairing and Media3 playback.
 The new lockfile also includes jni 0.22.4 transitively; that does not upgrade the
 bridge's direct dependency.

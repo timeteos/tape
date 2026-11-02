@@ -1,0 +1,423 @@
+//! Each rule of docs/operations.md and ADR 0001, as a scenario between
+//! devices. The comments name the rule being checked.
+
+mod common;
+
+use common::*;
+use tape_catalog_model::Replica;
+use tape_core::ops::{OperationKind, TrackField, TrackValue};
+
+#[test]
+fn a_removal_keeps_an_addition_its_author_had_not_seen() {
+    // docs/operations.md, RemoveTagFromTrack; the example of the commit
+    // that flattened untags.
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    let track = register_track(&mut phone, 1_000, "Song", 1);
+    let tag = register_tag(&mut phone, 1_001, "jazz");
+    write(
+        &mut phone,
+        1_002,
+        OperationKind::AddTagToTrack { track, tag },
+    );
+    sync(&phone, &mut laptop);
+
+    // The laptop untags (it saw the first addition); the phone, offline,
+    // tags the track again.
+    write(
+        &mut laptop,
+        2_000,
+        OperationKind::RemoveTagFromTrack { track, tag },
+    );
+    write(
+        &mut phone,
+        2_001,
+        OperationKind::RemoveTagFromTrack { track, tag },
+    );
+    write(
+        &mut phone,
+        2_002,
+        OperationKind::AddTagToTrack { track, tag },
+    );
+
+    // Arrival order differs on each side.
+    let mut laptop_first = laptop.clone();
+    let mut phone_first = phone.clone();
+    sync(&phone, &mut laptop_first);
+    sync(&laptop, &mut phone_first);
+
+    for replica in [&laptop_first, &phone_first] {
+        let snapshot = replica.snapshot();
+        assert!(snapshot.tracks[&track].tags.contains(&tag));
+    }
+    assert_eq!(laptop_first.snapshot(), phone_first.snapshot());
+}
+
+#[test]
+fn a_removal_cancels_every_addition_its_author_had_seen() {
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    let track = register_track(&mut phone, 1_000, "Song", 1);
+    let tag = register_tag(&mut phone, 1_001, "jazz");
+    write(
+        &mut phone,
+        1_002,
+        OperationKind::AddTagToTrack { track, tag },
+    );
+    sync(&phone, &mut laptop);
+    write(
+        &mut laptop,
+        1_003,
+        OperationKind::AddTagToTrack { track, tag },
+    );
+    sync(&laptop, &mut phone);
+
+    write(
+        &mut phone,
+        2_000,
+        OperationKind::RemoveTagFromTrack { track, tag },
+    );
+    sync_both(&mut phone, &mut laptop);
+
+    assert!(laptop.snapshot().tracks[&track].tags.is_empty());
+    assert_eq!(laptop.snapshot(), phone.snapshot());
+}
+
+#[test]
+fn concurrent_renames_are_won_by_the_latest_timestamp() {
+    // ADR 0001: last writer wins per field, version = (timestamp, device).
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    let tag = register_tag(&mut laptop, 1_000, "jazz");
+    let track = register_track(&mut laptop, 1_001, "Song", 1);
+    sync(&laptop, &mut phone);
+
+    // The laptop has seen more, but the phone edits later in time.
+    for i in 0..20 {
+        write(
+            &mut laptop,
+            1_100 + i,
+            OperationKind::RecordListen { track, count: 1 },
+        );
+    }
+    write(
+        &mut laptop,
+        2_000,
+        OperationKind::RenameTag {
+            tag,
+            name: "Jazz".into(),
+        },
+    );
+    write(
+        &mut phone,
+        5_000,
+        OperationKind::RenameTag {
+            tag,
+            name: "Smooth jazz".into(),
+        },
+    );
+    sync_both(&mut laptop, &mut phone);
+
+    assert_eq!(laptop.snapshot().tags[&tag].name, "Smooth jazz");
+    assert_eq!(laptop.snapshot(), phone.snapshot());
+}
+
+#[test]
+fn an_edit_wins_over_what_its_author_had_seen_even_with_a_late_clock() {
+    // docs/operations.md, the timestamp: causality holds with wrong clocks.
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    let track = register_track(&mut phone, 9_000, "Song", 1);
+    write(
+        &mut phone,
+        9_001,
+        OperationKind::SetTrackField {
+            track,
+            value: TrackValue::Title("Phone title".into()),
+        },
+    );
+    sync(&phone, &mut laptop);
+    // The laptop's clock is behind the phone's, but it saw the phone's edit.
+    write(
+        &mut laptop,
+        1_000,
+        OperationKind::SetTrackField {
+            track,
+            value: TrackValue::Title("Laptop title".into()),
+        },
+    );
+    sync_both(&mut laptop, &mut phone);
+    assert_eq!(phone.snapshot().tracks[&track].title, "Laptop title");
+}
+
+#[test]
+fn fields_have_independent_versions() {
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    let track = register_track(&mut phone, 1_000, "Song", 1);
+    sync(&phone, &mut laptop);
+    write(
+        &mut phone,
+        2_000,
+        OperationKind::SetTrackField {
+            track,
+            value: TrackValue::Title("New title".into()),
+        },
+    );
+    // Later, but on another field: must not hide the title change.
+    write(
+        &mut laptop,
+        3_000,
+        OperationKind::SetTrackField {
+            track,
+            value: TrackValue::Year(1999),
+        },
+    );
+    sync_both(&mut phone, &mut laptop);
+    let view = &phone.snapshot().tracks[&track];
+    assert_eq!(view.title, "New title");
+    assert_eq!(view.year, Some(1999));
+    assert_eq!(phone.snapshot(), laptop.snapshot());
+}
+
+#[test]
+fn a_cleared_field_is_empty_and_title_cannot_be_cleared() {
+    let mut phone = Replica::new(PHONE);
+    let track = register_track(&mut phone, 1_000, "Song", 1);
+    write(
+        &mut phone,
+        2_000,
+        OperationKind::ClearTrackField {
+            track,
+            field: TrackField::Album,
+        },
+    );
+    assert_eq!(phone.snapshot().tracks[&track].album, None);
+    assert!(
+        phone
+            .write(
+                tape_core::ops::Timestamp(3_000),
+                OperationKind::ClearTrackField {
+                    track,
+                    field: TrackField::Title
+                }
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn deleting_a_tag_wins_over_its_concurrent_uses() {
+    // ADR 0001: delete wins for tags.
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    let track = register_track(&mut laptop, 1_000, "Song", 1);
+    let tag = register_tag(&mut laptop, 1_001, "jazz");
+    sync(&laptop, &mut phone);
+
+    write(&mut laptop, 2_000, OperationKind::DeleteTag { tag });
+    // Later in time, but concurrent: still loses.
+    write(
+        &mut phone,
+        3_000,
+        OperationKind::AddTagToTrack { track, tag },
+    );
+    write(
+        &mut phone,
+        3_001,
+        OperationKind::RenameTag {
+            tag,
+            name: "Jazz".into(),
+        },
+    );
+    write(&mut phone, 3_002, OperationKind::DeleteTag { tag });
+    write(
+        &mut phone,
+        3_003,
+        OperationKind::RemoveTagFromTrack { track, tag },
+    );
+    sync_both(&mut laptop, &mut phone);
+
+    for replica in [&laptop, &phone] {
+        let snapshot = replica.snapshot();
+        assert!(!snapshot.tags.contains_key(&tag));
+        assert!(snapshot.tracks[&track].tags.is_empty());
+    }
+    assert_eq!(laptop.snapshot(), phone.snapshot());
+}
+
+#[test]
+fn deleting_a_track_wins_over_its_concurrent_uses() {
+    // ADR 0001: delete wins for tracks.
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    let track = register_track(&mut laptop, 1_000, "Song", 1);
+    let tag = register_tag(&mut laptop, 1_001, "jazz");
+    sync(&laptop, &mut phone);
+
+    write(&mut laptop, 2_000, OperationKind::DeleteTrack { track });
+    write(
+        &mut phone,
+        3_000,
+        OperationKind::AddTagToTrack { track, tag },
+    );
+    write(
+        &mut phone,
+        3_001,
+        OperationKind::RecordListen { track, count: 1 },
+    );
+    write(
+        &mut phone,
+        3_002,
+        OperationKind::SetTrackField {
+            track,
+            value: TrackValue::Title("Renamed".into()),
+        },
+    );
+    sync_both(&mut laptop, &mut phone);
+
+    assert!(laptop.snapshot().tracks.is_empty());
+    assert_eq!(laptop.snapshot(), phone.snapshot());
+}
+
+#[test]
+fn importing_a_deleted_file_again_creates_a_new_untagged_track() {
+    // ADR 0001: re-import gives a new track, no tags, no listens.
+    let mut laptop = Replica::new(LAPTOP);
+    let old = register_track(&mut laptop, 1_000, "Song", 1);
+    let tag = register_tag(&mut laptop, 1_001, "jazz");
+    write(
+        &mut laptop,
+        1_002,
+        OperationKind::AddTagToTrack { track: old, tag },
+    );
+    write(
+        &mut laptop,
+        1_003,
+        OperationKind::RecordListen {
+            track: old,
+            count: 3,
+        },
+    );
+    write(
+        &mut laptop,
+        1_004,
+        OperationKind::DeleteTrack { track: old },
+    );
+
+    let new = register_track(&mut laptop, 2_000, "Song", 1);
+    assert_ne!(old, new);
+    let view = &laptop.snapshot().tracks[&new];
+    assert!(view.tags.is_empty());
+    assert_eq!(view.listen_count, 0);
+    assert_eq!(laptop.snapshot().tracks.len(), 1);
+}
+
+#[test]
+fn the_same_file_imported_on_two_devices_gives_two_tracks() {
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    let a = register_track(&mut phone, 1_000, "Song", 1);
+    let b = register_track(&mut laptop, 1_000, "Song", 1);
+    sync_both(&mut phone, &mut laptop);
+    let snapshot = phone.snapshot();
+    assert_eq!(snapshot.tracks.len(), 2);
+    assert_eq!(snapshot.tracks[&a].blob, snapshot.tracks[&b].blob);
+    assert_eq!(snapshot, laptop.snapshot());
+}
+
+#[test]
+fn tags_with_the_same_name_are_both_kept_and_the_later_one_is_numbered() {
+    // ADR 0001: "jazz - 1" for the tag with the higher version.
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    let mut tablet = Replica::new(TABLET);
+    let first = register_tag(&mut laptop, 1_000, "jazz");
+    let second = register_tag(&mut phone, 2_000, "jazz");
+    let third = register_tag(&mut tablet, 3_000, "jazz");
+    sync_both(&mut phone, &mut laptop);
+    sync_both(&mut tablet, &mut laptop);
+    sync_both(&mut phone, &mut laptop);
+
+    let tags = laptop.snapshot().tags;
+    assert_eq!(tags[&first].display_name, "jazz");
+    assert_eq!(tags[&second].display_name, "jazz - 1");
+    assert_eq!(tags[&third].display_name, "jazz - 2");
+    assert_eq!(laptop.snapshot(), phone.snapshot());
+    assert_eq!(laptop.snapshot(), tablet.snapshot());
+
+    // Renaming the first frees the name.
+    write(
+        &mut laptop,
+        4_000,
+        OperationKind::RenameTag {
+            tag: first,
+            name: "bebop".into(),
+        },
+    );
+    let tags = laptop.snapshot().tags;
+    assert_eq!(tags[&second].display_name, "jazz");
+    assert_eq!(tags[&third].display_name, "jazz - 1");
+}
+
+#[test]
+fn albums_are_computed_from_track_fields() {
+    // ADR 0001: albums are not replicated; editing one is one edit per track.
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    let one = register_track(&mut laptop, 1_000, "One", 1);
+    let two = register_track(&mut laptop, 1_001, "Two", 2);
+    sync(&laptop, &mut phone);
+    assert_eq!(laptop.snapshot().albums.len(), 1);
+
+    for track in [one, two] {
+        write(
+            &mut laptop,
+            2_000,
+            OperationKind::SetTrackField {
+                track,
+                value: TrackValue::Album("Renamed".into()),
+            },
+        );
+    }
+    // Imported concurrently with the old album name: stays in the old one.
+    register_track(&mut phone, 2_500, "Three", 3);
+    sync_both(&mut laptop, &mut phone);
+
+    let titles: Vec<_> = laptop
+        .snapshot()
+        .albums
+        .iter()
+        .map(|album| (album.title.clone(), album.tracks))
+        .collect();
+    assert_eq!(titles, vec![("Album".into(), 1), ("Renamed".into(), 2)]);
+    assert_eq!(laptop.snapshot(), phone.snapshot());
+}
+
+#[test]
+fn listens_add_up_across_devices() {
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    let track = register_track(&mut laptop, 1_000, "Song", 1);
+    sync(&laptop, &mut phone);
+    write(
+        &mut laptop,
+        2_000,
+        OperationKind::RecordListen { track, count: 2 },
+    );
+    write(
+        &mut phone,
+        2_000,
+        OperationKind::RecordListen { track, count: 3 },
+    );
+    write(
+        &mut phone,
+        2_001,
+        OperationKind::RecordListeningTime { track, seconds: 60 },
+    );
+    sync_both(&mut laptop, &mut phone);
+    let view = &laptop.snapshot().tracks[&track];
+    assert_eq!(view.listen_count, 5);
+    assert_eq!(view.listening_seconds, 60);
+    assert_eq!(laptop.snapshot(), phone.snapshot());
+}

@@ -1,0 +1,45 @@
+# tape-catalog
+
+One library on this device: its operation log, and the SQL tables projected
+from it. See [ADR 0001](../../../docs/decisions/0001-sql-tables-are-the-read-model.md)
+and [docs/operations.md](../../../docs/operations.md).
+
+## What it does
+
+- **Writes** user actions as operations of this device (`write`, and helpers
+  such as `register_tracks`, `create_tag`, `add_tag_to_tracks`,
+  `set_track_field`, `delete_track`), applied in one transaction. The
+  `Author` that numbers them is restored from the log when the catalog opens.
+- **Appends** operations received from peers (`append`), each causally
+  ready, and serves its own (`clock`, `missing_from`) — what the replication
+  protocol's `OpLog` needs; the app provides the adapter.
+- **Projects** every operation into the tables with the merge rules of the
+  spec (`src/projection.rs`), and computes albums, artists and tag display
+  names locally (`src/derived.rs`).
+- **Reads** for views: `tracks`, `track_view_rows`, `count_tracks`,
+  `album_groups`, `albums`, `artists`, `tags`, `tag_usage`.
+- **Rebuilds** the tables from the log (`rebuild`).
+
+It also keeps `blob_cache`, which files this device has. That is local data
+and moves to the device storage ([ADR 0003](../../../docs/decisions/0003-device-storage.md)).
+
+## Tables
+
+| Table | Role |
+|-------|------|
+| `operations` | the log, in local appending order (a causal order); each operation in the binary encoding of `tape_core::ops::wire` |
+| `observed` | each author's latest `Observed` clock, needed by untags |
+| `tracks`, `tags` | current values, each editable field with its version (`*_v`, 16 bytes, compared as bytes) |
+| `deleted_tracks`, `deleted_tags` | tombstones: delete wins |
+| `track_tag_adds` | per (track, tag, device), that device's latest addition; `track_tags` is a view over it |
+| `albums`, `artists` | computed from tracks, local ids |
+| `blob_cache` | local: files present on this device |
+
+## Tests
+
+- `tests/model.rs`: random histories (`tape_catalog_model::random`), each
+  device's log appended to a fresh catalog; the catalog must show what the
+  model shows, and `rebuild` must leave every projected table unchanged.
+  `CATALOG_SEED=<n>` replays one seed.
+- `tests/catalog.rs`: the API (writing and reading, reopening, two catalogs
+  syncing, refusals, paging).

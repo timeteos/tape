@@ -1,0 +1,267 @@
+//! Random histories for tests: devices act and sync in random causal
+//! orders, with skewed clocks. Deterministic for a seed.
+
+use std::collections::BTreeMap;
+
+use tape_core::ops::{
+    BlobId, DeviceId, NewTrack, Operation, OperationKind, Readiness, Timestamp, TrackField,
+    TrackValue, readiness,
+};
+
+use crate::{Library, Replica, Snapshot};
+
+/// SplitMix64: small, deterministic, good enough to explore histories.
+#[derive(Debug, Clone)]
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    pub fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    pub fn below(&mut self, n: usize) -> usize {
+        (self.next_u64() % n as u64) as usize
+    }
+
+    pub fn chance(&mut self, probability: f64) -> bool {
+        (self.next_u64() as f64 / u64::MAX as f64) < probability
+    }
+
+    pub fn pick<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T> {
+        if items.is_empty() {
+            None
+        } else {
+            Some(&items[self.below(items.len())])
+        }
+    }
+}
+
+pub const DEVICES: usize = 4;
+pub const STEPS: usize = 150;
+const TAG_NAMES: [&str; 3] = ["jazz", "rock", "chill"];
+
+/// A history being generated.
+pub struct Sim {
+    pub rng: Rng,
+    pub replicas: Vec<Replica>,
+    /// Each device's clock error, in ms.
+    skew: Vec<i64>,
+    now: u64,
+    /// How many operations of each kind were written.
+    pub written: BTreeMap<&'static str, usize>,
+}
+
+pub fn kind_name(kind: &OperationKind) -> &'static str {
+    match kind {
+        OperationKind::Observed { .. } => "Observed",
+        OperationKind::RegisterTrack(_) => "RegisterTrack",
+        OperationKind::SetTrackField { .. } => "SetTrackField",
+        OperationKind::ClearTrackField { .. } => "ClearTrackField",
+        OperationKind::DeleteTrack { .. } => "DeleteTrack",
+        OperationKind::RecordListen { .. } => "RecordListen",
+        OperationKind::RecordListeningTime { .. } => "RecordListeningTime",
+        OperationKind::RegisterTag { .. } => "RegisterTag",
+        OperationKind::RenameTag { .. } => "RenameTag",
+        OperationKind::DeleteTag { .. } => "DeleteTag",
+        OperationKind::AddTagToTrack { .. } => "AddTagToTrack",
+        OperationKind::RemoveTagFromTrack { .. } => "RemoveTagFromTrack",
+    }
+}
+
+impl Sim {
+    pub fn new(seed: u64) -> Self {
+        let mut rng = Rng::new(seed);
+        let replicas = (0..DEVICES)
+            .map(|i| Replica::new(DeviceId(0x100 + i as u64)))
+            .collect();
+        let skew = (0..DEVICES)
+            .map(|_| rng.below(10_001) as i64 - 5_000)
+            .collect();
+        Self {
+            rng,
+            replicas,
+            skew,
+            now: 1_000_000,
+            written: BTreeMap::new(),
+        }
+    }
+
+    /// A random user action that makes sense on this device's library.
+    fn random_action(&mut self, device: usize) -> Option<OperationKind> {
+        let snapshot = self.replicas[device].snapshot();
+        let tracks: Vec<_> = snapshot.tracks.keys().copied().collect();
+        let tags: Vec<_> = snapshot.tags.keys().copied().collect();
+        let tagged: Vec<_> = snapshot
+            .tracks
+            .iter()
+            .flat_map(|(track, view)| view.tags.iter().map(move |tag| (*track, *tag)))
+            .collect();
+        let rng = &mut self.rng;
+        let kind = match rng.below(100) {
+            0..=11 => new_track(rng.below(6) as u8),
+            12..=19 => OperationKind::RegisterTag {
+                name: rng.pick(&TAG_NAMES)?.to_string(),
+            },
+            20..=31 => {
+                let track = *rng.pick(&tracks)?;
+                let value = match rng.below(5) {
+                    0 => TrackValue::Title(format!("Title {}", rng.below(4))),
+                    1 => TrackValue::Artist(format!("Artist {}", rng.below(3))),
+                    2 => TrackValue::Album(format!("Album {}", rng.below(3))),
+                    3 => TrackValue::AlbumArtist(format!("Artist {}", rng.below(3))),
+                    _ => TrackValue::Year(1990 + rng.below(5) as u32),
+                };
+                OperationKind::SetTrackField { track, value }
+            }
+            32..=35 => OperationKind::ClearTrackField {
+                track: *rng.pick(&tracks)?,
+                field: *rng.pick(&[
+                    TrackField::Album,
+                    TrackField::AlbumArtist,
+                    TrackField::TrackNumber,
+                    TrackField::DiscNumber,
+                    TrackField::Year,
+                    TrackField::Cover,
+                ])?,
+            },
+            36..=39 => OperationKind::SetTrackField {
+                track: *rng.pick(&tracks)?,
+                value: TrackValue::Cover {
+                    blob: BlobId([100 + rng.below(3) as u8; 32]),
+                    size: 500,
+                },
+            },
+            40..=42 => OperationKind::DeleteTrack {
+                track: *rng.pick(&tracks)?,
+            },
+            43..=50 => OperationKind::RecordListen {
+                track: *rng.pick(&tracks)?,
+                count: 1 + rng.below(2) as u32,
+            },
+            51..=54 => OperationKind::RecordListeningTime {
+                track: *rng.pick(&tracks)?,
+                seconds: rng.below(300) as u32,
+            },
+            55..=62 => OperationKind::RenameTag {
+                tag: *rng.pick(&tags)?,
+                name: rng.pick(&TAG_NAMES)?.to_string(),
+            },
+            63..=65 => OperationKind::DeleteTag {
+                tag: *rng.pick(&tags)?,
+            },
+            66..=84 => OperationKind::AddTagToTrack {
+                track: *rng.pick(&tracks)?,
+                tag: *rng.pick(&tags)?,
+            },
+            _ => {
+                let (track, tag) = *rng.pick(&tagged)?;
+                OperationKind::RemoveTagFromTrack { track, tag }
+            }
+        };
+        Some(kind)
+    }
+
+    fn act(&mut self, device: usize) {
+        let Some(kind) = self.random_action(device) else {
+            return;
+        };
+        let wall = Timestamp(self.now.saturating_add_signed(self.skew[device]));
+        let written = self.replicas[device]
+            .write(wall, kind)
+            .unwrap_or_else(|error| panic!("device {device} could not write: {error:?}"));
+        for operation in &written {
+            *self.written.entry(kind_name(&operation.kind)).or_default() += 1;
+        }
+    }
+
+    /// Deliver up to `limit` of the operations `to` is missing from `from`,
+    /// in a random causal order.
+    pub fn deliver(&mut self, from: usize, to: usize, limit: usize) {
+        let mut pending = self.replicas[from].missing_for(self.replicas[to].applied());
+        for _ in 0..limit {
+            let applied = self.replicas[to].applied();
+            let ready: Vec<usize> = (0..pending.len())
+                .filter(|i| readiness(applied, &pending[*i]) == Readiness::Ready)
+                .collect();
+            let Some(&index) = self.rng.pick(&ready) else {
+                break;
+            };
+            let operation = pending.swap_remove(index);
+            self.replicas[to]
+                .receive(&operation)
+                .unwrap_or_else(|error| panic!("delivery to {to} failed: {error}"));
+        }
+    }
+
+    /// Random actions and partial syncs.
+    pub fn run(&mut self) {
+        for _ in 0..STEPS {
+            self.now += self.rng.below(200) as u64;
+            let device = self.rng.below(DEVICES);
+            if self.rng.chance(0.7) {
+                self.act(device);
+            } else {
+                let other = (device + 1 + self.rng.below(DEVICES - 1)) % DEVICES;
+                let limit = 1 + self.rng.below(30);
+                self.deliver(device, other, limit);
+            }
+        }
+    }
+
+    /// Deliver everything to everyone.
+    pub fn sync_everyone(&mut self) {
+        for _ in 0..DEVICES {
+            for from in 0..DEVICES {
+                for to in 0..DEVICES {
+                    if from != to {
+                        self.deliver(from, to, usize::MAX);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Apply `operations` to an empty library in a random causal order.
+pub fn replay(rng: &mut Rng, operations: &[Operation]) -> Snapshot {
+    let mut library = Library::new();
+    let mut pending = operations.to_vec();
+    while !pending.is_empty() {
+        let ready: Vec<usize> = (0..pending.len())
+            .filter(|i| readiness(library.applied(), &pending[*i]) == Readiness::Ready)
+            .collect();
+        let index = *rng
+            .pick(&ready)
+            .expect("a causal log always has a ready operation");
+        let operation = pending.swap_remove(index);
+        library
+            .apply(&operation)
+            .expect("replayed operations apply");
+    }
+    library.snapshot()
+}
+
+/// A track import whose file is one of a few, so that the same file gets
+/// imported several times.
+pub fn new_track(blob: u8) -> OperationKind {
+    OperationKind::RegisterTrack(NewTrack {
+        blob: BlobId([blob; 32]),
+        size: 1000 + u64::from(blob),
+        duration_seconds: Some(180),
+        title: "Song".into(),
+        artist: "Band".into(),
+        album: Some("Album".into()),
+        album_artist: None,
+        track_number: None,
+        disc_number: None,
+        year: Some(2000),
+    })
+}

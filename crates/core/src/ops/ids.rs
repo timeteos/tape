@@ -1,0 +1,186 @@
+use std::fmt;
+
+/// A device, in every library it belongs to. A random `u64` drawn once by the
+/// device: with a handful of devices per library a collision is practically
+/// impossible. A device restored from a backup draws a new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DeviceId(pub u64);
+
+impl fmt::Display for DeviceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:016x}", self.0)
+    }
+}
+
+/// "The laptop's 42nd operation". Sequences start at 1 and have no gaps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OpId {
+    pub device: DeviceId,
+    pub sequence: u32,
+}
+
+impl OpId {
+    pub fn new(device: DeviceId, sequence: u32) -> Self {
+        Self { device, sequence }
+    }
+}
+
+impl fmt::Display for OpId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.device, self.sequence)
+    }
+}
+
+/// A track is identified by the operation that registered it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TrackId(pub OpId);
+
+/// A tag is identified by the operation that created it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TagId(pub OpId);
+
+/// A file's content: its blake3 hash.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BlobId(pub [u8; 32]);
+
+impl fmt::Display for BlobId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for byte in self.0 {
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for BlobId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "BlobId({self})")
+    }
+}
+
+// Conversions to and from the string ids at the crate root, which views and
+// the UI use as opaque keys. A track created by operation `laptop/42` is
+// `"<laptop as 16 hex digits>-42"`; a blob is `"blake3:<64 hex digits>"`.
+
+/// A string that is not the text form of an id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseIdError(pub String);
+
+impl fmt::Display for ParseIdError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "not a valid id: {:?}", self.0)
+    }
+}
+
+impl std::error::Error for ParseIdError {}
+
+impl OpId {
+    /// `"<device as 16 hex digits>-<sequence>"`.
+    pub fn to_text(self) -> String {
+        format!("{}-{}", self.device, self.sequence)
+    }
+
+    pub fn parse_text(text: &str) -> Result<Self, ParseIdError> {
+        let error = || ParseIdError(text.to_owned());
+        let (device, sequence) = text.split_once('-').ok_or_else(error)?;
+        if device.len() != 16 {
+            return Err(error());
+        }
+        let device = u64::from_str_radix(device, 16).map_err(|_| error())?;
+        let sequence = sequence.parse::<u32>().map_err(|_| error())?;
+        Ok(OpId::new(DeviceId(device), sequence))
+    }
+}
+
+impl From<TrackId> for crate::TrackId {
+    fn from(id: TrackId) -> Self {
+        crate::TrackId(id.0.to_text())
+    }
+}
+
+impl TryFrom<&crate::TrackId> for TrackId {
+    type Error = ParseIdError;
+
+    fn try_from(id: &crate::TrackId) -> Result<Self, Self::Error> {
+        OpId::parse_text(&id.0).map(TrackId)
+    }
+}
+
+impl From<TagId> for crate::TagId {
+    fn from(id: TagId) -> Self {
+        crate::TagId(id.0.to_text())
+    }
+}
+
+impl TryFrom<&crate::TagId> for TagId {
+    type Error = ParseIdError;
+
+    fn try_from(id: &crate::TagId) -> Result<Self, Self::Error> {
+        OpId::parse_text(&id.0).map(TagId)
+    }
+}
+
+impl BlobId {
+    const PREFIX: &'static str = "blake3:";
+
+    /// `"blake3:<64 hex digits>"`.
+    pub fn to_text(self) -> String {
+        format!("{}{self}", Self::PREFIX)
+    }
+
+    pub fn parse_text(text: &str) -> Result<Self, ParseIdError> {
+        let error = || ParseIdError(text.to_owned());
+        let hex = text.strip_prefix(Self::PREFIX).ok_or_else(error)?;
+        if hex.len() != 64 || !hex.is_ascii() {
+            return Err(error());
+        }
+        let mut bytes = [0u8; 32];
+        for (i, byte) in bytes.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).map_err(|_| error())?;
+        }
+        Ok(BlobId(bytes))
+    }
+}
+
+impl From<BlobId> for crate::BlobId {
+    fn from(id: BlobId) -> Self {
+        crate::BlobId(id.to_text())
+    }
+}
+
+impl TryFrom<&crate::BlobId> for BlobId {
+    type Error = ParseIdError;
+
+    fn try_from(id: &crate::BlobId) -> Result<Self, Self::Error> {
+        BlobId::parse_text(&id.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_round_trip_through_their_text_form() {
+        let track = TrackId(OpId::new(DeviceId(0xab), 42));
+        let text = crate::TrackId::from(track);
+        assert_eq!(text.0, "00000000000000ab-42");
+        assert_eq!(TrackId::try_from(&text), Ok(track));
+
+        let blob = BlobId([0x5a; 32]);
+        let text = crate::BlobId::from(blob);
+        assert!(text.0.starts_with("blake3:5a5a"));
+        assert_eq!(BlobId::try_from(&text), Ok(blob));
+
+        for bad in [
+            "",
+            "ab-1",
+            "00000000000000ab",
+            "00000000000000ab-x",
+            "zz00000000000000-1",
+        ] {
+            assert!(OpId::parse_text(bad).is_err(), "{bad}");
+        }
+        assert!(BlobId::parse_text("blake3:00").is_err());
+    }
+}

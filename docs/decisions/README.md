@@ -11,6 +11,7 @@ new record supersedes the old one and both are kept.
 |---|-------|--------|
 | [0001](0001-sql-tables-are-the-read-model.md) | SQL tables are the read model, the operation log is the replicated truth | Accepted |
 | [0002](0002-crate-layout.md) | Crate layout and dependency rules | Accepted |
+| [0003](0003-device-storage.md) | One storage per device, shared by all its libraries | Accepted |
 
 ## Template
 

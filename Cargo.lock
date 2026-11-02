@@ -3412,16 +3412,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "if-addrs"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0a05c691e1fae256cf7013d99dad472dc52d5543322761f83ec8d47eab40d2b"
-dependencies = [
- "libc",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4197,21 +4187,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mdns-sd"
-version = "0.21.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8562654710f72a9cbce4b0d5b7c366a2f94330ba1ce3740f15e932ea2d37b161"
-dependencies = [
- "fastrand",
- "flume",
- "if-addrs",
- "log",
- "mio",
- "socket-pktinfo",
- "socket2 0.6.5",
-]
-
-[[package]]
 name = "measure_time"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4329,7 +4304,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1788edb87fdc09c7e26304471e2f5be8cdefb1b6930d6e3985fc02ff53bf86ee"
 dependencies = [
  "libc",
- "log",
  "wasi",
  "windows-sys 0.61.2",
 ]
@@ -6541,17 +6515,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "socket-pktinfo"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "612942246d0cc239cfd83af1dfd39be47f649208a3524e5e9da651910128e0ac"
-dependencies = [
- "libc",
- "socket2 0.6.5",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "socket2"
 version = "0.5.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7124,7 +7087,6 @@ dependencies = [
  "tape-app",
  "tape-core",
  "tape-playback",
- "tape-replication",
  "tokio",
  "turso",
 ]
@@ -7133,6 +7095,7 @@ dependencies = [
 name = "tape-app"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "image",
  "libsql",
  "lofty",
@@ -7140,9 +7103,9 @@ dependencies = [
  "tape-catalog",
  "tape-core",
  "tape-import",
+ "tape-network",
  "tape-playback",
  "tape-replication",
- "tape-storage",
  "tempfile",
  "tokio",
  "uuid",
@@ -7154,11 +7117,18 @@ version = "0.1.0"
 dependencies = [
  "libsql",
  "serde",
- "serde_json",
+ "tape-catalog-model",
  "tape-core",
  "tape-playback",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "tape-catalog-model"
+version = "0.1.0"
+dependencies = [
+ "tape-core",
 ]
 
 [[package]]
@@ -7193,6 +7163,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tape-network"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+]
+
+[[package]]
 name = "tape-playback"
 version = "0.1.0"
 dependencies = [
@@ -7202,45 +7179,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "tape-protocol"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "serde",
- "tape-core",
-]
-
-[[package]]
 name = "tape-replication"
 version = "0.1.0"
 dependencies = [
- "base64 0.23.1",
- "blake3",
- "lofty",
- "mdns-sd",
- "rand 0.10.3",
- "serde",
- "serde_json",
- "tape-catalog",
  "tape-core",
- "tape-import",
- "tape-protocol",
- "tape-storage",
- "tempfile",
+ "tape-network",
  "tokio",
-]
-
-[[package]]
-name = "tape-storage"
-version = "0.1.0"
-dependencies = [
- "libsql",
- "serde",
- "tape-catalog",
- "tape-core",
- "tempfile",
- "tokio",
- "uuid",
 ]
 
 [[package]]

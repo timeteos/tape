@@ -1,0 +1,10 @@
+[package]
+name = "tape-playback"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+rodio.workspace = true
+tape-core.workspace = true
+tokio.workspace = true

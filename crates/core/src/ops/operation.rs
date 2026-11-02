@@ -1,0 +1,269 @@
+use std::fmt;
+
+use super::clock::{Clock, Timestamp, Version};
+use super::ids::{BlobId, DeviceId, OpId, TagId, TrackId};
+
+/// One change to a library. See `docs/operations.md` for what each kind does
+/// to the tables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Operation {
+    pub id: OpId,
+    pub timestamp: Timestamp,
+    pub kind: OperationKind,
+}
+
+impl Operation {
+    pub fn author(&self) -> DeviceId {
+        self.id.device
+    }
+
+    /// Who wrote last, for last-writer-wins fields.
+    pub fn version(&self) -> Version {
+        Version {
+            timestamp: self.timestamp,
+            device: self.id.device,
+        }
+    }
+
+    /// Checks that do not depend on any other operation.
+    pub fn validate(&self) -> Result<(), InvalidOperation> {
+        if self.id.sequence == 0 {
+            return Err(InvalidOperation::ZeroSequence);
+        }
+        if let Some(len) = self.texts().map(str::len).find(|len| *len > MAX_TEXT_BYTES) {
+            return Err(InvalidOperation::TextTooLong(len));
+        }
+        match &self.kind {
+            OperationKind::Observed { clock } => {
+                if clock.get(self.id.device) != 0 {
+                    return Err(InvalidOperation::ObservedOwnOperations);
+                }
+                if clock.len() > MAX_DEVICES {
+                    return Err(InvalidOperation::TooManyDevices(clock.len()));
+                }
+            }
+            OperationKind::RegisterTrack(track) => {
+                if track.title.is_empty() || track.artist.is_empty() {
+                    return Err(InvalidOperation::EmptyRequiredText);
+                }
+            }
+            OperationKind::SetTrackField { value, .. } => match value {
+                TrackValue::Title(text) | TrackValue::Artist(text) if text.is_empty() => {
+                    return Err(InvalidOperation::EmptyRequiredText);
+                }
+                _ => {}
+            },
+            OperationKind::ClearTrackField { field, .. } => {
+                if !field.is_clearable() {
+                    return Err(InvalidOperation::NotClearable(*field));
+                }
+            }
+            OperationKind::RegisterTag { name } | OperationKind::RenameTag { name, .. } => {
+                if name.is_empty() {
+                    return Err(InvalidOperation::EmptyRequiredText);
+                }
+            }
+            OperationKind::DeleteTrack { .. }
+            | OperationKind::RecordListen { .. }
+            | OperationKind::RecordListeningTime { .. }
+            | OperationKind::DeleteTag { .. }
+            | OperationKind::AddTagToTrack { .. }
+            | OperationKind::RemoveTagFromTrack { .. } => {}
+        }
+        Ok(())
+    }
+
+    /// Every text the operation carries.
+    fn texts(&self) -> impl Iterator<Item = &str> {
+        let texts: Vec<&str> = match &self.kind {
+            OperationKind::RegisterTrack(track) => [
+                Some(track.title.as_str()),
+                Some(track.artist.as_str()),
+                track.album.as_deref(),
+                track.album_artist.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            OperationKind::SetTrackField {
+                value:
+                    TrackValue::Title(text)
+                    | TrackValue::Artist(text)
+                    | TrackValue::Album(text)
+                    | TrackValue::AlbumArtist(text),
+                ..
+            } => vec![text.as_str()],
+            OperationKind::RegisterTag { name } | OperationKind::RenameTag { name, .. } => {
+                vec![name.as_str()]
+            }
+            _ => Vec::new(),
+        };
+        texts.into_iter()
+    }
+}
+
+/// Longest text an operation can carry, in UTF-8 bytes (its length is
+/// encoded on 16 bits).
+pub const MAX_TEXT_BYTES: usize = u16::MAX as usize;
+
+/// Most devices an `Observed` clock can list (its length is encoded on 16
+/// bits). Clocks list every device that ever wrote in the library.
+pub const MAX_DEVICES: usize = u16::MAX as usize;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OperationKind {
+    /// What the author knew of other devices when it resumed writing after a
+    /// sync. Written automatically, never by the user. Its clock has no entry
+    /// for the author itself.
+    Observed {
+        clock: Clock,
+    },
+    /// A track was imported. The track id is this operation's id.
+    RegisterTrack(NewTrack),
+    /// The user (or the import, for the cover) set one field of a track.
+    SetTrackField {
+        track: TrackId,
+        value: TrackValue,
+    },
+    /// The user emptied one field of a track (not title or artist).
+    ClearTrackField {
+        track: TrackId,
+        field: TrackField,
+    },
+    DeleteTrack {
+        track: TrackId,
+    },
+    RecordListen {
+        track: TrackId,
+        count: u32,
+    },
+    RecordListeningTime {
+        track: TrackId,
+        seconds: u32,
+    },
+    /// The tag id is this operation's id.
+    RegisterTag {
+        name: String,
+    },
+    RenameTag {
+        tag: TagId,
+        name: String,
+    },
+    DeleteTag {
+        tag: TagId,
+    },
+    AddTagToTrack {
+        track: TrackId,
+        tag: TagId,
+    },
+    /// Cancels the additions of this tag to this track that the author had
+    /// seen (its basis).
+    RemoveTagFromTrack {
+        track: TrackId,
+        tag: TagId,
+    },
+}
+
+/// The fields of an imported track.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewTrack {
+    pub blob: BlobId,
+    pub size: u64,
+    pub duration_seconds: Option<u32>,
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
+    pub year: Option<u32>,
+}
+
+/// The editable fields of a track, each with its own version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TrackField {
+    Title,
+    Artist,
+    Album,
+    AlbumArtist,
+    TrackNumber,
+    DiscNumber,
+    Year,
+    /// The cover art: an image blob and its size, one version for both.
+    Cover,
+}
+
+impl TrackField {
+    pub const ALL: [TrackField; 8] = [
+        TrackField::Title,
+        TrackField::Artist,
+        TrackField::Album,
+        TrackField::AlbumArtist,
+        TrackField::TrackNumber,
+        TrackField::DiscNumber,
+        TrackField::Year,
+        TrackField::Cover,
+    ];
+
+    /// Title and artist cannot be empty.
+    pub fn is_clearable(self) -> bool {
+        !matches!(self, TrackField::Title | TrackField::Artist)
+    }
+}
+
+/// A new value for one editable field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrackValue {
+    Title(String),
+    Artist(String),
+    Album(String),
+    AlbumArtist(String),
+    TrackNumber(u32),
+    DiscNumber(u32),
+    Year(u32),
+    Cover { blob: BlobId, size: u64 },
+}
+
+impl TrackValue {
+    pub fn field(&self) -> TrackField {
+        match self {
+            TrackValue::Title(_) => TrackField::Title,
+            TrackValue::Artist(_) => TrackField::Artist,
+            TrackValue::Album(_) => TrackField::Album,
+            TrackValue::AlbumArtist(_) => TrackField::AlbumArtist,
+            TrackValue::TrackNumber(_) => TrackField::TrackNumber,
+            TrackValue::DiscNumber(_) => TrackField::DiscNumber,
+            TrackValue::Year(_) => TrackField::Year,
+            TrackValue::Cover { .. } => TrackField::Cover,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InvalidOperation {
+    ZeroSequence,
+    /// An `Observed` clock with an entry for its own author.
+    ObservedOwnOperations,
+    /// An empty title, artist or tag name.
+    EmptyRequiredText,
+    NotClearable(TrackField),
+    TextTooLong(usize),
+    TooManyDevices(usize),
+}
+
+impl fmt::Display for InvalidOperation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ZeroSequence => f.write_str("sequence numbers start at 1"),
+            Self::ObservedOwnOperations => {
+                f.write_str("an Observed clock cannot list its author's own operations")
+            }
+            Self::EmptyRequiredText => f.write_str("title, artist and tag names cannot be empty"),
+            Self::NotClearable(field) => write!(f, "{field:?} cannot be cleared"),
+            Self::TextTooLong(len) => write!(f, "text of {len} bytes exceeds {MAX_TEXT_BYTES}"),
+            Self::TooManyDevices(len) => write!(f, "clock of {len} devices exceeds {MAX_DEVICES}"),
+        }
+    }
+}
+
+impl std::error::Error for InvalidOperation {}

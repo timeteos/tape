@@ -1,0 +1,266 @@
+use std::future::Future;
+use std::sync::Mutex;
+
+use tokio::runtime::Handle;
+use tokio::sync::{mpsc, watch};
+use tokio::task::AbortHandle;
+
+use crate::AppError;
+use crate::commands::{RuntimeCommand, SessionCommand};
+use crate::tape::Session;
+
+#[derive(Clone)]
+pub(crate) struct RuntimeNode<V> {
+    name: &'static str,
+    tx: watch::Sender<V>,
+}
+
+impl<V: Clone> RuntimeNode<V> {
+    pub(crate) fn named(name: &'static str, initial: V) -> Self {
+        let (tx, _) = watch::channel(initial);
+        eprintln!("[tape-app] runtime node created name={name}");
+        Self { name, tx }
+    }
+
+    pub(crate) fn current(&self) -> V {
+        self.tx.borrow().clone()
+    }
+
+    /// Run `f` on the current value while holding the channel's read lock.
+    /// Writers to this node wait until `f` returns.
+    pub(crate) fn read<R>(&self, f: impl FnOnce(&V) -> R) -> R {
+        f(&self.tx.borrow())
+    }
+
+    pub(crate) fn view_node(&self) -> ViewNode<V> {
+        ViewNode {
+            view: self.current(),
+            updates: self.tx.subscribe(),
+        }
+    }
+
+    /// Unconditionally replace the value and notify subscribers.
+    ///
+    /// Only for values that cannot be compared (the root `TapeState`); view
+    /// models should use [`RuntimeNode::publish`] so no-op writes are dropped.
+    pub(crate) fn replace(&self, next: V) {
+        eprintln!("[tape-app] runtime node replaced name={}", self.name);
+        self.tx.send_replace(next);
+    }
+}
+
+impl<V: Clone + PartialEq> RuntimeNode<V> {
+    /// Publish `next`, notifying subscribers only if it differs from the
+    /// current value.
+    pub(crate) fn publish(&self, next: V) {
+        let changed = self.tx.send_if_modified(|current| {
+            if *current == next {
+                false
+            } else {
+                *current = next;
+                true
+            }
+        });
+        if changed {
+            eprintln!("[tape-app] runtime node published name={}", self.name);
+        }
+    }
+
+    /// Atomically mutate the current value in place, notifying subscribers
+    /// only if the mutation actually changed it.
+    ///
+    /// Use this instead of `current()` + `publish()` whenever the new value is
+    /// derived from the old one: the closure runs while the channel's write
+    /// lock is held, so concurrent writers cannot overwrite each other's
+    /// changes.
+    pub(crate) fn update(&self, f: impl FnOnce(&mut V)) {
+        let changed = self.tx.send_if_modified(|current| {
+            let before = current.clone();
+            f(current);
+            *current != before
+        });
+        if changed {
+            eprintln!("[tape-app] runtime node updated name={}", self.name);
+        }
+    }
+}
+
+/// Long-lived background tasks that belong to one app session (e.g. the
+/// playback ticker of an open library). They are aborted when the session ends
+/// so they cannot keep publishing into a state that is no longer displayed.
+///
+/// One-shot jobs that should run to completion even after a transition
+/// (imports, creating a library, which performs the transition itself)
+/// are deliberately *not* registered here.
+#[derive(Default)]
+pub(crate) struct SessionTasks {
+    inner: Mutex<SessionTasksInner>,
+}
+
+#[derive(Default)]
+struct SessionTasksInner {
+    closed: bool,
+    handles: Vec<AbortHandle>,
+}
+
+impl SessionTasks {
+    pub(crate) fn spawn<F>(&self, runtime: &Handle, future: F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let handle = runtime.spawn(future).abort_handle();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.closed {
+            handle.abort();
+        } else {
+            inner.handles.retain(|handle| !handle.is_finished());
+            inner.handles.push(handle);
+        }
+    }
+
+    pub(crate) fn abort_all(&self) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.closed = true;
+        for handle in inner.handles.drain(..) {
+            handle.abort();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ViewNode<V> {
+    pub view: V,
+    pub updates: watch::Receiver<V>,
+}
+
+/// Sends commands for one specific app session.
+///
+/// A sender is bound to the session (generation) it was created for. Once the
+/// app transitions to another session, even one with the same mode, dispatch
+/// fails, and anything already queued for the old session is discarded by the
+/// controller instead of being applied to the new state.
+pub struct CommandSender<C> {
+    tx: mpsc::UnboundedSender<SessionCommand>,
+    session: watch::Receiver<Session>,
+    generation: u64,
+    map: fn(C) -> RuntimeCommand,
+}
+
+impl<C> Clone for CommandSender<C> {
+    fn clone(&self) -> Self {
+        Self {
+            tx: self.tx.clone(),
+            session: self.session.clone(),
+            generation: self.generation,
+            map: self.map,
+        }
+    }
+}
+
+impl<C> CommandSender<C> {
+    pub(crate) fn new(
+        tx: mpsc::UnboundedSender<SessionCommand>,
+        session: watch::Receiver<Session>,
+        generation: u64,
+        map: fn(C) -> RuntimeCommand,
+    ) -> Self {
+        Self {
+            tx,
+            session,
+            generation,
+            map,
+        }
+    }
+
+    pub fn dispatch(&self, command: C) -> Result<(), AppError> {
+        if self.session.borrow().generation != self.generation {
+            return Err(AppError::new(
+                "command is no longer valid for the active app session",
+            ));
+        }
+
+        self.tx
+            .send(SessionCommand {
+                generation: self.generation,
+                command: (self.map)(command),
+            })
+            .map_err(|_| AppError::new("application controller is no longer running"))
+    }
+}
+
+pub struct CommandView<C, V> {
+    pub commands: CommandSender<C>,
+    pub views: V,
+}
+
+impl<C, V: Clone> Clone for CommandView<C, V> {
+    fn clone(&self) -> Self {
+        Self {
+            commands: self.commands.clone(),
+            views: self.views.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RuntimeNode, SessionTasks};
+
+    #[test]
+    fn aborting_session_tasks_stops_them_and_later_spawns() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let tasks = SessionTasks::default();
+
+        let (running_tx, running_rx) = tokio::sync::oneshot::channel::<()>();
+        tasks.spawn(runtime.handle(), async move {
+            let _keep_alive = running_tx;
+            std::future::pending::<()>().await;
+        });
+        tasks.abort_all();
+        // The sender is dropped when the aborted task is dropped.
+        assert!(runtime.block_on(running_rx).is_err());
+
+        let (late_tx, late_rx) = tokio::sync::oneshot::channel::<()>();
+        tasks.spawn(runtime.handle(), async move {
+            let _keep_alive = late_tx;
+            std::future::pending::<()>().await;
+        });
+        assert!(runtime.block_on(late_rx).is_err());
+    }
+
+    #[test]
+    fn concurrent_updates_are_not_lost() {
+        let node = RuntimeNode::named("test.counter", 0_u64);
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let node = node.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..500 {
+                        node.update(|value| *value += 1);
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert_eq!(node.current(), 8 * 500);
+    }
+
+    #[test]
+    fn unchanged_values_do_not_notify_subscribers() {
+        let node = RuntimeNode::named("test.dedupe", String::from("a"));
+        let updates = node.view_node().updates;
+
+        node.publish(String::from("a"));
+        node.update(|value| value.make_ascii_lowercase());
+        assert!(!updates.has_changed().unwrap());
+
+        node.publish(String::from("b"));
+        assert!(updates.has_changed().unwrap());
+    }
+}

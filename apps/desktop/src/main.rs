@@ -3,11 +3,8 @@ use std::sync::Arc;
 
 use clap::Parser;
 use tape_app::{AppError, AudioBackendFactory, TapeApp, TapeAppConfig, TapeAppServices};
-use tape_core::{DeviceId, NodeId};
 use tape_playback::{AudioBackend, RodioAudioBackend};
-use tape_replication::RustConnectionService;
 
-mod file_transfer;
 mod library_storage;
 
 #[derive(Debug, Parser)]
@@ -19,8 +16,10 @@ struct Args {
     #[arg(long)]
     db: Option<PathBuf>,
 
-    #[arg(long, alias = "device_id", default_value = "desktop")]
-    device_id: String,
+    /// Pretend to be another machine (tests). By default, the identifier
+    /// the operating system gives this machine.
+    #[arg(long, hide = true)]
+    machine_id: Option<String>,
 }
 
 fn main() {
@@ -38,18 +37,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let db_path = args.db.unwrap_or_else(default_config_db_path);
     eprintln!("[tape] using config database {}", db_path.display());
-    let config = TapeAppConfig::new(args.device_id, db_path);
+    let config = TapeAppConfig::new(args.machine_id.unwrap_or_else(machine_id), db_path);
     let files_path = config.files_path.clone();
-    let connection = RustConnectionService::with_identity(
-        NodeId(format!("node:{}", config.device_id)),
-        DeviceId(config.device_id.clone()),
-        config.device_name.clone(),
-    )?;
     let app = TapeApp::open_with_services(
         config,
         TapeAppServices {
-            connection: Arc::new(connection),
-            file_transfer: Arc::new(file_transfer::DesktopFileTransferService::new()),
             library_storage: Arc::new(library_storage::DesktopLibraryStorageService::new(
                 files_path,
             )),
@@ -58,6 +50,61 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     tape_ui::run(app)?;
     Ok(())
+}
+
+/// The identifier the operating system gives this machine. The app only
+/// compares its hash with the one stored next to the device id, to notice
+/// that its data directory moved to another machine.
+fn machine_id() -> String {
+    os_machine_id()
+        .filter(|id| !id.is_empty())
+        .or_else(|| {
+            eprintln!("[tape] no machine id found; falling back to the host name");
+            std::env::var("HOSTNAME")
+                .or_else(|_| std::env::var("COMPUTERNAME"))
+                .ok()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "linux")]
+fn os_machine_id() -> Option<String> {
+    ["/etc/machine-id", "/var/lib/dbus/machine-id"]
+        .iter()
+        .find_map(|path| std::fs::read_to_string(path).ok())
+        .map(|id| id.trim().to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn os_machine_id() -> Option<String> {
+    let output = std::process::Command::new("ioreg")
+        .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    let line = text.lines().find(|line| line.contains("IOPlatformUUID"))?;
+    line.rsplit('"').nth(1).map(str::to_owned)
+}
+
+#[cfg(target_os = "windows")]
+fn os_machine_id() -> Option<String> {
+    let output = std::process::Command::new("reg")
+        .args([
+            "query",
+            r"HKLM\SOFTWARE\Microsoft\Cryptography",
+            "/v",
+            "MachineGuid",
+        ])
+        .output()
+        .ok()?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    let line = text.lines().find(|line| line.contains("MachineGuid"))?;
+    line.split_whitespace().last().map(str::to_owned)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn os_machine_id() -> Option<String> {
+    None
 }
 
 struct DesktopAudioBackendFactory;

@@ -12,9 +12,10 @@ their responsibilities:
   database transfer, and two copies of the metadata sync logic, all wired
   directly to SQLite (`tape-catalog`). None of it can be tested without real
   sockets and real databases.
-- `tape-catalog` depends on `tape-playback` (backwards), `tape-storage`
-  depends on `tape-catalog` only for an error type, and `tape-replication`
-  extracts artwork with `lofty`, which is import's job.
+- `tape-catalog` depends on `tape-playback` (backwards), and
+  `tape-replication` extracts artwork with `lofty`, which is import's job.
+- `tape-storage` (a library registry) was no longer used by any crate: the
+  registry lives in `tape-app`'s config store (`config.db`). It was deleted.
 
 Some parts are independent and need to be developed and tested in isolation:
 importing files, synchronizing devices, and turning UI commands into views.
@@ -35,28 +36,28 @@ apps/
   desktop/              tape (GPUI binary)
   mobile/               Expo app
 crates/
-  core/                 tape-core          ids, Operation, VersionVector, reference merge model
+  core/                 tape-core          ids, operations, clocks, wire encoding
   app/                  tape-app           commands -> views, wires the crates together
   mobile-bridge/        tape-mobile-bridge FFI for the mobile app
   data/
     catalog/            tape-catalog       per-library SQLite: operation log + read model (0001)
-    storage/            tape-storage       library registry (config.db); becomes `libraries`
+    catalog-model/      tape-catalog-model reference merge model, test-only (0001)
   media/
     import/             tape-import        scanning + metadata extraction
     playback/           tape-playback      audio engine
   net/
     network/            tape-network       transport traits + simulated network
     replication/        tape-replication   operation-log sync protocol
-    legacy/             tape-net-legacy    previous networking crate, being split up
-    protocol/           tape-protocol      message types of the legacy crate
 ```
 
-Target crates not created yet: `net/discovery` (mDNS + pairing),
+Target crates not created yet: `data/libraries` (the registry of the
+libraries on this device, today in `tape-app`'s config store), `net/discovery` (mDNS + pairing),
 `net/transfer` (blobs and database files, both client and server side),
-`net/identity` (device keys and trusted peers), `data/blobs`
-(content-addressed file store), and `testkit` if simulation helpers end up
-shared by several crates. They are carved out of `tape-net-legacy`, which is
-deleted once empty.
+`net/identity` (device keys and trusted peers), `data/storage`
+(blob id to file, shared by all libraries of a device, see
+[0003](0003-device-storage.md)), and `testkit` if simulation helpers end up
+shared by several crates. They are built on `tape-network`; nothing is
+ported from the previous networking code, which was deleted.
 
 ### Dependency graph (target)
 
@@ -65,13 +66,13 @@ flowchart TD
     desktop[apps/desktop]
     bridge[mobile-bridge]
     app[tape-app]
-    libraries[libraries<br/>registry, config.db]
+    libraries[libraries<br/>registry, device db]
     import[import]
     playback[playback]
     transfer[transfer<br/>blobs + .db, both sides]
     replication[replication<br/>op-log sync protocol]
     discovery[discovery<br/>mDNS + pairing]
-    blobs[blobs<br/>content-addressed files]
+    storage[storage<br/>blob id -> file, per device]
     catalog[catalog<br/>per-library SQLite]
     network[network<br/>traits, tcp/http, sim]
     identity[identity<br/>device keys, trust]
@@ -85,9 +86,10 @@ flowchart TD
     app --> replication
     app --> discovery
     app --> catalog
-    import --> blobs
-    playback --> blobs
-    transfer --> blobs
+    app --> storage
+    import --> storage
+    playback --> storage
+    transfer --> storage
     transfer --> network
     replication --> network
     discovery --> network
@@ -115,8 +117,9 @@ Every crate may depend on `tape-core`; it is omitted from the graph.
 6. **Platform differences are injected, not compiled in.** Mobile-specific
    behaviour (background downloads, sandboxed file storage, local-network
    permissions) is provided by implementations of traits owned by the crates
-   above, selected by the app. Crates that need one: `transfer`, `blobs`,
-   `network`.
+   above, selected by the app. Crates that need one: `transfer`, `storage`,
+   `network`. Why each one differs on mobile is explained in
+   [0003](0003-device-storage.md).
 7. **Time and randomness are injected in protocol crates**, so simulations
    can be replayed exactly from a seed.
 8. **Messages carry the library id.** One device can host several libraries;
@@ -135,8 +138,11 @@ Every crate may depend on `tape-core`; it is omitted from the graph.
 
 - Workspace members are listed per group (`crates/net/*`, ...). A glob over
   `crates/*` would also match the group folders, which have no `Cargo.toml`.
-- The old networking crate keeps working under the name `tape-net-legacy`
-  while its parts move out; its metadata sync code is not used by the app and
-  is replaced by `tape-replication`.
+- The previous networking crates (`tape-replication` as it was, and
+  `tape-protocol`) were deleted together with the app features built on
+  them (joining a library, pairing, peer status, downloads), rather than
+  kept until replaced: code meant to be thrown away makes it impossible to
+  tell the design from what is being removed. Those features come back on
+  top of `tape-network`.
 - Build scripts that list crate paths (the Android Gradle build) watch the
   whole `crates/` folder instead of individual crates.

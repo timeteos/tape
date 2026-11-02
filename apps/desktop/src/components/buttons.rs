@@ -6,36 +6,6 @@ use crate::icons::Icon;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
-pub(crate) trait DownloadButtonStatus {
-    fn download_button_label(&self) -> &'static str;
-    fn is_downloaded(&self) -> bool;
-    fn is_downloading(&self) -> bool;
-    fn can_start_download(&self) -> bool;
-}
-
-impl DownloadButtonStatus for TrackAvailability {
-    fn download_button_label(&self) -> &'static str {
-        match self {
-            TrackAvailability::Local(_) => "Local",
-            TrackAvailability::Downloading => "Downloading",
-            TrackAvailability::Remote => "Download",
-            TrackAvailability::Missing => "Missing",
-        }
-    }
-
-    fn is_downloaded(&self) -> bool {
-        matches!(self, TrackAvailability::Local(_))
-    }
-
-    fn is_downloading(&self) -> bool {
-        matches!(self, TrackAvailability::Downloading)
-    }
-
-    fn can_start_download(&self) -> bool {
-        matches!(self, TrackAvailability::Remote)
-    }
-}
-
 impl TapeRoot {
     pub(crate) fn header_button(
         id: &'static str,
@@ -58,29 +28,21 @@ impl TapeRoot {
             .into_any_element()
     }
 
-    pub(crate) fn download_status_button(
-        id: impl Into<gpui::ElementId>,
-        status: impl DownloadButtonStatus + 'static,
-        on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-    ) -> gpui::AnyElement {
+    /// Where a track's audio file is: on this device, only on another
+    /// device, or nowhere.
+    pub(crate) fn availability_badge(availability: &TrackAvailability) -> gpui::AnyElement {
         let t = theme();
-        let active = status.is_downloaded() || status.is_downloading();
+        let (label, color) = match availability {
+            TrackAvailability::Local(_) => ("Local", t.text_primary),
+            TrackAvailability::Remote => ("Remote", t.text_muted),
+            TrackAvailability::Missing => ("Missing", t.text_muted),
+        };
         div()
-            .id(id)
             .px_2()
             .py_1()
-            .rounded_md()
             .text_xs()
-            .bg(if active { t.bg_active } else { t.bg_base })
-            .text_color(if status.can_start_download() {
-                t.text_primary
-            } else {
-                t.text_muted
-            })
-            .hover(|style| style.bg(theme().bg_muted))
-            .cursor_pointer()
-            .child(status.download_button_label())
-            .on_click(on_click)
+            .text_color(color)
+            .child(label)
             .into_any_element()
     }
 

@@ -1,0 +1,293 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use tape_core::ops::{
+    Bases, BlobId, Clock, DeviceId, InvalidOperation, OpId, Operation, OperationKind, Readiness,
+    TagId, TrackField, TrackId, TrackValue, Version, readiness,
+};
+
+use crate::snapshot::{self, Snapshot};
+
+/// A value under last-writer-wins: replaced only by a higher version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Lww<T> {
+    pub(crate) value: T,
+    pub(crate) version: Version,
+}
+
+impl<T> Lww<T> {
+    fn new(value: T, version: Version) -> Self {
+        Self { value, version }
+    }
+
+    fn set(&mut self, value: T, version: Version) {
+        if version > self.version {
+            self.value = value;
+            self.version = version;
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TrackState {
+    pub(crate) blob: BlobId,
+    pub(crate) size: u64,
+    pub(crate) duration_seconds: Option<u32>,
+    pub(crate) title: Lww<String>,
+    pub(crate) artist: Lww<String>,
+    pub(crate) album: Lww<Option<String>>,
+    pub(crate) album_artist: Lww<Option<String>>,
+    pub(crate) track_number: Lww<Option<u32>>,
+    pub(crate) disc_number: Lww<Option<u32>>,
+    pub(crate) year: Lww<Option<u32>>,
+    pub(crate) cover: Lww<Option<(BlobId, u64)>>,
+    pub(crate) listen_count: u64,
+    pub(crate) listening_seconds: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TagState {
+    pub(crate) name: Lww<String>,
+}
+
+/// The outcome of a successful [`Library::apply`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Applied {
+    Applied,
+    Duplicate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApplyError {
+    /// Something the operation depends on is not applied yet.
+    Missing(OpId),
+    Invalid(OpId, InvalidOperation),
+    /// The operation targets a track that was never registered here. Causal
+    /// delivery makes this impossible for an operation written by [`Author`]
+    /// on a replica that had the track.
+    ///
+    /// [`Author`]: tape_core::ops::Author
+    UnknownTrack(OpId, TrackId),
+    UnknownTag(OpId, TagId),
+}
+
+impl fmt::Display for ApplyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing(id) => write!(f, "{id}: dependencies not applied"),
+            Self::Invalid(id, error) => write!(f, "{id}: {error}"),
+            Self::UnknownTrack(id, track) => write!(f, "{id}: unknown track {}", track.0),
+            Self::UnknownTag(id, tag) => write!(f, "{id}: unknown tag {}", tag.0),
+        }
+    }
+}
+
+impl std::error::Error for ApplyError {}
+
+/// A library: the result of applying a set of operations.
+#[derive(Debug, Clone, Default)]
+pub struct Library {
+    applied: Clock,
+    bases: Bases,
+    pub(crate) tracks: BTreeMap<TrackId, TrackState>,
+    deleted_tracks: BTreeSet<TrackId>,
+    pub(crate) tags: BTreeMap<TagId, TagState>,
+    deleted_tags: BTreeSet<TagId>,
+    /// For each tagged `(track, tag)`: the sequence of each device's latest
+    /// addition. The track carries the tag while this is not empty.
+    pub(crate) tag_adds: BTreeMap<(TrackId, TagId), BTreeMap<DeviceId, u32>>,
+}
+
+/// What an operation targets, once deletions are taken into account.
+enum Target {
+    Live,
+    Deleted,
+}
+
+impl Library {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Every operation applied so far.
+    pub fn applied(&self) -> &Clock {
+        &self.applied
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        snapshot::build(self)
+    }
+
+    /// Apply one operation. It must be causally ready; see
+    /// [`tape_core::ops::readiness`]. On error nothing changes.
+    pub fn apply(&mut self, operation: &Operation) -> Result<Applied, ApplyError> {
+        let id = operation.id;
+        match readiness(&self.applied, operation) {
+            Readiness::Duplicate => return Ok(Applied::Duplicate),
+            Readiness::Missing => return Err(ApplyError::Missing(id)),
+            Readiness::Invalid(error) => return Err(ApplyError::Invalid(id, error)),
+            Readiness::Ready => {}
+        }
+        self.check_targets(operation)?;
+        self.project(operation);
+        self.applied.observe(id);
+        self.bases.record(operation);
+        Ok(Applied::Applied)
+    }
+
+    fn track(&self, id: OpId, track: TrackId) -> Result<Target, ApplyError> {
+        if self.tracks.contains_key(&track) {
+            Ok(Target::Live)
+        } else if self.deleted_tracks.contains(&track) {
+            Ok(Target::Deleted)
+        } else {
+            Err(ApplyError::UnknownTrack(id, track))
+        }
+    }
+
+    fn tag(&self, id: OpId, tag: TagId) -> Result<Target, ApplyError> {
+        if self.tags.contains_key(&tag) {
+            Ok(Target::Live)
+        } else if self.deleted_tags.contains(&tag) {
+            Ok(Target::Deleted)
+        } else {
+            Err(ApplyError::UnknownTag(id, tag))
+        }
+    }
+
+    fn check_targets(&self, operation: &Operation) -> Result<(), ApplyError> {
+        let id = operation.id;
+        match &operation.kind {
+            OperationKind::Observed { .. }
+            | OperationKind::RegisterTrack(_)
+            | OperationKind::RegisterTag { .. } => {}
+            OperationKind::SetTrackField { track, .. }
+            | OperationKind::ClearTrackField { track, .. }
+            | OperationKind::DeleteTrack { track }
+            | OperationKind::RecordListen { track, .. }
+            | OperationKind::RecordListeningTime { track, .. } => {
+                self.track(id, *track)?;
+            }
+            OperationKind::RenameTag { tag, .. } | OperationKind::DeleteTag { tag } => {
+                self.tag(id, *tag)?;
+            }
+            OperationKind::AddTagToTrack { track, tag }
+            | OperationKind::RemoveTagFromTrack { track, tag } => {
+                self.track(id, *track)?;
+                self.tag(id, *tag)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The rules of docs/operations.md, one arm per operation kind.
+    /// Targets exist (live or deleted): checked by `check_targets`.
+    fn project(&mut self, operation: &Operation) {
+        let version = operation.version();
+        match &operation.kind {
+            OperationKind::Observed { .. } => {}
+            OperationKind::RegisterTrack(new) => {
+                let track = TrackState {
+                    blob: new.blob,
+                    size: new.size,
+                    duration_seconds: new.duration_seconds,
+                    title: Lww::new(new.title.clone(), version),
+                    artist: Lww::new(new.artist.clone(), version),
+                    album: Lww::new(new.album.clone(), version),
+                    album_artist: Lww::new(new.album_artist.clone(), version),
+                    track_number: Lww::new(new.track_number, version),
+                    disc_number: Lww::new(new.disc_number, version),
+                    year: Lww::new(new.year, version),
+                    cover: Lww::new(None, version),
+                    listen_count: 0,
+                    listening_seconds: 0,
+                };
+                self.tracks.insert(TrackId(operation.id), track);
+            }
+            OperationKind::SetTrackField { track, value } => {
+                if let Some(track) = self.tracks.get_mut(track) {
+                    set_field(track, value, version);
+                }
+            }
+            OperationKind::ClearTrackField { track, field } => {
+                if let Some(track) = self.tracks.get_mut(track) {
+                    clear_field(track, *field, version);
+                }
+            }
+            OperationKind::DeleteTrack { track } => {
+                self.tracks.remove(track);
+                self.deleted_tracks.insert(*track);
+                self.tag_adds.retain(|(tagged, _), _| tagged != track);
+            }
+            OperationKind::RecordListen { track, count } => {
+                if let Some(track) = self.tracks.get_mut(track) {
+                    track.listen_count += u64::from(*count);
+                }
+            }
+            OperationKind::RecordListeningTime { track, seconds } => {
+                if let Some(track) = self.tracks.get_mut(track) {
+                    track.listening_seconds += u64::from(*seconds);
+                }
+            }
+            OperationKind::RegisterTag { name } => {
+                let tag = TagState {
+                    name: Lww::new(name.clone(), version),
+                };
+                self.tags.insert(TagId(operation.id), tag);
+            }
+            OperationKind::RenameTag { tag, name } => {
+                if let Some(tag) = self.tags.get_mut(tag) {
+                    tag.name.set(name.clone(), version);
+                }
+            }
+            OperationKind::DeleteTag { tag } => {
+                self.tags.remove(tag);
+                self.deleted_tags.insert(*tag);
+                self.tag_adds.retain(|(_, tagged), _| tagged != tag);
+            }
+            OperationKind::AddTagToTrack { track, tag } => {
+                if self.tracks.contains_key(track) && self.tags.contains_key(tag) {
+                    let latest = self.tag_adds.entry((*track, *tag)).or_default();
+                    let sequence = latest.entry(operation.author()).or_insert(0);
+                    *sequence = (*sequence).max(operation.id.sequence);
+                }
+            }
+            OperationKind::RemoveTagFromTrack { track, tag } => {
+                let basis = self.bases.basis(operation);
+                if let Some(latest) = self.tag_adds.get_mut(&(*track, *tag)) {
+                    latest
+                        .retain(|device, sequence| !basis.contains(OpId::new(*device, *sequence)));
+                    if latest.is_empty() {
+                        self.tag_adds.remove(&(*track, *tag));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn set_field(track: &mut TrackState, value: &TrackValue, version: Version) {
+    match value {
+        TrackValue::Title(text) => track.title.set(text.clone(), version),
+        TrackValue::Artist(text) => track.artist.set(text.clone(), version),
+        TrackValue::Album(text) => track.album.set(Some(text.clone()), version),
+        TrackValue::AlbumArtist(text) => track.album_artist.set(Some(text.clone()), version),
+        TrackValue::TrackNumber(number) => track.track_number.set(Some(*number), version),
+        TrackValue::DiscNumber(number) => track.disc_number.set(Some(*number), version),
+        TrackValue::Year(number) => track.year.set(Some(*number), version),
+        TrackValue::Cover { blob, size } => track.cover.set(Some((*blob, *size)), version),
+    }
+}
+
+fn clear_field(track: &mut TrackState, field: TrackField, version: Version) {
+    match field {
+        // Rejected by Operation::validate before reaching here.
+        TrackField::Title | TrackField::Artist => {}
+        TrackField::Album => track.album.set(None, version),
+        TrackField::AlbumArtist => track.album_artist.set(None, version),
+        TrackField::TrackNumber => track.track_number.set(None, version),
+        TrackField::DiscNumber => track.disc_number.set(None, version),
+        TrackField::Year => track.year.set(None, version),
+        TrackField::Cover => track.cover.set(None, version),
+    }
+}

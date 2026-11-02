@@ -1,0 +1,10 @@
+[package]
+name = "tape-catalog-model"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish = false
+description = "Test-only reference implementation of the library merge rules (docs/operations.md)"
+
+[dependencies]
+tape-core.workspace = true
