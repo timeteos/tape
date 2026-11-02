@@ -257,9 +257,13 @@ permissions.
 
 ## Open questions
 
-- **Local network only, or also over the internet?** This ADR assumes the
-  local network. Syncing from a phone on mobile data needs relays or hole
-  punching (iroh), which changes the transport choice.
+- **Over the internet: Tailscale, later.** Local network only for now
+  (decided). Tailscale looks cheap to support: devices of a tailnet reach
+  each other directly at stable `100.64.0.0/10` addresses, so the transport
+  needs no change. The code only has to encode that range too: appended
+  after `192.168.0.0/16` (offset 17,891,328), the four ranges total
+  22,085,632 addresses, still within 25 bits, and existing codes keep
+  their meaning.
 - **Networks where devices cannot reach each other** (guest Wi-Fi with
   client isolation, firewalls): pairing fails with a clear message; nothing
   in this design works around it.
