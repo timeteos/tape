@@ -9,8 +9,16 @@
 //! The [`sim`] module provides an in-memory network with partitions and lost
 //! or duplicated messages, used to test protocols deterministically.
 
+#[cfg(feature = "lan")]
+pub mod identity;
+#[cfg(feature = "lan")]
+pub mod lan;
+#[cfg(feature = "lan")]
+pub mod pairing;
 pub mod pairing_code;
 pub mod sim;
+#[cfg(feature = "lan")]
+mod tls;
 
 use std::collections::BTreeSet;
 use std::fmt;

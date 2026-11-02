@@ -1,0 +1,349 @@
+//! The real network over localhost: trust, requests, pairing.
+
+#![cfg(feature = "lan")]
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tape_network::identity::{Identity, peer_id_of};
+use tape_network::lan::{LanConfig, LanNetwork, MemoryPeers};
+use tape_network::pairing::{InvitedLibrary, MAX_ATTEMPTS, PairingError};
+use tape_network::pairing_code::PairingCode;
+use tape_network::{Network, NetworkError, Protocol};
+
+const ECHO: Protocol = Protocol("test.echo/1");
+
+struct Device {
+    network: LanNetwork,
+    peers: Arc<MemoryPeers>,
+}
+
+impl Device {
+    async fn start() -> Self {
+        let peers = Arc::new(MemoryPeers::new());
+        let config = LanConfig {
+            port: 0,
+            connect_timeout: Duration::from_secs(2),
+            request_timeout: Duration::from_secs(5),
+        };
+        let network = LanNetwork::start(Identity::generate().unwrap(), peers.clone(), config)
+            .await
+            .unwrap();
+        Self { network, peers }
+    }
+
+    fn address(&self) -> SocketAddr {
+        SocketAddr::from((Ipv4Addr::LOCALHOST, self.network.local_addr().port()))
+    }
+
+    fn trust(&self, other: &Device) {
+        self.peers
+            .trust(other.network.identity().key(), Some(other.address()));
+    }
+
+    fn echo(&self) {
+        let mut incoming = self.network.listen(ECHO);
+        tokio::spawn(async move {
+            while let Some(request) = incoming.recv().await {
+                let mut reply = request.from().0.clone().into_bytes();
+                reply.extend_from_slice(b": ");
+                reply.extend_from_slice(request.payload());
+                request.respond(reply);
+            }
+        });
+    }
+}
+
+#[tokio::test]
+async fn trusted_devices_exchange_requests_both_ways() {
+    let laptop = Device::start().await;
+    let phone = Device::start().await;
+    laptop.trust(&phone);
+    phone.trust(&laptop);
+    laptop.echo();
+    phone.echo();
+
+    let reply = phone
+        .network
+        .request(laptop.network.local_peer(), ECHO, b"hello".to_vec())
+        .await
+        .unwrap();
+    // The laptop knows who asked: the phone's id, proven by TLS.
+    assert_eq!(
+        reply,
+        format!("{}: hello", phone.network.local_peer()).into_bytes()
+    );
+    let reply = laptop
+        .network
+        .request(phone.network.local_peer(), ECHO, vec![0; 100_000])
+        .await
+        .unwrap();
+    assert_eq!(reply.len(), 18 + 100_000);
+
+    phone
+        .network
+        .ping(laptop.network.local_peer())
+        .await
+        .unwrap();
+    assert!(
+        phone
+            .network
+            .peers()
+            .borrow()
+            .contains(laptop.network.local_peer())
+    );
+    assert_eq!(
+        phone
+            .network
+            .request(
+                laptop.network.local_peer(),
+                Protocol("nobody.serves/1"),
+                vec![]
+            )
+            .await,
+        Err(NetworkError::NoHandler {
+            peer: laptop.network.local_peer().clone(),
+            protocol: Protocol("nobody.serves/1"),
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_device_that_is_not_trusted_is_refused() {
+    let laptop = Device::start().await;
+    let stranger = Device::start().await;
+    laptop.echo();
+    // The stranger knows the laptop, the laptop does not know it.
+    stranger.trust(&laptop);
+    let result = stranger
+        .network
+        .request(laptop.network.local_peer(), ECHO, b"hi".to_vec())
+        .await;
+    assert!(
+        matches!(
+            result,
+            Err(NetworkError::Unreachable(_) | NetworkError::Timeout(_))
+        ),
+        "{result:?}"
+    );
+    // A peer nobody trusts cannot even be called.
+    let unknown = peer_id_of(&Identity::generate().unwrap().key());
+    assert_eq!(
+        laptop.network.request(&unknown, ECHO, vec![]).await,
+        Err(NetworkError::Unreachable(unknown))
+    );
+}
+
+#[tokio::test]
+async fn another_device_at_the_expected_address_is_not_taken_for_the_peer() {
+    let laptop = Device::start().await;
+    let impostor = Device::start().await;
+    let phone = Device::start().await;
+    impostor.echo();
+    impostor.trust(&phone);
+    // The phone trusts the laptop's key, but the impostor answers at the
+    // address it remembers for the laptop.
+    phone
+        .peers
+        .trust(laptop.network.identity().key(), Some(impostor.address()));
+    let result = phone
+        .network
+        .request(laptop.network.local_peer(), ECHO, b"hi".to_vec())
+        .await;
+    assert_eq!(
+        result,
+        Err(NetworkError::Unreachable(
+            laptop.network.local_peer().clone()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn a_caller_is_remembered_at_its_listening_port() {
+    let laptop = Device::start().await;
+    let phone = Device::start().await;
+    laptop.echo();
+    // The laptop trusts the phone but has no address for it.
+    laptop.peers.trust(phone.network.identity().key(), None);
+    phone.trust(&laptop);
+    phone.echo();
+    phone
+        .network
+        .request(laptop.network.local_peer(), ECHO, vec![])
+        .await
+        .unwrap();
+    // It can now call the phone back.
+    laptop
+        .network
+        .request(phone.network.local_peer(), ECHO, vec![])
+        .await
+        .unwrap();
+}
+
+fn library() -> InvitedLibrary {
+    InvitedLibrary {
+        id: "library-1".into(),
+        name: "Music".into(),
+    }
+}
+
+/// A code with the right token but the address of a test device (localhost
+/// cannot be encoded).
+fn code_for(invitation: &tape_network::pairing::Invitation) -> PairingCode {
+    invitation.code
+}
+
+#[tokio::test]
+async fn pairing_with_the_right_code_exchanges_keys_and_the_library() {
+    let laptop = Device::start().await;
+    let phone = Device::start().await;
+    let mut invitation = laptop
+        .network
+        .invite(library(), Ipv4Addr::new(192, 168, 1, 20))
+        .unwrap();
+    assert_eq!(invitation.code.address(), Ipv4Addr::new(192, 168, 1, 20));
+    let code = code_for(&invitation);
+
+    let inviter = tokio::spawn(async move {
+        let request = invitation.requests.recv().await.unwrap();
+        let joined = (request.key, request.name.clone());
+        request.accept();
+        joined
+    });
+    let joined = phone
+        .network
+        .join_at(&code, laptop.address(), "Phone")
+        .await
+        .unwrap();
+    let (key, name) = inviter.await.unwrap();
+
+    assert_eq!(key, phone.network.identity().key());
+    assert_eq!(name, "Phone");
+    assert_eq!(joined.inviter, laptop.network.identity().key());
+    assert_eq!(joined.library, library());
+    assert_eq!(joined.address, laptop.address());
+
+    // The invitation is used.
+    assert_eq!(
+        phone
+            .network
+            .join_at(&code, laptop.address(), "Phone")
+            .await,
+        Err(PairingError::WrongCode)
+    );
+}
+
+#[tokio::test]
+async fn a_wrong_code_is_refused_and_three_close_the_invitation() {
+    let laptop = Device::start().await;
+    let phone = Device::start().await;
+    let invitation = laptop
+        .network
+        .invite(library(), Ipv4Addr::new(10, 0, 0, 2))
+        .unwrap();
+    let right = code_for(&invitation);
+    let wrong = PairingCode::new(right.address(), right.token() ^ 1, right.length()).unwrap();
+
+    for _ in 0..MAX_ATTEMPTS {
+        assert_eq!(
+            phone
+                .network
+                .join_at(&wrong, laptop.address(), "Phone")
+                .await,
+            Err(PairingError::WrongCode)
+        );
+    }
+    // Even the right code is refused now.
+    assert_eq!(
+        phone
+            .network
+            .join_at(&right, laptop.address(), "Phone")
+            .await,
+        Err(PairingError::WrongCode)
+    );
+    drop(invitation);
+}
+
+#[tokio::test]
+async fn a_wrong_code_then_the_right_one_pairs() {
+    let laptop = Device::start().await;
+    let phone = Device::start().await;
+    let mut invitation = laptop
+        .network
+        .invite(library(), Ipv4Addr::new(10, 0, 0, 2))
+        .unwrap();
+    let right = code_for(&invitation);
+    let wrong = PairingCode::new(right.address(), right.token() ^ 1, right.length()).unwrap();
+    assert_eq!(
+        phone
+            .network
+            .join_at(&wrong, laptop.address(), "Phone")
+            .await,
+        Err(PairingError::WrongCode)
+    );
+    let inviter = tokio::spawn(async move {
+        invitation.requests.recv().await.unwrap().accept();
+    });
+    phone
+        .network
+        .join_at(&right, laptop.address(), "Phone")
+        .await
+        .unwrap();
+    inviter.await.unwrap();
+}
+
+#[tokio::test]
+async fn the_inviting_app_can_decline() {
+    let laptop = Device::start().await;
+    let phone = Device::start().await;
+    let mut invitation = laptop
+        .network
+        .invite(library(), Ipv4Addr::new(10, 0, 0, 2))
+        .unwrap();
+    let code = code_for(&invitation);
+    let inviter = tokio::spawn(async move {
+        invitation.requests.recv().await.unwrap().decline();
+    });
+    assert_eq!(
+        phone
+            .network
+            .join_at(&code, laptop.address(), "Phone")
+            .await,
+        Err(PairingError::Declined)
+    );
+    inviter.await.unwrap();
+}
+
+#[tokio::test]
+async fn joining_without_an_open_invitation_fails() {
+    let laptop = Device::start().await;
+    let phone = Device::start().await;
+    let invitation = laptop
+        .network
+        .invite(library(), Ipv4Addr::new(10, 0, 0, 2))
+        .unwrap();
+    let code = code_for(&invitation);
+    laptop.network.cancel_invitation();
+    assert_eq!(
+        phone
+            .network
+            .join_at(&code, laptop.address(), "Phone")
+            .await,
+        Err(PairingError::WrongCode)
+    );
+}
+
+#[tokio::test]
+async fn joining_where_nobody_listens_says_so() {
+    let phone = Device::start().await;
+    let code = PairingCode::new(Ipv4Addr::new(10, 0, 0, 2), 5, 8).unwrap();
+    // A port nobody listens on.
+    let free = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = free.local_addr().unwrap();
+    drop(free);
+    assert_eq!(
+        phone.network.join_at(&code, address, "Phone").await,
+        Err(PairingError::Unreachable(address))
+    );
+}
