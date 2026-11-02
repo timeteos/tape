@@ -347,3 +347,75 @@ async fn joining_where_nobody_listens_says_so() {
         Err(PairingError::Unreachable(address))
     );
 }
+
+#[tokio::test]
+async fn a_device_no_longer_trusted_is_refused_on_its_open_connection() {
+    let laptop = Device::start().await;
+    let phone = Device::start().await;
+    laptop.trust(&phone);
+    phone.trust(&laptop);
+    laptop.echo();
+    phone.echo();
+    phone
+        .network
+        .request(laptop.network.local_peer(), ECHO, b"before".to_vec())
+        .await
+        .unwrap();
+    laptop
+        .network
+        .request(phone.network.local_peer(), ECHO, b"before".to_vec())
+        .await
+        .unwrap();
+
+    // The laptop removes the phone; both connections are still open.
+    laptop.peers.forget(&phone.network.identity().key());
+
+    // The phone's requests are refused on the same connection...
+    assert_eq!(
+        phone
+            .network
+            .request(laptop.network.local_peer(), ECHO, b"after".to_vec())
+            .await,
+        Err(NetworkError::Unreachable(
+            laptop.network.local_peer().clone()
+        ))
+    );
+    // ...and the laptop no longer uses its connection to the phone.
+    assert_eq!(
+        laptop
+            .network
+            .request(phone.network.local_peer(), ECHO, b"after".to_vec())
+            .await,
+        Err(NetworkError::Unreachable(
+            phone.network.local_peer().clone()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn silent_connections_do_not_block_trusted_devices() {
+    let laptop = Device::start().await;
+    let phone = Device::start().await;
+    laptop.trust(&phone);
+    phone.trust(&laptop);
+    laptop.echo();
+    // Connections that never start a handshake.
+    let mut silent = Vec::new();
+    for _ in 0..50 {
+        silent.push(
+            tokio::net::TcpStream::connect(laptop.address())
+                .await
+                .unwrap(),
+        );
+    }
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        phone
+            .network
+            .request(laptop.network.local_peer(), ECHO, b"hi".to_vec()),
+    )
+    .await
+    .expect("not blocked")
+    .unwrap();
+    drop(silent);
+}

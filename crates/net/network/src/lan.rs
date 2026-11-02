@@ -22,10 +22,10 @@ use hyper::body::Incoming as Body;
 use hyper::client::conn::http2::SendRequest;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use tape_core::ops::DeviceKey;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
@@ -41,6 +41,16 @@ pub const DEFAULT_PORT: u16 = 47_474;
 const MAX_BODY: usize = 32 << 20;
 
 const PORT_HEADER: &str = "x-tape-port";
+
+/// How long a device that connects may take to finish the TLS handshake.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Handshakes in progress at once; more connections wait.
+const MAX_HANDSHAKES: usize = 256;
+/// Idle connections are pinged this often, and dropped when a ping is not
+/// answered in [`KEEP_ALIVE_TIMEOUT`]: a peer that left the network, slept
+/// or changed address is noticed instead of waited for.
+const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(20);
+const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What the network needs to know about other devices. Implemented by the
 /// app from the members of its libraries and the addresses it remembers.
@@ -157,11 +167,13 @@ pub(crate) struct Inner {
     local_peer: PeerId,
     pub(crate) local_addr: SocketAddr,
     listeners: Mutex<HashMap<String, mpsc::Sender<Incoming>>>,
-    connections: Mutex<HashMap<PeerId, SendRequest<Full<Bytes>>>>,
+    /// Open outgoing connections, with the key they were made to.
+    connections: Mutex<HashMap<PeerId, (DeviceKey, SendRequest<Full<Bytes>>)>>,
     /// Open sync connections per peer, both directions.
     open: Mutex<HashMap<PeerId, usize>>,
     reachable: watch::Sender<BTreeSet<PeerId>>,
     acceptor: TlsAcceptor,
+    handshakes: Arc<Semaphore>,
     pub(crate) pairing: crate::pairing::Host,
 }
 
@@ -190,6 +202,7 @@ impl LanNetwork {
             open: Mutex::new(HashMap::new()),
             reachable: watch::Sender::new(BTreeSet::new()),
             acceptor,
+            handshakes: Arc::new(Semaphore::new(MAX_HANDSHAKES)),
             pairing: crate::pairing::Host::default(),
         });
         let server = tokio::spawn(Inner::serve(Arc::clone(&inner), listener));
@@ -232,15 +245,15 @@ impl Network for LanNetwork {
             .header(PORT_HEADER, self.inner.local_addr.port())
             .body(Full::new(Bytes::from(payload)))
             .expect("a valid request");
-        let response = self.inner.send(peer, request).await?;
-        match response.status() {
-            StatusCode::OK => read_body(response.into_body())
-                .await
-                .ok_or_else(|| NetworkError::Timeout(peer.clone())),
+        let (status, body) = self.inner.exchange(peer, request).await?;
+        match status {
+            StatusCode::OK => Ok(body),
             StatusCode::NOT_FOUND => Err(NetworkError::NoHandler {
                 peer: peer.clone(),
                 protocol,
             }),
+            // The peer no longer trusts this device.
+            StatusCode::FORBIDDEN => Err(NetworkError::Unreachable(peer.clone())),
             _ => Err(NetworkError::Timeout(peer.clone())),
         }
     }
@@ -253,8 +266,8 @@ impl Network for LanNetwork {
             .header(PORT_HEADER, self.inner.local_addr.port())
             .body(Full::new(Bytes::new()))
             .expect("a valid request");
-        let response = self.inner.send(peer, request).await?;
-        if response.status() == StatusCode::OK {
+        let (status, _) = self.inner.exchange(peer, request).await?;
+        if status == StatusCode::OK {
             Ok(started.elapsed())
         } else {
             Err(NetworkError::Timeout(peer.clone()))
@@ -271,39 +284,50 @@ impl Network for LanNetwork {
 impl Inner {
     // ---- Client side ----------------------------------------------------
 
-    async fn send(
+    /// Send a request and read the whole response, within the request
+    /// timeout. A connection that fails or times out is dropped, so that the
+    /// next request connects again (the peer may have moved).
+    async fn exchange(
         self: &Arc<Self>,
         peer: &PeerId,
         request: Request<Full<Bytes>>,
-    ) -> Result<Response<Body>, NetworkError> {
+    ) -> Result<(StatusCode, Vec<u8>), NetworkError> {
         let mut sender = self.connection(peer).await?;
-        let timeout = self.config.request_timeout;
-        match tokio::time::timeout(timeout, sender.send_request(request)).await {
-            Ok(Ok(response)) => Ok(response),
-            Ok(Err(_)) => {
+        let exchange = async {
+            let response = sender.send_request(request).await.ok()?;
+            let status = response.status();
+            let body = read_body(response.into_body()).await?;
+            Some((status, body))
+        };
+        match tokio::time::timeout(self.config.request_timeout, exchange).await {
+            Ok(Some((status, body))) => {
+                if status == StatusCode::FORBIDDEN {
+                    lock(&self.connections).remove(peer);
+                }
+                Ok((status, body))
+            }
+            Ok(None) | Err(_) => {
                 lock(&self.connections).remove(peer);
                 Err(NetworkError::Timeout(peer.clone()))
             }
-            Err(_) => Err(NetworkError::Timeout(peer.clone())),
         }
     }
 
-    /// An open connection to a trusted peer, made if needed.
+    /// An open connection to a trusted peer, made if needed. A cached
+    /// connection is reused only while its key is still trusted.
     async fn connection(
         self: &Arc<Self>,
         peer: &PeerId,
     ) -> Result<SendRequest<Full<Bytes>>, NetworkError> {
+        let trusted = self.peers.trusted_key(peer);
         let cached = lock(&self.connections).get(peer).cloned();
-        if let Some(mut sender) = cached {
-            if sender.ready().await.is_ok() {
+        if let Some((key, mut sender)) = cached {
+            if Some(key) == trusted && sender.ready().await.is_ok() {
                 return Ok(sender);
             }
             lock(&self.connections).remove(peer);
         }
-        let key = self
-            .peers
-            .trusted_key(peer)
-            .ok_or_else(|| NetworkError::Unreachable(peer.clone()))?;
+        let key = trusted.ok_or_else(|| NetworkError::Unreachable(peer.clone()))?;
         for address in self.peers.addresses(peer) {
             let attempt = tokio::time::timeout(
                 self.config.connect_timeout,
@@ -311,7 +335,7 @@ impl Inner {
             );
             if let Ok(Some(sender)) = attempt.await {
                 self.peers.remember_address(peer, address);
-                lock(&self.connections).insert(peer.clone(), sender.clone());
+                lock(&self.connections).insert(peer.clone(), (key, sender.clone()));
                 return Ok(sender);
             }
         }
@@ -339,10 +363,14 @@ impl Inner {
         if key != Some(expected) || connection.alpn_protocol() != Some(ALPN_SYNC) {
             return None;
         }
-        let (sender, connection) =
-            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls))
-                .await
-                .ok()?;
+        let (sender, connection) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
+            .timer(TokioTimer::new())
+            .keep_alive_interval(KEEP_ALIVE_INTERVAL)
+            .keep_alive_timeout(KEEP_ALIVE_TIMEOUT)
+            .keep_alive_while_idle(true)
+            .handshake(TokioIo::new(tls))
+            .await
+            .ok()?;
         let this = Arc::clone(self);
         let peer = peer.clone();
         this.opened(&peer);
@@ -357,17 +385,29 @@ impl Inner {
 
     async fn serve(self: Arc<Self>, listener: TcpListener) {
         loop {
+            // Bound the handshakes in progress: anyone on the network can
+            // connect, only trusted devices get further.
+            let Ok(permit) = Arc::clone(&self.handshakes).acquire_owned().await else {
+                return;
+            };
             let Ok((tcp, remote)) = listener.accept().await else {
                 continue;
             };
             let this = Arc::clone(&self);
-            tokio::spawn(async move { this.accept(tcp, remote).await });
+            tokio::spawn(async move { this.accept(tcp, remote, permit).await });
         }
     }
 
-    async fn accept(self: Arc<Self>, tcp: TcpStream, remote: SocketAddr) {
+    async fn accept(
+        self: Arc<Self>,
+        tcp: TcpStream,
+        remote: SocketAddr,
+        permit: tokio::sync::OwnedSemaphorePermit,
+    ) {
         let _ = tcp.set_nodelay(true);
-        let Ok(tls) = self.acceptor.accept(tcp).await else {
+        let handshake = tokio::time::timeout(HANDSHAKE_TIMEOUT, self.acceptor.accept(tcp)).await;
+        drop(permit);
+        let Ok(Ok(tls)) = handshake else {
             return;
         };
         let (_, connection) = tls.get_ref();
@@ -402,9 +442,12 @@ impl Inner {
         let service = service_fn(move |request| {
             let this = Arc::clone(&this);
             let caller = caller.clone();
-            async move { Ok::<_, Infallible>(this.handle(&caller, remote, request).await) }
+            async move { Ok::<_, Infallible>(this.handle(&caller, key, remote, request).await) }
         });
         let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+            .timer(TokioTimer::new())
+            .keep_alive_interval(KEEP_ALIVE_INTERVAL)
+            .keep_alive_timeout(KEEP_ALIVE_TIMEOUT)
             .serve_connection(TokioIo::new(tls), service)
             .await;
         self.closed(&peer);
@@ -413,9 +456,15 @@ impl Inner {
     async fn handle(
         &self,
         peer: &PeerId,
+        key: DeviceKey,
         remote: IpAddr,
         request: Request<Body>,
     ) -> Response<Full<Bytes>> {
+        // Trust is checked on every request, not only when the connection
+        // opened: a device removed from the library is refused at once.
+        if self.peers.trusted_key(peer) != Some(key) {
+            return status(StatusCode::FORBIDDEN);
+        }
         if let Some(port) = request
             .headers()
             .get(PORT_HEADER)
@@ -455,7 +504,8 @@ impl Inner {
     // ---- Reachable peers ------------------------------------------------
 
     fn opened(&self, peer: &PeerId) {
-        *lock(&self.open).entry(peer.clone()).or_default() += 1;
+        let mut open = lock(&self.open);
+        *open.entry(peer.clone()).or_default() += 1;
         self.reachable.send_modify(|peers| {
             peers.insert(peer.clone());
         });
