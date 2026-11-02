@@ -42,6 +42,9 @@ const MAX_BODY: usize = 32 << 20;
 
 const PORT_HEADER: &str = "x-tape-port";
 
+/// The sending half of an HTTP/2 connection.
+type Sender = SendRequest<Full<Bytes>>;
+
 /// How long a device that connects may take to finish the TLS handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Handshakes in progress at once; more connections wait.
@@ -168,7 +171,7 @@ pub(crate) struct Inner {
     pub(crate) local_addr: SocketAddr,
     listeners: Mutex<HashMap<String, mpsc::Sender<Incoming>>>,
     /// Open outgoing connections, with the key they were made to.
-    connections: Mutex<HashMap<PeerId, (DeviceKey, SendRequest<Full<Bytes>>)>>,
+    connections: Mutex<HashMap<PeerId, (DeviceKey, Sender)>>,
     /// Open sync connections per peer, both directions.
     open: Mutex<HashMap<PeerId, usize>>,
     reachable: watch::Sender<BTreeSet<PeerId>>,
@@ -318,7 +321,7 @@ impl Inner {
     async fn connection(
         self: &Arc<Self>,
         peer: &PeerId,
-    ) -> Result<SendRequest<Full<Bytes>>, NetworkError> {
+    ) -> Result<Sender, NetworkError> {
         let trusted = self.peers.trusted_key(peer);
         let cached = lock(&self.connections).get(peer).cloned();
         if let Some((key, mut sender)) = cached {
@@ -347,7 +350,7 @@ impl Inner {
         peer: &PeerId,
         address: SocketAddr,
         expected: DeviceKey,
-    ) -> Option<SendRequest<Full<Bytes>>> {
+    ) -> Option<Sender> {
         let tcp = TcpStream::connect(address).await.ok()?;
         tcp.set_nodelay(true).ok()?;
         let config = tls::client_config(&self.identity, ALPN_SYNC).ok()?;
