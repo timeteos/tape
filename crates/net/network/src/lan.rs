@@ -43,7 +43,6 @@ pub const DEFAULT_PORT: u16 = 47_474;
 /// Largest request or response body accepted.
 const MAX_BODY: usize = 32 << 20;
 
-
 /// The sending half of an HTTP/2 connection.
 pub(crate) type Sender = SendRequest<Full<Bytes>>;
 

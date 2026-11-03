@@ -1,0 +1,20 @@
+[package]
+name = "tape-transfer"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[features]
+# The desktop fetcher: downloads with the Rust client of the real network.
+lan = ["tape-network/lan"]
+
+[dependencies]
+blake3.workspace = true
+tape-core.workspace = true
+tape-network.workspace = true
+tokio = { workspace = true, features = ["fs"] }
+
+[dev-dependencies]
+tape-network = { workspace = true, features = ["lan"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }
