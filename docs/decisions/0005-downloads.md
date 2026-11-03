@@ -57,8 +57,10 @@ pub trait Fetcher {
   URL valid a few hours), as planned in 0004 section 4. Only the fetcher and
   that route are new; the queue, the checks and the store do not change.
 
-The fetcher is chosen in one place, `start_downloads` in
-`crates/app/src/downloads.rs`.
+The fetcher is a platform service, like the storage and the audio backend:
+`TapeAppServices::fetcher`, a `FetcherFactory` (it gets the network, to
+which a mobile fetcher will ask for tickets). `LanFetcherFactory` is the
+desktop one and the default.
 
 `Store` (where files go) and `Sources` (whom to ask) are traits too, but
 for tests and to keep `tape-transfer` free of the catalog, not because
@@ -91,17 +93,22 @@ which only hands back a file.
   the members in turn (`AppPeers::sync_targets`) until one sends it; check
   it; move it into place (a rename: the partial file is next to the final
   one, `<hash>.part`); record it in `blob_cache`.
+- A device that resumed a partial file and whose result is wrong is asked
+  once more from the start: the bad bytes may be the partial file's (left
+  by another device, or from before), not its own.
 - Requesting files already waiting or running adds nothing.
 - **Batches**: a batch starts when files are requested while nothing is
   downloading, and lasts until the queue is empty. Its state
-  (`DownloadState`: waiting, running, done, failed, bytes, the latest
-  failures with their reason) is a `watch`; the app shows it in
+  (`DownloadState`: a batch number, waiting, running, done, failed, bytes,
+  the latest failures with their reason) is a `watch`; the app shows it in
   `LibraryInfoViewModel::downloads` and refreshes the views as files
   arrive (at most every second, and at the end).
 - Progress counts whole files, not bytes as they arrive: a platform
   downloader may only report the end.
 - `CancelDownloads` drops what is waiting; what is running finishes.
-- A track's batch includes its cover.
+- A track's batch includes its cover. Thumbnails of a downloaded cover are
+  made on a blocking thread, and not at all for covers over 32 MB (the
+  original is shown).
 
 ### 6. Storage: `blob_cache` stays for now
 
@@ -134,7 +141,17 @@ device storage changes `AppStore` only.
   deleting the tracks. Not done.
 - **The UI** only has "Download all files" in the library info; albums and
   tags are commands without buttons yet.
-- **Mobile**: the ticket route and the platform fetcher.
+- **Mobile**: the ticket route and the platform fetcher. And one more
+  thing than the fetcher: the queue lives in memory, for as long as the
+  library is open. A system downloader may finish after the app was
+  stopped, so mobile will also need the jobs persisted (what was asked,
+  where its partial file is, with its extension) and a way to take in a
+  file finished while the app was away. Until then the guarantee is
+  narrower: downloads run while the app runs, and a file cut short when it
+  stops resumes at the next request.
+- **Real interruptions** (a connection dropped mid-file) are tested with
+  fake devices, not over the real network: resuming is tested there from a
+  partial file written beforehand.
 
 ## Consequences
 
@@ -149,11 +166,14 @@ device storage changes `AppStore` only.
 ## Implementation
 
 - `tape-network` (`files.rs`, `tests/files.rs`): download, resume, a
-  partial file longer than the original, unknown file, untrusted device.
+  partial file longer than the original, unknown file, untrusted device,
+  a device removed while its connection is open.
 - `tape-transfer` (`tests/downloads.rs`, fake devices): a batch counted,
   files already here or queued skipped, devices asked in turn, a wrong file
-  never kept, a cut download resumed from another device, failures and new
-  batches, no devices, cancelling.
+  never kept, a cut download resumed from another device, bad bytes
+  inherited from another device or left from before, failures and new
+  batches with their numbers, no devices, cancelling before and during
+  downloads.
 - `tape-catalog`: `missing_files` by album, tag, library, including a file
   recorded but gone from the disk.
 - `tape-app` (`tests.rs`): two apps pair, one imports, the other downloads

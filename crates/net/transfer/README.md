@@ -8,7 +8,8 @@ Downloading files from other devices, on demand. See
 - `Downloads`: the queue. A few files at a time; each one is skipped if
   this device has it, asked of each device in turn, resumed from its
   partial file if a download was cut (even from another device), checked
-  (size and BLAKE3 hash) and handed to the store. `state()` is a `watch`
+  (size and BLAKE3 hash; a resumed file that fails is fetched once more
+  from the start) and handed to the store. `state()` is a `watch`
   of the current batch: waiting, running, done, failed, bytes, the latest
   failures. `cancel()` drops what is waiting.
 - The traits the app implements:

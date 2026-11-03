@@ -6,8 +6,10 @@
 //! - [`AppStore`]: where downloads go: the app's storage, recorded in the
 //!   library's `blob_cache` like imported files.
 //! - [`MemberSources`]: the devices to ask: the members of the open library.
-//! - [`start_downloads`]: per library session, with the desktop fetcher.
-//!   **Mobile will pass its own fetcher here**; nothing else changes.
+//! - [`FetcherFactory`]: **the part that differs per platform**, given in
+//!   `TapeAppServices::fetcher`. [`LanFetcherFactory`] is the desktop one
+//!   (and the default); mobile will bring its own. Nothing else changes.
+//! - [`start_downloads`]: per library session.
 //! - [`download`] / [`cancel`]: the commands.
 
 use std::path::PathBuf;
@@ -21,12 +23,18 @@ use tape_network::PeerId;
 use tape_network::files::{Files, FilesFuture};
 use tape_network::lan::LanNetwork;
 use tape_transfer::lan::LanFetcher;
-use tape_transfer::{DownloadState, Downloads, FileKind, Sources, Store, TransferFuture, Wanted};
+use tape_transfer::{
+    DownloadState, Downloads, Fetcher, FileKind, Sources, Store, TransferFuture, Wanted,
+};
 use tokio::runtime::Handle;
 
 use crate::modes::app::AppState;
 use crate::sync::AppPeers;
 use crate::{AppCommand, AppError, AppResult, CommandSender, DownloadScope, Library};
+
+/// Covers larger than this get no thumbnails (they would be read whole
+/// into memory and decoded); the original is shown instead.
+const MAX_THUMBNAIL_SOURCE: u64 = 32 << 20;
 
 /// Files downloaded at once.
 const WORKERS: usize = 3;
@@ -101,7 +109,7 @@ impl Store for AppStore {
                 .await
                 .map_err(|error| format!("cannot move the file into place: {error}"))?;
             let blob = BlobText::from(wanted.blob);
-            if wanted.kind == FileKind::Artwork {
+            if wanted.kind == FileKind::Artwork && wanted.size <= MAX_THUMBNAIL_SOURCE {
                 // Thumbnails make covers quick to show; the original is
                 // enough without them.
                 if let Ok(bytes) = tokio::fs::read(&path).await
@@ -139,21 +147,41 @@ impl Sources for MemberSources {
     }
 }
 
-/// Start the session's downloads: serve this device's files, download with
-/// the network's client, and show the progress.
+/// Makes the fetcher of the downloads: how bytes get from another device
+/// into a file on this one. The one part of downloading that differs per
+/// platform (ADR 0005).
+pub trait FetcherFactory: Send + Sync {
+    fn create(&self, network: &Arc<LanNetwork>) -> Arc<dyn Fetcher>;
+}
+
+/// The desktop fetcher: the network's Rust client, while the app runs.
+pub struct LanFetcherFactory;
+
+impl FetcherFactory for LanFetcherFactory {
+    fn create(&self, network: &Arc<LanNetwork>) -> Arc<dyn Fetcher> {
+        Arc::new(LanFetcher(Arc::clone(network)))
+    }
+}
+
+/// Start the session's downloads (nothing without a network): serve this
+/// device's files, download with the platform's fetcher, and show the
+/// progress.
 pub(crate) fn start_downloads(
     state: &AppState,
-    lan: &Arc<LanNetwork>,
+    fetcher: Arc<dyn FetcherFactory>,
     runtime: &Handle,
     commands: CommandSender<AppCommand>,
 ) {
+    let Some(lan) = state.network.lan.clone() else {
+        return;
+    };
     lan.serve_files(Some(Arc::new(AppFiles {
         library: state.library.clone(),
     })));
     let downloads = {
         let _entered = runtime.enter();
         Downloads::start(
-            Arc::new(LanFetcher(Arc::clone(lan))),
+            fetcher.create(&lan),
             Arc::new(AppStore {
                 library: state.library.clone(),
             }),
@@ -169,19 +197,27 @@ pub(crate) fn start_downloads(
     }
     let shown = state.clone();
     state.spawn_session_task(runtime, async move {
-        let mut refreshed = (0, Instant::now());
+        // The batch and its count of files done at the last refresh.
+        let mut refreshed = ((0, 0), Instant::now());
         while progress.changed().await.is_ok() {
             let current = progress.borrow_and_update().clone();
             shown.publish_downloads(|view| show(view, &current));
-            // Show the files that arrived: as they come, without refreshing
-            // for every one.
-            let (done_then, at) = refreshed;
-            if current.done != done_then && (current.is_idle() || at.elapsed() >= REFRESH_EVERY) {
-                refreshed = (current.done, Instant::now());
+            if needs_refresh(&current, refreshed) {
+                refreshed = ((current.batch, current.done), Instant::now());
                 let _ = commands.dispatch(AppCommand::RefreshLibrary);
             }
         }
     });
+}
+
+/// Show the files that arrived: as they come, without refreshing for every
+/// one, and always at the end of a batch. `refreshed` is the batch and its
+/// count of files done at the last refresh, and when it was.
+fn needs_refresh(state: &DownloadState, refreshed: ((u64, usize), Instant)) -> bool {
+    let (seen, at) = refreshed;
+    (state.batch, state.done) != seen
+        && state.done > 0
+        && (state.is_idle() || at.elapsed() >= REFRESH_EVERY)
 }
 
 fn show(view: &mut crate::DownloadsViewModel, state: &DownloadState) {
@@ -242,4 +278,35 @@ pub(crate) fn cancel(state: &AppState) -> AppResult<()> {
         downloads.cancel();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(batch: u64, done: usize, waiting: usize) -> DownloadState {
+        DownloadState {
+            batch,
+            done,
+            waiting,
+            ..DownloadState::default()
+        }
+    }
+
+    #[test]
+    fn the_views_are_refreshed_at_the_end_of_every_batch_and_not_too_often() {
+        let just_now = Instant::now();
+        let a_while_ago = just_now - REFRESH_EVERY;
+        // The end of a batch: refreshed.
+        assert!(needs_refresh(&state(1, 1, 0), ((0, 0), just_now)));
+        // The next batch ends with the same count: refreshed too.
+        assert!(needs_refresh(&state(2, 1, 0), ((1, 1), just_now)));
+        // Nothing new since the last refresh.
+        assert!(!needs_refresh(&state(2, 1, 0), ((2, 1), a_while_ago)));
+        // Files arriving: at most every REFRESH_EVERY.
+        assert!(!needs_refresh(&state(3, 2, 5), ((3, 1), just_now)));
+        assert!(needs_refresh(&state(3, 2, 5), ((3, 1), a_while_ago)));
+        // A new batch that has done nothing yet.
+        assert!(!needs_refresh(&state(4, 0, 5), ((3, 2), a_while_ago)));
+    }
 }

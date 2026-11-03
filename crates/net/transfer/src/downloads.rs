@@ -19,6 +19,9 @@ pub const MAX_FAILURES: usize = 20;
 /// "downloading 12 of 40".
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DownloadState {
+    /// Which batch this is: one more for each new batch, so that two
+    /// batches with the same counts are told apart.
+    pub batch: u64,
     pub waiting: usize,
     pub running: usize,
     /// Downloaded, or already here.
@@ -106,7 +109,10 @@ impl Downloads {
         }
         self.shared.state.send_modify(|state| {
             if state.is_idle() {
-                *state = DownloadState::default();
+                *state = DownloadState {
+                    batch: state.batch + 1,
+                    ..DownloadState::default()
+                };
             }
             state.waiting += added.len();
             state.bytes_total += added.iter().map(|wanted| wanted.size).sum::<u64>();
@@ -165,7 +171,10 @@ impl Shared {
                 continue;
             };
             let result = self.download(&wanted).await;
-            lock(&self.queue).pending.remove(&wanted.blob);
+            // Under the queue's lock, like queuing and taking: the file is
+            // no longer pending exactly when it is no longer running.
+            let mut queue = lock(&self.queue);
+            queue.pending.remove(&wanted.blob);
             self.state.send_modify(|state| {
                 state.running -= 1;
                 match result {
@@ -185,6 +194,7 @@ impl Shared {
                     }
                 }
             });
+            drop(queue);
         }
     }
 
@@ -208,21 +218,32 @@ impl Shared {
         }
         let mut reason = None;
         for peer in peers {
-            match self.fetcher.fetch(&peer, wanted.blob, &partial).await {
-                Ok(fetched) => match verify(&partial, wanted).await {
-                    Ok(()) => {
-                        return self.store.store(wanted, partial, fetched.extension).await;
+            // A device that resumed a partial file is asked once more from
+            // the start if the result is wrong: the bad bytes may be the
+            // partial file's (another device's, or left from before).
+            for attempt in 0..2 {
+                let resumed = file_len(&partial).await.is_some_and(|len| len > 0);
+                match self.fetcher.fetch(&peer, wanted.blob, &partial).await {
+                    Ok(fetched) => match verify(&partial, wanted).await {
+                        Ok(()) => {
+                            return self.store.store(wanted, partial, fetched.extension).await;
+                        }
+                        Err(why) => {
+                            remove(&partial).await;
+                            reason = Some(format!("{peer} sent {why}"));
+                            if resumed && attempt == 0 {
+                                continue;
+                            }
+                        }
+                    },
+                    Err(FetchError::NotThere) => {}
+                    Err(FetchError::Unreachable) => {
+                        reason
+                            .get_or_insert_with(|| "no device that has it is reachable".to_owned());
                     }
-                    Err(why) => {
-                        remove(&partial).await;
-                        reason = Some(format!("{peer} sent {why}"));
-                    }
-                },
-                Err(FetchError::NotThere) => {}
-                Err(FetchError::Unreachable) => {
-                    reason.get_or_insert_with(|| "no device that has it is reachable".to_owned());
+                    Err(FetchError::Failed(message)) => reason = Some(message),
                 }
-                Err(FetchError::Failed(message)) => reason = Some(message),
+                break;
             }
         }
         Err(reason.unwrap_or_else(|| "no device has this file".to_owned()))

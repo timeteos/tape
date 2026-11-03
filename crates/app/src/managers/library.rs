@@ -9,7 +9,7 @@ use tape_core::ops::{DeviceId, NewTrack};
 use tape_core::{BlobId, TrackId};
 use tape_import::{ImportPlan, ImportScanProgress};
 
-use crate::library_storage::{ArtworkImageFormat, LibraryStorageService};
+use crate::library_storage::{ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageService};
 use crate::{AppError, AppResult};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -313,42 +313,55 @@ impl Library {
         Ok(entries)
     }
 
+    /// Decoding and resizing run on a blocking thread: they would hold up
+    /// the async runtime.
     pub(crate) async fn write_artwork_thumbnails(
         &self,
         blob_id: &BlobId,
         bytes: &[u8],
     ) -> AppResult<()> {
-        let specs = self.storage.artwork_thumbnail_specs();
-        if specs.is_empty() {
+        let missing: Vec<(PathBuf, ArtworkThumbnailSpec)> = self
+            .storage
+            .artwork_thumbnail_specs()
+            .into_iter()
+            .map(|spec| (self.storage.artwork_thumbnail_path(blob_id, spec), spec))
+            .filter(|(path, _)| !path.exists())
+            .collect();
+        if missing.is_empty() {
             return Ok(());
         }
-
-        let image = match image::load_from_memory(bytes) {
-            Ok(image) => image,
-            Err(error) => {
-                eprintln!(
-                    "[tape-app] skipping artwork thumbnails for blob_id={blob_id:?}: {error}"
-                );
-                return Ok(());
+        let bytes = bytes.to_vec();
+        let blob_id = blob_id.clone();
+        tokio::task::spawn_blocking(move || {
+            let image = match image::load_from_memory(&bytes) {
+                Ok(image) => image,
+                Err(error) => {
+                    eprintln!(
+                        "[tape-app] skipping artwork thumbnails for blob_id={blob_id:?}: {error}"
+                    );
+                    return Ok(());
+                }
+            };
+            for (path, spec) in missing {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|error| {
+                        AppError::new(format!("failed to create {}: {error}", parent.display()))
+                    })?;
+                }
+                image
+                    .thumbnail(spec.edge_px, spec.edge_px)
+                    .save_with_format(&path, image_format(spec.format))
+                    .map_err(|error| {
+                        AppError::new(format!(
+                            "failed to write artwork thumbnail {}: {error}",
+                            path.display()
+                        ))
+                    })?;
             }
-        };
-        for spec in specs {
-            let path = self.storage.artwork_thumbnail_path(blob_id, spec);
-            if path.exists() {
-                continue;
-            }
-            create_parent_dir(&path).await?;
-            let thumbnail = image.thumbnail(spec.edge_px, spec.edge_px);
-            thumbnail
-                .save_with_format(&path, image_format(spec.format))
-                .map_err(|error| {
-                    AppError::new(format!(
-                        "failed to write artwork thumbnail {}: {error}",
-                        path.display()
-                    ))
-                })?;
-        }
-        Ok(())
+            Ok(())
+        })
+        .await
+        .map_err(|error| AppError::new(format!("artwork thumbnails: {error}")))?
     }
 
     async fn set_cover_art(&self, entries: Vec<(TrackId, BlobId, u64)>) -> AppResult<()> {

@@ -260,7 +260,6 @@ pub(crate) fn start_library_sync(
     let Some(lan) = network.lan.clone() else {
         return;
     };
-    crate::downloads::start_downloads(state, &lan, runtime, commands.clone());
     let library = state.library.clone();
     let replicator = Arc::new(Replicator::new(
         LibraryId(library.info.library_id.clone()),

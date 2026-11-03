@@ -185,3 +185,29 @@ async fn a_device_that_is_not_trusted_gets_nothing() {
     let written = std::fs::read(&partial).unwrap_or_default();
     assert!(written.is_empty());
 }
+
+#[tokio::test]
+async fn a_device_removed_on_an_open_connection_gets_nothing_more() {
+    let pair = pair().await;
+    let partial = pair.dir.path().join("first.part");
+    pair.phone
+        .network
+        .download(&pair.laptop.peer(), pair.blob, &partial)
+        .await
+        .unwrap();
+    // The laptop removes the phone; the connection is still open.
+    pair.laptop
+        .peers
+        .forget(&pair.phone.network.identity().key());
+    let partial = pair.dir.path().join("second.part");
+    assert_eq!(
+        pair.phone
+            .network
+            .download(&pair.laptop.peer(), pair.blob, &partial)
+            .await,
+        Err(DownloadError::Network(NetworkError::Unreachable(
+            pair.laptop.peer()
+        )))
+    );
+    assert!(std::fs::read(&partial).unwrap_or_default().is_empty());
+}

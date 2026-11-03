@@ -163,5 +163,5 @@ The current public surface centers on:
 - `AppFiles` tells the network which files this device sends, `AppStore`
   stores downloads next to the app's files and records them in
   `blob_cache`, `MemberSources` asks the members of the open library;
-- the desktop fetcher is chosen in `start_downloads` only: mobile will pass
-  its own there.
+- the fetcher is a platform service, `TapeAppServices::fetcher`
+  (`LanFetcherFactory` on desktop, the default): mobile will bring its own.

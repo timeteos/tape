@@ -171,24 +171,35 @@ impl Catalog {
         }
         drop(rows);
 
-        let mut here = HashSet::new();
-        let mut rows = connection
-            .query(
-                "SELECT blob_id, local_path FROM blob_cache WHERE status = 'present'",
-                (),
-            )
-            .await?;
-        while let Some(row) = rows.next().await? {
-            let path: Option<String> = row.get(1)?;
-            if path.is_some_and(|path| Path::new(&path).exists()) {
-                here.insert(row.get::<String>(0)?);
-            }
-        }
+        // Only the candidates are looked up, and only theirs are checked on
+        // disk: a track's batch costs one track.
         let mut seen = HashSet::new();
-        Ok(audio
+        let candidates: Vec<MissingFile> = audio
             .into_iter()
             .chain(covers)
-            .filter(|file| !here.contains(&file.blob_id.0) && seen.insert(file.blob_id.clone()))
+            .filter(|file| seen.insert(file.blob_id.clone()))
+            .collect();
+        let mut here = HashSet::new();
+        for chunk in candidates.chunks(500) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT blob_id, local_path FROM blob_cache \
+                 WHERE status = 'present' AND blob_id IN ({placeholders})"
+            );
+            let ids: Vec<String> = chunk.iter().map(|file| file.blob_id.0.clone()).collect();
+            let mut rows = connection
+                .query(&sql, libsql::params_from_iter(ids))
+                .await?;
+            while let Some(row) = rows.next().await? {
+                let path: Option<String> = row.get(1)?;
+                if path.is_some_and(|path| Path::new(&path).exists()) {
+                    here.insert(row.get::<String>(0)?);
+                }
+            }
+        }
+        Ok(candidates
+            .into_iter()
+            .filter(|file| !here.contains(&file.blob_id.0))
             .collect())
     }
 

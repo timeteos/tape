@@ -58,6 +58,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 files_path,
             )),
             audio_backend: Arc::new(DesktopAudioBackendFactory),
+            fetcher: Arc::new(tape_app::LanFetcherFactory),
         },
     )?;
     tape_ui::run(app)?;

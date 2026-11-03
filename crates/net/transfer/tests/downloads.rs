@@ -23,6 +23,8 @@ struct Peer {
     cut_after: Option<usize>,
     /// Sends other bytes than the file's.
     corrupt: bool,
+    /// Waits for a permit before sending (a download in flight).
+    gate: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 #[derive(Default)]
@@ -46,6 +48,9 @@ impl Fetcher for FakeNetwork {
                 .unwrap()
                 .push((peer.clone(), blob, offset));
             let behaviour = self.peers.lock().unwrap().get(peer).cloned().unwrap();
+            if let Some(gate) = &behaviour.gate {
+                gate.acquire().await.unwrap().forget();
+            }
             if behaviour.unreachable {
                 return Err(FetchError::Unreachable);
             }
@@ -362,4 +367,107 @@ async fn cancelling_drops_what_is_still_waiting() {
     // Cancelled files can be requested again.
     assert_eq!(f.downloads.request([songs[0].0]), 1);
     assert_eq!(f.finished().await.done, 1);
+}
+
+#[tokio::test]
+async fn bad_bytes_inherited_from_another_device_do_not_condemn_a_good_one() {
+    let (wanted, bytes) = song(1);
+    let f = fixture(vec![
+        (
+            // Sends 4,000 wrong bytes, then drops the connection.
+            "liar",
+            Peer {
+                corrupt: true,
+                cut_after: Some(4_000),
+                ..with(&[(wanted, bytes.clone())])
+            },
+        ),
+        ("laptop", with(&[(wanted, bytes.clone())])),
+    ]);
+    f.downloads.request([wanted]);
+    let state = f.finished().await;
+    assert_eq!((state.done, state.failed), (1, 0), "{state:?}");
+    // The laptop resumed, the result was wrong, it was asked again from
+    // the start.
+    assert_eq!(
+        f.calls(),
+        [
+            (peer("liar"), wanted.blob, 0),
+            (peer("laptop"), wanted.blob, 4_000),
+            (peer("laptop"), wanted.blob, 0)
+        ]
+    );
+    assert_eq!(f.stored(&wanted), Some(bytes));
+}
+
+#[tokio::test]
+async fn a_wrong_partial_file_left_from_before_is_recovered_from() {
+    let (wanted, bytes) = song(1);
+    let f = fixture(vec![("laptop", with(&[(wanted, bytes.clone())]))]);
+    std::fs::write(f.store.partial_path(&wanted), vec![0xff; 3_000]).unwrap();
+    f.downloads.request([wanted]);
+    assert_eq!(f.finished().await.done, 1);
+    assert_eq!(f.stored(&wanted), Some(bytes));
+}
+
+#[tokio::test]
+async fn each_batch_has_its_own_number() {
+    let (first, first_bytes) = song(1);
+    let (second, second_bytes) = song(2);
+    let f = fixture(vec![(
+        "laptop",
+        with(&[(first, first_bytes), (second, second_bytes)]),
+    )]);
+    f.downloads.request([first]);
+    let one = f.finished().await;
+    f.downloads.request([second]);
+    let two = f.finished().await;
+    // Same counts, different batches: an observer can tell they are two.
+    assert_eq!((one.done, two.done), (1, 1));
+    assert_eq!(two.batch, one.batch + 1);
+}
+
+#[tokio::test]
+async fn cancelling_lets_running_downloads_finish_and_drops_the_rest() {
+    let songs: Vec<_> = (0..5).map(song).collect();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let f = fixture(vec![(
+        "laptop",
+        Peer {
+            gate: Some(gate.clone()),
+            ..with(&songs)
+        },
+    )]);
+    f.downloads.request(songs.iter().map(|(wanted, _)| *wanted));
+    // Three workers: three running, two waiting.
+    let mut state = f.downloads.state();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        state.wait_for(|state| state.running == 3),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    // ...and all three in the hands of the device.
+    while f.calls().len() < 3 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    f.downloads.cancel();
+    assert_eq!(f.downloads.state().borrow().waiting, 0);
+    // A running file requested again is not queued twice.
+    let running: Vec<BlobId> = f.calls().into_iter().map(|(_, blob, _)| blob).collect();
+    assert_eq!(
+        f.downloads
+            .request([songs.iter().find(|(w, _)| w.blob == running[0]).unwrap().0]),
+        0
+    );
+
+    gate.add_permits(10);
+    let state = f.finished().await;
+    assert_eq!((state.done, state.failed), (3, 0));
+    assert_eq!(f.calls().len(), 3);
+    for (wanted, bytes) in &songs {
+        let expected = running.contains(&wanted.blob).then(|| bytes.clone());
+        assert_eq!(f.stored(wanted), expected);
+    }
 }
