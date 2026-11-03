@@ -3257,6 +3257,7 @@ dependencies = [
  "http 1.5.0",
  "http-body 1.1.0",
  "pin-project-lite",
+ "tokio",
 ]
 
 [[package]]
@@ -7479,6 +7480,7 @@ dependencies = [
 name = "tape-network"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "bytes",
  "http 1.5.0",
  "http-body-util",
@@ -7493,6 +7495,7 @@ dependencies = [
  "rustls-webpki",
  "spake2",
  "tape-core",
+ "tempfile",
  "tokio",
  "tokio-rustls",
 ]

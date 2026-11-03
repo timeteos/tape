@@ -6,6 +6,7 @@
 //!   ([`Peers::trusted_key`]), and only made to the key expected for the
 //!   peer: a peer's id is proven by the handshake, never claimed.
 //! - Pairing connections (another ALPN) are handed to [`crate::pairing`].
+//! - `GET /blob/<id>` sends a file to a trusted peer ([`crate::files`]).
 //! - Each side tells the other the port it listens on, so a device that
 //!   connects to us is remembered at an address we can call back.
 
@@ -17,7 +18,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::channel::Channel;
+use http_body_util::{BodyExt, Either, Full, Limited};
 use hyper::body::Incoming as Body;
 use hyper::client::conn::http2::SendRequest;
 use hyper::service::service_fn;
@@ -29,6 +31,7 @@ use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
+pub(crate) use crate::PORT_HEADER_NAME as PORT_HEADER;
 use crate::identity::{Identity, key_of_certificate, peer_id_of};
 use crate::tls::{self, ALPN_PAIR, ALPN_SYNC};
 use crate::{Incoming, Network, NetworkError, PeerId, Protocol};
@@ -40,10 +43,12 @@ pub const DEFAULT_PORT: u16 = 47_474;
 /// Largest request or response body accepted.
 const MAX_BODY: usize = 32 << 20;
 
-const PORT_HEADER: &str = "x-tape-port";
 
 /// The sending half of an HTTP/2 connection.
-type Sender = SendRequest<Full<Bytes>>;
+pub(crate) type Sender = SendRequest<Full<Bytes>>;
+
+/// A response: in one piece, or a file sent as it is read.
+pub(crate) type ResponseBody = Either<Full<Bytes>, Channel<Bytes, std::io::Error>>;
 
 /// How long a device that connects may take to finish the TLS handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -178,6 +183,8 @@ pub(crate) struct Inner {
     acceptor: TlsAcceptor,
     handshakes: Arc<Semaphore>,
     pub(crate) pairing: crate::pairing::Host,
+    /// The files this device sends to its peers.
+    pub(crate) files: std::sync::RwLock<Option<Arc<dyn crate::files::Files>>>,
 }
 
 impl LanNetwork {
@@ -207,6 +214,7 @@ impl LanNetwork {
             acceptor,
             handshakes: Arc::new(Semaphore::new(MAX_HANDSHAKES)),
             pairing: crate::pairing::Host::default(),
+            files: std::sync::RwLock::new(None),
         });
         let server = tokio::spawn(Inner::serve(Arc::clone(&inner), listener));
         Ok(Self { inner, server })
@@ -316,9 +324,18 @@ impl Inner {
         }
     }
 
+    /// Forget the connection to `peer`, so that the next request connects
+    /// again (it failed, or the peer may have moved).
+    pub(crate) fn drop_connection(&self, peer: &PeerId) {
+        lock(&self.connections).remove(peer);
+    }
+
     /// An open connection to a trusted peer, made if needed. A cached
     /// connection is reused only while its key is still trusted.
-    async fn connection(self: &Arc<Self>, peer: &PeerId) -> Result<Sender, NetworkError> {
+    pub(crate) async fn connection(
+        self: &Arc<Self>,
+        peer: &PeerId,
+    ) -> Result<Sender, NetworkError> {
         let trusted = self.peers.trusted_key(peer);
         let cached = lock(&self.connections).get(peer).cloned();
         if let Some((key, mut sender)) = cached {
@@ -365,6 +382,8 @@ impl Inner {
         }
         let (sender, connection) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
             .timer(TokioTimer::new())
+            // Files are large: let the window grow with the link.
+            .adaptive_window(true)
             .keep_alive_interval(KEEP_ALIVE_INTERVAL)
             .keep_alive_timeout(KEEP_ALIVE_TIMEOUT)
             .keep_alive_while_idle(true)
@@ -446,6 +465,7 @@ impl Inner {
         });
         let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
             .timer(TokioTimer::new())
+            .adaptive_window(true)
             .keep_alive_interval(KEEP_ALIVE_INTERVAL)
             .keep_alive_timeout(KEEP_ALIVE_TIMEOUT)
             .serve_connection(TokioIo::new(tls), service)
@@ -459,7 +479,7 @@ impl Inner {
         key: DeviceKey,
         remote: IpAddr,
         request: Request<Body>,
-    ) -> Response<Full<Bytes>> {
+    ) -> Response<ResponseBody> {
         // Trust is checked on every request, not only when the connection
         // opened: a device removed from the library is refused at once.
         if self.peers.trusted_key(peer) != Some(key) {
@@ -477,6 +497,14 @@ impl Inner {
         let path = request.uri().path().to_owned();
         if path == "/ping" {
             return status(StatusCode::OK);
+        }
+        if let Some(blob) = path.strip_prefix("/blob/") {
+            let files = self
+                .files
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            return crate::files::serve(files, blob, request.headers()).await;
         }
         let Some(protocol) = path.strip_prefix("/p/") else {
             return status(StatusCode::NOT_FOUND);
@@ -496,7 +524,7 @@ impl Inner {
             return status(StatusCode::NOT_FOUND);
         }
         match response.await {
-            Ok(body) => Response::new(Full::new(Bytes::from(body))),
+            Ok(body) => Response::new(Either::Left(Full::new(Bytes::from(body)))),
             Err(_) => status(StatusCode::SERVICE_UNAVAILABLE),
         }
     }
@@ -524,8 +552,8 @@ impl Inner {
     }
 }
 
-fn status(code: StatusCode) -> Response<Full<Bytes>> {
-    let mut response = Response::new(Full::new(Bytes::new()));
+pub(crate) fn status(code: StatusCode) -> Response<ResponseBody> {
+    let mut response = Response::new(Either::Left(Full::new(Bytes::new())));
     *response.status_mut() = code;
     response
 }

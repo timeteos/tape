@@ -39,8 +39,10 @@ rustls = { workspace = true, optional = true }
 webpki = { workspace = true, optional = true }
 spake2 = { workspace = true, optional = true }
 tape-core.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs"] }
 tokio-rustls = { workspace = true, optional = true }
 
 [dev-dependencies]
+blake3.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }

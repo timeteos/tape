@@ -12,6 +12,8 @@
 #[cfg(feature = "lan")]
 pub mod discovery;
 #[cfg(feature = "lan")]
+pub mod files;
+#[cfg(feature = "lan")]
 pub mod identity;
 #[cfg(feature = "lan")]
 pub mod lan;
@@ -28,6 +30,10 @@ use std::future::Future;
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot, watch};
+
+/// Every request tells the peer the port its sender listens on.
+#[cfg(feature = "lan")]
+pub(crate) const PORT_HEADER_NAME: &str = "x-tape-port";
 
 /// Identifies a device on the network.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
