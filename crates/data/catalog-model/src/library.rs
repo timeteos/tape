@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use tape_core::ops::{
-    Bases, BlobId, Clock, DeviceId, DeviceKey, InvalidOperation, OpId, Operation, OperationKind,
-    Readiness, TagId, TrackField, TrackId, TrackValue, Version, readiness,
+    Bases, BlobId, Clock, DeviceId, DeviceKey, DiscoverySecret, InvalidOperation, OpId, Operation,
+    OperationKind, Readiness, TagId, TrackField, TrackId, TrackValue, Version, readiness,
 };
 
 use crate::snapshot::{self, Snapshot};
@@ -107,6 +107,7 @@ pub struct Library {
     /// Members: the devices that may sync this library.
     pub(crate) devices: BTreeMap<DeviceId, DeviceState>,
     removed_devices: BTreeSet<DeviceId>,
+    pub(crate) discovery_secret: Option<Lww<DiscoverySecret>>,
 }
 
 /// What an operation targets, once deletions are taken into account.
@@ -182,7 +183,8 @@ impl Library {
             OperationKind::Observed { .. }
             | OperationKind::RegisterTrack(_)
             | OperationKind::RegisterTag { .. }
-            | OperationKind::AddDevice { .. } => {}
+            | OperationKind::AddDevice { .. }
+            | OperationKind::SetDiscoverySecret { .. } => {}
             OperationKind::RenameDevice { device, .. } | OperationKind::RemoveDevice { device } => {
                 self.device(id, *device)?;
             }
@@ -294,6 +296,10 @@ impl Library {
                 self.devices.remove(device);
                 self.removed_devices.insert(*device);
             }
+            OperationKind::SetDiscoverySecret { secret } => match &mut self.discovery_secret {
+                Some(current) => current.set(*secret, version),
+                None => self.discovery_secret = Some(Lww::new(*secret, version)),
+            },
             OperationKind::AddTagToTrack { track, tag } => {
                 if self.tracks.contains_key(track) && self.tags.contains_key(tag) {
                     let latest = self.tag_adds.entry((*track, *tag)).or_default();

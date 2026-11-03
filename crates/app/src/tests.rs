@@ -310,9 +310,18 @@ fn imported_tracks_can_be_tagged_and_survive_a_reopen() {
 }
 
 fn open_networked(dir: &Path, name: &str) -> TapeApp {
+    open_networked_with(dir, name, None)
+}
+
+fn open_networked_with(
+    dir: &Path,
+    name: &str,
+    discovery: Option<tape_network::discovery::DiscoveryConfig>,
+) -> TapeApp {
     let mut config = TapeAppConfig::new(format!("machine of {name}"), dir.join("tape.db"));
     config.device_name = name.to_owned();
     config.network_port = Some(0);
+    config.discovery = discovery;
     TapeApp::open_with_services(
         config,
         TapeAppServices {
@@ -325,23 +334,20 @@ fn open_networked(dir: &Path, name: &str) -> TapeApp {
     .unwrap()
 }
 
-fn tag_names(tags: &crate::TagsViewModel) -> Vec<String> {
-    let mut names: Vec<String> = tags.tags.iter().map(|tag| tag.name.clone()).collect();
-    names.sort();
-    names
+type AppCommandView = crate::CommandView<crate::AppCommand, crate::AppView>;
+
+fn app_view(app: &TapeApp) -> AppCommandView {
+    let StateView::App(view) = app.view_state() else {
+        panic!("expected the app");
+    };
+    view
 }
 
-/// Two apps on this machine: the laptop creates a library and shows a code,
-/// the phone joins with it, and edits then flow both ways on their own.
-#[test]
-fn a_device_joins_with_the_code_and_edits_flow_both_ways() {
+/// The laptop creates the library "Music" with the tag "jazz", shows a code,
+/// and the phone joins with it, until the phone has the tag.
+fn create_and_join(laptop: &TapeApp, phone: &TapeApp) -> (AppCommandView, AppCommandView) {
     use crate::tape::TapeState;
     use tape_network::pairing_code::PairingCode;
-
-    let laptop_dir = tempfile::tempdir().unwrap();
-    let phone_dir = tempfile::tempdir().unwrap();
-    let laptop = open_networked(laptop_dir.path(), "Laptop");
-    let phone = open_networked(phone_dir.path(), "Phone");
 
     let sessions = laptop.watch_session();
     let StateView::Setup(setup) = laptop.view_state() else {
@@ -354,9 +360,7 @@ fn a_device_joins_with_the_code_and_edits_flow_both_ways() {
         })
         .unwrap();
     wait_for(sessions, |session| session.mode == TapeMode::App);
-    let StateView::App(laptop_view) = laptop.view_state() else {
-        panic!("expected the app");
-    };
+    let laptop_view = app_view(laptop);
     laptop_view
         .commands
         .dispatch(crate::AppCommand::CreateTag {
@@ -395,26 +399,47 @@ fn a_device_joins_with_the_code_and_edits_flow_both_ways() {
         .inner
         .runtime
         .block_on(crate::controllers::join_at(
-            &phone,
+            phone,
             &phone_setup,
             &code,
             std::net::SocketAddr::from(([127, 0, 0, 1], port)),
         ))
         .unwrap();
     wait_for(phone_sessions, |session| session.mode == TapeMode::App);
-    let StateView::App(phone_view) = phone.view_state() else {
-        panic!("joining enters the app");
-    };
+    let phone_view = app_view(phone);
 
-    // The first sync brings the library, including both members.
+    // The first sync brings the library.
     wait_for(phone_view.views.tags.updates.clone(), |tags| {
         tag_names(tags) == ["jazz"]
     });
-    let members = |info: &crate::LibraryInfoViewModel| {
-        let mut names: Vec<String> = info.devices.iter().map(|d| d.name.clone()).collect();
-        names.sort();
-        names
-    };
+    (laptop_view, phone_view)
+}
+
+fn members(info: &crate::LibraryInfoViewModel) -> Vec<String> {
+    let mut names: Vec<String> = info.devices.iter().map(|d| d.name.clone()).collect();
+    names.sort();
+    names
+}
+
+fn tag_names(tags: &crate::TagsViewModel) -> Vec<String> {
+    let mut names: Vec<String> = tags.tags.iter().map(|tag| tag.name.clone()).collect();
+    names.sort();
+    names
+}
+
+/// Two apps on this machine: the laptop creates a library and shows a code,
+/// the phone joins with it, and edits then flow both ways on their own.
+#[test]
+fn a_device_joins_with_the_code_and_edits_flow_both_ways() {
+    use crate::tape::TapeState;
+
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let laptop = open_networked(laptop_dir.path(), "Laptop");
+    let phone = open_networked(phone_dir.path(), "Phone");
+    let (laptop_view, phone_view) = create_and_join(&laptop, &phone);
+
+    // Both members are listed on both.
     let phone_info = wait_for(phone_view.views.library_info.updates.clone(), |info| {
         members(info) == ["Laptop", "Phone"]
     });
@@ -439,4 +464,86 @@ fn a_device_joins_with_the_code_and_edits_flow_both_ways() {
     wait_for(laptop_view.views.tags.updates.clone(), |tags| {
         tag_names(tags) == ["jazz", "rock"]
     });
+
+    // Both know the library's discovery secret, drawn by the laptop.
+    let catalog = |app: &crate::TapeApp| {
+        let (_, TapeState::App(state)) = app.current_session_state() else {
+            panic!("expected the app");
+        };
+        state.library.catalog.clone()
+    };
+    let secret = |app: &crate::TapeApp| {
+        let catalog = catalog(app);
+        app.inner
+            .runtime
+            .block_on(catalog.discovery_secret())
+            .unwrap()
+    };
+    let drawn = secret(&laptop).expect("the creator draws a secret");
+    assert_eq!(secret(&phone), Some(drawn));
+
+    // Removing the phone draws a new one.
+    let phone_id = phone.inner.network.identity.device_id().to_string();
+    laptop_view
+        .commands
+        .dispatch(crate::AppCommand::RemoveDevice {
+            device_id: phone_id,
+        })
+        .unwrap();
+    wait_for(laptop_view.views.library_info.updates.clone(), |info| {
+        members(info) == ["Laptop"]
+    });
+    let rotated = secret(&laptop).unwrap();
+    assert_ne!(rotated, drawn);
+}
+
+/// Both devices restart on new ports, so neither address they remember
+/// works any more (as after moving to another network): discovery finds
+/// them again, and edits flow as before.
+#[test]
+fn members_whose_addresses_all_changed_find_each_other_again() {
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    // A private mDNS port on loopback, away from the real network.
+    let discovery = tape_network::discovery::DiscoveryConfig {
+        mdns_port: 30_000 + (std::process::id() % 10_000) as u16,
+        loopback: true,
+    };
+    let open = |dir: &Path, name: &str| open_networked_with(dir, name, Some(discovery.clone()));
+
+    let laptop = open(laptop_dir.path(), "Laptop");
+    let phone = open(phone_dir.path(), "Phone");
+    let (laptop_view, phone_view) = create_and_join(&laptop, &phone);
+    wait_for(laptop_view.views.library_info.updates.clone(), |info| {
+        members(info) == ["Laptop", "Phone"]
+    });
+    let port = |app: &TapeApp| app.inner.network.lan.as_ref().unwrap().local_addr().port();
+    let old_ports = (port(&laptop), port(&phone));
+    drop((laptop_view, phone_view));
+    drop(laptop);
+    drop(phone);
+
+    let laptop = open(laptop_dir.path(), "Laptop");
+    let phone = open(phone_dir.path(), "Phone");
+    assert_ne!((port(&laptop), port(&phone)), old_ports);
+    let laptop_view = app_view(&laptop);
+    let phone_view = app_view(&phone);
+
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::CreateTag {
+            name: "rock".to_owned(),
+            track_id: None,
+        })
+        .unwrap();
+    wait_for(laptop_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["jazz", "rock"]
+    });
+    // The laptop now knows the phone at its new port.
+    let phone_peer = phone.inner.network.identity.peer_id();
+    let known = tape_network::lan::Peers::addresses(&*laptop.inner.network.peers, &phone_peer);
+    assert_eq!(
+        known.first().map(|address| address.port()),
+        Some(port(&phone))
+    );
 }

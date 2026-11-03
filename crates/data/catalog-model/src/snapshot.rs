@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use tape_core::ops::{BlobId, DeviceId, DeviceKey, TagId, TrackId};
+use tape_core::ops::{BlobId, DeviceId, DeviceKey, DiscoverySecret, TagId, TrackId};
 
 use crate::library::Library;
 
@@ -14,6 +14,7 @@ pub struct Snapshot {
     pub artists: BTreeSet<String>,
     /// Members of the library.
     pub devices: BTreeMap<DeviceId, DeviceView>,
+    pub discovery_secret: Option<DiscoverySecret>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,5 +164,6 @@ pub(crate) fn build(library: &Library) -> Snapshot {
         albums,
         artists,
         devices,
+        discovery_secret: library.discovery_secret.as_ref().map(|secret| secret.value),
     }
 }

@@ -64,6 +64,9 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
             config.device_name = device_name;
             config.files_path = files_path;
             config.network_port = Some(tape_network::lan::DEFAULT_PORT);
+            // Needs a Wi-Fi multicast lock held by the Kotlin side to receive
+            // announcements on most phones (ADR 0004).
+            config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());
             *slot = Some(open_android_app_shell(config, cache_path)?);
             eprintln!("[tape-mobile-bridge] nativeOpen completed");
         } else {

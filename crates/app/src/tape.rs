@@ -39,6 +39,9 @@ pub struct TapeAppConfig {
     /// Port to sync with other devices on (`tape_network::lan::DEFAULT_PORT`
     /// in the apps, `0` for any free port); `None` disables syncing.
     pub network_port: Option<u16>,
+    /// Find members on the local network when their address changed
+    /// (ADR 0004); `None` disables it. The apps use the default.
+    pub discovery: Option<tape_network::discovery::DiscoveryConfig>,
 }
 
 #[derive(Clone)]
@@ -86,6 +89,7 @@ impl TapeAppConfig {
             files_path,
             db_path,
             network_port: None,
+            discovery: None,
         }
     }
 }
@@ -194,6 +198,7 @@ impl TapeApp {
             config.device_name.clone(),
             config_store.clone(),
             config.network_port,
+            config.discovery.clone(),
             runtime.handle().clone(),
         )));
 

@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use tape_core::ops::{
-    BlobId, DeviceId, DeviceKey, NewTrack, Operation, OperationKind, Readiness, Timestamp,
-    TrackField, TrackValue, readiness,
+    BlobId, DeviceId, DeviceKey, DiscoverySecret, NewTrack, Operation, OperationKind, Readiness,
+    Timestamp, TrackField, TrackValue, readiness,
 };
 
 use crate::{Library, Replica, Snapshot};
@@ -84,6 +84,7 @@ pub fn kind_name(kind: &OperationKind) -> &'static str {
         OperationKind::AddDevice { .. } => "AddDevice",
         OperationKind::RenameDevice { .. } => "RenameDevice",
         OperationKind::RemoveDevice { .. } => "RemoveDevice",
+        OperationKind::SetDiscoverySecret { .. } => "SetDiscoverySecret",
     }
 }
 
@@ -183,6 +184,9 @@ impl Sim {
             },
             83 => OperationKind::RemoveDevice {
                 device: *rng.pick(&devices)?,
+            },
+            84 => OperationKind::SetDiscoverySecret {
+                secret: DiscoverySecret([rng.below(4) as u8; 32]),
             },
             _ => {
                 let (track, tag) = *rng.pick(&tagged)?;

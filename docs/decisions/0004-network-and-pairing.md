@@ -1,7 +1,7 @@
 # 0004: Network and pairing
 
 Status: accepted, implemented (background downloads and address exchange
-between peers are not yet)
+between peers are not yet; discovery on mobile needs its platform part)
 
 ## Context
 
@@ -48,8 +48,9 @@ Modules of `tape-network`:
 | `tls` | TLS configuration and certificate checks (private) | no |
 | `pairing_code` | encoding of the pairing code (IP + token), pure functions | no |
 | `pairing` | the pairing ceremony over the transport; the local addresses to put in a code | no |
+| `discovery` | finding members again on the local network: mDNS announcements only members recognize | permissions (see below) |
 
-Nothing in it is platform specific. The heavy dependencies (TLS, HTTP)
+Nothing in it is platform specific apart from permissions. The heavy dependencies (TLS, HTTP)
 sit behind a cargo feature, so
 `tape-replication` and its tests only compile the trait and the simulation.
 
@@ -180,30 +181,71 @@ writes AddDevice(phone, its key) to the library
 The code expires after 5 minutes, after 3 failed attempts, or once used.
 It is never logged. Incoming pairing attempts are rate-limited.
 
-**Finding each other afterwards.** IP addresses change (DHCP), so after
-pairing devices find each other through what they already know, without
-discovery:
+**Finding members again.** To the protocol a member is its key, whatever
+its address: the laptop and the phone synced at home, then at the office,
+then over a cable, are the same two members throughout. Addresses are only
+where to knock, and the network layer finds them again on its own:
 
-- each device remembers the last addresses of its peers (`Peers`, kept in
-  its config store; addresses are facts of the local network, not
-  replicated); every request carries the port its sender listens on, so a
-  device that calls us is remembered at an address we can call back;
-- (not implemented yet) when two devices connect, each tells the other the
-  last addresses it knows of their common peers. A device whose address
-  changed is found again as soon as it reaches any peer that did not move;
-- if every address changed at once, the user shows a code on one device and
-  types it on the other, as for pairing: for a device that is already a
-  member, the code only carries the address.
+1. **Remembered addresses first.** Each device remembers the last
+   addresses of its peers (`Peers`, kept in its config store: addresses are
+   facts of a local network, not replicated). Every request carries the
+   port its sender listens on, so a device that calls us is remembered at
+   an address we can call back. If only one side moved, the other still
+   reaches it, and both are up to date again.
+2. **Discovery when they are all stale** (both moved, a new network). Each
+   device announces itself over mDNS / DNS-SD as an instance of
+   `_tape._tcp`, and listens for the others' announcements. A member that
+   recognizes one remembers its addresses and syncs at once.
+3. **TLS proves the key** at every connection, as always: an announcement
+   only says where a member might be.
 
-mDNS can be added later behind `Peers` if addresses turn out to change
-too often in practice.
+The announcement must not identify the device to everyone else on the
+network: a fixed name (its key, its id, its host name) would let anyone
+follow a phone from the café to the office. So each library has a
+**discovery secret**, 32 random bytes in its log (`SetDiscoverySecret` in
+[operations.md](../operations.md)), and a device announces itself under
+
+```text
+instance name = hex(nonce | HMAC-SHA256(secret, "tape discovery" | nonce | peer id)[..8])
+host name     = tape-<hex(nonce)>.local.
+```
+
+with a fresh random 8-byte nonce each time it announces (at start, and when
+the secret changes). Members try the tag against each member they know (a
+handful of HMACs); to everyone else two announcements of one device look
+like two unrelated devices. The secret grants nothing: it is not a
+credential, only a way to be discreet.
+
+- **One secret per library, not per pair:** with transitive trust a tablet
+  added by the phone has never paired with the laptop, so a secret
+  exchanged at pairing would not cover it. In the log it reaches every
+  member through normal sync, and a joining device gets it at its first
+  sync.
+- **Rotated when a device is removed:** the member that removes a device
+  writes a new secret in the same batch; the removed device no longer
+  receives the log, so it can no longer recognize the members.
+- **Only the open library is announced** (only the open library syncs).
+- **Same local network only.** Two devices on different networks (phone on
+  4G, laptop at home) cannot find each other this way: that is the
+  Tailscale question below.
+- **Not implemented yet:** when two devices connect, each could tell the
+  other the last addresses it knows of their common peers, which helps
+  where multicast is filtered.
 
 **Does the code differ per platform?** No. Transport, pairing and reading
 the local interfaces (`getifaddrs`) are the same Rust code on desktop,
 Android and iOS. What differs is permissions: on iOS a local-network prompt
 (Info.plist), on recent Android versions a local-network permission
-(manifest). Pairing no longer needs multicast, so neither Android's
-multicast lock nor iOS's multicast entitlement.
+(manifest). Pairing needs no multicast. Discovery does:
+
+- desktop: the Rust implementation (`mdns-sd`) as is;
+- Android: the same, but most phones drop multicast packets unless the app
+  holds a Wi-Fi `MulticastLock`, taken by the Kotlin side while the app
+  runs;
+- iOS: raw multicast sockets need an entitlement Apple must grant, Bonjour
+  (`NWBrowser` / `NWListener`) does not. If needed, the platform announces
+  and browses with Bonjour, and Rust keeps building and recognizing the
+  names (`beacon_name`, `recognize`).
 
 ### 4. Background downloads: keeping the common code maximal
 
@@ -249,11 +291,21 @@ permissions.
 - **Trust per device, kept locally** (each device has its own list of
   paired keys). Simpler, but every pair of devices must pair directly, and
   a lost phone must be removed on every device.
-- **mDNS discovery** (devices announce themselves, the joining device picks
-  the inviter from a list). More moving parts, multicast is filtered by
-  many Wi-Fi networks, and it differs per platform: Android needs a
-  multicast lock, iOS an entitlement Apple must grant (or its Bonjour API).
-  The code carries the address instead.
+- **mDNS discovery for pairing** (devices announce themselves, the joining
+  device picks the inviter from a list). More moving parts, multicast is
+  filtered by many Wi-Fi networks, and it differs per platform: Android
+  needs a multicast lock, iOS an entitlement Apple must grant (or its
+  Bonjour API). The code carries the address instead. mDNS is used only to
+  find members again, as a fallback after remembered addresses.
+- **Announcing the device id in clear** (or the key) to find members again:
+  simpler, needs no secret, but lets anyone on a network follow a device
+  from one network to the next.
+- **A secret per pair of devices**, exchanged at pairing: does not cover
+  members added by someone else (transitive trust), and cannot be rotated
+  when a device is removed.
+- **Scanning the subnet** on the default port: works where multicast is
+  filtered, but slow on large subnets and noisy; may be added as a last
+  resort.
 - **Sending the token in clear** over the connection. An attacker on the
   network can intercept it or sit in the middle; SPAKE2 costs nothing more
   to the user.
@@ -287,21 +339,24 @@ permissions.
 - `tape-network` (feature `lan`): `identity`, `lan`, `tls`, `pairing`,
   `pairing_code`; tested over localhost (`tests/lan.rs`), including
   untrusted devices, an impostor at a known address, wrong codes and the
-  attempt limit. `tape-replication/tests/lan.rs` pairs two devices and
+  attempt limit; `discovery` is tested over real mDNS on loopback and a
+  private port (`tests/discovery.rs`), including a device that kept an old
+  secret. `tape-replication/tests/lan.rs` pairs two devices and
   replicates over the real network.
 - `tape-app` (`src/sync.rs`): the device's key in the config store, each
   library's global id, `Peers` from the members of the open library;
   `InviteDevice` / `JoinLibrary`; each open library syncs with its members
-  at once, every 30 s and after local changes. A test runs two apps that
-  pair and exchange edits.
+  at once, every 30 s, after local changes and when discovery finds a
+  member. Tests run two apps that pair and exchange edits, then restart
+  both on new ports and find each other again through discovery.
 - Desktop: "Join a library" on the setup screen; devices, "Add a device"
   and "Remove" in the library info. It listens on 47474 (`--port`,
   `--offline`).
 
 ## Consequences
 
-- Replaces the `identity` and `discovery` crates planned in 0002; there is
-  no discovery.
-- Adds `AddDevice`, `RenameDevice` and `RemoveDevice` to
-  `docs/operations.md`.
+- Replaces the `identity` and `discovery` crates planned in 0002; discovery
+  is a module of `tape-network`, used only to find members again.
+- Adds `AddDevice`, `RenameDevice`, `RemoveDevice` and `SetDiscoverySecret`
+  to `docs/operations.md`.
 - `PeerId` changes type; the simulation derives keys from node names.

@@ -49,6 +49,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("[tape] using config database {}", db_path.display());
     let mut config = TapeAppConfig::new(args.machine_id.unwrap_or_else(machine_id), db_path);
     config.network_port = (!args.offline).then_some(args.port);
+    config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());
     let files_path = config.files_path.clone();
     let app = TapeApp::open_with_services(
         config,

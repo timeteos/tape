@@ -132,6 +132,17 @@ pub(crate) async fn apply(
                 .await?;
             Ok(())
         }
+        OperationKind::SetDiscoverySecret { secret } => {
+            connection
+                .execute(
+                    r#"INSERT INTO discovery_secret (id, secret, secret_v) VALUES (1, ?1, ?2)
+                       ON CONFLICT (id) DO UPDATE SET secret = excluded.secret, secret_v = excluded.secret_v
+                       WHERE excluded.secret_v > discovery_secret.secret_v"#,
+                    params![secret.0.to_vec(), version],
+                )
+                .await?;
+            Ok(())
+        }
     }
 }
 

@@ -1,7 +1,7 @@
 # tape-network
 
 Transport abstraction for every protocol crate (replication, and later
-discovery and transfer). See [ADR 0002](../../../docs/decisions/0002-crate-layout.md).
+transfer), and the real network: identity, pairing, discovery. See [ADR 0002](../../../docs/decisions/0002-crate-layout.md).
 
 ## Owns
 
@@ -36,6 +36,11 @@ With the `lan` feature, the real network ([ADR 0004](../../../docs/decisions/000
   bound to the TLS session, then the keys and the library are exchanged.
   3 attempts, 5 minutes, single use.
 - `pairing::private_addresses`: the addresses to put in a code.
+- `discovery::Discovery`: finds members again when their remembered
+  addresses are all stale. Announces this device over mDNS (`_tape._tcp`)
+  under a name only members recognize (a nonce and an HMAC of the
+  library's discovery secret), recognizes the members' announcements,
+  remembers their addresses and reports them as found.
 
 ## Tests
 
@@ -46,9 +51,14 @@ With the `lan` feature, the real network ([ADR 0004](../../../docs/decisions/000
   callers remembered at their listening port; pairing with the right code,
   wrong codes and the attempt limit, declining, no invitation, nobody
   listening. Expiry is tested in `src/pairing.rs`.
+- `src/discovery.rs`: names recognized only with the right secret and by
+  members, a fresh look each time, malformed names ignored.
+- `tests/discovery.rs` (feature `lan`, real mDNS on loopback and a private
+  port): members find each other's address; a device with an old secret is
+  not recognized.
 
 ## Does not
 
 - know what a payload means: protocol crates own their messages and encoding;
-- discover devices: the pairing code carries the address, then devices
-  remember each other's addresses.
+- discover devices to pair with: the pairing code carries the address.
+  Discovery only finds devices that are already members.

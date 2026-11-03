@@ -2,8 +2,8 @@
 //!
 //! - `operations` is the replicated truth; `observed` keeps each author's
 //!   latest `Observed` clock, which untags need.
-//! - `tracks`, `tags`, `track_tag_adds`, `devices` and the tombstones are the projection
-//!   of the log. Each editable field has a version column (`*_v`): 16 bytes,
+//! - `tracks`, `tags`, `track_tag_adds`, `devices`, `discovery_secret` and
+//!   the tombstones are the projection of the log. Each editable field has a version column (`*_v`): 16 bytes,
 //!   timestamp then device id, big-endian, so that SQLite's byte comparison
 //!   orders versions.
 //! - `albums`, `artists` and the `*_id` columns of `tracks` are computed
@@ -15,7 +15,7 @@ use libsql::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 5;
+pub const CATALOG_SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE schema_meta (
@@ -106,6 +106,14 @@ CREATE TABLE devices (
 
 CREATE TABLE removed_devices (id INTEGER PRIMARY KEY);
 
+-- The secret members use to recognize each other on a local network
+-- (ADR 0004). At most one row.
+CREATE TABLE discovery_secret (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    secret BLOB NOT NULL,
+    secret_v BLOB NOT NULL
+);
+
 CREATE TABLE track_tag_adds (
     track_id TEXT NOT NULL,
     tag_id TEXT NOT NULL,
@@ -161,6 +169,7 @@ pub const PROJECTION_TABLES: &[&str] = &[
     "track_tag_adds",
     "devices",
     "removed_devices",
+    "discovery_secret",
     "albums",
     "artists",
 ];
@@ -178,6 +187,7 @@ const REQUIRED_TABLES: &[&str] = &[
     "track_tag_adds",
     "devices",
     "removed_devices",
+    "discovery_secret",
     "albums",
     "artists",
     "blob_cache",

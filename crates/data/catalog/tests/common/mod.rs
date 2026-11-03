@@ -104,11 +104,13 @@ pub async fn snapshot(catalog: &Catalog) -> Snapshot {
             )
         })
         .collect();
+    let discovery_secret = catalog.discovery_secret().await.unwrap();
     Snapshot {
         tracks,
         tags,
         albums,
         artists,
         devices,
+        discovery_secret,
     }
 }

@@ -48,6 +48,19 @@ impl fmt::Debug for DeviceKey {
     }
 }
 
+/// A library's discovery secret (ADR 0004): 32 random bytes shared by its
+/// members, so that they recognize each other's announcements on a local
+/// network without telling anyone else who they are. It grants nothing:
+/// connections still prove device keys.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DiscoverySecret(pub [u8; 32]);
+
+impl fmt::Debug for DiscoverySecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DiscoverySecret(..)")
+    }
+}
+
 /// "The laptop's 42nd operation". Sequences start at 1 and have no gaps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OpId {

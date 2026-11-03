@@ -1,7 +1,7 @@
 use std::fmt;
 
 use super::clock::{Clock, Timestamp, Version};
-use super::ids::{BlobId, DeviceId, DeviceKey, OpId, TagId, TrackId};
+use super::ids::{BlobId, DeviceId, DeviceKey, DiscoverySecret, OpId, TagId, TrackId};
 
 /// One change to a library. See `docs/operations.md` for what each kind does
 /// to the tables.
@@ -74,6 +74,7 @@ impl Operation {
                 }
             }
             OperationKind::RemoveDevice { .. }
+            | OperationKind::SetDiscoverySecret { .. }
             | OperationKind::DeleteTrack { .. }
             | OperationKind::RecordListen { .. }
             | OperationKind::RecordListeningTime { .. }
@@ -187,6 +188,12 @@ pub enum OperationKind {
     /// The device may no longer sync this library, for good.
     RemoveDevice {
         device: DeviceId,
+    },
+    /// The library's discovery secret, last writer wins. Drawn when the
+    /// library is created, drawn again when a device is removed so that it
+    /// no longer recognizes the members' announcements.
+    SetDiscoverySecret {
+        secret: DiscoverySecret,
     },
 }
 

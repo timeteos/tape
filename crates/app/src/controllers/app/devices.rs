@@ -106,7 +106,7 @@ pub(crate) async fn remove(state: &AppState, device_id: &str) -> AppResult<()> {
     state
         .library
         .catalog
-        .remove_device(device)
+        .remove_device(device, crate::sync::new_discovery_secret())
         .await
         .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
     refresh_members(state, &state.library, &state.network).await;

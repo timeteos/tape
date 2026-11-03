@@ -326,7 +326,15 @@ async fn members_are_added_renamed_and_removed_for_good() {
         ]
     );
 
-    laptop.remove_device(phone_id).await.unwrap();
+    laptop
+        .set_discovery_secret(ops::DiscoverySecret([1; 32]))
+        .await
+        .unwrap();
+    // Removing a device replaces the secret.
+    laptop
+        .remove_device(phone_id, ops::DiscoverySecret([2; 32]))
+        .await
+        .unwrap();
     // Adding the removed key again changes nothing.
     laptop.add_device(key(2), "Phone").await.unwrap();
     sync(&laptop, &phone).await;
@@ -334,6 +342,10 @@ async fn members_are_added_renamed_and_removed_for_good() {
         let devices = catalog.devices().await.unwrap();
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].key, key(1));
+        assert_eq!(
+            catalog.discovery_secret().await.unwrap(),
+            Some(ops::DiscoverySecret([2; 32]))
+        );
     }
     assert!(matches!(
         phone.rename_device(phone_id, "Lost").await,

@@ -17,14 +17,15 @@ Operation {
 }
 ```
 
-- **Device id:** a random `u64` drawn once by each device and kept in its
-  config store, with a hash of the identifier the operating system gives the
-  machine (Linux `/etc/machine-id`, macOS `IOPlatformUUID`, Windows
-  `MachineGuid`, Android `ANDROID_ID`). If the data directory turns up on
-  another machine (copied to a new laptop, restored onto a new phone by a
-  backup), the hash no longer matches and the device draws a new id, so two
-  machines never write under the same id. With a handful of devices per
-  library a collision of random ids is practically impossible.
+- **Device id:** the first 8 bytes of the BLAKE3 hash of the device's
+  public key (see `AddDevice`). The key pair is drawn once by each device and
+  kept in its config store, with a hash of the identifier the operating
+  system gives the machine (Linux `/etc/machine-id`, macOS `IOPlatformUUID`,
+  Windows `MachineGuid`, Android `ANDROID_ID`). If the data directory turns
+  up on another machine (copied to a new laptop, restored onto a new phone by
+  a backup), the hash no longer matches and the device draws a new key, hence
+  a new id, so two machines never write under the same id. With a handful of
+  devices per library a collision is practically impossible.
 - **Ids of tracks and tags:** the id of the operation that created them,
   e.g. `laptop/42`. Devices number their own operations, so ids never collide
   even when devices are offline.
@@ -146,6 +147,7 @@ track_tag_adds  track_id, tag_id, device, last_add     one row per device that t
 observed        author, device, sequence              each author's latest Observed clock
 devices         id, key, name, name_version           members of the library
 removed_devices id                                    tombstones
+discovery_secret secret, secret_version              one row at most
 albums          computed from tracks: grouped by (album, album artist, or
                 the track artist when there is none), local ids;
                 year = the earliest year among its tracks
@@ -166,6 +168,11 @@ only from members of its libraries ([ADR 0004](decisions/0004-network-and-pairin
 Being in this table is not needed to write operations: an operation is
 applied whoever its author is, since every device of a library is trusted
 alike (see "Decided limitations").
+
+`discovery_secret` holds the secret members recognize each other with on a
+local network ([ADR 0004](decisions/0004-network-and-pairing.md),
+"Finding members again"). It is in a table like the rest so that it can be
+read, and debugged, without decoding the log.
 
 ## The operations
 
@@ -301,6 +308,27 @@ device itself to leave the library.
   the library; it can no longer sync it.
 - Operations the removed device wrote before anyone refused it are applied
   like any other.
+- The member that removes a device writes a `SetDiscoverySecret` with a new
+  secret right after it, so that the removed device no longer recognizes
+  the members' announcements.
+
+### `SetDiscoverySecret`: the library's discovery secret changed
+
+Fields: the secret, 32 random bytes (from the operating system's secure
+generator). Written by the device that creates the library, right after its
+`AddDevice`, and by a member each time it removes a device.
+
+- Last writer wins: inserts the single `discovery_secret` row, or replaces it
+  if this operation's version is higher than `secret_version`.
+- The secret only lets members recognize each other's announcements on a
+  local network without anyone else being able to follow a device from one
+  network to another. It grants no access: connections still prove device
+  keys, and only members are served. It travels in the log, hence only to
+  members, and a device removed before a rotation never receives the new
+  one.
+- Until the rotation reaches every member, some announce with the old secret
+  and others listen for the new one; they find each other again through
+  their remembered addresses, or once the rotation has propagated.
 
 ### `Observed`: what a device knew when it resumed writing
 

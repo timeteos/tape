@@ -16,7 +16,7 @@
 use std::fmt;
 
 use super::clock::{Clock, Timestamp};
-use super::ids::{BlobId, DeviceId, DeviceKey, OpId, TagId, TrackId};
+use super::ids::{BlobId, DeviceId, DeviceKey, DiscoverySecret, OpId, TagId, TrackId};
 use super::operation::{NewTrack, Operation, OperationKind, TrackField, TrackValue};
 
 /// Size of the fields every operation starts with.
@@ -100,6 +100,7 @@ mod kind {
     pub const ADD_DEVICE: u8 = 12;
     pub const RENAME_DEVICE: u8 = 13;
     pub const REMOVE_DEVICE: u8 = 14;
+    pub const SET_DISCOVERY_SECRET: u8 = 15;
 }
 
 /// The byte that identifies an operation's kind in its encoding (the last
@@ -121,6 +122,7 @@ pub fn kind_code(kind: &OperationKind) -> u8 {
         OperationKind::AddDevice { .. } => kind::ADD_DEVICE,
         OperationKind::RenameDevice { .. } => kind::RENAME_DEVICE,
         OperationKind::RemoveDevice { .. } => kind::REMOVE_DEVICE,
+        OperationKind::SetDiscoverySecret { .. } => kind::SET_DISCOVERY_SECRET,
     }
 }
 
@@ -319,6 +321,10 @@ impl Encoder {
             OperationKind::RemoveDevice { device } => {
                 self.u8(kind::REMOVE_DEVICE);
                 self.u64(device.0);
+            }
+            OperationKind::SetDiscoverySecret { secret } => {
+                self.u8(kind::SET_DISCOVERY_SECRET);
+                self.bytes.extend_from_slice(&secret.0);
             }
         }
         Ok(())
@@ -527,6 +533,9 @@ impl<'a> Decoder<'a> {
             kind::REMOVE_DEVICE => OperationKind::RemoveDevice {
                 device: DeviceId(self.u64()?),
             },
+            kind::SET_DISCOVERY_SECRET => OperationKind::SetDiscoverySecret {
+                secret: DiscoverySecret(self.take()?),
+            },
             tag => {
                 return Err(DecodeError::UnknownTag {
                     what: "operation kind",
@@ -640,6 +649,9 @@ mod tests {
             OperationKind::RemoveDevice {
                 device: DeviceId(77),
             },
+            OperationKind::SetDiscoverySecret {
+                secret: DiscoverySecret([9; 32]),
+            },
         ]
     }
 
@@ -694,6 +706,12 @@ mod tests {
                 name: "Phone".into()
             }),
             HEADER_SIZE + 33 + 2 + 5
+        );
+        assert_eq!(
+            size(OperationKind::SetDiscoverySecret {
+                secret: DiscoverySecret([1; 32])
+            }),
+            HEADER_SIZE + 32
         );
         assert_eq!(
             size(OperationKind::SetTrackField {

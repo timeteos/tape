@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use libsql::{Builder, Connection, params, params_from_iter};
 use tape_core::ops::{
-    self, Author, Clock, DeviceId, DeviceKey, NewTrack, Operation, OperationKind, Readiness,
-    Timestamp, TrackField, TrackValue, readiness,
+    self, Author, Clock, DeviceId, DeviceKey, DiscoverySecret, NewTrack, Operation, OperationKind,
+    Readiness, Timestamp, TrackField, TrackValue, readiness,
 };
 use tape_core::{
     Album, AlbumGroup, AlbumGroupQuery, AlbumId, AlbumQuery, Artist, ArtistId, ArtistQuery, BlobId,
@@ -675,11 +675,45 @@ impl Catalog {
         .map(drop)
     }
 
-    /// The device may no longer sync this library, for good.
-    pub async fn remove_device(&self, device: DeviceId) -> Result<(), CatalogError> {
-        self.write(vec![OperationKind::RemoveDevice { device }])
+    /// The device may no longer sync this library, for good. The discovery
+    /// secret is replaced in the same write, so that the removed device no
+    /// longer recognizes the members on a network; `new_secret` must be
+    /// freshly drawn.
+    pub async fn remove_device(
+        &self,
+        device: DeviceId,
+        new_secret: DiscoverySecret,
+    ) -> Result<(), CatalogError> {
+        self.write(vec![
+            OperationKind::RemoveDevice { device },
+            OperationKind::SetDiscoverySecret { secret: new_secret },
+        ])
+        .await
+        .map(drop)
+    }
+
+    /// Replace the library's discovery secret (freshly drawn), as when the
+    /// library is created.
+    pub async fn set_discovery_secret(&self, secret: DiscoverySecret) -> Result<(), CatalogError> {
+        self.write(vec![OperationKind::SetDiscoverySecret { secret }])
             .await
             .map(drop)
+    }
+
+    /// The library's discovery secret, if one was set.
+    pub async fn discovery_secret(&self) -> Result<Option<DiscoverySecret>, CatalogError> {
+        let mut rows = self
+            .inner
+            .connection
+            .query("SELECT secret FROM discovery_secret WHERE id = 1", ())
+            .await?;
+        let Some(row) = rows.next().await? else {
+            return Ok(None);
+        };
+        let secret: Vec<u8> = row.get(0)?;
+        let secret = <[u8; 32]>::try_from(secret.as_slice())
+            .map_err(|_| CatalogError::Database("discovery secret of the wrong size".to_owned()))?;
+        Ok(Some(DiscoverySecret(secret)))
     }
 
     /// The members of the library, by name.
@@ -799,7 +833,8 @@ async fn check_live_targets(
         | OperationKind::RegisterTag { .. }
         | OperationKind::AddDevice { .. }
         | OperationKind::RenameDevice { .. }
-        | OperationKind::RemoveDevice { .. } => (None, None),
+        | OperationKind::RemoveDevice { .. }
+        | OperationKind::SetDiscoverySecret { .. } => (None, None),
     };
     if let Some(track) = track {
         let key = projection::track_key(track);

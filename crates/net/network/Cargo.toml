@@ -14,6 +14,7 @@ lan = [
     "dep:hyper",
     "dep:hyper-util",
     "dep:if-addrs",
+    "dep:mdns-sd",
     "dep:rand",
     "dep:rcgen",
     "dep:ring",
@@ -30,6 +31,7 @@ http-body-util = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }
 if-addrs = { workspace = true, optional = true }
+mdns-sd = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
 rcgen = { workspace = true, optional = true }
 ring = { workspace = true, optional = true }

@@ -1,15 +1,16 @@
 //! Syncing with other devices (ADR 0004).
 //!
 //! - [`AppNetwork`]: one per app. This device's identity, the real network
-//!   (absent when disabled, or when the port is taken), and [`AppPeers`].
+//!   (absent when disabled, or when the port is taken), discovery on the
+//!   local network (finds members whose address changed), and [`AppPeers`].
 //! - [`AppPeers`]: what the network trusts. The members of the open library
 //!   (its `devices` table), plus the device a library is being joined from
 //!   until its first sync brings the member list; addresses are remembered
 //!   in the config store.
 //! - [`start_library_sync`]: one per open library. Serves the replication
 //!   protocol and syncs with every member: at once, then every
-//!   [`SYNC_INTERVAL`] and shortly after each local change. When operations
-//!   arrive, the views are refreshed.
+//!   [`SYNC_INTERVAL`], shortly after each local change, and when discovery
+//!   finds a member. When operations arrive, the views are refreshed.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -17,8 +18,9 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
 use tape_catalog::{CatalogOperationEvent, Device};
-use tape_core::ops::DeviceKey;
+use tape_core::ops::{DeviceKey, DiscoverySecret};
 use tape_network::PeerId;
+use tape_network::discovery::{Discovery, DiscoveryConfig};
 use tape_network::identity::{Identity, peer_id_of};
 use tape_network::lan::{LanConfig, LanNetwork, Peers};
 use tape_replication::{LibraryId, Replicator};
@@ -40,21 +42,30 @@ pub(crate) const MAX_ADDRESSES: usize = 4;
 /// not hold up the others.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// A new discovery secret for the open library (docs/operations.md,
+/// SetDiscoverySecret): when it is created, and when a device is removed.
+pub(crate) fn new_discovery_secret() -> DiscoverySecret {
+    DiscoverySecret(rand::random())
+}
+
 pub(crate) struct AppNetwork {
     pub(crate) identity: Identity,
     /// This device's name, shown to the others.
     pub(crate) device_name: String,
     pub(crate) peers: Arc<AppPeers>,
     pub(crate) lan: Option<Arc<LanNetwork>>,
+    pub(crate) discovery: Option<Discovery>,
 }
 
 impl AppNetwork {
-    /// Start listening on `port`; `None` disables the network.
+    /// Start listening on `port`; `None` disables the network. Discovery
+    /// runs alongside it when configured.
     pub(crate) async fn start(
         identity: Identity,
         device_name: String,
         store: ConfigStore,
         port: Option<u16>,
+        discovery: Option<DiscoveryConfig>,
         runtime: Handle,
     ) -> Self {
         let mut addresses = store.peer_addresses().await.unwrap_or_else(|error| {
@@ -94,11 +105,26 @@ impl AppNetwork {
                 }
             }
         };
+        let discovery = match (&lan, discovery) {
+            (Some(lan), Some(config)) => {
+                let port = lan.local_addr().port();
+                let peers: Arc<dyn Peers> = peers.clone();
+                match Discovery::start(identity.peer_id(), port, peers, config) {
+                    Ok(discovery) => Some(discovery),
+                    Err(error) => {
+                        eprintln!("[tape-app] {error}; members are only found at known addresses");
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
         Self {
             identity,
             device_name,
             peers,
             lan,
+            discovery,
         }
     }
 }
@@ -221,15 +247,17 @@ async fn run_sync_loop(
 ) {
     let own = network.identity.device_id();
     let mut events = library.catalog.subscribe_operations();
+    let mut found = network.discovery.as_ref().map(Discovery::found);
     loop {
         sync_round(&state, &library, &network, &replicator).await;
         let next_round = tokio::time::Instant::now() + SYNC_INTERVAL;
         // Until the next round: refresh the views when operations arrive
-        // (pulled by the round, or pushed by a peer); a local change ends
-        // the wait early.
+        // (pulled by the round, or pushed by a peer); a local change, or a
+        // member found at a new address, ends the wait early.
         loop {
             let change = tokio::select! {
                 _ = tokio::time::sleep_until(next_round) => break,
+                () = next_found(&mut found) => break,
                 change = next_change(&mut events, own) => change,
             };
             let Some(mut change) = change else {
@@ -296,6 +324,20 @@ impl Change {
     }
 }
 
+/// Wait until discovery finds a member; forever without discovery.
+async fn next_found(found: &mut Option<broadcast::Receiver<PeerId>>) {
+    let Some(receiver) = found else {
+        return std::future::pending().await;
+    };
+    match receiver.recv().await {
+        Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+        Err(broadcast::error::RecvError::Closed) => {
+            *found = None;
+            std::future::pending().await
+        }
+    }
+}
+
 /// Wait for the next operation appended to the catalog. `None` when the
 /// catalog is gone.
 async fn next_change(
@@ -314,11 +356,23 @@ async fn next_change(
     Some(change)
 }
 
-/// Reload the member list into the network's trust and into the view.
+/// Reload the member list into the network's trust, into discovery (with
+/// the library's secret) and into the view.
 pub(crate) async fn refresh_members(state: &AppState, library: &Library, network: &AppNetwork) {
     match library.catalog.devices().await {
         Ok(devices) => {
             network.peers.set_members(&devices);
+            if let Some(discovery) = &network.discovery {
+                match library.catalog.discovery_secret().await {
+                    Ok(secret) => {
+                        let members = devices.iter().map(|device| peer_id_of(&device.key));
+                        discovery.set_library(secret, members.collect());
+                    }
+                    Err(error) => {
+                        eprintln!("[tape-app] cannot read the discovery secret: {error:?}");
+                    }
+                }
+            }
             let own = network.identity.key();
             let views = devices
                 .into_iter()

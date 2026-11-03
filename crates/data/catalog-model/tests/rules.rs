@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use tape_catalog_model::Replica;
-use tape_core::ops::{DeviceKey, OperationKind, TrackField, TrackValue};
+use tape_core::ops::{DeviceKey, DiscoverySecret, OperationKind, TrackField, TrackValue};
 
 #[test]
 fn a_removal_keeps_an_addition_its_author_had_not_seen() {
@@ -490,4 +490,41 @@ fn removing_a_device_wins_over_its_concurrent_rename_and_is_permanent() {
     add_device(&mut phone, 3_001, key(10), "Tablet");
     sync_both(&mut phone, &mut laptop);
     assert_eq!(laptop.snapshot().devices.len(), 1);
+}
+
+#[test]
+fn the_latest_discovery_secret_wins() {
+    // docs/operations.md, SetDiscoverySecret.
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    assert_eq!(phone.snapshot().discovery_secret, None);
+    write(
+        &mut laptop,
+        1_000,
+        OperationKind::SetDiscoverySecret {
+            secret: DiscoverySecret([1; 32]),
+        },
+    );
+    sync(&laptop, &mut phone);
+    // Concurrent rotations: the later one wins everywhere.
+    write(
+        &mut phone,
+        2_001,
+        OperationKind::SetDiscoverySecret {
+            secret: DiscoverySecret([3; 32]),
+        },
+    );
+    write(
+        &mut laptop,
+        2_000,
+        OperationKind::SetDiscoverySecret {
+            secret: DiscoverySecret([2; 32]),
+        },
+    );
+    sync_both(&mut phone, &mut laptop);
+    assert_eq!(
+        laptop.snapshot().discovery_secret,
+        Some(DiscoverySecret([3; 32]))
+    );
+    assert_eq!(phone.snapshot(), laptop.snapshot());
 }
