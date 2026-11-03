@@ -525,7 +525,10 @@ fn members_whose_addresses_all_changed_find_each_other_again() {
 
     let laptop = open(laptop_dir.path(), "Laptop");
     let phone = open(phone_dir.path(), "Phone");
-    assert_ne!((port(&laptop), port(&phone)), old_ports);
+    // Every remembered address is stale: neither can reach the other
+    // without discovery.
+    assert_ne!(port(&laptop), old_ports.0);
+    assert_ne!(port(&phone), old_ports.1);
     let laptop_view = app_view(&laptop);
     let phone_view = app_view(&phone);
 

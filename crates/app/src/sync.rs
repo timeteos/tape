@@ -25,7 +25,7 @@ use tape_network::identity::{Identity, peer_id_of};
 use tape_network::lan::{LanConfig, LanNetwork, Peers};
 use tape_replication::{LibraryId, Replicator};
 use tokio::runtime::Handle;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
 use crate::managers::ConfigStore;
@@ -75,14 +75,7 @@ impl AppNetwork {
         for known in addresses.values_mut() {
             known.truncate(MAX_ADDRESSES);
         }
-        let peers = Arc::new(AppPeers {
-            own: identity.key(),
-            members: RwLock::new(HashMap::new()),
-            joining: RwLock::new(HashMap::new()),
-            addresses: Mutex::new(addresses),
-            store,
-            runtime,
-        });
+        let peers = Arc::new(AppPeers::new(identity.key(), addresses, store, &runtime));
         let lan = match port {
             None => None,
             Some(port) => {
@@ -131,39 +124,76 @@ impl AppNetwork {
 
 pub(crate) struct AppPeers {
     own: DeviceKey,
-    members: RwLock<HashMap<PeerId, DeviceKey>>,
-    joining: RwLock<HashMap<PeerId, DeviceKey>>,
+    trust: RwLock<Trust>,
     addresses: Mutex<HashMap<PeerId, Vec<SocketAddr>>>,
-    store: ConfigStore,
-    runtime: Handle,
+    /// Address lists to store, in the order they changed (one writer, so
+    /// that an older list never overwrites a newer one).
+    persist: mpsc::UnboundedSender<(PeerId, Vec<SocketAddr>)>,
+}
+
+/// Who the network trusts.
+#[derive(Default)]
+struct Trust {
+    /// The members of the open library.
+    members: HashMap<PeerId, DeviceKey>,
+    /// The device a library is being joined from, until the library's
+    /// member list arrives.
+    inviter: Option<(PeerId, DeviceKey)>,
 }
 
 impl AppPeers {
-    /// The members of the open library.
+    fn new(
+        own: DeviceKey,
+        addresses: HashMap<PeerId, Vec<SocketAddr>>,
+        store: ConfigStore,
+        runtime: &Handle,
+    ) -> Self {
+        let (persist, mut changes) = mpsc::unbounded_channel::<(PeerId, Vec<SocketAddr>)>();
+        runtime.spawn(async move {
+            while let Some((peer, addresses)) = changes.recv().await {
+                if let Err(error) = store.set_peer_addresses(&peer, &addresses).await {
+                    eprintln!("[tape-app] cannot remember an address: {}", error.message);
+                }
+            }
+        });
+        Self {
+            own,
+            trust: RwLock::new(Trust::default()),
+            addresses: Mutex::new(addresses),
+            persist,
+        }
+    }
+
+    /// The members of the open library. The inviter is dropped once it is
+    /// one of them.
     pub(crate) fn set_members(&self, devices: &[Device]) {
-        let members = devices
+        let members: HashMap<PeerId, DeviceKey> = devices
             .iter()
             .filter(|device| device.key != self.own)
             .map(|device| (peer_id_of(&device.key), device.key))
             .collect();
-        *write(&self.members) = members;
-        let mut joining = write(&self.joining);
-        let members = read(&self.members);
-        joining.retain(|peer, _| !members.contains_key(peer));
+        let mut trust = write(&self.trust);
+        if let Some((peer, _)) = &trust.inviter
+            && members.contains_key(peer)
+        {
+            trust.inviter = None;
+        }
+        trust.members = members;
     }
 
     /// Trust the device a library is being joined from, until the library's
     /// member list arrives.
     pub(crate) fn trust_inviter(&self, key: DeviceKey, address: SocketAddr) {
         let peer = peer_id_of(&key);
-        write(&self.joining).insert(peer.clone(), key);
+        write(&self.trust).inviter = Some((peer.clone(), key));
         self.remember_address(&peer, address);
     }
 
     /// Every peer to sync with.
     pub(crate) fn sync_targets(&self) -> Vec<PeerId> {
-        let mut peers: Vec<PeerId> = read(&self.members).keys().cloned().collect();
-        peers.extend(read(&self.joining).keys().cloned());
+        let trust = read(&self.trust);
+        let mut peers: Vec<PeerId> = trust.members.keys().cloned().collect();
+        peers.extend(trust.inviter.iter().map(|(peer, _)| peer.clone()));
         peers.sort();
         peers.dedup();
         peers
@@ -172,9 +202,17 @@ impl AppPeers {
 
 impl Peers for AppPeers {
     fn trusted_key(&self, peer: &PeerId) -> Option<DeviceKey> {
-        let member = read(&self.members).get(peer).copied();
-        member
-            .or_else(|| read(&self.joining).get(peer).copied())
+        let trust = read(&self.trust);
+        let inviter = trust
+            .inviter
+            .as_ref()
+            .filter(|(inviter, _)| inviter == peer)
+            .map(|(_, key)| key);
+        trust
+            .members
+            .get(peer)
+            .or(inviter)
+            .copied()
             .filter(|key| *key != self.own)
     }
 
@@ -183,23 +221,17 @@ impl Peers for AppPeers {
     }
 
     fn remember_address(&self, peer: &PeerId, address: SocketAddr) {
-        {
-            let mut addresses = lock(&self.addresses);
-            let known = addresses.entry(peer.clone()).or_default();
-            if known.first() == Some(&address) {
-                return;
-            }
-            known.retain(|existing| *existing != address);
-            known.insert(0, address);
-            known.truncate(MAX_ADDRESSES);
+        let mut addresses = lock(&self.addresses);
+        let known = addresses.entry(peer.clone()).or_default();
+        if known.first() == Some(&address) {
+            return;
         }
-        let store = self.store.clone();
-        let peer = peer.clone();
-        self.runtime.spawn(async move {
-            if let Err(error) = store.remember_address(&peer, address).await {
-                eprintln!("[tape-app] cannot remember an address: {}", error.message);
-            }
-        });
+        known.retain(|existing| *existing != address);
+        known.insert(0, address);
+        known.truncate(MAX_ADDRESSES);
+        // Sent under the lock, so that lists are stored in the order they
+        // changed.
+        let _ = self.persist.send((peer.clone(), known.clone()));
     }
 }
 
@@ -402,4 +434,79 @@ fn read<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
 fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
     lock.write()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Rapid updates (discovery reports several addresses at once) are
+    /// stored in the order they happened, and found again after a restart.
+    #[test]
+    fn remembered_addresses_survive_a_restart_in_order() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.db");
+        let open = || runtime.block_on(ConfigStore::open(path.clone())).unwrap();
+        let own = Identity::generate().unwrap().key();
+        let peer = PeerId::from("00000000000000aa");
+        let address = |last: u8| SocketAddr::from(([192, 168, 1, last], 47474));
+
+        let store = open();
+        let peers = AppPeers::new(own, HashMap::new(), store.clone(), runtime.handle());
+        for last in [1, 2, 3, 2, 4, 5, 6, 3] {
+            peers.remember_address(&peer, address(last));
+        }
+        let expected = vec![address(3), address(6), address(5), address(4)];
+        assert_eq!(peers.addresses(&peer), expected);
+
+        // Stored by a background writer: wait for it.
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while store.peer_addresses().await.unwrap().get(&peer) != Some(&expected) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("addresses stored in order")
+        });
+        drop((peers, store));
+
+        let store = open();
+        let stored = runtime.block_on(store.peer_addresses()).unwrap();
+        let restarted = AppPeers::new(own, stored, store, runtime.handle());
+        assert_eq!(restarted.addresses(&peer), expected);
+    }
+
+    #[test]
+    fn the_inviter_is_trusted_until_it_is_a_member() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = runtime
+            .block_on(ConfigStore::open(dir.path().join("config.db")))
+            .unwrap();
+        let own = Identity::generate().unwrap().key();
+        let inviter = Identity::generate().unwrap().key();
+        let other = Identity::generate().unwrap().key();
+        let peers = AppPeers::new(own, HashMap::new(), store, runtime.handle());
+        let device = |key: DeviceKey| Device {
+            id: key.device_id(),
+            key,
+            name: "device".to_owned(),
+        };
+
+        peers.trust_inviter(inviter, SocketAddr::from(([192, 168, 1, 2], 47474)));
+        assert_eq!(peers.trusted_key(&peer_id_of(&inviter)), Some(inviter));
+        // A member list without it (not synced yet) keeps trusting it.
+        peers.set_members(&[device(own), device(other)]);
+        assert_eq!(peers.trusted_key(&peer_id_of(&inviter)), Some(inviter));
+        assert_eq!(peers.sync_targets().len(), 2);
+        // Once it is a member, it is trusted as such, and only as long.
+        peers.set_members(&[device(own), device(inviter)]);
+        peers.set_members(&[device(own)]);
+        assert_eq!(peers.trusted_key(&peer_id_of(&inviter)), None);
+        // This device never trusts itself.
+        assert_eq!(peers.trusted_key(&peer_id_of(&own)), None);
+        assert!(peers.sync_targets().is_empty());
+    }
 }

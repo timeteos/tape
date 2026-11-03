@@ -339,9 +339,9 @@ permissions.
 - `tape-network` (feature `lan`): `identity`, `lan`, `tls`, `pairing`,
   `pairing_code`; tested over localhost (`tests/lan.rs`), including
   untrusted devices, an impostor at a known address, wrong codes and the
-  attempt limit; `discovery` is tested over real mDNS on loopback and a
-  private port (`tests/discovery.rs`), including a device that kept an old
-  secret. `tape-replication/tests/lan.rs` pairs two devices and
+  attempt limit; `discovery` is tested without the network (recognition,
+  rotation, reporting a member only at a new address) and over real mDNS on
+  loopback and a private port (`tests/discovery.rs`). `tape-replication/tests/lan.rs` pairs two devices and
   replicates over the real network.
 - `tape-app` (`src/sync.rs`): the device's key in the config store, each
   library's global id, `Peers` from the members of the open library;

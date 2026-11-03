@@ -40,8 +40,9 @@ fn mdns_port(offset: u16) -> u16 {
     40_000 + (std::process::id() % 10_000) as u16 + offset
 }
 
-async fn found(discovery: &Discovery, peer: &PeerId) -> bool {
-    let mut found = discovery.found();
+/// Wait until `found` reports `peer`. The receiver must be taken before the
+/// announcements start, so that none is missed.
+async fn found(mut found: tokio::sync::broadcast::Receiver<PeerId>, peer: &PeerId) -> bool {
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             match found.recv().await {
@@ -55,6 +56,9 @@ async fn found(discovery: &Discovery, peer: &PeerId) -> bool {
     .is_ok()
 }
 
+/// Rejections (another secret, not a member, known addresses) are tested
+/// deterministically in `src/discovery.rs`; this is the real thing, end to
+/// end.
 #[tokio::test(flavor = "multi_thread")]
 async fn members_find_each_other_at_their_new_address() {
     let mdns = mdns_port(0);
@@ -65,18 +69,19 @@ async fn members_find_each_other_at_their_new_address() {
     phone.peers.trust(laptop.key, None);
 
     let secret = DiscoverySecret([3; 32]);
-    let phone_found = {
-        let laptop_discovery = &laptop.discovery;
-        let wait = found(laptop_discovery, &phone.peer);
-        laptop
-            .discovery
-            .set_library(Some(secret), vec![laptop.peer.clone(), phone.peer.clone()]);
-        phone
-            .discovery
-            .set_library(Some(secret), vec![laptop.peer.clone(), phone.peer.clone()]);
-        wait.await
-    };
-    assert!(phone_found, "the laptop did not find the phone");
+    let members = vec![laptop.peer.clone(), phone.peer.clone()];
+    let laptop_found = laptop.discovery.found();
+    let phone_found = phone.discovery.found();
+    laptop.discovery.set_library(Some(secret), members.clone());
+    phone.discovery.set_library(Some(secret), members);
+    assert!(
+        found(laptop_found, &phone.peer).await,
+        "the laptop did not find the phone"
+    );
+    assert!(
+        found(phone_found, &laptop.peer).await,
+        "the phone did not find the laptop"
+    );
     // At the port it announced, on whichever interface the announcement
     // was resolved first (loopback or the machine's network).
     let addresses = laptop.peers.addresses(&phone.peer);
@@ -85,33 +90,4 @@ async fn members_find_each_other_at_their_new_address() {
         addresses.iter().all(|address| address.port() == 47_002),
         "{addresses:?}"
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_device_with_another_secret_is_not_recognized() {
-    let mdns = mdns_port(1);
-    let laptop = device(47_003, mdns);
-    let phone = device(47_004, mdns);
-    let removed = device(47_005, mdns);
-    laptop.peers.trust(phone.key, None);
-    laptop.peers.trust(removed.key, None);
-
-    // The laptop rotated the secret when it removed a device, which kept
-    // the old one. (It is still trusted here, to show that the secret
-    // alone decides.)
-    let members = vec![
-        laptop.peer.clone(),
-        phone.peer.clone(),
-        removed.peer.clone(),
-    ];
-    let old = DiscoverySecret([1; 32]);
-    let new = DiscoverySecret([2; 32]);
-    removed.discovery.set_library(Some(old), members.clone());
-    let wait = found(&laptop.discovery, &phone.peer);
-    laptop.discovery.set_library(Some(new), members.clone());
-    phone.discovery.set_library(Some(new), members);
-    assert!(wait.await, "the laptop did not find the phone");
-    // By now the laptop has seen the removed device's announcement too.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(laptop.peers.addresses(&removed.peer).is_empty());
 }

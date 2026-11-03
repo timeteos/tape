@@ -52,10 +52,15 @@ With the `lan` feature, the real network ([ADR 0004](../../../docs/decisions/000
   wrong codes and the attempt limit, declining, no invitation, nobody
   listening. Expiry is tested in `src/pairing.rs`.
 - `src/discovery.rs`: names recognized only with the right secret and by
-  members, a fresh look each time, malformed names ignored.
+  members, a fresh look each time, malformed names ignored; the state
+  without the network: a member reported once per new address (not on
+  every sync round), announcements seen before the secret or the member
+  arrived, rotation, removals.
+- `src/pairing.rs`: the invitation state under interleaved exchanges
+  (attempts shared by concurrent guesses, one claim, a replaced, cancelled
+  or expired invitation).
 - `tests/discovery.rs` (feature `lan`, real mDNS on loopback and a private
-  port): members find each other's address; a device with an old secret is
-  not recognized.
+  port): two members find each other's address.
 
 ## Does not
 

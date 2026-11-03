@@ -132,8 +132,13 @@ impl From<mdns_sd::Error> for DiscoveryError {
 pub struct Discovery {
     daemon: ServiceDaemon,
     shared: Arc<Shared>,
+    /// The full name of this device's current announcement. Also
+    /// serializes [`Discovery::set_library`].
+    announced: Mutex<Option<String>>,
 }
 
+/// What discovery knows and decides, without the network: the listening
+/// thread feeds it announcements, the app the library. Tested on its own.
 struct Shared {
     own: PeerId,
     port: u16,
@@ -145,10 +150,8 @@ struct Shared {
 #[derive(Default)]
 struct State {
     secret: Option<DiscoverySecret>,
-    /// Who to recognize: the members, without this device.
+    /// Who to recognize: the members, without this device, sorted.
     members: Vec<PeerId>,
-    /// The full name of this device's current announcement.
-    announced: Option<String>,
     /// Announcements seen, by instance name: their addresses.
     seen: HashMap<String, Vec<SocketAddr>>,
 }
@@ -170,14 +173,7 @@ impl Discovery {
         }
         // The network listens on IPv4 only.
         daemon.disable_interface(IfKind::IPv6)?;
-        let (found, _) = broadcast::channel(64);
-        let shared = Arc::new(Shared {
-            own,
-            port,
-            peers,
-            found,
-            state: Mutex::new(State::default()),
-        });
+        let shared = Arc::new(Shared::new(own, port, peers));
         let events = daemon.browse(SERVICE_TYPE)?;
         let listener = Arc::clone(&shared);
         std::thread::Builder::new()
@@ -189,39 +185,30 @@ impl Discovery {
                 }
             })
             .map_err(|error| DiscoveryError(error.to_string()))?;
-        Ok(Self { daemon, shared })
+        Ok(Self {
+            daemon,
+            shared,
+            announced: Mutex::new(None),
+        })
     }
 
-    /// The open library: its secret and its members. Announces this device
-    /// under a fresh name when the secret changes, and recognizes the
-    /// announcements already seen.
+    /// The open library: its secret and its members. Called on every sync
+    /// round; does nothing unless one of them changed. Announces this
+    /// device under a fresh name when the secret changes.
     pub fn set_library(&self, secret: Option<DiscoverySecret>, members: Vec<PeerId>) {
-        let mut state = lock(&self.shared.state);
-        state.members = members
-            .into_iter()
-            .filter(|peer| *peer != self.shared.own)
-            .collect();
-        if state.secret != secret {
-            if let Some(previous) = state.announced.take() {
-                // Its receiver only reports when it is done; nobody waits.
-                let _ = self.daemon.unregister(&previous);
-            }
-            state.secret = secret;
-            if let Some(secret) = &secret {
-                match self.announce(secret) {
-                    Ok(fullname) => state.announced = Some(fullname),
-                    Err(error) => eprintln!("[tape-network] {error}"),
-                }
-            }
+        let mut announced = lock(&self.announced);
+        if !self.shared.set_library(secret, members) {
+            return;
         }
-        let seen: Vec<(String, Vec<SocketAddr>)> = state
-            .seen
-            .iter()
-            .map(|(name, addresses)| (name.clone(), addresses.clone()))
-            .collect();
-        drop(state);
-        for (name, addresses) in seen {
-            self.shared.recognize(&name, &addresses);
+        if let Some(previous) = announced.take() {
+            // Its receiver only reports when it is done; nobody waits.
+            let _ = self.daemon.unregister(&previous);
+        }
+        if let Some(secret) = &secret {
+            match self.announce(secret) {
+                Ok(fullname) => *announced = Some(fullname),
+                Err(error) => eprintln!("[tape-network] {error}"),
+            }
         }
     }
 
@@ -245,7 +232,7 @@ impl Discovery {
         Ok(fullname)
     }
 
-    /// Members recognized on the network, as they are found.
+    /// Members found at an address this device did not know yet.
     pub fn found(&self) -> broadcast::Receiver<PeerId> {
         self.shared.found.subscribe()
     }
@@ -258,6 +245,46 @@ impl Drop for Discovery {
 }
 
 impl Shared {
+    fn new(own: PeerId, port: u16, peers: Arc<dyn Peers>) -> Self {
+        let (found, _) = broadcast::channel(64);
+        Self {
+            own,
+            port,
+            peers,
+            found,
+            state: Mutex::new(State::default()),
+        }
+    }
+
+    /// Returns whether the secret changed (announce again). When the
+    /// secret or the members changed, recognizes the announcements already
+    /// seen: a device that just joined learns the secret at its first sync.
+    fn set_library(&self, secret: Option<DiscoverySecret>, members: Vec<PeerId>) -> bool {
+        let mut members: Vec<PeerId> = members
+            .into_iter()
+            .filter(|peer| *peer != self.own)
+            .collect();
+        members.sort();
+        members.dedup();
+        let mut state = lock(&self.state);
+        let secret_changed = state.secret != secret;
+        if !secret_changed && state.members == members {
+            return false;
+        }
+        state.secret = secret;
+        state.members = members;
+        let seen: Vec<(String, Vec<SocketAddr>)> = state
+            .seen
+            .iter()
+            .map(|(name, addresses)| (name.clone(), addresses.clone()))
+            .collect();
+        drop(state);
+        for (name, addresses) in seen {
+            self.recognize(&name, &addresses);
+        }
+        secret_changed
+    }
+
     fn handle(&self, event: &ServiceEvent) {
         match event {
             ServiceEvent::ServiceResolved(service) => {
@@ -271,27 +298,39 @@ impl Shared {
                     .filter(IpAddr::is_ipv4)
                     .map(|ip| SocketAddr::new(ip, service.port))
                     .collect();
-                if addresses.is_empty() {
-                    return;
-                }
-                {
-                    let mut state = lock(&self.state);
-                    if state.seen.len() >= MAX_SEEN && !state.seen.contains_key(name) {
-                        state.seen.clear();
-                    }
-                    state.seen.insert(name.to_owned(), addresses.clone());
-                }
-                self.recognize(name, &addresses);
+                self.resolved(name, addresses);
             }
             ServiceEvent::ServiceRemoved(_, fullname) => {
                 if let Some(name) = instance_name(fullname) {
-                    lock(&self.state).seen.remove(name);
+                    self.removed(name);
                 }
             }
             _ => {}
         }
     }
 
+    /// An announcement was resolved to these addresses.
+    fn resolved(&self, name: &str, addresses: Vec<SocketAddr>) {
+        if addresses.is_empty() {
+            return;
+        }
+        {
+            let mut state = lock(&self.state);
+            if state.seen.len() >= MAX_SEEN && !state.seen.contains_key(name) {
+                state.seen.clear();
+            }
+            state.seen.insert(name.to_owned(), addresses.clone());
+        }
+        self.recognize(name, &addresses);
+    }
+
+    fn removed(&self, name: &str) {
+        lock(&self.state).seen.remove(name);
+    }
+
+    /// If a member announced itself under `name`, remember its addresses;
+    /// report it as found if one of them is new. (Reporting known addresses
+    /// would start a sync round for nothing, every round.)
     fn recognize(&self, name: &str, addresses: &[SocketAddr]) {
         let peer = {
             let state = lock(&self.state);
@@ -303,6 +342,10 @@ impl Shared {
                 None => return,
             }
         };
+        let known = self.peers.addresses(&peer);
+        if addresses.iter().all(|address| known.contains(address)) {
+            return;
+        }
         // Remembered in reverse so that the first address ends up first.
         for address in addresses.iter().rev() {
             self.peers.remember_address(&peer, *address);
@@ -380,5 +423,138 @@ mod tests {
     fn instance_names_are_read_from_full_names() {
         assert_eq!(instance_name("abc._tape._tcp.local."), Some("abc"));
         assert_eq!(instance_name("abc._http._tcp.local."), None);
+    }
+
+    mod transitions {
+        use std::net::Ipv4Addr;
+
+        use super::*;
+        use crate::identity::Identity;
+        use crate::lan::MemoryPeers;
+
+        const SECRET: DiscoverySecret = DiscoverySecret([7; 32]);
+
+        struct Fixture {
+            shared: Shared,
+            peers: Arc<MemoryPeers>,
+            found: broadcast::Receiver<PeerId>,
+            laptop: PeerId,
+            phone: PeerId,
+        }
+
+        /// This device (the laptop) trusts the phone, at no address yet.
+        fn fixture() -> Fixture {
+            let laptop = Identity::generate().unwrap();
+            let phone = Identity::generate().unwrap();
+            let peers = Arc::new(MemoryPeers::new());
+            peers.trust(phone.key(), None);
+            let shared = Shared::new(laptop.peer_id(), 1, peers.clone());
+            let found = shared.found.subscribe();
+            Fixture {
+                shared,
+                peers,
+                found,
+                laptop: laptop.peer_id(),
+                phone: phone.peer_id(),
+            }
+        }
+
+        fn address(last: u8, port: u16) -> SocketAddr {
+            SocketAddr::from((Ipv4Addr::new(192, 168, 1, last), port))
+        }
+
+        fn found(fixture: &mut Fixture) -> Vec<PeerId> {
+            std::iter::from_fn(|| fixture.found.try_recv().ok()).collect()
+        }
+
+        impl Fixture {
+            fn members(&self) -> Vec<PeerId> {
+                vec![self.laptop.clone(), self.phone.clone()]
+            }
+
+            fn phone_name(&self, secret: &DiscoverySecret, nonce: u8) -> String {
+                beacon_name(secret, &self.phone, [nonce; NONCE_BYTES])
+            }
+        }
+
+        #[test]
+        fn a_member_is_found_once_at_each_new_address() {
+            let mut f = fixture();
+            assert!(f.shared.set_library(Some(SECRET), f.members()));
+            let name = f.phone_name(&SECRET, 1);
+            f.shared.resolved(&name, vec![address(20, 47_474)]);
+            assert_eq!(found(&mut f), [f.phone.clone()]);
+            assert_eq!(f.peers.addresses(&f.phone), [address(20, 47_474)]);
+
+            // The same announcement again (resolved again, or a sync round
+            // refreshing the library): nothing new, nothing reported.
+            f.shared.resolved(&name, vec![address(20, 47_474)]);
+            assert!(!f.shared.set_library(Some(SECRET), f.members()));
+            assert_eq!(found(&mut f), Vec::<PeerId>::new());
+
+            // It moved: reported again, the new address first.
+            f.shared.resolved(&name, vec![address(31, 47_474)]);
+            assert_eq!(found(&mut f), [f.phone.clone()]);
+            assert_eq!(
+                f.peers.addresses(&f.phone),
+                [address(31, 47_474), address(20, 47_474)]
+            );
+        }
+
+        #[test]
+        fn an_announcement_seen_before_the_secret_is_recognized_once_it_arrives() {
+            // The device that just joined hears the others before its first
+            // sync brings the secret.
+            let mut f = fixture();
+            let name = f.phone_name(&SECRET, 1);
+            f.shared.resolved(&name, vec![address(20, 47_474)]);
+            assert_eq!(found(&mut f), Vec::<PeerId>::new());
+            f.shared.set_library(Some(SECRET), f.members());
+            assert_eq!(found(&mut f), [f.phone.clone()]);
+        }
+
+        #[test]
+        fn an_announcement_seen_before_the_member_is_recognized_once_it_is_added() {
+            let mut f = fixture();
+            f.shared.set_library(Some(SECRET), vec![f.laptop.clone()]);
+            let name = f.phone_name(&SECRET, 1);
+            f.shared.resolved(&name, vec![address(20, 47_474)]);
+            assert_eq!(found(&mut f), Vec::<PeerId>::new());
+            // A new member changes nothing about the announcement.
+            assert!(!f.shared.set_library(Some(SECRET), f.members()));
+            assert_eq!(found(&mut f), [f.phone.clone()]);
+        }
+
+        #[test]
+        fn after_a_rotation_only_the_new_secret_is_recognized() {
+            let mut f = fixture();
+            let rotated = DiscoverySecret([8; 32]);
+            f.shared.set_library(Some(SECRET), f.members());
+            assert!(f.shared.set_library(Some(rotated), f.members()));
+            // The removed device still announces with the old secret.
+            f.shared
+                .resolved(&f.phone_name(&SECRET, 1), vec![address(20, 47_474)]);
+            assert_eq!(found(&mut f), Vec::<PeerId>::new());
+            assert!(f.peers.addresses(&f.phone).is_empty());
+            f.shared
+                .resolved(&f.phone_name(&rotated, 2), vec![address(21, 47_474)]);
+            assert_eq!(found(&mut f), [f.phone.clone()]);
+        }
+
+        #[test]
+        fn removed_announcements_are_forgotten_and_others_ignored() {
+            let mut f = fixture();
+            let name = f.phone_name(&SECRET, 1);
+            f.shared.resolved(&name, vec![address(20, 47_474)]);
+            f.shared.removed(&name);
+            // Its own announcement, and one without addresses.
+            let own = beacon_name(&SECRET, &f.laptop, [3; NONCE_BYTES]);
+            f.shared.resolved(&own, vec![address(5, 47_474)]);
+            f.shared.resolved(&f.phone_name(&SECRET, 4), vec![]);
+            f.shared.set_library(Some(SECRET), f.members());
+            assert_eq!(found(&mut f), Vec::<PeerId>::new());
+            assert!(f.peers.addresses(&f.phone).is_empty());
+            assert!(f.peers.addresses(&f.laptop).is_empty());
+        }
     }
 }
