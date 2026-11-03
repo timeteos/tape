@@ -249,7 +249,7 @@ fn tag(dir: &Path, port: u16, name: &str) -> Result<(), String> {
     let tagged_at = now_ms();
     let info = wait(
         view.views.library_info.updates.clone(),
-        Duration::from_secs(180),
+        Duration::from_secs(600),
         "the other device to sync",
         |info| {
             info.devices.iter().any(|device| {

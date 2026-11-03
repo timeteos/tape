@@ -346,6 +346,7 @@ impl Shared {
         if addresses.iter().all(|address| known.contains(address)) {
             return;
         }
+        eprintln!("[tape-network] discovery found {peer} at {addresses:?}");
         // Remembered in reverse so that the first address ends up first.
         for address in addresses.iter().rev() {
             self.peers.remember_address(&peer, *address);
