@@ -1,14 +1,15 @@
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use libsql::params;
-use tape_core::{BlobId, TrackId};
+use tape_core::{BlobId, TrackFilter, TrackId, TrackQuery};
 use tape_playback::{
     PlaybackCatalog, PlaybackError, PlaybackErrorKind, ResolvedPlaybackSource, ResolvedTrack,
 };
 
 use crate::CatalogError;
 use crate::catalog::Catalog;
-use crate::types::{BlobCacheEntry, BlobCacheStatus};
+use crate::types::{BlobCacheEntry, BlobCacheStatus, FileRole, MissingFile};
 use crate::util::now_ms;
 
 impl Catalog {
@@ -133,6 +134,62 @@ impl Catalog {
         tx.commit().await?;
         eprintln!("[tape-catalog] blob cache batch committed");
         Ok(())
+    }
+
+    /// The files of the tracks matching `filter` that this device does
+    /// not have (not recorded, or recorded but gone from the disk): their
+    /// audio, then their covers, each once, in the tracks' order.
+    pub async fn missing_files(
+        &self,
+        filter: TrackFilter,
+    ) -> Result<Vec<MissingFile>, CatalogError> {
+        let query = crate::query_sql::tracks_query(TrackQuery {
+            filter,
+            ..TrackQuery::new()
+        })?;
+        let connection = &self.inner.connection;
+        let mut rows = connection
+            .query(&query.sql, libsql::params_from_iter(query.params))
+            .await?;
+        let mut audio = Vec::new();
+        let mut covers = Vec::new();
+        while let Some(row) = rows.next().await? {
+            audio.push(MissingFile {
+                blob_id: BlobId(row.get(1)?),
+                role: FileRole::Audio,
+                size_bytes: row.get::<i64>(2)? as u64,
+            });
+            if let (Some(blob), Some(size)) =
+                (row.get::<Option<String>>(13)?, row.get::<Option<i64>>(14)?)
+            {
+                covers.push(MissingFile {
+                    blob_id: BlobId(blob),
+                    role: FileRole::Cover,
+                    size_bytes: size as u64,
+                });
+            }
+        }
+        drop(rows);
+
+        let mut here = HashSet::new();
+        let mut rows = connection
+            .query(
+                "SELECT blob_id, local_path FROM blob_cache WHERE status = 'present'",
+                (),
+            )
+            .await?;
+        while let Some(row) = rows.next().await? {
+            let path: Option<String> = row.get(1)?;
+            if path.is_some_and(|path| Path::new(&path).exists()) {
+                here.insert(row.get::<String>(0)?);
+            }
+        }
+        let mut seen = HashSet::new();
+        Ok(audio
+            .into_iter()
+            .chain(covers)
+            .filter(|file| !here.contains(&file.blob_id.0) && seen.insert(file.blob_id.clone()))
+            .collect())
     }
 
     pub async fn local_storage_bytes(&self) -> Result<u64, CatalogError> {

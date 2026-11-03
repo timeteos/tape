@@ -110,3 +110,18 @@ pub struct BlobCacheEntry {
     pub local_path: Option<PathBuf>,
     pub size_bytes: Option<u64>,
 }
+
+/// What a file is to a track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FileRole {
+    Audio,
+    Cover,
+}
+
+/// A file of the library this device does not have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingFile {
+    pub blob_id: BlobId,
+    pub role: FileRole,
+    pub size_bytes: u64,
+}
