@@ -106,3 +106,44 @@ async fn two_devices_pair_then_replicate() {
     assert_eq!(laptop.log.current_clock(), phone.log.current_clock());
     assert_eq!(laptop.log.operations().len(), phone.log.operations().len());
 }
+
+/// A peer that accepts the connection and then says nothing: the sync is
+/// dropped by the caller's timeout, and shown as interrupted, not running.
+#[tokio::test]
+async fn a_sync_dropped_before_the_end_is_reported_interrupted() {
+    let laptop = Device::start().await;
+    let silent = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let key = Identity::generate().unwrap().key();
+    laptop.peers.trust(key, Some(silent.local_addr().unwrap()));
+    let peer = tape_network::identity::peer_id_of(&key);
+
+    let mut activity = laptop.replicator.activity();
+    let sync = laptop.replicator.sync_with(&peer);
+    let timed_out = tokio::time::timeout(Duration::from_millis(300), async {
+        tokio::join!(sync, async {
+            // Running while it waits for the peer.
+            let running = activity
+                .wait_for(|activity| activity.get(&peer).is_some_and(|p| p.running.is_some()))
+                .await;
+            assert!(running.is_ok());
+        })
+    })
+    .await;
+    assert!(timed_out.is_err(), "the silent peer answered");
+
+    let state = laptop
+        .replicator
+        .activity()
+        .borrow()
+        .get(&peer)
+        .cloned()
+        .unwrap();
+    assert_eq!(state.running, None);
+    assert_eq!(
+        state.last.unwrap().result,
+        Err(tape_replication::ReplicationError::Interrupted)
+    );
+    drop(silent);
+}

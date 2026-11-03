@@ -49,5 +49,6 @@ pub use causal::{Selection, select_ready};
 pub use messages::{LibraryId, PROTOCOL, RemoteError, Request, Response};
 pub use oplog::{LogError, MemoryLog, OpLog, Page};
 pub use replicator::{
-    MAX_PAGE, ReplicationError, Replicator, ReplicatorConfig, SyncEvent, SyncReport, WallClock,
+    Activity, MAX_PAGE, Outcome, PeerActivity, Progress, ReplicationError, Replicator,
+    ReplicatorConfig, SyncEvent, SyncReport, WallClock,
 };

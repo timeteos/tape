@@ -452,6 +452,17 @@ fn a_device_joins_with_the_code_and_edits_flow_both_ways() {
         Some("Phone joined the library")
     );
     assert_eq!(laptop_info.invitation_code, None);
+    // Each shows the other as synced.
+    for view in [&laptop_view, &phone_view] {
+        wait_for(view.views.library_info.updates.clone(), |info| {
+            info.devices
+                .iter()
+                .filter(|d| !d.this_device)
+                .all(|device| {
+                    device.sync.last_synced_at_ms.is_some() && device.sync.problem.is_none()
+                })
+        });
+    }
 
     // An edit on the phone reaches the laptop without anyone asking.
     phone_view

@@ -10,7 +10,8 @@
 //! - [`start_library_sync`]: one per open library. Serves the replication
 //!   protocol and syncs with every member: at once, then every
 //!   [`SYNC_INTERVAL`], shortly after each local change, and when discovery
-//!   finds a member. When operations arrive, the views are refreshed.
+//!   finds a member. When operations arrive, the views are refreshed; the
+//!   replicator's activity is shown per device ([`device_sync`]).
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -19,18 +20,22 @@ use std::time::Duration;
 
 use tape_catalog::{CatalogOperationEvent, Device};
 use tape_core::ops::{DeviceKey, DiscoverySecret};
+use tape_network::NetworkError;
 use tape_network::PeerId;
 use tape_network::discovery::{Discovery, DiscoveryConfig};
 use tape_network::identity::{Identity, peer_id_of};
 use tape_network::lan::{LanConfig, LanNetwork, Peers};
-use tape_replication::{LibraryId, Replicator};
+use tape_replication::{Activity, LibraryId, RemoteError, ReplicationError, Replicator};
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
 use crate::managers::ConfigStore;
 use crate::modes::app::AppState;
-use crate::{AppCommand, CatalogLog, CommandSender, DeviceViewModel, Library};
+use crate::{
+    AppCommand, CatalogLog, CommandSender, DeviceSyncViewModel, DeviceViewModel, Library,
+    SyncProblem, SyncProgressViewModel,
+};
 
 pub(crate) const SYNC_INTERVAL: Duration = Duration::from_secs(30);
 /// Wait this long after a local change before syncing, so that a burst of
@@ -262,6 +267,15 @@ pub(crate) fn start_library_sync(
         lan,
     ));
     let server = AbortOnDrop(replicator.start_server());
+    let mut activity = replicator.activity();
+    let shown = state.clone();
+    state.spawn_session_task(runtime, async move {
+        let mut last_synced = HashMap::new();
+        while activity.changed().await.is_ok() {
+            let current = activity.borrow_and_update().clone();
+            shown.publish_sync(device_sync(&current, &mut last_synced));
+        }
+    });
     let state_for_task = state.clone();
     let network = Arc::clone(network);
     state.spawn_session_task(runtime, async move {
@@ -317,7 +331,6 @@ async fn sync_round(
     replicator: &Replicator<CatalogLog, LanNetwork>,
 ) {
     refresh_members(state, library, network).await;
-    let mut synced = Vec::new();
     for peer in network.peers.sync_targets() {
         let result = tokio::time::timeout(SYNC_TIMEOUT, replicator.sync_with(&peer)).await;
         match result {
@@ -329,12 +342,61 @@ async fn sync_round(
                         report.pulled, report.pushed
                     );
                 }
-                synced.push(peer);
             }
             Ok(Err(error)) => eprintln!("[tape-app] sync with {peer} failed: {error}"),
         }
     }
-    state.publish_reachable(synced);
+}
+
+/// The replicator's activity as each device's sync status, by device id.
+/// `last_synced` remembers the last success of each peer, since the
+/// activity only keeps the last outcome.
+fn device_sync(
+    activity: &Activity,
+    last_synced: &mut HashMap<PeerId, u64>,
+) -> HashMap<String, DeviceSyncViewModel> {
+    activity
+        .iter()
+        .map(|(peer, peer_activity)| {
+            let mut problem = None;
+            if let Some(outcome) = &peer_activity.last {
+                match &outcome.result {
+                    Ok(report) => {
+                        last_synced.insert(peer.clone(), outcome.at.0);
+                        if !report.held.is_empty() || !report.held_by_peer.is_empty() {
+                            problem = Some(SyncProblem::ClockAhead);
+                        }
+                    }
+                    Err(error) => problem = Some(sync_problem(error)),
+                }
+            }
+            let progress = peer_activity.running.map(|progress| SyncProgressViewModel {
+                received: progress.received,
+                to_receive: progress.to_receive,
+                sent: progress.sent,
+                to_send: progress.to_send,
+            });
+            let status = DeviceSyncViewModel {
+                progress,
+                last_synced_at_ms: last_synced.get(peer).copied(),
+                problem,
+            };
+            (peer.0.clone(), status)
+        })
+        .collect()
+}
+
+fn sync_problem(error: &ReplicationError) -> SyncProblem {
+    match error {
+        ReplicationError::Network(NetworkError::Unreachable(_) | NetworkError::Timeout(_)) => {
+            SyncProblem::Unreachable
+        }
+        // It runs, but serves no library or another one.
+        ReplicationError::Network(NetworkError::NoHandler { .. })
+        | ReplicationError::Remote(RemoteError::WrongLibrary { .. }) => SyncProblem::LibraryNotOpen,
+        ReplicationError::Interrupted => SyncProblem::Interrupted,
+        error => SyncProblem::Failed(error.to_string()),
+    }
 }
 
 /// Operations appended to the catalog since the last look.
@@ -412,7 +474,7 @@ pub(crate) async fn refresh_members(state: &AppState, library: &Library, network
                     id: device.id.to_string(),
                     name: device.name,
                     this_device: device.key == own,
-                    reachable: false,
+                    sync: DeviceSyncViewModel::default(),
                 })
                 .collect();
             state.publish_devices(views);
@@ -508,5 +570,111 @@ mod tests {
         // This device never trusts itself.
         assert_eq!(peers.trusted_key(&peer_id_of(&own)), None);
         assert!(peers.sync_targets().is_empty());
+    }
+
+    #[test]
+    fn activity_becomes_each_device_sync_status() {
+        use tape_core::ops::{Clock, DeviceId, Timestamp};
+        use tape_replication::{Outcome, PeerActivity, Progress, SyncReport};
+
+        let phone = PeerId::from("00000000000000aa");
+        let tablet = PeerId::from("00000000000000bb");
+        let ok = |at: u64, report: SyncReport| Outcome {
+            at: Timestamp(at),
+            result: Ok(report),
+        };
+        let failed = |at: u64, error: ReplicationError| Outcome {
+            at: Timestamp(at),
+            result: Err(error),
+        };
+        let mut last_synced = HashMap::new();
+
+        // The phone synced; the tablet is being synced.
+        let progress = Progress {
+            received: 3,
+            to_receive: 10,
+            sent: 0,
+            to_send: 0,
+        };
+        let activity: Activity = [
+            (
+                phone.clone(),
+                PeerActivity {
+                    running: None,
+                    last: Some(ok(1_000, SyncReport::default())),
+                },
+            ),
+            (
+                tablet.clone(),
+                PeerActivity {
+                    running: Some(progress),
+                    last: None,
+                },
+            ),
+        ]
+        .into();
+        let shown = device_sync(&activity, &mut last_synced);
+        assert_eq!(
+            shown[&phone.0],
+            DeviceSyncViewModel {
+                progress: None,
+                last_synced_at_ms: Some(1_000),
+                problem: None,
+            }
+        );
+        assert_eq!(shown[&tablet.0].progress.unwrap().received, 3);
+        assert_eq!(shown[&tablet.0].last_synced_at_ms, None);
+
+        // The phone left the network: unreachable, but its last sync is
+        // still known. The tablet's clock is a week ahead.
+        let mut held = Clock::new();
+        held.set(DeviceId(0xbb), 4);
+        let activity: Activity = [
+            (
+                phone.clone(),
+                PeerActivity {
+                    running: None,
+                    last: Some(failed(
+                        2_000,
+                        ReplicationError::Network(NetworkError::Unreachable(phone.clone())),
+                    )),
+                },
+            ),
+            (
+                tablet.clone(),
+                PeerActivity {
+                    running: None,
+                    last: Some(ok(
+                        2_000,
+                        SyncReport {
+                            held,
+                            ..SyncReport::default()
+                        },
+                    )),
+                },
+            ),
+        ]
+        .into();
+        let shown = device_sync(&activity, &mut last_synced);
+        assert_eq!(shown[&phone.0].problem, Some(SyncProblem::Unreachable));
+        assert_eq!(shown[&phone.0].last_synced_at_ms, Some(1_000));
+        assert_eq!(shown[&tablet.0].problem, Some(SyncProblem::ClockAhead));
+        assert_eq!(shown[&tablet.0].last_synced_at_ms, Some(2_000));
+
+        for (error, problem) in [
+            (ReplicationError::Interrupted, SyncProblem::Interrupted),
+            (
+                ReplicationError::Remote(RemoteError::WrongLibrary {
+                    served: LibraryId::from("other"),
+                }),
+                SyncProblem::LibraryNotOpen,
+            ),
+            (
+                ReplicationError::Protocol("bad".into()),
+                SyncProblem::Failed("protocol violation: bad".into()),
+            ),
+        ] {
+            assert_eq!(sync_problem(&error), problem);
+        }
     }
 }

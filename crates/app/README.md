@@ -145,4 +145,9 @@ The current public surface centers on:
 - `AppCommand::InviteDevice` shows a pairing code in `LibraryInfoViewModel`
   and makes the device that uses it a member; `SetupCommand::JoinLibrary`
   creates the library from a code and syncs it; `AppCommand::RemoveDevice`
-  removes a member for good.
+  removes a member for good;
+- each member in `LibraryInfoViewModel::devices` carries its sync status
+  (`DeviceSyncViewModel`): the running sync's progress, the last success,
+  and the last problem (unreachable, interrupted, library not open there,
+  a clock ahead, or an error), updated page by page from the replicator's
+  `activity()`.

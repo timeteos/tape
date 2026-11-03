@@ -38,6 +38,10 @@ catalog's job (ADR 0001).
     each side held back.
   - `sync_all()` returns a stream of `SyncEvent` (`Started` / `Finished` /
     `Failed`) for every reachable peer.
+  - `activity()`: a `watch` of each peer's sync, for whoever shows it:
+    running with its progress (operations received / to receive, sent /
+    to send, the totals known from the clocks at the start), and the
+    outcome of the last one (`Interrupted` if the sync was dropped).
   - `start_server()` answers peers.
   - `handle(request)` is the server side without any network.
 - `OpLog`: `clock`, `missing_from(known, limit)`, `append(ops)`. `MemoryLog`

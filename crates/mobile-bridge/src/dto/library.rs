@@ -202,7 +202,54 @@ pub struct DeviceDto {
     pub id: String,
     pub name: String,
     pub this_device: bool,
-    pub reachable: bool,
+    pub sync: DeviceSyncDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceSyncDto {
+    /// A sync is running: operations received / to receive, sent / to
+    /// send.
+    pub progress: Option<SyncProgressDto>,
+    pub last_synced_at_ms: Option<u64>,
+    /// `unreachable`, `interrupted`, `libraryNotOpen`, `clockAhead` or
+    /// `failed` (then `message` says why).
+    pub problem: Option<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncProgressDto {
+    pub received: u64,
+    pub to_receive: u64,
+    pub sent: u64,
+    pub to_send: u64,
+}
+
+impl From<tape_app::DeviceSyncViewModel> for DeviceSyncDto {
+    fn from(sync: tape_app::DeviceSyncViewModel) -> Self {
+        use tape_app::SyncProblem;
+        let (problem, message) = match sync.problem {
+            None => (None, None),
+            Some(SyncProblem::Unreachable) => (Some("unreachable"), None),
+            Some(SyncProblem::Interrupted) => (Some("interrupted"), None),
+            Some(SyncProblem::LibraryNotOpen) => (Some("libraryNotOpen"), None),
+            Some(SyncProblem::ClockAhead) => (Some("clockAhead"), None),
+            Some(SyncProblem::Failed(message)) => (Some("failed"), Some(message)),
+        };
+        Self {
+            progress: sync.progress.map(|progress| SyncProgressDto {
+                received: progress.received,
+                to_receive: progress.to_receive,
+                sent: progress.sent,
+                to_send: progress.to_send,
+            }),
+            last_synced_at_ms: sync.last_synced_at_ms,
+            problem: problem.map(str::to_owned),
+            message,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -531,7 +578,7 @@ impl TryFrom<LibraryInfoViewModel> for LibraryInfoDto {
                     id: device.id,
                     name: device.name,
                     this_device: device.this_device,
-                    reachable: device.reachable,
+                    sync: device.sync.into(),
                 })
                 .collect(),
             invitation_code: value.invitation_code,

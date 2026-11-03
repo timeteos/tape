@@ -2,10 +2,11 @@ use crate::modes::catalog_state::CatalogState;
 use crate::runtime::{RuntimeNode, SessionTasks};
 use crate::sync::AppNetwork;
 use crate::{
-    AppCommand, CatalogViewModel, CommandSender, CommandView, DeviceViewModel, Library,
-    LibraryInfoViewModel, PlayerViewModel, SearchBarViewModel, StatusViewModel, TagsViewModel,
-    TracklistViewModel, ViewNode,
+    AppCommand, CatalogViewModel, CommandSender, CommandView, DeviceSyncViewModel, DeviceViewModel,
+    Library, LibraryInfoViewModel, PlayerViewModel, SearchBarViewModel, StatusViewModel,
+    TagsViewModel, TracklistViewModel, ViewNode,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -156,28 +157,29 @@ impl AppState {
 
     pub(crate) fn publish_devices(&self, devices: Vec<DeviceViewModel>) {
         self.library_info.update(|info| {
-            // Keep what is known of reachability.
-            let reachable: Vec<String> = info
+            // Keep what is known of syncing with each.
+            let mut known: HashMap<String, DeviceSyncViewModel> = info
                 .devices
-                .iter()
-                .filter(|device| device.reachable)
-                .map(|device| device.id.clone())
+                .drain(..)
+                .map(|device| (device.id, device.sync))
                 .collect();
             info.devices = devices
                 .into_iter()
                 .map(|mut device| {
-                    device.reachable = reachable.contains(&device.id);
+                    device.sync = known.remove(&device.id).unwrap_or_default();
                     device
                 })
                 .collect();
         });
     }
 
-    /// The peers the last round synced with; the others are unreachable.
-    pub(crate) fn publish_reachable(&self, peers: Vec<tape_network::PeerId>) {
+    /// Where syncing stands with each device, by device id.
+    pub(crate) fn publish_sync(&self, mut sync: HashMap<String, DeviceSyncViewModel>) {
         self.library_info.update(|info| {
             for device in &mut info.devices {
-                device.reachable = peers.iter().any(|peer| peer.0 == device.id);
+                if let Some(status) = sync.remove(&device.id) {
+                    device.sync = status;
+                }
             }
         });
     }

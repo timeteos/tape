@@ -1,12 +1,13 @@
 //! Both sides of the protocol, over any [`Network`] and any [`OpLog`].
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tape_core::ops::{Clock, Timestamp};
 use tape_network::{Network, NetworkError, PeerId};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::causal::select_ready;
@@ -43,6 +44,37 @@ pub struct SyncReport {
     pub held_by_peer: Clock,
 }
 
+/// What is happening with each peer, for whoever shows it
+/// ([`Replicator::activity`]).
+pub type Activity = BTreeMap<PeerId, PeerActivity>;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PeerActivity {
+    /// A sync with this peer is running.
+    pub running: Option<Progress>,
+    /// How the last sync with this peer ended.
+    pub last: Option<Outcome>,
+}
+
+/// A running sync. The totals are known from the start (the difference of
+/// the two clocks); held-back operations and concurrent writes can make the
+/// counts end a little short of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub received: u64,
+    pub to_receive: u64,
+    pub sent: u64,
+    /// Known once pulling is done.
+    pub to_send: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    /// When it ended, by this device's clock.
+    pub at: Timestamp,
+    pub result: Result<SyncReport, ReplicationError>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncEvent {
     Started {
@@ -66,6 +98,8 @@ pub enum ReplicationError {
     Remote(RemoteError),
     /// The peer broke the protocol (bad message, operations out of order).
     Protocol(String),
+    /// The sync was dropped before the end (a timeout, the library closed).
+    Interrupted,
 }
 
 impl fmt::Display for ReplicationError {
@@ -75,6 +109,7 @@ impl fmt::Display for ReplicationError {
             Self::Log(error) => write!(f, "local log: {error}"),
             Self::Remote(error) => write!(f, "peer: {error}"),
             Self::Protocol(message) => write!(f, "protocol violation: {message}"),
+            Self::Interrupted => f.write_str("interrupted"),
         }
     }
 }
@@ -110,6 +145,7 @@ pub struct Replicator<L, N> {
     network: Arc<N>,
     config: ReplicatorConfig,
     wall_clock: WallClock,
+    activity: watch::Sender<Activity>,
 }
 
 impl<L: OpLog, N: Network> Replicator<L, N> {
@@ -120,6 +156,7 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
             network,
             config: ReplicatorConfig::default(),
             wall_clock: Arc::new(system_clock),
+            activity: watch::Sender::new(Activity::new()),
         }
     }
 
@@ -137,6 +174,12 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
 
     pub fn log(&self) -> &Arc<L> {
         &self.log
+    }
+
+    /// Each peer's sync: running (with its progress) and how the last one
+    /// ended. Changes at every page.
+    pub fn activity(&self) -> watch::Receiver<Activity> {
+        self.activity.subscribe()
     }
 
     /// Serve peers' requests until the network drops the listener. The
@@ -214,6 +257,17 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
     /// Safe to retry after any error, and safe to run concurrently with other
     /// syncs: every step is idempotent.
     pub async fn sync_with(&self, peer: &PeerId) -> Result<SyncReport, ReplicationError> {
+        let mut running = Running::start(self, peer);
+        let result = self.exchange(peer, &mut running).await;
+        running.finish(result.clone());
+        result
+    }
+
+    async fn exchange(
+        &self,
+        peer: &PeerId,
+        running: &mut Running<'_>,
+    ) -> Result<SyncReport, ReplicationError> {
         let mut report = SyncReport::default();
         let library = self.library.clone();
         let limit = self.config.page_size.max(1);
@@ -231,6 +285,8 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
         else {
             return Err(unexpected("Hello"));
         };
+        let ours = self.log.clock().await?;
+        running.update(|progress| progress.to_receive = missing(&ours, &peer_clock));
 
         loop {
             let applied = self.log.clock().await?;
@@ -261,6 +317,7 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
             }
             report.pulled += selection.ready.len();
             self.log.append(selection.ready).await?;
+            running.update(|progress| progress.received = report.pulled as u64);
             if !more {
                 break;
             }
@@ -271,6 +328,8 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
             }
         }
 
+        let ours = self.log.clock().await?;
+        running.update(|progress| progress.to_send = missing(&peer_clock, &ours));
         loop {
             let page = self.log.missing_from(&peer_clock, limit as usize).await?;
             if page.operations.is_empty() {
@@ -305,6 +364,7 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
                 ));
             }
             report.pushed += sent;
+            running.update(|progress| progress.sent = report.pushed as u64);
             if !page.more {
                 break;
             }
@@ -343,6 +403,70 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
         {
             Response::Error(error) => Err(ReplicationError::Remote(error)),
             response => Ok(response),
+        }
+    }
+}
+
+/// Operations in `theirs` that `ours` lacks.
+fn missing(ours: &Clock, theirs: &Clock) -> u64 {
+    theirs
+        .iter()
+        .map(|(device, sequence)| u64::from(sequence.saturating_sub(ours.get(device))))
+        .sum()
+}
+
+/// A sync in [`Replicator::activity`]: running from its start, then its
+/// outcome; [`ReplicationError::Interrupted`] if it is dropped before the
+/// end.
+struct Running<'a> {
+    activity: &'a watch::Sender<Activity>,
+    wall_clock: &'a WallClock,
+    peer: PeerId,
+    finished: bool,
+}
+
+impl<'a> Running<'a> {
+    fn start<L, N>(replicator: &'a Replicator<L, N>, peer: &PeerId) -> Self {
+        replicator.activity.send_modify(|activity| {
+            activity.entry(peer.clone()).or_default().running = Some(Progress::default());
+        });
+        Self {
+            activity: &replicator.activity,
+            wall_clock: &replicator.wall_clock,
+            peer: peer.clone(),
+            finished: false,
+        }
+    }
+
+    fn update(&mut self, change: impl FnOnce(&mut Progress)) {
+        self.activity.send_modify(|activity| {
+            if let Some(progress) = activity
+                .get_mut(&self.peer)
+                .and_then(|peer| peer.running.as_mut())
+            {
+                change(progress);
+            }
+        });
+    }
+
+    fn finish(&mut self, result: Result<SyncReport, ReplicationError>) {
+        self.finished = true;
+        let outcome = Outcome {
+            at: (self.wall_clock)(),
+            result,
+        };
+        self.activity.send_modify(|activity| {
+            let peer = activity.entry(self.peer.clone()).or_default();
+            peer.running = None;
+            peer.last = Some(outcome);
+        });
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.finish(Err(ReplicationError::Interrupted));
         }
     }
 }

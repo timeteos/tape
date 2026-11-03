@@ -248,6 +248,45 @@ pub struct DeviceViewModel {
     pub id: String,
     pub name: String,
     pub this_device: bool,
-    /// The last sync with it succeeded.
-    pub reachable: bool,
+    /// Syncing with it; nothing for this device.
+    pub sync: DeviceSyncViewModel,
+}
+
+/// Where syncing with a device stands. Updated page by page while a sync
+/// runs.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DeviceSyncViewModel {
+    /// A sync is running.
+    pub progress: Option<SyncProgressViewModel>,
+    /// When the last successful sync ended, in ms since the Unix epoch.
+    pub last_synced_at_ms: Option<u64>,
+    /// What went wrong with the last attempt, or what it found wrong.
+    pub problem: Option<SyncProblem>,
+}
+
+/// Operations exchanged so far in a running sync, and how many there are
+/// to exchange. `to_send` is known once receiving is done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SyncProgressViewModel {
+    pub received: u64,
+    pub to_receive: u64,
+    pub sent: u64,
+    pub to_send: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncProblem {
+    /// Not found at any known address (off, asleep, on another network).
+    Unreachable,
+    /// The sync took too long and was stopped.
+    Interrupted,
+    /// The device runs but does not have this library open (syncing only
+    /// happens for the open library).
+    LibraryNotOpen,
+    /// Some operations were held back because a clock is more than a day
+    /// ahead, this device's or another's (docs/operations.md): the user
+    /// should check the date of their devices.
+    ClockAhead,
+    /// Anything else, as a message.
+    Failed(String),
 }

@@ -148,11 +148,9 @@ impl TapeRoot {
         ];
         for device in &info.devices {
             let status = if device.this_device {
-                "this device"
-            } else if device.reachable {
-                "connected"
+                "this device".to_owned()
             } else {
-                "not reachable"
+                sync_status(&device.sync)
             };
             let mut row = div()
                 .id(gpui::SharedString::from(format!("device-{}", device.id)))
@@ -254,5 +252,28 @@ impl TapeRoot {
             )
             .child(div().flex_1().text_color(t.text_primary).child(value))
             .into_any_element()
+    }
+}
+
+/// One line about syncing with a device.
+fn sync_status(sync: &tape_app::DeviceSyncViewModel) -> String {
+    use tape_app::SyncProblem;
+    if let Some(progress) = sync.progress {
+        return if progress.to_send > 0 {
+            format!("sending {}/{}", progress.sent, progress.to_send)
+        } else if progress.to_receive > 0 {
+            format!("receiving {}/{}", progress.received, progress.to_receive)
+        } else {
+            "syncing".to_owned()
+        };
+    }
+    match &sync.problem {
+        Some(SyncProblem::Unreachable) => "not reachable".to_owned(),
+        Some(SyncProblem::Interrupted) => "sync interrupted".to_owned(),
+        Some(SyncProblem::LibraryNotOpen) => "library not open there".to_owned(),
+        Some(SyncProblem::ClockAhead) => "a clock is ahead: check the dates".to_owned(),
+        Some(SyncProblem::Failed(message)) => format!("sync failed: {message}"),
+        None if sync.last_synced_at_ms.is_some() => "up to date".to_owned(),
+        None => "not synced yet".to_owned(),
     }
 }
