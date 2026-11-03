@@ -48,11 +48,11 @@ crates/
   net/
     network/            tape-network       transport traits + simulated network
     replication/        tape-replication   operation-log sync protocol
+    transfer/           tape-transfer      downloading files from other devices (0005)
 ```
 
 Target crates not created yet: `data/libraries` (the registry of the
 libraries on this device, today in `tape-app`'s config store),
-`net/transfer` (blobs and database files, both client and server side),
 `data/storage`
 (blob id to file, shared by all libraries of a device, see
 [0003](0003-device-storage.md)), and `testkit` if simulation helpers end up

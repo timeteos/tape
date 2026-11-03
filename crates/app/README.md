@@ -151,3 +151,17 @@ The current public surface centers on:
   and the last problem (unreachable, interrupted, library not open there,
   a clock ahead, or an error), updated page by page from the replicator's
   `activity()`.
+
+## Downloading files
+
+`src/downloads.rs`, see [ADR 0005](../../docs/decisions/0005-downloads.md):
+
+- `AppCommand::Download(DownloadScope)` (a track, an album, a tag or the
+  library) queues the audio and cover files this device lacks;
+  `CancelDownloads` drops what is waiting; progress is in
+  `LibraryInfoViewModel::downloads`;
+- `AppFiles` tells the network which files this device sends, `AppStore`
+  stores downloads next to the app's files and records them in
+  `blob_cache`, `MemberSources` asks the members of the open library;
+- the desktop fetcher is chosen in `start_downloads` only: mobile will pass
+  its own there.
