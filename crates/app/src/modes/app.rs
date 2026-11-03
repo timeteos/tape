@@ -40,6 +40,9 @@ pub(crate) struct AppState {
     library_info: RuntimeNode<LibraryInfoViewModel>,
     session_tasks: Arc<SessionTasks>,
     pub(crate) network: Arc<AppNetwork>,
+    /// Downloads from other devices; set when syncing starts (absent
+    /// without a network).
+    pub(crate) downloads: Arc<std::sync::OnceLock<Arc<tape_transfer::Downloads>>>,
     /// Set while a ticker-issued `RefreshPlayback` is queued, so a busy
     /// controller doesn't accumulate a backlog of identical refreshes.
     playback_refresh_pending: Arc<AtomicBool>,
@@ -77,6 +80,7 @@ impl AppState {
             library_info: RuntimeNode::named("app.library_info", library_info),
             session_tasks: Arc::new(SessionTasks::default()),
             network,
+            downloads: Arc::new(std::sync::OnceLock::new()),
             playback_refresh_pending: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -182,6 +186,10 @@ impl AppState {
                 }
             }
         });
+    }
+
+    pub(crate) fn publish_downloads(&self, update: impl FnOnce(&mut crate::DownloadsViewModel)) {
+        self.library_info.update(|info| update(&mut info.downloads));
     }
 
     pub(crate) fn publish_invitation(&self, code: Option<String>, message: Option<String>) {

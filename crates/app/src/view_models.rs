@@ -240,6 +240,26 @@ pub struct LibraryInfoViewModel {
     pub invitation_code: Option<String>,
     /// The latest news about devices ("Phone joined the library").
     pub devices_message: Option<String>,
+    /// Files being downloaded from other devices.
+    pub downloads: DownloadsViewModel,
+}
+
+/// The current batch of downloads: "12 of 40 files". Counts files of the
+/// batch (audio and covers); a new batch starts when files are requested
+/// while nothing is downloading.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DownloadsViewModel {
+    pub waiting: usize,
+    pub running: usize,
+    /// Downloaded, or already here.
+    pub done: usize,
+    pub failed: usize,
+    pub bytes_total: u64,
+    pub bytes_done: u64,
+    /// Why the latest failed files failed, the most recent last.
+    pub failures: Vec<String>,
+    /// About the last request ("Nothing to download").
+    pub message: Option<String>,
 }
 
 /// A member of the library.

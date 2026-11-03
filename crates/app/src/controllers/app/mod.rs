@@ -42,5 +42,8 @@ pub(crate) async fn handle(state: AppState, command: AppCommand) -> Result<(), A
         AppCommand::InviteDevice => devices::invite(&state).await,
         AppCommand::CancelInvitation => devices::cancel_invitation(&state),
         AppCommand::RemoveDevice { device_id } => devices::remove(&state, &device_id).await,
+
+        AppCommand::Download(scope) => crate::downloads::download(&state, scope).await,
+        AppCommand::CancelDownloads => crate::downloads::cancel(&state),
     }
 }

@@ -561,3 +561,90 @@ fn members_whose_addresses_all_changed_find_each_other_again() {
         Some(port(&phone))
     );
 }
+
+/// The laptop imported two tracks; the phone joins, sees them, cannot play
+/// them, downloads the library, and then has the very same files.
+#[test]
+fn a_joined_device_downloads_the_library_on_demand() {
+    let Some(album) = testdata("simple_track") else {
+        eprintln!("skipped: testdata/simple_track is not present");
+        return;
+    };
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let laptop = open_networked(laptop_dir.path(), "Laptop");
+    let phone = open_networked(phone_dir.path(), "Phone");
+    let (laptop_view, phone_view) = create_and_join(&laptop, &phone);
+
+    laptop_view
+        .commands
+        .dispatch(crate::AppCommand::ImportPath(album.clone()))
+        .unwrap();
+    wait_for(laptop_view.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog).len() == 2
+    });
+    // The phone learns of them at the next sync, without their files.
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::RefreshLibrary)
+        .unwrap();
+    let catalog = |app: &TapeApp| {
+        let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
+            panic!("expected the app");
+        };
+        state.library.catalog.clone()
+    };
+    let phone_catalog = catalog(&phone);
+    let tracks = || {
+        phone
+            .inner
+            .runtime
+            .block_on(phone_catalog.tracks(tape_core::TrackQuery::new()))
+            .unwrap()
+    };
+    let started = std::time::Instant::now();
+    while tracks().len() < 2 {
+        assert!(started.elapsed() < Duration::from_secs(40), "no sync");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let playable = |track: &tape_catalog::Track| {
+        phone
+            .inner
+            .runtime
+            .block_on(phone_catalog.resolved_playback_track(&track.id))
+            .unwrap()
+    };
+    assert!(tracks().iter().all(|track| playable(track).is_none()));
+
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
+        .unwrap();
+    let downloads = wait_for(phone_view.views.library_info.updates.clone(), |info| {
+        info.downloads.done > 0 && info.downloads.waiting == 0 && info.downloads.running == 0
+    })
+    .downloads;
+    assert_eq!(downloads.failed, 0, "{:?}", downloads.failures);
+
+    // Every track plays from a file identical to the laptop's.
+    for track in tracks() {
+        let Some(resolved) = playable(&track) else {
+            panic!("{} was not downloaded", track.title);
+        };
+        let tape_playback::ResolvedPlaybackSource::LocalPath(path) = resolved.source;
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(
+            tape_core::ops::BlobId(*blake3::hash(&bytes).as_bytes()),
+            tape_core::ops::BlobId::try_from(&track.blob_id).unwrap()
+        );
+    }
+
+    // Asking again finds nothing to do.
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
+        .unwrap();
+    wait_for(phone_view.views.library_info.updates.clone(), |info| {
+        info.downloads.message.as_deref() == Some("Nothing to download")
+    });
+}

@@ -28,7 +28,7 @@ pub struct LibraryInfo {
 pub struct Library {
     pub info: LibraryInfo,
     pub(crate) catalog: Catalog,
-    storage: Arc<dyn LibraryStorageService>,
+    pub(crate) storage: Arc<dyn LibraryStorageService>,
 }
 
 impl Library {
@@ -313,7 +313,11 @@ impl Library {
         Ok(entries)
     }
 
-    async fn write_artwork_thumbnails(&self, blob_id: &BlobId, bytes: &[u8]) -> AppResult<()> {
+    pub(crate) async fn write_artwork_thumbnails(
+        &self,
+        blob_id: &BlobId,
+        bytes: &[u8],
+    ) -> AppResult<()> {
         let specs = self.storage.artwork_thumbnail_specs();
         if specs.is_empty() {
             return Ok(());

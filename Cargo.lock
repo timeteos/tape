@@ -7418,6 +7418,7 @@ dependencies = [
  "tape-network",
  "tape-playback",
  "tape-replication",
+ "tape-transfer",
  "tempfile",
  "tokio",
  "uuid",

@@ -76,6 +76,23 @@ pub enum AppCommand {
     RemoveDevice {
         device_id: String,
     },
+
+    // downloads
+    /// Download from other devices the files of these tracks that this
+    /// device does not have (audio and covers).
+    Download(DownloadScope),
+    /// Forget the downloads still waiting.
+    CancelDownloads,
+}
+
+/// What to download: the typical batches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadScope {
+    Track(TrackId),
+    Album(AlbumId),
+    Tag(TagId),
+    /// The whole library.
+    Library,
 }
 
 #[derive(Debug)]

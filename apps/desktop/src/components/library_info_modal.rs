@@ -63,6 +63,7 @@ impl TapeRoot {
             self.render_library_info_row("Files path", info.files_path.display().to_string()),
         ];
         rows.extend(self.render_devices_section(cx));
+        rows.extend(self.render_downloads_section(cx));
 
         self.render_header_modal(
             "library-info-modal",
@@ -235,6 +236,64 @@ impl TapeRoot {
             );
         }
         children
+    }
+
+    /// Downloading the files of the whole library from the other devices.
+    /// (Albums and tags: `AppCommand::Download`, not in the UI yet.)
+    fn render_downloads_section(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let t = theme();
+        let downloads = &self.library_info_view.downloads;
+        let busy = downloads.waiting + downloads.running > 0;
+        let total = downloads.done + downloads.failed + downloads.waiting + downloads.running;
+        let status = if busy {
+            format!(
+                "Downloading: {} of {} files, {} of {} MB",
+                downloads.done,
+                total,
+                downloads.bytes_done >> 20,
+                downloads.bytes_total >> 20
+            )
+        } else if total > 0 {
+            let mut status = format!("Downloaded {} files", downloads.done);
+            if downloads.failed > 0 {
+                status.push_str(&format!(", {} failed", downloads.failed));
+                if let Some(reason) = downloads.failures.last() {
+                    status.push_str(&format!(" ({reason})"));
+                }
+            }
+            status
+        } else {
+            downloads.message.clone().unwrap_or_default()
+        };
+        let (id, label, command): (&'static str, &'static str, fn() -> AppCommand) = if busy {
+            ("cancel-downloads", "Cancel", || AppCommand::CancelDownloads)
+        } else {
+            ("download-library", "Download all files", || {
+                AppCommand::Download(tape_app::DownloadScope::Library)
+            })
+        };
+        vec![
+            div()
+                .pt_2()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child("Files")
+                .into_any_element(),
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(Self::header_button(
+                    id,
+                    label,
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.dispatch(command());
+                        cx.notify();
+                    }),
+                ))
+                .child(div().text_sm().text_color(t.text_muted).child(status))
+                .into_any_element(),
+        ]
     }
 
     fn render_library_info_row(&self, label: &'static str, value: String) -> gpui::AnyElement {

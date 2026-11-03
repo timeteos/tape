@@ -16,6 +16,7 @@ tape-import.workspace = true
 tape-network = { workspace = true, features = ["lan"] }
 tape-playback.workspace = true
 tape-replication.workspace = true
+tape-transfer = { workspace = true, features = ["lan"] }
 tokio.workspace = true
 uuid.workspace = true
 

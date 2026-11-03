@@ -1,5 +1,6 @@
 mod commands;
 mod controllers;
+mod downloads;
 mod error;
 mod library_storage;
 mod managers;
@@ -12,7 +13,7 @@ mod tape;
 mod tests;
 mod view_models;
 
-pub use commands::{AppCommand, CatalogFilter, CatalogQuery, SetupCommand};
+pub use commands::{AppCommand, CatalogFilter, CatalogQuery, DownloadScope, SetupCommand};
 pub use error::{AppError, AppResult};
 pub use library_storage::{
     ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageFuture, LibraryStorageService,
