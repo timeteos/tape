@@ -29,6 +29,15 @@
 //! joining device knows only the old port, so it can only receive the tag
 //! after discovery finds the host.
 //!
+//! That host reaches the joining device at the address it remembers. For
+//! discovery alone, move both: stop the joining device, reopen it on
+//! another port waiting for a tag, then move the host again:
+//!
+//! ```text
+//! cargo run -p tape-app --example lan_probe -- wait-tag /tmp/probe-join 47491 again
+//! cargo run -p tape-app --example lan_probe -- tag /tmp/probe-host 47481 again
+//! ```
+//!
 //! Lines starting with `[probe]` are the results; `[probe] FAIL` means the
 //! test failed.
 
@@ -50,10 +59,12 @@ fn main() {
         ["host", dir, music] => host(Path::new(dir), Path::new(music)),
         ["join", dir, code] => join(Path::new(dir), code),
         ["tag", dir, port, name] => tag(Path::new(dir), port.parse().expect("a port"), name),
-        _ => Err(
-            "usage: lan_probe host <dir> <music> | join <dir> <code> | tag <dir> <port> <name>"
-                .to_owned(),
-        ),
+        ["wait-tag", dir, port, name] => {
+            wait_tag(Path::new(dir), port.parse().expect("a port"), name)
+        }
+        _ => Err("usage: lan_probe host <dir> <music> | join <dir> <code> | \
+             tag <dir> <port> <name> | wait-tag <dir> <port> <name>"
+            .to_owned()),
     };
     if let Err(message) = result {
         println!("[probe] FAIL {message}");
@@ -256,6 +267,26 @@ fn tag(dir: &Path, port: u16, name: &str) -> Result<(), String> {
         other.map(|device| device.name.as_str()).unwrap_or("?")
     );
     serve(&app, Duration::from_secs(60));
+    Ok(())
+}
+
+/// Reopen the library on `port` and wait for the tag `name` to arrive.
+fn wait_tag(dir: &Path, port: u16, name: &str) -> Result<(), String> {
+    let app = open(dir, "Probe join", port)?;
+    let view = app_view(&app)?;
+    println!("[probe] reopened on port {port}, waiting for the tag {name}");
+    let started = Instant::now();
+    wait(
+        view.views.tags.updates.clone(),
+        Duration::from_secs(600),
+        &format!("the tag {name}"),
+        |tags| tags.tags.iter().any(|tag| tag.name == name),
+    )?;
+    println!(
+        "[probe] OK the tag {name} arrived after {:.1}s",
+        started.elapsed().as_secs_f32()
+    );
+    serve(&app, Duration::from_secs(30));
     Ok(())
 }
 
