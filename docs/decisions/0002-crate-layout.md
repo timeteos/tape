@@ -49,6 +49,7 @@ crates/
     network/            tape-network       transport traits + simulated network
     replication/        tape-replication   operation-log sync protocol
     transfer/           tape-transfer      downloading files from other devices (0005)
+    downloader/         tape-downloader    the platform's downloader, compiled per platform (0005)
 ```
 
 Target crates not created yet: `data/libraries` (the registry of the
@@ -71,7 +72,8 @@ flowchart TD
     libraries[libraries<br/>registry, device db]
     import[import]
     playback[playback]
-    transfer[transfer<br/>blobs + .db, both sides]
+    transfer[transfer<br/>downloading files]
+    downloader[downloader<br/>compiled per platform]
     replication[replication<br/>op-log sync protocol]
     storage[storage<br/>blob id -> file, per device]
     catalog[catalog<br/>per-library SQLite]
@@ -90,6 +92,7 @@ flowchart TD
     playback --> storage
     transfer --> storage
     transfer --> network
+    transfer --> downloader
     replication --> network
 ```
 
@@ -110,11 +113,13 @@ Every crate may depend on `tape-core`; it is omitted from the graph.
    instead of misreading messages.
 5. **Each protocol crate implements both sides** (client and server); the
    server half is fed by the network's incoming requests.
-6. **Platform differences are injected, not compiled in.** Mobile-specific
-   behaviour (background downloads, sandboxed file storage, local-network
-   permissions) is provided by implementations of traits owned by the crates
-   above, selected by the app. Crates that need one: `transfer`, `storage`,
-   `network`. Why each one differs on mobile is explained in
+6. **Platform differences sit behind traits.** Mobile-specific behaviour
+   (background downloads, sandboxed file storage, local-network
+   permissions) is provided by implementations of traits owned by the
+   crates above, so that tests use fakes. Most are selected by the app;
+   the downloader is compiled per platform inside `tape-downloader`, one
+   folder holding every implementation ([0005](0005-downloads.md)). Why
+   each one differs on mobile is explained in
    [0003](0003-device-storage.md).
 7. **Time and randomness are injected in protocol crates**, so simulations
    can be replayed exactly from a seed.

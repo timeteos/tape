@@ -4,17 +4,17 @@ Each file records one decision: the context it was made in, the decision
 itself, the alternatives that were rejected, and the consequences the code must
 respect.
 
-Records are not rewritten when the code changes. When a decision is revised, a
-new record supersedes the old one and both are kept.
+A record always says what holds now: when a decision is revised, its record
+is rewritten (git keeps the history). A record whose code does not follow it
+yet says so in its status.
 
 | # | Title | Status |
 |---|-------|--------|
 | [0001](0001-sql-tables-are-the-read-model.md) | SQL tables are the read model, the operation log is the replicated truth | Accepted |
 | [0002](0002-crate-layout.md) | Crate layout and dependency rules | Accepted |
-| [0003](0003-device-storage.md) | One storage per device, shared by all its libraries | Accepted |
+| [0003](0003-device-storage.md) | One storage per device, shared by all its libraries | Accepted, not implemented |
 | [0004](0004-network-and-pairing.md) | Network and pairing | Accepted |
-| [0005](0005-downloads.md) | Downloading files from other devices | Superseded by 0006 (if accepted) |
-| [0006](0006-platform-downloader.md) | Downloads through a platform downloader, into the device storage | Proposed |
+| [0005](0005-downloads.md) | Downloading files from other devices | Accepted, not implemented |
 
 ## Template
 

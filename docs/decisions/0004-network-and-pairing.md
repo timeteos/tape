@@ -27,8 +27,8 @@ crates/net/
   network/       tape-network      the Network trait, the simulated network, and the real one:
                                    identity, trusted peers, TLS transport, pairing, addresses
   replication/   tape-replication  unchanged
-  transfer/      tape-transfer     later: audio files (server routes, Rust client,
-                                   Downloader trait for platform background downloads)
+  transfer/      tape-transfer     downloading files: tickets, peers in turn, checking (0005)
+  downloader/    tape-downloader   the Downloader trait, compiled per platform (0005)
 ```
 
 Identity, pairing and transport live in one crate because pairing is the
@@ -247,45 +247,38 @@ Android and iOS. What differs is permissions: on iOS a local-network prompt
   and browses with Bonjour, and Rust keeps building and recognizing the
   names (`beacon_name`, `recognize`).
 
-### 4. Background downloads: keeping the common code maximal
-
-> Revised by [0006](0006-platform-downloader.md) (proposed): tickets for
-> every platform, no pinning, no range requests.
+### 4. Files: one server, tickets for downloads
 
 Rust decides, the platform only carries bytes while the app is suspended.
+The details are in [0005](0005-downloads.md).
 
-- **Everything speaks HTTP.** The transport is HTTP/2 over TLS: a protocol
-  request is `POST /p/tape.replication/1` with the binary message as body,
-  an audio file is `GET /blob/<id>` with range requests. One server, in
-  Rust, on every device.
-- **Rust clients use mutual TLS**: both sides present a certificate made
-  from their device key, each checks the other's key against the trust
-  store.
-- **Platform downloaders get a ticket.** Background downloads are done by
-  the system: background `URLSession` on iOS (HTTP only, outside the app's
-  process), WorkManager on Android. Those cannot present our client
-  certificate easily, so Rust first asks the peer, over the authenticated
-  connection, for a ticket: a URL valid a few hours for a list of blobs.
-  The platform downloader gets the URL, the peer's key to pin, and a
-  destination; nothing else.
-- **The platform part is one small trait**, `Downloader` in `tape-transfer`:
-  `start(url, pinned_key, destination) -> id`, progress, completion. When a
-  download completes, Rust checks the file's hash and registers it in the
-  storage. Queueing, priorities, retries, choosing the peer and verifying
-  files stay in Rust.
-- **On Android it may not even differ**: a WorkManager worker runs in the
-  app's process and can call the Rust client directly, as a foreground
-  service with a notification (Android limits how long such data transfers
-  may run per day). The `Downloader` trait leaves that choice open.
+- **Everything speaks HTTP over TLS, on one server and one port.** A
+  protocol request is `POST /p/tape.replication/1` with the binary message
+  as body, on a connection where both sides present a certificate made
+  from their device key and check the other's against the trust store.
+- **Files are downloaded with a ticket**, on every platform. System
+  downloaders (background `URLSession` on iOS, WorkManager on Android)
+  cannot present our client certificate, so Rust first asks the peer, over
+  the authenticated connection, for a ticket: a token valid a few hours for
+  a list of blobs. Then each file is `GET /t/<token>/<blob>`, over TLS
+  without a client certificate; such connections reach nothing else. The
+  desktop downloads the same way, so that it tests what mobile uses.
+- **The platform part is one trait**, `Downloader` in `tape-downloader`,
+  compiled per platform: it takes jobs (a URL and a destination) and
+  reports when each ends. Choosing the peer, retrying, checking the file's
+  hash and recording it in the storage stay in Rust, the same everywhere.
+- **The server's certificate is not checked** by downloaders, for now:
+  the hash check means an impersonator cannot make us keep a wrong file,
+  only read the ticket's files ([0005](0005-downloads.md), section 6).
 
-What is platform specific in the end: the `Downloader` implementation and
+What is platform specific in the end: the `Downloader` implementations and
 permissions.
 
 ## Alternatives considered
 
 - **QUIC (quinn) instead of TCP + TLS.** Multiplexing and connection
-  migration, but platform downloaders cannot speak it with our pinned keys,
-  so files would need a second server anyway.
+  migration, but platform downloaders cannot speak it, so files would
+  need a second server anyway.
 - **iroh** (QUIC with public-key addressing, hole punching, relays). The
   natural choice if devices must sync over the internet, not only on the
   local network; same objection for background downloads.

@@ -1,7 +1,7 @@
 # 0003. One storage per device, shared by all its libraries
 
-- Status: Accepted; the `storage` table is revised by
-  [0006](0006-platform-downloader.md) (proposed)
+- Status: Accepted; not implemented yet (files are still recorded in each
+  library's `blob_cache`)
 - Date: 2026-11-01
 
 ## Context
@@ -24,7 +24,9 @@ databases. It starts with two tables:
 - **`libraries`**: one row per library on this device (id, name, where its
   database is).
 - **`storage`**: the mapping from blob id to an actual file on this device,
-  with a reference count.
+  its state (`present`, `downloading`, `missing`), whether it is the
+  user's file or the app's, and a reference count. Its columns are given in
+  [0005](0005-downloads.md), section 3.
 
 Library databases only ever mention blob ids ([0001](0001-sql-tables-are-the-read-model.md),
 consequence 4). To play a track, the app asks the storage for the file behind
@@ -40,18 +42,18 @@ Conversely, deleting a track does not have to delete its file, which another
 track or another library may use.
 
 To help the app decide, the storage keeps a reference count per blob: the
-number of libraries that use it. It is stored as one row per
-`(blob, library)` rather than as an integer, so that recording a reference
-twice is harmless: the library database and the device database are two
-files, an update of both cannot be atomic, and an interrupted import is
-simply redone. A device can rebuild these rows at any time by listing the
-blob ids each library uses.
+number of libraries of this device that use it, as an integer. An integer
+is not idempotent (the library database and the device database are two
+files, an update of both cannot be atomic, and an import interrupted and
+redone counts twice), so the count is a cache: the true value is
+rebuilt by asking each library whether it uses the blob, when a library is
+added to or removed from the device and before anything is deleted. A
+wrong count can therefore never delete a file a library needs.
 
 ### Why storage and network are abstracted
 
 Both are traits, owned by the crates that use them, with one implementation
-per platform selected by the app ([0002](0002-crate-layout.md), rule 6). There
-are two reasons:
+per platform ([0002](0002-crate-layout.md), rule 6). There are two reasons:
 
 1. **Tests.** The replication protocol and the transfer of files are tested
    against a simulated network and an in-memory storage, deterministically,
@@ -66,8 +68,8 @@ are two reasons:
      Mobile systems suspend apps in the background and their sockets with
      them, so a long download (a whole album, a library database) must be
      handed to the platform's own background download service
-     (WorkManager or DownloadManager on Android, background `URLSession` on
-     iOS), which Rust code cannot drive directly. Replication stays
+     (WorkManager on Android, background `URLSession` on iOS); see
+     [0005](0005-downloads.md). Replication stays
      foreground only: it exchanges small messages and runs while the app is
      open. Local discovery differs too (Android needs a multicast lock or
      NSD, iOS a local-network permission).
@@ -79,8 +81,8 @@ are two reasons:
   `RegisterTrack.source`.
 - **One storage per library.** Each library would hold its own copy of a file
   shared with another library.
-- **An integer reference counter.** Not idempotent: retrying an interrupted
-  import counts the same reference twice.
+- **References as one row per `(blob, library)`.** Idempotent, but a
+  second table for what a count, rebuilt before it matters, also gives.
 - **The storage deciding on its own when to delete a file.** It would need
   to know about tracks, downloads and the user's choices, which are the
   app's.
