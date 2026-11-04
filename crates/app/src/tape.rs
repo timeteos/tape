@@ -254,19 +254,6 @@ impl TapeApp {
         Ok(app)
     }
 
-    pub fn open_with_audio_backend(
-        config: TapeAppConfig,
-        backend: impl AudioBackend + 'static,
-    ) -> Result<Self, AppError> {
-        Self::open_with_services(
-            config,
-            TapeAppServices {
-                audio_backend: Arc::new(SingleAudioBackendFactory::new(backend)),
-                ..TapeAppServices::default()
-            },
-        )
-    }
-
     pub fn view_state(&self) -> StateView {
         let (session, state) = self.current_session_state();
         match state {
@@ -316,10 +303,6 @@ impl TapeApp {
 
     pub fn db_path(&self) -> &Path {
         &self.inner.config.db_path
-    }
-
-    pub fn show_loading(&self, message: impl Into<String>) {
-        self.set_state(TapeState::Loading(message.into()));
     }
 
     pub fn show_error(&self, message: impl Into<String>) {
@@ -455,28 +438,6 @@ struct DummyAudioBackendFactory;
 impl AudioBackendFactory for DummyAudioBackendFactory {
     fn create(&self) -> Result<Box<dyn AudioBackend>, AppError> {
         Ok(Box::new(DummyAudioBackend::default()))
-    }
-}
-
-struct SingleAudioBackendFactory {
-    backend: Mutex<Option<Box<dyn AudioBackend>>>,
-}
-
-impl SingleAudioBackendFactory {
-    fn new(backend: impl AudioBackend + 'static) -> Self {
-        Self {
-            backend: Mutex::new(Some(Box::new(backend))),
-        }
-    }
-}
-
-impl AudioBackendFactory for SingleAudioBackendFactory {
-    fn create(&self) -> Result<Box<dyn AudioBackend>, AppError> {
-        self.backend
-            .lock()
-            .map_err(|_| AppError::new("audio backend is unavailable"))?
-            .take()
-            .ok_or_else(|| AppError::new("audio backend was already attached to a library"))
     }
 }
 

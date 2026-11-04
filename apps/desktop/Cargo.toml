@@ -13,7 +13,6 @@ name = "tape"
 path = "src/main.rs"
 
 [dependencies]
-base64.workspace = true
 blake3.workspace = true
 clap.workspace = true
 gpui.workspace = true

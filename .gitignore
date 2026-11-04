@@ -10,3 +10,4 @@ node_modules
 
 *.db
 build
+__pycache__/

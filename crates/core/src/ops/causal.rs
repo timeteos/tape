@@ -72,10 +72,6 @@ impl Bases {
             self.observed.insert(operation.author(), clock.clone());
         }
     }
-
-    pub fn latest_observed(&self, author: DeviceId) -> Option<&Clock> {
-        self.observed.get(&author)
-    }
 }
 
 /// The result of [`causal_order`].

@@ -507,10 +507,6 @@ where
         self.inner.events.subscribe()
     }
 
-    pub fn subscribe_snapshot(&self) -> watch::Receiver<PlaybackSnapshot> {
-        self.inner.snapshots.subscribe()
-    }
-
     pub async fn replace_queue(
         &self,
         queue: Vec<TrackId>,

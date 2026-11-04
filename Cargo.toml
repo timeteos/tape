@@ -32,7 +32,6 @@ tape-storage = { path = "crates/data/storage" }
 tape-transfer = { path = "crates/net/transfer" }
 
 # External crates.
-base64 = "0.23.1"
 bytes = "1"
 http = "1"
 http-body-util = { version = "0.1", features = ["channel"] }

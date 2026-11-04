@@ -8,7 +8,6 @@ version.workspace = true
 blake3.workspace = true
 image.workspace = true
 libsql.workspace = true
-lofty.workspace = true
 rand.workspace = true
 tape-catalog.workspace = true
 tape-storage.workspace = true

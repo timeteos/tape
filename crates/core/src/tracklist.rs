@@ -117,8 +117,6 @@ impl<T: Copy, G: TrackListGenerator<T>> TrackList<T, G> {
         }
     }
 
-    pub fn move_track(&mut self, _from: TrackListPosition, _to: TrackListPosition) {}
-
     pub fn add_next(&mut self, track: T) {
         self.added.push_front(track);
     }
@@ -169,10 +167,6 @@ impl<T: Copy, G: TrackListGenerator<T>> TrackList<T, G> {
 
     pub fn current(&self) -> Option<T> {
         self.playing
-    }
-
-    pub fn current_flat_index(&self) -> Option<usize> {
-        self.playing.map(|_| self.history.len())
     }
 
     pub fn len(&self) -> usize {
