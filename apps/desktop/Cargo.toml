@@ -21,6 +21,7 @@ gpui_platform.workspace = true
 smallvec = "1"
 tape-app.workspace = true
 tape-core.workspace = true
+tape-network.workspace = true
 tape-playback.workspace = true
 tokio.workspace = true
 turso = "0.8.3"

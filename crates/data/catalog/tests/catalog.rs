@@ -3,8 +3,8 @@
 
 mod common;
 
-use common::{memory_catalog, snapshot};
-use tape_catalog::{Catalog, CatalogConfig, CatalogError};
+use common::{empty_catalog, memory_catalog, snapshot};
+use tape_catalog::{Catalog, CatalogError};
 use tape_core::ops::{
     self, Clock, DeviceId, NewTrack, OpId, Operation, OperationKind, Timestamp, TrackValue,
 };
@@ -105,38 +105,32 @@ async fn tracks_and_tags_are_written_and_read_back() {
 #[tokio::test]
 async fn edits_to_a_missing_track_are_refused_and_nothing_is_written() {
     let catalog = memory_catalog(LAPTOP).await;
+    let before = catalog.operations().await.unwrap();
     let ghost = tape_core::TrackId::from(ops::TrackId(OpId::new(LAPTOP, 99)));
     let error = catalog
         .set_track_field(&ghost, TrackValue::Title("x".into()))
         .await
         .unwrap_err();
     assert!(matches!(error, CatalogError::NotFound(_)), "{error:?}");
-    assert!(catalog.operations().await.unwrap().is_empty());
-    assert!(catalog.clock().await.unwrap().is_empty());
+    assert_eq!(catalog.operations().await.unwrap(), before);
 }
 
 #[tokio::test]
 async fn a_reopened_catalog_continues_its_sequence() {
     let dir = tempfile::tempdir().unwrap();
-    let config = CatalogConfig {
-        db_path: dir.path().join("library.db"),
-        device_id: LAPTOP,
-        device_name: "laptop".into(),
-        library_id: "lib".into(),
-        library_name: "Library".into(),
-    };
+    let config = common::config(LAPTOP, dir.path().join("library.db"));
     let phone = memory_catalog(PHONE).await;
     phone.create_tag("from the phone").await.unwrap();
 
-    let catalog = Catalog::create(config.clone()).await.unwrap();
+    let catalog = Catalog::create(config.clone()).await.unwrap(); // its membership
     sync(&phone, &catalog).await;
     catalog.create_tag("one").await.unwrap(); // Observed + tag
     drop(catalog);
 
-    let reopened = Catalog::open(config).await.unwrap();
+    let reopened = Catalog::open(config.db_path).await.unwrap();
     assert_eq!(
         reopened.library_info().await.unwrap().library_name,
-        "Library"
+        "Test library"
     );
     let written = reopened
         .write(vec![OperationKind::RegisterTag { name: "two".into() }])
@@ -144,7 +138,7 @@ async fn a_reopened_catalog_continues_its_sequence() {
         .unwrap();
     // No new Observed (nothing new was learned), and the sequence continues.
     assert_eq!(written.len(), 1);
-    assert_eq!(written[0].id, OpId::new(LAPTOP, 3));
+    assert_eq!(written[0].id, OpId::new(LAPTOP, 4));
 }
 
 #[tokio::test]
@@ -158,14 +152,7 @@ async fn opening_a_file_that_is_not_a_catalog_fails() {
         .execute("CREATE TABLE something (x INTEGER)", ())
         .await
         .unwrap();
-    let result = Catalog::open(CatalogConfig {
-        db_path: path,
-        device_id: LAPTOP,
-        device_name: "laptop".into(),
-        library_id: "lib".into(),
-        library_name: "Library".into(),
-    })
-    .await;
+    let result = Catalog::open(path).await;
     assert!(matches!(result, Err(CatalogError::Schema(_))));
 }
 
@@ -233,8 +220,8 @@ async fn two_catalogs_converge_on_concurrent_renames_and_untags() {
 
 #[tokio::test]
 async fn append_skips_duplicates_and_refuses_what_is_not_ready() {
-    let laptop = memory_catalog(LAPTOP).await;
-    let phone = memory_catalog(PHONE).await;
+    let laptop = empty_catalog(LAPTOP).await;
+    let phone = empty_catalog(PHONE).await;
     laptop.create_tag("a").await.unwrap();
     laptop.create_tag("b").await.unwrap();
     let operations: Vec<Operation> = laptop.operations().await.unwrap();
@@ -263,7 +250,7 @@ async fn append_skips_duplicates_and_refuses_what_is_not_ready() {
 
 #[tokio::test]
 async fn missing_operations_come_in_pages_in_causal_order() {
-    let laptop = memory_catalog(LAPTOP).await;
+    let laptop = empty_catalog(LAPTOP).await;
     for i in 0..5 {
         laptop.create_tag(format!("t{i}")).await.unwrap();
     }
@@ -292,4 +279,445 @@ async fn blob_ids_round_trip_between_views_and_operations() {
         catalog.tracks_with_blob(&stored.blob_id).await.unwrap(),
         vec![track]
     );
+}
+
+fn device_key(n: u8) -> ops::DeviceKey {
+    let mut key = [n; 33];
+    key[0] = 0x02;
+    ops::DeviceKey(key)
+}
+
+#[tokio::test]
+async fn members_are_added_renamed_and_removed_for_good() {
+    let laptop = empty_catalog(LAPTOP).await;
+    let phone = empty_catalog(PHONE).await;
+    let key = device_key;
+
+    let laptop_id = ops::DeviceId(0x11);
+    let phone_id = ops::DeviceId(0x22);
+    laptop
+        .add_device(laptop_id, key(1), "Laptop")
+        .await
+        .unwrap();
+    laptop.add_device(phone_id, key(2), "Phone").await.unwrap();
+    sync(&laptop, &phone).await;
+    phone.rename_device(phone_id, "My phone").await.unwrap();
+    sync(&phone, &laptop).await;
+
+    let names: Vec<_> = laptop
+        .devices()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|device| (device.id, device.name))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            (laptop_id, "Laptop".to_owned()),
+            (phone_id, "My phone".to_owned())
+        ]
+    );
+
+    laptop
+        .set_discovery_secret(ops::DiscoverySecret([1; 32]))
+        .await
+        .unwrap();
+    // Removing a device replaces the secret.
+    laptop
+        .remove_device(phone_id, ops::DiscoverySecret([2; 32]))
+        .await
+        .unwrap();
+    // Adding the removed membership again changes nothing.
+    laptop.add_device(phone_id, key(2), "Phone").await.unwrap();
+    sync(&laptop, &phone).await;
+    for catalog in [&laptop, &phone] {
+        let devices = catalog.devices().await.unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].key, key(1));
+        assert_eq!(
+            catalog.discovery_secret().await.unwrap(),
+            Some(ops::DiscoverySecret([2; 32]))
+        );
+    }
+    assert!(matches!(
+        phone.rename_device(phone_id, "Lost").await,
+        Err(CatalogError::NotFound(_))
+    ));
+    assert_eq!(snapshot(&laptop).await, snapshot(&phone).await);
+}
+
+#[tokio::test]
+async fn a_removed_device_paired_again_is_a_member_under_a_new_id() {
+    // docs/operations.md, RemoveDevice: a membership ends, not a key.
+    let laptop = empty_catalog(LAPTOP).await;
+    let phone = empty_catalog(PHONE).await;
+    let old = ops::DeviceId(0x22);
+    let new = ops::DeviceId(0x23);
+    laptop
+        .add_device(old, device_key(2), "Phone")
+        .await
+        .unwrap();
+    laptop
+        .remove_device(old, ops::DiscoverySecret([2; 32]))
+        .await
+        .unwrap();
+    laptop
+        .add_device(new, device_key(2), "Phone")
+        .await
+        .unwrap();
+    sync(&laptop, &phone).await;
+    for catalog in [&laptop, &phone] {
+        let devices = catalog.devices().await.unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!((devices[0].id, devices[0].key), (new, device_key(2)));
+    }
+    assert_eq!(snapshot(&laptop).await, snapshot(&phone).await);
+}
+
+#[tokio::test]
+async fn pairing_a_member_again_ends_its_previous_membership() {
+    // docs/operations.md, AddDevice: one key, one member row.
+    let laptop = empty_catalog(LAPTOP).await;
+    let phone = empty_catalog(PHONE).await;
+    let old = ops::DeviceId(0x22);
+    let new = ops::DeviceId(0x23);
+    laptop
+        .add_device(old, device_key(2), "Phone")
+        .await
+        .unwrap();
+    // The joiner records the same membership: nothing to end.
+    laptop
+        .add_device(old, device_key(2), "Phone")
+        .await
+        .unwrap();
+    assert_eq!(laptop.devices().await.unwrap().len(), 1);
+    // Paired again: the old id ends in the same write.
+    let written = laptop.operations().await.unwrap().len();
+    laptop
+        .add_device(new, device_key(2), "Phone")
+        .await
+        .unwrap();
+    let operations = laptop.operations().await.unwrap();
+    let kinds: Vec<_> = operations[written..]
+        .iter()
+        .map(|operation| operation.kind.clone())
+        .filter(|kind| !matches!(kind, ops::OperationKind::Observed { .. }))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ops::OperationKind::RemoveDevice { device: old },
+            ops::OperationKind::AddDevice {
+                device: new,
+                key: device_key(2),
+                name: "Phone".into()
+            },
+        ]
+    );
+    sync(&laptop, &phone).await;
+    let devices = phone.devices().await.unwrap();
+    assert_eq!(devices.iter().map(|d| d.id).collect::<Vec<_>>(), vec![new]);
+}
+
+#[tokio::test]
+async fn pairing_a_device_listed_twice_ends_both_memberships_without_a_new_secret() {
+    // Two members paired the tablet concurrently: two rows for one key.
+    let laptop = empty_catalog(LAPTOP).await;
+    let phone = empty_catalog(PHONE).await;
+    let (a, b, c) = (
+        ops::DeviceId(0x31),
+        ops::DeviceId(0x32),
+        ops::DeviceId(0x33),
+    );
+    laptop.add_device(a, device_key(3), "Tablet").await.unwrap();
+    phone.add_device(b, device_key(3), "Tablet").await.unwrap();
+    sync(&laptop, &phone).await;
+    sync(&phone, &laptop).await;
+    assert_eq!(laptop.devices().await.unwrap().len(), 2);
+    laptop
+        .set_discovery_secret(ops::DiscoverySecret([7; 32]))
+        .await
+        .unwrap();
+
+    laptop.add_device(c, device_key(3), "Tablet").await.unwrap();
+    let devices = laptop.devices().await.unwrap();
+    assert_eq!(devices.iter().map(|d| d.id).collect::<Vec<_>>(), vec![c]);
+    // The key stays a member: the secret is not replaced.
+    assert_eq!(
+        laptop.discovery_secret().await.unwrap(),
+        Some(ops::DiscoverySecret([7; 32]))
+    );
+}
+
+#[tokio::test]
+async fn the_files_of_an_album_a_tag_or_the_library_are_listed_once_each() {
+    use tape_catalog::{FileRole, NeededFile};
+
+    let catalog = memory_catalog(LAPTOP).await;
+    let tracks = catalog
+        .register_tracks(vec![
+            new_track("One More Time", "Discovery", 1),
+            new_track("Aerodynamic", "Discovery", 2),
+            new_track("Da Funk", "Homework", 3),
+        ])
+        .await
+        .unwrap();
+    // Both Discovery tracks share a cover.
+    let cover = ops::BlobId([9; 32]);
+    catalog
+        .set_cover_arts(vec![
+            (tracks[0].clone(), cover.into(), 700),
+            (tracks[1].clone(), cover.into(), 700),
+        ])
+        .await
+        .unwrap();
+    let tag = catalog.create_tag("favourites").await.unwrap();
+    catalog.add_tag_to_tracks(&tag, &tracks[2..]).await.unwrap();
+
+    let listed = |files: Vec<NeededFile>| -> Vec<(BlobId, FileRole, u64)> {
+        files
+            .into_iter()
+            .map(|file| (file.blob_id, file.role, file.size_bytes))
+            .collect()
+    };
+    let blob = |n: u8| -> BlobId { ops::BlobId([n; 32]).into() };
+    let discovery = catalog
+        .tracks(TrackQuery::new())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|track| track.album.as_deref() == Some("Discovery"))
+        .and_then(|track| track.album_id)
+        .unwrap();
+    // The album: its audio, then the cover once.
+    let mut album = listed(catalog.files(TrackFilter::Album(discovery)).await.unwrap());
+    album[..2].sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        album,
+        [
+            (blob(1), FileRole::Audio, 4_000),
+            (blob(2), FileRole::Audio, 4_000),
+            (blob(9), FileRole::Cover, 700)
+        ]
+    );
+    // The tag.
+    assert_eq!(
+        listed(
+            catalog
+                .files(TrackFilter::has_tag(tag.clone()))
+                .await
+                .unwrap()
+        ),
+        [(blob(3), FileRole::Audio, 4_000)]
+    );
+    // A track without a cover of its own shows its album's: it comes with
+    // it.
+    let homework = catalog
+        .register_tracks(vec![new_track("Around The World", "Homework", 4)])
+        .await
+        .unwrap();
+    let covered = ops::BlobId([8; 32]);
+    catalog
+        .set_cover_arts(vec![(homework[0].clone(), covered.into(), 600)])
+        .await
+        .unwrap();
+    assert_eq!(
+        listed(catalog.files(TrackFilter::has_tag(tag)).await.unwrap()),
+        [
+            (blob(3), FileRole::Audio, 4_000),
+            (blob(8), FileRole::Cover, 600)
+        ]
+    );
+    // The whole library.
+    assert_eq!(catalog.files(TrackFilter::All).await.unwrap().len(), 6);
+    // What it uses among some blobs: audio and covers, not the others.
+    let used = catalog
+        .used_among(&[blob(1), blob(9), blob(42)])
+        .await
+        .unwrap();
+    assert_eq!(used, [blob(1), blob(9)].into_iter().collect());
+}
+
+#[tokio::test]
+async fn a_catalog_starts_with_its_own_membership_and_keeps_knowing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = common::config(LAPTOP, dir.path().join("library.db"));
+    let laptop = Catalog::create(config.clone()).await.unwrap();
+    let first = laptop.operations().await.unwrap().remove(0);
+    assert_eq!(
+        first.kind,
+        OperationKind::AddDevice {
+            device: LAPTOP,
+            key: common::own_key(LAPTOP),
+            name: config.device_name.clone(),
+        }
+    );
+    // The member that paired it writes the same membership: one row.
+    let phone = memory_catalog(PHONE).await;
+    phone
+        .add_device(LAPTOP, common::own_key(LAPTOP), "Laptop")
+        .await
+        .unwrap();
+    sync(&phone, &laptop).await;
+    let ids: Vec<_> = laptop
+        .devices()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|device| device.id)
+        .collect();
+    assert_eq!(ids.iter().filter(|id| **id == LAPTOP).count(), 1);
+    // Removed, rebuilt, reopened: it still knows which device it is.
+    phone
+        .remove_device(LAPTOP, ops::DiscoverySecret([9; 32]))
+        .await
+        .unwrap();
+    sync(&phone, &laptop).await;
+    assert!(
+        laptop
+            .devices()
+            .await
+            .unwrap()
+            .iter()
+            .all(|device| device.id != LAPTOP)
+    );
+    laptop.rebuild().await.unwrap();
+    drop(laptop);
+    let reopened = Catalog::open(config.db_path).await.unwrap();
+    assert_eq!(reopened.device_id(), LAPTOP);
+}
+
+#[tokio::test]
+async fn artists_sort_by_their_lower_case_unicode_names() {
+    let catalog = memory_catalog(LAPTOP).await;
+    let artists = ["Éclair", "ébène", "\tZed", "alpha"];
+    let tracks = catalog
+        .register_tracks(
+            artists
+                .iter()
+                .enumerate()
+                .map(|(i, artist)| NewTrack {
+                    artist: artist.to_string(),
+                    ..new_track(artist, &format!("Album {i}"), i as u8 + 1)
+                })
+                .collect(),
+        )
+        .await
+        .unwrap();
+    let orders = |catalog: Catalog| async move {
+        let listed: Vec<String> = catalog
+            .artists(tape_core::ArtistQuery::new())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|artist| artist.name)
+            .collect();
+        let by_track: Vec<String> = catalog
+            .tracks(TrackQuery::new().sort([tape_core::TrackSort::Artist]))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|track| track.artist)
+            .collect();
+        let mut by_album = AlbumGroupQuery::new();
+        by_album.sort = vec![tape_core::AlbumSort::Artist];
+        let by_album: Vec<String> = catalog
+            .album_groups(by_album)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|album| album.artist_name)
+            .collect();
+        assert_eq!(listed, by_track);
+        assert_eq!(listed, by_album);
+        listed
+    };
+    // Lower case before comparing, accents included; spaces around ignored.
+    assert_eq!(
+        orders(catalog.clone()).await,
+        vec!["alpha", "\tZed", "ébène", "Éclair"]
+    );
+    // An edit sorts by the new name.
+    catalog
+        .set_track_field(&tracks[3], TrackValue::Artist("Ångström".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        orders(catalog.clone()).await,
+        vec!["\tZed", "Ångström", "ébène", "Éclair"]
+    );
+    // Albums sort by their album artist, set or cleared.
+    let album_artists = |catalog: Catalog| async move {
+        let mut by_artist = AlbumGroupQuery::new();
+        by_artist.sort = vec![tape_core::AlbumSort::Artist];
+        catalog
+            .album_groups(by_artist)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|album| album.artist_name)
+            .collect::<Vec<_>>()
+    };
+    catalog
+        .set_track_field(&tracks[2], TrackValue::AlbumArtist("Été".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        album_artists(catalog.clone()).await,
+        vec!["Ångström", "ébène", "Éclair", "Été"]
+    );
+    catalog
+        .clear_track_field(&tracks[2], ops::TrackField::AlbumArtist)
+        .await
+        .unwrap();
+    assert_eq!(
+        album_artists(catalog).await,
+        vec!["\tZed", "Ångström", "ébène", "Éclair"]
+    );
+}
+
+/// Every column of a member's row, removed or not.
+async fn device_rows(catalog: &Catalog) -> Vec<String> {
+    let mut rows = catalog
+        .connection_for_tests()
+        .query(
+            "SELECT id, key, name, name_v, removed FROM devices ORDER BY id",
+            (),
+        )
+        .await
+        .unwrap();
+    let mut lines = Vec::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        lines.push(
+            (0..5)
+                .map(|i| format!("{:?}", row.get_value(i).unwrap()))
+                .collect::<Vec<_>>()
+                .join(" | "),
+        );
+    }
+    lines
+}
+
+#[tokio::test]
+async fn a_member_renamed_while_removed_ends_the_same_everywhere() {
+    let laptop = empty_catalog(LAPTOP).await;
+    let phone = empty_catalog(PHONE).await;
+    let member = ops::DeviceId(0x33);
+    laptop
+        .add_device(member, device_key(3), "Old")
+        .await
+        .unwrap();
+    sync(&laptop, &phone).await;
+    // Concurrently: the phone renames it, the laptop removes it.
+    phone.rename_device(member, "New").await.unwrap();
+    laptop
+        .remove_device(member, ops::DiscoverySecret([7; 32]))
+        .await
+        .unwrap();
+    // Each applies the other's in the opposite order.
+    sync(&phone, &laptop).await;
+    sync(&laptop, &phone).await;
+    assert_eq!(device_rows(&laptop).await, device_rows(&phone).await);
+    assert!(laptop.devices().await.unwrap().is_empty());
 }

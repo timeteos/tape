@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{memory_catalog, snapshot};
+use common::{empty_catalog, snapshot};
 use libsql::Connection;
 use tape_catalog::Catalog;
 use tape_catalog_model::random::Sim;
@@ -59,7 +59,7 @@ async fn check_seed(seed: u64) {
     // Devices have only partly synced: each log is a different history, in
     // a different causal order.
     for (i, replica) in sim.replicas.iter().enumerate() {
-        let catalog = memory_catalog(replica.device()).await;
+        let catalog = empty_catalog(replica.device()).await;
         let log = replica.log().to_vec();
         // Applied in a few batches, as pages from the protocol would be.
         for page in log.chunks(1 + (seed as usize % 7)) {
@@ -69,9 +69,44 @@ async fn check_seed(seed: u64) {
     }
     sim.sync_everyone();
     let replica = &sim.replicas[1];
-    let catalog = memory_catalog(replica.device()).await;
+    let catalog = empty_catalog(replica.device()).await;
     catalog.append(replica.log().to_vec()).await.unwrap();
     check_device(seed, "after full sync", &catalog, &replica.snapshot()).await;
+    // Every device, its log in its own order, ends with the same rows, also
+    // those the snapshot does not show (removed members).
+    let mut first: Option<Vec<String>> = None;
+    for (i, replica) in sim.replicas.iter().enumerate() {
+        let catalog = empty_catalog(replica.device()).await;
+        catalog.append(replica.log().to_vec()).await.unwrap();
+        let rows = replicated_rows(catalog.connection_for_tests()).await;
+        match &first {
+            None => first = Some(rows),
+            Some(first) => assert_eq!(
+                &rows, first,
+                "seed {seed}: device {i} disagrees with device 0 after a full sync"
+            ),
+        }
+    }
+}
+
+/// The replicated columns of the tables where a row can stay without being
+/// shown: members, removed or not.
+async fn replicated_rows(connection: &Connection) -> Vec<String> {
+    let mut rows = connection
+        .query(
+            "SELECT id, key, name, name_v, removed FROM devices ORDER BY id",
+            (),
+        )
+        .await
+        .unwrap();
+    let mut lines = Vec::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        let values: Vec<String> = (0..row.column_count())
+            .map(|i| format!("{:?}", row.get_value(i).unwrap()))
+            .collect();
+        lines.push(values.join(" | "));
+    }
+    lines
 }
 
 #[tokio::test]

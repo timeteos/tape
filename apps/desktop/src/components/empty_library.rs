@@ -13,16 +13,28 @@ impl TapeRoot {
         let (title, body, actions) = match self.app_mode {
             TapeMode::Setup => (
                 "Set up a library",
-                "Create a new library on this device.",
-                div().flex().gap_2().child(Self::header_button(
-                    "setup-create-library",
-                    "Create library",
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.open_library_setup_modal(LibrarySetupModal::CreateLibrary);
-                        cx.notify();
-                    }),
-                )),
+                "Create a new library on this device, or join one from another device.",
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(Self::header_button(
+                        "setup-create-library",
+                        "Create library",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.open_library_setup_modal(LibrarySetupModal::CreateLibrary);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(Self::header_button(
+                        "setup-join-library",
+                        "Join a library",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.open_library_setup_modal(LibrarySetupModal::JoinLibrary);
+                            cx.notify();
+                        }),
+                    )),
             ),
             TapeMode::App => (
                 "Your library is empty",

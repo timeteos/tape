@@ -1,4 +1,5 @@
-//! The `operations` and `observed` tables: the replicated log.
+//! The `operations` table: the replicated log, stored as received. What
+//! the operations do to the other tables is [`crate::projection`].
 
 use libsql::{Connection, params};
 use tape_core::ops::wire::{self, OBSERVED_KIND};
@@ -38,28 +39,6 @@ pub(crate) async fn insert(
             ],
         )
         .await?;
-    record_observed(connection, operation).await
-}
-
-/// Keep the author's latest `Observed` clock in the `observed` table.
-pub(crate) async fn record_observed(
-    connection: &Connection,
-    operation: &Operation,
-) -> Result<(), CatalogError> {
-    if let OperationKind::Observed { clock } = &operation.kind {
-        let author = device_to_sql(operation.author());
-        connection
-            .execute("DELETE FROM observed WHERE author = ?1", [author])
-            .await?;
-        for (device, sequence) in clock.iter() {
-            connection
-                .execute(
-                    "INSERT INTO observed (author, device, sequence) VALUES (?1, ?2, ?3)",
-                    params![author, device_to_sql(device), i64::from(sequence)],
-                )
-                .await?;
-        }
-    }
     Ok(())
 }
 
@@ -154,28 +133,4 @@ pub(crate) async fn restore_author(
         None => Timestamp(0),
     };
     Ok(Author::restore(device, applied, last_observed, latest))
-}
-
-/// What the author of `operation` had seen: its latest `Observed` (from the
-/// `observed` table, which holds it as long as `operation` is not applied)
-/// plus its own previous operations.
-pub(crate) async fn basis(
-    connection: &Connection,
-    operation: &Operation,
-) -> Result<Clock, CatalogError> {
-    let author = operation.author();
-    let mut rows = connection
-        .query(
-            "SELECT device, sequence FROM observed WHERE author = ?1",
-            [device_to_sql(author)],
-        )
-        .await?;
-    let mut basis = Clock::new();
-    while let Some(row) = rows.next().await? {
-        let device = device_from_sql(row.get(0)?);
-        let sequence: i64 = row.get(1)?;
-        basis.observe(OpId::new(device, sequence as u32));
-    }
-    basis.set(author, operation.id.sequence - 1);
-    Ok(basis)
 }

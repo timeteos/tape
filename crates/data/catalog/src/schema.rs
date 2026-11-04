@@ -1,21 +1,24 @@
 //! The library database. See ADR 0001 and docs/operations.md.
 //!
-//! - `operations` is the replicated truth; `observed` keeps each author's
-//!   latest `Observed` clock, which untags need.
-//! - `tracks`, `tags`, `track_tag_adds` and the tombstones are the projection
-//!   of the log. Each editable field has a version column (`*_v`): 16 bytes,
-//!   timestamp then device id, big-endian, so that SQLite's byte comparison
-//!   orders versions.
-//! - `albums`, `artists` and the `*_id` columns of `tracks` are computed
-//!   locally from the tracks; their ids are local.
-//! - `blob_cache` is local: which files this device has. It moves to the
-//!   device storage (ADR 0003).
+//! - `operations` is the replicated truth; `library_info` and `schema_meta`
+//!   are written once, when the catalog is created.
+//! - Every other table is the projection of the log, written by
+//!   [`crate::projection`] alone: `observed` (each author's latest
+//!   `Observed` clock, which untags need), `tracks`, `tags`,
+//!   `track_tag_associations` (which tracks carry which tags), `devices`
+//!   and `discovery_secret`. Each editable field has a version column
+//!   (`*_v`): 16 bytes, timestamp then device id, big-endian, so that
+//!   SQLite's byte comparison orders versions.
+//! - Albums and artists are groupings of tracks: views, and generated
+//!   columns of `tracks` (`artist_id`, `album_id`). Nothing writes them.
+//! - Which files this device has is not here: the device storage keeps it
+//!   for all the libraries of the device (ADR 0003).
 
 use libsql::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 4;
+pub const CATALOG_SCHEMA_VERSION: i64 = 11;
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE schema_meta (
@@ -28,12 +31,6 @@ CREATE TABLE library_info (
     library_id TEXT NOT NULL,
     library_name TEXT NOT NULL,
     created_at_ms INTEGER NOT NULL
-);
-
-CREATE TABLE local_device (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    device_id INTEGER NOT NULL,
-    device_name TEXT NOT NULL
 );
 
 -- position: local appending order, which is a causal order.
@@ -54,6 +51,8 @@ CREATE TABLE observed (
     PRIMARY KEY (author, device)
 );
 
+-- An album is its title and its album artist (the track artist when the
+-- track has none).
 CREATE TABLE tracks (
     id TEXT PRIMARY KEY,
     blob_id TEXT NOT NULL,
@@ -78,12 +77,16 @@ CREATE TABLE tracks (
     cover_v BLOB NOT NULL,
     listen_count INTEGER NOT NULL DEFAULT 0,
     listening_seconds INTEGER NOT NULL DEFAULT 0,
-    artist_id TEXT NOT NULL,
-    album_id TEXT,
-    created_at_ms INTEGER NOT NULL
+    created_at_ms INTEGER NOT NULL,
+    -- How the artist and album artist sort (trimmed, Unicode lower case).
+    artist_sort TEXT NOT NULL,
+    album_artist_sort TEXT,
+    artist_id TEXT GENERATED ALWAYS AS ('artist:' || artist) VIRTUAL,
+    album_id TEXT GENERATED ALWAYS AS (
+        CASE WHEN album IS NULL THEN NULL
+        ELSE 'album:' || json_array(COALESCE(album_artist, artist), album) END
+    ) VIRTUAL
 );
-
-CREATE TABLE deleted_tracks (id TEXT PRIMARY KEY);
 
 CREATE TABLE tags (
     id TEXT PRIMARY KEY,
@@ -94,9 +97,29 @@ CREATE TABLE tags (
     sort_by TEXT NOT NULL DEFAULT 'track'
 );
 
-CREATE TABLE deleted_tags (id TEXT PRIMARY KEY);
+-- Every device that was ever a member of the library. `removed`: no longer
+-- a member, for good (docs/operations.md, RemoveDevice). `local`: this
+-- device, the author of this copy's operations (not replicated).
+CREATE TABLE devices (
+    id INTEGER PRIMARY KEY,
+    key BLOB NOT NULL,
+    name TEXT NOT NULL,
+    name_v BLOB NOT NULL,
+    removed INTEGER NOT NULL DEFAULT 0,
+    local INTEGER NOT NULL DEFAULT 0
+);
 
-CREATE TABLE track_tag_adds (
+-- The secret members use to recognize each other on a local network
+-- (ADR 0004). At most one row.
+CREATE TABLE discovery_secret (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    secret BLOB NOT NULL,
+    secret_v BLOB NOT NULL
+);
+
+-- Which tracks carry which tags: for each (track, tag), the latest addition
+-- of each device that added it (docs/operations.md, RemoveTagFromTrack).
+CREATE TABLE track_tag_associations (
     track_id TEXT NOT NULL,
     tag_id TEXT NOT NULL,
     device INTEGER NOT NULL,
@@ -104,32 +127,36 @@ CREATE TABLE track_tag_adds (
     PRIMARY KEY (track_id, tag_id, device)
 );
 
-CREATE VIEW track_tags AS SELECT DISTINCT track_id, tag_id FROM track_tag_adds;
+-- A track carries a tag while one addition remains.
+CREATE VIEW track_tags AS SELECT DISTINCT track_id, tag_id FROM track_tag_associations;
 
-CREATE TABLE albums (
-    id TEXT PRIMARY KEY,
-    title TEXT NOT NULL,
-    artist_id TEXT NOT NULL,
-    year INTEGER,
-    cover_art_blob_id TEXT,
-    created_at_ms INTEGER NOT NULL
-);
+-- Year: the earliest of its tracks. Cover: that of its first track (disc,
+-- then number) that has one.
+CREATE VIEW albums AS
+SELECT grouped.album_id AS id,
+       grouped.album AS title,
+       'artist:' || COALESCE(grouped.album_artist, grouped.artist) AS artist_id,
+       COALESCE(grouped.album_artist, grouped.artist) AS artist,
+       COALESCE(grouped.album_artist_sort, grouped.artist_sort) AS artist_sort,
+       MIN(grouped.year) AS year,
+       (SELECT covered.cover_blob_id FROM tracks covered
+        WHERE covered.album_id = grouped.album_id AND covered.cover_blob_id IS NOT NULL
+        ORDER BY covered.disc_number, covered.track_number, covered.id LIMIT 1)
+           AS cover_art_blob_id,
+       MIN(grouped.created_at_ms) AS created_at_ms
+FROM tracks grouped
+WHERE grouped.album_id IS NOT NULL
+GROUP BY grouped.album_id;
 
-CREATE TABLE artists (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    sort_name TEXT NOT NULL
-);
+-- Everyone named as a track's artist or album artist.
+CREATE VIEW artists AS
+SELECT 'artist:' || name AS id, name, sort_name
+FROM (SELECT artist AS name, artist_sort AS sort_name FROM tracks
+      UNION
+      SELECT album_artist, album_artist_sort FROM tracks WHERE album_artist IS NOT NULL);
 
-CREATE TABLE blob_cache (
-    blob_id TEXT PRIMARY KEY,
-    status TEXT NOT NULL,
-    local_path TEXT,
-    size_bytes INTEGER,
-    updated_at_ms INTEGER NOT NULL
-);
-
-CREATE INDEX idx_track_tag_adds_tag ON track_tag_adds(tag_id, track_id);
+CREATE UNIQUE INDEX idx_devices_local ON devices(local) WHERE local = 1;
+CREATE INDEX idx_track_tag_associations_tag ON track_tag_associations(tag_id, track_id);
 CREATE INDEX idx_tracks_album ON tracks(album_id);
 CREATE INDEX idx_tracks_artist ON tracks(artist_id);
 CREATE INDEX idx_tracks_artist_name ON tracks(artist);
@@ -137,36 +164,28 @@ CREATE INDEX idx_tracks_album_artist ON tracks(album_artist);
 CREATE INDEX idx_tracks_blob ON tracks(blob_id);
 CREATE INDEX idx_tracks_title ON tracks(title);
 CREATE INDEX idx_tags_name ON tags(name);
-CREATE INDEX idx_albums_artist_year ON albums(artist_id, year);
-CREATE INDEX idx_artists_sort_name ON artists(sort_name);
 "#;
 
 /// Tables whose content is the projection of the log; emptied by a rebuild.
 pub const PROJECTION_TABLES: &[&str] = &[
     "observed",
     "tracks",
-    "deleted_tracks",
     "tags",
-    "deleted_tags",
-    "track_tag_adds",
-    "albums",
-    "artists",
+    "track_tag_associations",
+    "devices",
+    "discovery_secret",
 ];
 
 const REQUIRED_TABLES: &[&str] = &[
     "schema_meta",
     "library_info",
-    "local_device",
     "operations",
     "observed",
     "tracks",
-    "deleted_tracks",
     "tags",
-    "deleted_tags",
-    "track_tag_adds",
-    "albums",
-    "artists",
-    "blob_cache",
+    "track_tag_associations",
+    "devices",
+    "discovery_secret",
 ];
 
 pub async fn initialize(connection: &Connection) -> Result<(), CatalogError> {

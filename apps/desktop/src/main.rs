@@ -20,6 +20,16 @@ struct Args {
     /// the operating system gives this machine.
     #[arg(long, hide = true)]
     machine_id: Option<String>,
+
+    /// Port to sync with other devices on; 0 for any free port, which lets
+    /// two copies run on one machine (they can then sync only with each
+    /// other's known address).
+    #[arg(long, default_value_t = tape_network::lan::DEFAULT_PORT)]
+    port: u16,
+
+    /// Do not sync with other devices.
+    #[arg(long)]
+    offline: bool,
 }
 
 fn main() {
@@ -35,9 +45,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("unknown app '{}'; expected 'tape'", args.app).into());
     }
 
-    let db_path = args.db.unwrap_or_else(default_config_db_path);
-    eprintln!("[tape] using config database {}", db_path.display());
-    let config = TapeAppConfig::new(args.machine_id.unwrap_or_else(machine_id), db_path);
+    let db_path = args.db.unwrap_or_else(default_device_db_path);
+    eprintln!("[tape] using device database {}", db_path.display());
+    let mut config = TapeAppConfig::new(args.machine_id.unwrap_or_else(machine_id), db_path);
+    config.network_port = (!args.offline).then_some(args.port);
+    config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());
     let files_path = config.files_path.clone();
     let app = TapeApp::open_with_services(
         config,
@@ -117,7 +129,7 @@ impl AudioBackendFactory for DesktopAudioBackendFactory {
     }
 }
 
-fn default_config_db_path() -> PathBuf {
+fn default_device_db_path() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| {
@@ -125,6 +137,6 @@ fn default_config_db_path() -> PathBuf {
                 .map(PathBuf::from)
                 .map(|home| home.join(".local").join("share"))
         })
-        .map(|data_home| data_home.join("tape").join("config.db"))
-        .unwrap_or_else(|| PathBuf::from("./data/config.db"))
+        .map(|data_home| data_home.join("tape").join("device.db"))
+        .unwrap_or_else(|| PathBuf::from("./data/device.db"))
 }

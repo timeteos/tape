@@ -13,6 +13,7 @@ use crate::modes::app::AppState;
 use crate::modes::catalog_state::CatalogState;
 use crate::modes::setup::SetupState;
 use crate::runtime::RuntimeNode;
+use crate::sync::{AppNetwork, refresh_members, start_library_sync};
 use crate::{
     AppCommand, AppError, AppView, CommandSender, CommandView, Library, SetupCommand, SetupView,
 };
@@ -35,6 +36,12 @@ pub struct TapeAppConfig {
     pub db_path: PathBuf,
     pub library_name: String,
     pub files_path: PathBuf,
+    /// Port to sync with other devices on (`tape_network::lan::DEFAULT_PORT`
+    /// in the apps, `0` for any free port); `None` disables syncing.
+    pub network_port: Option<u16>,
+    /// Find members on the local network when their address changed
+    /// (ADR 0004); `None` disables it. The apps use the default.
+    pub discovery: Option<tape_network::discovery::DiscoveryConfig>,
 }
 
 #[derive(Clone)]
@@ -63,6 +70,11 @@ impl TapeAppConfig {
         let device_name = std::env::var("HOSTNAME")
             .or_else(|_| std::env::var("COMPUTERNAME"))
             .ok()
+            .or_else(|| {
+                std::fs::read_to_string("/etc/hostname")
+                    .ok()
+                    .map(|name| name.trim().to_owned())
+            })
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| format!("tape-{}", &uuid::Uuid::new_v4().to_string()[..8]));
         // By default, library files live beside the app database.
@@ -76,6 +88,8 @@ impl TapeAppConfig {
             library_name: "Tape Library".to_owned(),
             files_path,
             db_path,
+            network_port: None,
+            discovery: None,
         }
     }
 }
@@ -116,8 +130,8 @@ pub struct TapeApp {
 
 pub(crate) struct TapeAppInner {
     pub(crate) config: TapeAppConfig,
-    /// This device's id in every library (see `ConfigStore::device_id`).
-    pub(crate) device_id: DeviceId,
+    /// This device's identity and network (see `crate::sync`).
+    pub(crate) network: Arc<AppNetwork>,
     pub(crate) services: TapeAppServices,
     pub(crate) config_store: ConfigStore,
     pub(crate) commands: mpsc::UnboundedSender<SessionCommand>,
@@ -171,19 +185,32 @@ impl TapeApp {
         let config_store = runtime
             .block_on(ConfigStore::open(config.db_path.clone()))
             .map_err(|error| AppError::new(format!("failed to open config store: {error}")))?;
-        let device_id = runtime
-            .block_on(config_store.device_id(&config.machine_id))
-            .map_err(|error| AppError::new(format!("failed to read the device id: {error}")))?;
+        let mut config = config;
+        config.device_name = runtime
+            .block_on(config_store.device_name(&config.device_name))
+            .map_err(|error| AppError::new(format!("failed to read the device name: {error}")))?;
+        let identity = runtime
+            .block_on(config_store.device_identity(&config.machine_id))
+            .map_err(|error| AppError::new(format!("failed to read the device key: {error}")))?;
+        let network = Arc::new(runtime.block_on(AppNetwork::start(
+            identity,
+            config.device_name.clone(),
+            config_store.clone(),
+            config.network_port,
+            config.discovery.clone(),
+            runtime.handle().clone(),
+            services.library_storage.clone(),
+        )));
 
         let active_library = runtime
             .block_on(config_store.active_library())
             .map_err(|error| AppError::new(format!("failed to read active library: {error}")))?;
         let Some(library_info) = active_library else {
             eprintln!("[tape-app] no active library configured; entering setup");
-            let setup = SetupState::new(config.device_name.clone(), device_text(device_id));
+            let setup = SetupState::new(config.device_name.clone(), network.identity.peer_id().0);
             return Ok(Self::with_state(
                 config,
-                device_id,
+                network,
                 services,
                 config_store,
                 runtime,
@@ -197,19 +224,32 @@ impl TapeApp {
             library_info.name,
             library_info.db_path.display()
         );
-        let library = runtime
-            .block_on(config_store.load_db(
-                library_info,
-                device_id,
-                config.device_name.clone(),
-                services.library_storage.clone(),
-            ))
-            .map_err(|error| AppError::new(format!("failed to open active library: {error}")))?;
+        let opened =
+            runtime.block_on(config_store.load_db(library_info, services.library_storage.clone()));
+        let library = match opened {
+            Ok(library) => library,
+            Err(error) => {
+                // A library that cannot be opened (an interrupted pairing, a
+                // damaged file) must not keep the app from starting: create
+                // or join one again.
+                eprintln!("[tape-app] cannot open the active library ({error}); entering setup");
+                let setup =
+                    SetupState::new(config.device_name.clone(), network.identity.peer_id().0);
+                return Ok(Self::with_state(
+                    config,
+                    network,
+                    services,
+                    config_store,
+                    runtime,
+                    TapeState::Setup(setup),
+                ));
+            }
+        };
 
         // Entering a library at startup goes through exactly the same path as
         // entering one later (after creating a library).
         let loading = TapeState::Loading(format!("Opening {}...", library.info.name));
-        let app = Self::with_state(config, device_id, services, config_store, runtime, loading);
+        let app = Self::with_state(config, network, services, config_store, runtime, loading);
         app.inner.runtime.block_on(app.enter_app_async(library))?;
         Ok(app)
     }
@@ -308,9 +348,28 @@ impl TapeApp {
         let initial_tags = tags::tags_view(&library).await.map_err(|error| {
             AppError::new(format!("failed to load initial tags: {}", error.message))
         })?;
-        let state = AppState::new_with_catalog(library, playback, initial_catalog, initial_tags);
+        let state = AppState::new_with_catalog(
+            library,
+            playback,
+            initial_catalog,
+            initial_tags,
+            self.inner.network.clone(),
+        );
+        // The member list is part of the first view.
+        refresh_members(&state, &state.library, &self.inner.network).await;
         let session = self.set_state(TapeState::App(state.clone()));
         state.start_playback_ticker(
+            &self.inner.runtime,
+            self.command_sender(session, RuntimeCommand::App),
+        );
+        start_library_sync(
+            &state,
+            &self.inner.network,
+            &self.inner.runtime,
+            self.command_sender(session, RuntimeCommand::App),
+        );
+        crate::downloads::start_downloads(
+            &state,
             &self.inner.runtime,
             self.command_sender(session, RuntimeCommand::App),
         );
@@ -321,7 +380,7 @@ impl TapeApp {
         eprintln!("[tape-app] entering setup mode");
         self.set_state(TapeState::Setup(SetupState::new(
             self.inner.config.device_name.clone(),
-            device_text(self.inner.device_id),
+            self.inner.network.identity.peer_id().0,
         )));
     }
 
@@ -348,7 +407,7 @@ impl TapeApp {
 
     fn with_state(
         config: TapeAppConfig,
-        device_id: DeviceId,
+        network: Arc<AppNetwork>,
         services: TapeAppServices,
         config_store: ConfigStore,
         runtime: Runtime,
@@ -362,7 +421,7 @@ impl TapeApp {
         });
         let inner = Arc::new(TapeAppInner {
             config,
-            device_id,
+            network,
             services,
             config_store,
             commands,
@@ -427,7 +486,10 @@ fn create_playback_service(
 ) -> Result<Arc<dyn tape_playback::PlaybackService>, AppError> {
     let backend = services.audio_backend.create()?;
     Ok(Arc::new(PlaybackEngine::with_boxed_backend(
-        Arc::new(library.catalog.clone()),
+        Arc::new(crate::playback_source::LibraryPlayback {
+            catalog: library.catalog.clone(),
+            files: library.files.clone(),
+        }),
         backend,
     )))
 }
@@ -451,12 +513,6 @@ impl LibraryStorageService for UnavailableLibraryStorageService {
         PathBuf::new()
     }
 
-    fn audio_uri(&self, blob_id: &tape_core::BlobId, file_extension: Option<&str>) -> String {
-        self.audio_path(blob_id, file_extension)
-            .display()
-            .to_string()
-    }
-
     fn artwork_original_path(
         &self,
         _blob_id: &tape_core::BlobId,
@@ -465,32 +521,12 @@ impl LibraryStorageService for UnavailableLibraryStorageService {
         PathBuf::new()
     }
 
-    fn artwork_original_uri(
-        &self,
-        blob_id: &tape_core::BlobId,
-        file_extension: Option<&str>,
-    ) -> String {
-        self.artwork_original_path(blob_id, file_extension)
-            .display()
-            .to_string()
-    }
-
     fn artwork_thumbnail_path(
         &self,
         _blob_id: &tape_core::BlobId,
         _spec: ArtworkThumbnailSpec,
     ) -> PathBuf {
         PathBuf::new()
-    }
-
-    fn artwork_thumbnail_uri(
-        &self,
-        blob_id: &tape_core::BlobId,
-        spec: ArtworkThumbnailSpec,
-    ) -> String {
-        self.artwork_thumbnail_path(blob_id, spec)
-            .display()
-            .to_string()
     }
 }
 

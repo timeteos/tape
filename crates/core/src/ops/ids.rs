@@ -1,14 +1,61 @@
 use std::fmt;
 
-/// A device, in every library it belongs to. A random `u64` drawn once by the
-/// device: with a handful of devices per library a collision is practically
-/// impossible. A device restored from a backup draws a new one.
+/// A device's membership of one library: the id its operations carry
+/// there. Drawn at random each time a device becomes a member (it creates
+/// the library, or is paired into it), and recorded with its key by
+/// `AddDevice`; a device paired again gets a new one, so it never reuses an
+/// operation id (docs/operations.md, "Device id"). Not derived from the key,
+/// which is the device on the network, the same in all its libraries. With
+/// a handful of devices per library two equal ids are practically
+/// impossible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DeviceId(pub u64);
 
 impl fmt::Display for DeviceId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:016x}", self.0)
+    }
+}
+
+/// A device's public key: P-256, SEC1 compressed (a `0x02` or `0x03` byte,
+/// then the 32-byte x coordinate). Proves who a peer is on the network
+/// (ADR 0004), in every library the device belongs to.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DeviceKey(pub [u8; 33]);
+
+impl DeviceKey {
+    /// Has the prefix of a compressed point. Whether it is on the curve is
+    /// checked by the network when the key is used.
+    pub fn is_well_formed(&self) -> bool {
+        matches!(self.0[0], 0x02 | 0x03)
+    }
+}
+
+impl fmt::Display for DeviceKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for byte in self.0 {
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for DeviceKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "DeviceKey({self})")
+    }
+}
+
+/// A library's discovery secret (ADR 0004): 32 random bytes shared by its
+/// members, so that they recognize each other's announcements on a local
+/// network without telling anyone else who they are. It grants nothing:
+/// connections still prove device keys.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DiscoverySecret(pub [u8; 32]);
+
+impl fmt::Debug for DiscoverySecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DiscoverySecret(..)")
     }
 }
 
@@ -123,6 +170,22 @@ impl TryFrom<&crate::TagId> for TagId {
 impl BlobId {
     const PREFIX: &'static str = "blake3:";
 
+    /// Whether the file at `path` is this blob: `size` bytes that hash to
+    /// it. Reads the whole file; call it on a blocking thread.
+    pub fn is_content_of(&self, path: &std::path::Path, size: u64) -> bool {
+        let Ok(metadata) = std::fs::metadata(path) else {
+            return false;
+        };
+        if !metadata.is_file() || metadata.len() != size {
+            return false;
+        }
+        let Ok(mut file) = std::fs::File::open(path) else {
+            return false;
+        };
+        let mut hasher = blake3::Hasher::new();
+        hasher.update_reader(&mut file).is_ok() && *hasher.finalize().as_bytes() == self.0
+    }
+
     /// `"blake3:<64 hex digits>"`.
     pub fn to_text(self) -> String {
         format!("{}{self}", Self::PREFIX)
@@ -182,5 +245,17 @@ mod tests {
             assert!(OpId::parse_text(bad).is_err(), "{bad}");
         }
         assert!(BlobId::parse_text("blake3:00").is_err());
+    }
+}
+
+#[cfg(test)]
+mod device_key_tests {
+    use super::*;
+
+    #[test]
+    fn a_key_is_well_formed_with_the_prefix_of_a_compressed_point() {
+        assert!(DeviceKey([2; 33]).is_well_formed());
+        assert!(DeviceKey([3; 33]).is_well_formed());
+        assert!(!DeviceKey([4; 33]).is_well_formed());
     }
 }

@@ -62,6 +62,11 @@ mod tests {
         let catalog = Catalog::create(CatalogConfig {
             db_path: ":memory:".into(),
             device_id: DeviceId(id),
+            device_key: {
+                let mut key = [id as u8; 33];
+                key[0] = 0x02;
+                tape_core::ops::DeviceKey(key)
+            },
             device_name: name.into(),
             library_id: "lib".into(),
             library_name: "Library".into(),

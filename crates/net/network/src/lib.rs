@@ -9,7 +9,22 @@
 //! The [`sim`] module provides an in-memory network with partitions and lost
 //! or duplicated messages, used to test protocols deterministically.
 
+#[cfg(feature = "lan")]
+mod deadline;
+#[cfg(feature = "lan")]
+pub mod discovery;
+#[cfg(feature = "lan")]
+pub mod files;
+#[cfg(feature = "lan")]
+pub mod identity;
+#[cfg(feature = "lan")]
+pub mod lan;
+#[cfg(feature = "lan")]
+pub mod pairing;
+pub mod pairing_code;
 pub mod sim;
+#[cfg(feature = "lan")]
+mod tls;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -17,6 +32,10 @@ use std::future::Future;
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot, watch};
+
+/// Every request tells the peer the port its sender listens on.
+#[cfg(feature = "lan")]
+pub(crate) const PORT_HEADER_NAME: &str = "x-tape-port";
 
 /// Identifies a device on the network.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

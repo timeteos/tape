@@ -1,10 +1,12 @@
 use crate::modes::catalog_state::CatalogState;
 use crate::runtime::{RuntimeNode, SessionTasks};
+use crate::sync::AppNetwork;
 use crate::{
-    AppCommand, CatalogViewModel, CommandSender, CommandView, Library, LibraryInfoViewModel,
-    PlayerViewModel, SearchBarViewModel, StatusViewModel, TagsViewModel, TracklistViewModel,
-    ViewNode,
+    AppCommand, CatalogViewModel, CommandSender, CommandView, DeviceSyncViewModel, DeviceViewModel,
+    Library, LibraryInfoViewModel, PlayerViewModel, SearchBarViewModel, StatusViewModel,
+    TagsViewModel, TracklistViewModel, ViewNode,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -37,6 +39,7 @@ pub(crate) struct AppState {
     status: RuntimeNode<StatusViewModel>,
     library_info: RuntimeNode<LibraryInfoViewModel>,
     session_tasks: Arc<SessionTasks>,
+    pub(crate) network: Arc<AppNetwork>,
     /// Set while a ticker-issued `RefreshPlayback` is queued, so a busy
     /// controller doesn't accumulate a backlog of identical refreshes.
     playback_refresh_pending: Arc<AtomicBool>,
@@ -51,8 +54,10 @@ impl AppState {
         playback: Arc<dyn PlaybackService>,
         initial_catalog: CatalogViewModel,
         initial_tags: TagsViewModel,
+        network: Arc<AppNetwork>,
     ) -> Self {
         let library_info = LibraryInfoViewModel {
+            device_name: network.device_name.clone(),
             device_id: crate::tape::device_text(active_library.device_id()),
             library_name: active_library.info.name.clone(),
             database_path: active_library.info.db_path.clone(),
@@ -71,6 +76,7 @@ impl AppState {
             status: RuntimeNode::named("app.status", StatusViewModel::default()),
             library_info: RuntimeNode::named("app.library_info", library_info),
             session_tasks: Arc::new(SessionTasks::default()),
+            network,
             playback_refresh_pending: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -139,6 +145,58 @@ impl AppState {
         let message = message.into();
         self.status
             .update(|status| status.last_error = Some(message));
+    }
+
+    /// Run a task for as long as this session lives.
+    pub(crate) fn spawn_session_task<F>(&self, runtime: &Handle, future: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        self.session_tasks.spawn(runtime, future);
+    }
+
+    pub(crate) fn publish_devices(&self, devices: Vec<DeviceViewModel>) {
+        self.library_info.update(|info| {
+            // Keep what is known of syncing with each.
+            // By peer: a device paired twice concurrently has two rows,
+            // one status.
+            let known: HashMap<String, DeviceSyncViewModel> = info
+                .devices
+                .drain(..)
+                .map(|device| (device.peer, device.sync))
+                .collect();
+            info.devices = devices
+                .into_iter()
+                .map(|mut device| {
+                    device.sync = known.get(&device.peer).cloned().unwrap_or_default();
+                    device
+                })
+                .collect();
+        });
+    }
+
+    /// Where syncing stands with each device, by peer id.
+    pub(crate) fn publish_sync(&self, sync: HashMap<String, DeviceSyncViewModel>) {
+        self.library_info.update(|info| {
+            for device in &mut info.devices {
+                if let Some(status) = sync.get(&device.peer).cloned() {
+                    device.sync = status;
+                }
+            }
+        });
+    }
+
+    pub(crate) fn publish_downloads(&self, update: impl FnOnce(&mut crate::DownloadsViewModel)) {
+        self.library_info.update(|info| update(&mut info.downloads));
+    }
+
+    pub(crate) fn publish_invitation(&self, code: Option<String>, message: Option<String>) {
+        self.library_info.update(|info| {
+            info.invitation_code = code;
+            if message.is_some() {
+                info.devices_message = message;
+            }
+        });
     }
 
     pub(crate) fn catalog_state(&self) -> CatalogState {

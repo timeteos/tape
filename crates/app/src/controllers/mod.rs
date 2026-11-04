@@ -1,6 +1,9 @@
 pub(crate) mod app;
 mod setup;
 
+#[cfg(test)]
+pub(crate) use setup::join_library::join_at;
+
 use std::sync::Weak;
 
 use tokio::sync::mpsc;

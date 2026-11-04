@@ -1,0 +1,45 @@
+# tape-transfer
+
+Downloading files from other devices, on demand: the part that is the same
+on every platform. See [ADR 0005](../../../docs/decisions/0005-downloads.md),
+sections 4 and 5.
+
+## Owns
+
+- `tickets`: the ticket protocol, `tape.tickets/1`, both sides. `ask` asks
+  a member for a ticket for up to 1,000 files of a library; `TicketDesk`
+  gives them (only for files of its open library that the device has),
+  keeps them 6 hours in memory, and checks each download against them
+  (`redeem`: the token, the file, its requester still a member). With the
+  `lan` feature it is the network's `Tickets`.
+- `Downloads`: one task that reacts to requests, ticket answers and the
+  downloader's events. For each file: a ticket from the next member not
+  asked yet; a `downloading` row, then a job for the downloader; when it
+  ends, the size and BLAKE3 check, then the store takes it in. Any failure
+  moves to the next member; with none left, the file failed. At start,
+  `downloading` rows the downloader no longer runs are settled by their
+  content. `state()` is a `watch` of the batch: waiting, running, done,
+  failed, bytes, the latest failures. `cancel()` stops the batch.
+- The traits the app implements: `Store` (the device storage and where
+  files go), `Sources` (the members and their addresses), `Shelf` (what
+  this device serves).
+
+## Tests
+
+- `tests/downloads.rs`, on the simulated network with real ticket desks, a
+  fake downloader and an in-memory storage: a batch downloaded and checked
+  with one ticket, files here or downloading not asked again, members asked
+  in turn (one unreachable), a wrong file never kept, no members, cancelling
+  and a new batch, leftovers settled at start, a download that ended while
+  the app was away, tickets limited to the library and checked at every
+  download, expiry.
+- `src/tickets.rs`: the messages, and what they refuse.
+
+## Does not
+
+- speak HTTP or download: the platform's `Downloader` (`tape-downloader`)
+  does, from the URLs it is given;
+- know the catalog or the storage: the app turns an album, a tag or the
+  library into files (`Catalog::files`), and implements `Store` and
+  `Shelf`;
+- download anything on its own: only what it is asked.

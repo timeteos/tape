@@ -2,10 +2,7 @@ use tape_core::TrackId;
 use tape_playback::{PlaybackError, PlaybackSnapshot, PlaybackStatus};
 
 use crate::modes::app::AppState;
-use crate::{
-    AppError, CatalogViewModel, PlayerViewModel, TrackAvailability, TrackRowViewModel,
-    TracklistViewModel,
-};
+use crate::{AppError, CatalogViewModel, PlayerViewModel, TrackRowViewModel, TracklistViewModel};
 
 const PLAYER_ARTWORK_EDGE_PX: u32 = 256;
 
@@ -143,11 +140,9 @@ async fn player_view_model(
         Some(blob_id) => {
             let original_path = state
                 .library
-                .catalog
-                .blob_entry(blob_id)
-                .await
-                .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?
-                .and_then(|entry| entry.local_path);
+                .local_files([blob_id])
+                .await?
+                .path(Some(blob_id));
             state.library.artwork_path_for_view(
                 Some(blob_id),
                 original_path,
@@ -209,70 +204,50 @@ async fn track_rows_for_queue(
     state: &AppState,
     queue: &[TrackId],
 ) -> Result<Vec<TrackRowViewModel>, AppError> {
-    let mut rows = Vec::with_capacity(queue.len());
-
+    let mut tracks = Vec::with_capacity(queue.len());
     for track_id in queue {
-        let Some(track) = state
+        if let Some(track) = state
             .library
             .catalog
             .track(track_id)
             .await
             .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?
-        else {
-            continue;
-        };
-
-        let artwork_path = match track.cover_art.as_ref() {
-            Some(blob_id) => {
-                let original_path = state
-                    .library
-                    .catalog
-                    .blob_entry(blob_id)
-                    .await
-                    .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?
-                    .and_then(|entry| entry.local_path);
+        {
+            tracks.push(track);
+        }
+    }
+    // What the device has of their files, in one look.
+    let local = state
+        .library
+        .local_files(
+            tracks
+                .iter()
+                .flat_map(|track| [Some(&track.blob_id), track.cover_art.as_ref()])
+                .flatten(),
+        )
+        .await?;
+    Ok(tracks
+        .into_iter()
+        .map(|track| {
+            let artwork_path = track.cover_art.as_ref().and_then(|blob_id| {
                 state
                     .library
-                    .artwork_path_for_view(Some(blob_id), original_path, 64)
+                    .artwork_path_for_view(Some(blob_id), local.path(Some(blob_id)), 64)
+            });
+            let availability = local.availability(Some(&track.blob_id));
+            TrackRowViewModel {
+                id: track.id,
+                title: track.title,
+                artist: track.artist,
+                album: track.album,
+                tag_ids: track.tags,
+                artwork_path,
+                duration_ms: track
+                    .duration_seconds
+                    .map(u64::from)
+                    .map(|seconds| seconds * 1_000),
+                availability,
             }
-            None => None,
-        };
-        let availability = track_availability(state, &track).await?;
-
-        rows.push(TrackRowViewModel {
-            id: track.id,
-            title: track.title,
-            artist: track.artist,
-            album: track.album,
-            tag_ids: track.tags,
-            artwork_path,
-            duration_ms: track
-                .duration_seconds
-                .map(u64::from)
-                .map(|seconds| seconds * 1_000),
-            availability,
-        });
-    }
-
-    Ok(rows)
-}
-
-/// Whether this device has the track's file. Without peers to download
-/// from yet, a track whose file is not here is missing.
-async fn track_availability(
-    state: &AppState,
-    track: &tape_catalog::Track,
-) -> Result<TrackAvailability, AppError> {
-    let entry = state
-        .library
-        .catalog
-        .blob_entry(&track.blob_id)
-        .await
-        .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
-    Ok(entry
-        .filter(|entry| entry.status == tape_catalog::BlobCacheStatus::Present)
-        .and_then(|entry| entry.local_path)
-        .filter(|path| path.exists())
-        .map(TrackAvailability::Local)
-        .unwrap_or(TrackAvailability::Missing))
+        })
+        .collect())
 }

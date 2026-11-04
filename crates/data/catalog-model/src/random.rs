@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use tape_core::ops::{
-    BlobId, DeviceId, NewTrack, Operation, OperationKind, Readiness, Timestamp, TrackField,
-    TrackValue, readiness,
+    BlobId, DeviceId, DeviceKey, DiscoverySecret, NewTrack, Operation, OperationKind, Readiness,
+    Timestamp, TrackField, TrackValue, readiness,
 };
 
 use crate::{Library, Replica, Snapshot};
@@ -47,6 +47,14 @@ impl Rng {
 pub const DEVICES: usize = 4;
 pub const STEPS: usize = 150;
 const TAG_NAMES: [&str; 3] = ["jazz", "rock", "chill"];
+const DEVICE_NAMES: [&str; 3] = ["Laptop", "Phone", "Tablet"];
+
+/// A small pool of keys, so that a key sometimes has two memberships.
+fn device_key(n: u8) -> DeviceKey {
+    let mut key = [n; 33];
+    key[0] = 0x02;
+    DeviceKey(key)
+}
 
 /// A history being generated.
 pub struct Sim {
@@ -73,6 +81,10 @@ pub fn kind_name(kind: &OperationKind) -> &'static str {
         OperationKind::DeleteTag { .. } => "DeleteTag",
         OperationKind::AddTagToTrack { .. } => "AddTagToTrack",
         OperationKind::RemoveTagFromTrack { .. } => "RemoveTagFromTrack",
+        OperationKind::AddDevice { .. } => "AddDevice",
+        OperationKind::RenameDevice { .. } => "RenameDevice",
+        OperationKind::RemoveDevice { .. } => "RemoveDevice",
+        OperationKind::SetDiscoverySecret { .. } => "SetDiscoverySecret",
     }
 }
 
@@ -99,6 +111,7 @@ impl Sim {
         let snapshot = self.replicas[device].snapshot();
         let tracks: Vec<_> = snapshot.tracks.keys().copied().collect();
         let tags: Vec<_> = snapshot.tags.keys().copied().collect();
+        let devices: Vec<_> = snapshot.devices.keys().copied().collect();
         let tagged: Vec<_> = snapshot
             .tracks
             .iter()
@@ -157,9 +170,30 @@ impl Sim {
             63..=65 => OperationKind::DeleteTag {
                 tag: *rng.pick(&tags)?,
             },
-            66..=84 => OperationKind::AddTagToTrack {
+            66..=79 => OperationKind::AddTagToTrack {
                 track: *rng.pick(&tracks)?,
                 tag: *rng.pick(&tags)?,
+            },
+            // A small pool of ids and keys: the same membership is
+            // sometimes added twice (the joiner and the member that paired
+            // it), a key sometimes comes back under a new id.
+            80..=81 => {
+                let n = rng.below(6) as u8;
+                OperationKind::AddDevice {
+                    device: DeviceId(0x900 + n as u64),
+                    key: device_key(n / 2),
+                    name: rng.pick(&DEVICE_NAMES)?.to_string(),
+                }
+            }
+            82 => OperationKind::RenameDevice {
+                device: *rng.pick(&devices)?,
+                name: rng.pick(&DEVICE_NAMES)?.to_string(),
+            },
+            83 => OperationKind::RemoveDevice {
+                device: *rng.pick(&devices)?,
+            },
+            84 => OperationKind::SetDiscoverySecret {
+                secret: DiscoverySecret([rng.below(4) as u8; 32]),
             },
             _ => {
                 let (track, tag) = *rng.pick(&tagged)?;

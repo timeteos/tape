@@ -128,3 +128,42 @@ The current public surface centers on:
 - `SetupView`, `AppView`, `ViewNode`, `CommandView`
 - `LibraryInfo`, `Library`
 - view models in `src/view_models.rs`
+
+## Syncing with other devices
+
+`src/sync.rs`, see [ADR 0004](../../docs/decisions/0004-network-and-pairing.md):
+
+- the config store keeps this device's key pair (a new one when the data
+  turns up on another machine), each library's global id, and the last
+  addresses of other devices;
+- `TapeAppConfig::network_port` turns syncing on (`None` in tests unless
+  they need it, `0` for any free port);
+- each open library serves the replication protocol and syncs with its
+  members (the `devices` of its catalog) at once, every 30 s and shortly
+  after each local change; operations received from others refresh the
+  views;
+- `AppCommand::InviteDevice` shows a pairing code in `LibraryInfoViewModel`
+  and makes the device that uses it a member; `SetupCommand::JoinLibrary`
+  creates the library from a code and syncs it; `AppCommand::RemoveDevice`
+  removes a member for good;
+- each member in `LibraryInfoViewModel::devices` carries its sync status
+  (`DeviceSyncViewModel`): the running sync's progress, the last success,
+  and the last problem (unreachable, interrupted, library not open there,
+  a clock ahead, or an error), updated page by page from the replicator's
+  `activity()`.
+
+## Downloading files
+
+`src/downloads.rs`, see [ADR 0005](../../docs/decisions/0005-downloads.md):
+
+- `AppCommand::Download(DownloadScope)` (a track, an album, a tag or the
+  library) downloads the audio and cover files this device lacks;
+  `CancelDownloads` stops the batch; progress is in
+  `LibraryInfoViewModel::downloads`;
+- `AppShelf` is what this device serves to ticket holders (the files the
+  open library uses that it has), `AppStore` puts downloads in the app's
+  folders and records them in the device storage (`tape-storage`),
+  `MemberSources` gives the members of the open library and their
+  addresses;
+- the downloader is the platform's (`tape_downloader::platform`), compiled
+  per platform: the app does not choose it.

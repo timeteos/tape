@@ -103,7 +103,7 @@ Il n'y a pas de communication HTTP locale entre ces composants. Ils vivent dans 
 - il utilise maintenant `GPUI` comme toolkit de rendu ;
 - il sait ouvrir la base locale, importer des fichiers, lister les morceaux par pistes/albums/artistes, rechercher, afficher une tracklist applicative et piloter le player réel ;
 - la synchronisation entre appareils est en cours de réécriture (voir `tape-replication`) : pour l'instant, une bibliothèque vit sur un seul appareil ;
-- il peut être lancé depuis la racine avec `cargo run tape`, ou avec des flags comme `cargo run tape --db ./catalog.db`.
+- il peut être lancé depuis la racine avec `cargo run tape`, ou avec des flags comme `cargo run tape --db ./catalog.db` (`--port 0` pour lancer une deuxième instance sur la même machine, `--offline` pour ne pas synchroniser).
 
 ### `tape-app`
 
@@ -135,7 +135,7 @@ Cette couche :
 
 Le terme `catalog` remplace ici `library`, trop ambigu en Rust, et `node`, trop centré sur le réseau. Le `node` est une instance embarquée de ce moteur de catalogue plus sa couche de réplication.
 
-L'identité d'une piste importée repose sur son contenu, pas sur son chemin local. Les chemins observés sur un appareil vivent dans le cache local des blobs (`blob_cache`) et restent une préoccupation locale, distincte du journal métier répliqué.
+L'identité d'une piste importée repose sur son contenu, pas sur son chemin local. Les chemins observés sur un appareil vivent dans la table `storage` de la base de l'appareil (`tape-storage`, ADR 0003 et 0005), commune à toutes ses bibliothèques, et restent une préoccupation locale, distincte du journal métier répliqué.
 
 ### `tape-import`
 
@@ -217,9 +217,9 @@ La UI desktop sur `GPUI`, rangée dans `apps/desktop`.
 
 La communication entre appareils, réécrite pour être testable sans réseau réel :
 - `tape-network` définit le trait de transport et un réseau simulé (partitions, messages perdus ou dupliqués) ;
-- `tape-replication` implémente l'échange du journal d'opérations (`tape.replication/1`), testé par simulation.
+- `tape-replication` implémente l'échange du journal d'opérations (`tape.replication/2`), testé par simulation.
 
-Ni l'une ni l'autre ne sont encore branchées dans l'app. Voir leurs README et l'[ADR 0002](docs/decisions/0002-crate-layout.md). La découverte, le pairing et le transfert de fichiers (`discovery`, `transfer`, `identity`) restent à construire sur `tape-network`.
+Avec la feature `lan`, `tape-network` fournit aussi le vrai réseau : TLS 1.3 sur TCP entre appareils appairés, et le pairing par un code de 8 caractères qui contient l'adresse de l'appareil et un jeton ([ADR 0004](docs/decisions/0004-network-and-pairing.md)). L'app synchronise la bibliothèque ouverte avec ses autres appareils (au démarrage, toutes les 30 s et après chaque modification) ; sur desktop, « Rejoindre une bibliothèque » à l'accueil et « Ajouter un appareil » dans les infos de la bibliothèque. Les fichiers audio se téléchargent à la demande depuis les autres appareils (un morceau, un album, un tag ou toute la bibliothèque), avec reprise et vérification de l'empreinte ([ADR 0005](docs/decisions/0005-downloads.md)) ; sur desktop, « Download all files » dans les infos de la bibliothèque.
 
 
 ## TODO

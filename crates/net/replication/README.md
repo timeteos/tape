@@ -1,6 +1,6 @@
 # tape-replication
 
-`tape.replication/1`: synchronizes a library's operation log between devices.
+`tape.replication/2`: synchronizes a library's operation log between devices.
 See [ADR 0001](../../../docs/decisions/0001-sql-tables-are-the-read-model.md)
 and [ADR 0002](../../../docs/decisions/0002-crate-layout.md).
 
@@ -38,6 +38,10 @@ catalog's job (ADR 0001).
     each side held back.
   - `sync_all()` returns a stream of `SyncEvent` (`Started` / `Finished` /
     `Failed`) for every reachable peer.
+  - `activity()`: a `watch` of each peer's sync, for whoever shows it:
+    running with its progress (operations received / to receive, sent /
+    to send, the totals known from the clocks at the start), and the
+    outcome of the last one (`Interrupted` if the sync was dropped).
   - `start_server()` answers peers.
   - `handle(request)` is the server side without any network.
 - `OpLog`: `clock`, `missing_from(known, limit)`, `append(ops)`. `MemoryLog`

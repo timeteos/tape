@@ -18,6 +18,6 @@ mod snapshot;
 
 pub use library::{Applied, ApplyError, Library};
 pub use replica::{Replica, ReplicaError};
-pub use snapshot::{AlbumView, Snapshot, TagView, TrackView};
+pub use snapshot::{AlbumView, DeviceView, Snapshot, TagView, TrackView};
 
 pub use tape_core::ops::Author;

@@ -10,8 +10,8 @@ use common::{Node, device, record, tag};
 use tape_core::ops::{Clock, MAX_CLOCK_LEAD_MS, OpId, OperationKind, TagId, Timestamp, TrackId};
 use tape_network::sim::{SimConfig, SimNetwork};
 use tape_replication::{
-    LibraryId, MemoryLog, RemoteError, ReplicationError, ReplicatorConfig, Request, Response,
-    SyncEvent,
+    LibraryId, MemoryLog, Progress, RemoteError, ReplicationError, ReplicatorConfig, Request,
+    Response, SyncEvent,
 };
 
 #[tokio::test]
@@ -157,6 +157,56 @@ async fn large_histories_travel_in_pages() {
 
     assert_eq!((report.pulled, report.pushed), (10, 7));
     assert_eq!(a.ids(), b.ids());
+}
+
+/// What an app shows while syncing: the totals from the start, the counts
+/// page by page, then the outcome.
+#[tokio::test]
+async fn activity_reports_progress_page_by_page_then_the_outcome() {
+    let net = SimNetwork::new(1, SimConfig::RELIABLE);
+    let small_pages = ReplicatorConfig { page_size: 3 };
+    let a = Node::with(&net, "a", "library", small_pages);
+    let b = Node::with(&net, "b", "library", small_pages);
+    for i in 0..10 {
+        a.record(tag(&format!("a{i}")));
+    }
+    for i in 0..7 {
+        b.record(tag(&format!("b{i}")));
+    }
+
+    let mut activity = b.replicator.activity();
+    let peer = a.id.clone();
+    let recorder = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        while activity.changed().await.is_ok() {
+            let state = activity.borrow_and_update().get(&peer).cloned().unwrap();
+            let done = state.running.is_none();
+            seen.push(state);
+            if done {
+                break;
+            }
+        }
+        seen
+    });
+    let report = b.replicator.sync_with(&a.id).await.unwrap();
+    let seen = recorder.await.unwrap();
+
+    let progress: Vec<Progress> = seen.iter().filter_map(|state| state.running).collect();
+    // Pulled in pages of three, then pushed in pages of three.
+    let received: Vec<u64> = progress.iter().map(|p| p.received).collect();
+    assert!(
+        received.contains(&3) && received.contains(&9),
+        "{progress:?}"
+    );
+    assert!(
+        progress
+            .iter()
+            .all(|p| p.to_receive == 10 || p.to_receive == 0)
+    );
+    assert!(progress.iter().any(|p| p.to_send == 7 && p.sent == 3));
+    let last = seen.last().unwrap();
+    assert_eq!(last.running, None);
+    assert_eq!(last.last.as_ref().unwrap().result, Ok(report));
 }
 
 #[tokio::test]

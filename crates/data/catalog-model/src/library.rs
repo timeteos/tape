@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use tape_core::ops::{
-    Bases, BlobId, Clock, DeviceId, InvalidOperation, OpId, Operation, OperationKind, Readiness,
-    TagId, TrackField, TrackId, TrackValue, Version, readiness,
+    Bases, BlobId, Clock, DeviceId, DeviceKey, DiscoverySecret, InvalidOperation, OpId, Operation,
+    OperationKind, Readiness, TagId, TrackField, TrackId, TrackValue, Version, readiness,
 };
 
 use crate::snapshot::{self, Snapshot};
@@ -50,6 +50,12 @@ pub(crate) struct TagState {
     pub(crate) name: Lww<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DeviceState {
+    pub(crate) key: DeviceKey,
+    pub(crate) name: Lww<String>,
+}
+
 /// The outcome of a successful [`Library::apply`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Applied {
@@ -69,6 +75,7 @@ pub enum ApplyError {
     /// [`Author`]: tape_core::ops::Author
     UnknownTrack(OpId, TrackId),
     UnknownTag(OpId, TagId),
+    UnknownDevice(OpId, DeviceId),
 }
 
 impl fmt::Display for ApplyError {
@@ -78,6 +85,7 @@ impl fmt::Display for ApplyError {
             Self::Invalid(id, error) => write!(f, "{id}: {error}"),
             Self::UnknownTrack(id, track) => write!(f, "{id}: unknown track {}", track.0),
             Self::UnknownTag(id, tag) => write!(f, "{id}: unknown tag {}", tag.0),
+            Self::UnknownDevice(id, device) => write!(f, "{id}: unknown device {device}"),
         }
     }
 }
@@ -96,6 +104,10 @@ pub struct Library {
     /// For each tagged `(track, tag)`: the sequence of each device's latest
     /// addition. The track carries the tag while this is not empty.
     pub(crate) tag_adds: BTreeMap<(TrackId, TagId), BTreeMap<DeviceId, u32>>,
+    /// Members: the devices that may sync this library.
+    pub(crate) devices: BTreeMap<DeviceId, DeviceState>,
+    removed_devices: BTreeSet<DeviceId>,
+    pub(crate) discovery_secret: Option<Lww<DiscoverySecret>>,
 }
 
 /// What an operation targets, once deletions are taken into account.
@@ -155,12 +167,27 @@ impl Library {
         }
     }
 
+    fn device(&self, id: OpId, device: DeviceId) -> Result<Target, ApplyError> {
+        if self.devices.contains_key(&device) {
+            Ok(Target::Live)
+        } else if self.removed_devices.contains(&device) {
+            Ok(Target::Deleted)
+        } else {
+            Err(ApplyError::UnknownDevice(id, device))
+        }
+    }
+
     fn check_targets(&self, operation: &Operation) -> Result<(), ApplyError> {
         let id = operation.id;
         match &operation.kind {
             OperationKind::Observed { .. }
             | OperationKind::RegisterTrack(_)
-            | OperationKind::RegisterTag { .. } => {}
+            | OperationKind::RegisterTag { .. }
+            | OperationKind::AddDevice { .. }
+            | OperationKind::SetDiscoverySecret { .. } => {}
+            OperationKind::RenameDevice { device, .. } | OperationKind::RemoveDevice { device } => {
+                self.device(id, *device)?;
+            }
             OperationKind::SetTrackField { track, .. }
             | OperationKind::ClearTrackField { track, .. }
             | OperationKind::DeleteTrack { track }
@@ -245,6 +272,33 @@ impl Library {
                 self.deleted_tags.insert(*tag);
                 self.tag_adds.retain(|(_, tagged), _| tagged != tag);
             }
+            OperationKind::AddDevice { device, key, name } => {
+                if !self.removed_devices.contains(device) {
+                    match self.devices.get_mut(device) {
+                        Some(existing) => existing.name.set(name.clone(), version),
+                        None => {
+                            let state = DeviceState {
+                                key: *key,
+                                name: Lww::new(name.clone(), version),
+                            };
+                            self.devices.insert(*device, state);
+                        }
+                    }
+                }
+            }
+            OperationKind::RenameDevice { device, name } => {
+                if let Some(device) = self.devices.get_mut(device) {
+                    device.name.set(name.clone(), version);
+                }
+            }
+            OperationKind::RemoveDevice { device } => {
+                self.devices.remove(device);
+                self.removed_devices.insert(*device);
+            }
+            OperationKind::SetDiscoverySecret { secret } => match &mut self.discovery_secret {
+                Some(current) => current.set(*secret, version),
+                None => self.discovery_secret = Some(Lww::new(*secret, version)),
+            },
             OperationKind::AddTagToTrack { track, tag } => {
                 if self.tracks.contains_key(track) && self.tags.contains_key(tag) {
                     let latest = self.tag_adds.entry((*track, *tag)).or_default();

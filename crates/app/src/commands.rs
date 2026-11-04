@@ -67,11 +67,43 @@ pub enum AppCommand {
     SetTagFilter {
         tag_ids: Option<Vec<TagId>>,
     },
+
+    // devices
+    /// Show a pairing code to add a device to this library.
+    InviteDevice,
+    CancelInvitation,
+    /// The device may no longer sync this library (a lost phone).
+    RemoveDevice {
+        device_id: String,
+    },
+
+    // downloads
+    /// Download from other devices the files of these tracks that this
+    /// device does not have (audio and covers).
+    Download(DownloadScope),
+    /// Forget the downloads still waiting.
+    CancelDownloads,
+}
+
+/// What to download: the typical batches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadScope {
+    Track(TrackId),
+    Album(AlbumId),
+    Tag(TagId),
+    /// The whole library.
+    Library,
 }
 
 #[derive(Debug)]
 pub enum SetupCommand {
-    CreateLibrary { name: String },
+    CreateLibrary {
+        name: String,
+    },
+    /// Join a library shown on another device, with its pairing code.
+    JoinLibrary {
+        code: String,
+    },
 }
 
 #[derive(Debug)]

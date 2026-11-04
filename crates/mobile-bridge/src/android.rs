@@ -63,6 +63,10 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
             let mut config = TapeAppConfig::new(machine_id, db_path);
             config.device_name = device_name;
             config.files_path = files_path;
+            config.network_port = Some(tape_network::lan::DEFAULT_PORT);
+            // Needs a Wi-Fi multicast lock held by the Kotlin side to receive
+            // announcements on most phones (ADR 0004).
+            config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());
             *slot = Some(open_android_app_shell(config, cache_path)?);
             eprintln!("[tape-mobile-bridge] nativeOpen completed");
         } else {
@@ -154,6 +158,67 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
 ) {
     let result = run_catching("nativeRefreshLibrary", || {
         with_bridge(|bridge| bridge.refresh_library())
+    });
+    throw_if_err(&mut env, result);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativeCreateLibrary(
+    mut env: JNIEnv,
+    _class: JClass,
+    name: JString,
+) {
+    let result = run_catching("nativeCreateLibrary", || {
+        let name = java_string(&mut env, &name)?;
+        with_bridge(|bridge| bridge.create_library(name))
+    });
+    throw_if_err(&mut env, result);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativeJoinLibrary(
+    mut env: JNIEnv,
+    _class: JClass,
+    code: JString,
+) {
+    let result = run_catching("nativeJoinLibrary", || {
+        let code = java_string(&mut env, &code)?;
+        with_bridge(|bridge| bridge.join_library(code))
+    });
+    throw_if_err(&mut env, result);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativeInviteDevice(
+    mut env: JNIEnv,
+    _class: JClass,
+) {
+    let result = run_catching("nativeInviteDevice", || {
+        with_bridge(|bridge| bridge.invite_device())
+    });
+    throw_if_err(&mut env, result);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativeCancelInvitation(
+    mut env: JNIEnv,
+    _class: JClass,
+) {
+    let result = run_catching("nativeCancelInvitation", || {
+        with_bridge(|bridge| bridge.cancel_invitation())
+    });
+    throw_if_err(&mut env, result);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativeRemoveDevice(
+    mut env: JNIEnv,
+    _class: JClass,
+    device_id: JString,
+) {
+    let result = run_catching("nativeRemoveDevice", || {
+        let device_id = java_string(&mut env, &device_id)?;
+        with_bridge(|bridge| bridge.remove_device(device_id))
     });
     throw_if_err(&mut env, result);
 }

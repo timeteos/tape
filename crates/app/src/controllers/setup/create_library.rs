@@ -13,22 +13,41 @@ pub(crate) async fn handle(
     state.publish_status(StatusViewModel::default());
 
     eprintln!("[tape-app] setup create library requested name={name}");
+    let library_id = uuid::Uuid::new_v4().to_string();
+    let device = crate::sync::new_device_id();
     let info = app
         .inner
         .config_store
         .create(CreateLibraryInput {
             name,
-            db_path: Some(app.inner.config_store.default_library_db_path()),
+            db_path: Some(
+                app.inner
+                    .config_store
+                    .library_db_path(&library_id, device)?,
+            ),
             files_path: Some(app.config().files_path.clone()),
+            library_id: Some(library_id),
         })
         .await?;
+    let identity = &app.inner.network.identity;
+    let device_name = app.config().device_name.clone();
+    // The creator is the library's first member (its catalog starts with
+    // its `AddDevice`, docs/operations.md), and draws the secret members
+    // find each other with.
     let library = Library::create(
         info,
-        app.inner.device_id,
-        app.config().device_name.clone(),
+        device,
+        identity.key(),
+        device_name,
         app.inner.services.library_storage.clone(),
+        app.inner.config_store.files.clone(),
     )
     .await?;
+    library
+        .catalog
+        .set_discovery_secret(crate::sync::new_discovery_secret())
+        .await
+        .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
     if let Err(error) = app.enter_app_async(library).await {
         app.show_error(error.message);
     }

@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use tape_catalog_model::Replica;
-use tape_core::ops::{OperationKind, TrackField, TrackValue};
+use tape_core::ops::{DeviceId, DeviceKey, DiscoverySecret, OperationKind, TrackField, TrackValue};
 
 #[test]
 fn a_removal_keeps_an_addition_its_author_had_not_seen() {
@@ -420,4 +420,198 @@ fn listens_add_up_across_devices() {
     assert_eq!(view.listen_count, 5);
     assert_eq!(view.listening_seconds, 60);
     assert_eq!(laptop.snapshot(), phone.snapshot());
+}
+
+fn key(n: u8) -> DeviceKey {
+    let mut key = [n; 33];
+    key[0] = 0x03;
+    DeviceKey(key)
+}
+
+const TABLET: DeviceId = DeviceId(0x7ab);
+
+fn add_device(replica: &mut Replica, at: u64, device: DeviceId, key: DeviceKey, name: &str) {
+    write(
+        replica,
+        at,
+        OperationKind::AddDevice {
+            device,
+            key,
+            name: name.into(),
+        },
+    );
+}
+
+#[test]
+fn a_membership_added_on_two_devices_is_one_member_named_by_the_latest() {
+    // docs/operations.md, AddDevice: the joiner and the member that paired
+    // it both write it; the name is last-writer-wins.
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    add_device(&mut phone, 1_000, TABLET, key(9), "Tablet");
+    add_device(&mut laptop, 1_001, TABLET, key(9), "My tablet");
+    sync_both(&mut phone, &mut laptop);
+
+    let devices = phone.snapshot().devices;
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[&TABLET].name, "My tablet");
+    assert_eq!(devices[&TABLET].key, key(9));
+    assert_eq!(phone.snapshot(), laptop.snapshot());
+}
+
+#[test]
+fn removing_a_device_wins_over_its_concurrent_rename_and_is_permanent() {
+    // docs/operations.md, RemoveDevice.
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    add_device(&mut phone, 1_000, TABLET, key(9), "Tablet");
+    sync(&phone, &mut laptop);
+    let tablet = TABLET;
+
+    write(
+        &mut laptop,
+        2_000,
+        OperationKind::RemoveDevice { device: tablet },
+    );
+    write(
+        &mut phone,
+        2_001,
+        OperationKind::RenameDevice {
+            device: tablet,
+            name: "Old tablet".into(),
+        },
+    );
+    sync_both(&mut phone, &mut laptop);
+    assert!(phone.snapshot().devices.is_empty());
+    assert_eq!(phone.snapshot(), laptop.snapshot());
+
+    // Adding the same membership again, even later and knowingly, changes
+    // nothing.
+    add_device(&mut phone, 3_000, tablet, key(9), "Tablet");
+    sync_both(&mut phone, &mut laptop);
+    assert!(laptop.snapshot().devices.is_empty());
+}
+
+#[test]
+fn a_removed_device_paired_again_is_a_member_under_a_new_id() {
+    // docs/operations.md, RemoveDevice: it removes a membership, not a key.
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    add_device(&mut phone, 1_000, TABLET, key(9), "Tablet");
+    sync(&phone, &mut laptop);
+    write(
+        &mut laptop,
+        2_000,
+        OperationKind::RemoveDevice { device: TABLET },
+    );
+    sync_both(&mut phone, &mut laptop);
+
+    let again = DeviceId(0x7ac);
+    add_device(&mut phone, 3_000, again, key(9), "Tablet");
+    sync_both(&mut phone, &mut laptop);
+    let devices = laptop.snapshot().devices;
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[&again].key, key(9));
+    assert_eq!(phone.snapshot(), laptop.snapshot());
+}
+
+#[test]
+fn operations_of_a_removed_device_relayed_later_are_applied() {
+    // docs/operations.md, RemoveDevice: removal stops syncing with the key,
+    // it does not filter operations. The laptop removes the tablet; the
+    // phone, which had not heard of it, still syncs with the tablet and
+    // relays its tag.
+    let mut laptop = Replica::new(LAPTOP);
+    let mut phone = Replica::new(PHONE);
+    let mut tablet = Replica::new(TABLET);
+    add_device(&mut laptop, 1_000, TABLET, key(9), "Tablet");
+    sync(&laptop, &mut phone);
+    sync(&laptop, &mut tablet);
+    write(
+        &mut laptop,
+        2_000,
+        OperationKind::RemoveDevice { device: TABLET },
+    );
+    write(
+        &mut tablet,
+        2_001,
+        OperationKind::RegisterTag {
+            name: "written after".into(),
+        },
+    );
+    sync(&tablet, &mut phone);
+    sync_both(&mut phone, &mut laptop);
+    let names: Vec<String> = laptop
+        .snapshot()
+        .tags
+        .values()
+        .map(|tag| tag.name.clone())
+        .collect();
+    assert_eq!(names, vec!["written after".to_owned()]);
+    assert!(laptop.snapshot().devices.is_empty());
+    assert_eq!(phone.snapshot(), laptop.snapshot());
+}
+
+#[test]
+fn removing_an_old_membership_concurrently_with_a_new_one_keeps_the_new_one() {
+    // The phone pairs the tablet again (new id) while the laptop, unaware,
+    // removes the tablet's old id.
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    add_device(&mut phone, 1_000, TABLET, key(9), "Tablet");
+    sync(&phone, &mut laptop);
+
+    let again = DeviceId(0x7ac);
+    write(
+        &mut phone,
+        2_000,
+        OperationKind::RemoveDevice { device: TABLET },
+    );
+    add_device(&mut phone, 2_001, again, key(9), "Tablet");
+    write(
+        &mut laptop,
+        2_002,
+        OperationKind::RemoveDevice { device: TABLET },
+    );
+    sync_both(&mut phone, &mut laptop);
+    let devices = laptop.snapshot().devices;
+    assert_eq!(devices.keys().copied().collect::<Vec<_>>(), vec![again]);
+    assert_eq!(phone.snapshot(), laptop.snapshot());
+}
+
+#[test]
+fn the_latest_discovery_secret_wins() {
+    // docs/operations.md, SetDiscoverySecret.
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    assert_eq!(phone.snapshot().discovery_secret, None);
+    write(
+        &mut laptop,
+        1_000,
+        OperationKind::SetDiscoverySecret {
+            secret: DiscoverySecret([1; 32]),
+        },
+    );
+    sync(&laptop, &mut phone);
+    // Concurrent rotations: the later one wins everywhere.
+    write(
+        &mut phone,
+        2_001,
+        OperationKind::SetDiscoverySecret {
+            secret: DiscoverySecret([3; 32]),
+        },
+    );
+    write(
+        &mut laptop,
+        2_000,
+        OperationKind::SetDiscoverySecret {
+            secret: DiscoverySecret([2; 32]),
+        },
+    );
+    sync_both(&mut phone, &mut laptop);
+    assert_eq!(
+        laptop.snapshot().discovery_secret,
+        Some(DiscoverySecret([3; 32]))
+    );
+    assert_eq!(phone.snapshot(), laptop.snapshot());
 }

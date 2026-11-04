@@ -1,4 +1,4 @@
-//! `tape.replication/1`: synchronizes a library's operation log between
+//! `tape.replication/2`: synchronizes a library's operation log between
 //! devices.
 //!
 //! The crate depends on neither SQLite nor sockets. It talks to peers through
@@ -49,5 +49,6 @@ pub use causal::{Selection, select_ready};
 pub use messages::{LibraryId, PROTOCOL, RemoteError, Request, Response};
 pub use oplog::{LogError, MemoryLog, OpLog, Page};
 pub use replicator::{
-    MAX_PAGE, ReplicationError, Replicator, ReplicatorConfig, SyncEvent, SyncReport, WallClock,
+    Activity, MAX_PAGE, Outcome, PeerActivity, Progress, ReplicationError, Replicator,
+    ReplicatorConfig, SyncEvent, SyncReport, WallClock,
 };

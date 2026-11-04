@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use libsql::{Builder, Connection, params, params_from_iter};
 use tape_core::ops::{
-    self, Author, Clock, DeviceId, NewTrack, Operation, OperationKind, Readiness, Timestamp,
-    TrackField, TrackValue, readiness,
+    self, Author, Clock, DeviceId, DeviceKey, DiscoverySecret, NewTrack, Operation, OperationKind,
+    Readiness, Timestamp, TrackField, TrackValue, readiness,
 };
 use tape_core::{
     Album, AlbumGroup, AlbumGroupQuery, AlbumId, AlbumQuery, Artist, ArtistId, ArtistQuery, BlobId,
@@ -12,9 +12,7 @@ use tape_core::{
 };
 use tokio::sync::{Mutex, broadcast};
 
-use crate::types::{
-    CatalogConfig, CatalogTrackRow, LibraryInfo, LocalDeviceInfo, Tag, TagUsage, Track,
-};
+use crate::types::{CatalogConfig, CatalogTrackRow, Device, LibraryInfo, Tag, TagUsage, Track};
 use crate::util::{append_limit_offset, create_parent_dir, i64_to_u32, now_ms, option_id};
 use crate::{CatalogError, log, projection, query_sql, schema};
 
@@ -57,21 +55,48 @@ fn blob_op_id(id: &BlobId) -> Result<ops::BlobId, CatalogError> {
 }
 
 impl Catalog {
-    /// Open an existing catalog.
-    pub async fn open(config: CatalogConfig) -> Result<Self, CatalogError> {
-        if !config.db_path.exists() && config.db_path != Path::new(":memory:") {
+    /// Open an existing catalog. It keeps the device id it was created
+    /// with: a device id belongs to one membership of the library
+    /// (docs/operations.md, "Device id").
+    pub async fn open(db_path: impl Into<PathBuf>) -> Result<Self, CatalogError> {
+        let db_path = db_path.into();
+        if !db_path.exists() && db_path != Path::new(":memory:") {
             return Err(CatalogError::NotFound(format!(
                 "catalog database does not exist: {}",
-                config.db_path.display()
+                db_path.display()
             )));
         }
-        let connection = connect(&config.db_path).await?;
+        let connection = connect(&db_path).await?;
         schema::validate(&connection).await?;
-        Self::start(config, connection).await
+        let mut rows = connection
+            .query("SELECT id FROM devices WHERE local = 1", ())
+            .await?;
+        let row = rows
+            .next()
+            .await?
+            .ok_or_else(|| CatalogError::NotFound("this device's membership".to_owned()))?;
+        let device_id = log::device_from_sql(row.get(0)?);
+        drop(rows);
+        Self::start(db_path, device_id, connection).await
     }
 
-    /// Create a new, empty catalog.
+    /// Create a new catalog, whose first operation adds this device's
+    /// membership (docs/operations.md, `AddDevice`).
     pub async fn create(config: CatalogConfig) -> Result<Self, CatalogError> {
+        let membership = OperationKind::AddDevice {
+            device: config.device_id,
+            key: config.device_key,
+            name: config.device_name.clone(),
+        };
+        let catalog = Self::create_empty(config).await?;
+        catalog.write(vec![membership]).await?;
+        Ok(catalog)
+    }
+
+    /// A catalog without even this device's membership, to replay another
+    /// copy's log into (tests). It cannot be opened again.
+    #[doc(hidden)]
+    pub async fn create_empty(config: CatalogConfig) -> Result<Self, CatalogError> {
         create_parent_dir(&config.db_path)?;
         let connection = connect(&config.db_path).await?;
         schema::initialize(&connection).await?;
@@ -85,24 +110,21 @@ impl Catalog {
                 ],
             )
             .await?;
-        Self::start(config, connection).await
+        Self::start(config.db_path, config.device_id, connection).await
     }
 
-    async fn start(config: CatalogConfig, connection: Connection) -> Result<Self, CatalogError> {
-        connection
-            .execute(
-                r#"INSERT INTO local_device (id, device_id, device_name) VALUES (1, ?1, ?2)
-                   ON CONFLICT (id) DO UPDATE SET device_id = excluded.device_id, device_name = excluded.device_name"#,
-                params![log::device_to_sql(config.device_id), config.device_name.as_str()],
-            )
-            .await?;
-        let author = log::restore_author(&connection, config.device_id).await?;
+    async fn start(
+        db_path: PathBuf,
+        device_id: DeviceId,
+        connection: Connection,
+    ) -> Result<Self, CatalogError> {
+        let author = log::restore_author(&connection, device_id).await?;
         let (events, _) = broadcast::channel(256);
         Ok(Self {
             inner: Arc::new(CatalogInner {
-                device_id: config.device_id,
+                device_id,
                 connection,
-                db_path: config.db_path,
+                db_path,
                 author: Mutex::new(author),
                 events,
             }),
@@ -147,25 +169,6 @@ impl Catalog {
         })
     }
 
-    pub async fn local_device_info(&self) -> Result<LocalDeviceInfo, CatalogError> {
-        let mut rows = self
-            .inner
-            .connection
-            .query(
-                "SELECT device_id, device_name FROM local_device WHERE id = 1",
-                (),
-            )
-            .await?;
-        let row = rows
-            .next()
-            .await?
-            .ok_or_else(|| CatalogError::NotFound("local_device row".to_owned()))?;
-        Ok(LocalDeviceInfo {
-            device_id: log::device_from_sql(row.get(0)?),
-            device_name: row.get(1)?,
-        })
-    }
-
     // ---- The log, as the replication protocol needs it -------------------
 
     /// The last sequence held from each device.
@@ -205,7 +208,7 @@ impl Catalog {
                 }
                 Readiness::Ready => {}
             }
-            projection::apply(&tx, &operation).await?;
+            projection::apply(&tx, &operation, self.inner.device_id).await?;
             log::insert(&tx, &operation).await?;
             next.observe(&operation);
             applied.push(operation);
@@ -236,6 +239,18 @@ impl Catalog {
             return Ok(Vec::new());
         }
         let mut author = self.inner.author.lock().await;
+        self.write_locked(&mut author, wall, kinds).await
+    }
+
+    /// [`Catalog::write_at`] with the author already locked, which keeps
+    /// out every other write and every received operation: what the caller
+    /// read under the lock is still true.
+    async fn write_locked(
+        &self,
+        author: &mut Author,
+        wall: Timestamp,
+        kinds: Vec<OperationKind>,
+    ) -> Result<Vec<Operation>, CatalogError> {
         let mut next = author.clone();
         let tx = self.inner.connection.transaction().await?;
         let mut written = Vec::new();
@@ -245,14 +260,13 @@ impl Catalog {
                     .validate()
                     .map_err(|error| CatalogError::InvalidOperation(operation.id, error))?;
                 check_live_targets(&tx, &operation).await?;
-                projection::apply(&tx, &operation).await?;
+                projection::apply(&tx, &operation, self.inner.device_id).await?;
                 log::insert(&tx, &operation).await?;
                 written.push(operation);
             }
         }
         tx.commit().await?;
         *author = next;
-        drop(author);
         self.publish(written.clone());
         Ok(written)
     }
@@ -422,8 +436,7 @@ impl Catalog {
             tx.execute(&format!("DELETE FROM {table}"), ()).await?;
         }
         for operation in log::all(&tx).await? {
-            projection::apply(&tx, &operation).await?;
-            log::record_observed(&tx, &operation).await?;
+            projection::apply(&tx, &operation, self.inner.device_id).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -519,15 +532,9 @@ impl Catalog {
                 tag_ids: Vec::new(),
                 artwork_blob_id: option_id(row.get::<Option<String>>(8)?),
                 artwork_size_bytes: row.get::<Option<i64>>(9)?.map(|value| value as u64),
-                artwork_path: row.get::<Option<String>>(10)?.map(PathBuf::from),
                 duration_seconds: row
-                    .get::<Option<i64>>(11)?
+                    .get::<Option<i64>>(10)?
                     .map(|value| i64_to_u32(value, "duration"))
-                    .transpose()?,
-                local_path: row.get::<Option<String>>(12)?.map(PathBuf::from),
-                blob_status: row
-                    .get::<Option<String>>(13)?
-                    .map(|status| crate::blob_cache::blob_status(&status))
                     .transpose()?,
             });
         }
@@ -645,6 +652,116 @@ impl Catalog {
             .collect())
     }
 
+    // ---- Members ----------------------------------------------------------
+
+    /// Make a device a member of the library under `device`, a device id
+    /// drawn for this membership (pairing, or this device when it creates
+    /// the library). A membership the same key already has under another id
+    /// is removed in the same write: the device was paired again
+    /// (docs/operations.md, `AddDevice`). Ignored if `device` was removed.
+    pub async fn add_device(
+        &self,
+        device: DeviceId,
+        key: DeviceKey,
+        name: impl Into<String>,
+    ) -> Result<(), CatalogError> {
+        let mut author = self.inner.author.lock().await;
+        let mut kinds: Vec<OperationKind> = self
+            .devices()
+            .await?
+            .into_iter()
+            .filter(|member| member.key == key && member.id != device)
+            .map(|member| OperationKind::RemoveDevice { device: member.id })
+            .collect();
+        kinds.push(OperationKind::AddDevice {
+            device,
+            key,
+            name: name.into(),
+        });
+        self.write_locked(&mut author, Timestamp(now_ms()), kinds)
+            .await
+            .map(drop)
+    }
+
+    pub async fn rename_device(
+        &self,
+        device: DeviceId,
+        name: impl Into<String>,
+    ) -> Result<(), CatalogError> {
+        self.write(vec![OperationKind::RenameDevice {
+            device,
+            name: name.into(),
+        }])
+        .await
+        .map(drop)
+    }
+
+    /// This membership ends, for good: the device may no longer sync this
+    /// library, unless it is paired again (under a new id). The discovery
+    /// secret is replaced in the same write, so that the removed device no
+    /// longer recognizes the members on a network; `new_secret` must be
+    /// freshly drawn.
+    pub async fn remove_device(
+        &self,
+        device: DeviceId,
+        new_secret: DiscoverySecret,
+    ) -> Result<(), CatalogError> {
+        self.write(vec![
+            OperationKind::RemoveDevice { device },
+            OperationKind::SetDiscoverySecret { secret: new_secret },
+        ])
+        .await
+        .map(drop)
+    }
+
+    /// Replace the library's discovery secret (freshly drawn), as when the
+    /// library is created.
+    pub async fn set_discovery_secret(&self, secret: DiscoverySecret) -> Result<(), CatalogError> {
+        self.write(vec![OperationKind::SetDiscoverySecret { secret }])
+            .await
+            .map(drop)
+    }
+
+    /// The library's discovery secret, if one was set.
+    pub async fn discovery_secret(&self) -> Result<Option<DiscoverySecret>, CatalogError> {
+        let mut rows = self
+            .inner
+            .connection
+            .query("SELECT secret FROM discovery_secret WHERE id = 1", ())
+            .await?;
+        let Some(row) = rows.next().await? else {
+            return Ok(None);
+        };
+        let secret: Vec<u8> = row.get(0)?;
+        let secret = <[u8; 32]>::try_from(secret.as_slice())
+            .map_err(|_| CatalogError::Database("discovery secret of the wrong size".to_owned()))?;
+        Ok(Some(DiscoverySecret(secret)))
+    }
+
+    /// The members of the library, by name.
+    pub async fn devices(&self) -> Result<Vec<Device>, CatalogError> {
+        let mut rows = self
+            .inner
+            .connection
+            .query(
+                "SELECT id, key, name FROM devices WHERE removed = 0 ORDER BY name COLLATE NOCASE, id",
+                (),
+            )
+            .await?;
+        let mut devices = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let key: Vec<u8> = row.get(1)?;
+            let key = <[u8; 33]>::try_from(key.as_slice())
+                .map_err(|_| CatalogError::Database("device key of the wrong size".to_owned()))?;
+            devices.push(Device {
+                id: log::device_from_sql(row.get(0)?),
+                key: DeviceKey(key),
+                name: row.get(2)?,
+            });
+        }
+        Ok(devices)
+    }
+
     pub async fn list_tags(&self) -> Result<Vec<Tag>, CatalogError> {
         self.tags(TagQuery::new()).await
     }
@@ -704,11 +821,24 @@ async fn connect(path: &Path) -> Result<Connection, CatalogError> {
     Ok(database.connect()?)
 }
 
-/// A local user action may only target a live track or tag.
+/// A local user action may only target a live track, tag or device.
 async fn check_live_targets(
     connection: &Connection,
     operation: &Operation,
 ) -> Result<(), CatalogError> {
+    if let OperationKind::RenameDevice { device, .. } | OperationKind::RemoveDevice { device } =
+        &operation.kind
+    {
+        let mut rows = connection
+            .query(
+                "SELECT 1 FROM devices WHERE id = ?1 AND removed = 0",
+                [log::device_to_sql(*device)],
+            )
+            .await?;
+        if rows.next().await?.is_none() {
+            return Err(CatalogError::NotFound(format!("device {device}")));
+        }
+    }
     let (track, tag) = match &operation.kind {
         OperationKind::SetTrackField { track, .. }
         | OperationKind::ClearTrackField { track, .. }
@@ -722,7 +852,11 @@ async fn check_live_targets(
         | OperationKind::RemoveTagFromTrack { track, tag } => (Some(*track), Some(*tag)),
         OperationKind::Observed { .. }
         | OperationKind::RegisterTrack(_)
-        | OperationKind::RegisterTag { .. } => (None, None),
+        | OperationKind::RegisterTag { .. }
+        | OperationKind::AddDevice { .. }
+        | OperationKind::RenameDevice { .. }
+        | OperationKind::RemoveDevice { .. }
+        | OperationKind::SetDiscoverySecret { .. } => (None, None),
     };
     if let Some(track) = track {
         let key = projection::track_key(track);

@@ -1,6 +1,7 @@
 # 0003. One storage per device, shared by all its libraries
 
-- Status: Accepted
+- Status: Accepted; the `storage` table is implemented (`tape-storage`),
+  the `libraries` table is still in `tape-app`'s config store
 - Date: 2026-11-01
 
 ## Context
@@ -17,13 +18,15 @@ where it is.
 
 ## Decision
 
-Each device has one device database (today `config.db`) next to its library
-databases. It starts with two tables:
+Each device has one device database, `device.db` (named `config.db` until
+the storage is implemented), next to its library databases. It starts with two tables:
 
 - **`libraries`**: one row per library on this device (id, name, where its
   database is).
 - **`storage`**: the mapping from blob id to an actual file on this device,
-  with a reference count.
+  its state (`present`, `downloading`, `missing`) and whether it is the
+  user's file or the app's. Its columns are given in
+  [0005](0005-downloads.md), section 3.
 
 Library databases only ever mention blob ids ([0001](0001-sql-tables-are-the-read-model.md),
 consequence 4). To play a track, the app asks the storage for the file behind
@@ -38,19 +41,16 @@ user can remove downloaded files to free space without deleting the tracks.
 Conversely, deleting a track does not have to delete its file, which another
 track or another library may use.
 
-To help the app decide, the storage keeps a reference count per blob: the
-number of libraries that use it. It is stored as one row per
-`(blob, library)` rather than as an integer, so that recording a reference
-twice is harmless: the library database and the device database are two
-files, an update of both cannot be atomic, and an interrupted import is
-simply redone. A device can rebuild these rows at any time by listing the
-blob ids each library uses.
+Which libraries use a file is not stored in the device database: when a
+file might be deleted, the app asks every library database of the device.
+Deleting is rare, and a count kept next to the libraries would drift (a
+library starts using a file through sync, without importing it). If a
+library cannot be read, nothing is deleted.
 
 ### Why storage and network are abstracted
 
 Both are traits, owned by the crates that use them, with one implementation
-per platform selected by the app ([0002](0002-crate-layout.md), rule 6). There
-are two reasons:
+per platform ([0002](0002-crate-layout.md), rule 6). There are two reasons:
 
 1. **Tests.** The replication protocol and the transfer of files are tested
    against a simulated network and an in-memory storage, deterministically,
@@ -60,13 +60,16 @@ are two reasons:
      let an app write anywhere: it writes in its own private folders, and it
      reaches the user's music through the Storage Access Framework or
      MediaStore, which give `content://` URIs, not paths. The storage
-     therefore hands out an opaque location, not a `PathBuf`.
+     therefore records and hands out an opaque location (`storage.path`
+     may be a URI), not a `PathBuf`. Files the app writes itself
+     (downloads, covers) are always in its own folders, which are real
+     paths on every platform.
    - *Network:* on desktop the app can download for as long as it runs.
      Mobile systems suspend apps in the background and their sockets with
-     them, so a long download (a whole album, a library database) must be
+     them, so a long download (a whole album, a whole library) must be
      handed to the platform's own background download service
-     (WorkManager or DownloadManager on Android, background `URLSession` on
-     iOS), which Rust code cannot drive directly. Replication stays
+     (WorkManager on Android, background `URLSession` on iOS); see
+     [0005](0005-downloads.md). Replication stays
      foreground only: it exchanges small messages and runs while the app is
      open. Local discovery differs too (Android needs a multicast lock or
      NSD, iOS a local-network permission).
@@ -78,8 +81,10 @@ are two reasons:
   `RegisterTrack.source`.
 - **One storage per library.** Each library would hold its own copy of a file
   shared with another library.
-- **An integer reference counter.** Not idempotent: retrying an interrupted
-  import counts the same reference twice.
+- **Keeping references** (a count per blob, or one row per
+  `(blob, library)`). Quicker to read, but the libraries change through
+  sync without telling the device database, so it must be checked against
+  them before deleting anyway.
 - **The storage deciding on its own when to delete a file.** It would need
   to know about tracks, downloads and the user's choices, which are the
   app's.
@@ -89,7 +94,11 @@ are two reasons:
 - Target crates: `data/libraries` (the `libraries` table) and `data/storage`
   (the `storage` table and the platform-specific file access). The catalog
   depends on neither; `tape-app` wires them together.
-- Removing a library from a device removes its references; the app then
-  asks the storage to delete the files no other library uses.
-- Track availability (here / on a peer / missing) is a query on the storage,
-  not a column of the library.
+- Removing a library from a device: the app then asks the storage to
+  delete the files no other library uses and that are its own
+  (`origin = app`). A user's file is never deleted.
+- Whether a track's file is here, not here, or missing (was here, has
+  disappeared) is a query on the storage, not a column of the library.
+  Whether a peer has it is only known by asking ([0005](0005-downloads.md)).
+- Storage operations that touch the disk can fail (a file deleted behind
+  the app's back, a disk unplugged): the app is not alone on the disk.

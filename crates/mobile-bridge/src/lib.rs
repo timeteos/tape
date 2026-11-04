@@ -72,7 +72,6 @@ pub fn open_android_app_shell(
                 cache_root.join("artwork"),
             )),
             audio_backend: Arc::new(MobileAudioBackendFactory),
-            ..TapeAppServices::default()
         },
     )?;
     Ok(MobileBridge::new(app))
@@ -153,16 +152,8 @@ impl LibraryStorageService for MobileLibraryStorageService {
         blob_path(&self.audio_root(), blob_id, file_extension)
     }
 
-    fn audio_uri(&self, blob_id: &BlobId, file_extension: Option<&str>) -> String {
-        file_uri(&self.audio_path(blob_id, file_extension))
-    }
-
     fn artwork_original_path(&self, blob_id: &BlobId, file_extension: Option<&str>) -> PathBuf {
         blob_path(&self.artwork_original_root(), blob_id, file_extension)
-    }
-
-    fn artwork_original_uri(&self, blob_id: &BlobId, file_extension: Option<&str>) -> String {
-        file_uri(&self.artwork_original_path(blob_id, file_extension))
     }
 
     fn artwork_thumbnail_path(&self, blob_id: &BlobId, spec: ArtworkThumbnailSpec) -> PathBuf {
@@ -172,10 +163,6 @@ impl LibraryStorageService for MobileLibraryStorageService {
             .join(spec.edge_px.to_string())
             .join(prefix_dir(&stem))
             .join(name)
-    }
-
-    fn artwork_thumbnail_uri(&self, blob_id: &BlobId, spec: ArtworkThumbnailSpec) -> String {
-        file_uri(&self.artwork_thumbnail_path(blob_id, spec))
     }
 }
 
@@ -223,10 +210,6 @@ fn clean_extension(extension: Option<&str>) -> Option<String> {
             .collect(),
     )
     .filter(|extension: &String| !extension.is_empty())
-}
-
-fn file_uri(path: &Path) -> String {
-    format!("file://{}", path.display())
 }
 
 fn storage_error(error: std::io::Error) -> AppError {

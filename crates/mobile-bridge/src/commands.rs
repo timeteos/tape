@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use tape_app::{
     AlbumSortAttribute, AppCommand, AppView, CatalogFilter, CatalogGroupSort, CatalogQuery,
     CatalogViewModel, CommandView, DEFAULT_TRACK_SORT, LibraryInfoViewModel, PlayerViewModel,
-    SearchBarViewModel, StateView, StatusViewModel, TagsViewModel, TapeApp, TracklistViewModel,
+    SearchBarViewModel, SetupCommand, StateView, StatusViewModel, TagsViewModel, TapeApp,
+    TracklistViewModel,
 };
 use tape_core::TagId;
 use tokio::sync::watch;
@@ -84,6 +85,31 @@ impl MobileBridge {
 
     pub fn refresh_library(&self) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::RefreshLibrary)
+    }
+
+    /// Setup: create a new library on this device.
+    pub fn create_library(&self, name: impl Into<String>) -> MobileBridgeResult<()> {
+        self.dispatch_setup(SetupCommand::CreateLibrary { name: name.into() })
+    }
+
+    /// Setup: join a library shown on another device, with its code.
+    pub fn join_library(&self, code: impl Into<String>) -> MobileBridgeResult<()> {
+        self.dispatch_setup(SetupCommand::JoinLibrary { code: code.into() })
+    }
+
+    /// Show a pairing code (in the library info) to add a device.
+    pub fn invite_device(&self) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::InviteDevice)
+    }
+
+    pub fn cancel_invitation(&self) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::CancelInvitation)
+    }
+
+    pub fn remove_device(&self, device_id: impl Into<String>) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::RemoveDevice {
+            device_id: device_id.into(),
+        })
     }
 
     pub fn select_track(&self, _track_id: impl Into<String>) -> MobileBridgeResult<()> {
@@ -192,6 +218,18 @@ impl MobileBridge {
     fn dispatch_app(&self, command: AppCommand) -> MobileBridgeResult<()> {
         self.app_command_view()?.commands.dispatch(command)?;
         Ok(())
+    }
+
+    fn dispatch_setup(&self, command: SetupCommand) -> MobileBridgeResult<()> {
+        match self.shell.view_state() {
+            StateView::Setup(setup) => {
+                setup.commands.dispatch(command)?;
+                Ok(())
+            }
+            _ => Err(crate::MobileBridgeError::new(
+                "setup commands are not available in the active mode",
+            )),
+        }
     }
 
     fn app_command_view(&self) -> MobileBridgeResult<CommandView<AppCommand, AppView>> {

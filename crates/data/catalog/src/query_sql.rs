@@ -20,7 +20,6 @@ pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
                tracks.cover_blob_id, tracks.cover_size, tracks.listen_count, tracks.listening_seconds
         FROM tracks
         LEFT JOIN albums ON albums.id = tracks.album_id
-        LEFT JOIN artists ON artists.id = tracks.artist_id
         "#,
     );
 
@@ -58,19 +57,9 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
                 (SELECT covered.cover_size FROM tracks covered
                  WHERE covered.cover_blob_id = albums.cover_art_blob_id LIMIT 1)
             ),
-            CASE
-                WHEN artwork_cache.status = 'present' THEN artwork_cache.local_path
-                ELSE NULL
-            END,
-            tracks.duration_seconds,
-            audio_cache.local_path,
-            audio_cache.status
+            tracks.duration_seconds
         FROM tracks
         LEFT JOIN albums ON albums.id = tracks.album_id
-        LEFT JOIN artists ON artists.id = tracks.artist_id
-        LEFT JOIN blob_cache audio_cache ON audio_cache.blob_id = tracks.blob_id
-        LEFT JOIN blob_cache artwork_cache
-            ON artwork_cache.blob_id = COALESCE(tracks.cover_blob_id, albums.cover_art_blob_id)
         "#,
     );
 
@@ -114,10 +103,9 @@ pub fn album_groups_query(
     let where_sql = builder.track_filter(filter, "tracks")?;
     let mut sql = String::from(
         r#"
-        SELECT albums.id, albums.title, artists.id, artists.name, albums.year,
+        SELECT albums.id, albums.title, albums.artist_id, albums.artist, albums.year,
                albums.cover_art_blob_id, COUNT(tracks.id), SUM(tracks.duration_seconds)
         FROM albums
-        LEFT JOIN artists ON artists.id = albums.artist_id
         JOIN tracks ON tracks.album_id = albums.id
         "#,
     );
@@ -252,9 +240,7 @@ fn track_order_by(sort: &[TrackSortOrder]) -> String {
             TrackSort::AlbumReleaseDate => {
                 fields.push(format!("COALESCE(albums.year, tracks.year) {direction}"))
             }
-            TrackSort::Artist => fields.push(format!(
-                "COALESCE(artists.sort_name, tracks.artist) COLLATE NOCASE {direction}"
-            )),
+            TrackSort::Artist => fields.push(format!("tracks.artist_sort {direction}")),
             TrackSort::Duration => fields.push(format!("tracks.duration_seconds {direction}")),
             TrackSort::TrackNumber => {
                 fields.push(format!("tracks.disc_number {direction}"));
@@ -276,7 +262,7 @@ fn album_order_by(sort: &[AlbumSort]) -> String {
     let mut fields = Vec::new();
     for sort in sort {
         match sort {
-            AlbumSort::Artist => fields.push("artists.sort_name COLLATE NOCASE ASC"),
+            AlbumSort::Artist => fields.push("albums.artist_sort ASC"),
             AlbumSort::Year => fields.push("albums.year ASC"),
             AlbumSort::Title => fields.push("albums.title COLLATE NOCASE ASC"),
             AlbumSort::RecentlyAdded => fields.push("albums.created_at_ms DESC"),
@@ -284,7 +270,7 @@ fn album_order_by(sort: &[AlbumSort]) -> String {
     }
 
     if fields.is_empty() {
-        fields.push("artists.sort_name COLLATE NOCASE ASC");
+        fields.push("albums.artist_sort ASC");
         fields.push("albums.year ASC");
         fields.push("albums.title COLLATE NOCASE ASC");
     }

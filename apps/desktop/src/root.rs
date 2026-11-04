@@ -89,6 +89,8 @@ pub(crate) struct TapeRoot {
     pub(crate) new_tag_draft: String,
     pub(crate) track_tag_menu: Option<TrackTagMenuContext>,
     pub(crate) create_library_name: String,
+    /// The pairing code being typed in the "Join a library" modal.
+    pub(crate) join_code: String,
     pub(crate) is_filter_panel_open: bool,
     pub(crate) is_tracklist_panel_open: bool,
 
@@ -107,6 +109,7 @@ pub(crate) struct TapeRoot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LibrarySetupModal {
     CreateLibrary,
+    JoinLibrary,
     ImportMusic,
 }
 
@@ -262,6 +265,7 @@ impl TapeRoot {
             new_tag_draft: String::new(),
             track_tag_menu: None,
             create_library_name: String::new(),
+            join_code: String::new(),
             is_filter_panel_open: false,
             is_tracklist_panel_open: false,
             import_state: ImportState::Idle,
@@ -937,6 +941,7 @@ impl TapeRoot {
                 Some(LibrarySetupModal::CreateLibrary) => {
                     self.handle_create_library_key_down(event)
                 }
+                Some(LibrarySetupModal::JoinLibrary) => self.handle_join_library_key_down(event),
                 Some(LibrarySetupModal::ImportMusic) => {
                     if event.keystroke.key.as_str() == "escape" {
                         self.close_library_setup_modal();

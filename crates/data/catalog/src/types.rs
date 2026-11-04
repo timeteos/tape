@@ -1,13 +1,18 @@
 use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
-use tape_core::ops::DeviceId;
+use tape_core::ops::{DeviceId, DeviceKey};
 use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackId};
 
+/// What a new catalog is created with ([`crate::Catalog::create`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogConfig {
     pub db_path: PathBuf,
+    /// This device's id in the library, drawn for this membership; kept by
+    /// the catalog from then on.
     pub device_id: DeviceId,
+    /// This device's key and name: the catalog's first operation adds its
+    /// membership with them.
+    pub device_key: DeviceKey,
     pub device_name: String,
     pub library_id: String,
     pub library_name: String,
@@ -20,10 +25,12 @@ pub struct LibraryInfo {
     pub created_at_ms: i64,
 }
 
+/// A member of the library: a device that may sync it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LocalDeviceInfo {
-    pub device_id: DeviceId,
-    pub device_name: String,
+pub struct Device {
+    pub id: DeviceId,
+    pub key: DeviceKey,
+    pub name: String,
 }
 
 /// Every replicated field of a track, plus its local ids and tags.
@@ -49,8 +56,8 @@ pub struct Track {
     pub tags: Vec<TagId>,
 }
 
-/// A track as a list row shows it, with what this device knows about its
-/// files.
+/// A track as a list row shows it. Whether this device has its files is
+/// the device storage's to say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogTrackRow {
     pub track_id: TrackId,
@@ -64,10 +71,7 @@ pub struct CatalogTrackRow {
     pub tag_ids: Vec<TagId>,
     pub artwork_blob_id: Option<BlobId>,
     pub artwork_size_bytes: Option<u64>,
-    pub artwork_path: Option<PathBuf>,
     pub duration_seconds: Option<u32>,
-    pub local_path: Option<PathBuf>,
-    pub blob_status: Option<BlobCacheStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,18 +91,17 @@ pub struct TagUsage {
     pub track_count: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum BlobCacheStatus {
-    Missing,
-    Present,
+/// What a file is to a track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FileRole {
+    Audio,
+    Cover,
 }
 
-/// Which file this device has for a blob. Local, not replicated; moves to
-/// the device storage (ADR 0003).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BlobCacheEntry {
+/// A file a track needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NeededFile {
     pub blob_id: BlobId,
-    pub status: BlobCacheStatus,
-    pub local_path: Option<PathBuf>,
-    pub size_bytes: Option<u64>,
+    pub role: FileRole,
+    pub size_bytes: u64,
 }

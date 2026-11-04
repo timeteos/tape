@@ -145,30 +145,12 @@ impl LibraryStorageService for TempLibraryStorage {
         self.path("audio", blob_id)
     }
 
-    fn audio_uri(&self, blob_id: &BlobId, file_extension: Option<&str>) -> String {
-        self.audio_path(blob_id, file_extension)
-            .display()
-            .to_string()
-    }
-
     fn artwork_original_path(&self, blob_id: &BlobId, _file_extension: Option<&str>) -> PathBuf {
         self.path("artwork", blob_id)
     }
 
-    fn artwork_original_uri(&self, blob_id: &BlobId, file_extension: Option<&str>) -> String {
-        self.artwork_original_path(blob_id, file_extension)
-            .display()
-            .to_string()
-    }
-
     fn artwork_thumbnail_path(&self, blob_id: &BlobId, _spec: ArtworkThumbnailSpec) -> PathBuf {
         self.path("thumbs", blob_id)
-    }
-
-    fn artwork_thumbnail_uri(&self, blob_id: &BlobId, spec: ArtworkThumbnailSpec) -> String {
-        self.artwork_thumbnail_path(blob_id, spec)
-            .display()
-            .to_string()
     }
 }
 
@@ -233,6 +215,89 @@ fn track_rows(catalog: &crate::CatalogViewModel) -> Vec<crate::TrackRowViewModel
         crate::CatalogViewModel::Tracks(view) => view.rows.clone(),
         _ => Vec::new(),
     }
+}
+
+/// docs/decisions/0005-downloads.md, section 3: a file deleted behind the
+/// app's back is reported missing, and a file put back is trusted again
+/// only once hashed.
+#[test]
+fn a_file_that_disappears_is_missing_until_it_comes_back_unchanged() {
+    let Some(source) = testdata("simple_track") else {
+        eprintln!("skipped: testdata/simple_track is not present");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let music = dir.path().join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    for entry in std::fs::read_dir(&source).unwrap() {
+        let entry = entry.unwrap();
+        if entry.path().is_file() {
+            std::fs::copy(entry.path(), music.join(entry.file_name())).unwrap();
+        }
+    }
+    let app = open_with_storage(&dir.path().join("app"));
+    let sessions = app.watch_session();
+    let StateView::Setup(setup) = app.view_state() else {
+        panic!("a fresh app should start in setup mode");
+    };
+    setup
+        .commands
+        .dispatch(SetupCommand::CreateLibrary {
+            name: "Music".to_owned(),
+        })
+        .unwrap();
+    wait_for(sessions, |session| session.mode == TapeMode::App);
+    let view = app_view(&app);
+    view.commands
+        .dispatch(crate::AppCommand::ImportPath(music))
+        .unwrap();
+    let catalog = wait_for(view.views.catalog.updates.clone(), |catalog| {
+        !track_rows(catalog).is_empty()
+    });
+    let row = track_rows(&catalog).remove(0);
+    let crate::TrackAvailability::Local(path) = row.availability.clone() else {
+        panic!("an imported track is local: {:?}", row.availability);
+    };
+    let bytes = std::fs::read(&path).unwrap();
+    let source = {
+        let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
+            panic!("expected the app");
+        };
+        crate::playback_source::LibraryPlayback {
+            catalog: state.library.catalog.clone(),
+            files: state.library.files.clone(),
+        }
+    };
+    let playable = || {
+        use tape_playback::PlaybackCatalog;
+        app.inner
+            .runtime
+            .block_on(source.resolve_track_for_playback(&row.id))
+            .is_ok()
+    };
+    let shown = |expected: fn(&crate::TrackAvailability) -> bool| {
+        view.commands
+            .dispatch(crate::AppCommand::RefreshLibrary)
+            .unwrap();
+        wait_for(view.views.catalog.updates.clone(), |catalog| {
+            track_rows(catalog)
+                .iter()
+                .find(|shown| shown.id == row.id)
+                .is_some_and(|shown| expected(&shown.availability))
+        });
+    };
+
+    std::fs::remove_file(&path).unwrap();
+    shown(|availability| matches!(availability, crate::TrackAvailability::Missing));
+    assert!(!playable());
+    // Something else at its place: not taken for it.
+    std::fs::write(&path, b"another file").unwrap();
+    assert!(!playable());
+    shown(|availability| matches!(availability, crate::TrackAvailability::Missing));
+    // The same file back: hashed when looked for, then local again.
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(playable());
+    shown(|availability| matches!(availability, crate::TrackAvailability::Local(_)));
 }
 
 /// Import, tag, re-import and reopen through the app, on the real catalog.
@@ -307,4 +372,494 @@ fn imported_tracks_can_be_tagged_and_survive_a_reopen() {
     let reopened_rows = track_rows(&again.views.catalog.view);
     assert_eq!(reopened_rows.len(), imported);
     assert_eq!(reopened_rows, track_rows(&catalog));
+}
+
+fn open_networked(dir: &Path, name: &str) -> TapeApp {
+    open_networked_with(dir, name, None)
+}
+
+fn open_networked_with(
+    dir: &Path,
+    name: &str,
+    discovery: Option<tape_network::discovery::DiscoveryConfig>,
+) -> TapeApp {
+    let mut config = TapeAppConfig::new(format!("machine of {name}"), dir.join("tape.db"));
+    config.device_name = name.to_owned();
+    config.network_port = Some(0);
+    config.discovery = discovery;
+    TapeApp::open_with_services(
+        config,
+        TapeAppServices {
+            library_storage: Arc::new(TempLibraryStorage {
+                root: dir.join("files"),
+            }),
+            ..TapeAppServices::default()
+        },
+    )
+    .unwrap()
+}
+
+type AppCommandView = crate::CommandView<crate::AppCommand, crate::AppView>;
+
+fn app_view(app: &TapeApp) -> AppCommandView {
+    let StateView::App(view) = app.view_state() else {
+        panic!("expected the app");
+    };
+    view
+}
+
+/// The laptop creates the library "Music" with the tag "jazz", shows a code,
+/// and the phone joins with it, until the phone has the tag.
+fn create_and_join(laptop: &TapeApp, phone: &TapeApp) -> (AppCommandView, AppCommandView) {
+    let sessions = laptop.watch_session();
+    let StateView::Setup(setup) = laptop.view_state() else {
+        panic!("a fresh app starts in setup mode");
+    };
+    setup
+        .commands
+        .dispatch(SetupCommand::CreateLibrary {
+            name: "Music".to_owned(),
+        })
+        .unwrap();
+    wait_for(sessions, |session| session.mode == TapeMode::App);
+    let laptop_view = app_view(laptop);
+    laptop_view
+        .commands
+        .dispatch(crate::AppCommand::CreateTag {
+            name: "jazz".to_owned(),
+            track_id: None,
+        })
+        .unwrap();
+    wait_for(laptop_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["jazz"]
+    });
+    let phone_view = invite_and_join(laptop, &laptop_view, phone);
+
+    // The first sync brings the library.
+    wait_for(phone_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["jazz"]
+    });
+    (laptop_view, phone_view)
+}
+
+/// The laptop invites; the phone, in setup mode, joins.
+fn invite_and_join(
+    laptop: &TapeApp,
+    laptop_view: &AppCommandView,
+    phone: &TapeApp,
+) -> AppCommandView {
+    use crate::tape::TapeState;
+    use tape_network::pairing_code::PairingCode;
+
+    laptop_view
+        .commands
+        .dispatch(crate::AppCommand::InviteDevice)
+        .unwrap();
+    let info = wait_for(laptop_view.views.library_info.updates.clone(), |info| {
+        info.invitation_code.is_some()
+    });
+    let code = PairingCode::parse(info.invitation_code.as_deref().unwrap()).unwrap();
+
+    // The phone joins. Its code carries the laptop's LAN address; the test
+    // reaches the laptop on localhost instead.
+    let port = laptop
+        .inner
+        .network
+        .lan
+        .as_ref()
+        .unwrap()
+        .local_addr()
+        .port();
+    let (_, TapeState::Setup(phone_setup)) = phone.current_session_state() else {
+        panic!("a fresh app starts in setup mode");
+    };
+    let phone_sessions = phone.watch_session();
+    phone
+        .inner
+        .runtime
+        .block_on(crate::controllers::join_at(
+            phone,
+            &phone_setup,
+            &code,
+            std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        ))
+        .unwrap();
+    wait_for(phone_sessions, |session| session.mode == TapeMode::App);
+    app_view(phone)
+}
+
+fn open_catalog(app: &TapeApp) -> tape_catalog::Catalog {
+    let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
+        panic!("expected the app");
+    };
+    state.library.catalog.clone()
+}
+
+fn members(info: &crate::LibraryInfoViewModel) -> Vec<String> {
+    let mut names: Vec<String> = info.devices.iter().map(|d| d.name.clone()).collect();
+    names.sort();
+    names
+}
+
+fn tag_names(tags: &crate::TagsViewModel) -> Vec<String> {
+    let mut names: Vec<String> = tags.tags.iter().map(|tag| tag.name.clone()).collect();
+    names.sort();
+    names
+}
+
+/// Two apps on this machine: the laptop creates a library and shows a code,
+/// the phone joins with it, and edits then flow both ways on their own.
+#[test]
+fn a_device_joins_with_the_code_and_edits_flow_both_ways() {
+    use crate::tape::TapeState;
+
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let laptop = open_networked(laptop_dir.path(), "Laptop");
+    let phone = open_networked(phone_dir.path(), "Phone");
+    let (laptop_view, phone_view) = create_and_join(&laptop, &phone);
+
+    // Both members are listed on both.
+    let phone_info = wait_for(phone_view.views.library_info.updates.clone(), |info| {
+        members(info) == ["Laptop", "Phone"]
+    });
+    assert_eq!(phone_info.library_name, "Music");
+    let laptop_info = wait_for(laptop_view.views.library_info.updates.clone(), |info| {
+        members(info) == ["Laptop", "Phone"]
+    });
+    assert_eq!(
+        laptop_info.devices_message.as_deref(),
+        Some("Phone joined the library")
+    );
+    assert_eq!(laptop_info.invitation_code, None);
+    // Each shows the other as synced.
+    for view in [&laptop_view, &phone_view] {
+        wait_for(view.views.library_info.updates.clone(), |info| {
+            info.devices
+                .iter()
+                .filter(|d| !d.this_device)
+                .all(|device| {
+                    device.sync.last_synced_at_ms.is_some() && device.sync.problem.is_none()
+                })
+        });
+    }
+
+    // An edit on the phone reaches the laptop without anyone asking.
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::CreateTag {
+            name: "rock".to_owned(),
+            track_id: None,
+        })
+        .unwrap();
+    wait_for(laptop_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["jazz", "rock"]
+    });
+
+    // Both know the library's discovery secret, drawn by the laptop.
+    let catalog = |app: &crate::TapeApp| {
+        let (_, TapeState::App(state)) = app.current_session_state() else {
+            panic!("expected the app");
+        };
+        state.library.catalog.clone()
+    };
+    let secret = |app: &crate::TapeApp| {
+        let catalog = catalog(app);
+        app.inner
+            .runtime
+            .block_on(catalog.discovery_secret())
+            .unwrap()
+    };
+    let drawn = secret(&laptop).expect("the creator draws a secret");
+    assert_eq!(secret(&phone), Some(drawn));
+
+    // Removing the phone draws a new one.
+    let phone_id = crate::tape::device_text(open_catalog(&phone).device_id());
+    laptop_view
+        .commands
+        .dispatch(crate::AppCommand::RemoveDevice {
+            device_id: phone_id,
+        })
+        .unwrap();
+    wait_for(laptop_view.views.library_info.updates.clone(), |info| {
+        members(info) == ["Laptop"]
+    });
+    let rotated = secret(&laptop).unwrap();
+    assert_ne!(rotated, drawn);
+}
+
+/// A removed device paired again comes back under a new device id, with
+/// the same key: it replaces the copy it kept, and edits flow again both
+/// ways (docs/operations.md, RemoveDevice).
+#[test]
+fn a_removed_device_paired_again_syncs_under_a_new_device_id() {
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let laptop = open_networked(laptop_dir.path(), "Laptop");
+    let phone = open_networked(phone_dir.path(), "Phone");
+    let (laptop_view, phone_view) = create_and_join(&laptop, &phone);
+    wait_for(laptop_view.views.library_info.updates.clone(), |info| {
+        members(info) == ["Laptop", "Phone"]
+    });
+    let old_id = open_catalog(&phone).device_id();
+
+    // Removed, the phone writes something nobody will accept.
+    laptop_view
+        .commands
+        .dispatch(crate::AppCommand::RemoveDevice {
+            device_id: crate::tape::device_text(old_id),
+        })
+        .unwrap();
+    wait_for(laptop_view.views.library_info.updates.clone(), |info| {
+        members(info) == ["Laptop"]
+    });
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::CreateTag {
+            name: "refused".to_owned(),
+            track_id: None,
+        })
+        .unwrap();
+    wait_for(phone_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["jazz", "refused"]
+    });
+    drop(phone_view);
+
+    // Paired again, from the setup screen.
+    phone.enter_setup();
+    let phone_view = invite_and_join(&laptop, &laptop_view, &phone);
+    wait_for(laptop_view.views.library_info.updates.clone(), |info| {
+        members(info) == ["Laptop", "Phone"]
+    });
+    let new_id = open_catalog(&phone).device_id();
+    assert_ne!(new_id, old_id);
+    // Its copy was replaced by the members' library.
+    wait_for(phone_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["jazz"]
+    });
+    let laptop_members = laptop
+        .inner
+        .runtime
+        .block_on(open_catalog(&laptop).devices())
+        .unwrap();
+    assert!(laptop_members.iter().any(|device| device.id == new_id));
+    assert!(laptop_members.iter().all(|device| device.id != old_id));
+    // One record of the library on the phone, in a folder of its own; the
+    // previous copy is gone.
+    let records = phone
+        .inner
+        .runtime
+        .block_on(phone.inner.config_store.libraries())
+        .unwrap();
+    assert_eq!(records.len(), 1);
+    let old_folder = phone
+        .inner
+        .config_store
+        .library_db_path(&records[0].library_id, old_id)
+        .unwrap();
+    assert!(!old_folder.parent().unwrap().exists());
+
+    // Edits flow both ways again.
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::CreateTag {
+            name: "back".to_owned(),
+            track_id: None,
+        })
+        .unwrap();
+    wait_for(laptop_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["back", "jazz"]
+    });
+    laptop_view
+        .commands
+        .dispatch(crate::AppCommand::CreateTag {
+            name: "rock".to_owned(),
+            track_id: None,
+        })
+        .unwrap();
+    wait_for(phone_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["back", "jazz", "rock"]
+    });
+}
+
+/// Both devices restart on new ports, so neither address they remember
+/// works any more (as after moving to another network): discovery finds
+/// them again, and edits flow as before.
+#[test]
+fn members_whose_addresses_all_changed_find_each_other_again() {
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    // A private mDNS port on loopback, away from the real network.
+    let discovery = tape_network::discovery::DiscoveryConfig {
+        mdns_port: 30_000 + (std::process::id() % 10_000) as u16,
+        loopback: true,
+    };
+    let open = |dir: &Path, name: &str| open_networked_with(dir, name, Some(discovery.clone()));
+
+    let laptop = open(laptop_dir.path(), "Laptop");
+    let phone = open(phone_dir.path(), "Phone");
+    let (laptop_view, phone_view) = create_and_join(&laptop, &phone);
+    wait_for(laptop_view.views.library_info.updates.clone(), |info| {
+        members(info) == ["Laptop", "Phone"]
+    });
+    let port = |app: &TapeApp| app.inner.network.lan.as_ref().unwrap().local_addr().port();
+    let old_ports = (port(&laptop), port(&phone));
+    drop((laptop_view, phone_view));
+    drop(laptop);
+    drop(phone);
+
+    let laptop = open(laptop_dir.path(), "Laptop");
+    let phone = open(phone_dir.path(), "Phone");
+    // Every remembered address is stale: neither can reach the other
+    // without discovery.
+    assert_ne!(port(&laptop), old_ports.0);
+    assert_ne!(port(&phone), old_ports.1);
+    let laptop_view = app_view(&laptop);
+    let phone_view = app_view(&phone);
+
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::CreateTag {
+            name: "rock".to_owned(),
+            track_id: None,
+        })
+        .unwrap();
+    wait_for(laptop_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["jazz", "rock"]
+    });
+    // The laptop now knows the phone at its new port.
+    let phone_peer = phone.inner.network.identity.peer_id();
+    let known = tape_network::lan::Peers::addresses(&*laptop.inner.network.peers, &phone_peer);
+    assert_eq!(
+        known.first().map(|address| address.port()),
+        Some(port(&phone))
+    );
+}
+
+/// The laptop imported two tracks; the phone joins, sees them, cannot play
+/// them, downloads the library, and then has the very same files.
+#[test]
+fn a_joined_device_downloads_the_library_on_demand() {
+    let Some(album) = testdata("simple_track") else {
+        eprintln!("skipped: testdata/simple_track is not present");
+        return;
+    };
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let laptop = open_networked(laptop_dir.path(), "Laptop");
+    let phone = open_networked(phone_dir.path(), "Phone");
+    let (laptop_view, phone_view) = create_and_join(&laptop, &phone);
+
+    laptop_view
+        .commands
+        .dispatch(crate::AppCommand::ImportPath(album.clone()))
+        .unwrap();
+    wait_for(laptop_view.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog).len() == 2
+    });
+    // The phone learns of them at the next sync, without their files.
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::RefreshLibrary)
+        .unwrap();
+    let catalog = |app: &TapeApp| {
+        let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
+            panic!("expected the app");
+        };
+        state.library.catalog.clone()
+    };
+    let phone_catalog = catalog(&phone);
+    let tracks = || {
+        phone
+            .inner
+            .runtime
+            .block_on(phone_catalog.tracks(tape_core::TrackQuery::new()))
+            .unwrap()
+    };
+    let started = std::time::Instant::now();
+    while tracks().len() < 2 {
+        assert!(started.elapsed() < Duration::from_secs(40), "no sync");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let source = {
+        let (_, crate::tape::TapeState::App(state)) = phone.current_session_state() else {
+            panic!("expected the app");
+        };
+        crate::playback_source::LibraryPlayback {
+            catalog: state.library.catalog.clone(),
+            files: state.library.files.clone(),
+        }
+    };
+    let playable = |track: &tape_catalog::Track| {
+        use tape_playback::PlaybackCatalog;
+        phone
+            .inner
+            .runtime
+            .block_on(source.resolve_track_for_playback(&track.id))
+            .ok()
+    };
+    assert!(tracks().iter().all(|track| playable(track).is_none()));
+
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
+        .unwrap();
+    let downloads = wait_for(phone_view.views.library_info.updates.clone(), |info| {
+        info.downloads.done > 0 && info.downloads.waiting == 0 && info.downloads.running == 0
+    })
+    .downloads;
+    assert_eq!(downloads.failed, 0, "{:?}", downloads.failures);
+
+    // Every track plays from a file identical to the laptop's.
+    for track in tracks() {
+        let Some(resolved) = playable(&track) else {
+            panic!("{} was not downloaded", track.title);
+        };
+        let tape_playback::ResolvedPlaybackSource::LocalPath(path) = resolved.source;
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(
+            tape_core::ops::BlobId(*blake3::hash(&bytes).as_bytes()),
+            tape_core::ops::BlobId::try_from(&track.blob_id).unwrap()
+        );
+    }
+
+    // Asking again finds nothing to do.
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
+        .unwrap();
+    wait_for(phone_view.views.library_info.updates.clone(), |info| {
+        info.downloads.message.as_deref() == Some("Nothing to download")
+    });
+
+    // A downloaded file deleted behind the app's back is shown missing,
+    // and asking for the library again does not download it: the user is
+    // told, nothing is done by itself.
+    let lost = tracks().remove(0);
+    let tape_playback::ResolvedPlaybackSource::LocalPath(path) = playable(&lost).unwrap().source;
+    std::fs::remove_file(&path).unwrap();
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
+        .unwrap();
+    wait_for(phone_view.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog)
+            .iter()
+            .find(|shown| shown.id == lost.id)
+            .is_some_and(|shown| matches!(shown.availability, crate::TrackAvailability::Missing))
+    });
+    assert_eq!(
+        phone_view
+            .views
+            .library_info
+            .updates
+            .borrow()
+            .downloads
+            .message
+            .as_deref(),
+        Some("Nothing to download")
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!path.exists());
+    assert!(playable(&lost).is_none());
 }

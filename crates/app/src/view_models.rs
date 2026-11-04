@@ -156,9 +156,11 @@ pub struct ArtistViewModel {
 pub enum TrackAvailability {
     /// The audio file is on this device.
     Local(PathBuf),
-    /// The track is in the catalog, but its audio file is not on this device.
+    /// The track is in the catalog, but its audio file is not on this
+    /// device: it can be downloaded.
     Remote,
-    /// No audio file is known for this track.
+    /// Its audio file was on this device and is not any more (deleted,
+    /// moved, a disk unplugged): a problem to show.
     Missing,
 }
 
@@ -234,4 +236,82 @@ pub struct LibraryInfoViewModel {
     pub library_name: String,
     pub database_path: PathBuf,
     pub files_path: PathBuf,
+    /// The members of the library, by name.
+    pub devices: Vec<DeviceViewModel>,
+    /// The pairing code to show while an invitation is open (`XXXX-XXXX`).
+    pub invitation_code: Option<String>,
+    /// The latest news about devices ("Phone joined the library").
+    pub devices_message: Option<String>,
+    /// Files being downloaded from other devices.
+    pub downloads: DownloadsViewModel,
+}
+
+/// The current batch of downloads: "12 of 40 files". Counts files of the
+/// batch (audio and covers); a new batch starts when files are requested
+/// while nothing is downloading.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DownloadsViewModel {
+    pub waiting: usize,
+    pub running: usize,
+    /// Downloaded, or already here.
+    pub done: usize,
+    pub failed: usize,
+    pub bytes_total: u64,
+    pub bytes_done: u64,
+    /// Why the latest failed files failed, the most recent last.
+    pub failures: Vec<String>,
+    /// About the last request ("Nothing to download").
+    pub message: Option<String>,
+}
+
+/// A member of the library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceViewModel {
+    /// Its device id in this library (to remove it).
+    pub id: String,
+    /// The device on the network: what syncing is reported by.
+    pub peer: String,
+    pub name: String,
+    pub this_device: bool,
+    /// Syncing with it; nothing for this device.
+    pub sync: DeviceSyncViewModel,
+}
+
+/// Where syncing with a device stands. Updated page by page while a sync
+/// runs.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DeviceSyncViewModel {
+    /// A sync is running.
+    pub progress: Option<SyncProgressViewModel>,
+    /// When the last successful sync ended, in ms since the Unix epoch.
+    pub last_synced_at_ms: Option<u64>,
+    /// What went wrong with the last attempt, or what it found wrong.
+    pub problem: Option<SyncProblem>,
+}
+
+/// Operations exchanged so far in a running sync, and how many there are
+/// to exchange. `to_send` is known once receiving is done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SyncProgressViewModel {
+    pub received: u64,
+    pub to_receive: u64,
+    pub sent: u64,
+    pub to_send: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncProblem {
+    /// Not found at any known address (off, asleep, on another network).
+    Unreachable,
+    /// The sync took too long and was stopped.
+    Interrupted,
+    /// The device runs but does not have this library open (syncing only
+    /// happens for the open library).
+    LibraryNotOpen,
+    /// Some operations were held back because a clock is more than a day
+    /// ahead, this device's or another's (docs/operations.md): the user
+    /// should check the date of their devices.
+    ClockAhead,
+    /// Anything else, as a message.
+    Failed(String),
 }

@@ -1,0 +1,348 @@
+//! The desktop downloader: a plain HTTPS client, a few files at a time,
+//! run by the app and gone with it (ADR 0005, section 2).
+//!
+//! It accepts any server certificate (ADR 0005, section 6: the file is
+//! checked against its hash afterwards, so an impersonator cannot make the
+//! device keep a wrong file); the connection is still encrypted.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use bytes::Bytes;
+use http::{Request, StatusCode, Uri};
+use http_body_util::{BodyExt, Empty};
+use hyper_util::rt::TokioIo;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls13_signature};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
+use tape_core::ops::BlobId;
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpStream;
+use tokio::runtime::Handle;
+use tokio::sync::{Semaphore, watch};
+use tokio_rustls::TlsConnector;
+
+use crate::{Downloader, Event, EventSender, Job, Progress};
+
+/// Files downloaded at once.
+pub const PARALLEL: usize = 3;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// A download that receives nothing for this long fails.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub struct DesktopDownloader {
+    shared: Arc<Shared>,
+    runtime: Handle,
+}
+
+struct Shared {
+    events: EventSender,
+    /// The jobs waiting for their turn or running, until they have stopped
+    /// touching their file. A job leaves the map and sends its one event
+    /// under this lock.
+    jobs: Mutex<HashMap<BlobId, Running>>,
+    turns: Semaphore,
+    progress: watch::Sender<Progress>,
+    tls: Arc<ClientConfig>,
+}
+
+struct Running {
+    /// Set to stop the job: it stops at its next network wait or between
+    /// two writes, never in the middle of a file operation.
+    stop: watch::Sender<bool>,
+}
+
+const CANCELLED: &str = "cancelled";
+
+impl DesktopDownloader {
+    /// Must be called within a Tokio runtime, which runs the downloads.
+    pub fn new(events: EventSender) -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                events,
+                jobs: Mutex::new(HashMap::new()),
+                turns: Semaphore::new(PARALLEL),
+                progress: watch::Sender::new(Progress::new()),
+                tls: Arc::new(client_config()),
+            }),
+            runtime: Handle::current(),
+        }
+    }
+}
+
+impl Downloader for DesktopDownloader {
+    fn submit(&self, jobs: Vec<Job>) {
+        let mut running = lock(&self.shared.jobs);
+        for job in jobs {
+            if running.contains_key(&job.id) {
+                continue;
+            }
+            let (stop, stopped) = watch::channel(false);
+            running.insert(job.id, Running { stop });
+            self.runtime
+                .spawn(run(Arc::clone(&self.shared), job, stopped));
+        }
+    }
+
+    /// The jobs stop by themselves: each deletes its file, then sends its
+    /// `Failed` event.
+    fn cancel(&self, ids: &[BlobId]) {
+        let running = lock(&self.shared.jobs);
+        for id in ids {
+            if let Some(job) = running.get(id) {
+                job.stop.send_replace(true);
+            }
+        }
+    }
+
+    fn active(&self) -> Vec<BlobId> {
+        lock(&self.shared.jobs).keys().copied().collect()
+    }
+
+    fn progress(&self) -> Option<watch::Receiver<Progress>> {
+        Some(self.shared.progress.subscribe())
+    }
+}
+
+async fn run(shared: Arc<Shared>, job: Job, mut stopped: watch::Receiver<bool>) {
+    let result = async {
+        let _turn = or_stop(&mut stopped, shared.turns.acquire())
+            .await?
+            .map_err(|_| "the downloader stopped".to_owned())?;
+        fetch(&shared, &job, &mut stopped).await
+    }
+    .await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&job.destination).await;
+    }
+    shared.progress.send_modify(|progress| {
+        progress.remove(&job.id);
+    });
+    let event = match result {
+        Ok(()) => Event::Finished(job.id),
+        Err(reason) => Event::Failed { id: job.id, reason },
+    };
+    let mut jobs = lock(&shared.jobs);
+    jobs.remove(&job.id);
+    let _ = shared.events.send(event);
+}
+
+/// `future`, unless the job is stopped first.
+async fn or_stop<T>(
+    stopped: &mut watch::Receiver<bool>,
+    future: impl std::future::Future<Output = T>,
+) -> Result<T, String> {
+    tokio::select! {
+        biased;
+        _ = stopped.wait_for(|stop| *stop) => Err(CANCELLED.to_owned()),
+        value = future => Ok(value),
+    }
+}
+
+/// Download `job.url` into `job.destination`, all of it.
+async fn fetch(
+    shared: &Shared,
+    job: &Job,
+    stopped: &mut watch::Receiver<bool>,
+) -> Result<(), String> {
+    let uri: Uri = job
+        .url
+        .parse()
+        .map_err(|_| format!("not a URL: {}", job.url))?;
+    if uri.scheme_str() != Some("https") {
+        return Err(format!("not an https URL: {}", job.url));
+    }
+    let authority = uri
+        .authority()
+        .ok_or_else(|| format!("no address in {}", job.url))?
+        .clone();
+    let path = uri
+        .path_and_query()
+        .map(|path| path.as_str().to_owned())
+        .unwrap_or_else(|| "/".to_owned());
+
+    let tcp = or_stop(
+        stopped,
+        tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(authority.as_str())),
+    )
+    .await?
+    .map_err(|_| format!("{authority} did not answer"))?
+    .map_err(|error| format!("cannot reach {authority}: {error}"))?;
+    let _ = tcp.set_nodelay(true);
+    let name = server_name(authority.host())?;
+    let tls = or_stop(
+        stopped,
+        tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            TlsConnector::from(Arc::clone(&shared.tls)).connect(name, tcp),
+        ),
+    )
+    .await?
+    .map_err(|_| format!("{authority} did not finish the handshake"))?
+    .map_err(|error| format!("TLS with {authority}: {error}"))?;
+    let (mut sender, connection) = or_stop(
+        stopped,
+        hyper::client::conn::http1::handshake(TokioIo::new(tls)),
+    )
+    .await?
+    .map_err(|error| format!("HTTP with {authority}: {error}"))?;
+    tokio::spawn(connection);
+
+    let request = Request::get(path)
+        .header(http::header::HOST, authority.as_str())
+        .body(Empty::<Bytes>::new())
+        .map_err(|error| error.to_string())?;
+    let response = or_stop(
+        stopped,
+        tokio::time::timeout(IDLE_TIMEOUT, sender.send_request(request)),
+    )
+    .await?
+    .map_err(|_| format!("{authority} did not answer"))?
+    .map_err(|error| format!("{authority}: {error}"))?;
+    match response.status() {
+        StatusCode::OK => {}
+        StatusCode::NOT_FOUND => {
+            return Err("the device does not have the file, or the ticket is not valid".to_owned());
+        }
+        status => return Err(format!("{authority} answered {status}")),
+    }
+
+    let mut file = create(&job.destination).await?;
+    let mut body = response.into_body();
+    let mut received: u64 = 0;
+    loop {
+        let frame = or_stop(stopped, tokio::time::timeout(IDLE_TIMEOUT, body.frame()))
+            .await?
+            .map_err(|_| format!("nothing received from {authority} for {IDLE_TIMEOUT:?}"))?;
+        let Some(frame) = frame else {
+            break;
+        };
+        let frame = frame.map_err(|error| format!("{authority}: {error}"))?;
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        received += data.len() as u64;
+        if received > job.size {
+            return Err("the file is larger than expected".to_owned());
+        }
+        file.write_all(&data)
+            .await
+            .map_err(|error| format!("cannot write {}: {error}", job.destination.display()))?;
+        shared.progress.send_modify(|progress| {
+            progress.insert(job.id, received);
+        });
+    }
+    file.flush()
+        .await
+        .map_err(|error| format!("cannot write {}: {error}", job.destination.display()))?;
+    if received < job.size {
+        return Err(format!(
+            "the transfer stopped after {received} of {} bytes",
+            job.size
+        ));
+    }
+    Ok(())
+}
+
+/// The TLS server name of a URL's host: an IPv6 address comes in brackets
+/// in a URL, not in a server name.
+fn server_name(host: &str) -> Result<ServerName<'static>, String> {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    match bare.parse::<std::net::IpAddr>() {
+        Ok(ip) => Ok(ServerName::IpAddress(ip.into())),
+        Err(_) => ServerName::try_from(bare.to_owned()).map_err(|_| format!("not a host: {host}")),
+    }
+}
+
+async fn create(path: &Path) -> Result<tokio::fs::File, String> {
+    if let Some(folder) = path.parent() {
+        tokio::fs::create_dir_all(folder)
+            .await
+            .map_err(|error| format!("cannot make {}: {error}", folder.display()))?;
+    }
+    tokio::fs::File::create(path)
+        .await
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))
+}
+
+fn client_config() -> ClientConfig {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = Arc::new(AnyServer {
+        algorithms: provider.signature_verification_algorithms,
+    });
+    let mut config = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("TLS 1.3 is supported")
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config
+}
+
+/// Accepts any server certificate (see the module), but checks that the
+/// server holds its key.
+#[derive(Debug)]
+struct AnyServer {
+    algorithms: WebPkiSupportedAlgorithms,
+}
+
+impl ServerCertVerifier for AnyServer {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _certificate: &CertificateDer<'_>,
+        _signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::General("only TLS 1.3 is used".to_owned()))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(message, certificate, signature, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosts_become_server_names() {
+        let ip =
+            |text: &str| ServerName::IpAddress(text.parse::<std::net::IpAddr>().unwrap().into());
+        assert_eq!(server_name("192.168.1.20").unwrap(), ip("192.168.1.20"));
+        assert_eq!(server_name("[::1]").unwrap(), ip("::1"));
+        assert_eq!(server_name("[fe80::1]").unwrap(), ip("fe80::1"));
+        assert!(server_name("tape.local").is_ok());
+        assert!(server_name("not a host").is_err());
+    }
+}
