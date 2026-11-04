@@ -72,9 +72,6 @@ pub fn open_android_app_shell(
                 cache_root.join("artwork"),
             )),
             audio_backend: Arc::new(MobileAudioBackendFactory),
-            // The default fetcher downloads in the foreground for now; the
-            // system's background downloader later (ADR 0005).
-            ..TapeAppServices::default()
         },
     )?;
     Ok(MobileBridge::new(app))

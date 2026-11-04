@@ -6,7 +6,9 @@
 //!   ([`Peers::trusted_key`]), and only made to the key expected for the
 //!   peer: a peer's id is proven by the handshake, never claimed.
 //! - Pairing connections (another ALPN) are handed to [`crate::pairing`].
-//! - `GET /blob/<id>` sends a file to a trusted peer ([`crate::files`]).
+//! - Connections without a client certificate (platform downloaders, ALPN
+//!   `h2` or `http/1.1`) only reach `GET /t/<token>/<blob>`
+//!   ([`crate::files`]).
 //! - Each side tells the other the port it listens on, so a device that
 //!   connects to us is remembered at an address we can call back.
 
@@ -33,7 +35,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 pub(crate) use crate::PORT_HEADER_NAME as PORT_HEADER;
 use crate::identity::{Identity, key_of_certificate, peer_id_of};
-use crate::tls::{self, ALPN_PAIR, ALPN_SYNC};
+use crate::tls::{self, ALPN_H2, ALPN_PAIR, ALPN_SYNC};
 use crate::{Incoming, Network, NetworkError, PeerId, Protocol};
 
 /// The port every device listens on. Fixed, so that the pairing code does
@@ -182,8 +184,8 @@ pub(crate) struct Inner {
     acceptor: TlsAcceptor,
     handshakes: Arc<Semaphore>,
     pub(crate) pairing: crate::pairing::Host,
-    /// The files this device sends to its peers.
-    pub(crate) files: std::sync::RwLock<Option<Arc<dyn crate::files::Files>>>,
+    /// The tickets this device gave out, to send files to their holders.
+    pub(crate) tickets: std::sync::RwLock<Option<Arc<dyn crate::files::Tickets>>>,
 }
 
 impl LanNetwork {
@@ -213,7 +215,7 @@ impl LanNetwork {
             acceptor,
             handshakes: Arc::new(Semaphore::new(MAX_HANDSHAKES)),
             pairing: crate::pairing::Host::default(),
-            files: std::sync::RwLock::new(None),
+            tickets: std::sync::RwLock::new(None),
         });
         let server = tokio::spawn(Inner::serve(Arc::clone(&inner), listener));
         Ok(Self { inner, server })
@@ -323,18 +325,9 @@ impl Inner {
         }
     }
 
-    /// Forget the connection to `peer`, so that the next request connects
-    /// again (it failed, or the peer may have moved).
-    pub(crate) fn drop_connection(&self, peer: &PeerId) {
-        lock(&self.connections).remove(peer);
-    }
-
     /// An open connection to a trusted peer, made if needed. A cached
     /// connection is reused only while its key is still trusted.
-    pub(crate) async fn connection(
-        self: &Arc<Self>,
-        peer: &PeerId,
-    ) -> Result<Sender, NetworkError> {
+    async fn connection(self: &Arc<Self>, peer: &PeerId) -> Result<Sender, NetworkError> {
         let trusted = self.peers.trusted_key(peer);
         let cached = lock(&self.connections).get(peer).cloned();
         if let Some((key, mut sender)) = cached {
@@ -429,18 +422,50 @@ impl Inner {
             return;
         };
         let (_, connection) = tls.get_ref();
-        let Some(key) = connection
+        let key = connection
             .peer_certificates()
             .and_then(|certificates| certificates.first())
-            .and_then(key_of_certificate)
-        else {
-            return;
-        };
+            .and_then(key_of_certificate);
         let alpn = connection.alpn_protocol().map(<[u8]>::to_vec);
-        match alpn.as_deref() {
-            Some(ALPN_SYNC) => self.serve_sync(tls, key, remote.ip()).await,
-            Some(ALPN_PAIR) => crate::pairing::serve(self, tls, key, remote).await,
-            _ => {}
+        match (alpn.as_deref(), key) {
+            (Some(ALPN_SYNC), Some(key)) => self.serve_sync(tls, key, remote.ip()).await,
+            (Some(ALPN_PAIR), Some(key)) => crate::pairing::serve(self, tls, key, remote).await,
+            // Syncing and pairing need a device key.
+            (Some(ALPN_SYNC | ALPN_PAIR), None) => {}
+            (Some(ALPN_H2), _) => self.serve_tickets(tls, true).await,
+            (_, _) => self.serve_tickets(tls, false).await,
+        }
+    }
+
+    /// A connection for ticket downloads: anyone may open one, and it
+    /// reaches nothing but `GET /t/<token>/<blob>`.
+    async fn serve_tickets(
+        self: Arc<Self>,
+        tls: tokio_rustls::server::TlsStream<TcpStream>,
+        http2: bool,
+    ) {
+        let this = Arc::clone(&self);
+        let service = service_fn(move |request| {
+            let tickets = this
+                .tickets
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            async move { Ok::<_, Infallible>(crate::files::serve(tickets, request).await) }
+        });
+        let io = TokioIo::new(tls);
+        if http2 {
+            let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                .timer(TokioTimer::new())
+                .adaptive_window(true)
+                .serve_connection(io, service)
+                .await;
+        } else {
+            let _ = hyper::server::conn::http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(HANDSHAKE_TIMEOUT)
+                .serve_connection(io, service)
+                .await;
         }
     }
 
@@ -496,14 +521,6 @@ impl Inner {
         let path = request.uri().path().to_owned();
         if path == "/ping" {
             return status(StatusCode::OK);
-        }
-        if let Some(blob) = path.strip_prefix("/blob/") {
-            let files = self
-                .files
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
-            return crate::files::serve(files, blob, request.headers()).await;
         }
         let Some(protocol) = path.strip_prefix("/p/") else {
             return status(StatusCode::NOT_FOUND);

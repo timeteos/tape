@@ -113,3 +113,42 @@ async fn a_file_is_checked_by_size_then_hash() {
     assert!(!is_file_of(&dir.path().join("none"), blob, 3).await);
     assert!(!is_file_of(dir.path(), blob, 3).await);
 }
+
+#[tokio::test]
+async fn a_download_ends_only_if_its_row_still_says_downloading_there() {
+    let storage = Storage::in_memory().await.unwrap();
+    let blob = BlobId([9; 32]);
+    let path = Path::new("/app/audio/x.flac");
+    // No row: nothing to finish or abandon.
+    assert!(!storage.finish_download(blob, path).await.unwrap());
+    assert_eq!(storage.abandon_download(blob).await.unwrap(), None);
+
+    storage
+        .record(&[row(blob, path, Status::Downloading, 5)])
+        .await
+        .unwrap();
+    assert!(
+        !storage
+            .finish_download(blob, Path::new("/elsewhere"))
+            .await
+            .unwrap()
+    );
+    assert!(storage.finish_download(blob, path).await.unwrap());
+    assert_eq!(
+        storage.get(blob).await.unwrap().unwrap().status,
+        Status::Present
+    );
+    // Present: abandoning a download leaves it alone.
+    assert_eq!(storage.abandon_download(blob).await.unwrap(), None);
+    assert!(storage.get(blob).await.unwrap().is_some());
+
+    storage
+        .record(&[row(blob, path, Status::Downloading, 5)])
+        .await
+        .unwrap();
+    assert_eq!(
+        storage.abandon_download(blob).await.unwrap(),
+        Some(path.to_owned())
+    );
+    assert_eq!(storage.get(blob).await.unwrap(), None);
+}

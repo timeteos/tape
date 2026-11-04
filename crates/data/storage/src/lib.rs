@@ -220,6 +220,47 @@ impl Storage {
         Ok(())
     }
 
+    /// A download ended well: the row becomes `Present`, if it still says
+    /// `Downloading` at `path` (nothing else replaced it meanwhile).
+    /// Returns whether it did.
+    pub async fn finish_download(&self, blob: BlobId, path: &Path) -> StorageResult<bool> {
+        let changed = self
+            .connection
+            .execute(
+                "UPDATE storage SET status = 'present' \
+                 WHERE blob_id = ?1 AND status = 'downloading' AND path = ?2",
+                params![blob.to_text(), path_text(path)?],
+            )
+            .await?;
+        Ok(changed > 0)
+    }
+
+    /// A download will not end well: its row goes, if it still says
+    /// `Downloading`. Returns the path of the file to delete.
+    pub async fn abandon_download(&self, blob: BlobId) -> StorageResult<Option<PathBuf>> {
+        let tx = self.connection.transaction().await?;
+        let mut rows = tx
+            .query(
+                "SELECT path FROM storage WHERE blob_id = ?1 AND status = 'downloading'",
+                [blob.to_text()],
+            )
+            .await?;
+        let path = match rows.next().await? {
+            Some(row) => Some(PathBuf::from(row.get::<String>(0)?)),
+            None => None,
+        };
+        drop(rows);
+        if path.is_some() {
+            tx.execute(
+                "DELETE FROM storage WHERE blob_id = ?1 AND status = 'downloading'",
+                [blob.to_text()],
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(path)
+    }
+
     /// Forget a blob: no row means the device never saw its file. The file
     /// itself is the caller's business.
     pub async fn remove(&self, blob: BlobId) -> StorageResult<()> {

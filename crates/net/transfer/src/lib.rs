@@ -1,23 +1,26 @@
-//! Downloading files from other devices, on demand (ADR 0005).
+//! Downloading files from other devices, on demand (ADR 0005, section 4):
+//! the part that is the same on every platform, around the platform's
+//! [`Downloader`](tape_downloader::Downloader).
 //!
-//! What is the same on every platform lives here: the queue, choosing the
-//! device to download from, resuming, checking that the file is the one
-//! asked for, and the progress shown to the user. What differs is behind
-//! three small traits, implemented by the app:
+//! - [`tickets`]: the ticket protocol, `tape.tickets/1`, both sides. A
+//!   device asks a member for a ticket for a list of files; the member
+//!   answers which it has; each file is then downloaded from
+//!   `https://<member>/t/<token>/<blob>`, the only way files are sent.
+//! - [`Downloads`]: asks the members in turn, hands the files to the
+//!   downloader, checks each finished file (size, then BLAKE3) and has the
+//!   store take it in, and reports the batch's progress. It reacts to the
+//!   downloader's events: a mobile system may finish a file after the app
+//!   was killed, so nothing waits on a download.
 //!
-//! - [`Fetcher`]: how bytes get from a peer into a file. **The part that
-//!   differs per platform**: on desktop the Rust client of the network
-//!   ([`lan::LanFetcher`]); on mobile, later, the system's background
-//!   downloader.
-//! - [`Store`]: where files live on this device.
-//! - [`Sources`]: which devices to ask.
+//! What it needs of the app is behind traits: [`Store`] (the device
+//! storage and where files go), [`Sources`] (whom to ask), [`Shelf`] (what
+//! this device serves).
 
 mod downloads;
-#[cfg(feature = "lan")]
-pub mod lan;
+pub mod tickets;
 
-use std::fmt;
 use std::future::Future;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
@@ -25,6 +28,7 @@ use tape_core::ops::BlobId;
 use tape_network::PeerId;
 
 pub use downloads::{DownloadState, Downloads, Failure, MAX_FAILURES};
+pub use tickets::TicketDesk;
 
 pub type TransferFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -44,65 +48,88 @@ pub struct Wanted {
     pub size: u64,
 }
 
+/// A row of the device storage that says `downloading`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Fetched {
-    /// The extension of the peer's file (`flac`), to name ours after it.
-    pub extension: Option<String>,
+pub struct InProgress {
+    pub blob: BlobId,
+    pub path: PathBuf,
+    pub size: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FetchError {
-    /// The peer does not have the file.
-    NotThere,
-    /// The peer cannot be reached, or stopped answering.
-    Unreachable,
-    Failed(String),
-}
-
-impl fmt::Display for FetchError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotThere => f.write_str("the device does not have it"),
-            Self::Unreachable => f.write_str("the device is not reachable"),
-            Self::Failed(message) => f.write_str(message),
-        }
-    }
-}
-
-/// How a file gets from a peer to this device. The only part of
-/// downloading that differs per platform.
-pub trait Fetcher: Send + Sync + 'static {
-    /// Download `blob` from `peer` into `partial`, after what `partial`
-    /// already holds (an interrupted download, possibly from another peer:
-    /// the content is the same whoever sends it). Nothing to check: the
-    /// queue hashes the finished file.
-    fn fetch<'a>(
-        &'a self,
-        peer: &'a PeerId,
-        blob: BlobId,
-        partial: &'a Path,
-    ) -> TransferFuture<'a, Result<Fetched, FetchError>>;
-}
-
-/// Where files live on this device.
+/// The device storage, as downloads need it. Its rows are the persisted
+/// queue: a file being downloaded has a `downloading` row, whatever
+/// happens to the app meanwhile.
 pub trait Store: Send + Sync + 'static {
-    /// This device already has the file.
-    fn has<'a>(&'a self, wanted: &'a Wanted) -> TransferFuture<'a, bool>;
-    /// Where to download the file. Kept between attempts to resume, so it
-    /// must not depend on the attempt.
-    fn partial_path(&self, wanted: &Wanted) -> PathBuf;
-    /// Take in a downloaded file, checked to be the one wanted: move it to
-    /// its place and record that this device has it.
-    fn store<'a>(
+    /// Of these files, those this device neither has nor downloads.
+    fn absent(&self, wanted: Vec<Wanted>) -> TransferFuture<'_, Vec<Wanted>>;
+    /// Where to write the file, in the app's folders.
+    fn destination(&self, wanted: &Wanted, extension: Option<&str>) -> PathBuf;
+    /// Record that the file is being downloaded at `path`.
+    fn begin<'a>(
         &'a self,
         wanted: &'a Wanted,
-        partial: PathBuf,
-        extension: Option<String>,
+        path: &'a Path,
     ) -> TransferFuture<'a, Result<(), String>>;
+    /// The file at `path` was downloaded and checked: it is present. Only if
+    /// its row still says `downloading` there.
+    fn finish<'a>(&'a self, blob: BlobId, path: &'a Path)
+    -> TransferFuture<'a, Result<(), String>>;
+    /// The download will not end well: delete its file and its row. Only if
+    /// its row still says `downloading`.
+    fn abandon(&self, blob: BlobId) -> TransferFuture<'_, ()>;
+    /// Every row that says `downloading`.
+    fn in_progress(&self) -> TransferFuture<'_, Vec<InProgress>>;
 }
 
-/// Which devices to ask for files.
+/// Whom to ask for files.
 pub trait Sources: Send + Sync + 'static {
-    /// The devices to ask, the most likely to answer first.
+    /// The open library's id: tickets are asked for it.
+    fn library(&self) -> String;
+    /// The members to ask, the most likely to answer first.
     fn peers(&self) -> Vec<PeerId>;
+    /// Where a member listens: its ticket URLs point there.
+    fn address(&self, peer: &PeerId) -> Option<SocketAddr>;
+}
+
+/// What this device serves to ticket holders.
+pub trait Shelf: Send + Sync + 'static {
+    /// The open library's id: tickets are only given for it.
+    fn library(&self) -> String;
+    /// Of these files, those the open library uses and this device has,
+    /// with the extension of each.
+    fn offer(&self, blobs: Vec<BlobId>) -> TransferFuture<'_, Vec<(BlobId, Option<String>)>>;
+    /// Where the file is, if this device has it.
+    fn locate(&self, blob: BlobId) -> TransferFuture<'_, Option<PathBuf>>;
+    /// Whether `peer` may still download: a member of the open library.
+    fn is_member(&self, peer: &PeerId) -> bool;
+}
+
+/// Whether the file at `path` has `size` bytes and hashes to `blob`. Read
+/// on a blocking thread.
+pub async fn is_file_of(path: &Path, blob: BlobId, size: u64) -> bool {
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let Ok(metadata) = std::fs::metadata(&path) else {
+            return false;
+        };
+        if !metadata.is_file() || metadata.len() != size {
+            return false;
+        }
+        let Ok(mut file) = std::fs::File::open(&path) else {
+            return false;
+        };
+        let mut hasher = blake3::Hasher::new();
+        hasher.update_reader(&mut file).is_ok() && *hasher.finalize().as_bytes() == blob.0
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// An extension a peer sent, if it is safe to put in a file name: short,
+/// letters and digits, lowercased.
+pub fn sanitize_extension(extension: &str) -> Option<String> {
+    let valid = !extension.is_empty()
+        && extension.len() <= 8
+        && extension.chars().all(|c| c.is_ascii_alphanumeric());
+    valid.then(|| extension.to_ascii_lowercase())
 }

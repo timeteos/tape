@@ -1,12 +1,11 @@
 mod commands;
 mod controllers;
 mod downloads;
-mod playback_source;
-pub use downloads::{FetcherFactory, LanFetcherFactory};
 mod error;
 mod library_storage;
 mod managers;
 mod modes;
+mod playback_source;
 mod replication;
 mod runtime;
 mod sync;

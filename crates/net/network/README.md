@@ -40,9 +40,12 @@ With the `lan` feature, the real network ([ADR 0004](../../../docs/decisions/000
   bound to the TLS session, then the keys and the library are exchanged.
   3 attempts, 5 minutes, single use.
 - `pairing::private_addresses`: the addresses to put in a code.
-- `files`: `GET /blob/<id>` sends a file to a trusted peer as it is read,
-  with `Range` to resume ([ADR 0005](../../../docs/decisions/0005-downloads.md));
-  the app says which files it has (`Files`, set with `serve_files`).
+- `files`: `GET /t/<token>/<blob>` sends a file to a ticket holder as it
+  is read ([ADR 0005](../../../docs/decisions/0005-downloads.md), section
+  5). It is served on connections *without* a client certificate (ALPN
+  `h2` or `http/1.1`: platform downloaders), which reach nothing else.
+  Whether a token is good is asked of `Tickets` (`tape-transfer`'s desk,
+  set with `serve_tickets`).
   `LanNetwork::download` appends to a partial file; the caller checks it.
 - `discovery::Discovery`: finds members again when their remembered
   addresses are all stale. Announces this device over mDNS (`_tape._tcp`)
@@ -67,8 +70,6 @@ With the `lan` feature, the real network ([ADR 0004](../../../docs/decisions/000
 - `src/pairing.rs`: the invitation state under interleaved exchanges
   (attempts shared by concurrent guesses, one claim, a replaced, cancelled
   or expired invitation).
-- `tests/files.rs` (feature `lan`): download, resume, a partial file longer
-  than the original, unknown file, untrusted device.
 - `tests/discovery.rs` (feature `lan`, real mDNS on loopback and a private
   port): two members find each other's address.
 

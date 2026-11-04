@@ -23,6 +23,7 @@ tape-app = { path = "crates/app" }
 tape-catalog = { path = "crates/data/catalog" }
 tape-catalog-model = { path = "crates/data/catalog-model" }
 tape-core = { path = "crates/core" }
+tape-downloader = { path = "crates/net/downloader" }
 tape-import = { path = "crates/media/import" }
 tape-network = { path = "crates/net/network" }
 tape-playback = { path = "crates/media/playback" }
@@ -35,7 +36,7 @@ base64 = "0.23.1"
 bytes = "1"
 http = "1"
 http-body-util = { version = "0.1", features = ["channel"] }
-hyper = { version = "1", features = ["client", "http2", "server"] }
+hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 if-addrs = "0.15"
 ring = "0.17"

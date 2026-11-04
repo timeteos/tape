@@ -1,7 +1,7 @@
 # 0002. Crate layout and dependency rules
 
-- Status: Accepted; not fully implemented (`data/libraries` and
-  `net/downloader` do not exist yet)
+- Status: Accepted; not fully implemented (`data/libraries` does not exist
+  yet)
 - Date: 2026-10-31
 
 ## Context
@@ -55,10 +55,8 @@ crates/
 ```
 
 Target crates not created yet: `data/libraries` (the registry of the
-libraries on this device, today in `tape-app`'s config store),
-`net/downloader` (see
-[0005](0005-downloads.md)), and `testkit` if simulation helpers end up
-shared by several crates.
+libraries on this device, today in `tape-app`'s config store), and
+`testkit` if simulation helpers end up shared by several crates.
 
 The network crates were rebuilt on `tape-network`; nothing was ported
 from the previous networking code, which was deleted. Device keys, trust,

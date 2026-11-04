@@ -157,12 +157,13 @@ The current public surface centers on:
 `src/downloads.rs`, see [ADR 0005](../../docs/decisions/0005-downloads.md):
 
 - `AppCommand::Download(DownloadScope)` (a track, an album, a tag or the
-  library) queues the audio and cover files this device lacks;
-  `CancelDownloads` drops what is waiting; progress is in
+  library) downloads the audio and cover files this device lacks;
+  `CancelDownloads` stops the batch; progress is in
   `LibraryInfoViewModel::downloads`;
-- `AppFiles` tells the network which files this device sends, `AppStore`
-  stores downloads next to the app's files and records them in the
-  device storage (`tape-storage`), `MemberSources` asks the members of
-  the open library;
-- the fetcher is a platform service, `TapeAppServices::fetcher`
-  (`LanFetcherFactory` on desktop, the default): mobile will bring its own.
+- `AppShelf` is what this device serves to ticket holders (the files the
+  open library uses that it has), `AppStore` puts downloads in the app's
+  folders and records them in the device storage (`tape-storage`),
+  `MemberSources` gives the members of the open library and their
+  addresses;
+- the downloader is the platform's (`tape_downloader::platform`), compiled
+  per platform: the app does not choose it.

@@ -1,8 +1,8 @@
 # 0004: Network and pairing
 
-Status: accepted, implemented except: section 4 (files, tickets: see
-[0005](0005-downloads.md), not implemented), the exchange of addresses
-between peers, and the platform part of discovery on mobile.
+Status: accepted, implemented except: the exchange of addresses between
+peers, the platform part of discovery on mobile, and the mobile
+downloaders of section 4 ([0005](0005-downloads.md)).
 
 ## Context
 

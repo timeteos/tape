@@ -5,16 +5,19 @@ rust-version.workspace = true
 version.workspace = true
 
 [features]
-# The desktop fetcher: downloads with the Rust client of the real network.
+# Serve files to ticket holders on the real network.
 lan = ["tape-network/lan"]
 
 [dependencies]
 blake3.workspace = true
+rand.workspace = true
 tape-core.workspace = true
+tape-downloader.workspace = true
 tape-network.workspace = true
 tokio = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
+blake3.workspace = true
 tape-network = { workspace = true, features = ["lan"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }

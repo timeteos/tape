@@ -3,6 +3,8 @@
 
 use std::collections::HashSet;
 
+use libsql::params_from_iter;
+
 use tape_core::{BlobId, TrackFilter, TrackQuery};
 
 use crate::CatalogError;
@@ -46,5 +48,31 @@ impl Catalog {
             .chain(covers)
             .filter(|file| seen.insert(file.blob_id.clone()))
             .collect())
+    }
+
+    /// Of these blobs, those a live track uses, as its audio or its cover.
+    pub async fn used_among(&self, blobs: &[BlobId]) -> Result<HashSet<BlobId>, CatalogError> {
+        let mut used = HashSet::new();
+        for chunk in blobs.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT blob_id FROM tracks WHERE blob_id IN ({placeholders}) \
+                 UNION SELECT cover_blob_id FROM tracks WHERE cover_blob_id IN ({placeholders})"
+            );
+            let ids: Vec<String> = chunk
+                .iter()
+                .chain(chunk.iter())
+                .map(|blob| blob.0.clone())
+                .collect();
+            let mut rows = self
+                .inner
+                .connection
+                .query(&sql, params_from_iter(ids))
+                .await?;
+            while let Some(row) = rows.next().await? {
+                used.insert(BlobId(row.get(0)?));
+            }
+        }
+        Ok(used)
     }
 }

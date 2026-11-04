@@ -3333,7 +3333,9 @@ dependencies = [
  "h2 0.4.20",
  "http 1.5.0",
  "http-body 1.1.0",
+ "httparse",
  "httpdate",
+ "itoa",
  "pin-project-lite",
  "smallvec",
  "tokio",
@@ -7414,6 +7416,7 @@ dependencies = [
  "rand 0.10.3",
  "tape-catalog",
  "tape-core",
+ "tape-downloader",
  "tape-import",
  "tape-network",
  "tape-playback",
@@ -7449,6 +7452,24 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "serde",
+]
+
+[[package]]
+name = "tape-downloader"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "bytes",
+ "http 1.5.0",
+ "http-body-util",
+ "hyper 1.12.0",
+ "hyper-util",
+ "rustls",
+ "tape-core",
+ "tape-network",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -7534,7 +7555,9 @@ name = "tape-transfer"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "rand 0.10.3",
  "tape-core",
+ "tape-downloader",
  "tape-network",
  "tempfile",
  "tokio",

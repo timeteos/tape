@@ -1,31 +1,30 @@
 //! Downloading files from other devices, on demand (ADR 0005): the app's
 //! side of `tape-transfer`.
 //!
-//! - [`AppFiles`]: the files this device sends to the others (the network
-//!   serves them).
-//! - [`AppStore`]: where downloads go: the app's storage, recorded in the
-//!   library's `blob_cache` like imported files.
-//! - [`MemberSources`]: the devices to ask: the members of the open library.
-//! - [`FetcherFactory`]: **the part that differs per platform**, given in
-//!   `TapeAppServices::fetcher`. [`LanFetcherFactory`] is the desktop one
-//!   (and the default); mobile will bring its own. Nothing else changes.
-//! - [`start_downloads`]: per library session.
-//! - [`download`] / [`cancel`]: the commands.
+//! - [`AppShelf`]: what this device serves to ticket holders: the files the
+//!   open library uses that the device storage has.
+//! - [`AppStore`]: the device storage as downloads need it; files go to the
+//!   app's folders.
+//! - [`MemberSources`]: the members of the open library, and where they are.
+//! - The downloader is the platform's ([`tape_downloader::platform`]): the
+//!   app does not know which.
+//! - [`start_downloads`]: per library session. [`download`] / [`cancel`]:
+//!   the commands.
 
-use std::path::PathBuf;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tape_catalog::FileRole;
 use tape_core::ops::BlobId;
 use tape_core::{BlobId as BlobText, TrackFilter};
+use tape_downloader::Downloader;
 use tape_network::PeerId;
-use tape_network::files::{Files, FilesFuture};
-use tape_network::lan::LanNetwork;
 use tape_storage::{Origin, Status, StoredFile};
-use tape_transfer::lan::LanFetcher;
 use tape_transfer::{
-    DownloadState, Downloads, Fetcher, FileKind, Sources, Store, TransferFuture, Wanted,
+    DownloadState, Downloads, FileKind, InProgress, Shelf, Sources, Store, TicketDesk,
+    TransferFuture, Wanted, sanitize_extension,
 };
 use tokio::runtime::Handle;
 
@@ -37,88 +36,130 @@ use crate::{AppCommand, AppError, AppResult, CommandSender, DownloadScope, Libra
 /// into memory and decoded); the original is shown instead.
 const MAX_THUMBNAIL_SOURCE: u64 = 32 << 20;
 
-/// Files downloaded at once.
-const WORKERS: usize = 3;
 /// The views are refreshed at most this often while files arrive (and at
 /// the end of each batch).
 const REFRESH_EVERY: Duration = Duration::from_secs(1);
 
-/// The files this device has, to send to the others.
-pub(crate) struct AppFiles {
+/// What this device serves: the files of the open library it has.
+pub(crate) struct AppShelf {
     pub(crate) library: Library,
+    pub(crate) peers: Arc<AppPeers>,
 }
 
-impl Files for AppFiles {
-    fn locate(&self, blob: BlobId) -> FilesFuture<'_, Option<PathBuf>> {
-        Box::pin(async move { present_path(&self.library, blob).await })
+impl Shelf for AppShelf {
+    fn library(&self) -> String {
+        self.library.info.library_id.clone()
+    }
+
+    fn offer(&self, blobs: Vec<BlobId>) -> TransferFuture<'_, Vec<(BlobId, Option<String>)>> {
+        Box::pin(async move {
+            let texts: Vec<BlobText> = blobs.iter().map(|blob| BlobText::from(*blob)).collect();
+            let Ok(used) = self.library.catalog.used_among(&texts).await else {
+                return Vec::new();
+            };
+            let mut offered = Vec::new();
+            for blob in blobs {
+                if !used.contains(&BlobText::from(blob)) {
+                    continue;
+                }
+                if let Ok(Some(path)) = self.library.files.locate(blob).await {
+                    let extension = path
+                        .extension()
+                        .and_then(|extension| extension.to_str())
+                        .and_then(sanitize_extension);
+                    offered.push((blob, extension));
+                }
+            }
+            offered
+        })
+    }
+
+    fn locate(&self, blob: BlobId) -> TransferFuture<'_, Option<PathBuf>> {
+        Box::pin(async move { self.library.files.locate(blob).await.ok().flatten() })
+    }
+
+    fn is_member(&self, peer: &PeerId) -> bool {
+        self.peers.is_member(peer)
     }
 }
 
-/// Where this device has the file, if it does.
-async fn present_path(library: &Library, blob: BlobId) -> Option<PathBuf> {
-    library.files.locate(blob).await.ok()?
-}
-
-/// Downloads go to the app's storage, next to the files it makes itself
-/// (covers), and are recorded in the library's `blob_cache`.
+/// Downloads go to the app's folders, recorded in the device storage.
 pub(crate) struct AppStore {
     pub(crate) library: Library,
 }
 
 impl AppStore {
-    fn path(&self, wanted: &Wanted, extension: Option<&str>) -> PathBuf {
-        let blob = BlobText::from(wanted.blob);
+    fn path(&self, blob: BlobId, kind: FileKind, extension: Option<&str>) -> PathBuf {
+        let blob = BlobText::from(blob);
         let storage = &self.library.storage;
-        match wanted.kind {
+        match kind {
             FileKind::Audio => storage.audio_path(&blob, extension),
             FileKind::Artwork => storage.artwork_original_path(&blob, extension),
+        }
+    }
+
+    /// Thumbnails make covers quick to show; the original is enough without
+    /// them.
+    async fn make_thumbnails(&self, blob: BlobId, path: &Path) {
+        let extension = path.extension().and_then(|extension| extension.to_str());
+        if self.path(blob, FileKind::Artwork, extension) != path {
+            return;
+        }
+        let Ok(metadata) = tokio::fs::metadata(path).await else {
+            return;
+        };
+        if metadata.len() > MAX_THUMBNAIL_SOURCE {
+            return;
+        }
+        if let Ok(bytes) = tokio::fs::read(path).await
+            && let Err(error) = self
+                .library
+                .write_artwork_thumbnails(&BlobText::from(blob), &bytes)
+                .await
+        {
+            eprintln!(
+                "[tape-app] no thumbnails for a downloaded cover: {}",
+                error.message
+            );
         }
     }
 }
 
 impl Store for AppStore {
-    fn has<'a>(&'a self, wanted: &'a Wanted) -> TransferFuture<'a, bool> {
-        Box::pin(async move { present_path(&self.library, wanted.blob).await.is_some() })
+    fn absent(&self, wanted: Vec<Wanted>) -> TransferFuture<'_, Vec<Wanted>> {
+        Box::pin(async move {
+            let blobs: Vec<BlobId> = wanted.iter().map(|wanted| wanted.blob).collect();
+            let Ok(rows) = self.library.files.get_many(&blobs).await else {
+                return Vec::new();
+            };
+            wanted
+                .into_iter()
+                .filter(|wanted| match rows.get(&wanted.blob) {
+                    None => true,
+                    Some(file) => match file.status {
+                        Status::Downloading => false,
+                        Status::Missing => true,
+                        Status::Present => !file.path.exists(),
+                    },
+                })
+                .collect()
+        })
     }
 
-    /// Next to where the file will be, so that taking it in is a rename.
-    /// Its folder is made here: the download writes into it right away.
-    fn partial_path(&self, wanted: &Wanted) -> PathBuf {
-        let partial = self.path(wanted, None).with_extension("part");
-        if let Some(folder) = partial.parent() {
-            let _ = std::fs::create_dir_all(folder);
-        }
-        partial
+    fn destination(&self, wanted: &Wanted, extension: Option<&str>) -> PathBuf {
+        self.path(wanted.blob, wanted.kind, extension)
     }
 
-    fn store<'a>(
+    fn begin<'a>(
         &'a self,
         wanted: &'a Wanted,
-        partial: PathBuf,
-        extension: Option<String>,
+        path: &'a Path,
     ) -> TransferFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let path = self.path(wanted, extension.as_deref());
-            tokio::fs::rename(&partial, &path)
-                .await
-                .map_err(|error| format!("cannot move the file into place: {error}"))?;
-            let blob = BlobText::from(wanted.blob);
-            if wanted.kind == FileKind::Artwork && wanted.size <= MAX_THUMBNAIL_SOURCE {
-                // Thumbnails make covers quick to show; the original is
-                // enough without them.
-                if let Ok(bytes) = tokio::fs::read(&path).await
-                    && let Err(error) = self.library.write_artwork_thumbnails(&blob, &bytes).await
-                {
-                    eprintln!(
-                        "[tape-app] no thumbnails for a downloaded cover: {}",
-                        error.message
-                    );
-                }
-            }
             let file = StoredFile {
                 blob: wanted.blob,
-                path,
-                status: Status::Present,
+                path: path.to_owned(),
+                status: Status::Downloading,
                 origin: Origin::App,
                 size: wanted.size,
             };
@@ -126,65 +167,115 @@ impl Store for AppStore {
                 .files
                 .record(&[file])
                 .await
-                .map_err(|error| format!("cannot record the file: {error}"))
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn finish<'a>(
+        &'a self,
+        blob: BlobId,
+        path: &'a Path,
+    ) -> TransferFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let finished = self
+                .library
+                .files
+                .finish_download(blob, path)
+                .await
+                .map_err(|error| error.to_string())?;
+            if finished {
+                self.make_thumbnails(blob, path).await;
+            }
+            Ok(())
+        })
+    }
+
+    fn abandon(&self, blob: BlobId) -> TransferFuture<'_, ()> {
+        Box::pin(async move {
+            match self.library.files.abandon_download(blob).await {
+                Ok(Some(path)) => {
+                    let _ = tokio::fs::remove_file(path).await;
+                }
+                Ok(None) => {}
+                Err(error) => eprintln!("[tape-app] cannot abandon a download: {error}"),
+            }
+        })
+    }
+
+    fn in_progress(&self) -> TransferFuture<'_, Vec<InProgress>> {
+        Box::pin(async move {
+            self.library
+                .files
+                .with_status(Status::Downloading)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|file| InProgress {
+                    blob: file.blob,
+                    path: file.path,
+                    size: file.size,
+                })
+                .collect()
         })
     }
 }
 
 /// The members of the open library (and the device it is being joined
-/// from).
+/// from), and where they listen.
 pub(crate) struct MemberSources {
+    pub(crate) library: String,
     pub(crate) peers: Arc<AppPeers>,
 }
 
 impl Sources for MemberSources {
+    fn library(&self) -> String {
+        self.library.clone()
+    }
+
     fn peers(&self) -> Vec<PeerId> {
         self.peers.sync_targets()
     }
-}
 
-/// Makes the fetcher of the downloads: how bytes get from another device
-/// into a file on this one. The one part of downloading that differs per
-/// platform (ADR 0005).
-pub trait FetcherFactory: Send + Sync {
-    fn create(&self, network: &Arc<LanNetwork>) -> Arc<dyn Fetcher>;
-}
-
-/// The desktop fetcher: the network's Rust client, while the app runs.
-pub struct LanFetcherFactory;
-
-impl FetcherFactory for LanFetcherFactory {
-    fn create(&self, network: &Arc<LanNetwork>) -> Arc<dyn Fetcher> {
-        Arc::new(LanFetcher(Arc::clone(network)))
+    fn address(&self, peer: &PeerId) -> Option<SocketAddr> {
+        tape_network::lan::Peers::addresses(&*self.peers, peer)
+            .into_iter()
+            .next()
     }
 }
 
 /// Start the session's downloads (nothing without a network): serve this
-/// device's files, download with the platform's fetcher, and show the
-/// progress.
+/// device's files to ticket holders, download with the platform's
+/// downloader, and show the progress.
 pub(crate) fn start_downloads(
     state: &AppState,
-    fetcher: Arc<dyn FetcherFactory>,
     runtime: &Handle,
     commands: CommandSender<AppCommand>,
 ) {
     let Some(lan) = state.network.lan.clone() else {
         return;
     };
-    lan.serve_files(Some(Arc::new(AppFiles {
-        library: state.library.clone(),
-    })));
+    let peers = Arc::clone(&state.network.peers);
     let downloads = {
         let _entered = runtime.enter();
+        let desk = TicketDesk::new(Arc::new(AppShelf {
+            library: state.library.clone(),
+            peers: Arc::clone(&peers),
+        }));
+        desk.start_server(&*lan);
+        lan.serve_tickets(Some(desk));
+        let (events, events_rx) = tokio::sync::mpsc::unbounded_channel();
+        let downloader: Arc<dyn Downloader> = tape_downloader::platform(events);
         Downloads::start(
-            fetcher.create(&lan),
+            Arc::clone(&lan),
+            downloader,
+            events_rx,
             Arc::new(AppStore {
                 library: state.library.clone(),
             }),
             Arc::new(MemberSources {
-                peers: Arc::clone(&state.network.peers),
+                library: state.library.info.library_id.clone(),
+                peers,
             }),
-            WORKERS,
         )
     };
     let mut progress = downloads.state();
@@ -230,11 +321,12 @@ fn show(view: &mut crate::DownloadsViewModel, state: &DownloadState) {
         .collect();
 }
 
-/// Queue the files of `scope` that this device does not have.
+/// Download the files of `scope` this device does not have.
 pub(crate) async fn download(state: &AppState, scope: DownloadScope) -> AppResult<()> {
     let downloads = state
         .downloads
         .get()
+        .cloned()
         .ok_or_else(|| AppError::new("downloading needs the network, which is off"))?;
     let filter = match scope {
         DownloadScope::Track(track) => TrackFilter::Id(track),
@@ -248,13 +340,8 @@ pub(crate) async fn download(state: &AppState, scope: DownloadScope) -> AppResul
         .files(filter)
         .await
         .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
-    let local = state
-        .library
-        .local_files(needed.iter().map(|file| &file.blob_id))
-        .await?;
     let wanted: Vec<Wanted> = needed
         .into_iter()
-        .filter(|file| local.path(Some(&file.blob_id)).is_none())
         .filter_map(|file| {
             let blob = BlobId::try_from(&file.blob_id).ok()?;
             let kind = match file.role {
@@ -268,7 +355,7 @@ pub(crate) async fn download(state: &AppState, scope: DownloadScope) -> AppResul
             })
         })
         .collect();
-    let queued = downloads.request(wanted);
+    let queued = downloads.request(wanted).await;
     let message = (queued == 0).then(|| "Nothing to download".to_owned());
     state.publish_downloads(|view| view.message = message);
     Ok(())

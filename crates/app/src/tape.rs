@@ -48,8 +48,6 @@ pub struct TapeAppConfig {
 pub struct TapeAppServices {
     pub library_storage: Arc<dyn LibraryStorageService>,
     pub audio_backend: Arc<dyn AudioBackendFactory>,
-    /// How files are downloaded from other devices (ADR 0005).
-    pub fetcher: Arc<dyn crate::downloads::FetcherFactory>,
 }
 
 impl Default for TapeAppServices {
@@ -57,7 +55,6 @@ impl Default for TapeAppServices {
         Self {
             library_storage: Arc::new(UnavailableLibraryStorageService),
             audio_backend: Arc::new(DummyAudioBackendFactory),
-            fetcher: Arc::new(crate::downloads::LanFetcherFactory),
         }
     }
 }
@@ -358,7 +355,6 @@ impl TapeApp {
         );
         crate::downloads::start_downloads(
             &state,
-            Arc::clone(&self.inner.services.fetcher),
             &self.inner.runtime,
             self.command_sender(session, RuntimeCommand::App),
         );

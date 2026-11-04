@@ -484,4 +484,10 @@ async fn the_files_of_an_album_a_tag_or_the_library_are_listed_once_each() {
     );
     // The whole library.
     assert_eq!(catalog.files(TrackFilter::All).await.unwrap().len(), 4);
+    // What it uses among some blobs: audio and covers, not the others.
+    let used = catalog
+        .used_among(&[blob(1), blob(9), blob(42)])
+        .await
+        .unwrap();
+    assert_eq!(used, [blob(1), blob(9)].into_iter().collect());
 }

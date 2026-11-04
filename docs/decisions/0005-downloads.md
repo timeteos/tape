@@ -1,8 +1,7 @@
 # 0005: Downloading files from other devices
 
-- Status: Accepted; being implemented: the storage table is done
-  (`tape-storage`); the downloads still follow an earlier version (a
-  `Fetcher`, resuming)
+- Status: Accepted; implemented on desktop. Mobile downloaders (Android,
+  iOS) are not written yet: the desktop one is used everywhere
 - Date: 2026-11-04
 
 ## Context
@@ -74,7 +73,7 @@ crates/net/downloader/          tape-downloader
   src/ios.rs                      #[cfg(target_os = "ios")]: background URLSession
 ```
 
-`tape_downloader::platform()` returns the implementation of the platform
+`tape_downloader::platform(events)` returns the implementation of the platform
 it is compiled for; the app only holds an `Arc<dyn Downloader>`. The trait
 exists for that and for tests (a fake downloader). The Kotlin worker and
 the Swift session delegate live in the mobile apps; the crate holds their
@@ -95,22 +94,27 @@ pub enum Event {
     Failed { id: BlobId, reason: String },
 }
 
+/// Every job ends with exactly one event, sent to the channel given to
+/// `platform(events)`: even if it ended while the app was not running
+/// (delivered at the next start), even if it was cancelled.
 pub trait Downloader: Send + Sync {
     /// Hand jobs over. Returns once they are accepted (on mobile: recorded
-    /// by the system), not when they are done.
+    /// by the system), not when they are done. A job for a file already
+    /// being downloaded is ignored.
     fn submit(&self, jobs: Vec<Job>);
-    /// Stop jobs; their files are deleted.
+    /// Stop jobs; their files are deleted, and their `Failed` events are
+    /// sent before this returns (a job is named by its file: a later job
+    /// for the same file must not be mistaken for it).
     fn cancel(&self, ids: &[BlobId]);
     /// The jobs this downloader still runs (on desktop, after a restart:
     /// none).
     fn active(&self) -> Vec<BlobId>;
-    /// Every job ends with exactly one event, even if it ended while the
-    /// app was not running: such events are delivered at the next start.
-    fn events(&self) -> EventStream;
     /// Bytes received by the running jobs, if this platform reports them
     /// (it may show them itself, in a notification).
     fn progress(&self) -> Option<watch::Receiver<Progress>> { None }
 }
+
+pub fn platform(events: EventSender) -> Arc<dyn Downloader>;
 ```
 
 A downloader carries bytes and nothing else: it does not check files, pick

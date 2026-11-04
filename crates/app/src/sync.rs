@@ -201,6 +201,12 @@ impl AppPeers {
         self.remember_address(&peer, address);
     }
 
+    /// Whether `peer` is a member of the open library (the device it is
+    /// being joined from is not, yet).
+    pub(crate) fn is_member(&self, peer: &PeerId) -> bool {
+        read(&self.trust).members.contains_key(peer)
+    }
+
     /// Every peer to sync with.
     pub(crate) fn sync_targets(&self) -> Vec<PeerId> {
         let trust = read(&self.trust);
