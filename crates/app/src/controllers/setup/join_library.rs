@@ -53,12 +53,12 @@ pub(crate) async fn join_at(
             library_id: Some(joined.library.id),
         })
         .await?;
-    // An empty library under the device id the inviter drew: the first
-    // sync brings everything, including this membership, written by the
-    // inviter.
+    // A library under the device id the inviter drew, with only this
+    // membership: the first sync brings everything else.
     let library = Library::create(
         info,
         joined.device,
+        network.identity.key(),
         device_name,
         app.inner.services.library_storage.clone(),
         app.inner.config_store.files.clone(),

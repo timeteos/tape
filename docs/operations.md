@@ -154,20 +154,31 @@ tracks          id, blob_id, size, duration,          set once, by the import
                 year,          year_version,
                 cover_blob_id, cover_size, cover_version,
                 listen_count, listening_seconds
-deleted_tracks  id                                    tombstones
 tags            id, name, name_version,
                 display_name                          name, or "name - 1" if taken
-deleted_tags    id                                    tombstones
 track_tag_adds  track_id, tag_id, device, last_add     one row per device that tagged it
 observed        author, device, sequence              each author's latest Observed clock
-devices         id, key, name, name_version           members of the library
-removed_devices id                                    tombstones
+devices         id, key, name, name_version, removed  every membership ever added
 discovery_secret secret, secret_version              one row at most
-albums          computed from tracks: grouped by (album, album artist, or
-                the track artist when there is none), local ids;
-                year = the earliest year among its tracks
-artists         computed from tracks (artist, album_artist), local ids
 ```
+
+Views, computed from `tracks` when read, never written:
+
+```text
+albums          grouped by (album, album artist, or the track artist when
+                there is none); year = the earliest year among its tracks,
+                cover = that of its first track (disc, then number) with one
+artists         everyone named as a track's artist or album artist
+track_tags      the (track, tag) pairs with at least one row in track_tag_adds
+```
+
+A deleted track or tag leaves no trace: its row goes. Operations reach a
+device in a causal order, so one that targets a track was written after its
+`RegisterTrack` and arrives after it; a missing row can only mean the track
+was deleted. Devices are different: the same membership can be added by two
+devices that have not seen each other's operations (the device that joined
+and the member that paired it), so a removed membership keeps its row,
+marked `removed`, and a later `AddDevice` does not bring it back.
 
 A track carries a tag when it has at least one row in `track_tag_adds` for
 that tag. Each row remembers the sequence of the latest `AddTagToTrack` a
@@ -175,10 +186,14 @@ device made for this `(track, tag)`: that is all a removal needs to decide
 whether it saw that device's additions (see `RemoveTagFromTrack`). The table
 has at most one row per device for each tagged track.
 
-Albums and artists are not replicated: they are groupings of tracks, kept in
-tables only so that views can list and sort them quickly.
+Albums and artists are not replicated: they are groupings of tracks. Their
+ids are made from the fields that group them (`album:["<album artist>","<album>"]`,
+`artist:<name>`), so two devices give the same album the same id.
 
-`devices` lists who may sync this library: a device accepts connections
+`devices` also says which membership is this copy's own (`local`, not
+replicated): the device id this copy writes its operations under.
+
+The members, the rows not `removed`, are who may sync this library: a device accepts connections
 only from members of its libraries ([ADR 0004](decisions/0004-network-and-pairing.md)).
 Being in this table is not needed to write operations: an operation is
 applied whoever its author is, since every device of a library is trusted
@@ -223,8 +238,7 @@ title and artist cannot be cleared.
 
 Fields: track id.
 
-- Inserts the id in `deleted_tracks`, deletes the `tracks` row and its
-  `track_tag_adds` rows. Operations on that track that arrive later (edits,
+- Deletes the `tracks` row and its `track_tag_adds` rows. Operations on that track that arrive later (edits,
   tags, listens made concurrently on another device) change nothing.
 - Deletes no file: whether the blob can go is the app's decision
   ([ADR 0003](decisions/0003-device-storage.md)).
@@ -263,8 +277,7 @@ Fields: tag id, new name.
 
 Fields: tag id.
 
-- Inserts the id in `deleted_tags`, deletes the `tags` row and its
-  `track_tag_adds` rows. The deletion wins over everything done to the tag
+- Deletes the `tags` row and its `track_tag_adds` rows. The deletion wins over everything done to the tag
   concurrently: later operations that target it (tag, untag, rename, delete
   again) change nothing and do not fail.
 
@@ -295,8 +308,9 @@ its name.
 
 Written:
 
-- by the device that creates the library, for itself, as the library's
-  first operation (it draws its device id);
+- by every device for itself, as the first operation of its copy: when it
+  creates the library (it draws its device id), and when it joins it
+  (under the device id the member that paired it drew);
 - by the member that pairs a device: it draws the new member's device id
   and sends it at pairing, with its own;
 - by the device that joined, for the member that paired it, so that it
@@ -308,9 +322,9 @@ Applying it:
   operation's version. If the row exists (the same membership written by
   the joiner and by the member that paired it), only the name is updated,
   if the version is higher.
-- Ignored if that device id was removed.
+- Ignored if that device id was removed (its row says `removed`).
 - A key may have several rows: a device removed and paired again has its
-  old id in `removed_devices` and a new one in `devices`. The member that
+  old id `removed` and a new one. The member that
   pairs a device whose key already has rows writes `RemoveDevice` for each
   old id in the same batch (without a new discovery secret, see
   `RemoveDevice`), so that one key has one member row, except
@@ -318,14 +332,14 @@ Applying it:
   same device listed twice; removing one leaves the other).
 
 **Trust**: a key may sync the library if and only if it has a row in
-`devices`. Removing a device id removes the key's trust unless another
+`devices` that is not `removed`. Removing a device id removes the key's trust unless another
 row of the key remains.
 
 ### `RenameDevice`: the user renamed a device
 
 Fields: device id, new name.
 
-- `UPDATE devices SET name = ?, name_version = ? WHERE id = ? AND ? > name_version`.
+- `UPDATE devices SET name = ?, name_version = ? WHERE id = ? AND ? > name_version AND NOT removed`.
 - Ignored if the device id was removed.
 
 ### `RemoveDevice`: a device was removed from the library
@@ -334,8 +348,9 @@ Fields: device id. Written by any member ("this phone was lost"), by the
 device itself to leave the library, or by the member that pairs a device
 again (see `AddDevice`).
 
-- Inserts the id in `removed_devices` and deletes the `devices` row. The
-  removal wins over everything concurrent: a later `AddDevice` or
+- Marks the `devices` row `removed`; the row stays. It exists: whoever
+  removed the device had applied its `AddDevice`, so the receiver has too
+  (causal delivery). The removal wins over everything concurrent: a later `AddDevice` or
   `RenameDevice` for that id changes nothing. It removes a membership, not
   a key: the device may be paired again, and becomes a member under a new
   device id.
@@ -417,8 +432,8 @@ is encoded on 16 bits).
   receiving side (`readiness`, `Bases`) and the binary encoding.
 - `crates/data/catalog-model`: the rules of this document in memory, the
   reference (test-only).
-- `crates/data/catalog`: the rules in SQL (`src/projection.rs`,
-  `src/derived.rs`). `tests/model.rs` checks on random histories that it
+- `crates/data/catalog`: the rules in SQL, all in `src/projection.rs`, the
+  only code that writes the projected tables. `tests/model.rs` checks on random histories that it
   always shows what the model shows, and that rebuilding the tables from the
   log gives the same tables.
 - `crates/net/replication`: the protocol that exchanges operations.

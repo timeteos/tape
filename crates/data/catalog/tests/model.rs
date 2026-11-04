@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{memory_catalog, snapshot};
+use common::{empty_catalog, snapshot};
 use libsql::Connection;
 use tape_catalog::Catalog;
 use tape_catalog_model::random::Sim;
@@ -59,7 +59,7 @@ async fn check_seed(seed: u64) {
     // Devices have only partly synced: each log is a different history, in
     // a different causal order.
     for (i, replica) in sim.replicas.iter().enumerate() {
-        let catalog = memory_catalog(replica.device()).await;
+        let catalog = empty_catalog(replica.device()).await;
         let log = replica.log().to_vec();
         // Applied in a few batches, as pages from the protocol would be.
         for page in log.chunks(1 + (seed as usize % 7)) {
@@ -69,7 +69,7 @@ async fn check_seed(seed: u64) {
     }
     sim.sync_everyone();
     let replica = &sim.replicas[1];
-    let catalog = memory_catalog(replica.device()).await;
+    let catalog = empty_catalog(replica.device()).await;
     catalog.append(replica.log().to_vec()).await.unwrap();
     check_device(seed, "after full sync", &catalog, &replica.snapshot()).await;
 }

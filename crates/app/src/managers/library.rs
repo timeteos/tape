@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use std::collections::HashMap;
 
 use tape_catalog::{Catalog, CatalogConfig};
-use tape_core::ops::{self, DeviceId, NewTrack};
+use tape_core::ops::{self, DeviceId, DeviceKey, NewTrack};
 use tape_core::{BlobId, TrackId};
 use tape_import::{ImportPlan, ImportScanProgress};
 use tape_storage::{Origin, Status, Storage, StoredFile};
@@ -56,11 +56,10 @@ impl Library {
     /// created with.
     pub async fn open(
         info: LibraryInfo,
-        device_name: impl Into<String>,
         storage: Arc<dyn LibraryStorageService>,
         files: Storage,
     ) -> AppResult<Self> {
-        let catalog = Catalog::open(info.db_path.clone(), device_name)
+        let catalog = Catalog::open(info.db_path.clone())
             .await
             .map_err(catalog_error)?;
         Ok(Self::new(info, catalog, storage, files))
@@ -69,13 +68,19 @@ impl Library {
     pub async fn create(
         info: LibraryInfo,
         device_id: DeviceId,
+        device_key: DeviceKey,
         device_name: impl Into<String>,
         storage: Arc<dyn LibraryStorageService>,
         files: Storage,
     ) -> AppResult<Self> {
-        let catalog = Catalog::create(catalog_config(&info, device_id, device_name.into()))
-            .await
-            .map_err(catalog_error)?;
+        let catalog = Catalog::create(catalog_config(
+            &info,
+            device_id,
+            device_key,
+            device_name.into(),
+        ))
+        .await
+        .map_err(catalog_error)?;
         Ok(Self::new(info, catalog, storage, files))
     }
 
@@ -405,10 +410,16 @@ pub struct LibraryImportSummary {
     pub failed_paths: usize,
 }
 
-fn catalog_config(info: &LibraryInfo, device_id: DeviceId, device_name: String) -> CatalogConfig {
+fn catalog_config(
+    info: &LibraryInfo,
+    device_id: DeviceId,
+    device_key: DeviceKey,
+    device_name: String,
+) -> CatalogConfig {
     CatalogConfig {
         db_path: info.db_path.clone(),
         device_id,
+        device_key,
         device_name,
         library_id: info.library_id.clone(),
         library_name: info.name.clone(),

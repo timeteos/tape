@@ -14,8 +14,8 @@ and [docs/operations.md](../../../docs/operations.md).
   ready, and serves its own (`clock`, `missing_from`) — what the replication
   protocol's `OpLog` needs; the app provides the adapter.
 - **Projects** every operation into the tables with the merge rules of the
-  spec (`src/projection.rs`), and computes albums, artists and tag display
-  names locally (`src/derived.rs`).
+  spec, in `src/projection.rs` and nowhere else (tag display names
+  included). Albums and artists are views: nothing writes them.
 - **Reads** for views: `tracks`, `track_view_rows`, `count_tracks`,
   `album_groups`, `albums`, `artists`, `tags`, `tag_usage`.
 - **Rebuilds** the tables from the log (`rebuild`).
@@ -30,11 +30,12 @@ says which of them this device has.
 |-------|------|
 | `operations` | the log, in local appending order (a causal order); each operation in the binary encoding of `tape_core::ops::wire` |
 | `observed` | each author's latest `Observed` clock, needed by untags |
-| `tracks`, `tags` | current values, each editable field with its version (`*_v`, 16 bytes, compared as bytes) |
-| `deleted_tracks`, `deleted_tags` | tombstones: delete wins |
+| `library_info` | the library's id and name |
+| `tracks`, `tags` | current values, each editable field with its version (`*_v`, 16 bytes, compared as bytes); a deleted track or tag has no row |
 | `track_tag_adds` | per (track, tag, device), that device's latest addition; `track_tags` is a view over it |
-| `devices`, `removed_devices` | members of the library (who may sync it), by device id, with their keys; removed device ids never come back, a removed device may be paired again under a new id |
-| `albums`, `artists` | computed from tracks, local ids |
+| `devices` | every membership ever added: device id, key, name; `removed` ones never come back (the device may be paired again under a new id); `local` marks this copy's own |
+| `discovery_secret` | the secret members recognize each other with |
+| `albums`, `artists` | views over `tracks`; `tracks.album_id` and `tracks.artist_id` are generated columns |
 
 ## Tests
 

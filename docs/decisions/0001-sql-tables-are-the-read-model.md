@@ -27,11 +27,13 @@ distinct roles:
 1. **The operation log (`operations` table) is the source of truth.** It is
    append-only, it is the only thing the replication protocol exchanges, and
    the UI never queries it.
-2. **The business tables (`tracks`, `tags`, `track_tags`, `albums`,
-   `artists`, ...) are the read model.** They are a projection of the log,
-   maintained incrementally as operations are applied, and they are what views
-   scan. Materialized views are derived from these tables and never written
-   to directly.
+2. **The business tables (`tracks`, `tags`, `track_tag_adds`, `devices`,
+   ...) are the read model.** They are a projection of the log, maintained
+   incrementally as operations are applied, by one module
+   (`crates/data/catalog/src/projection.rs`), and they are what views scan.
+   What is computed from these tables (albums, artists) is a view, never
+   written to directly; views become materialized views once the database
+   supports them.
 
 The replication protocol is message/operation based and knows nothing about
 the tables (see [0002](0002-crate-layout.md): `tape-replication` reaches the
@@ -69,8 +71,8 @@ SQL:
 | Tag on a track (add / remove) | Observed-remove set: a removal only cancels the additions it had observed | Store, for each `(track, tag)`, the latest addition of each device; a removal deletes the ones its author had seen, the link is live while at least one remains. A plain `DELETE` of the link is wrong. |
 | Each editable track field (title, artist, album, numbers, year, cover), tag name | Last writer wins, with a deterministic tie-break, per field | Store a version next to each value and update only `WHERE new_version > version`. Updating in arrival order is wrong. The version is `(timestamp, author device id)`, where the timestamp is a hybrid clock set by the author: its wall clock, or one more than the highest timestamp it has seen if that is larger (see [`docs/operations.md`](../operations.md)). Concurrent edits are decided by real time when clocks are right, and an edit always wins over what its author had seen even when they are not. Values that only make sense together (a cover's blob id and size) share one version. |
 | Listen count, listening time | Counter | `+=` is correct: operation ids guarantee each operation is applied exactly once. |
-| Deleting a tag vs. a concurrent use of it (tagging a track with it, renaming it, untagging, deleting it again) | Delete wins: a deleted tag stays deleted | Keep a tombstone for the deleted tag id. Operations that target it stay in the log but change no table, and never fail. |
-| Deleting a track vs. a concurrent use of it (edit, tag, listen) | Delete wins | Same as tags: a tombstone, and later operations on that track id change nothing. Importing the file again creates a *new* track: no tags, no listens (iTunes does the same). |
+| Deleting a tag vs. a concurrent use of it (tagging a track with it, renaming it, untagging, deleting it again) | Delete wins: a deleted tag stays deleted | Delete its row. Operations that target it stay in the log, find no row and change nothing, and never fail: arriving in a causal order, they come after the tag's creation, so a missing row means deleted. |
+| Deleting a track vs. a concurrent use of it (edit, tag, listen) | Delete wins | Same as tags, and later operations on that track id change nothing. Importing the file again creates a *new* track: no tags, no listens (iTunes does the same). |
 | Two tags with the same name (created or renamed concurrently) | Both are kept; the one with the higher version is shown as "jazz - 1" (a third "jazz - 2", and so on; see [`docs/operations.md`](../operations.md)) | The displayed name is computed from the set of live tags, so it does not depend on which creation arrived first. No operation is emitted to rename it. |
 | The same audio file imported on two devices | Two tracks | Each import creates its own track; both point to the same blob, which a device stores once ([0003](0003-device-storage.md)). The user deletes the duplicate. |
 
@@ -80,8 +82,8 @@ ids are unique without devices talking to each other. A single incremental
 integer would not be: two devices offline would both create track 57.
 
 **Albums and artists are not replicated entities.** They are computed from
-the fields of the tracks (album title, album artist, artist), and their
-tables are projections whose ids are local. Editing an album or grouping a
+the fields of the tracks (album title, album artist, artist): views over
+`tracks`, whose ids are made from those fields. Editing an album or grouping a
 compilation is one track edit per track of the album. A track imported
 concurrently with such an edit keeps the old values; that is visible and the
 user can edit it.
@@ -149,14 +151,15 @@ Consequences:
   computed by asking the storage, never stored in the library tables;
 - the only columns that may differ between devices are local preferences
   (`tags.last_used`, `tags.sort_by`), bookkeeping timestamps
-  (`created_at_ms`, `updated_at_ms`) and the local ids of albums and
-  artists (two devices compare albums and artists by their fields, not by
-  id). They are excluded from convergence checks. Any new one is added to
-  this list.
+  (`created_at_ms`, `updated_at_ms`) and which membership is the device's
+  own (`devices.local`). They are excluded from convergence checks. Any new
+  one is added to this list.
 
 ### 5. Bootstrapping a device copies a consistent snapshot
 
 A new device may start from a copy of another device's database file instead
 of replaying the log. The copy must contain the tables, the log and the clock
 from one consistent point in time, so that the new device continues
-replication from exactly that clock.
+replication from exactly that clock. The copy's own membership is not the
+new device's: it becomes a member under a device id of its own, which is
+the one marked `local`.

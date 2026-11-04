@@ -224,11 +224,8 @@ impl TapeApp {
             library_info.name,
             library_info.db_path.display()
         );
-        let opened = runtime.block_on(config_store.load_db(
-            library_info,
-            config.device_name.clone(),
-            services.library_storage.clone(),
-        ));
+        let opened =
+            runtime.block_on(config_store.load_db(library_info, services.library_storage.clone()));
         let library = match opened {
             Ok(library) => library,
             Err(error) => {

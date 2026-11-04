@@ -128,10 +128,9 @@ impl ConfigStore {
     pub async fn load_db(
         &self,
         input: LibraryInfo,
-        device_name: impl Into<String>,
         storage: Arc<dyn LibraryStorageService>,
     ) -> AppResult<Library> {
-        Library::open(input, device_name, storage, self.files.clone()).await
+        Library::open(input, storage, self.files.clone()).await
     }
 
     /// Where a library's database lives: one folder per membership,

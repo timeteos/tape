@@ -1,20 +1,22 @@
-//! Applying an operation to the tables: the rules of docs/operations.md,
-//! one function per kind. `tape-catalog-model` implements the same rules in
-//! memory; `tests/model.rs` checks that both always agree.
+//! Operations become tables here, and only here: the rules of
+//! docs/operations.md, one function per kind. Every table but `operations`,
+//! `library_info` and `schema_meta` is written by this module alone, and
+//! holds nothing a replay of the log would not give back
+//! ([`crate::Catalog::rebuild`]). `tape-catalog-model` implements the same
+//! rules in memory; `tests/model.rs` checks that both always agree.
 //!
 //! Operations reach here causally ready (checked by the caller), so every
-//! track or tag they target was registered before; a missing row means it
-//! was deleted, and the operation changes nothing.
+//! track, tag or device they target was added before; a missing track or
+//! tag row means it was deleted, and the operation changes nothing.
 
 use libsql::{Connection, params};
 use tape_core::ops::{
-    BlobId, NewTrack, OpId, Operation, OperationKind, TagId, TrackField, TrackId, TrackValue,
-    Version,
+    BlobId, Clock, DeviceId, NewTrack, OpId, Operation, OperationKind, TagId, TrackField, TrackId,
+    TrackValue, Version,
 };
 
 use crate::CatalogError;
-use crate::derived;
-use crate::log::{self, device_to_sql};
+use crate::log::{device_from_sql, device_to_sql};
 
 /// A version as stored: timestamp then device, big-endian, so that byte
 /// order is version order.
@@ -37,13 +39,18 @@ pub(crate) fn blob_key(blob: BlobId) -> String {
     blob.to_text()
 }
 
+/// Apply `operation` to the tables. `local` is this copy's device: its
+/// membership is marked as such when its `AddDevice` is applied.
 pub(crate) async fn apply(
     connection: &Connection,
     operation: &Operation,
+    local: DeviceId,
 ) -> Result<(), CatalogError> {
     let version = version_bytes(operation.version());
     match &operation.kind {
-        OperationKind::Observed { .. } => Ok(()),
+        OperationKind::Observed { clock } => {
+            record_observed(connection, operation.author(), clock).await
+        }
         OperationKind::RegisterTrack(track) => {
             register_track(connection, operation, track, &version).await
         }
@@ -80,7 +87,7 @@ pub(crate) async fn apply(
                     params![tag_key(TagId(operation.id)), name.as_str(), version],
                 )
                 .await?;
-            derived::refresh_display_names(connection, name).await
+            refresh_display_names(connection, name).await
         }
         OperationKind::RenameTag { tag, name } => {
             rename_tag(connection, *tag, name, &version).await
@@ -93,18 +100,21 @@ pub(crate) async fn apply(
             remove_tag(connection, operation, *track, *tag).await
         }
         OperationKind::AddDevice { device, key, name } => {
+            // The same membership may be added by several devices (the one
+            // that joined and the one that paired it): the name with the
+            // higher version stays. A removed membership stays removed.
             connection
                 .execute(
-                    r#"INSERT INTO devices (id, key, name, name_v)
-                       SELECT ?1, ?2, ?3, ?4
-                       WHERE NOT EXISTS (SELECT 1 FROM removed_devices WHERE id = ?1)
+                    r#"INSERT INTO devices (id, key, name, name_v, local)
+                       VALUES (?1, ?2, ?3, ?4, ?5)
                        ON CONFLICT (id) DO UPDATE SET name = excluded.name, name_v = excluded.name_v
-                       WHERE excluded.name_v > devices.name_v"#,
+                       WHERE excluded.name_v > devices.name_v AND devices.removed = 0"#,
                     params![
                         device_to_sql(*device),
                         key.0.to_vec(),
                         name.as_str(),
-                        version
+                        version,
+                        *device == local
                     ],
                 )
                 .await?;
@@ -113,22 +123,20 @@ pub(crate) async fn apply(
         OperationKind::RenameDevice { device, name } => {
             connection
                 .execute(
-                    "UPDATE devices SET name = ?1, name_v = ?2 WHERE id = ?3 AND name_v < ?2",
+                    "UPDATE devices SET name = ?1, name_v = ?2 WHERE id = ?3 AND name_v < ?2 AND removed = 0",
                     params![name.as_str(), version, device_to_sql(*device)],
                 )
                 .await?;
             Ok(())
         }
         OperationKind::RemoveDevice { device } => {
-            let id = device_to_sql(*device);
+            // Its row is there: whoever removed it had applied its
+            // `AddDevice`, and so has this copy (causal delivery).
             connection
                 .execute(
-                    "INSERT OR IGNORE INTO removed_devices (id) VALUES (?1)",
-                    [id],
+                    "UPDATE devices SET removed = 1 WHERE id = ?1",
+                    [device_to_sql(*device)],
                 )
-                .await?;
-            connection
-                .execute("DELETE FROM devices WHERE id = ?1", [id])
                 .await?;
             Ok(())
         }
@@ -162,9 +170,9 @@ async fn register_track(
                    id, blob_id, size, duration_seconds,
                    title, title_v, artist, artist_v, album, album_v, album_artist, album_artist_v,
                    track_number, track_number_v, disc_number, disc_number_v, year, year_v,
-                   cover_blob_id, cover_size, cover_v, artist_id, album_id, created_at_ms)
+                   cover_blob_id, cover_size, cover_v, created_at_ms)
                VALUES (?1, ?2, ?3, ?4, ?5, ?11, ?6, ?11, ?7, ?11, ?8, ?11, ?9, ?11, ?10, ?11, ?12, ?11,
-                       NULL, NULL, ?11, '', NULL, ?13)"#,
+                       NULL, NULL, ?11, ?13)"#,
             params![
                 track_key(id),
                 blob_key(track.blob),
@@ -182,7 +190,7 @@ async fn register_track(
             ],
         )
         .await?;
-    derived::refresh_track(connection, id, None).await
+    Ok(())
 }
 
 /// The columns a field is stored in, and its version column.
@@ -246,7 +254,6 @@ async fn write_field(
 ) -> Result<(), CatalogError> {
     let (columns, version_column) = field_columns(field);
     debug_assert_eq!(columns.len(), values.len());
-    let before = derived::grouping(connection, track).await?;
     let assignments: String = columns
         .iter()
         .enumerate()
@@ -263,18 +270,11 @@ async fn write_field(
     connection
         .execute(&sql, libsql::params_from_iter(parameters))
         .await?;
-    derived::refresh_track(connection, track, before).await
+    Ok(())
 }
 
 async fn delete_track(connection: &Connection, track: TrackId) -> Result<(), CatalogError> {
     let key = track_key(track);
-    let before = derived::grouping(connection, track).await?;
-    connection
-        .execute(
-            "INSERT OR IGNORE INTO deleted_tracks (id) VALUES (?1)",
-            [key.as_str()],
-        )
-        .await?;
     connection
         .execute(
             "DELETE FROM track_tag_adds WHERE track_id = ?1",
@@ -284,9 +284,6 @@ async fn delete_track(connection: &Connection, track: TrackId) -> Result<(), Cat
     connection
         .execute("DELETE FROM tracks WHERE id = ?1", [key.as_str()])
         .await?;
-    if let Some(before) = before {
-        derived::refresh_groups(connection, &[before]).await?;
-    }
     Ok(())
 }
 
@@ -311,8 +308,8 @@ async fn rename_tag(
             params![name, version.to_vec(), key.as_str()],
         )
         .await?;
-    derived::refresh_display_names(connection, &old_name).await?;
-    derived::refresh_display_names(connection, name).await
+    refresh_display_names(connection, &old_name).await?;
+    refresh_display_names(connection, name).await
 }
 
 async fn delete_tag(connection: &Connection, tag: TagId) -> Result<(), CatalogError> {
@@ -327,12 +324,6 @@ async fn delete_tag(connection: &Connection, tag: TagId) -> Result<(), CatalogEr
     drop(rows);
     connection
         .execute(
-            "INSERT OR IGNORE INTO deleted_tags (id) VALUES (?1)",
-            [key.as_str()],
-        )
-        .await?;
-    connection
-        .execute(
             "DELETE FROM track_tag_adds WHERE tag_id = ?1",
             [key.as_str()],
         )
@@ -341,7 +332,7 @@ async fn delete_tag(connection: &Connection, tag: TagId) -> Result<(), CatalogEr
         .execute("DELETE FROM tags WHERE id = ?1", [key.as_str()])
         .await?;
     if let Some(name) = name {
-        derived::refresh_display_names(connection, &name).await?;
+        refresh_display_names(connection, &name).await?;
     }
     Ok(())
 }
@@ -380,7 +371,7 @@ async fn remove_tag(
     tag: TagId,
 ) -> Result<(), CatalogError> {
     // Cancel each device's latest addition if the remover had seen it.
-    let basis = log::basis(connection, operation).await?;
+    let basis = basis(connection, operation).await?;
     let mut rows = connection
         .query(
             "SELECT device, last_add FROM track_tag_adds WHERE track_id = ?1 AND tag_id = ?2",
@@ -389,7 +380,7 @@ async fn remove_tag(
         .await?;
     let mut seen = Vec::new();
     while let Some(row) = rows.next().await? {
-        let device = log::device_from_sql(row.get(0)?);
+        let device = device_from_sql(row.get(0)?);
         let last_add: i64 = row.get(1)?;
         if basis.contains(OpId::new(device, last_add as u32)) {
             seen.push(device);
@@ -401,6 +392,78 @@ async fn remove_tag(
             .execute(
                 "DELETE FROM track_tag_adds WHERE track_id = ?1 AND tag_id = ?2 AND device = ?3",
                 params![track_key(track), tag_key(tag), device_to_sql(device)],
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+/// Keep the author's latest `Observed` clock in the `observed` table.
+async fn record_observed(
+    connection: &Connection,
+    author: DeviceId,
+    clock: &Clock,
+) -> Result<(), CatalogError> {
+    let author = device_to_sql(author);
+    connection
+        .execute("DELETE FROM observed WHERE author = ?1", [author])
+        .await?;
+    for (device, sequence) in clock.iter() {
+        connection
+            .execute(
+                "INSERT INTO observed (author, device, sequence) VALUES (?1, ?2, ?3)",
+                params![author, device_to_sql(device), i64::from(sequence)],
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+/// What the author of `operation` had seen: its latest `Observed` (from the
+/// `observed` table, which holds it as long as `operation` is not applied)
+/// plus its own previous operations.
+async fn basis(connection: &Connection, operation: &Operation) -> Result<Clock, CatalogError> {
+    let author = operation.author();
+    let mut rows = connection
+        .query(
+            "SELECT device, sequence FROM observed WHERE author = ?1",
+            [device_to_sql(author)],
+        )
+        .await?;
+    let mut basis = Clock::new();
+    while let Some(row) = rows.next().await? {
+        let device = device_from_sql(row.get(0)?);
+        let sequence: i64 = row.get(1)?;
+        basis.observe(OpId::new(device, sequence as u32));
+    }
+    basis.set(author, operation.id.sequence - 1);
+    Ok(basis)
+}
+
+/// Live tags sharing `name`, ordered by the version of their name: the first
+/// shows `name`, the next ones `name - 1`, `name - 2`, ...
+async fn refresh_display_names(connection: &Connection, name: &str) -> Result<(), CatalogError> {
+    let mut rows = connection
+        .query(
+            "SELECT id FROM tags WHERE name = ?1 ORDER BY name_v, id",
+            [name],
+        )
+        .await?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next().await? {
+        ids.push(row.get::<String>(0)?);
+    }
+    drop(rows);
+    for (rank, id) in ids.iter().enumerate() {
+        let display_name = if rank == 0 {
+            name.to_owned()
+        } else {
+            format!("{name} - {rank}")
+        };
+        connection
+            .execute(
+                "UPDATE tags SET display_name = ?1 WHERE id = ?2",
+                params![display_name, id.as_str()],
             )
             .await?;
     }

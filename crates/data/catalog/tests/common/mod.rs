@@ -4,20 +4,39 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tape_catalog::{Catalog, CatalogConfig};
 use tape_catalog_model::{AlbumView, DeviceView, Snapshot, TagView, TrackView};
-use tape_core::ops::{self, DeviceId};
+use tape_core::ops::{self, DeviceId, DeviceKey};
 use tape_core::{AlbumGroupQuery, ArtistQuery, TagQuery, TrackQuery};
 
-/// A catalog in memory.
-pub async fn memory_catalog(device: DeviceId) -> Catalog {
-    Catalog::create(CatalogConfig {
-        db_path: ":memory:".into(),
+/// A key for a catalog's own device, unlike the keys tests add.
+pub fn own_key(device: DeviceId) -> DeviceKey {
+    let mut key = [device.0 as u8; 33];
+    key[0] = 0x03;
+    DeviceKey(key)
+}
+
+pub fn config(device: DeviceId, db_path: impl Into<std::path::PathBuf>) -> CatalogConfig {
+    CatalogConfig {
+        db_path: db_path.into(),
         device_id: device,
-        device_name: "test device".into(),
+        device_key: own_key(device),
+        device_name: format!("device {device}"),
         library_id: "library".into(),
         library_name: "Test library".into(),
-    })
-    .await
-    .expect("an in-memory catalog opens")
+    }
+}
+
+/// A catalog in memory: a new member, its own membership written.
+pub async fn memory_catalog(device: DeviceId) -> Catalog {
+    Catalog::create(config(device, ":memory:"))
+        .await
+        .expect("an in-memory catalog opens")
+}
+
+/// A catalog in memory with nothing in it, to replay a log into.
+pub async fn empty_catalog(device: DeviceId) -> Catalog {
+    Catalog::create_empty(config(device, ":memory:"))
+        .await
+        .expect("an in-memory catalog opens")
 }
 
 /// What the catalog shows, in the reference model's terms, so the two can be

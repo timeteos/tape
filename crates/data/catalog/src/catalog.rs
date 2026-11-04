@@ -12,9 +12,7 @@ use tape_core::{
 };
 use tokio::sync::{Mutex, broadcast};
 
-use crate::types::{
-    CatalogConfig, CatalogTrackRow, Device, LibraryInfo, LocalDeviceInfo, Tag, TagUsage, Track,
-};
+use crate::types::{CatalogConfig, CatalogTrackRow, Device, LibraryInfo, Tag, TagUsage, Track};
 use crate::util::{append_limit_offset, create_parent_dir, i64_to_u32, now_ms, option_id};
 use crate::{CatalogError, log, projection, query_sql, schema};
 
@@ -60,10 +58,7 @@ impl Catalog {
     /// Open an existing catalog. It keeps the device id it was created
     /// with: a device id belongs to one membership of the library
     /// (docs/operations.md, "Device id").
-    pub async fn open(
-        db_path: impl Into<PathBuf>,
-        device_name: impl Into<String>,
-    ) -> Result<Self, CatalogError> {
+    pub async fn open(db_path: impl Into<PathBuf>) -> Result<Self, CatalogError> {
         let db_path = db_path.into();
         if !db_path.exists() && db_path != Path::new(":memory:") {
             return Err(CatalogError::NotFound(format!(
@@ -74,19 +69,34 @@ impl Catalog {
         let connection = connect(&db_path).await?;
         schema::validate(&connection).await?;
         let mut rows = connection
-            .query("SELECT device_id FROM local_device WHERE id = 1", ())
+            .query("SELECT id FROM devices WHERE local = 1", ())
             .await?;
         let row = rows
             .next()
             .await?
-            .ok_or_else(|| CatalogError::NotFound("local_device row".to_owned()))?;
+            .ok_or_else(|| CatalogError::NotFound("this device's membership".to_owned()))?;
         let device_id = log::device_from_sql(row.get(0)?);
         drop(rows);
-        Self::start(db_path, device_id, device_name.into(), connection).await
+        Self::start(db_path, device_id, connection).await
     }
 
-    /// Create a new, empty catalog.
+    /// Create a new catalog, whose first operation adds this device's
+    /// membership (docs/operations.md, `AddDevice`).
     pub async fn create(config: CatalogConfig) -> Result<Self, CatalogError> {
+        let membership = OperationKind::AddDevice {
+            device: config.device_id,
+            key: config.device_key,
+            name: config.device_name.clone(),
+        };
+        let catalog = Self::create_empty(config).await?;
+        catalog.write(vec![membership]).await?;
+        Ok(catalog)
+    }
+
+    /// A catalog without even this device's membership, to replay another
+    /// copy's log into (tests). It cannot be opened again.
+    #[doc(hidden)]
+    pub async fn create_empty(config: CatalogConfig) -> Result<Self, CatalogError> {
         create_parent_dir(&config.db_path)?;
         let connection = connect(&config.db_path).await?;
         schema::initialize(&connection).await?;
@@ -100,28 +110,14 @@ impl Catalog {
                 ],
             )
             .await?;
-        Self::start(
-            config.db_path,
-            config.device_id,
-            config.device_name,
-            connection,
-        )
-        .await
+        Self::start(config.db_path, config.device_id, connection).await
     }
 
     async fn start(
         db_path: PathBuf,
         device_id: DeviceId,
-        device_name: String,
         connection: Connection,
     ) -> Result<Self, CatalogError> {
-        connection
-            .execute(
-                r#"INSERT INTO local_device (id, device_id, device_name) VALUES (1, ?1, ?2)
-                   ON CONFLICT (id) DO UPDATE SET device_name = excluded.device_name"#,
-                params![log::device_to_sql(device_id), device_name.as_str()],
-            )
-            .await?;
         let author = log::restore_author(&connection, device_id).await?;
         let (events, _) = broadcast::channel(256);
         Ok(Self {
@@ -173,25 +169,6 @@ impl Catalog {
         })
     }
 
-    pub async fn local_device_info(&self) -> Result<LocalDeviceInfo, CatalogError> {
-        let mut rows = self
-            .inner
-            .connection
-            .query(
-                "SELECT device_id, device_name FROM local_device WHERE id = 1",
-                (),
-            )
-            .await?;
-        let row = rows
-            .next()
-            .await?
-            .ok_or_else(|| CatalogError::NotFound("local_device row".to_owned()))?;
-        Ok(LocalDeviceInfo {
-            device_id: log::device_from_sql(row.get(0)?),
-            device_name: row.get(1)?,
-        })
-    }
-
     // ---- The log, as the replication protocol needs it -------------------
 
     /// The last sequence held from each device.
@@ -231,7 +208,7 @@ impl Catalog {
                 }
                 Readiness::Ready => {}
             }
-            projection::apply(&tx, &operation).await?;
+            projection::apply(&tx, &operation, self.inner.device_id).await?;
             log::insert(&tx, &operation).await?;
             next.observe(&operation);
             applied.push(operation);
@@ -283,7 +260,7 @@ impl Catalog {
                     .validate()
                     .map_err(|error| CatalogError::InvalidOperation(operation.id, error))?;
                 check_live_targets(&tx, &operation).await?;
-                projection::apply(&tx, &operation).await?;
+                projection::apply(&tx, &operation, self.inner.device_id).await?;
                 log::insert(&tx, &operation).await?;
                 written.push(operation);
             }
@@ -459,8 +436,7 @@ impl Catalog {
             tx.execute(&format!("DELETE FROM {table}"), ()).await?;
         }
         for operation in log::all(&tx).await? {
-            projection::apply(&tx, &operation).await?;
-            log::record_observed(&tx, &operation).await?;
+            projection::apply(&tx, &operation, self.inner.device_id).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -768,7 +744,7 @@ impl Catalog {
             .inner
             .connection
             .query(
-                "SELECT id, key, name FROM devices ORDER BY name COLLATE NOCASE, id",
+                "SELECT id, key, name FROM devices WHERE removed = 0 ORDER BY name COLLATE NOCASE, id",
                 (),
             )
             .await?;
@@ -855,7 +831,7 @@ async fn check_live_targets(
     {
         let mut rows = connection
             .query(
-                "SELECT 1 FROM devices WHERE id = ?1",
+                "SELECT 1 FROM devices WHERE id = ?1 AND removed = 0",
                 [log::device_to_sql(*device)],
             )
             .await?;

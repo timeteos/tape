@@ -10,6 +10,9 @@ pub struct CatalogConfig {
     /// This device's id in the library, drawn for this membership; kept by
     /// the catalog from then on.
     pub device_id: DeviceId,
+    /// This device's key and name: the catalog's first operation adds its
+    /// membership with them.
+    pub device_key: DeviceKey,
     pub device_name: String,
     pub library_id: String,
     pub library_name: String,
@@ -28,12 +31,6 @@ pub struct Device {
     pub id: DeviceId,
     pub key: DeviceKey,
     pub name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LocalDeviceInfo {
-    pub device_id: DeviceId,
-    pub device_name: String,
 }
 
 /// Every replicated field of a track, plus its local ids and tags.

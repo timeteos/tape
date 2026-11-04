@@ -31,21 +31,18 @@ pub(crate) async fn handle(
         .await?;
     let identity = &app.inner.network.identity;
     let device_name = app.config().device_name.clone();
+    // The creator is the library's first member (its catalog starts with
+    // its `AddDevice`, docs/operations.md), and draws the secret members
+    // find each other with.
     let library = Library::create(
         info,
         device,
-        device_name.clone(),
+        identity.key(),
+        device_name,
         app.inner.services.library_storage.clone(),
         app.inner.config_store.files.clone(),
     )
     .await?;
-    // The creator is the library's first member (docs/operations.md,
-    // AddDevice), and draws the secret members find each other with.
-    library
-        .catalog
-        .add_device(device, identity.key(), device_name)
-        .await
-        .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
     library
         .catalog
         .set_discovery_secret(crate::sync::new_discovery_secret())

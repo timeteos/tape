@@ -3,8 +3,8 @@
 
 mod common;
 
-use common::{memory_catalog, snapshot};
-use tape_catalog::{Catalog, CatalogConfig, CatalogError};
+use common::{empty_catalog, memory_catalog, snapshot};
+use tape_catalog::{Catalog, CatalogError};
 use tape_core::ops::{
     self, Clock, DeviceId, NewTrack, OpId, Operation, OperationKind, Timestamp, TrackValue,
 };
@@ -105,38 +105,32 @@ async fn tracks_and_tags_are_written_and_read_back() {
 #[tokio::test]
 async fn edits_to_a_missing_track_are_refused_and_nothing_is_written() {
     let catalog = memory_catalog(LAPTOP).await;
+    let before = catalog.operations().await.unwrap();
     let ghost = tape_core::TrackId::from(ops::TrackId(OpId::new(LAPTOP, 99)));
     let error = catalog
         .set_track_field(&ghost, TrackValue::Title("x".into()))
         .await
         .unwrap_err();
     assert!(matches!(error, CatalogError::NotFound(_)), "{error:?}");
-    assert!(catalog.operations().await.unwrap().is_empty());
-    assert!(catalog.clock().await.unwrap().is_empty());
+    assert_eq!(catalog.operations().await.unwrap(), before);
 }
 
 #[tokio::test]
 async fn a_reopened_catalog_continues_its_sequence() {
     let dir = tempfile::tempdir().unwrap();
-    let config = CatalogConfig {
-        db_path: dir.path().join("library.db"),
-        device_id: LAPTOP,
-        device_name: "laptop".into(),
-        library_id: "lib".into(),
-        library_name: "Library".into(),
-    };
+    let config = common::config(LAPTOP, dir.path().join("library.db"));
     let phone = memory_catalog(PHONE).await;
     phone.create_tag("from the phone").await.unwrap();
 
-    let catalog = Catalog::create(config.clone()).await.unwrap();
+    let catalog = Catalog::create(config.clone()).await.unwrap(); // its membership
     sync(&phone, &catalog).await;
     catalog.create_tag("one").await.unwrap(); // Observed + tag
     drop(catalog);
 
-    let reopened = Catalog::open(config.db_path, "laptop").await.unwrap();
+    let reopened = Catalog::open(config.db_path).await.unwrap();
     assert_eq!(
         reopened.library_info().await.unwrap().library_name,
-        "Library"
+        "Test library"
     );
     let written = reopened
         .write(vec![OperationKind::RegisterTag { name: "two".into() }])
@@ -144,7 +138,7 @@ async fn a_reopened_catalog_continues_its_sequence() {
         .unwrap();
     // No new Observed (nothing new was learned), and the sequence continues.
     assert_eq!(written.len(), 1);
-    assert_eq!(written[0].id, OpId::new(LAPTOP, 3));
+    assert_eq!(written[0].id, OpId::new(LAPTOP, 4));
 }
 
 #[tokio::test]
@@ -158,7 +152,7 @@ async fn opening_a_file_that_is_not_a_catalog_fails() {
         .execute("CREATE TABLE something (x INTEGER)", ())
         .await
         .unwrap();
-    let result = Catalog::open(path, "laptop").await;
+    let result = Catalog::open(path).await;
     assert!(matches!(result, Err(CatalogError::Schema(_))));
 }
 
@@ -226,8 +220,8 @@ async fn two_catalogs_converge_on_concurrent_renames_and_untags() {
 
 #[tokio::test]
 async fn append_skips_duplicates_and_refuses_what_is_not_ready() {
-    let laptop = memory_catalog(LAPTOP).await;
-    let phone = memory_catalog(PHONE).await;
+    let laptop = empty_catalog(LAPTOP).await;
+    let phone = empty_catalog(PHONE).await;
     laptop.create_tag("a").await.unwrap();
     laptop.create_tag("b").await.unwrap();
     let operations: Vec<Operation> = laptop.operations().await.unwrap();
@@ -256,7 +250,7 @@ async fn append_skips_duplicates_and_refuses_what_is_not_ready() {
 
 #[tokio::test]
 async fn missing_operations_come_in_pages_in_causal_order() {
-    let laptop = memory_catalog(LAPTOP).await;
+    let laptop = empty_catalog(LAPTOP).await;
     for i in 0..5 {
         laptop.create_tag(format!("t{i}")).await.unwrap();
     }
@@ -295,8 +289,8 @@ fn device_key(n: u8) -> ops::DeviceKey {
 
 #[tokio::test]
 async fn members_are_added_renamed_and_removed_for_good() {
-    let laptop = memory_catalog(LAPTOP).await;
-    let phone = memory_catalog(PHONE).await;
+    let laptop = empty_catalog(LAPTOP).await;
+    let phone = empty_catalog(PHONE).await;
     let key = device_key;
 
     let laptop_id = ops::DeviceId(0x11);
@@ -356,8 +350,8 @@ async fn members_are_added_renamed_and_removed_for_good() {
 #[tokio::test]
 async fn a_removed_device_paired_again_is_a_member_under_a_new_id() {
     // docs/operations.md, RemoveDevice: a membership ends, not a key.
-    let laptop = memory_catalog(LAPTOP).await;
-    let phone = memory_catalog(PHONE).await;
+    let laptop = empty_catalog(LAPTOP).await;
+    let phone = empty_catalog(PHONE).await;
     let old = ops::DeviceId(0x22);
     let new = ops::DeviceId(0x23);
     laptop
@@ -384,8 +378,8 @@ async fn a_removed_device_paired_again_is_a_member_under_a_new_id() {
 #[tokio::test]
 async fn pairing_a_member_again_ends_its_previous_membership() {
     // docs/operations.md, AddDevice: one key, one member row.
-    let laptop = memory_catalog(LAPTOP).await;
-    let phone = memory_catalog(PHONE).await;
+    let laptop = empty_catalog(LAPTOP).await;
+    let phone = empty_catalog(PHONE).await;
     let old = ops::DeviceId(0x22);
     let new = ops::DeviceId(0x23);
     laptop
@@ -429,8 +423,8 @@ async fn pairing_a_member_again_ends_its_previous_membership() {
 #[tokio::test]
 async fn pairing_a_device_listed_twice_ends_both_memberships_without_a_new_secret() {
     // Two members paired the tablet concurrently: two rows for one key.
-    let laptop = memory_catalog(LAPTOP).await;
-    let phone = memory_catalog(PHONE).await;
+    let laptop = empty_catalog(LAPTOP).await;
+    let phone = empty_catalog(PHONE).await;
     let (a, b, c) = (
         ops::DeviceId(0x31),
         ops::DeviceId(0x32),
@@ -543,4 +537,53 @@ async fn the_files_of_an_album_a_tag_or_the_library_are_listed_once_each() {
         .await
         .unwrap();
     assert_eq!(used, [blob(1), blob(9)].into_iter().collect());
+}
+
+#[tokio::test]
+async fn a_catalog_starts_with_its_own_membership_and_keeps_knowing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = common::config(LAPTOP, dir.path().join("library.db"));
+    let laptop = Catalog::create(config.clone()).await.unwrap();
+    let first = laptop.operations().await.unwrap().remove(0);
+    assert_eq!(
+        first.kind,
+        OperationKind::AddDevice {
+            device: LAPTOP,
+            key: common::own_key(LAPTOP),
+            name: config.device_name.clone(),
+        }
+    );
+    // The member that paired it writes the same membership: one row.
+    let phone = memory_catalog(PHONE).await;
+    phone
+        .add_device(LAPTOP, common::own_key(LAPTOP), "Laptop")
+        .await
+        .unwrap();
+    sync(&phone, &laptop).await;
+    let ids: Vec<_> = laptop
+        .devices()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|device| device.id)
+        .collect();
+    assert_eq!(ids.iter().filter(|id| **id == LAPTOP).count(), 1);
+    // Removed, rebuilt, reopened: it still knows which device it is.
+    phone
+        .remove_device(LAPTOP, ops::DiscoverySecret([9; 32]))
+        .await
+        .unwrap();
+    sync(&phone, &laptop).await;
+    assert!(
+        laptop
+            .devices()
+            .await
+            .unwrap()
+            .iter()
+            .all(|device| device.id != LAPTOP)
+    );
+    laptop.rebuild().await.unwrap();
+    drop(laptop);
+    let reopened = Catalog::open(config.db_path).await.unwrap();
+    assert_eq!(reopened.device_id(), LAPTOP);
 }
