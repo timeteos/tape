@@ -98,6 +98,10 @@ struct Core {
     generation: u64,
     /// Failures since the last start.
     fails: usize,
+    /// The player died (its event channel closed). Nothing plays any more:
+    /// commands are ignored, so that nothing claims to play. The app makes
+    /// a new `Playback` with a new player.
+    dead: bool,
 }
 
 impl Core {
@@ -166,6 +170,7 @@ impl Playback {
                 refill_wanted: false,
                 generation: 0,
                 fails: 0,
+                dead: false,
             }),
             state: watch::channel(PlaybackState::default()).0,
             events: broadcast::channel(64).0,
@@ -234,6 +239,7 @@ async fn follow(inner: Weak<Inner>, mut events: mpsc::UnboundedReceiver<PlayerEv
     if let Some(inner) = inner.upgrade() {
         let mut core = inner.core.lock().await;
         Inner::forget_player(&mut core);
+        core.dead = true;
         inner.publish(&core);
     }
 }
@@ -594,6 +600,9 @@ impl Inner {
     }
 
     async fn run(&self, core: &mut Core, command: Command) {
+        if core.dead {
+            return;
+        }
         match command {
             Command::PlayList {
                 tracks,

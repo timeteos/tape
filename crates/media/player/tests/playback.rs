@@ -1025,6 +1025,25 @@ async fn a_dead_player_leaves_nothing_playing() {
     let state = rig.playback.state().borrow().clone();
     assert_eq!(state.status, PlayerState::Stopped);
     assert_eq!(rig.playback.retained().await, (0, 0));
+
+    // Nothing brings it back to playing: no window goes to the dead player.
+    let windows = rig.sim.windows().len();
+    for command in [
+        Command::Play,
+        Command::Toggle,
+        Command::Next,
+        Command::PlayList {
+            tracks: ts(1..=3),
+            start: 0,
+            shuffle: None,
+        },
+    ] {
+        rig.command(command).await;
+        rig.settle().await;
+        assert_eq!(rig.playback.state().borrow().status, PlayerState::Stopped);
+        assert_eq!(rig.playback.retained().await, (0, 0));
+        assert_eq!(rig.sim.windows().len(), windows);
+    }
 }
 
 #[tokio::test]

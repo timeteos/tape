@@ -8,6 +8,7 @@ use crate::{Player, PlayerEvent, PlayerEvents, PlayerState, Window};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::{
     collections::VecDeque,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
@@ -26,6 +27,8 @@ struct Sample {
 }
 #[derive(Default)]
 struct Shared {
+    #[cfg(test)]
+    panic_in_callback: AtomicBool,
     generation: AtomicU64,
     gate: AtomicU8,
     playing: AtomicBool,
@@ -169,19 +172,48 @@ fn build<T: cpal::SizedSample + cpal::FromSample<f32>>(
         None,
     )
 }
+/// The callback must release consumption even when sample conversion unwinds.
+struct CallbackGate<'a>(&'a AtomicU8);
+impl<'a> CallbackGate<'a> {
+    fn acquire(gate: &'a AtomicU8) -> Option<Self> {
+        gate.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
+            .ok()
+            .map(|_| Self(gate))
+    }
+}
+impl Drop for CallbackGate<'_> {
+    fn drop(&mut self) {
+        self.0.store(0, Ordering::Release);
+    }
+}
+
 fn render<T: cpal::SizedSample + cpal::FromSample<f32>>(
     out: &mut [T],
     consumer: &mut rtrb::Consumer<Sample>,
     shared: &Shared,
 ) {
-    if shared
-        .gate
-        .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        out.fill(T::from_sample(0.0));
-        return;
+    // The unwind boundary stays inside CPAL's callback, before any backend
+    // or FFI frame. The normal path only uses stack state and atomics.
+    if catch_unwind(AssertUnwindSafe(|| render_buffer(out, consumer, shared))).is_err() {
+        out.fill(T::EQUILIBRIUM);
+        shared.playing.store(false, Ordering::Release);
+        shared.error.store(true, Ordering::Release);
     }
+}
+fn render_buffer<T: cpal::SizedSample + cpal::FromSample<f32>>(
+    out: &mut [T],
+    consumer: &mut rtrb::Consumer<Sample>,
+    shared: &Shared,
+) {
+    let Some(_gate) = CallbackGate::acquire(&shared.gate) else {
+        out.fill(T::EQUILIBRIUM);
+        return;
+    };
+    #[cfg(test)]
+    assert!(
+        !shared.panic_in_callback.swap(false, Ordering::AcqRel),
+        "injected callback panic"
+    );
     for value in out {
         let mut sample = 0.0;
         if shared.playing.load(Ordering::Acquire) {
@@ -208,7 +240,6 @@ fn render<T: cpal::SizedSample + cpal::FromSample<f32>>(
         }
         *value = T::from_sample(sample);
     }
-    shared.gate.store(0, Ordering::Release);
 }
 struct Segment {
     start: u64,
@@ -544,6 +575,66 @@ mod tests {
             thread::sleep(Duration::from_millis(2));
         }
     }
+    #[test]
+    fn callback_gate_is_released_on_unwind() {
+        let gate = AtomicU8::new(0);
+        let panic = catch_unwind(|| {
+            let _guard = CallbackGate::acquire(&gate).unwrap();
+            panic!("injected gate panic");
+        });
+        assert!(panic.is_err());
+        assert_eq!(
+            gate.compare_exchange(0, 2, Ordering::Acquire, Ordering::Relaxed),
+            Ok(0),
+            "worker must be able to acquire the gate after a callback panic"
+        );
+    }
+
+    #[test]
+    fn callback_panic_silences_the_buffer_and_pauses_the_worker() {
+        struct TestStream(Arc<AtomicBool>);
+        impl Drop for TestStream {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let shared = Arc::new(Shared::default());
+        let closed = Arc::new(AtomicBool::new(false));
+        let (producer, mut consumer) = rtrb::RingBuffer::new(48_000);
+        let (commands, receiver) = mpsc::channel();
+        let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let state = shared.clone();
+        let stream = TestStream(closed.clone());
+        let worker = thread::spawn(move || {
+            run(
+                receiver,
+                (stream, producer, 48_000, 2),
+                state,
+                events,
+                || Err("no test device".into()),
+            )
+        });
+        shared.playing.store(true, Ordering::Release);
+        shared.panic_in_callback.store(true, Ordering::Release);
+        let mut output = [1.0f32; 512];
+        render(&mut output, &mut consumer, &shared);
+        assert_eq!(output, [0.0; 512]);
+        assert!(!shared.playing.load(Ordering::Acquire));
+        assert_eq!(shared.gate.load(Ordering::Acquire), 0);
+        wait(|| {
+            received
+                .try_recv()
+                .is_ok_and(|event| event == PlayerEvent::Command(crate::Command::Pause))
+        });
+        assert!(closed.load(Ordering::Acquire));
+        // A new command must still be handled, rather than spinning on the gate.
+        commands.send(Command::Stop).unwrap();
+        commands.send(Command::EndWorker { panic: false }).unwrap();
+        wait(|| worker.is_finished());
+        worker.join().unwrap();
+        assert!(received.is_closed());
+    }
+
     #[tokio::test]
     async fn worker_exit_closes_events_while_the_player_is_alive() {
         for panic in [false, true] {
