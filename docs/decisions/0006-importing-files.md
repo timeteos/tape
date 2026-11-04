@@ -214,7 +214,25 @@ reading. What can be fast is everything else:
   more. The table is the device's, like `storage`: a library knows nothing
   of the paths it was imported from.
 
-### 6. The device storage
+### 6. Nothing waits for an import
+
+An import is a background task of the app. Nothing waits for it: not the
+UI, not sync, not playback.
+
+- The import command returns at once. The UI follows the import through a
+  `watch` channel (listed, prepared, already there, failed), as it follows
+  downloads, and can cancel it at any time.
+- One import runs at a time; another one asked for waits its turn.
+- Each `prepare` runs in a `spawn_blocking` of its own, doing all its file
+  work with `std::fs` inside. The importer never uses `tokio::fs`, which
+  makes every read a `spawn_blocking` of its own (see Tokio's "Tuning
+  your file IO").
+- At most cores − 1 files are prepared at a time (16 at most), so that
+  playback and the UI keep a core.
+- The library is written by short transactions (a batch of 100 tracks,
+  a few milliseconds): browsing and sync go on between two batches.
+
+### 7. The device storage
 
 Every file the storage records is now in the app's folders. Its `origin`
 column, which told the user's files (imported in place) from the app's,
@@ -251,6 +269,12 @@ is removed.
 - **More formats**: AIFF, WavPack, Monkey's Audio... Refused for now.
 - **Lyrics**, removed with the rest: a field of the track later, maybe.
 - **Several covers per album**: only one is kept per track.
+
+Checking what was imported (albums without a cover, a title holding the
+artist, duplicates...) is not the import's job. It will be a crate of its
+own, which analyses the whole library, whichever device imported each
+track, and proposes edits: a decision of its own, later. The import stays
+one file at a time.
 
 ## Consequences
 
