@@ -291,7 +291,7 @@ async fn delete_track(connection: &Connection, track: TrackId) -> Result<(), Cat
     let key = track_key(track);
     connection
         .execute(
-            "DELETE FROM track_tag_adds WHERE track_id = ?1",
+            "DELETE FROM track_tag_associations WHERE track_id = ?1",
             [key.as_str()],
         )
         .await?;
@@ -338,7 +338,7 @@ async fn delete_tag(connection: &Connection, tag: TagId) -> Result<(), CatalogEr
     drop(rows);
     connection
         .execute(
-            "DELETE FROM track_tag_adds WHERE tag_id = ?1",
+            "DELETE FROM track_tag_associations WHERE tag_id = ?1",
             [key.as_str()],
         )
         .await?;
@@ -360,7 +360,7 @@ async fn add_tag(
     // Only for a live track and a live tag: a deleted one has no row.
     connection
         .execute(
-            r#"INSERT INTO track_tag_adds (track_id, tag_id, device, last_add)
+            r#"INSERT INTO track_tag_associations (track_id, tag_id, device, last_add)
                SELECT ?1, ?2, ?3, ?4
                WHERE EXISTS (SELECT 1 FROM tracks WHERE id = ?1)
                  AND EXISTS (SELECT 1 FROM tags WHERE id = ?2)
@@ -388,7 +388,7 @@ async fn remove_tag(
     let basis = basis(connection, operation).await?;
     let mut rows = connection
         .query(
-            "SELECT device, last_add FROM track_tag_adds WHERE track_id = ?1 AND tag_id = ?2",
+            "SELECT device, last_add FROM track_tag_associations WHERE track_id = ?1 AND tag_id = ?2",
             params![track_key(track), tag_key(tag)],
         )
         .await?;
@@ -404,7 +404,7 @@ async fn remove_tag(
     for device in seen {
         connection
             .execute(
-                "DELETE FROM track_tag_adds WHERE track_id = ?1 AND tag_id = ?2 AND device = ?3",
+                "DELETE FROM track_tag_associations WHERE track_id = ?1 AND tag_id = ?2 AND device = ?3",
                 params![track_key(track), tag_key(tag), device_to_sql(device)],
             )
             .await?;

@@ -156,7 +156,8 @@ tracks          id, blob_id, size, duration,          set once, by the import
                 listen_count, listening_seconds
 tags            id, name, name_version,
                 display_name                          name, or "name - 1" if taken
-track_tag_adds  track_id, tag_id, device, last_add     one row per device that tagged it
+track_tag_associations
+                track_id, tag_id, device, last_add    one row per device that tagged it
 observed        author, device, sequence              each author's latest Observed clock
 devices         id, key, name, name_version, removed  every membership ever added
 discovery_secret secret, secret_version              one row at most
@@ -169,7 +170,8 @@ albums          grouped by (album, album artist, or the track artist when
                 there is none); year = the earliest year among its tracks,
                 cover = that of its first track (disc, then number) with one
 artists         everyone named as a track's artist or album artist
-track_tags      the (track, tag) pairs with at least one row in track_tag_adds
+track_tags      the (track, tag) pairs with at least one row in
+                track_tag_associations
 ```
 
 A deleted track or tag leaves no trace: its row goes. Operations reach a
@@ -180,8 +182,8 @@ devices that have not seen each other's operations (the device that joined
 and the member that paired it), so a removed membership keeps its row,
 marked `removed`, and a later `AddDevice` does not bring it back.
 
-A track carries a tag when it has at least one row in `track_tag_adds` for
-that tag. Each row remembers the sequence of the latest `AddTagToTrack` a
+A track carries a tag when it has at least one row in
+`track_tag_associations` for that tag. Each row remembers the sequence of the latest `AddTagToTrack` a
 device made for this `(track, tag)`: that is all a removal needs to decide
 whether it saw that device's additions (see `RemoveTagFromTrack`). The table
 has at most one row per device for each tagged track.
@@ -238,8 +240,9 @@ title and artist cannot be cleared.
 
 Fields: track id.
 
-- Deletes the `tracks` row and its `track_tag_adds` rows. Operations on that track that arrive later (edits,
-  tags, listens made concurrently on another device) change nothing.
+- Deletes the `tracks` row and its `track_tag_associations` rows.
+  Operations on that track that arrive later (edits, tags, listens made
+  concurrently on another device) change nothing.
 - Deletes no file: whether the blob can go is the app's decision
   ([ADR 0003](decisions/0003-device-storage.md)).
 
@@ -277,8 +280,9 @@ Fields: tag id, new name.
 
 Fields: tag id.
 
-- Deletes the `tags` row and its `track_tag_adds` rows. The deletion wins over everything done to the tag
-  concurrently: later operations that target it (tag, untag, rename, delete
+- Deletes the `tags` row and its `track_tag_associations` rows. The
+  deletion wins over everything done to the tag concurrently: later
+  operations that target it (tag, untag, rename, delete
   again) change nothing and do not fail.
 
 ### `AddTagToTrack`: the user tagged a track
@@ -286,7 +290,8 @@ Fields: tag id.
 Fields: track id, tag id.
 
 - Sets `last_add` to this operation's sequence in the row
-  `(track, tag, author device)` of `track_tag_adds`, creating it if needed.
+  `(track, tag, author device)` of `track_tag_associations`, creating it
+  if needed.
   Ignored if the track or the tag was deleted.
 
 ### `RemoveTagFromTrack`: the user untagged a track
@@ -294,8 +299,8 @@ Fields: track id, tag id.
 Fields: track id, tag id.
 
 - Cancels the additions its author had seen: for each row of `(track, tag)`
-  in `track_tag_adds`, delete it if the remover's basis covers `last_add`
-  (that device's latest addition). If that device tagged the track again
+  in `track_tag_associations`, delete it if the remover's basis covers
+  `last_add` (that device's latest addition). If that device tagged the track again
   after what the remover saw, the row stays, and so does the tag: the user who
   removed it had never seen that addition.
 - The remover's basis is read from the `observed` table (its latest

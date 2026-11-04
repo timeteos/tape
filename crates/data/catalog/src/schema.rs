@@ -1,12 +1,14 @@
 //! The library database. See ADR 0001 and docs/operations.md.
 //!
-//! - `operations` is the replicated truth.
+//! - `operations` is the replicated truth; `library_info` and `schema_meta`
+//!   are written once, when the catalog is created.
 //! - Every other table is the projection of the log, written by
 //!   [`crate::projection`] alone: `observed` (each author's latest
 //!   `Observed` clock, which untags need), `tracks`, `tags`,
-//!   `track_tag_adds`, `devices` and `discovery_secret`. Each editable field
-//!   has a version column (`*_v`): 16 bytes, timestamp then device id,
-//!   big-endian, so that SQLite's byte comparison orders versions.
+//!   `track_tag_associations` (which tracks carry which tags), `devices`
+//!   and `discovery_secret`. Each editable field has a version column
+//!   (`*_v`): 16 bytes, timestamp then device id, big-endian, so that
+//!   SQLite's byte comparison orders versions.
 //! - Albums and artists are groupings of tracks: views, and generated
 //!   columns of `tracks` (`artist_id`, `album_id`). Nothing writes them.
 //! - Which files this device has is not here: the device storage keeps it
@@ -16,7 +18,7 @@ use libsql::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 10;
+pub const CATALOG_SCHEMA_VERSION: i64 = 11;
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE schema_meta (
@@ -115,8 +117,9 @@ CREATE TABLE discovery_secret (
     secret_v BLOB NOT NULL
 );
 
--- For each (track, tag), the latest addition of each device that added it.
-CREATE TABLE track_tag_adds (
+-- Which tracks carry which tags: for each (track, tag), the latest addition
+-- of each device that added it (docs/operations.md, RemoveTagFromTrack).
+CREATE TABLE track_tag_associations (
     track_id TEXT NOT NULL,
     tag_id TEXT NOT NULL,
     device INTEGER NOT NULL,
@@ -125,7 +128,7 @@ CREATE TABLE track_tag_adds (
 );
 
 -- A track carries a tag while one addition remains.
-CREATE VIEW track_tags AS SELECT DISTINCT track_id, tag_id FROM track_tag_adds;
+CREATE VIEW track_tags AS SELECT DISTINCT track_id, tag_id FROM track_tag_associations;
 
 -- Year: the earliest of its tracks. Cover: that of its first track (disc,
 -- then number) that has one.
@@ -153,7 +156,7 @@ FROM (SELECT artist AS name, artist_sort AS sort_name FROM tracks
       SELECT album_artist, album_artist_sort FROM tracks WHERE album_artist IS NOT NULL);
 
 CREATE UNIQUE INDEX idx_devices_local ON devices(local) WHERE local = 1;
-CREATE INDEX idx_track_tag_adds_tag ON track_tag_adds(tag_id, track_id);
+CREATE INDEX idx_track_tag_associations_tag ON track_tag_associations(tag_id, track_id);
 CREATE INDEX idx_tracks_album ON tracks(album_id);
 CREATE INDEX idx_tracks_artist ON tracks(artist_id);
 CREATE INDEX idx_tracks_artist_name ON tracks(artist);
@@ -168,7 +171,7 @@ pub const PROJECTION_TABLES: &[&str] = &[
     "observed",
     "tracks",
     "tags",
-    "track_tag_adds",
+    "track_tag_associations",
     "devices",
     "discovery_secret",
 ];
@@ -180,7 +183,7 @@ const REQUIRED_TABLES: &[&str] = &[
     "observed",
     "tracks",
     "tags",
-    "track_tag_adds",
+    "track_tag_associations",
     "devices",
     "discovery_secret",
 ];

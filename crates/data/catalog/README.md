@@ -32,7 +32,7 @@ says which of them this device has.
 | `observed` | each author's latest `Observed` clock, needed by untags |
 | `library_info` | the library's id and name |
 | `tracks`, `tags` | current values, each editable field with its version (`*_v`, 16 bytes, compared as bytes); a deleted track or tag has no row |
-| `track_tag_adds` | per (track, tag, device), that device's latest addition; `track_tags` is a view over it |
+| `track_tag_associations` | per (track, tag, device), that device's latest addition; `track_tags` is a view over it |
 | `devices` | every membership ever added: device id, key, name; `removed` ones never come back (the device may be paired again under a new id); `local` marks this copy's own |
 | `discovery_secret` | the secret members recognize each other with |
 | `albums`, `artists` | views over `tracks`; `tracks.album_id` and `tracks.artist_id` are generated columns |

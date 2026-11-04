@@ -27,8 +27,8 @@ distinct roles:
 1. **The operation log (`operations` table) is the source of truth.** It is
    append-only, it is the only thing the replication protocol exchanges, and
    the UI never queries it.
-2. **The business tables (`tracks`, `tags`, `track_tag_adds`, `devices`,
-   ...) are the read model.** They are a projection of the log, maintained
+2. **The business tables (`tracks`, `tags`, `track_tag_associations`,
+   `devices`, ...) are the read model.** They are a projection of the log, maintained
    incrementally as operations are applied, by one module
    (`crates/data/catalog/src/projection.rs`), and they are what views scan.
    What is computed from these tables (albums, artists) is a view, never
