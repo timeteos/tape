@@ -1,7 +1,9 @@
 # 0003. One storage per device, shared by all its libraries
 
 - Status: Accepted; the `storage` table is implemented (`tape-storage`),
-  the `libraries` table is still in `tape-app`'s config store
+  the `libraries` table is still in `tape-app`'s config store. Imported
+  files are still recorded where they are until
+  [0006](0006-importing-files.md) is implemented
 - Date: 2026-11-01
 
 ## Context
@@ -23,9 +25,10 @@ the storage is implemented), next to its library databases. It starts with two t
 
 - **`libraries`**: one row per library on this device (id, name, where its
   database is).
-- **`storage`**: the mapping from blob id to an actual file on this device,
-  its state (`present`, `downloading`, `missing`) and whether it is the
-  user's file or the app's. Its columns are given in
+- **`storage`**: the mapping from blob id to an actual file on this device
+  and its state (`present`, `downloading`, `missing`). Every file it
+  records is in the app's own folders: downloads, copies made at import
+  ([0006](0006-importing-files.md)), covers. Its columns are given in
   [0005](0005-downloads.md), section 3.
 
 Library databases only ever mention blob ids ([0001](0001-sql-tables-are-the-read-model.md),
@@ -36,8 +39,7 @@ number of libraries that contain them.
 The storage does what it is told and nothing else: asked to delete a file,
 it deletes it. Deciding *when* a file can go is the app's job, because it
 depends on things the storage does not know. A track is not its file: on
-mobile, the library shows tracks whose files are not on the phone, and the
-user can remove downloaded files to free space without deleting the tracks.
+mobile, the library shows tracks whose files are not on the phone.
 Conversely, deleting a track does not have to delete its file, which another
 track or another library may use.
 
@@ -56,14 +58,13 @@ per platform ([0002](0002-crate-layout.md), rule 6). There are two reasons:
    against a simulated network and an in-memory storage, deterministically,
    without sockets or disks.
 2. **Desktop and mobile genuinely differ.**
-   - *Storage:* on desktop a file is a path anywhere on disk. Android does not
-     let an app write anywhere: it writes in its own private folders, and it
-     reaches the user's music through the Storage Access Framework or
-     MediaStore, which give `content://` URIs, not paths. The storage
-     therefore records and hands out an opaque location (`storage.path`
-     may be a URI), not a `PathBuf`. Files the app writes itself
-     (downloads, covers) are always in its own folders, which are real
-     paths on every platform.
+   - *Storage:* the app's folders are not in the same place on every
+     platform (Android and iOS give each app private folders of their
+     own). Every file the storage records is in them, so it is a real path
+     on every platform. Reaching the user's music, which Android only
+     gives through the Storage Access Framework or MediaStore
+     (`content://` URIs, not paths), is the importer's job, and mobile
+     does not import for now ([0006](0006-importing-files.md)).
    - *Network:* on desktop the app can download for as long as it runs.
      Mobile systems suspend apps in the background and their sockets with
      them, so a long download (a whole album, a whole library) must be
@@ -95,8 +96,8 @@ per platform ([0002](0002-crate-layout.md), rule 6). There are two reasons:
   (the `storage` table and the platform-specific file access). The catalog
   depends on neither; `tape-app` wires them together.
 - Removing a library from a device: the app then asks the storage to
-  delete the files no other library uses and that are its own
-  (`origin = app`). A user's file is never deleted.
+  delete the files no other library uses. The user's own files, from
+  which imports were copied, are never touched.
 - Whether a track's file is here, not here, or missing (was here, has
   disappeared) is a query on the storage, not a column of the library.
   Whether a peer has it is only known by asking ([0005](0005-downloads.md)).

@@ -1,7 +1,8 @@
 # 0002. Crate layout and dependency rules
 
 - Status: Accepted; not fully implemented (`data/libraries` does not exist
-  yet)
+  yet, and `tape-app` still depends on `tape-import`, see
+  [0006](0006-importing-files.md))
 - Date: 2026-10-31
 
 ## Context
@@ -45,7 +46,7 @@ crates/
     catalog-model/      tape-catalog-model reference merge model, test-only (0001)
     storage/            tape-storage       which files this device has, for all its libraries (0003)
   media/
-    import/             tape-import        scanning + metadata extraction
+    import/             tape-import        normalized copies of audio files, desktop only (0006)
     playback/           tape-playback      audio engine
   net/
     network/            tape-network       the Network trait, the simulated and the real network (0004)
@@ -81,16 +82,15 @@ flowchart TD
     network[network<br/>traits, sim, TLS transport,<br/>device keys, pairing]
 
     desktop --> app
+    desktop --> import
     bridge --> app
     app --> libraries
-    app --> import
     app --> playback
     app --> transfer
     app --> downloader
     app --> replication
     app --> catalog
     app --> storage
-    import --> storage
     playback --> storage
     transfer --> network
     transfer --> downloader
@@ -122,7 +122,9 @@ Every crate may depend on `tape-core`; it is omitted from the graph.
 6. **Platform differences sit behind traits.** Mobile-specific behaviour
    (background downloads, sandboxed file storage, local-network
    permissions) is provided by implementations of traits owned by the
-   crates above, so that tests use fakes. Most are selected by the app;
+   crates above, so that tests use fakes. A service a platform does not
+   have is absent rather than faked: mobile gives the app no importer
+   ([0006](0006-importing-files.md)). Most are selected by the app;
    the downloader is compiled per platform inside `tape-downloader`, one
    folder holding every implementation ([0005](0005-downloads.md)). Why
    each one differs on mobile is explained in

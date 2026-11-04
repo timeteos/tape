@@ -1,0 +1,274 @@
+# 0006. Importing files
+
+- Status: Accepted, not implemented: today's import still records files
+  where they are, hashes them whole, and runs in `tape-app`
+- Date: 2026-11-04
+
+## Context
+
+Importing turns music files the user already has into tracks of a library.
+Until now the app recorded each file where it was (`origin = user` in the
+device storage) and named it by the BLAKE3 hash of the whole file.
+
+An audio file holds three things:
+
+- **the sound**: the compressed audio (FLAC, MP3, AAC, Vorbis, Opus...);
+- **what a player needs to read it**: sample rate, channels, a table of
+  positions to seek, the encoder's delay and padding;
+- **metadata**: title, artist, album, pictures, lyrics, ReplayGain, and
+  anything a tagger wrote.
+
+Only the first two are needed to play. The third is part of the file, so
+of its hash: two copies of the same rip that differ by one tag were two
+different blobs, and the app could never write a tag into a file without
+changing its identity. Files left where they were could also be moved or
+renamed by the user, and became `missing`.
+
+Where metadata lives, per format:
+
+| Format | Structure | Metadata |
+|---|---|---|
+| FLAC | `fLaC`, metadata blocks, audio frames | `VORBIS_COMMENT`, `PICTURE`, `PADDING`, `APPLICATION` blocks; sometimes a non-standard ID3 tag before `fLaC` |
+| MP3 | a sequence of frames, no container | ID3v2 at the start; ID3v1 and APE at the end |
+| M4A (AAC, ALAC) | nested boxes: `ftyp`, `moov` (index), `mdat` (audio) | `moov/udta/meta/ilst`; the index holds absolute file offsets (`stco`, `co64`) |
+| Ogg (Vorbis, Opus) | pages, each numbered and checksummed | the comment header, a mandatory packet that also carries pictures |
+| WAV | RIFF chunks | `LIST/INFO` and `id3 ` chunks |
+
+The scan was also slow. On a 13 GB folder of 467 tracks, on an SSD, listing
+the files takes 10 ms and reading every byte once takes 11 s: the scan read
+and hashed every file whole, one at a time. It also listed each file's
+folder again to look for a cover, and opened and parsed files with an
+embedded cover a second time to copy it. Hummingbird scans the same kind
+of folder much faster because it reads only the tags (a few kilobytes per
+file), with up to 16 files at a time, and skips files whose modification
+time has not changed since the last scan.
+
+## Decision
+
+### 1. Files are copied, without their metadata
+
+Importing a file writes a **normalized copy** of it into the app's folders:
+the same audio, with the metadata removed. The blob id is the BLAKE3 hash
+of that copy. The source file is read, never modified, moved or deleted.
+
+What the copy keeps, per format:
+
+| Format | Kept | Removed |
+|---|---|---|
+| FLAC | `fLaC`, `STREAMINFO`, `SEEKTABLE`, `CUESHEET`, the frames | every other block, and anything before `fLaC` |
+| MP3 | the frames, including the first Xing/Info/LAME frame (gapless playback, seeking) | ID3v2, ID3v1, APE |
+| M4A | `ftyp`, `moov` without `udta` (with its offsets corrected), `mdat` | `udta`, `free`/`skip` boxes |
+| Ogg Vorbis, Opus | identification and setup headers, audio pages; the comment header kept but empty, vendor string included (it is mandatory), pages renumbered and checksums recomputed | the comments, the vendor string and pictures |
+| WAV | `RIFF` header, `fmt `, `data` | every other chunk |
+
+Any other format is refused, with a message: the import reports it and
+goes on with the next file. The format is told by the file's content, not
+its extension.
+
+The library becomes the only place for a track's metadata. The tags are
+read once, when the copy is made. Re-importing a file whose tags changed
+gives the same blob, which the library already has: the tags are not read
+again. An export, later, can write the library's metadata into a copy.
+
+The cover is the front picture embedded in the file, or else the first
+embedded picture, or else an image file next to it (`cover`, `folder`,
+`front`, as today). It is stored as its own blob, unchanged, as today.
+
+The copy must play: every format is tested on real files, and the result is
+decoded in the tests. Two files that differ only by their metadata give the
+same copy.
+
+The same file and the same app version always give the same copy.
+Different versions of the app may not (a normalizer fixed or improved):
+the worst case is the same track imported twice under two blobs, never an
+error, because a device receiving a file checks the hash of the bytes it
+receives and does not need to know how they were made.
+
+### 2. Importing is optional: a service the app may be given
+
+Desktop imports, mobile does not (for now). The app receives platform
+services when it starts (`TapeAppServices`); the importer is one of them,
+and may be absent:
+
+```rust
+pub struct TapeAppServices {
+    pub library_storage: Arc<dyn LibraryStorageService>,
+    pub audio_backend: Arc<dyn AudioBackendFactory>,
+    pub importer: Option<Arc<dyn Importer>>,
+}
+```
+
+- `apps/desktop` gives one, built on `tape-import`.
+- `tape-mobile-bridge` gives `None`. `tape-app` does not depend on
+  `tape-import` or `lofty`, so they are not compiled for mobile.
+- The views say whether this device can import (`can_import`), and the
+  UI shows the import button only then. Without an importer, the import
+  command fails with "importing is not available on this device".
+
+### 3. The trait
+
+`Importer` is owned by `tape-app`. It turns a user's file into a
+normalized copy and the fields of a track. It does not touch the
+databases, the operations or the network.
+
+```rust
+/// What a device that can import gives the app. Both calls are slow (disk,
+/// CPU): the app makes them on threads of their own.
+pub trait Importer: Send + Sync {
+    /// The files under `root` that may be audio, sorted by path, each
+    /// with its size, modification time and the cover image of its
+    /// folder, if any. Opens no file: one walk of the folders.
+    fn list(&self, root: &Path) -> Result<Vec<Source>, ImportError>;
+
+    /// Reads `source` (without changing it) and writes its normalized
+    /// copy, and its cover if any, into `scratch`.
+    fn prepare(&self, source: &Source, scratch: &Path) -> Result<Prepared, ImportError>;
+}
+
+pub struct Source {
+    pub path: PathBuf,
+    pub size: u64,
+    pub modified: SystemTime,
+    /// An image file in the same folder (`cover.jpg`, `folder.png`...).
+    pub folder_cover: Option<PathBuf>,
+}
+
+pub struct Prepared {
+    /// The fields of `RegisterTrack`, read from the tags. `track.blob` and
+    /// `track.size` are `audio`'s.
+    pub track: NewTrack,
+    pub audio: PreparedFile,
+    pub cover: Option<PreparedFile>,
+}
+
+pub struct PreparedFile {
+    /// In `scratch`: the app moves it into place or deletes it.
+    pub path: PathBuf,
+    /// The BLAKE3 hash of the bytes at `path`.
+    pub blob: BlobId,
+    pub size: u64,
+    /// "flac", "mp3", "m4a", "ogg", "opus", "wav"; "jpg", "png", "webp".
+    pub extension: &'static str,
+}
+```
+
+One file per call: the app decides how many files are prepared at a time,
+shows the progress, stops when asked, and goes on after a file that fails.
+
+`scratch` is a folder of the app's on the same disk as its files
+(`files/import/`): moving a copy into place is a rename, so a file is never
+seen half written at its place. It is emptied when the app starts.
+
+### 4. What the app does with each prepared file
+
+1. **The library already has a track with this blob, and the file is
+   present here**: the copy is deleted ("already in the library").
+2. **The library has the track, but the file is not here** (imported by
+   another device and not downloaded, or `missing`): the copy is moved
+   into place and recorded `present`. The import serves as a download.
+   If the file is being downloaded, the download goes on and the copy is
+   deleted.
+3. **A new file**: its `storage` row is reserved (`downloading`: not to
+   be read), the copy is renamed to its place (`audio/<blob>.<extension>`),
+   and the row becomes `present`. Same for the cover. Its track joins the
+   next batch.
+
+Tracks are written by batches of `RegisterTrack` (100 at a time, and
+whatever is left at the end): they appear in the library while the import
+runs, and a crash loses at most the batch in progress. A file is always in
+place before its track is written: after a crash, at worst a file is in
+place without a track, and the next import of that file finds it there.
+
+Two sources giving the same blob in one import make one track.
+
+### 5. Speed
+
+The copy has a floor: the first import of a file reads all of it and writes
+all of it. On the folder measured above, that is at least the 11 s of
+reading. What can be fast is everything else:
+
+- **Listing**: one walk of the folders, which also finds each folder's
+  cover once, instead of once per file. No file is opened.
+- **One read of each source**: the normalized copy is hashed as it is
+  written, not read again afterwards.
+- **Several files at a time**: up to the number of cores minus one,
+  at most 16 (as Hummingbird), to use a fast disk fully.
+- **Tracks appear as they come** (section 4), instead of after a scan of
+  the whole folder.
+- **An already imported file is skipped without being opened.** The device
+  database keeps, for each imported source, its path, size, modification
+  time and blob:
+
+  ```sql
+  CREATE TABLE imported_sources (
+      path     TEXT PRIMARY KEY,
+      size     INTEGER NOT NULL,
+      modified INTEGER NOT NULL,  -- nanoseconds since 1970
+      blob_id  TEXT NOT NULL
+  );
+  ```
+
+  A source whose size and modification time are unchanged, whose blob is
+  `present` here, and which the library has a track for, is skipped.
+  Importing again a folder already imported costs a listing and nothing
+  more. The table is the device's, like `storage`: a library knows nothing
+  of the paths it was imported from.
+
+### 6. The device storage
+
+Every file the storage records is now in the app's folders. Its `origin`
+column, which told the user's files (imported in place) from the app's,
+is removed.
+
+## Alternatives considered
+
+- **Copying files as they are, hashing the whole file** (today's blob id).
+  Simplest, but the same rip with different tags gives two blobs, and the
+  app could never write a tag into a file.
+- **Hashing only the audio part, storing the file as it is.** A device
+  receiving a file would have to find the audio part in it to check it:
+  the protocol would depend on a parser of every format, on every
+  platform.
+- **Leaving files where they are** (the previous design). The library
+  depended on folders the user moves, renames and empties.
+- **A Cargo feature for importing**, instead of an optional service. The
+  app would exist in two versions, each to build and test. With a service,
+  its code is the same everywhere, and its tests use a fake importer
+  instead of audio files.
+- **The trait in `tape-import`.** `tape-app` would depend on it, and
+  `lofty` would be compiled for mobile.
+- **One call for a whole folder.** The importer would have to report
+  progress, stop when asked and handle failures itself; the app does it
+  once for every platform.
+- **Keeping ReplayGain in the copy.** It changes the playback volume, but
+  it is metadata a tagger rewrites, so it would make two blobs of one
+  rip. Removed for now (open questions).
+
+## Open questions
+
+- **ReplayGain**: lost at import for now. Kept later as a field of the
+  track (a new field in the protocol), or computed by the app.
+- **More formats**: AIFF, WavPack, Monkey's Audio... Refused for now.
+- **Lyrics**, removed with the rest: a field of the track later, maybe.
+- **Several covers per album**: only one is kept per track.
+
+## Consequences
+
+- `tape-import` depends on `tape-core` only (plus `lofty`, `blake3`,
+  `walkdir`). `apps/desktop` depends on it and adapts it to the trait.
+  `tape-app` depends on neither `tape-import` nor `lofty`.
+- `tape-storage`: the `origin` column is removed, with `Origin`. The
+  device database also gets `imported_sources`. Local data is recreated
+  rather than migrated.
+- The import is one streaming run with progress (listed, prepared,
+  already there, failed), instead of a scan then a commit.
+- Tests:
+  - `tape-import`: per format, on real files: two files differing only by
+    their tags give the same copy; the copy of a copy is the same copy;
+    the copy decodes; a file in an unknown format is refused; a file
+    whose extension lies is told by its content.
+  - `tape-app`, with a fake importer: the three cases of section 4, a
+    `missing` file put back, a crash between placing a file and writing
+    its track, a source skipped by `imported_sources` and one re-read
+    because its modification time changed, and `can_import` false
+    without an importer.

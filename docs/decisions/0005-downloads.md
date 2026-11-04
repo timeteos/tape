@@ -1,7 +1,9 @@
 # 0005: Downloading files from other devices
 
 - Status: Accepted; implemented on desktop. Mobile downloaders (Android,
-  iOS) are not written yet: the desktop one is used everywhere
+  iOS) are not written yet: the desktop one is used everywhere. The
+  `storage` table still has an `origin` column, removed with
+  [0006](0006-importing-files.md)
 - Date: 2026-11-04
 
 ## Context
@@ -131,7 +133,6 @@ CREATE TABLE storage (
     blob_id TEXT PRIMARY KEY,
     path    TEXT NOT NULL,
     status  TEXT NOT NULL,  -- present | downloading | missing
-    origin  TEXT NOT NULL,  -- user | app
     size    INTEGER NOT NULL
 );
 ```
@@ -146,32 +147,24 @@ CREATE TABLE storage (
   a peer, listing what to download. The UI shows these tracks as a
   problem, and that is all: a `missing` file leads to no automatic action.
   Downloads skip it (an album or the library asked for again does not
-  bring it back), and a cover written at import does not replace it. Its
-  row changes only when:
+  bring it back). Its row changes only when:
   - the file is found again at its place (a disk plugged back): it is
     hashed before it is `present` again, since the app does not trust a
     file it lost sight of;
-  - the user imports the file again, from wherever it is now: the import
-    records it there, `present`.
-- **`origin`**: `user` for a file the user imported, in their own folders:
-  the app never deletes or moves it. `app` for a file in the app's folders
-  (downloads, covers extracted at import): the app may delete it, to free
-  space.
-- `size` gives the space used, for freeing space later.
+  - the user imports the file again: its copy is put back in place,
+    `present` ([0006](0006-importing-files.md), section 4).
+- **`size`**: checked before the hash, which is slower.
 
-One row per blob: a file the device already has (wherever it is) is
-neither downloaded nor imported again; the first place it was found
-stays. No blob, no row: a file never seen on this device has no row. Thumbnails
-are not in the table; they are made from the cover and named by its hash.
+Every file is in the app's folders ([0006](0006-importing-files.md)).
+One row per blob: a file the device already has is neither downloaded
+nor copied again at import. No blob, no row: a file never seen on this
+device has no row. Thumbnails are not in the table; they are made from the cover and named by its hash.
 
 **No reference count.** Which libraries use a file is not stored: it is
 asked of the libraries (every library database of the device) when a file
 might be deleted. That is slower than reading a counter, but deleting is
 rare, and a counter kept next to the libraries would drift: a library
 starts using a file through sync without importing or downloading it.
-
-**Freeing space** removes the files and their rows: the tracks become "not
-downloaded", which is not a problem to report, unlike `missing`.
 
 The libraries have no table of files: the catalog only says which blobs a
 track, an album or a tag needs (`Catalog::files`).
@@ -286,8 +279,6 @@ challenge.
 
 - **Which member to ask first**: in member order; the one synced most
   recently would answer more often.
-- **Freeing space**: deleting `app` files of an album or a tag, without
-  deleting the tracks. The table allows it; not done.
 - **What the user can do about a `missing` file** from the UI: download
   it again, or forget it (remove the row, the track becomes "not
   downloaded"). Neither exists yet: putting the file back or importing it
@@ -311,11 +302,10 @@ challenge.
 - A download is in progress if and only if its row says `downloading`; a
   file is played or sent only if its row says `present`, which it says
   only once checked.
-- The app never deletes a `user` file. It deletes an `app` file in three
-  cases only: a download that did not end `present`; a file no library of
-  the device uses any more (asked of every library just before; if one
-  cannot be read, nothing is deleted); and freeing space, when the user
-  asks for it (the tracks stay).
+- The app deletes a file of its folders in two cases only: a download
+  that did not end `present`, and a file no library of the device uses
+  any more (asked of every library just before; if one cannot be read,
+  nothing is deleted). It never touches the user's own files.
 - One server, one port; connections without a client certificate reach
   only `/t/`.
 - Tests: the common part against a fake downloader (jobs that finish,
