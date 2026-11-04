@@ -164,11 +164,16 @@ step:
   occurrences of a track (a list holding it twice, the copies under
   `Repeat::One`) are two entries. An entry keeps its id from one window to
   the next, so the player keeps it prepared ("next" switches to an entry
-  it has ready). Each entry is a known number of steps of the tracklist
-  ahead of the current one (0 for the copies under `Repeat::One`): when
-  the player says it started an entry, `Playback` moves the tracklist that
-  many steps. If an edit changed what is ahead meanwhile, the player's
-  choice wins: the tracklist moves to the track heard.
+  it has ready). Each entry also keeps the kind it was made with: the
+  previous track, the current one, one ahead, or a copy of the current one
+  under `Repeat::One`.
+- **The tracklist follows what is heard.** When the player says it
+  started an entry ahead, the tracklist goes to that track: to the next
+  position if that is the track, otherwise (an edit changed what is ahead
+  meanwhile) the track is taken out of what is ahead and played under the
+  head, so that what the user inserted stays ahead. The player's choice is
+  never corrected: what plays is what the tracklist says played. A copy
+  under `Repeat::One` leaves the tracklist where it is.
 - **A refill is conditional**: a window that only changes what is around
   the current entry (after an edit, or after the player moved on) says
   `if_playing: Some(id)`, and the player applies it only if it still plays
@@ -187,8 +192,10 @@ The player reports what happens to the items and nothing of what it was
 told: whether it plays or is paused is what the app and the system asked
 for, so a late report never overwrites a newer command. When the window
 runs out (`Ended`) while the tracklist has more, `Playback` goes on with
-it (the window came too late, or its items failed); files that all fail
-one after the other stop it after one round, instead of looping.
+it (the window came too late, or its items failed), playing or paused as
+it was. Failures are counted as they come: files that all fail one after
+the other stop it after one round (one failure under `Repeat::One`),
+instead of looping.
 
 Skipping fast only moves within the window, whose entries are ready: each
 press is instant. The player prepares the entries ahead (opens the file,
