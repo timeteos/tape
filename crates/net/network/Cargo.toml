@@ -45,4 +45,4 @@ tokio-rustls = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "test-util"] }

@@ -168,21 +168,17 @@ impl ConfigStore {
             .into_iter()
             .filter(|library| library.library_id == library_id && library.id != keep)
             .collect();
+        let kept = self
+            .libraries()
+            .await?
+            .into_iter()
+            .find(|library| library.id == keep)
+            .map(|library| library.db_path);
         for library in others {
             self.connection
                 .execute("DELETE FROM libraries WHERE id = ?1", [library.id as i64])
                 .await?;
-            if let Some(folder) = library.db_path.parent() {
-                match std::fs::remove_dir_all(folder) {
-                    Ok(()) => {
-                        eprintln!("[tape-app] replaced the previous copy {}", folder.display())
-                    }
-                    Err(error) => eprintln!(
-                        "[tape-app] could not delete the previous copy {}: {error}",
-                        folder.display()
-                    ),
-                }
-            }
+            remove_copy(&library.db_path, kept.as_deref());
         }
         Ok(())
     }
@@ -546,6 +542,39 @@ fn system_time_from_ms(timestamp_ms: i64) -> AppResult<SystemTime> {
     Ok(UNIX_EPOCH + Duration::from_millis(timestamp_ms))
 }
 
+/// Delete a library's copy at `db_path`: its whole folder if it is a
+/// membership folder of its own (`<library id>/<device id>/`, holding
+/// nothing of `kept`); otherwise only the database and its journals.
+fn remove_copy(db_path: &Path, kept: Option<&Path>) {
+    let report = |what: &Path, result: std::io::Result<()>| match result {
+        Ok(()) => eprintln!("[tape-app] deleted the previous copy {}", what.display()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => eprintln!(
+            "[tape-app] could not delete the previous copy {}: {error}",
+            what.display()
+        ),
+    };
+    let folder = db_path.parent();
+    let own_folder = folder.is_some_and(|folder| {
+        let named_by_device = folder
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.len() == 16 && name.bytes().all(|b| b.is_ascii_hexdigit()));
+        named_by_device && kept.is_none_or(|kept| !kept.starts_with(folder))
+    });
+    match folder {
+        Some(folder) if own_folder => report(folder, std::fs::remove_dir_all(folder)),
+        _ => {
+            for suffix in ["", "-wal", "-shm"] {
+                let mut name = db_path.as_os_str().to_os_string();
+                name.push(suffix);
+                let file = PathBuf::from(name);
+                report(&file, std::fs::remove_file(&file));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ConfigStore, CreateLibraryInput, PeerId, SocketAddr};
@@ -641,6 +670,36 @@ mod tests {
         );
         assert_eq!(store.active_library().await.unwrap().unwrap().id, new.id);
         assert!(!old_folder.exists());
+    }
+
+    #[tokio::test]
+    async fn an_old_copy_in_a_parent_folder_goes_without_the_new_one() {
+        // A copy from the older layout, `libraries/<id>/catalog.db`: the new
+        // membership folder is inside its folder.
+        let tempdir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::open(tempdir.path().join("device.db"))
+            .await
+            .unwrap();
+        let old_path = tempdir.path().join("libraries").join(ID).join("catalog.db");
+        std::fs::create_dir_all(old_path.parent().unwrap()).unwrap();
+        std::fs::write(&old_path, b"old copy").unwrap();
+        std::fs::write(old_path.with_file_name("catalog.db-wal"), b"journal").unwrap();
+        store
+            .create(CreateLibraryInput {
+                name: "Music".to_owned(),
+                db_path: Some(old_path.clone()),
+                files_path: None,
+                library_id: Some(ID.to_owned()),
+            })
+            .await
+            .unwrap();
+        let new = library(&store, ID, 2).await;
+        std::fs::create_dir_all(new.db_path.parent().unwrap()).unwrap();
+        std::fs::write(&new.db_path, b"new copy").unwrap();
+        store.forget_other_copies(ID, new.id).await.unwrap();
+        assert!(!old_path.exists());
+        assert!(!old_path.with_file_name("catalog.db-wal").exists());
+        assert_eq!(std::fs::read(&new.db_path).unwrap(), b"new copy");
     }
 
     #[tokio::test]

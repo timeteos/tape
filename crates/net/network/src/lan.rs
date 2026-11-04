@@ -58,6 +58,9 @@ const MAX_HANDSHAKES: usize = 256;
 /// Connections without a certificate (ticket downloads) at once: anyone
 /// may open one, so they have their own, small limit, apart from syncing.
 const MAX_ANONYMOUS: usize = 16;
+/// A downloader that takes no data for this long is dropped, connection
+/// and all.
+const STALLED_WRITE: Duration = Duration::from_secs(30);
 /// Idle connections are pinged this often, and dropped when a ping is not
 /// answered in [`KEEP_ALIVE_TIMEOUT`]: a peer that left the network, slept
 /// or changed address is noticed instead of waited for.
@@ -463,7 +466,10 @@ impl Inner {
             .timer(TokioTimer::new())
             .header_read_timeout(HANDSHAKE_TIMEOUT)
             .keep_alive(false)
-            .serve_connection(TokioIo::new(tls), service)
+            .serve_connection(
+                TokioIo::new(crate::deadline::WriteDeadline::new(tls, STALLED_WRITE)),
+                service,
+            )
             .await;
     }
 

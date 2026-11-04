@@ -324,14 +324,16 @@ impl Library {
             let path = self
                 .storage
                 .artwork_original_path(&blob.blob_id, blob.file_extension.as_deref());
-            // Written aside, then moved into place once its row is claimed:
-            // never over a file being downloaded there.
-            let aside = path.with_extension("import");
+            // Written aside under a name of its own; its row is reserved
+            // (`downloading`: not to be read), then the file moved into
+            // place, then the row published. Never over a file being
+            // downloaded there, never shown before it is whole.
+            let aside = path.with_extension(format!("{:016x}.import", rand::random::<u64>()));
             write_file(&aside, &blob.bytes).await?;
-            let file = StoredFile {
+            let mut file = StoredFile {
                 blob: id,
                 path: path.clone(),
-                status: Status::Present,
+                status: Status::Downloading,
                 origin: Origin::App,
                 size: blob.size_bytes,
             };
@@ -339,9 +341,23 @@ impl Library {
                 let _ = tokio::fs::remove_file(&aside).await;
                 continue;
             }
-            tokio::fs::rename(&aside, &path).await.map_err(|error| {
-                AppError::new(format!("failed to write file {}: {error}", path.display()))
-            })?;
+            if let Err(error) = tokio::fs::rename(&aside, &path).await {
+                let _ = tokio::fs::remove_file(&aside).await;
+                let _ = self.files.abandon_download(id).await;
+                return Err(AppError::new(format!(
+                    "failed to write file {}: {error}",
+                    path.display()
+                )));
+            }
+            if !self
+                .files
+                .finish_download(id, &path)
+                .await
+                .map_err(storage_error)?
+            {
+                continue;
+            }
+            file.status = Status::Present;
             self.write_artwork_thumbnails(&blob.blob_id, &blob.bytes)
                 .await?;
             entries.push(file);

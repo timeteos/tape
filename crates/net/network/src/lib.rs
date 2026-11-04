@@ -10,6 +10,8 @@
 //! or duplicated messages, used to test protocols deterministically.
 
 #[cfg(feature = "lan")]
+mod deadline;
+#[cfg(feature = "lan")]
 pub mod discovery;
 #[cfg(feature = "lan")]
 pub mod files;

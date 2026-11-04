@@ -116,6 +116,9 @@ struct FakeDownloader {
     corrupt: HashSet<SocketAddr>,
     active: Arc<Mutex<HashMap<BlobId, PathBuf>>>,
     submitted: Mutex<Vec<Job>>,
+    /// A cancelled job takes this long to end (a real one finishes its file
+    /// operation first).
+    cancel_delay: Duration,
 }
 
 impl Downloader for FakeDownloader {
@@ -176,10 +179,16 @@ impl Downloader for FakeDownloader {
     fn cancel(&self, ids: &[BlobId]) {
         for id in ids {
             if let Some(path) = self.active.lock().unwrap().remove(id) {
-                let _ = std::fs::remove_file(path);
-                let _ = self.events.send(Event::Failed {
-                    id: *id,
-                    reason: "cancelled".to_owned(),
+                let events = self.events.clone();
+                let id = *id;
+                let delay = self.cancel_delay;
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    let _ = std::fs::remove_file(path);
+                    let _ = events.send(Event::Failed {
+                        id,
+                        reason: "cancelled".to_owned(),
+                    });
                 });
             }
         }
@@ -329,6 +338,7 @@ struct Setup<'a> {
     events: Vec<Event>,
     /// Jobs the downloader still runs from before the start.
     active: Vec<(BlobId, PathBuf)>,
+    cancel_delay: Duration,
 }
 
 fn address(n: usize) -> SocketAddr {
@@ -370,6 +380,7 @@ impl Setup<'_> {
             corrupt,
             active: Arc::new(Mutex::new(self.active.into_iter().collect())),
             submitted: Mutex::default(),
+            cancel_delay: self.cancel_delay,
         });
         let store = Arc::new(MemoryStore {
             dir: dir.path().to_owned(),
@@ -405,6 +416,7 @@ fn setup<'a>(network: &'a SimNetwork, members: Vec<(&'a str, &'a Server)>) -> Se
         rows: Vec::new(),
         events: Vec::new(),
         active: Vec::new(),
+        cancel_delay: Duration::ZERO,
     }
 }
 
@@ -572,8 +584,15 @@ async fn cancelling_deletes_what_was_started_and_a_new_batch_counts_anew() {
     phone.downloads.cancel();
     state.wait_for(|state| state.is_idle()).await.unwrap();
     assert!(phone.downloader.active().is_empty());
-    assert_eq!(phone.store.row(blob_of(&one)), None);
-    assert_eq!(phone.store.row(blob_of(&two)), None);
+    // The rows go once the cancelled jobs have ended.
+    let started = std::time::Instant::now();
+    while phone.store.row(blob_of(&one)).is_some() || phone.store.row(blob_of(&two)).is_some() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "rows never removed"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 
     // Asked again: a new batch, which completes.
     gate.add_permits(10);
@@ -890,4 +909,36 @@ impl Shelf for DelegateShelf {
     fn is_member(&self, peer: &PeerId) -> bool {
         self.offer_from.is_member(peer)
     }
+}
+
+#[tokio::test]
+async fn a_file_asked_again_while_its_cancelled_download_ends_is_downloaded_after() {
+    let network = network();
+    let one = song(1);
+    let laptop = server(&network.add_node("laptop"), &[&one], MEMBERS);
+    let mut phone = setup(&network, vec![("laptop", &laptop)]);
+    let gate = Arc::new(Semaphore::new(0));
+    phone.gate = Some(gate.clone());
+    phone.cancel_delay = Duration::from_millis(200);
+    let phone = phone.start(tempfile::tempdir().unwrap());
+
+    phone.downloads.request(vec![wanted(&one)]).await;
+    let mut state = phone.downloads.state();
+    state.wait_for(|state| state.running == 1).await.unwrap();
+    phone.downloads.cancel();
+    // Asked again before the cancelled job has ended: kept, not dropped.
+    gate.add_permits(10);
+    assert_eq!(phone.downloads.request(vec![wanted(&one)]).await, 1);
+    let state = tokio::time::timeout(Duration::from_secs(10), async {
+        state
+            .wait_for(|state| state.batch == 2 && state.is_idle())
+            .await
+            .unwrap()
+            .clone()
+    })
+    .await
+    .expect("never downloaded");
+    assert_eq!((state.done, state.failed), (1, 0), "{:?}", state.failures);
+    assert_eq!(phone.store.row(blob_of(&one)), Some(Row::Present));
+    assert_eq!(phone.downloader.submitted.lock().unwrap().len(), 2);
 }

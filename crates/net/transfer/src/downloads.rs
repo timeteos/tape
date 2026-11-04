@@ -280,7 +280,14 @@ impl<N: Network> Engine<N> {
     }
 
     async fn on_request(&mut self, files: Vec<Wanted>) -> usize {
-        let absent = self.store.absent(files).await;
+        // A file whose cancelled download has not ended still has its row:
+        // it is asked again once that download ends, whatever the row says
+        // now.
+        let (again, others): (Vec<Wanted>, Vec<Wanted>) = files
+            .into_iter()
+            .partition(|wanted| self.stopping.contains(&wanted.blob));
+        let mut absent = self.store.absent(others).await;
+        absent.extend(again);
         let mut queued = 0;
         for wanted in absent {
             if self.files.contains_key(&wanted.blob) {
