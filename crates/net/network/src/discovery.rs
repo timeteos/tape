@@ -11,6 +11,12 @@
 //! two unrelated devices, so nobody can follow a device from one network to
 //! the next.
 //!
+//! The name is drawn again whenever this device's IPv4 addresses change
+//! (it left a network, or joined one), not only at start: a laptop moved
+//! from home to the office without restarting would otherwise carry the
+//! same name to both. See [`Discovery::start`] for what this does not
+//! cover.
+//!
 //! A member that recognizes an announcement ([`recognize`]) remembers the
 //! addresses it carries ([`Peers::remember_address`]) and reports the peer
 //! as [found](Discovery::found). The secret grants nothing: connecting
@@ -20,8 +26,9 @@ use std::collections::HashMap;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
-use mdns_sd::{IfKind, ServiceDaemon, ServiceEvent, ServiceInfo};
+use mdns_sd::{DaemonEvent, IfKind, ServiceDaemon, ServiceEvent, ServiceInfo};
 use ring::hmac;
 use tape_core::ops::DiscoverySecret;
 use tokio::sync::broadcast;
@@ -39,6 +46,10 @@ const CONTEXT: &[u8] = b"tape discovery";
 /// secret changes (the device that just joined learns the secret at its
 /// first sync).
 const MAX_SEEN: usize = 256;
+/// Address changes come in bursts (an interface going down drops several
+/// addresses, a new network brings them back): the name is drawn again once
+/// they have settled for this long.
+const SETTLE: Duration = Duration::from_millis(500);
 
 /// The name a device announces itself under: the nonce and the tag, in
 /// hex (32 characters).
@@ -130,10 +141,16 @@ impl From<mdns_sd::Error> for DiscoveryError {
 /// Announces this device and recognizes the members of the open library.
 /// Stops when dropped.
 pub struct Discovery {
+    announcer: Arc<Announcer>,
+}
+
+/// Announces this device under a fresh name: when the library's secret
+/// changes, and when this device's addresses change.
+struct Announcer {
     daemon: ServiceDaemon,
     shared: Arc<Shared>,
     /// The full name of this device's current announcement. Also
-    /// serializes [`Discovery::set_library`].
+    /// serializes announcing.
     announced: Mutex<Option<String>>,
 }
 
@@ -161,6 +178,13 @@ impl Discovery {
     /// [`LanNetwork`](crate::lan::LanNetwork) listens on, announced to the
     /// others. Nothing is announced or recognized until
     /// [`Discovery::set_library`] gives a secret.
+    ///
+    /// When this device's IPv4 addresses change, it announces itself under
+    /// a fresh name. mdns-sd notices the change first and announces the
+    /// current name once on the new network before the new one replaces
+    /// it: moving while awake (the old address goes, then a new one comes)
+    /// is covered, but waking up on another network can still show the old
+    /// name there, briefly.
     pub fn start(
         own: PeerId,
         port: u16,
@@ -175,6 +199,7 @@ impl Discovery {
         daemon.disable_interface(IfKind::IPv6)?;
         let shared = Arc::new(Shared::new(own, port, peers));
         let events = daemon.browse(SERVICE_TYPE)?;
+        let monitor = daemon.monitor()?;
         let listener = Arc::clone(&shared);
         std::thread::Builder::new()
             .name("tape-discovery".to_owned())
@@ -185,26 +210,79 @@ impl Discovery {
                 }
             })
             .map_err(|error| DiscoveryError(error.to_string()))?;
-        Ok(Self {
+        let announcer = Arc::new(Announcer {
             daemon,
             shared,
             announced: Mutex::new(None),
-        })
+        });
+        let watcher = Arc::clone(&announcer);
+        std::thread::Builder::new()
+            .name("tape-discovery-addresses".to_owned())
+            .spawn(move || {
+                // Ends when the daemon shuts down.
+                while let Ok(event) = monitor.recv() {
+                    if !moves(&event) {
+                        continue;
+                    }
+                    loop {
+                        match monitor.recv_timeout(SETTLE) {
+                            Ok(_) => continue,
+                            Err(mdns_sd::RecvTimeoutError::Timeout) => break,
+                            Err(mdns_sd::RecvTimeoutError::Disconnected) => return,
+                        }
+                    }
+                    watcher.renew();
+                }
+            })
+            .map_err(|error| DiscoveryError(error.to_string()))?;
+        Ok(Self { announcer })
     }
 
     /// The open library: its secret and its members. Called on every sync
     /// round; does nothing unless one of them changed. Announces this
     /// device under a fresh name when the secret changes.
     pub fn set_library(&self, secret: Option<DiscoverySecret>, members: Vec<PeerId>) {
+        let announcer = &self.announcer;
+        let mut announced = lock(&announcer.announced);
+        if announcer.shared.set_library(secret, members) {
+            announcer.replace(&mut announced, secret.as_ref());
+        }
+    }
+
+    /// Members found at an address this device did not know yet.
+    pub fn found(&self) -> broadcast::Receiver<PeerId> {
+        self.announcer.shared.found.subscribe()
+    }
+}
+
+/// Whether this daemon event means this device moved: an IPv4 address
+/// other than loopback came or went.
+fn moves(event: &DaemonEvent) -> bool {
+    match event {
+        DaemonEvent::IpAdd(ip) | DaemonEvent::IpDel(ip) => ip.is_ipv4() && !ip.is_loopback(),
+        _ => false,
+    }
+}
+
+impl Announcer {
+    /// This device's addresses changed: announce it under a fresh name, if
+    /// it is announced at all.
+    fn renew(&self) {
         let mut announced = lock(&self.announced);
-        if !self.shared.set_library(secret, members) {
+        if announced.is_none() {
             return;
         }
+        let secret = lock(&self.shared.state).secret;
+        self.replace(&mut announced, secret.as_ref());
+    }
+
+    /// Withdraw the current announcement and, with a secret, make a new one.
+    fn replace(&self, announced: &mut Option<String>, secret: Option<&DiscoverySecret>) {
         if let Some(previous) = announced.take() {
             // Its receiver only reports when it is done; nobody waits.
             let _ = self.daemon.unregister(&previous);
         }
-        if let Some(secret) = &secret {
+        if let Some(secret) = secret {
             match self.announce(secret) {
                 Ok(fullname) => *announced = Some(fullname),
                 Err(error) => eprintln!("[tape-network] {error}"),
@@ -231,16 +309,12 @@ impl Discovery {
         self.daemon.register(info)?;
         Ok(fullname)
     }
-
-    /// Members found at an address this device did not know yet.
-    pub fn found(&self) -> broadcast::Receiver<PeerId> {
-        self.shared.found.subscribe()
-    }
 }
 
 impl Drop for Discovery {
     fn drop(&mut self) {
-        let _ = self.daemon.shutdown();
+        // Ends both threads, which hold the announcer.
+        let _ = self.announcer.daemon.shutdown();
     }
 }
 
@@ -371,6 +445,74 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_ipv4_addresses_that_come_or_go_mean_a_move() {
+        let lan: IpAddr = [192, 168, 1, 20].into();
+        assert!(moves(&DaemonEvent::IpAdd(lan)));
+        assert!(moves(&DaemonEvent::IpDel(lan)));
+        assert!(!moves(&DaemonEvent::IpAdd([127, 0, 0, 1].into())));
+        assert!(!moves(&DaemonEvent::IpAdd("fe80::1".parse().unwrap())));
+        assert!(!moves(&DaemonEvent::Respond("x".to_owned())));
+    }
+
+    /// Over real mDNS on loopback and a private port. Moving cannot be
+    /// simulated without privileges; what it triggers can.
+    #[test]
+    fn a_device_that_moves_is_announced_under_a_fresh_name() {
+        use crate::identity::Identity;
+        use crate::lan::MemoryPeers;
+
+        let mdns = 30_000 + (std::process::id() % 10_000) as u16;
+        let start = |port| {
+            let identity = Identity::generate().unwrap();
+            let peers = Arc::new(MemoryPeers::new());
+            let config = DiscoveryConfig {
+                mdns_port: mdns,
+                loopback: true,
+            };
+            let discovery = Discovery::start(identity.peer_id(), port, peers.clone(), config);
+            (identity, peers, discovery.unwrap())
+        };
+        let (laptop, laptop_peers, laptop_discovery) = start(47_011);
+        let (phone, phone_peers, phone_discovery) = start(47_012);
+        laptop_peers.trust(phone.key(), None);
+        phone_peers.trust(laptop.key(), None);
+        let secret = DiscoverySecret([5; 32]);
+        let members = vec![laptop.peer_id(), phone.peer_id()];
+        laptop_discovery.set_library(Some(secret), members.clone());
+        phone_discovery.set_library(Some(secret), members);
+
+        let announced = |discovery: &Discovery| {
+            let fullname = lock(&discovery.announcer.announced).clone().unwrap();
+            instance_name(&fullname).unwrap().to_owned()
+        };
+        let seen_by_phone = |name: &str| {
+            for _ in 0..200 {
+                if lock(&phone_discovery.announcer.shared.state)
+                    .seen
+                    .contains_key(name)
+                {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            false
+        };
+        let before = announced(&laptop_discovery);
+        assert!(seen_by_phone(&before), "the phone never saw the laptop");
+
+        laptop_discovery.announcer.renew();
+        let after = announced(&laptop_discovery);
+        assert_ne!(before, after);
+        assert!(seen_by_phone(&after), "the phone never saw the new name");
+        // Still recognized: same device, same secret.
+        let state = lock(&phone_discovery.announcer.shared.state);
+        assert_eq!(
+            recognize(&after, &secret, &state.members),
+            Some(&laptop.peer_id())
+        );
+    }
 
     fn peer(n: u64) -> PeerId {
         PeerId(format!("{n:016x}"))

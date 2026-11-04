@@ -148,7 +148,9 @@ CREATE TABLE storage (
   space.
 - `size` gives the space used, for freeing space later.
 
-No blob, no row: a file never seen on this device has no row. Thumbnails
+One row per blob: a file the device already has (wherever it is) is
+neither downloaded nor imported again; the first place it was found
+stays. No blob, no row: a file never seen on this device has no row. Thumbnails
 are not in the table; they are made from the cover and named by its hash.
 
 **No reference count.** Which libraries use a file is not stored: it is

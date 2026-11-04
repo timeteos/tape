@@ -217,8 +217,10 @@ instance name = hex(nonce | HMAC-SHA256(secret, "tape discovery" | nonce | peer 
 host name     = tape-<hex(nonce)>.local.
 ```
 
-with a fresh random 8-byte nonce each time it announces (at start, and when
-the secret changes). Members try the tag against each member they know (a
+with a fresh random 8-byte nonce each time it announces: at start, when
+the secret changes, and when the device's IPv4 addresses change (it left
+or joined a network), so that a laptop moved without restarting does not
+carry one name from home to the office. Members try the tag against each member they know (a
 handful of HMACs); to everyone else two announcements of one device look
 like two unrelated devices. The secret grants nothing: it is not a
 credential, only a way to be discreet.
@@ -319,6 +321,10 @@ permissions.
 
 ## Known limits
 
+- **Waking up on another network can show the previous name there,
+  briefly.** The mDNS library notices new addresses before we do and
+  announces the current name on them once, before the fresh one replaces
+  it. Moving while awake (the old address goes first) is covered.
 - **A removal reaches each member when it syncs.** A member that was off
   (a phone with a flat battery, a laptop shut) when a device was removed
   still accepts that device until it learns the removal. Nothing can warn
