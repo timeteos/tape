@@ -353,8 +353,10 @@ again (see `AddDevice`).
 
 - Marks the `devices` row `removed`; the row stays. It exists: whoever
   removed the device had applied its `AddDevice`, so the receiver has too
-  (causal delivery). The removal wins over everything concurrent: a later `AddDevice` or
-  `RenameDevice` for that id changes nothing. It removes a membership, not
+  (causal delivery). The removal wins over everything concurrent: a later
+  `AddDevice` or `RenameDevice` for that id does not make it a member
+  again (only its hidden name still follows the versions, see `AddDevice`).
+  It removes a membership, not
   a key: the device may be paired again, and becomes a member under a new
   device id.
 - It takes effect as it propagates: it stops direct syncing with the

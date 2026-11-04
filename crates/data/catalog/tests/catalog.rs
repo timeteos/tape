@@ -644,7 +644,35 @@ async fn artists_sort_by_their_lower_case_unicode_names() {
         .await
         .unwrap();
     assert_eq!(
-        orders(catalog).await,
+        orders(catalog.clone()).await,
+        vec!["\tZed", "Ångström", "ébène", "Éclair"]
+    );
+    // Albums sort by their album artist, set or cleared.
+    let album_artists = |catalog: Catalog| async move {
+        let mut by_artist = AlbumGroupQuery::new();
+        by_artist.sort = vec![tape_core::AlbumSort::Artist];
+        catalog
+            .album_groups(by_artist)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|album| album.artist_name)
+            .collect::<Vec<_>>()
+    };
+    catalog
+        .set_track_field(&tracks[2], TrackValue::AlbumArtist("Été".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        album_artists(catalog.clone()).await,
+        vec!["Ångström", "ébène", "Éclair", "Été"]
+    );
+    catalog
+        .clear_track_field(&tracks[2], ops::TrackField::AlbumArtist)
+        .await
+        .unwrap();
+    assert_eq!(
+        album_artists(catalog).await,
         vec!["\tZed", "Ångström", "ébène", "Éclair"]
     );
 }
