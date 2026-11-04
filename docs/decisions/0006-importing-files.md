@@ -225,8 +225,8 @@ UI, not sync, not playback.
 - One import runs at a time; another one asked for waits its turn.
 - Each `prepare` runs in a `spawn_blocking` of its own, doing all its file
   work with `std::fs` inside. The importer never uses `tokio::fs`, which
-  makes every read a `spawn_blocking` of its own (see Tokio's "Tuning
-  your file IO").
+  makes every read a `spawn_blocking` of its own (see Tokio's [Tuning
+  your file IO](https://docs.rs/tokio/1.53.1/tokio/fs/index.html#tuning-your-file-io)).
 - At most cores − 1 files are prepared at a time (16 at most), so that
   playback and the UI keep a core.
 - The library is written by short transactions (a batch of 100 tracks,
