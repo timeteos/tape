@@ -6,7 +6,7 @@ tracklist and a player per platform. Two parts, as for the downloads.
 - **`Playback`**, common to every platform. It holds the
   [`tape-tracklist`](../tracklist) `Tracklist`, takes `Command`s, and
   drives the platform's player. It gives the player a short **window**
-  (the previous track, the current one, the next two), never the whole
+  (the previous track, the current one, the next two), each entry with an id of its own, so a track twice in a list is told apart, never the whole
   list. When the player reports a track started by itself, `Playback`
   moves the tracklist there and sets the window again, one item further.
   It publishes a `PlaybackState` on a `watch` channel and the listens and
@@ -33,3 +33,51 @@ given (`windows`, `items_given`).
 "previous", the system's commands, missing and broken files, catching up
 after the app was away, repeat, edits ahead, stop and clear, and that only
 items from `Tracks` reach the player.
+
+## Desktop player
+
+Enable `desktop` and construct `DesktopPlayer::new(events)`. It opens the
+system's default output device, or returns an error. The feature keeps cpal,
+Symphonia, rtrb and rubato out of builds that do not use desktop audio.
+
+The device-free `desktop::Engine` decodes a window to interleaved f32 at the
+requested rate and channel count. It prepares the next item before handing
+out the current one's first frames. Each entry has its own decoder. Only
+unconsumed packets and a resampling block are buffered. Handed-out samples
+are dropped; previous entries keep no decoder or decoded audio. Selecting a
+previous entry opens it again from the beginning.
+
+Seeking uses Symphonia's accurate file seek. It resets the decoder and
+resampler, clears buffered audio, and discards the prefix of the seek packet
+before the requested sample. Seeking runs on the worker, without decoding
+the preceding audio. The position follows the timestamp reached.
+
+A worker owns the engine and output stream. It fills a lock-free ring of
+about half a second. The callback consumes samples without locks or
+allocations, outputs silence on pause or underrun, and publishes its consumed
+sample counter and position through atomics. The worker delays Started and
+Ended until consumption reaches their boundaries. Events carry the generation
+of the latest applied window when emitted; dropped refills change nothing.
+Prepared items are retained by occurrence id.
+Conditional refills are checked against consumed boundaries while a short
+atomic gate prevents the callback from crossing another boundary. The
+callback emits silence if the gate is held; it never waits. A window edit
+keeps queued audio of the current occurrence and discards replaced upcoming audio.
+Commands use a channel and never wait for decoding. Play, pause and stop
+do not echo state events; playback status belongs to `Playback`.
+
+FLAC, MP3, AAC and ALAC in MP4, and PCM WAV are supported. Ogg and Opus fail
+and are skipped. Symphonia's gapless option is enabled; container and codec
+support determines whether encoder padding is removed (AAC in MP4 can keep
+padding). Rubato's FFT resampler converts each item's rate to the default
+device rate, with its filter delay removed. Mono goes to every output
+channel; other layouts keep the available channels and drop extras. There
+is no surround downmix, device hotplug recovery, or system media controls.
+
+`cargo test -p tape-player --features desktop` tests the engine with the
+import fixtures, without a device. A generated ten-minute WAV checks bounded
+buffers after two minutes of playback and accurate forward and backward
+seeks. To hear a short window on the default
+output, run `cargo test -p tape-player --features desktop --test desktop
+real_output -- --ignored`. Device buffering adds latency beyond the ring;
+Started means consumed by the callback, before the hardware plays it.

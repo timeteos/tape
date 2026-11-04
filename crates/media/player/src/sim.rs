@@ -3,13 +3,14 @@
 //! Deterministic, in a virtual time the test drives with
 //! [`SimHandle::advance`]: no timers, no threads. Items "play" for their
 //! `duration_ms` (1000 if unknown). An item whose file name starts with
-//! `broken` fails when it would start.
+//! `broken` fails when it would start. Windows are applied at once, with
+//! the `if_playing` check, as a real player does on its own thread.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use tape_core::ops::TrackId;
 
-use crate::{Command, Item, Player, PlayerEvent, PlayerEvents, PlayerState};
+use crate::{Command, Item, Player, PlayerEvent, PlayerEvents, PlayerState, Window};
 
 const DEFAULT_DURATION_MS: u64 = 1000;
 
@@ -20,9 +21,11 @@ struct State {
     current: Option<usize>,
     position_ms: u64,
     state: PlayerState,
-    /// The number of the latest window, put in the events.
-    window: u64,
+    /// The windows applied: the tracks, and the index of the current.
     windows: Vec<(Vec<TrackId>, usize)>,
+    dropped: usize,
+    /// The generation of the last window applied, put in the events.
+    generation: u64,
     given: Vec<Item>,
 }
 
@@ -36,13 +39,6 @@ impl State {
         self.items[index].duration_ms.unwrap_or(DEFAULT_DURATION_MS)
     }
 
-    fn set_state(&mut self, state: PlayerState) {
-        if self.state != state {
-            self.state = state;
-            self.send(PlayerEvent::State(state));
-        }
-    }
-
     fn is_broken(&self, index: usize) -> bool {
         self.items[index]
             .path
@@ -50,28 +46,34 @@ impl State {
             .is_some_and(|name| name.to_string_lossy().starts_with("broken"))
     }
 
+    fn ended(&mut self, index: usize) {
+        self.position_ms = self.duration(index);
+        self.state = PlayerState::Stopped;
+        let id = self.items[index].id;
+        let generation = self.generation;
+        self.send(PlayerEvent::Ended { id, generation });
+    }
+
     /// Starts `index` from its beginning; a broken one fails and the next
-    /// starts. Returns false if the window ran out.
-    fn start_item(&mut self, mut index: usize) -> bool {
+    /// starts, or the window ends.
+    fn start_item(&mut self, mut index: usize) {
         loop {
             self.current = Some(index);
             self.position_ms = 0;
+            let id = self.items[index].id;
             if !self.is_broken(index) {
-                let track = self.items[index].track;
-                let window = self.window;
-                self.send(PlayerEvent::Started { track, window });
-                return true;
+                let generation = self.generation;
+                self.send(PlayerEvent::Started { id, generation });
+                return;
             }
-            let track = self.items[index].track;
             self.send(PlayerEvent::Failed {
-                track,
+                id,
                 reason: "simulated: broken file".to_string(),
-                window: self.window,
+                generation: self.generation,
             });
             if index + 1 >= self.items.len() {
-                self.position_ms = 0;
-                self.set_state(PlayerState::Stopped);
-                return false;
+                self.ended(index);
+                return;
             }
             index += 1;
         }
@@ -89,8 +91,7 @@ impl State {
             if index + 1 < self.items.len() {
                 self.start_item(index + 1);
             } else {
-                self.position_ms = self.duration(index);
-                self.set_state(PlayerState::Stopped);
+                self.ended(index);
             }
         }
     }
@@ -116,8 +117,9 @@ impl SimPlayer {
             current: None,
             position_ms: 0,
             state: PlayerState::Stopped,
-            window: 0,
             windows: Vec::new(),
+            dropped: 0,
+            generation: 0,
             given: Vec::new(),
         }));
         (
@@ -134,14 +136,26 @@ impl SimPlayer {
 }
 
 impl Player for SimPlayer {
-    fn set_window(&mut self, items: Vec<Item>, current: usize, window: u64) {
+    fn set_window(&mut self, window: Window) {
         let mut sim = self.lock();
-        sim.window = window;
+        let playing = sim.current.map(|index| sim.items[index].id);
+        if let Some(id) = window.if_playing
+            && playing != Some(id)
+        {
+            sim.dropped += 1;
+            return;
+        }
+        let Window {
+            items,
+            current,
+            generation,
+            ..
+        } = window;
+        sim.generation = generation;
         sim.windows
             .push((items.iter().map(|item| item.track).collect(), current));
         sim.given.extend(items.iter().cloned());
-        let playing = sim.current.map(|index| sim.items[index].track);
-        let same = playing.is_some() && playing == items.get(current).map(|item| item.track);
+        let same = playing.is_some() && playing == items.get(current).map(|item| item.id);
         sim.items = items;
         if sim.items.is_empty() {
             sim.current = None;
@@ -155,14 +169,14 @@ impl Player for SimPlayer {
     fn play(&mut self) {
         let mut sim = self.lock();
         if sim.current.is_some() {
-            sim.set_state(PlayerState::Playing);
+            sim.state = PlayerState::Playing;
         }
     }
 
     fn pause(&mut self) {
         let mut sim = self.lock();
         if sim.state == PlayerState::Playing {
-            sim.set_state(PlayerState::Paused);
+            sim.state = PlayerState::Paused;
         }
     }
 
@@ -179,7 +193,6 @@ impl Player for SimPlayer {
         sim.current = None;
         sim.position_ms = 0;
         sim.state = PlayerState::Stopped;
-        sim.send(PlayerEvent::State(PlayerState::Stopped));
     }
 
     fn position_ms(&self) -> u64 {
@@ -194,7 +207,7 @@ impl SimHandle {
 
     /// Lets `ms` of time pass. If playing, the window plays through: each
     /// item that ends is followed by the next (a `Started` event), and when
-    /// the window runs out the state is `Stopped`.
+    /// the window runs out the player stops on its last item (`Ended`).
     pub fn advance(&self, ms: u64) {
         self.lock().advance(ms);
     }
@@ -204,24 +217,30 @@ impl SimHandle {
         self.lock().send(PlayerEvent::Command(command));
     }
 
-    /// Every `set_window` call: the tracks, and the index of the current.
+    /// Every window applied: the tracks, and the index of the current.
     pub fn windows(&self) -> Vec<(Vec<TrackId>, usize)> {
         self.lock().windows.clone()
     }
 
-    /// Every item ever given to `set_window`.
-    pub fn items_given(&self) -> Vec<Item> {
-        self.lock().given.clone()
+    /// How many refills were dropped, the player having moved on.
+    pub fn dropped_windows(&self) -> usize {
+        self.lock().dropped
     }
 
-    /// The number of the latest window given.
-    pub fn window_number(&self) -> u64 {
-        self.lock().window
+    /// Every item ever given in an applied window.
+    pub fn items_given(&self) -> Vec<Item> {
+        self.lock().given.clone()
     }
 
     pub fn current(&self) -> Option<TrackId> {
         let sim = self.lock();
         sim.current.map(|index| sim.items[index].track)
+    }
+
+    /// The id of the item playing (or stopped on).
+    pub fn current_id(&self) -> Option<u64> {
+        let sim = self.lock();
+        sim.current.map(|index| sim.items[index].id)
     }
 
     pub fn state(&self) -> PlayerState {

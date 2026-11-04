@@ -114,11 +114,12 @@ The player is never given the whole tracklist: a shuffled library would be
 100,000 items, and native players handle a few. It is given a **window**:
 the previous track, the current one, and the next 2 (`upcoming(2)`; under
 `Repeat::One`, the current track twice more, so the player loops it with
-no special support). Each item says everything the player needs, without
-asking back:
+no special support). It goes from one item to the next **by itself**:
+without a gap, and even while the app is suspended on mobile.
 
 ```rust
 pub struct Item {
+    pub id: u64,                      // this entry of the window (below)
     pub track: TrackId,
     pub path: PathBuf,                // a file of this device, present
     pub title: String,                // for the lock screen and the
@@ -128,60 +129,76 @@ pub struct Item {
     pub duration_ms: Option<u64>,
 }
 
+pub struct Window {
+    pub items: Vec<Item>,
+    pub current: usize,
+    pub if_playing: Option<u64>,
+    pub generation: u64,
+}
+
 pub trait Player: Send {
-    /// What to play: `items`, of which `items[current]` plays now. If it is
-    /// the track playing now, it goes on where it is; otherwise it starts
-    /// from its beginning. Items the player already has stay ready (decoder
-    /// set up, buffers filled). Does not change playing or paused.
-    /// `window` numbers the window, growing with every call.
-    fn set_window(&mut self, items: Vec<Item>, current: usize, window: u64);
+    fn set_window(&mut self, window: Window);
     fn play(&mut self);
     fn pause(&mut self);
     fn seek(&mut self, position_ms: u64);
-    /// Stops and forgets the window.
-    fn stop(&mut self);
+    fn stop(&mut self);               // stops and forgets the window
     fn position_ms(&self) -> u64;
 }
-```
 
-The player goes from one item of the window to the next **by itself**,
-without waiting for the app: without a gap, and even while the app is
-suspended on mobile. It tells what happened through events, sent on a
-channel given when it is made (as for the downloader):
-
-```rust
 pub enum PlayerEvent {
-    /// `track` started playing; `window` is the number of the window it
-    /// belongs to (the latest the player was given when it started).
-    Started { track: TrackId, window: u64 },
-    /// The player plays, is paused, or stopped (the window ran out).
-    State(PlayerState),
-    /// `track` could not be played: the player goes on with the next.
-    Failed { track: TrackId, reason: String, window: u64 },
-    /// A command from the system: the lock screen, media keys, a headset.
-    /// `Playback` treats it as the app's own.
-    Command(Command),
+    Started { id: u64, generation: u64 },   // the item is heard now
+    Failed { id: u64, reason: String, generation: u64 },  // it went on
+    Ended { id: u64, generation: u64 },     // nothing after it: stopped
+    Command(Command),                 // the system's controls, and the
+                                      // pauses it imposes (audio focus)
 }
 ```
 
-On a `Started` of the latest window, `Playback` moves the tracklist to
-that track (the next one, the previous one, or further when several
-played while the app was suspended: the events wait for it) and sets the
-window again, one item further. A `Started` of an older window was caused
-by a window since replaced (`Next` pressed repeatedly): it moves nothing.
-Numbering windows needs no state to keep in step with the player; waiting
-for the events one's own commands should cause did, and got it wrong after
-a stop.
+The player and `Playback` work at the same time: while `Playback` reads
+the catalog to fill the window, the player may move on; while the player
+starts an item, the user may press "next" again. Three things keep them in
+step without either waiting for the other, and without state to keep in
+step:
 
-Skipping fast only moves within the window, whose items are ready: each
-press is instant, and each press replaces what the previous one started.
-The player prepares the items ahead (opens the file, sets up the decoder,
-decodes the first hundreds of milliseconds), from the local disk only.
+- **Every entry has an id**, unique for the life of `Playback`: two
+  occurrences of a track (a list holding it twice, the copies under
+  `Repeat::One`) are two entries. An entry keeps its id from one window to
+  the next, so the player keeps it prepared ("next" switches to an entry
+  it has ready). Each entry is a known number of steps of the tracklist
+  ahead of the current one (0 for the copies under `Repeat::One`): when
+  the player says it started an entry, `Playback` moves the tracklist that
+  many steps. If an edit changed what is ahead meanwhile, the player's
+  choice wins: the tracklist moves to the track heard.
+- **A refill is conditional**: a window that only changes what is around
+  the current entry (after an edit, or after the player moved on) says
+  `if_playing: Some(id)`, and the player applies it only if it still plays
+  that entry, checked on its own thread when it applies it. Otherwise it
+  drops the window: it has moved on, and the event saying so is on its
+  way, after which `Playback` fills the window again. An explicit move
+  ("next", a click) says `None` and always applies: if the entry is the
+  one playing it goes on, otherwise it starts from its beginning.
+- **Explicit moves are numbered** (`generation`); a refill carries the
+  number of the move it follows, and the player tags its events with the
+  number of the latest window it applied. An event of an older number
+  comes from before a move the user made since ("next" pressed several
+  times): it moves nothing.
+
+The player reports what happens to the items and nothing of what it was
+told: whether it plays or is paused is what the app and the system asked
+for, so a late report never overwrites a newer command. When the window
+runs out (`Ended`) while the tracklist has more, `Playback` goes on with
+it (the window came too late, or its items failed); files that all fail
+one after the other stop it after one round, instead of looping.
+
+Skipping fast only moves within the window, whose entries are ready: each
+press is instant. The player prepares the entries ahead (opens the file,
+sets up the decoder), from the local disk only.
 
 Only the track the tracklist ends up on counts as played (`Started` sent
 to the app, for listens): tracks skipped through did not play. A click on
-the track playing (in a list, or in the tracklist) starts it over; `Next`
-and `Previous` do not.
+the track playing (in a list, or in the tracklist) starts it over; "next"
+and "previous" do not. Neither the player nor the app's `Tracks` may call
+into `Playback` from inside a call it makes to them (it holds its lock).
 
 ### 4. What the app gives `Playback`
 

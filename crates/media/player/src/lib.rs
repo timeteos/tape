@@ -13,6 +13,11 @@
 //! Only files on this device are played: the app gives them through
 //! [`Tracks`], and a track that has no file is forgotten.
 
+#[cfg(feature = "desktop")]
+pub mod desktop;
+#[cfg(feature = "desktop")]
+pub use desktop::DesktopPlayer;
+
 mod playback;
 pub mod sim;
 
@@ -32,6 +37,12 @@ pub use tape_tracklist::{Repeat, Tracklist};
 /// lock screen).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
+    /// This entry of the window. Unique for the life of the [`Playback`]:
+    /// two occurrences of a track (a list holding it twice, the copies
+    /// under `Repeat::One`) have different ids. An entry keeps its id from
+    /// one window to the next, so the player keeps it prepared. [`Tracks`]
+    /// gives 0 here: [`Playback`] sets it.
+    pub id: u64,
     pub track: TrackId,
     pub path: PathBuf,
     pub title: String,
@@ -49,27 +60,28 @@ pub enum PlayerState {
     Stopped,
 }
 
-/// From the platform's player to [`Playback`].
+/// From the platform's player to [`Playback`]. `id` is [`Item::id`];
+/// `generation` is that of the latest window the player applied (a refill
+/// it dropped changes nothing). An event of an older generation comes from
+/// before an explicit move: [`Playback`] ignores it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayerEvent {
-    /// `track` started playing: by itself (the previous item ended), or
-    /// after `set_window`, or by the system's controls. `window` is the
-    /// number of the window the item belongs to: the latest the player was
-    /// given when the item started.
-    Started {
-        track: TrackId,
-        window: u64,
-    },
-    State(PlayerState),
-    /// `track` could not be played; the player goes on with the next item.
-    /// `window` as for `Started`.
+    /// The item `id` is heard now: it started by itself (the previous item
+    /// ended), or after `set_window`, or by the system's controls.
+    Started { id: u64, generation: u64 },
+    /// The item `id` could not be played; the player went on with the next
+    /// item of its window.
     Failed {
-        track: TrackId,
+        id: u64,
         reason: String,
-        window: u64,
+        generation: u64,
     },
-    /// A command from the system's media controls (lock screen, media keys,
-    /// headset). [`Playback`] treats it as the app's own.
+    /// The item `id` ended (or failed) and the window has nothing after it:
+    /// the player stops, on it.
+    Ended { id: u64, generation: u64 },
+    /// From the system's media controls (lock screen, media keys, headset),
+    /// and the pauses the system imposes (audio focus lost is
+    /// `Command(Pause)`). [`Playback`] treats it as the app's own.
     Command(Command),
 }
 
@@ -109,23 +121,40 @@ pub enum Command {
     Stop,
 }
 
+/// What the player is given: a few items and where it is in them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Window {
+    pub items: Vec<Item>,
+    pub current: usize,
+    /// `None`: an explicit move. `items[current]` plays now: if it is the
+    /// item playing now (same id) it goes on where it is; otherwise it
+    /// starts from its beginning and `Started` follows.
+    ///
+    /// `Some(id)`: a refill. It is applied only if the player still plays
+    /// the item `id` (then `items[current].id == id` and it goes on);
+    /// otherwise the whole window is dropped: the player moved on, and an
+    /// event saying so is on its way. The player checks this when it
+    /// applies the window, on its own thread, so nothing can slip between.
+    pub if_playing: Option<u64>,
+    /// Counts the explicit moves: `Playback` raises it with each one, and a
+    /// refill carries the number of the move it follows. The player puts
+    /// the generation of the latest window it applied in its events.
+    pub generation: u64,
+}
+
 /// The platform's player. Plays a short list of local files (the window)
 /// and goes from one to the next by itself, without a gap and without
 /// waiting for the app. It reports what it does through the
-/// [`PlayerEvents`] given when it is made. It is never given the whole
-/// tracklist.
+/// [`PlayerEvents`] given when it is made, and says nothing of what it
+/// was told to do (play, pause: [`Playback`] knows). It is never given the
+/// whole tracklist.
+///
+/// Its methods must not call into [`Playback`]: the lock of `Playback` is
+/// held while it calls them, and it would deadlock.
 pub trait Player: Send {
-    /// What to play: `items`, of which `items[current]` plays now. If
-    /// `items[current]` is the track playing now, it goes on where it is;
-    /// otherwise it starts from its beginning (and a `Started` event
-    /// follows). Items the player already has stay ready (opened, decoder
-    /// set up). Does not change playing or paused.
-    ///
-    /// `window` numbers the window, growing with every call. The player
-    /// puts it in the `Started` and `Failed` events of the items of this
-    /// window, so that [`Playback`] can tell an event caused by a window it
-    /// has since replaced (quick skipping) from one that is up to date.
-    fn set_window(&mut self, items: Vec<Item>, current: usize, window: u64);
+    /// Items the player already has (same id) stay ready: opened, decoder
+    /// set up. Does not change playing or paused.
+    fn set_window(&mut self, window: Window);
     fn play(&mut self);
     fn pause(&mut self);
     /// Within the current item.
@@ -138,7 +167,10 @@ pub trait Player: Send {
 /// What the app gives [`Playback`]: the item of a track, if its file is on
 /// this device and present. `None`: the track cannot be played (never
 /// downloaded, or missing); [`Playback`] forgets it from the tracklist and
-/// reports it.
+/// reports it. The `id` of the item is ignored (`Playback` sets it).
+///
+/// It must not call into [`Playback`]: the lock of `Playback` is held while
+/// it is awaited, and it would deadlock.
 pub trait Tracks: Send + Sync {
     fn item<'a>(
         &'a self,
