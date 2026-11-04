@@ -40,12 +40,17 @@ impl Engine {
     }
     pub fn set_window(&mut self, window: Window) {
         if window.if_playing.is_some_and(|id| self.id() != Some(id)) {
+            self.events.push_back(PlayerEvent::Window {
+                seq: window.seq,
+                applied: false,
+            });
             return;
         }
         let Window {
             items,
             current,
             generation,
+            seq,
             ..
         } = window;
         let same = self.id().is_some() && self.id() == items.get(current).map(|item| item.id);
@@ -75,7 +80,11 @@ impl Engine {
             self.started = false;
             self.ended = false;
         }
-        self.events.clear();
+        // Window acknowledgements survive audio replacement and flushing.
+        self.events
+            .retain(|event| matches!(event, PlayerEvent::Window { .. }));
+        self.events
+            .push_back(PlayerEvent::Window { seq, applied: true });
     }
     fn prepare(&mut self, index: usize) {
         if self.items[index].audio.is_none() {
@@ -251,6 +260,8 @@ impl Engine {
         self.frame = cursor.1;
         self.started = cursor.2;
         self.ended = false;
-        self.events.clear();
+        // Window acknowledgements survive audio replacement and flushing.
+        self.events
+            .retain(|event| matches!(event, PlayerEvent::Window { .. }));
     }
 }

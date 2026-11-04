@@ -134,6 +134,7 @@ pub struct Window {
     pub current: usize,
     pub if_playing: Option<u64>,
     pub generation: u64,
+    pub seq: u64,                     // every window, explicit or refill
 }
 
 pub trait Player: Send {
@@ -149,6 +150,8 @@ pub enum PlayerEvent {
     Started { id: u64, generation: u64 },   // the item is heard now
     Failed { id: u64, reason: String, generation: u64 },  // it went on
     Ended { id: u64, generation: u64 },     // nothing after it: stopped
+    Window { seq: u64, applied: bool },     // a window handled: applied,
+                                            // or a refill dropped
     Command(Command),                 // the system's controls, and the
                                       // pauses it imposes (audio focus)
 }
@@ -188,6 +191,11 @@ step:
   way, after which `Playback` fills the window again. An explicit move
   ("next", a click) says `None` and always applies: if the entry is the
   one playing it goes on, otherwise it starts from its beginning.
+- **The player acknowledges every window** (`Window { seq, applied }`),
+  before any event the window causes. `Playback` keeps only the window the
+  player has and those still on their way to it, to know what the ids it
+  may report stand for: bounded by the windows in flight, however long
+  the session and whatever the edits.
 - **Explicit moves are numbered** (`generation`); a refill carries the
   number of the move it follows, and the player tags its events with the
   number of the latest window it applied. An event of an older number

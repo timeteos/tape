@@ -7,8 +7,9 @@
 //! `Failed`) when it is heard: when it is selected while playing, or when
 //! `play` is called on it. Windows are applied at once, with the
 //! `if_playing` check, as a real player does on its own thread; or, after
-//! [`SimHandle::queue_windows`], when the test says
-//! ([`SimHandle::apply_windows`]), as an asynchronous player does.
+//! [`SimHandle::queue_commands`], in order when the test says
+//! ([`SimHandle::apply_queued`]), as an asynchronous player does. Each
+//! window is acknowledged with a `Window` event.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -17,6 +18,15 @@ use tape_core::ops::TrackId;
 use crate::{Command, Item, Player, PlayerEvent, PlayerEvents, PlayerState, Window};
 
 const DEFAULT_DURATION_MS: u64 = 1000;
+
+/// What the player is told.
+enum Op {
+    Window(Window),
+    Play,
+    Pause,
+    Seek(u64),
+    Stop,
+}
 
 struct State {
     events: PlayerEvents,
@@ -30,9 +40,9 @@ struct State {
     dropped: usize,
     /// The selected item has not been announced yet (not heard).
     unannounced: bool,
-    /// Windows wait for `apply_windows`.
+    /// What the player is told waits for `apply_queued`, in order.
     queueing: bool,
-    queued: Vec<Window>,
+    queued: Vec<Op>,
     /// The generation of the last window applied, put in the events.
     generation: u64,
     given: Vec<Item>,
@@ -98,16 +108,62 @@ impl State {
         }
     }
 
+    /// Does what the player is told now, or in its turn.
+    fn tell(&mut self, op: Op) {
+        if self.queueing {
+            self.queued.push(op);
+        } else {
+            self.run(op);
+        }
+    }
+
+    fn run(&mut self, op: Op) {
+        match op {
+            Op::Window(window) => self.apply(window),
+            Op::Play => {
+                if self.current.is_some() {
+                    self.state = PlayerState::Playing;
+                    if self.unannounced {
+                        self.announce();
+                    }
+                }
+            }
+            Op::Pause => {
+                if self.state == PlayerState::Playing {
+                    self.state = PlayerState::Paused;
+                }
+            }
+            Op::Seek(position_ms) => {
+                if let Some(index) = self.current {
+                    self.position_ms = position_ms.min(self.duration(index));
+                }
+            }
+            Op::Stop => {
+                self.items.clear();
+                self.current = None;
+                self.position_ms = 0;
+                self.unannounced = false;
+                self.state = PlayerState::Stopped;
+            }
+        }
+    }
+
     /// Applies a window, unless it is a refill of an item no longer
     /// playing.
     fn apply(&mut self, window: Window) {
         let playing = self.current.map(|index| self.items[index].id);
+        let seq = window.seq;
         if let Some(id) = window.if_playing
             && playing != Some(id)
         {
             self.dropped += 1;
+            self.send(PlayerEvent::Window {
+                seq,
+                applied: false,
+            });
             return;
         }
+        self.send(PlayerEvent::Window { seq, applied: true });
         let Window {
             items,
             current,
@@ -190,47 +246,23 @@ impl SimPlayer {
 
 impl Player for SimPlayer {
     fn set_window(&mut self, window: Window) {
-        let mut sim = self.lock();
-        if sim.queueing {
-            sim.queued.push(window);
-        } else {
-            sim.apply(window);
-        }
+        self.lock().tell(Op::Window(window));
     }
 
     fn play(&mut self) {
-        let mut sim = self.lock();
-        // A queueing player has the intent to play before it has a window.
-        if sim.current.is_some() || sim.queueing {
-            sim.state = PlayerState::Playing;
-        }
-        if sim.current.is_some() && sim.unannounced {
-            sim.announce();
-        }
+        self.lock().tell(Op::Play);
     }
 
     fn pause(&mut self) {
-        let mut sim = self.lock();
-        if sim.state == PlayerState::Playing {
-            sim.state = PlayerState::Paused;
-        }
+        self.lock().tell(Op::Pause);
     }
 
     fn seek(&mut self, position_ms: u64) {
-        let mut sim = self.lock();
-        if let Some(index) = sim.current {
-            sim.position_ms = position_ms.min(sim.duration(index));
-        }
+        self.lock().tell(Op::Seek(position_ms));
     }
 
     fn stop(&mut self) {
-        let mut sim = self.lock();
-        sim.items.clear();
-        sim.current = None;
-        sim.position_ms = 0;
-        sim.unannounced = false;
-        sim.queued.clear();
-        sim.state = PlayerState::Stopped;
+        self.lock().tell(Op::Stop);
     }
 
     fn position_ms(&self) -> u64 {
@@ -250,20 +282,19 @@ impl SimHandle {
         self.lock().advance(ms);
     }
 
-    /// From now on windows wait for [`SimHandle::apply_windows`].
-    pub fn queue_windows(&self, queueing: bool) {
+    /// From now on what the player is told waits for
+    /// [`SimHandle::apply_queued`], as for an asynchronous player.
+    pub fn queue_commands(&self, queueing: bool) {
         self.lock().queueing = queueing;
     }
 
-    /// Applies the windows that waited, in order, each with its own check.
-    pub fn apply_windows(&self) {
+    /// Does what waited (windows, play, pause, seek, stop), in the order
+    /// it was told; each window with its own check.
+    pub fn apply_queued(&self) {
         let mut sim = self.lock();
         let queued = std::mem::take(&mut sim.queued);
-        for window in queued {
-            sim.apply(window);
-        }
-        if sim.state == PlayerState::Playing && sim.unannounced {
-            sim.announce();
+        for op in queued {
+            sim.run(op);
         }
     }
 

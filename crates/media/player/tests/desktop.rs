@@ -18,6 +18,14 @@ fn item(n: u32, file: &str) -> Item {
         duration_ms: Some(1000),
     }
 }
+fn set_window(engine: &mut Engine, window: Window) {
+    let seq = window.seq;
+    engine.set_window(window);
+    assert!(
+        matches!(engine.pop_event(), Some(PlayerEvent::Window { seq: received, .. }) if received == seq)
+    );
+}
+
 fn drain(engine: &mut Engine) -> (Vec<f32>, Vec<PlayerEvent>, Vec<usize>) {
     let mut samples = Vec::new();
     let mut events = Vec::new();
@@ -49,12 +57,16 @@ fn formats_and_rates() {
         "sine.wav",
     ] {
         let mut engine = Engine::new(48_000, 2);
-        engine.set_window(Window {
-            generation: 1,
-            items: vec![item(1, file)],
-            current: 0,
-            if_playing: None,
-        });
+        set_window(
+            &mut engine,
+            Window {
+                seq: 1,
+                generation: 1,
+                items: vec![item(1, file)],
+                current: 0,
+                if_playing: None,
+            },
+        );
         let (samples, events, _) = drain(&mut engine);
         assert!(
             (45_600..50_400).contains(&(samples.len() / 2)),
@@ -106,12 +118,16 @@ fn continuous_window() {
         .collect::<Vec<_>>();
     let expected: Vec<_> = items.iter().map(|i| i.id).collect();
     let mut engine = Engine::new(48_000, 2);
-    engine.set_window(Window {
-        generation: 1,
-        items,
-        current: 0,
-        if_playing: None,
-    });
+    set_window(
+        &mut engine,
+        Window {
+            seq: 1,
+            generation: 1,
+            items,
+            current: 0,
+            if_playing: None,
+        },
+    );
     let (samples, events, boundaries) = drain(&mut engine);
     assert!((188_000..196_000).contains(&(samples.len() / 2)));
     let started: Vec<_> = events
@@ -143,29 +159,41 @@ fn window_replacement_and_seek() {
     let mut engine = Engine::new(48_000, 2);
     let a = item(1, "sine.flac");
     let b = item(2, "sine.mp3");
-    engine.set_window(Window {
-        generation: 1,
-        items: vec![a.clone()],
-        current: 0,
-        if_playing: None,
-    });
+    set_window(
+        &mut engine,
+        Window {
+            seq: 1,
+            generation: 1,
+            items: vec![a.clone()],
+            current: 0,
+            if_playing: None,
+        },
+    );
     engine.fill(&mut [0.0; 9600]);
     assert_eq!(engine.position_ms(), 100);
-    engine.set_window(Window {
-        generation: 1,
-        items: vec![b.clone(), a.clone(), item(4, "sine.flac")],
-        current: 1,
-        if_playing: None,
-    });
+    set_window(
+        &mut engine,
+        Window {
+            seq: 1,
+            generation: 1,
+            items: vec![b.clone(), a.clone(), item(4, "sine.flac")],
+            current: 1,
+            if_playing: None,
+        },
+    );
     assert_eq!(engine.position_ms(), 100);
     engine.fill(&mut [0.0; 960]);
     assert!(engine.pop_event().is_none());
-    engine.set_window(Window {
-        generation: 1,
-        items: vec![b],
-        current: 0,
-        if_playing: None,
-    });
+    set_window(
+        &mut engine,
+        Window {
+            seq: 1,
+            generation: 1,
+            items: vec![b],
+            current: 0,
+            if_playing: None,
+        },
+    );
     assert_eq!(engine.position_ms(), 0);
     engine.seek(500);
     assert_eq!(engine.position_ms(), 500);
@@ -176,23 +204,27 @@ fn window_replacement_and_seek() {
 fn failures_and_repeat() {
     let repeated = item(3, "sine.flac");
     let mut engine = Engine::new(48_000, 2);
-    engine.set_window(Window {
-        generation: 1,
-        items: vec![
-            item(1, "missing.flac"),
-            // Opus: symphonia has no decoder for it, whatever features the
-            // workspace turns on (Vorbis may decode).
-            item(2, "sine.opus"),
-            item(4, "sine.opus"),
-            repeated.clone(),
-            Item {
-                id: 5,
-                ..repeated.clone()
-            },
-        ],
-        current: 0,
-        if_playing: None,
-    });
+    set_window(
+        &mut engine,
+        Window {
+            seq: 1,
+            generation: 1,
+            items: vec![
+                item(1, "missing.flac"),
+                // Opus: symphonia has no decoder for it, whatever features the
+                // workspace turns on (Vorbis may decode).
+                item(2, "sine.opus"),
+                item(4, "sine.opus"),
+                repeated.clone(),
+                Item {
+                    id: 5,
+                    ..repeated.clone()
+                },
+            ],
+            current: 0,
+            if_playing: None,
+        },
+    );
     let (samples, events, _) = drain(&mut engine);
     assert!((95_000..97_000).contains(&(samples.len() / 2)));
     assert_eq!(
@@ -222,6 +254,7 @@ fn real_output() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut player = DesktopPlayer::new(tx).expect("default output device");
     player.set_window(Window {
+        seq: 1,
         generation: 1,
         items: vec![item(1, "sine.flac"), item(2, "sine.mp3")],
         current: 0,
@@ -249,27 +282,39 @@ fn occurrence_identity_and_conditional_refill() {
     let b = Item { id: 2, ..a.clone() };
     let c = item(3, "sine.wav");
     let mut engine = Engine::new(48_000, 2);
-    engine.set_window(Window {
-        generation: 1,
-        items: vec![a.clone(), b.clone()],
-        current: 0,
-        if_playing: None,
-    });
+    set_window(
+        &mut engine,
+        Window {
+            seq: 1,
+            generation: 1,
+            items: vec![a.clone(), b.clone()],
+            current: 0,
+            if_playing: None,
+        },
+    );
     engine.fill(&mut [0.0; 9600]);
     engine.pop_event();
-    engine.set_window(Window {
-        generation: 1,
-        items: vec![a.clone(), c.clone()],
-        current: 0,
-        if_playing: Some(1),
-    });
+    set_window(
+        &mut engine,
+        Window {
+            seq: 1,
+            generation: 1,
+            items: vec![a.clone(), c.clone()],
+            current: 0,
+            if_playing: Some(1),
+        },
+    );
     assert_eq!(engine.position_ms(), 100);
-    engine.set_window(Window {
-        generation: 1,
-        items: vec![b.clone()],
-        current: 0,
-        if_playing: None,
-    });
+    set_window(
+        &mut engine,
+        Window {
+            seq: 1,
+            generation: 1,
+            items: vec![b.clone()],
+            current: 0,
+            if_playing: None,
+        },
+    );
     assert_eq!(
         engine.position_ms(),
         0,
@@ -283,12 +328,16 @@ fn occurrence_identity_and_conditional_refill() {
             generation: 1
         })
     );
-    engine.set_window(Window {
-        generation: 1,
-        items: vec![a, c],
-        current: 0,
-        if_playing: Some(1),
-    });
+    set_window(
+        &mut engine,
+        Window {
+            seq: 1,
+            generation: 1,
+            items: vec![a, c],
+            current: 0,
+            if_playing: Some(1),
+        },
+    );
     assert_eq!(engine.position_ms(), 10, "stale refill must be dropped");
     let (_, events, _) = drain(&mut engine);
     assert_eq!(
@@ -308,12 +357,16 @@ fn occurrence_identity_and_conditional_refill() {
 #[test]
 fn events_use_the_latest_applied_generation() {
     let mut engine = Engine::new(48_000, 2);
-    engine.set_window(Window {
-        generation: 10,
-        items: vec![item(1, "sine.flac"), item(2, "missing.flac")],
-        current: 0,
-        if_playing: None,
-    });
+    set_window(
+        &mut engine,
+        Window {
+            seq: 1,
+            generation: 10,
+            items: vec![item(1, "sine.flac"), item(2, "missing.flac")],
+            current: 0,
+            if_playing: None,
+        },
+    );
     engine.fill(&mut [0.0; 960]);
     assert_eq!(
         engine.pop_event(),
@@ -322,22 +375,30 @@ fn events_use_the_latest_applied_generation() {
             generation: 10
         })
     );
-    engine.set_window(Window {
-        generation: 11,
-        items: vec![
-            item(1, "sine.flac"),
-            item(3, "missing.flac"),
-            item(4, "sine.wav"),
-        ],
-        current: 0,
-        if_playing: Some(1),
-    });
-    engine.set_window(Window {
-        generation: 12,
-        items: vec![],
-        current: 0,
-        if_playing: Some(999),
-    });
+    set_window(
+        &mut engine,
+        Window {
+            seq: 1,
+            generation: 11,
+            items: vec![
+                item(1, "sine.flac"),
+                item(3, "missing.flac"),
+                item(4, "sine.wav"),
+            ],
+            current: 0,
+            if_playing: Some(1),
+        },
+    );
+    set_window(
+        &mut engine,
+        Window {
+            seq: 1,
+            generation: 12,
+            items: vec![],
+            current: 0,
+            if_playing: Some(999),
+        },
+    );
     let (_, events, _) = drain(&mut engine);
     assert!(matches!(
         &events[0],
@@ -403,12 +464,16 @@ fn long_wav_streams_with_bounded_buffers_and_file_seeks() {
     let mut next = current.clone();
     next.id = 2;
     let mut engine = Engine::new(48_000, 2);
-    engine.set_window(Window {
-        generation: 1,
-        items: vec![current.clone(), next],
-        current: 0,
-        if_playing: None,
-    });
+    set_window(
+        &mut engine,
+        Window {
+            seq: 1,
+            generation: 1,
+            items: vec![current.clone(), next],
+            current: 0,
+            if_playing: None,
+        },
+    );
     let mut output = [0.0; 9600];
     let limit = 2 * 48_000 * 2;
     for _ in 0..1200 {
@@ -440,19 +505,27 @@ fn long_wav_streams_with_bounded_buffers_and_file_seeks() {
     }
     // The played entry becomes previous and releases its buffers.
     let other = item(3, "sine.flac");
-    engine.set_window(Window {
-        generation: 2,
-        items: vec![current.clone(), other],
-        current: 1,
-        if_playing: None,
-    });
+    set_window(
+        &mut engine,
+        Window {
+            seq: 1,
+            generation: 2,
+            items: vec![current.clone(), other],
+            current: 1,
+            if_playing: None,
+        },
+    );
     assert_eq!(engine.buffered_samples(), 0);
-    engine.set_window(Window {
-        generation: 3,
-        items: vec![current],
-        current: 0,
-        if_playing: None,
-    });
+    set_window(
+        &mut engine,
+        Window {
+            seq: 1,
+            generation: 3,
+            items: vec![current],
+            current: 0,
+            if_playing: None,
+        },
+    );
     assert_eq!(engine.position_ms(), 0);
     assert_eq!(engine.fill(&mut output), output.len());
     assert!((output[output.len() - 1] - 40.0 / 32768.0).abs() < 0.002);
@@ -501,12 +574,16 @@ fn wav_joins_are_sample_exact() {
         })
         .collect();
     let mut engine = Engine::new(48_000, 2);
-    engine.set_window(Window {
-        items,
-        current: 0,
-        if_playing: None,
-        generation: 1,
-    });
+    set_window(
+        &mut engine,
+        Window {
+            seq: 1,
+            items,
+            current: 0,
+            if_playing: None,
+            generation: 1,
+        },
+    );
     let (actual, events, boundaries) = drain(&mut engine);
     let expected: Vec<f32> = samples
         .iter()
@@ -540,12 +617,16 @@ fn resampled_wav_joins_have_exact_lengths_and_no_silent_gap() {
             });
         }
         let mut engine = Engine::new(48_000, 2);
-        engine.set_window(Window {
-            items,
-            current: 0,
-            if_playing: None,
-            generation: 1,
-        });
+        set_window(
+            &mut engine,
+            Window {
+                seq: 1,
+                items,
+                current: 0,
+                if_playing: None,
+                generation: 1,
+            },
+        );
         let (samples, _, boundaries) = drain(&mut engine);
         let expected =
             counts.map(|count| (count as f64 * 48_000.0 / f64::from(rate)).round() as usize);
@@ -573,15 +654,19 @@ fn wav_seek_starts_at_the_requested_sample() {
         .collect();
     write_wav(&path, 48_000, &samples);
     let mut engine = Engine::new(48_000, 2);
-    engine.set_window(Window {
-        items: vec![Item {
-            path,
-            ..item(1, "unused")
-        }],
-        current: 0,
-        if_playing: None,
-        generation: 1,
-    });
+    set_window(
+        &mut engine,
+        Window {
+            seq: 1,
+            items: vec![Item {
+                path,
+                ..item(1, "unused")
+            }],
+            current: 0,
+            if_playing: None,
+            generation: 1,
+        },
+    );
     for ms in (0..2000).step_by(7).chain((0..2000).rev().step_by(9)) {
         engine.seek(ms);
         assert_eq!(engine.position_ms(), ms);
@@ -593,4 +678,157 @@ fn wav_seek_starts_at_the_requested_sample() {
             "seek to {ms} ms"
         );
     }
+}
+
+#[test]
+fn explicit_window_is_acknowledged_before_its_audio_events() {
+    for file in ["sine.flac", "missing.flac"] {
+        let mut engine = Engine::new(48_000, 2);
+        engine.set_window(Window {
+            seq: 40,
+            generation: 11,
+            items: vec![item(1, file)],
+            current: 0,
+            if_playing: None,
+        });
+        engine.fill(&mut [0.0; 512]);
+        assert_eq!(
+            engine.pop_event(),
+            Some(PlayerEvent::Window {
+                seq: 40,
+                applied: true
+            })
+        );
+        let event = engine.pop_event();
+        if file == "sine.flac" {
+            assert_eq!(
+                event,
+                Some(PlayerEvent::Started {
+                    id: 1,
+                    generation: 11
+                })
+            );
+        } else {
+            assert!(matches!(
+                event,
+                Some(PlayerEvent::Failed {
+                    id: 1,
+                    generation: 11,
+                    ..
+                })
+            ));
+            assert_eq!(
+                engine.pop_event(),
+                Some(PlayerEvent::Ended {
+                    id: 1,
+                    generation: 11
+                })
+            );
+        }
+        assert!(engine.pop_event().is_none());
+    }
+}
+
+#[test]
+fn rejected_refill_is_acknowledged_without_changing_playback() {
+    let mut engine = Engine::new(48_000, 2);
+    engine.set_window(Window {
+        seq: 41,
+        generation: 11,
+        items: vec![item(1, "sine.wav"), item(2, "sine.flac")],
+        current: 0,
+        if_playing: None,
+    });
+    assert_eq!(
+        engine.pop_event(),
+        Some(PlayerEvent::Window {
+            seq: 41,
+            applied: true
+        })
+    );
+    assert_eq!(engine.fill(&mut vec![0.0; 96_000]), 96_000);
+    assert_eq!(
+        engine.pop_event(),
+        Some(PlayerEvent::Started {
+            id: 1,
+            generation: 11
+        })
+    );
+    assert_eq!(engine.fill(&mut [0.0; 960]), 960);
+    assert_eq!(
+        engine.pop_event(),
+        Some(PlayerEvent::Started {
+            id: 2,
+            generation: 11
+        })
+    );
+    let position = engine.position_ms();
+    let buffered = engine.buffered_samples();
+    engine.set_window(Window {
+        seq: 42,
+        generation: 99,
+        items: vec![item(1, "sine.wav"), item(3, "missing.flac")],
+        current: 0,
+        if_playing: Some(1),
+    });
+    assert_eq!(
+        engine.pop_event(),
+        Some(PlayerEvent::Window {
+            seq: 42,
+            applied: false
+        })
+    );
+    assert!(engine.pop_event().is_none());
+    assert_eq!(engine.position_ms(), position);
+    assert_eq!(engine.buffered_samples(), buffered);
+    let (_, events, _) = drain(&mut engine);
+    assert_eq!(
+        events,
+        [PlayerEvent::Ended {
+            id: 2,
+            generation: 11
+        }]
+    );
+}
+
+#[test]
+fn replacing_unheard_audio_keeps_each_window_acknowledgement() {
+    let mut engine = Engine::new(48_000, 2);
+    engine.set_window(Window {
+        seq: 51,
+        generation: 11,
+        items: vec![item(1, "missing.flac")],
+        current: 0,
+        if_playing: None,
+    });
+    engine.set_window(Window {
+        seq: 52,
+        generation: 12,
+        items: vec![item(2, "sine.flac")],
+        current: 0,
+        if_playing: None,
+    });
+    engine.fill(&mut [0.0; 512]);
+    assert_eq!(
+        engine.pop_event(),
+        Some(PlayerEvent::Window {
+            seq: 51,
+            applied: true
+        })
+    );
+    assert_eq!(
+        engine.pop_event(),
+        Some(PlayerEvent::Window {
+            seq: 52,
+            applied: true
+        })
+    );
+    assert_eq!(
+        engine.pop_event(),
+        Some(PlayerEvent::Started {
+            id: 2,
+            generation: 12
+        })
+    );
+    assert!(engine.pop_event().is_none());
 }

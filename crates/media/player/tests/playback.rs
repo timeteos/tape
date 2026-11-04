@@ -845,15 +845,19 @@ async fn repeating_one_track_does_not_grow_what_is_remembered() {
         .count();
     assert_eq!(started, 50);
     assert_eq!(rig.current().await, Some(t(1)));
-    assert!(rig.playback.known_len().await <= 16);
+    let (windows, entries) = rig.playback.retained().await;
+    assert!(
+        windows <= 3 && entries <= 12,
+        "{windows} windows, {entries} entries"
+    );
 }
 
 #[tokio::test]
 async fn refills_an_asynchronous_player_never_applied_do_not_lose_the_entries() {
     let rig = rig();
-    rig.sim.queue_windows(true);
+    rig.sim.queue_commands(true);
     rig.play_list(ts(1..=12), 0).await;
-    rig.sim.apply_windows();
+    rig.sim.apply_queued();
     rig.settle().await;
     assert_eq!(rig.sim.current(), Some(t(1)));
 
@@ -865,9 +869,9 @@ async fn refills_an_asynchronous_player_never_applied_do_not_lose_the_entries() 
     rig.advance(2000).await;
     assert_eq!(rig.sim.current(), Some(t(3)));
     // Now the waiting refills come: all are rejected.
-    rig.sim.apply_windows();
+    rig.sim.apply_queued();
     rig.settle().await;
-    rig.sim.apply_windows();
+    rig.sim.apply_queued();
     rig.settle().await;
     assert!(rig.sim.dropped_windows() >= 10);
 
@@ -882,7 +886,7 @@ async fn refills_an_asynchronous_player_never_applied_do_not_lose_the_entries() 
     assert_eq!(added, ts(21..=30));
     // And the player goes on into it.
     rig.advance(1000).await;
-    rig.sim.apply_windows();
+    rig.sim.apply_queued();
     rig.settle().await;
     assert_eq!(rig.current().await, Some(t(21)));
 }
@@ -950,4 +954,70 @@ async fn twenty_tracks_inserted_before_the_prepared_one_stay_ahead() {
         .await;
     assert_eq!(twos, 1);
     assert_eq!(added, ts(31..=50));
+}
+
+#[tokio::test]
+async fn twenty_laps_of_a_repeating_list_keep_the_memory_bounded() {
+    let rig = started(4).await;
+    rig.command(Command::SetRepeat(Repeat::All)).await;
+    for _ in 0..80 {
+        rig.advance(1000).await;
+    }
+    assert_eq!(rig.current().await, Some(t(1)));
+    let (windows, entries) = rig.playback.retained().await;
+    assert!(
+        windows <= 3 && entries <= 12,
+        "{windows} windows, {entries} entries"
+    );
+}
+
+#[tokio::test]
+async fn edits_while_paused_keep_the_memory_bounded() {
+    let rig = started(6).await;
+    rig.command(Command::Pause).await;
+    for n in 0..30 {
+        rig.command(Command::AddToQueue(vec![t(21 + n % 5)])).await;
+        rig.command(Command::ClearAdded).await;
+    }
+    let (windows, entries) = rig.playback.retained().await;
+    assert!(
+        windows <= 2 && entries <= 8,
+        "{windows} windows, {entries} entries"
+    );
+}
+
+#[tokio::test]
+async fn windows_in_flight_are_kept_until_the_player_applies_them() {
+    let rig = rig();
+    rig.sim.queue_commands(true);
+    rig.play_list(ts(1..=8), 0).await;
+    rig.sim.apply_queued();
+    rig.settle().await;
+    assert_eq!(rig.playback.retained().await.0, 1);
+
+    for n in 21..=25 {
+        rig.command(Command::AddToQueue(vec![t(n)])).await;
+    }
+    assert_eq!(rig.playback.retained().await.0, 6);
+
+    rig.sim.apply_queued();
+    rig.settle().await;
+    assert_eq!(rig.playback.retained().await.0, 1);
+}
+
+#[tokio::test]
+async fn commands_reach_a_queueing_player_in_order() {
+    let rig = rig();
+    rig.sim.queue_commands(true);
+    rig.play_list(ts(1..=4), 0).await;
+    rig.sim.apply_queued();
+    rig.settle().await;
+
+    // Next, then a seek: the seek is for the new track.
+    rig.command(Command::Next).await;
+    rig.command(Command::Seek(700)).await;
+    rig.sim.apply_queued();
+    rig.settle().await;
+    assert_eq!(rig.sim.current(), Some(t(2)));
+    assert_eq!(rig.sim.position_ms(), 700);
 }

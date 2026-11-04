@@ -79,6 +79,11 @@ pub enum PlayerEvent {
     /// The item `id` ended (or failed) and the window has nothing after it:
     /// the player stops, on it.
     Ended { id: u64, generation: u64 },
+    /// The player handled the window `seq`: `applied`, or (a refill whose
+    /// `if_playing` did not match) dropped. Sent before any `Started`,
+    /// `Failed` or `Ended` the window causes. It lets [`Playback`] forget
+    /// the windows the player no longer plays from.
+    Window { seq: u64, applied: bool },
     /// From the system's media controls (lock screen, media keys, headset),
     /// and the pauses the system imposes (audio focus lost is
     /// `Command(Pause)`). [`Playback`] treats it as the app's own.
@@ -140,6 +145,9 @@ pub struct Window {
     /// refill carries the number of the move it follows. The player puts
     /// the generation of the latest window it applied in its events.
     pub generation: u64,
+    /// Numbers the windows Playback sends, growing by one each. The player
+    /// acknowledges each with [`PlayerEvent::Window`].
+    pub seq: u64,
 }
 
 /// The platform's player. Plays a short list of local files (the window)

@@ -60,7 +60,10 @@ Ended until consumption reaches their boundaries. Events carry the generation
 of the latest applied window when emitted; dropped refills change nothing.
 Prepared items are retained by occurrence id.
 Conditional refills are checked against consumed boundaries while a short
-atomic gate prevents the callback from crossing another boundary. The
+atomic gate prevents the callback from crossing another boundary. Each handled
+window is acknowledged with its `seq` and whether it was applied. The worker
+sends this acknowledgement before any audio events caused by that window;
+a rejected refill is acknowledged without changing playback. The
 callback emits silence if the gate is held; it never waits. A window edit
 keeps queued audio of the current occurrence and discards replaced upcoming audio.
 Commands use a channel and never wait for decoding. Play, pause and stop

@@ -221,7 +221,7 @@ fn emit(events: &PlayerEvents, mut event: PlayerEvent, generation: u64) {
         | PlayerEvent::Ended {
             generation: value, ..
         } => *value = generation,
-        PlayerEvent::Command(_) => {}
+        PlayerEvent::Command(_) | PlayerEvent::Window { .. } => {}
     }
     let _ = events.send(event);
 }
@@ -346,6 +346,10 @@ fn run<S>(
                             .if_playing
                             .is_some_and(|id| engine.id_at(audible.0) != Some(id))
                         {
+                            let _ = events.send(PlayerEvent::Window {
+                                seq: window.seq,
+                                applied: false,
+                            });
                             shared.gate.store(0, Ordering::Release);
                             continue;
                         }
@@ -383,6 +387,12 @@ fn run<S>(
                             engine.set_window(window);
                             audible = engine.cursor();
                             flush = true;
+                        }
+                        // Engine acknowledges application before decoding can
+                        // produce any events for this window. Do not buffer it
+                        // with audio: acknowledgements describe commands handled.
+                        while let Some(event) = engine.pop_event() {
+                            let _ = events.send(event);
                         }
                         exhausted = false;
                     }
@@ -564,6 +574,7 @@ mod tests {
         });
         sender
             .send(Command::Window(Window {
+                seq: 1,
                 generation: 7,
                 items: vec![item(1)],
                 current: 0,
@@ -626,11 +637,19 @@ mod tests {
     fn restoring_a_queued_occurrence_reopens_its_decoder() {
         let mut engine = Engine::new(48_000, 2);
         engine.set_window(Window {
+            seq: 1,
             generation: 1,
             items: vec![item(1), item(2)],
             current: 0,
             if_playing: None,
         });
+        assert_eq!(
+            engine.pop_event(),
+            Some(PlayerEvent::Window {
+                seq: 1,
+                applied: true
+            })
+        );
         let mut track = vec![0.0; 96_000];
         assert_eq!(engine.fill(&mut track), track.len());
         engine.pop_event();
@@ -640,11 +659,19 @@ mod tests {
         // Replacing its upcoming items must resume after those queued frames.
         engine.restore((Some(0), 48_000 - 256, true));
         engine.set_window(Window {
+            seq: 1,
             generation: 2,
             items: vec![item(1), item(3)],
             current: 0,
             if_playing: Some(1),
         });
+        assert_eq!(
+            engine.pop_event(),
+            Some(PlayerEvent::Window {
+                seq: 1,
+                applied: true
+            })
+        );
         let mut block = [0.0; 512];
         assert!(engine.fill(&mut block) > 0);
         assert_eq!(engine.id(), Some(1));
@@ -677,6 +704,7 @@ mod tests {
         });
         sender
             .send(Command::Window(Window {
+                seq: 1,
                 generation: 1,
                 items: vec![item(1), item(2)],
                 current: 0,
@@ -684,12 +712,20 @@ mod tests {
             }))
             .unwrap();
         wait(|| consumer.slots() >= 512);
+        assert_eq!(
+            received.try_recv(),
+            Ok(PlayerEvent::Window {
+                seq: 1,
+                applied: true
+            })
+        );
         assert!(
             received.try_recv().is_err(),
             "buffering must not report Started"
         );
         sender
             .send(Command::Window(Window {
+                seq: 2,
                 generation: 2,
                 items: vec![item(1), item(2)],
                 current: 0,
@@ -698,6 +734,13 @@ mod tests {
             .unwrap();
         sender.send(Command::Play).unwrap();
         wait(|| shared.playing.load(Ordering::Acquire));
+        assert_eq!(
+            received.try_recv(),
+            Ok(PlayerEvent::Window {
+                seq: 2,
+                applied: true
+            })
+        );
         let mut out = [0.0f32; 512];
         render(&mut out, &mut consumer, &shared);
         wait(|| {
@@ -720,6 +763,7 @@ mod tests {
         });
         sender
             .send(Command::Window(Window {
+                seq: 3,
                 generation: 3,
                 items: vec![item(1), item(3)],
                 current: 0,
@@ -732,6 +776,15 @@ mod tests {
                     id: 2,
                     generation: 2,
                 }
+            })
+        });
+        wait(|| {
+            received.try_recv().is_ok_and(|event| {
+                event
+                    == PlayerEvent::Window {
+                        seq: 3,
+                        applied: false,
+                    }
             })
         });
         let mut ended = false;

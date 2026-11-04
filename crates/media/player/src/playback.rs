@@ -81,13 +81,13 @@ struct Core {
     next_id: u64,
     /// The entry we believe the player plays.
     playing: Option<u64>,
-    /// The windows sent in this generation, oldest first (those the player
-    /// dropped included: it may have gone on into them, and an entry the
-    /// user has since removed from the tracklist can still be reported).
-    /// Those that do not hold the entry the player last reported are
-    /// forgotten: the player only moves forward, within a window it has.
-    /// None is forgotten on a count, so none the player may report is lost.
-    windows: VecDeque<Vec<Entry>>,
+    /// The windows the player may report entries of, by `seq`, oldest
+    /// first: the latest one it acknowledged as applied, and those sent
+    /// after it that it has not acknowledged yet (in flight). An entry the
+    /// user has since removed from the tracklist can still be reported.
+    windows: VecDeque<(u64, Vec<Entry>)>,
+    /// The number of the last window sent.
+    seq: u64,
     /// The number of the last explicit move. Events of an older one are
     /// from before it.
     generation: u64,
@@ -101,15 +101,19 @@ impl Core {
         self.windows
             .iter()
             .rev()
-            .find_map(|window| window.iter().find(|entry| entry.id == id))
+            .find_map(|(_, window)| window.iter().find(|entry| entry.id == id))
             .cloned()
     }
 
-    /// The player is on `id`: the windows without it are older than the one
-    /// it plays from.
-    fn prune(&mut self, id: u64) {
-        self.windows
-            .retain(|window| window.iter().any(|entry| entry.id == id));
+    /// The player handled the window `seq`. If it applied it, the older
+    /// ones are not played from any more; if it dropped it, nobody plays
+    /// from it.
+    fn acknowledge(&mut self, seq: u64, applied: bool) {
+        if applied {
+            self.windows.retain(|(other, _)| *other >= seq);
+        } else {
+            self.windows.retain(|(other, _)| *other != seq);
+        }
     }
 
     /// How many consecutive failures mean that nothing plays.
@@ -152,6 +156,7 @@ impl Playback {
                 next_id: 1,
                 playing: None,
                 windows: VecDeque::new(),
+                seq: 0,
                 generation: 0,
                 fails: 0,
             }),
@@ -191,16 +196,13 @@ impl Playback {
         self.inner.core.lock().await.player.position_ms()
     }
 
-    /// How many entry ids are remembered (tests: it stays small).
+    /// How many windows are retained, and how many entries in them
+    /// (tests: it stays small).
     #[doc(hidden)]
-    pub async fn known_len(&self) -> usize {
+    pub async fn retained(&self) -> (usize, usize) {
         let core = self.inner.core.lock().await;
-        core.windows
-            .iter()
-            .flatten()
-            .map(|entry| entry.id)
-            .collect::<HashSet<_>>()
-            .len()
+        let entries = core.windows.iter().map(|(_, window)| window.len()).sum();
+        (core.windows.len(), entries)
     }
 }
 
@@ -273,6 +275,10 @@ impl Inner {
                 self.on_ended(core, id).await;
                 false
             }
+            PlayerEvent::Window { seq, applied } => {
+                core.acknowledge(seq, applied);
+                false
+            }
             // From before an explicit move.
             PlayerEvent::Started { .. }
             | PlayerEvent::Failed { .. }
@@ -291,14 +297,12 @@ impl Inner {
         core.fails = 0;
         if core.playing == Some(id) {
             // The explicit move's own start: the tracklist is there already.
-            core.prune(id);
             if core.tracklist.current() == Some(entry.occurrence) {
                 self.emit(PlaybackEvent::Started(entry.occurrence.track));
             }
             return false;
         }
         Self::follow_to(core, &entry);
-        core.prune(id);
         self.emit(PlaybackEvent::Started(entry.occurrence.track));
         true
     }
@@ -316,7 +320,6 @@ impl Inner {
         if moved {
             Self::follow_to(core, &entry);
         }
-        core.prune(id);
         if core.fails >= core.budget() {
             // Nothing plays: do not go round again.
             Self::stop_player(core);
@@ -333,7 +336,6 @@ impl Inner {
         if core.playing != Some(id) {
             Self::follow_to(core, &entry);
         }
-        core.prune(id);
         if core.fails >= core.budget() {
             core.status = PlayerState::Stopped;
             return;
@@ -465,6 +467,7 @@ impl Inner {
                     .windows
                     .iter()
                     .rev()
+                    .map(|(_, window)| window)
                     .find(|window| window.iter().any(|entry| Some(entry.id) == core.playing))
             {
                 let at = window
@@ -509,14 +512,10 @@ impl Inner {
                 core.windows.clear();
                 core.playing = Some(current_id);
             }
-            let same_as_last = core
-                .windows
-                .back()
-                .is_some_and(|last| last.iter().map(|e| e.id).eq(entries.iter().map(|e| e.id)));
-            if !same_as_last {
-                core.windows.push_back(entries);
-            }
+            core.seq += 1;
+            core.windows.push_back((core.seq, entries));
             core.player.set_window(Window {
+                seq: core.seq,
                 items,
                 current: index,
                 if_playing: refill.then_some(current_id),
