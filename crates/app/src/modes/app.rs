@@ -162,7 +162,9 @@ impl AppState {
     pub(crate) fn publish_devices(&self, devices: Vec<DeviceViewModel>) {
         self.library_info.update(|info| {
             // Keep what is known of syncing with each.
-            let mut known: HashMap<String, DeviceSyncViewModel> = info
+            // By peer: a device paired twice concurrently has two rows,
+            // one status.
+            let known: HashMap<String, DeviceSyncViewModel> = info
                 .devices
                 .drain(..)
                 .map(|device| (device.peer, device.sync))
@@ -170,7 +172,7 @@ impl AppState {
             info.devices = devices
                 .into_iter()
                 .map(|mut device| {
-                    device.sync = known.remove(&device.peer).unwrap_or_default();
+                    device.sync = known.get(&device.peer).cloned().unwrap_or_default();
                     device
                 })
                 .collect();
@@ -178,10 +180,10 @@ impl AppState {
     }
 
     /// Where syncing stands with each device, by peer id.
-    pub(crate) fn publish_sync(&self, mut sync: HashMap<String, DeviceSyncViewModel>) {
+    pub(crate) fn publish_sync(&self, sync: HashMap<String, DeviceSyncViewModel>) {
         self.library_info.update(|info| {
             for device in &mut info.devices {
-                if let Some(status) = sync.remove(&device.peer) {
+                if let Some(status) = sync.get(&device.peer).cloned() {
                     device.sync = status;
                 }
             }

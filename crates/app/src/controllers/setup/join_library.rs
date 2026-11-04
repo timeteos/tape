@@ -36,12 +36,13 @@ pub(crate) async fn join_at(
         .map_err(|error| AppError::new(error.to_string()))?;
     network.peers.trust_inviter(joined.inviter, joined.address);
 
-    let db_path = app.inner.config_store.library_db_path(&joined.library.id);
-    // A copy kept from a previous membership (this device was removed, or
-    // reset) is replaced: what it wrote since was refused by the members,
-    // and it wrote under a device id that is over (docs/operations.md,
-    // RemoveDevice).
-    remove_library_files(&db_path)?;
+    // A new folder for this membership: a copy kept from a previous one
+    // (this device was removed, or reset) stays the library's record until
+    // the new one is ready, then goes (docs/operations.md, RemoveDevice).
+    let db_path = app
+        .inner
+        .config_store
+        .library_db_path(&joined.library.id, joined.device)?;
     let info = app
         .inner
         .config_store
@@ -70,31 +71,12 @@ pub(crate) async fn join_at(
         .add_device(joined.library.inviter, joined.inviter, joined.inviter_name)
         .await
         .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
+    app.inner
+        .config_store
+        .forget_other_copies(&library.info.library_id, library.info.id)
+        .await?;
     if let Err(error) = app.enter_app_async(library).await {
         app.show_error(error.message);
-    }
-    Ok(())
-}
-
-/// Delete a library's database and its journal files, if there are any.
-fn remove_library_files(db_path: &std::path::Path) -> Result<(), AppError> {
-    let Some(name) = db_path.file_name() else {
-        return Ok(());
-    };
-    for suffix in ["", "-wal", "-shm"] {
-        let mut file = name.to_os_string();
-        file.push(suffix);
-        let path = db_path.with_file_name(file);
-        match std::fs::remove_file(&path) {
-            Ok(()) => eprintln!("[tape-app] replaced the previous copy {}", path.display()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(AppError::new(format!(
-                    "cannot replace the previous copy of the library {}: {error}",
-                    path.display()
-                )));
-            }
-        }
     }
     Ok(())
 }

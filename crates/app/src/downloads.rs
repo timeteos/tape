@@ -261,8 +261,21 @@ pub(crate) fn start_downloads(
             library: state.library.clone(),
             peers: Arc::clone(&peers),
         }));
-        desk.start_server(&*lan);
-        lan.serve_tickets(Some(desk));
+        let server = crate::sync::AbortOnDrop(desk.start_server(&*lan));
+        let tickets: Arc<dyn tape_network::files::Tickets> = desk;
+        lan.serve_tickets(Some(Arc::clone(&tickets)));
+        // When the session ends, this device stops serving the library: the
+        // desk and its library are released (the next session serves its
+        // own).
+        let serving = StopServing {
+            lan: Arc::clone(&lan),
+            tickets,
+            _server: server,
+        };
+        state.spawn_session_task(runtime, async move {
+            let _serving = serving;
+            std::future::pending::<()>().await
+        });
         let (events, events_rx) = tokio::sync::mpsc::unbounded_channel();
         let downloader: Arc<dyn Downloader> = tape_downloader::platform(events);
         Downloads::start(
@@ -295,6 +308,18 @@ pub(crate) fn start_downloads(
             }
         }
     });
+}
+
+struct StopServing {
+    lan: Arc<tape_network::lan::LanNetwork>,
+    tickets: Arc<dyn tape_network::files::Tickets>,
+    _server: crate::sync::AbortOnDrop,
+}
+
+impl Drop for StopServing {
+    fn drop(&mut self) {
+        self.lan.withdraw_tickets(&self.tickets);
+    }
 }
 
 /// Show the files that arrived: as they come, without refreshing for every

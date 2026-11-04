@@ -427,6 +427,36 @@ async fn pairing_a_member_again_ends_its_previous_membership() {
 }
 
 #[tokio::test]
+async fn pairing_a_device_listed_twice_ends_both_memberships_without_a_new_secret() {
+    // Two members paired the tablet concurrently: two rows for one key.
+    let laptop = memory_catalog(LAPTOP).await;
+    let phone = memory_catalog(PHONE).await;
+    let (a, b, c) = (
+        ops::DeviceId(0x31),
+        ops::DeviceId(0x32),
+        ops::DeviceId(0x33),
+    );
+    laptop.add_device(a, device_key(3), "Tablet").await.unwrap();
+    phone.add_device(b, device_key(3), "Tablet").await.unwrap();
+    sync(&laptop, &phone).await;
+    sync(&phone, &laptop).await;
+    assert_eq!(laptop.devices().await.unwrap().len(), 2);
+    laptop
+        .set_discovery_secret(ops::DiscoverySecret([7; 32]))
+        .await
+        .unwrap();
+
+    laptop.add_device(c, device_key(3), "Tablet").await.unwrap();
+    let devices = laptop.devices().await.unwrap();
+    assert_eq!(devices.iter().map(|d| d.id).collect::<Vec<_>>(), vec![c]);
+    // The key stays a member: the secret is not replaced.
+    assert_eq!(
+        laptop.discovery_secret().await.unwrap(),
+        Some(ops::DiscoverySecret([7; 32]))
+    );
+}
+
+#[tokio::test]
 async fn the_files_of_an_album_a_tag_or_the_library_are_listed_once_each() {
     use tape_catalog::{FileRole, NeededFile};
 

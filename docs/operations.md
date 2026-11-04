@@ -311,8 +311,9 @@ Applying it:
 - Ignored if that device id was removed.
 - A key may have several rows: a device removed and paired again has its
   old id in `removed_devices` and a new one in `devices`. The member that
-  pairs a device whose key already has a row writes `RemoveDevice` for the
-  old id in the same batch, so that one key has one member row, except
+  pairs a device whose key already has rows writes `RemoveDevice` for each
+  old id in the same batch (without a new discovery secret, see
+  `RemoveDevice`), so that one key has one member row, except
   after two concurrent pairings of the same device, which both stay (the
   same device listed twice; removing one leaves the other).
 
@@ -338,16 +339,23 @@ again (see `AddDevice`).
   `RenameDevice` for that id changes nothing. It removes a membership, not
   a key: the device may be paired again, and becomes a member under a new
   device id.
-- It takes effect as it propagates: a member that has not received it yet
-  still syncs with the removed device. The removed device keeps its copy of
-  the library; it can no longer sync it. Paired again, it replaces that
-  copy with the library as the members have it: what it wrote after being
-  refused never reached anyone and is lost.
-- Operations the removed device wrote before anyone refused it are applied
-  like any other.
+- It takes effect as it propagates: it stops direct syncing with the
+  removed key, member by member, as each learns it. A member that has not
+  received it yet still syncs with the removed device. The removed device
+  keeps its copy of the library; it can no longer sync it with those that
+  know.
+- Removal does not filter operations: every operation of the removed
+  device id is applied like any other wherever it arrives, also when a
+  member that still synced with the device relays it later. Paired again,
+  the device replaces its copy with the library as a member has it, and
+  later receives what other members relay, its own old operations
+  included (under its old id: nothing collides). Only what it wrote that
+  never left its old copy is lost.
 - The member that removes a device writes a `SetDiscoverySecret` with a new
   secret right after it, so that the removed device no longer recognizes
-  the members' announcements.
+  the members' announcements. Not when it pairs the same device again
+  (`AddDevice`): the old id goes, but the key stays a member, and there is
+  nobody to hide from.
 
 ### `SetDiscoverySecret`: the library's discovery secret changed
 

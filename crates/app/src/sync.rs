@@ -255,7 +255,7 @@ impl Peers for AppPeers {
 
 /// Aborts a task when dropped, so that the replication server stops with
 /// the session that started it.
-struct AbortOnDrop(JoinHandle<()>);
+pub(crate) struct AbortOnDrop(pub(crate) JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -552,6 +552,34 @@ mod tests {
         let stored = runtime.block_on(store.peer_addresses()).unwrap();
         let restarted = AppPeers::new(own, stored, store, runtime.handle());
         assert_eq!(restarted.addresses(&peer), expected);
+    }
+
+    #[test]
+    fn a_device_listed_twice_is_trusted_until_its_last_row_goes() {
+        // Two concurrent pairings of the tablet (docs/operations.md,
+        // AddDevice): two rows, one key.
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = runtime
+            .block_on(ConfigStore::open(dir.path().join("device.db")))
+            .unwrap();
+        let own = Identity::generate().unwrap().key();
+        let tablet = Identity::generate().unwrap().key();
+        let peers = AppPeers::new(own, HashMap::new(), store, runtime.handle());
+        let row = |id: u64| Device {
+            id: DeviceId(id),
+            key: tablet,
+            name: "Tablet".to_owned(),
+        };
+        let peer = peer_id_of(&tablet);
+        peers.set_members(&[row(1), row(2)]);
+        assert_eq!(peers.trusted_key(&peer), Some(tablet));
+        assert_eq!(peers.sync_targets(), vec![peer.clone()]);
+        peers.set_members(&[row(2)]);
+        assert!(peers.is_member(&peer));
+        peers.set_members(&[]);
+        assert_eq!(peers.trusted_key(&peer), None);
+        assert!(!peers.is_member(&peer));
     }
 
     #[test]

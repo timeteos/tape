@@ -579,6 +579,20 @@ fn a_removed_device_paired_again_syncs_under_a_new_device_id() {
         .unwrap();
     assert!(laptop_members.iter().any(|device| device.id == new_id));
     assert!(laptop_members.iter().all(|device| device.id != old_id));
+    // One record of the library on the phone, in a folder of its own; the
+    // previous copy is gone.
+    let records = phone
+        .inner
+        .runtime
+        .block_on(phone.inner.config_store.libraries())
+        .unwrap();
+    assert_eq!(records.len(), 1);
+    let old_folder = phone
+        .inner
+        .config_store
+        .library_db_path(&records[0].library_id, old_id)
+        .unwrap();
+    assert!(!old_folder.parent().unwrap().exists());
 
     // Edits flow both ways again.
     phone_view

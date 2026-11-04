@@ -223,13 +223,30 @@ impl TapeApp {
             library_info.name,
             library_info.db_path.display()
         );
-        let library = runtime
-            .block_on(config_store.load_db(
-                library_info,
-                config.device_name.clone(),
-                services.library_storage.clone(),
-            ))
-            .map_err(|error| AppError::new(format!("failed to open active library: {error}")))?;
+        let opened = runtime.block_on(config_store.load_db(
+            library_info,
+            config.device_name.clone(),
+            services.library_storage.clone(),
+        ));
+        let library = match opened {
+            Ok(library) => library,
+            Err(error) => {
+                // A library that cannot be opened (an interrupted pairing, a
+                // damaged file) must not keep the app from starting: create
+                // or join one again.
+                eprintln!("[tape-app] cannot open the active library ({error}); entering setup");
+                let setup =
+                    SetupState::new(config.device_name.clone(), network.identity.peer_id().0);
+                return Ok(Self::with_state(
+                    config,
+                    network,
+                    services,
+                    config_store,
+                    runtime,
+                    TapeState::Setup(setup),
+                ));
+            }
+        };
 
         // Entering a library at startup goes through exactly the same path as
         // entering one later (after creating a library).

@@ -516,6 +516,43 @@ fn a_removed_device_paired_again_is_a_member_under_a_new_id() {
 }
 
 #[test]
+fn operations_of_a_removed_device_relayed_later_are_applied() {
+    // docs/operations.md, RemoveDevice: removal stops syncing with the key,
+    // it does not filter operations. The laptop removes the tablet; the
+    // phone, which had not heard of it, still syncs with the tablet and
+    // relays its tag.
+    let mut laptop = Replica::new(LAPTOP);
+    let mut phone = Replica::new(PHONE);
+    let mut tablet = Replica::new(TABLET);
+    add_device(&mut laptop, 1_000, TABLET, key(9), "Tablet");
+    sync(&laptop, &mut phone);
+    sync(&laptop, &mut tablet);
+    write(
+        &mut laptop,
+        2_000,
+        OperationKind::RemoveDevice { device: TABLET },
+    );
+    write(
+        &mut tablet,
+        2_001,
+        OperationKind::RegisterTag {
+            name: "written after".into(),
+        },
+    );
+    sync(&tablet, &mut phone);
+    sync_both(&mut phone, &mut laptop);
+    let names: Vec<String> = laptop
+        .snapshot()
+        .tags
+        .values()
+        .map(|tag| tag.name.clone())
+        .collect();
+    assert_eq!(names, vec!["written after".to_owned()]);
+    assert!(laptop.snapshot().devices.is_empty());
+    assert_eq!(phone.snapshot(), laptop.snapshot());
+}
+
+#[test]
 fn removing_an_old_membership_concurrently_with_a_new_one_keeps_the_new_one() {
     // The phone pairs the tablet again (new id) while the laptop, unaware,
     // removes the tablet's old id.

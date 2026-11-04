@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
+
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tape_core::ops::DeviceId;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -132,15 +134,57 @@ impl ConfigStore {
         Library::open(input, device_name, storage, self.files.clone()).await
     }
 
-    /// Where a library's database lives: one folder per library id, so
-    /// that joining a library this device had a copy of replaces that copy
-    /// and nothing else.
-    pub(crate) fn library_db_path(&self, library_id: &str) -> PathBuf {
-        let relative = Path::new("libraries").join(library_id).join("catalog.db");
-        match self.db_path.parent() {
+    /// Where a library's database lives: one folder per membership,
+    /// `libraries/<library id>/<device id>/`. Joining a library this device
+    /// had a copy of writes a new folder; the old one is dropped only once
+    /// the new one is the library's record ([`ConfigStore::forget_other_copies`]).
+    ///
+    /// The library id comes from another device (pairing): it must be a
+    /// UUID written the canonical way, so that it cannot name a path
+    /// anywhere else.
+    pub(crate) fn library_db_path(&self, library_id: &str, device: DeviceId) -> AppResult<PathBuf> {
+        let canonical = uuid::Uuid::parse_str(library_id)
+            .ok()
+            .map(|id| id.to_string())
+            .filter(|id| id == library_id)
+            .ok_or_else(|| AppError::new(format!("not a library id: {library_id:?}")))?;
+        let relative = Path::new("libraries")
+            .join(canonical)
+            .join(device.to_string())
+            .join("catalog.db");
+        Ok(match self.db_path.parent() {
             Some(parent) => parent.join(relative),
             None => relative,
+        })
+    }
+
+    /// Forget the other records of `library_id` than `keep` (copies from a
+    /// previous membership), and delete their folders as far as possible:
+    /// a file still open elsewhere may stay behind, harmlessly.
+    pub(crate) async fn forget_other_copies(&self, library_id: &str, keep: u64) -> AppResult<()> {
+        let others: Vec<LibraryInfo> = self
+            .libraries()
+            .await?
+            .into_iter()
+            .filter(|library| library.library_id == library_id && library.id != keep)
+            .collect();
+        for library in others {
+            self.connection
+                .execute("DELETE FROM libraries WHERE id = ?1", [library.id as i64])
+                .await?;
+            if let Some(folder) = library.db_path.parent() {
+                match std::fs::remove_dir_all(folder) {
+                    Ok(()) => {
+                        eprintln!("[tape-app] replaced the previous copy {}", folder.display())
+                    }
+                    Err(error) => eprintln!(
+                        "[tape-app] could not delete the previous copy {}: {error}",
+                        folder.display()
+                    ),
+                }
+            }
         }
+        Ok(())
     }
 
     pub async fn create(&self, input: CreateLibraryInput) -> AppResult<LibraryInfo> {
@@ -193,15 +237,17 @@ impl ConfigStore {
     // User settings and app-state persistence belong here too.
 
     /// This device's key pair, used in every library it opens: its public
-    /// key is the device's identity on the network, and its hash the device
-    /// id of its operations.
+    /// key is the device's identity on the network.
     ///
     /// Generated the first time. The store also keeps a fingerprint of
     /// `machine_id` (an identifier the operating system gives this
     /// machine): when the data directory turns up on another machine
     /// (copied, or restored there by a phone backup), the fingerprint no
     /// longer matches and a new key is generated, so two machines never
-    /// share an identity (docs/operations.md, "Device id").
+    /// share an identity. The libraries are forgotten too: their copies
+    /// carry the other machine's device ids, under which this one must
+    /// never write. It is a member of nothing until it is paired again
+    /// (docs/operations.md, "Device id").
     pub(crate) async fn device_identity(&self, machine_id: &str) -> AppResult<Identity> {
         let fingerprint = machine_fingerprint(machine_id);
         let stored = self
@@ -219,10 +265,17 @@ impl ConfigStore {
         if let Some(previous) = stored {
             eprintln!(
                 "[tape-app] this data directory was used on another machine as device {}; \
-                 this machine becomes device {}",
+                 this machine becomes device {} and joins its libraries again",
                 previous.peer_id(),
                 identity.peer_id()
             );
+            self.connection.execute("DELETE FROM libraries", ()).await?;
+            self.connection
+                .execute(
+                    "DELETE FROM config_store_meta WHERE key = 'active_library_id'",
+                    (),
+                )
+                .await?;
         }
         self.set_meta("device_key", &hex_encode(identity.pkcs8()))
             .await?;
@@ -496,6 +549,99 @@ fn system_time_from_ms(timestamp_ms: i64) -> AppResult<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::{ConfigStore, CreateLibraryInput, PeerId, SocketAddr};
+    use tape_core::ops::DeviceId;
+
+    async fn library(store: &ConfigStore, id: &str, device: u64) -> super::LibraryInfo {
+        store
+            .create(CreateLibraryInput {
+                name: "Music".to_owned(),
+                db_path: Some(store.library_db_path(id, DeviceId(device)).unwrap()),
+                files_path: None,
+                library_id: Some(id.to_owned()),
+            })
+            .await
+            .unwrap()
+    }
+
+    const ID: &str = "0b5b9d1e-6f2c-4a57-9a1e-3c7b2d8f4e10";
+
+    #[tokio::test]
+    async fn a_data_directory_copied_to_another_machine_is_a_member_of_nothing() {
+        // docs/operations.md, "Device id": its libraries carry the other
+        // machine's device ids, which this one must never write under.
+        let tempdir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::open(tempdir.path().join("device.db"))
+            .await
+            .unwrap();
+        let first = store.device_identity("machine A").await.unwrap();
+        library(&store, ID, 1).await;
+        // Same machine: same key, same libraries.
+        assert_eq!(
+            store.device_identity("machine A").await.unwrap().key(),
+            first.key()
+        );
+        assert!(store.active_library().await.unwrap().is_some());
+        // Another machine: a new key, and no library to open.
+        let second = store.device_identity("machine B").await.unwrap();
+        assert_ne!(second.key(), first.key());
+        assert!(store.libraries().await.unwrap().is_empty());
+        assert!(store.active_library().await.unwrap().is_none());
+    }
+
+    #[test]
+    fn a_library_id_from_another_device_cannot_name_another_path() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let tempdir = tempfile::tempdir().unwrap();
+        let store = runtime
+            .block_on(ConfigStore::open(tempdir.path().join("device.db")))
+            .unwrap();
+        let path = store.library_db_path(ID, DeviceId(0xab)).unwrap();
+        assert_eq!(
+            path,
+            tempdir
+                .path()
+                .join("libraries")
+                .join(ID)
+                .join("00000000000000ab")
+                .join("catalog.db")
+        );
+        for hostile in [
+            "/etc",
+            "../../x",
+            "",
+            "lib",
+            &ID.to_uppercase(),
+            &format!("{ID}/.."),
+        ] {
+            assert!(
+                store.library_db_path(hostile, DeviceId(1)).is_err(),
+                "{hostile:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn joining_again_keeps_one_record_and_drops_the_old_copy() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::open(tempdir.path().join("device.db"))
+            .await
+            .unwrap();
+        let old = library(&store, ID, 1).await;
+        let old_folder = old.db_path.parent().unwrap().to_owned();
+        std::fs::create_dir_all(&old_folder).unwrap();
+        std::fs::write(&old.db_path, b"old copy").unwrap();
+        let new = library(&store, ID, 2).await;
+        // Both records exist until the new copy is ready.
+        assert_eq!(store.libraries().await.unwrap().len(), 2);
+        store.forget_other_copies(ID, new.id).await.unwrap();
+        let libraries = store.libraries().await.unwrap();
+        assert_eq!(
+            libraries.iter().map(|l| l.id).collect::<Vec<_>>(),
+            vec![new.id]
+        );
+        assert_eq!(store.active_library().await.unwrap().unwrap().id, new.id);
+        assert!(!old_folder.exists());
+    }
 
     #[tokio::test]
     async fn open_creates_parent_directory_and_database_file() {

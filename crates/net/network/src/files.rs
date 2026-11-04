@@ -48,6 +48,22 @@ impl LanNetwork {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = tickets;
     }
+
+    /// Stop sending files for `tickets`, if they are still the ones served
+    /// (a newer session may have replaced them already).
+    pub fn withdraw_tickets(&self, tickets: &Arc<dyn Tickets>) {
+        let mut served = self
+            .inner()
+            .tickets
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if served
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, tickets))
+        {
+            *served = None;
+        }
+    }
 }
 
 /// The URL path of a file under a ticket: `/t/<token>/<64 hex digits>`.
