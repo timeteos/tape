@@ -240,9 +240,7 @@ fn track_order_by(sort: &[TrackSortOrder]) -> String {
             TrackSort::AlbumReleaseDate => {
                 fields.push(format!("COALESCE(albums.year, tracks.year) {direction}"))
             }
-            TrackSort::Artist => fields.push(format!(
-                "lower(trim(tracks.artist)) COLLATE NOCASE {direction}"
-            )),
+            TrackSort::Artist => fields.push(format!("tracks.artist_sort {direction}")),
             TrackSort::Duration => fields.push(format!("tracks.duration_seconds {direction}")),
             TrackSort::TrackNumber => {
                 fields.push(format!("tracks.disc_number {direction}"));
@@ -264,7 +262,7 @@ fn album_order_by(sort: &[AlbumSort]) -> String {
     let mut fields = Vec::new();
     for sort in sort {
         match sort {
-            AlbumSort::Artist => fields.push("lower(trim(albums.artist)) COLLATE NOCASE ASC"),
+            AlbumSort::Artist => fields.push("albums.artist_sort ASC"),
             AlbumSort::Year => fields.push("albums.year ASC"),
             AlbumSort::Title => fields.push("albums.title COLLATE NOCASE ASC"),
             AlbumSort::RecentlyAdded => fields.push("albums.created_at_ms DESC"),
@@ -272,7 +270,7 @@ fn album_order_by(sort: &[AlbumSort]) -> String {
     }
 
     if fields.is_empty() {
-        fields.push("lower(trim(albums.artist)) COLLATE NOCASE ASC");
+        fields.push("albums.artist_sort ASC");
         fields.push("albums.year ASC");
         fields.push("albums.title COLLATE NOCASE ASC");
     }

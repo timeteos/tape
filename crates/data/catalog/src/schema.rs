@@ -76,6 +76,9 @@ CREATE TABLE tracks (
     listen_count INTEGER NOT NULL DEFAULT 0,
     listening_seconds INTEGER NOT NULL DEFAULT 0,
     created_at_ms INTEGER NOT NULL,
+    -- How the artist and album artist sort (trimmed, Unicode lower case).
+    artist_sort TEXT NOT NULL,
+    album_artist_sort TEXT,
     artist_id TEXT GENERATED ALWAYS AS ('artist:' || artist) VIRTUAL,
     album_id TEXT GENERATED ALWAYS AS (
         CASE WHEN album IS NULL THEN NULL
@@ -131,6 +134,7 @@ SELECT grouped.album_id AS id,
        grouped.album AS title,
        'artist:' || COALESCE(grouped.album_artist, grouped.artist) AS artist_id,
        COALESCE(grouped.album_artist, grouped.artist) AS artist,
+       COALESCE(grouped.album_artist_sort, grouped.artist_sort) AS artist_sort,
        MIN(grouped.year) AS year,
        (SELECT covered.cover_blob_id FROM tracks covered
         WHERE covered.album_id = grouped.album_id AND covered.cover_blob_id IS NOT NULL
@@ -143,10 +147,10 @@ GROUP BY grouped.album_id;
 
 -- Everyone named as a track's artist or album artist.
 CREATE VIEW artists AS
-SELECT 'artist:' || name AS id, name, lower(trim(name)) AS sort_name
-FROM (SELECT artist AS name FROM tracks
+SELECT 'artist:' || name AS id, name, sort_name
+FROM (SELECT artist AS name, artist_sort AS sort_name FROM tracks
       UNION
-      SELECT album_artist FROM tracks WHERE album_artist IS NOT NULL);
+      SELECT album_artist, album_artist_sort FROM tracks WHERE album_artist IS NOT NULL);
 
 CREATE UNIQUE INDEX idx_devices_local ON devices(local) WHERE local = 1;
 CREATE INDEX idx_track_tag_adds_tag ON track_tag_adds(tag_id, track_id);

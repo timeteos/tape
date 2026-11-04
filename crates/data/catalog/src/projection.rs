@@ -102,13 +102,15 @@ pub(crate) async fn apply(
         OperationKind::AddDevice { device, key, name } => {
             // The same membership may be added by several devices (the one
             // that joined and the one that paired it): the name with the
-            // higher version stays. A removed membership stays removed.
+            // higher version stays, also on a removed membership (where it
+            // is not shown), so that every device ends with the same row
+            // whatever the order. A removed membership stays removed.
             connection
                 .execute(
                     r#"INSERT INTO devices (id, key, name, name_v, local)
                        VALUES (?1, ?2, ?3, ?4, ?5)
                        ON CONFLICT (id) DO UPDATE SET name = excluded.name, name_v = excluded.name_v
-                       WHERE excluded.name_v > devices.name_v AND devices.removed = 0"#,
+                       WHERE excluded.name_v > devices.name_v"#,
                     params![
                         device_to_sql(*device),
                         key.0.to_vec(),
@@ -123,7 +125,7 @@ pub(crate) async fn apply(
         OperationKind::RenameDevice { device, name } => {
             connection
                 .execute(
-                    "UPDATE devices SET name = ?1, name_v = ?2 WHERE id = ?3 AND name_v < ?2 AND removed = 0",
+                    "UPDATE devices SET name = ?1, name_v = ?2 WHERE id = ?3 AND name_v < ?2",
                     params![name.as_str(), version, device_to_sql(*device)],
                 )
                 .await?;
@@ -170,9 +172,9 @@ async fn register_track(
                    id, blob_id, size, duration_seconds,
                    title, title_v, artist, artist_v, album, album_v, album_artist, album_artist_v,
                    track_number, track_number_v, disc_number, disc_number_v, year, year_v,
-                   cover_blob_id, cover_size, cover_v, created_at_ms)
+                   cover_blob_id, cover_size, cover_v, created_at_ms, artist_sort, album_artist_sort)
                VALUES (?1, ?2, ?3, ?4, ?5, ?11, ?6, ?11, ?7, ?11, ?8, ?11, ?9, ?11, ?10, ?11, ?12, ?11,
-                       NULL, NULL, ?11, ?13)"#,
+                       NULL, NULL, ?11, ?13, ?14, ?15)"#,
             params![
                 track_key(id),
                 blob_key(track.blob),
@@ -187,19 +189,28 @@ async fn register_track(
                 version.to_vec(),
                 track.year.map(i64::from),
                 added_at_ms,
+                sort_key(&track.artist),
+                track.album_artist.as_deref().map(sort_key),
             ],
         )
         .await?;
     Ok(())
 }
 
+/// How a name sorts: without surrounding spaces, in lower case (Unicode,
+/// which SQLite's `lower()` is not). Stored next to the artist and album
+/// artist, which the views sort by.
+fn sort_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
 /// The columns a field is stored in, and its version column.
 fn field_columns(field: TrackField) -> (&'static [&'static str], &'static str) {
     match field {
         TrackField::Title => (&["title"], "title_v"),
-        TrackField::Artist => (&["artist"], "artist_v"),
+        TrackField::Artist => (&["artist", "artist_sort"], "artist_v"),
         TrackField::Album => (&["album"], "album_v"),
-        TrackField::AlbumArtist => (&["album_artist"], "album_artist_v"),
+        TrackField::AlbumArtist => (&["album_artist", "album_artist_sort"], "album_artist_v"),
         TrackField::TrackNumber => (&["track_number"], "track_number_v"),
         TrackField::DiscNumber => (&["disc_number"], "disc_number_v"),
         TrackField::Year => (&["year"], "year_v"),
@@ -214,10 +225,13 @@ async fn set_field(
     version: &[u8],
 ) -> Result<(), CatalogError> {
     let values = match value {
-        TrackValue::Title(text)
-        | TrackValue::Artist(text)
-        | TrackValue::Album(text)
-        | TrackValue::AlbumArtist(text) => vec![libsql::Value::Text(text.clone())],
+        TrackValue::Title(text) | TrackValue::Album(text) => {
+            vec![libsql::Value::Text(text.clone())]
+        }
+        TrackValue::Artist(name) | TrackValue::AlbumArtist(name) => vec![
+            libsql::Value::Text(name.clone()),
+            libsql::Value::Text(sort_key(name)),
+        ],
         TrackValue::TrackNumber(number)
         | TrackValue::DiscNumber(number)
         | TrackValue::Year(number) => vec![libsql::Value::Integer(i64::from(*number))],

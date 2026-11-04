@@ -322,7 +322,9 @@ Applying it:
   operation's version. If the row exists (the same membership written by
   the joiner and by the member that paired it), only the name is updated,
   if the version is higher.
-- Ignored if that device id was removed (its row says `removed`).
+- A removed membership stays removed: the row keeps saying `removed`. Its
+  name still follows the versions, though nobody sees it, so that every
+  device ends with the same row whatever order the operations came in.
 - A key may have several rows: a device removed and paired again has its
   old id `removed` and a new one. The member that
   pairs a device whose key already has rows writes `RemoveDevice` for each
@@ -339,8 +341,9 @@ row of the key remains.
 
 Fields: device id, new name.
 
-- `UPDATE devices SET name = ?, name_version = ? WHERE id = ? AND ? > name_version AND NOT removed`.
-- Ignored if the device id was removed.
+- `UPDATE devices SET name = ?, name_version = ? WHERE id = ? AND ? > name_version`,
+  also on a removed membership, where it changes nothing visible (see
+  `AddDevice`).
 
 ### `RemoveDevice`: a device was removed from the library
 

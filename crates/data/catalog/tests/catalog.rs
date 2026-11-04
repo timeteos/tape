@@ -587,3 +587,109 @@ async fn a_catalog_starts_with_its_own_membership_and_keeps_knowing_it() {
     let reopened = Catalog::open(config.db_path).await.unwrap();
     assert_eq!(reopened.device_id(), LAPTOP);
 }
+
+#[tokio::test]
+async fn artists_sort_by_their_lower_case_unicode_names() {
+    let catalog = memory_catalog(LAPTOP).await;
+    let artists = ["Éclair", "ébène", "\tZed", "alpha"];
+    let tracks = catalog
+        .register_tracks(
+            artists
+                .iter()
+                .enumerate()
+                .map(|(i, artist)| NewTrack {
+                    artist: artist.to_string(),
+                    ..new_track(artist, &format!("Album {i}"), i as u8 + 1)
+                })
+                .collect(),
+        )
+        .await
+        .unwrap();
+    let orders = |catalog: Catalog| async move {
+        let listed: Vec<String> = catalog
+            .artists(tape_core::ArtistQuery::new())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|artist| artist.name)
+            .collect();
+        let by_track: Vec<String> = catalog
+            .tracks(TrackQuery::new().sort([tape_core::TrackSort::Artist]))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|track| track.artist)
+            .collect();
+        let mut by_album = AlbumGroupQuery::new();
+        by_album.sort = vec![tape_core::AlbumSort::Artist];
+        let by_album: Vec<String> = catalog
+            .album_groups(by_album)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|album| album.artist_name)
+            .collect();
+        assert_eq!(listed, by_track);
+        assert_eq!(listed, by_album);
+        listed
+    };
+    // Lower case before comparing, accents included; spaces around ignored.
+    assert_eq!(
+        orders(catalog.clone()).await,
+        vec!["alpha", "\tZed", "ébène", "Éclair"]
+    );
+    // An edit sorts by the new name.
+    catalog
+        .set_track_field(&tracks[3], TrackValue::Artist("Ångström".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        orders(catalog).await,
+        vec!["\tZed", "Ångström", "ébène", "Éclair"]
+    );
+}
+
+/// Every column of a member's row, removed or not.
+async fn device_rows(catalog: &Catalog) -> Vec<String> {
+    let mut rows = catalog
+        .connection_for_tests()
+        .query(
+            "SELECT id, key, name, name_v, removed FROM devices ORDER BY id",
+            (),
+        )
+        .await
+        .unwrap();
+    let mut lines = Vec::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        lines.push(
+            (0..5)
+                .map(|i| format!("{:?}", row.get_value(i).unwrap()))
+                .collect::<Vec<_>>()
+                .join(" | "),
+        );
+    }
+    lines
+}
+
+#[tokio::test]
+async fn a_member_renamed_while_removed_ends_the_same_everywhere() {
+    let laptop = empty_catalog(LAPTOP).await;
+    let phone = empty_catalog(PHONE).await;
+    let member = ops::DeviceId(0x33);
+    laptop
+        .add_device(member, device_key(3), "Old")
+        .await
+        .unwrap();
+    sync(&laptop, &phone).await;
+    // Concurrently: the phone renames it, the laptop removes it.
+    phone.rename_device(member, "New").await.unwrap();
+    laptop
+        .remove_device(member, ops::DiscoverySecret([7; 32]))
+        .await
+        .unwrap();
+    // Each applies the other's in the opposite order.
+    sync(&phone, &laptop).await;
+    sync(&laptop, &phone).await;
+    assert_eq!(device_rows(&laptop).await, device_rows(&phone).await);
+    assert!(laptop.devices().await.unwrap().is_empty());
+}
