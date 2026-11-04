@@ -40,7 +40,8 @@ Decided with the user:
 - **Files belong to the device, not to a library**: one table, `storage`,
   in the device database, says for each blob where its file is and in
   what state. A file that disappeared is marked `missing`, not forgotten,
-  so that the UI can tell the user.
+  so that the UI can tell the user, and nothing is done about it by
+  itself.
 
 ## Decision
 
@@ -143,10 +144,15 @@ CREATE TABLE storage (
   disk unplugged; the app is not alone on the disk). Set whenever the app
   looks for a `present` file and does not find it: playing, sending it to
   a peer, listing what to download. The UI shows these tracks as a
-  problem. A `missing` file found again at its place (a disk plugged back)
-  is hashed before it is `present` again: the app does not trust a file it
-  lost sight of. Downloading it is like downloading a file never seen: the
-  row becomes `downloading`, and what it was before does not matter.
+  problem, and that is all: a `missing` file leads to no automatic action.
+  Downloads skip it (an album or the library asked for again does not
+  bring it back), and a cover written at import does not replace it. Its
+  row changes only when:
+  - the file is found again at its place (a disk plugged back): it is
+    hashed before it is `present` again, since the app does not trust a
+    file it lost sight of;
+  - the user imports the file again, from wherever it is now: the import
+    records it there, `present`.
 - **`origin`**: `user` for a file the user imported, in their own folders:
   the app never deletes or moves it. `app` for a file in the app's folders
   (downloads, covers extracted at import): the app may delete it, to free
@@ -282,6 +288,10 @@ challenge.
   recently would answer more often.
 - **Freeing space**: deleting `app` files of an album or a tag, without
   deleting the tracks. The table allows it; not done.
+- **What the user can do about a `missing` file** from the UI: download
+  it again, or forget it (remove the row, the track becomes "not
+  downloaded"). Neither exists yet: putting the file back or importing it
+  again are the only ways.
 - **Detecting `missing` without use**: a scan at start, or when the
   library opens? For now only when a file is looked for.
 - **Hashing files found again**: a disk of 100,000 tracks plugged back

@@ -133,9 +133,11 @@ impl AppStore {
 }
 
 impl Store for AppStore {
-    /// The device's rows are made true first: a present file gone is
-    /// missing (and downloaded), a missing file back at its place is
-    /// hashed (and kept, not downloaded).
+    /// The files without a row. A missing file is not downloaded: it is
+    /// shown as a problem, and what to do about it is the user's call
+    /// (ADR 0005, section 3). The rows are made true on the way, so that
+    /// the views show it: a present file gone becomes missing, a missing
+    /// file back at its place is hashed.
     fn absent(&self, wanted: Vec<Wanted>) -> TransferFuture<'_, Vec<Wanted>> {
         Box::pin(async move {
             let blobs: Vec<BlobId> = wanted.iter().map(|wanted| wanted.blob).collect();
@@ -144,17 +146,12 @@ impl Store for AppStore {
             };
             let mut absent = Vec::new();
             for wanted in wanted {
-                let here = match rows.get(&wanted.blob) {
-                    None => false,
-                    Some(file) => match file.status {
-                        Status::Downloading => true,
-                        Status::Present | Status::Missing => {
-                            matches!(self.files.locate(wanted.blob).await, Ok(Some(_)))
-                        }
-                    },
-                };
-                if !here {
-                    absent.push(wanted);
+                match rows.get(&wanted.blob).map(|file| file.status) {
+                    None => absent.push(wanted),
+                    Some(Status::Downloading) => {}
+                    Some(Status::Present | Status::Missing) => {
+                        let _ = self.files.locate(wanted.blob).await;
+                    }
                 }
             }
             absent
@@ -405,6 +402,11 @@ pub(crate) async fn download(state: &AppState, scope: DownloadScope) -> AppResul
     let queued = downloads.request(wanted).await;
     let message = (queued == 0).then(|| "Nothing to download".to_owned());
     state.publish_downloads(|view| view.message = message);
+    if queued == 0 {
+        // No batch will refresh the views: show the files just found
+        // missing now.
+        crate::controllers::app::catalog::refresh(state).await?;
+    }
     Ok(())
 }
 

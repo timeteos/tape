@@ -831,4 +831,35 @@ fn a_joined_device_downloads_the_library_on_demand() {
     wait_for(phone_view.views.library_info.updates.clone(), |info| {
         info.downloads.message.as_deref() == Some("Nothing to download")
     });
+
+    // A downloaded file deleted behind the app's back is shown missing,
+    // and asking for the library again does not download it: the user is
+    // told, nothing is done by itself.
+    let lost = tracks().remove(0);
+    let tape_playback::ResolvedPlaybackSource::LocalPath(path) = playable(&lost).unwrap().source;
+    std::fs::remove_file(&path).unwrap();
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
+        .unwrap();
+    wait_for(phone_view.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog)
+            .iter()
+            .find(|shown| shown.id == lost.id)
+            .is_some_and(|shown| matches!(shown.availability, crate::TrackAvailability::Missing))
+    });
+    assert_eq!(
+        phone_view
+            .views
+            .library_info
+            .updates
+            .borrow()
+            .downloads
+            .message
+            .as_deref(),
+        Some("Nothing to download")
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!path.exists());
+    assert!(playable(&lost).is_none());
 }

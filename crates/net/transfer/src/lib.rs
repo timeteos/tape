@@ -60,13 +60,14 @@ pub struct InProgress {
 /// queue: a file being downloaded has a `downloading` row, whatever
 /// happens to the app meanwhile.
 pub trait Store: Send + Sync + 'static {
-    /// Of these files, those this device neither has nor downloads.
+    /// Of these files, those this device has never seen: no row. A file
+    /// reported missing is not downloaded by itself (ADR 0005, section 3).
     fn absent(&self, wanted: Vec<Wanted>) -> TransferFuture<'_, Vec<Wanted>>;
     /// Where to write the file, in the app's folders.
     fn destination(&self, wanted: &Wanted, extension: Option<&str>) -> PathBuf;
     /// Record that the file is being downloaded at `path`, unless the
-    /// device has it or downloads it already (it was imported, or asked for
-    /// again, meanwhile). Returns whether the download may start.
+    /// device has a row for it now (it was imported, asked for again, or
+    /// reported missing meanwhile). Returns whether the download may start.
     fn begin<'a>(
         &'a self,
         wanted: &'a Wanted,

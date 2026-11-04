@@ -311,7 +311,8 @@ impl Library {
             let blob = tape_import::read_artwork(&artwork).map_err(import_error)?;
             let id = ops_blob(&blob.blob_id)?;
             // One row per blob: a cover the device has already (another
-            // track's, or one being downloaded) stays as it is.
+            // track's, or one being downloaded) stays as it is, and one
+            // reported missing stays missing (`claim` below refuses it).
             if self
                 .files
                 .locate(id)

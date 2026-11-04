@@ -155,7 +155,8 @@ async fn a_download_ends_only_if_its_row_still_says_downloading_there() {
 
 #[tokio::test]
 async fn a_status_changes_only_if_the_row_is_still_the_one_looked_at() {
-    // A file found again is hashed; meanwhile a download takes its row.
+    // A file found again is hashed; meanwhile the user imports it from
+    // another folder.
     let storage = Storage::in_memory().await.unwrap();
     let blob = BlobId([5; 32]);
     let missing = row(blob, Path::new("/music/old.flac"), Status::Missing, 5);
@@ -163,25 +164,26 @@ async fn a_status_changes_only_if_the_row_is_still_the_one_looked_at() {
         .record(std::slice::from_ref(&missing))
         .await
         .unwrap();
-    let download = row(
-        blob,
-        Path::new("/app/audio/new.flac"),
-        Status::Downloading,
-        5,
-    );
-    assert!(storage.claim(&download).await.unwrap());
-    // The check of the old file must not make the download present.
+    let imported = StoredFile {
+        origin: Origin::User,
+        ..row(blob, Path::new("/music/new.flac"), Status::Present, 5)
+    };
+    storage
+        .record(std::slice::from_ref(&imported))
+        .await
+        .unwrap();
+    // The check of the old file must not take the row back.
     assert!(
         !storage
             .change_status(&missing, Status::Present)
             .await
             .unwrap()
     );
-    assert_eq!(storage.get(blob).await.unwrap(), Some(download));
+    assert_eq!(storage.get(blob).await.unwrap(), Some(imported));
 }
 
 #[tokio::test]
-async fn a_download_is_claimed_only_for_a_file_not_here() {
+async fn a_download_is_claimed_only_for_a_file_never_seen() {
     let storage = Storage::in_memory().await.unwrap();
     let blob = BlobId([6; 32]);
     let download = row(blob, Path::new("/app/audio/x.flac"), Status::Downloading, 5);
@@ -200,7 +202,15 @@ async fn a_download_is_claimed_only_for_a_file_not_here() {
         .unwrap();
     assert!(!storage.claim(&download).await.unwrap());
     assert_eq!(storage.get(blob).await.unwrap(), Some(imported.clone()));
-    // Gone from the disk (missing): claimed.
+    // Gone from the disk (missing): not claimed either. The user is told,
+    // nothing replaces it by itself.
     storage.set_status(blob, Status::Missing).await.unwrap();
-    assert!(storage.claim(&download).await.unwrap());
+    assert!(!storage.claim(&download).await.unwrap());
+    assert_eq!(
+        storage.get(blob).await.unwrap(),
+        Some(StoredFile {
+            status: Status::Missing,
+            ..imported
+        })
+    );
 }

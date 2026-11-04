@@ -8,7 +8,7 @@
 //! - [`Status::Downloading`]: a download writes it at `path`, not to be read;
 //! - [`Status::Missing`]: it was here and is not any more. The app is not
 //!   alone on the disk: a file deleted or a disk unplugged is reported, not
-//!   forgotten.
+//!   forgotten, and nothing is done about it by itself (no download).
 //!
 //! [`Origin`] says whose file it is: the user's (imported in place, never
 //! deleted or moved by the app) or the app's (in its own folders).
@@ -292,8 +292,8 @@ impl Storage {
                 }
             }
             Status::Missing => {
-                // Only if the row is still the one checked: a download may
-                // have taken it meanwhile.
+                // Only if the row is still the one checked: an import may
+                // have replaced it meanwhile.
                 if is_file_of(&file.path, blob, file.size).await
                     && self.change_status(&file, Status::Present).await?
                 {
@@ -323,19 +323,17 @@ impl Storage {
         Ok(changed > 0)
     }
 
-    /// Record `file` unless the device has the blob or downloads it
-    /// already (its row says anything but `Missing`): to start a download,
-    /// or to keep a file the app wrote itself. Returns whether it did.
+    /// Record `file` if the device has no row for the blob: to start a
+    /// download, or to keep a file the app wrote itself. Returns whether it
+    /// did. A `Missing` row is not taken either: a missing file is the
+    /// user's to deal with, nothing replaces it by itself.
     pub async fn claim(&self, file: &StoredFile) -> StorageResult<bool> {
         let changed = self
             .connection
             .execute(
                 r#"INSERT INTO storage (blob_id, path, status, origin, size)
                    VALUES (?1, ?2, ?3, ?4, ?5)
-                   ON CONFLICT (blob_id) DO UPDATE SET
-                       path = excluded.path, status = excluded.status,
-                       origin = excluded.origin, size = excluded.size
-                   WHERE storage.status = 'missing'"#,
+                   ON CONFLICT (blob_id) DO NOTHING"#,
                 params![
                     file.blob.to_text(),
                     path_text(&file.path)?,
