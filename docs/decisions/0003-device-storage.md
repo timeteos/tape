@@ -1,6 +1,7 @@
 # 0003. One storage per device, shared by all its libraries
 
-- Status: Accepted
+- Status: Accepted; the `storage` table is revised by
+  [0006](0006-platform-downloader.md) (proposed)
 - Date: 2026-11-01
 
 ## Context

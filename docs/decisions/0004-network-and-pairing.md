@@ -249,6 +249,9 @@ Android and iOS. What differs is permissions: on iOS a local-network prompt
 
 ### 4. Background downloads: keeping the common code maximal
 
+> Revised by [0006](0006-platform-downloader.md) (proposed): tickets for
+> every platform, no pinning, no range requests.
+
 Rust decides, the platform only carries bytes while the app is suspended.
 
 - **Everything speaks HTTP.** The transport is HTTP/2 over TLS: a protocol

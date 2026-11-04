@@ -1,7 +1,7 @@
 # 0005: Downloading files from other devices
 
-- Status: Accepted; implemented on desktop (mobile brings its own fetcher
-  later)
+- Status: Accepted; implemented on desktop. To be superseded by
+  [0006](0006-platform-downloader.md) once accepted
 - Date: 2026-11-03
 
 ## Context
