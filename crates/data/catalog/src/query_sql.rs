@@ -58,19 +58,10 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
                 (SELECT covered.cover_size FROM tracks covered
                  WHERE covered.cover_blob_id = albums.cover_art_blob_id LIMIT 1)
             ),
-            CASE
-                WHEN artwork_cache.status = 'present' THEN artwork_cache.local_path
-                ELSE NULL
-            END,
-            tracks.duration_seconds,
-            audio_cache.local_path,
-            audio_cache.status
+            tracks.duration_seconds
         FROM tracks
         LEFT JOIN albums ON albums.id = tracks.album_id
         LEFT JOIN artists ON artists.id = tracks.artist_id
-        LEFT JOIN blob_cache audio_cache ON audio_cache.blob_id = tracks.blob_id
-        LEFT JOIN blob_cache artwork_cache
-            ON artwork_cache.blob_id = COALESCE(tracks.cover_blob_id, albums.cover_art_blob_id)
         "#,
     );
 

@@ -293,7 +293,7 @@ fn wait_tag(dir: &Path, port: u16, name: &str) -> Result<(), String> {
 fn open(dir: &Path, name: &str, port: u16) -> Result<TapeApp, String> {
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let machine = std::fs::read_to_string("/etc/machine-id").unwrap_or_else(|_| name.to_owned());
-    let mut config = TapeAppConfig::new(machine.trim(), dir.join("config.db"));
+    let mut config = TapeAppConfig::new(machine.trim(), dir.join("device.db"));
     config.device_name = name.to_owned();
     config.network_port = Some(port);
     config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());

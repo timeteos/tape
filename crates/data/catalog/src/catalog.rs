@@ -556,15 +556,9 @@ impl Catalog {
                 tag_ids: Vec::new(),
                 artwork_blob_id: option_id(row.get::<Option<String>>(8)?),
                 artwork_size_bytes: row.get::<Option<i64>>(9)?.map(|value| value as u64),
-                artwork_path: row.get::<Option<String>>(10)?.map(PathBuf::from),
                 duration_seconds: row
-                    .get::<Option<i64>>(11)?
+                    .get::<Option<i64>>(10)?
                     .map(|value| i64_to_u32(value, "duration"))
-                    .transpose()?,
-                local_path: row.get::<Option<String>>(12)?.map(PathBuf::from),
-                blob_status: row
-                    .get::<Option<String>>(13)?
-                    .map(|status| crate::blob_cache::blob_status(&status))
                     .transpose()?,
             });
         }

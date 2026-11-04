@@ -1,8 +1,6 @@
 # 0001. SQL tables are the read model, the operation log is the replicated truth
 
-- Status: Accepted; consequence 4 not fully implemented (where files are
-  is still recorded in each library's `blob_cache`, until
-  [0003](0003-device-storage.md))
+- Status: Accepted
 - Date: 2026-10-31
 
 ## Context

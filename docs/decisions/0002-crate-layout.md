@@ -1,7 +1,7 @@
 # 0002. Crate layout and dependency rules
 
-- Status: Accepted; not fully implemented (the target crates below, and
-  `net/downloader`, do not exist yet)
+- Status: Accepted; not fully implemented (`data/libraries` and
+  `net/downloader` do not exist yet)
 - Date: 2026-10-31
 
 ## Context
@@ -43,6 +43,7 @@ crates/
   data/
     catalog/            tape-catalog       per-library SQLite: operation log + read model (0001)
     catalog-model/      tape-catalog-model reference merge model, test-only (0001)
+    storage/            tape-storage       which files this device has, for all its libraries (0003)
   media/
     import/             tape-import        scanning + metadata extraction
     playback/           tape-playback      audio engine
@@ -55,8 +56,7 @@ crates/
 
 Target crates not created yet: `data/libraries` (the registry of the
 libraries on this device, today in `tape-app`'s config store),
-`data/storage` (blob id to file, shared by all libraries of a device, see
-[0003](0003-device-storage.md)), `net/downloader` (see
+`net/downloader` (see
 [0005](0005-downloads.md)), and `testkit` if simulation helpers end up
 shared by several crates.
 

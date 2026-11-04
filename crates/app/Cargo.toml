@@ -11,6 +11,7 @@ libsql.workspace = true
 lofty.workspace = true
 rand.workspace = true
 tape-catalog.workspace = true
+tape-storage.workspace = true
 tape-core.workspace = true
 tape-import.workspace = true
 tape-network = { workspace = true, features = ["lan"] }

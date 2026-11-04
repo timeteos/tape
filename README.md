@@ -135,7 +135,7 @@ Cette couche :
 
 Le terme `catalog` remplace ici `library`, trop ambigu en Rust, et `node`, trop centré sur le réseau. Le `node` est une instance embarquée de ce moteur de catalogue plus sa couche de réplication.
 
-L'identité d'une piste importée repose sur son contenu, pas sur son chemin local. Les chemins observés sur un appareil vivent dans le cache local des blobs (`blob_cache`) et restent une préoccupation locale, distincte du journal métier répliqué.
+L'identité d'une piste importée repose sur son contenu, pas sur son chemin local. Les chemins observés sur un appareil vivent dans la table `storage` de la base de l'appareil (`tape-storage`, ADR 0003 et 0005), commune à toutes ses bibliothèques, et restent une préoccupation locale, distincte du journal métier répliqué.
 
 ### `tape-import`
 

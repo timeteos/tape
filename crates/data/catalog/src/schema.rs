@@ -8,14 +8,14 @@
 //!   orders versions.
 //! - `albums`, `artists` and the `*_id` columns of `tracks` are computed
 //!   locally from the tracks; their ids are local.
-//! - `blob_cache` is local: which files this device has. It moves to the
-//!   device storage (ADR 0003).
+//! - Which files this device has is not here: the device storage keeps it
+//!   for all the libraries of the device (ADR 0003).
 
 use libsql::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 7;
+pub const CATALOG_SCHEMA_VERSION: i64 = 8;
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE schema_meta (
@@ -139,14 +139,6 @@ CREATE TABLE artists (
     sort_name TEXT NOT NULL
 );
 
-CREATE TABLE blob_cache (
-    blob_id TEXT PRIMARY KEY,
-    status TEXT NOT NULL,
-    local_path TEXT,
-    size_bytes INTEGER,
-    updated_at_ms INTEGER NOT NULL
-);
-
 CREATE INDEX idx_track_tag_adds_tag ON track_tag_adds(tag_id, track_id);
 CREATE INDEX idx_tracks_album ON tracks(album_id);
 CREATE INDEX idx_tracks_artist ON tracks(artist_id);
@@ -190,7 +182,6 @@ const REQUIRED_TABLES: &[&str] = &[
     "discovery_secret",
     "albums",
     "artists",
-    "blob_cache",
 ];
 
 pub async fn initialize(connection: &Connection) -> Result<(), CatalogError> {

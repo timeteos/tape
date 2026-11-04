@@ -702,12 +702,22 @@ fn a_joined_device_downloads_the_library_on_demand() {
         assert!(started.elapsed() < Duration::from_secs(40), "no sync");
         std::thread::sleep(Duration::from_millis(100));
     }
+    let source = {
+        let (_, crate::tape::TapeState::App(state)) = phone.current_session_state() else {
+            panic!("expected the app");
+        };
+        crate::playback_source::LibraryPlayback {
+            catalog: state.library.catalog.clone(),
+            files: state.library.files.clone(),
+        }
+    };
     let playable = |track: &tape_catalog::Track| {
+        use tape_playback::PlaybackCatalog;
         phone
             .inner
             .runtime
-            .block_on(phone_catalog.resolved_playback_track(&track.id))
-            .unwrap()
+            .block_on(source.resolve_track_for_playback(&track.id))
+            .ok()
     };
     assert!(tracks().iter().all(|track| playable(track).is_none()));
 

@@ -161,7 +161,8 @@ The current public surface centers on:
   `CancelDownloads` drops what is waiting; progress is in
   `LibraryInfoViewModel::downloads`;
 - `AppFiles` tells the network which files this device sends, `AppStore`
-  stores downloads next to the app's files and records them in
-  `blob_cache`, `MemberSources` asks the members of the open library;
+  stores downloads next to the app's files and records them in the
+  device storage (`tape-storage`), `MemberSources` asks the members of
+  the open library;
 - the fetcher is a platform service, `TapeAppServices::fetcher`
   (`LanFetcherFactory` on desktop, the default): mobile will bring its own.

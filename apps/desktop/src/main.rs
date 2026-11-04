@@ -45,8 +45,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("unknown app '{}'; expected 'tape'", args.app).into());
     }
 
-    let db_path = args.db.unwrap_or_else(default_config_db_path);
-    eprintln!("[tape] using config database {}", db_path.display());
+    let db_path = args.db.unwrap_or_else(default_device_db_path);
+    eprintln!("[tape] using device database {}", db_path.display());
     let mut config = TapeAppConfig::new(args.machine_id.unwrap_or_else(machine_id), db_path);
     config.network_port = (!args.offline).then_some(args.port);
     config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());
@@ -130,7 +130,7 @@ impl AudioBackendFactory for DesktopAudioBackendFactory {
     }
 }
 
-fn default_config_db_path() -> PathBuf {
+fn default_device_db_path() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| {
@@ -138,6 +138,6 @@ fn default_config_db_path() -> PathBuf {
                 .map(PathBuf::from)
                 .map(|home| home.join(".local").join("share"))
         })
-        .map(|data_home| data_home.join("tape").join("config.db"))
-        .unwrap_or_else(|| PathBuf::from("./data/config.db"))
+        .map(|data_home| data_home.join("tape").join("device.db"))
+        .unwrap_or_else(|| PathBuf::from("./data/device.db"))
 }

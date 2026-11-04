@@ -7418,6 +7418,7 @@ dependencies = [
  "tape-network",
  "tape-playback",
  "tape-replication",
+ "tape-storage",
  "tape-transfer",
  "tempfile",
  "tokio",
@@ -7429,10 +7430,8 @@ name = "tape-catalog"
 version = "0.1.0"
 dependencies = [
  "libsql",
- "serde",
  "tape-catalog-model",
  "tape-core",
- "tape-playback",
  "tempfile",
  "tokio",
 ]
@@ -7516,6 +7515,17 @@ version = "0.1.0"
 dependencies = [
  "tape-core",
  "tape-network",
+ "tokio",
+]
+
+[[package]]
+name = "tape-storage"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "libsql",
+ "tape-core",
+ "tempfile",
  "tokio",
 ]
 

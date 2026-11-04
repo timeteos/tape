@@ -1,20 +1,21 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use tape_catalog::{BlobCacheStatus, CatalogTrackRow};
+use tape_catalog::CatalogTrackRow;
 use tape_core::{
     AlbumGroupQuery, AlbumId, AlbumQuery, AlbumSort, ArtistId, ArtistQuery, ArtistSort,
     TrackFilter, TrackQuery, TrackSort, TrackSortOrder,
 };
 
 use crate::managers::Library;
+use crate::managers::library::LocalFiles;
 use crate::modes::app::AppState;
 use crate::modes::catalog_state::CatalogState;
 use crate::{
     AlbumRowViewModel, AlbumSortAttribute, AlbumViewModel, AlbumsViewModel, AppError, AppResult,
     ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogFilter, CatalogGroupSort,
-    CatalogQuery, CatalogViewModel, SortOrder, TrackAvailability, TrackRowViewModel,
-    TrackSortAttribute, TrackSortSpec, TracksViewModel,
+    CatalogQuery, CatalogViewModel, SortOrder, TrackRowViewModel, TrackSortAttribute,
+    TrackSortSpec, TracksViewModel,
 };
 
 const TRACK_ARTWORK_EDGE_PX: u32 = 64;
@@ -99,9 +100,11 @@ async fn track_list_view(
                 .offset(range_offset(&requested_range)),
         )
         .await
-        .map_err(catalog_error)?
+        .map_err(catalog_error)?;
+    let local = local_files(library, &rows).await?;
+    let rows = rows
         .into_iter()
-        .map(|track| track_row_view(library, track, TRACK_ARTWORK_EDGE_PX))
+        .map(|track| track_row_view(library, &local, track, TRACK_ARTWORK_EDGE_PX))
         .collect();
 
     Ok(CatalogViewModel::Tracks(TracksViewModel {
@@ -218,16 +221,17 @@ async fn album_view(
         .first()
         .map(|track| track.artist_name.clone())
         .unwrap_or_default();
+    let local = local_files(library, &track_rows).await?;
     let artwork_path = track_rows.iter().find_map(|track| {
         library.artwork_path_for_view(
             track.artwork_blob_id.as_ref(),
-            track.artwork_path.clone(),
+            local.path(track.artwork_blob_id.as_ref()),
             ALBUM_ARTWORK_EDGE_PX,
         )
     });
     let tracks = track_rows
         .into_iter()
-        .map(|track| track_row_view(library, track, TRACK_ARTWORK_EDGE_PX))
+        .map(|track| track_row_view(library, &local, track, TRACK_ARTWORK_EDGE_PX))
         .collect();
 
     Ok(CatalogViewModel::Album(AlbumViewModel {
@@ -270,6 +274,7 @@ async fn artist_view(
         )
         .await
         .map_err(catalog_error)?;
+    let local = local_files(library, &tracks).await?;
     let mut albums = Vec::<AlbumViewModel>::new();
 
     for track in tracks {
@@ -290,16 +295,19 @@ async fn artist_view(
                     artist_name: track.artist_name.clone(),
                     artwork_path: library.artwork_path_for_view(
                         track.artwork_blob_id.as_ref(),
-                        track.artwork_path.clone(),
+                        local.path(track.artwork_blob_id.as_ref()),
                         ALBUM_ARTWORK_EDGE_PX,
                     ),
                     tracks: Vec::new(),
                 });
                 albums.len() - 1
             });
-        albums[album_index]
-            .tracks
-            .push(track_row_view(library, track, TRACK_ARTWORK_EDGE_PX));
+        albums[album_index].tracks.push(track_row_view(
+            library,
+            &local,
+            track,
+            TRACK_ARTWORK_EDGE_PX,
+        ));
     }
 
     Ok(CatalogViewModel::Artist(ArtistViewModel {
@@ -371,15 +379,27 @@ fn album_sorts(sort: [AlbumSortAttribute; 2]) -> Vec<AlbumSort> {
         .collect()
 }
 
+/// What this device has of the rows' audio and covers.
+async fn local_files(library: &Library, rows: &[CatalogTrackRow]) -> AppResult<LocalFiles> {
+    library
+        .local_files(
+            rows.iter()
+                .flat_map(|row| [row.blob_id.as_ref(), row.artwork_blob_id.as_ref()])
+                .flatten(),
+        )
+        .await
+}
+
 fn track_row_view(
     library: &Library,
+    local: &LocalFiles,
     track: CatalogTrackRow,
     artwork_edge_px: u32,
 ) -> TrackRowViewModel {
-    let availability = track_availability(&track);
+    let availability = local.availability(track.blob_id.as_ref());
     let artwork_path = library.artwork_path_for_view(
         track.artwork_blob_id.as_ref(),
-        track.artwork_path,
+        local.path(track.artwork_blob_id.as_ref()),
         artwork_edge_px,
     );
     TrackRowViewModel {
@@ -394,20 +414,6 @@ fn track_row_view(
             .map(u64::from)
             .map(|seconds| seconds * 1_000),
         availability,
-    }
-}
-
-fn track_availability(track: &CatalogTrackRow) -> TrackAvailability {
-    if track.blob_status == Some(BlobCacheStatus::Present) {
-        match &track.local_path {
-            Some(path) if path.exists() => TrackAvailability::Local(path.clone()),
-            _ if track.blob_id.is_some() => TrackAvailability::Remote,
-            _ => TrackAvailability::Missing,
-        }
-    } else if track.blob_id.is_some() {
-        TrackAvailability::Remote
-    } else {
-        TrackAvailability::Missing
     }
 }
 

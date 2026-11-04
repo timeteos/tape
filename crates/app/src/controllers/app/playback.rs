@@ -143,11 +143,9 @@ async fn player_view_model(
         Some(blob_id) => {
             let original_path = state
                 .library
-                .catalog
-                .blob_entry(blob_id)
-                .await
-                .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?
-                .and_then(|entry| entry.local_path);
+                .local_files([blob_id])
+                .await?
+                .path(Some(blob_id));
             state.library.artwork_path_for_view(
                 Some(blob_id),
                 original_path,
@@ -226,11 +224,9 @@ async fn track_rows_for_queue(
             Some(blob_id) => {
                 let original_path = state
                     .library
-                    .catalog
-                    .blob_entry(blob_id)
-                    .await
-                    .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?
-                    .and_then(|entry| entry.local_path);
+                    .local_files([blob_id])
+                    .await?
+                    .path(Some(blob_id));
                 state
                     .library
                     .artwork_path_for_view(Some(blob_id), original_path, 64)
@@ -257,22 +253,11 @@ async fn track_rows_for_queue(
     Ok(rows)
 }
 
-/// Whether this device has the track's file. Without peers to download
-/// from yet, a track whose file is not here is missing.
+/// Whether this device has the track's file.
 async fn track_availability(
     state: &AppState,
     track: &tape_catalog::Track,
 ) -> Result<TrackAvailability, AppError> {
-    let entry = state
-        .library
-        .catalog
-        .blob_entry(&track.blob_id)
-        .await
-        .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
-    Ok(entry
-        .filter(|entry| entry.status == tape_catalog::BlobCacheStatus::Present)
-        .and_then(|entry| entry.local_path)
-        .filter(|path| path.exists())
-        .map(TrackAvailability::Local)
-        .unwrap_or(TrackAvailability::Missing))
+    let local = state.library.local_files([&track.blob_id]).await?;
+    Ok(local.availability(Some(&track.blob_id)))
 }

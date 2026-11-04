@@ -1,7 +1,7 @@
 # 0003. One storage per device, shared by all its libraries
 
-- Status: Accepted; not implemented yet (files are still recorded in each
-  library's `blob_cache`)
+- Status: Accepted; the `storage` table is implemented (`tape-storage`),
+  the `libraries` table is still in `tape-app`'s config store
 - Date: 2026-11-01
 
 ## Context

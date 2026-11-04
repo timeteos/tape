@@ -26,6 +26,8 @@ pub struct CreateLibraryInput {
 pub(crate) struct ConfigStore {
     pub db_path: PathBuf,
     pub(crate) connection: Arc<libsql::Connection>,
+    /// Which files this device has (ADR 0003): a table of this database.
+    pub(crate) files: tape_storage::Storage,
 }
 
 impl ConfigStore {
@@ -50,9 +52,14 @@ impl ConfigStore {
             );
         }
 
+        let connection = Arc::new(connection);
+        let files = tape_storage::Storage::new(Arc::clone(&connection))
+            .await
+            .map_err(|error| AppError::new(error.to_string()))?;
         Ok(Self {
             db_path,
-            connection: Arc::new(connection),
+            connection,
+            files,
         })
     }
 
@@ -122,7 +129,7 @@ impl ConfigStore {
         device_name: impl Into<String>,
         storage: Arc<dyn LibraryStorageService>,
     ) -> AppResult<Library> {
-        Library::open(input, device_name, storage).await
+        Library::open(input, device_name, storage, self.files.clone()).await
     }
 
     /// Where a library's database lives: one folder per library id, so

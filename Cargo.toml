@@ -27,6 +27,7 @@ tape-import = { path = "crates/media/import" }
 tape-network = { path = "crates/net/network" }
 tape-playback = { path = "crates/media/playback" }
 tape-replication = { path = "crates/net/replication" }
+tape-storage = { path = "crates/data/storage" }
 tape-transfer = { path = "crates/net/transfer" }
 
 # External crates.

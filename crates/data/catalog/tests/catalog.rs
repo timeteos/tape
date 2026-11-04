@@ -427,8 +427,8 @@ async fn pairing_a_member_again_ends_its_previous_membership() {
 }
 
 #[tokio::test]
-async fn missing_files_are_listed_by_album_tag_or_library() {
-    use tape_catalog::{BlobCacheEntry, BlobCacheStatus, FileRole};
+async fn the_files_of_an_album_a_tag_or_the_library_are_listed_once_each() {
+    use tape_catalog::{FileRole, NeededFile};
 
     let catalog = memory_catalog(LAPTOP).await;
     let tracks = catalog
@@ -450,23 +450,8 @@ async fn missing_files_are_listed_by_album_tag_or_library() {
         .unwrap();
     let tag = catalog.create_tag("favourites").await.unwrap();
     catalog.add_tag_to_tracks(&tag, &tracks[2..]).await.unwrap();
-    // This device has "Aerodynamic"; it says it has "Da Funk", but the file
-    // is gone.
-    let dir = tempfile::tempdir().unwrap();
-    let here = dir.path().join("aerodynamic.flac");
-    std::fs::write(&here, b"audio").unwrap();
-    let entry = |blob: u8, path: std::path::PathBuf| BlobCacheEntry {
-        blob_id: ops::BlobId([blob; 32]).into(),
-        status: BlobCacheStatus::Present,
-        local_path: Some(path),
-        size_bytes: Some(4_000),
-    };
-    catalog
-        .upsert_blob_entries(vec![entry(2, here), entry(3, dir.path().join("gone.flac"))])
-        .await
-        .unwrap();
 
-    let missing = |files: Vec<tape_catalog::MissingFile>| -> Vec<(BlobId, FileRole, u64)> {
+    let listed = |files: Vec<NeededFile>| -> Vec<(BlobId, FileRole, u64)> {
         files
             .into_iter()
             .map(|file| (file.blob_id, file.role, file.size_bytes))
@@ -481,32 +466,22 @@ async fn missing_files_are_listed_by_album_tag_or_library() {
         .find(|track| track.album.as_deref() == Some("Discovery"))
         .and_then(|track| track.album_id)
         .unwrap();
-    // The album: one track's audio, and the cover once.
+    // The album: its audio, then the cover once.
+    let mut album = listed(catalog.files(TrackFilter::Album(discovery)).await.unwrap());
+    album[..2].sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(
-        missing(
-            catalog
-                .missing_files(TrackFilter::Album(discovery))
-                .await
-                .unwrap()
-        ),
+        album,
         [
             (blob(1), FileRole::Audio, 4_000),
+            (blob(2), FileRole::Audio, 4_000),
             (blob(9), FileRole::Cover, 700)
         ]
     );
-    // The tag: the file that is gone from the disk.
+    // The tag.
     assert_eq!(
-        missing(
-            catalog
-                .missing_files(TrackFilter::has_tag(tag))
-                .await
-                .unwrap()
-        ),
+        listed(catalog.files(TrackFilter::has_tag(tag)).await.unwrap()),
         [(blob(3), FileRole::Audio, 4_000)]
     );
     // The whole library.
-    assert_eq!(
-        catalog.missing_files(TrackFilter::All).await.unwrap().len(),
-        3
-    );
+    assert_eq!(catalog.files(TrackFilter::All).await.unwrap().len(), 4);
 }

@@ -32,6 +32,7 @@ pub(crate) async fn handle(
         device,
         device_name.clone(),
         app.inner.services.library_storage.clone(),
+        app.inner.config_store.files.clone(),
     )
     .await?;
     // The creator is the library's first member (docs/operations.md,

@@ -1,7 +1,8 @@
 # 0005: Downloading files from other devices
 
-- Status: Accepted; not implemented yet (the code on the `transfer` branch
-  follows an earlier version: a `Fetcher`, resuming, `blob_cache`)
+- Status: Accepted; being implemented: the storage table is done
+  (`tape-storage`); the downloads still follow an earlier version (a
+  `Fetcher`, resuming)
 - Date: 2026-11-04
 
 ## Context
@@ -162,8 +163,8 @@ starts using a file through sync without importing or downloading it.
 **Freeing space** removes the files and their rows: the tracks become "not
 downloaded", which is not a problem to report, unlike `missing`.
 
-The libraries' `blob_cache` table goes away; the catalog only says which
-blobs a track, an album or a tag needs.
+The libraries have no table of files: the catalog only says which blobs a
+track, an album or a tag needs (`Catalog::files`).
 
 ### 4. Downloading: the common part
 

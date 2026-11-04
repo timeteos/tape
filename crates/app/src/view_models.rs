@@ -156,9 +156,11 @@ pub struct ArtistViewModel {
 pub enum TrackAvailability {
     /// The audio file is on this device.
     Local(PathBuf),
-    /// The track is in the catalog, but its audio file is not on this device.
+    /// The track is in the catalog, but its audio file is not on this
+    /// device: it can be downloaded.
     Remote,
-    /// No audio file is known for this track.
+    /// Its audio file was on this device and is not any more (deleted,
+    /// moved, a disk unplugged): a problem to show.
     Missing,
 }
 

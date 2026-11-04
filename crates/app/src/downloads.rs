@@ -16,12 +16,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tape_catalog::{BlobCacheEntry, BlobCacheStatus, FileRole};
+use tape_catalog::FileRole;
 use tape_core::ops::BlobId;
 use tape_core::{BlobId as BlobText, TrackFilter};
 use tape_network::PeerId;
 use tape_network::files::{Files, FilesFuture};
 use tape_network::lan::LanNetwork;
+use tape_storage::{Origin, Status, StoredFile};
 use tape_transfer::lan::LanFetcher;
 use tape_transfer::{
     DownloadState, Downloads, Fetcher, FileKind, Sources, Store, TransferFuture, Wanted,
@@ -55,14 +56,7 @@ impl Files for AppFiles {
 
 /// Where this device has the file, if it does.
 async fn present_path(library: &Library, blob: BlobId) -> Option<PathBuf> {
-    let entry = library
-        .catalog
-        .blob_entry(&BlobText::from(blob))
-        .await
-        .ok()??;
-    (entry.status == BlobCacheStatus::Present)
-        .then_some(entry.local_path)?
-        .filter(|path| path.exists())
+    library.files.locate(blob).await.ok()?
 }
 
 /// Downloads go to the app's storage, next to the files it makes itself
@@ -121,16 +115,18 @@ impl Store for AppStore {
                     );
                 }
             }
+            let file = StoredFile {
+                blob: wanted.blob,
+                path,
+                status: Status::Present,
+                origin: Origin::App,
+                size: wanted.size,
+            };
             self.library
-                .catalog
-                .upsert_blob_entry(BlobCacheEntry {
-                    blob_id: blob,
-                    status: BlobCacheStatus::Present,
-                    local_path: Some(path),
-                    size_bytes: Some(wanted.size),
-                })
+                .files
+                .record(&[file])
                 .await
-                .map_err(|error| format!("cannot record the file: {error:?}"))
+                .map_err(|error| format!("cannot record the file: {error}"))
         })
     }
 }
@@ -246,14 +242,19 @@ pub(crate) async fn download(state: &AppState, scope: DownloadScope) -> AppResul
         DownloadScope::Tag(tag) => TrackFilter::HasTag(tag),
         DownloadScope::Library => TrackFilter::All,
     };
-    let missing = state
+    let needed = state
         .library
         .catalog
-        .missing_files(filter)
+        .files(filter)
         .await
         .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
-    let wanted: Vec<Wanted> = missing
+    let local = state
+        .library
+        .local_files(needed.iter().map(|file| &file.blob_id))
+        .await?;
+    let wanted: Vec<Wanted> = needed
         .into_iter()
+        .filter(|file| local.path(Some(&file.blob_id)).is_none())
         .filter_map(|file| {
             let blob = BlobId::try_from(&file.blob_id).ok()?;
             let kind = match file.role {

@@ -1,6 +1,7 @@
 mod commands;
 mod controllers;
 mod downloads;
+mod playback_source;
 pub use downloads::{FetcherFactory, LanFetcherFactory};
 mod error;
 mod library_storage;

@@ -419,5 +419,3 @@ Known differences:
 
 - Views and the UI identify tracks and tags by strings: a track created by
   `laptop/42` is `"<laptop as 16 hex digits>-42"` (`tape_core::TrackId`).
-- `blob_cache` (which files this device has) is still a table of the library
-  database; it moves to the device storage (ADR 0003).

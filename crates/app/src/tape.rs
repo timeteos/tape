@@ -475,7 +475,10 @@ fn create_playback_service(
 ) -> Result<Arc<dyn tape_playback::PlaybackService>, AppError> {
     let backend = services.audio_backend.create()?;
     Ok(Arc::new(PlaybackEngine::with_boxed_backend(
-        Arc::new(library.catalog.clone()),
+        Arc::new(crate::playback_source::LibraryPlayback {
+            catalog: library.catalog.clone(),
+            files: library.files.clone(),
+        }),
         backend,
     )))
 }

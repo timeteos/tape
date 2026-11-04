@@ -60,6 +60,7 @@ pub(crate) async fn join_at(
         joined.device,
         device_name,
         app.inner.services.library_storage.clone(),
+        app.inner.config_store.files.clone(),
     )
     .await?;
     // The inviter is a member: recorded at once, so that this device keeps

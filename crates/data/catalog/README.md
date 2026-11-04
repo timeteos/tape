@@ -20,8 +20,9 @@ and [docs/operations.md](../../../docs/operations.md).
   `album_groups`, `albums`, `artists`, `tags`, `tag_usage`.
 - **Rebuilds** the tables from the log (`rebuild`).
 
-It also keeps `blob_cache`, which files this device has. That is local data
-and moves to the device storage ([ADR 0003](../../../docs/decisions/0003-device-storage.md)).
+It does not know where files are: `files(filter)` says which blobs a scope
+needs, and the device storage (`tape-storage`, [ADR 0003](../../../docs/decisions/0003-device-storage.md))
+says which of them this device has.
 
 ## Tables
 
@@ -32,9 +33,8 @@ and moves to the device storage ([ADR 0003](../../../docs/decisions/0003-device-
 | `tracks`, `tags` | current values, each editable field with its version (`*_v`, 16 bytes, compared as bytes) |
 | `deleted_tracks`, `deleted_tags` | tombstones: delete wins |
 | `track_tag_adds` | per (track, tag, device), that device's latest addition; `track_tags` is a view over it |
-| `devices`, `removed_devices` | members of the library (who may sync it) and their tombstones; a removed key never comes back |
+| `devices`, `removed_devices` | members of the library (who may sync it), by device id, with their keys; removed device ids never come back, a removed device may be paired again under a new id |
 | `albums`, `artists` | computed from tracks, local ids |
-| `blob_cache` | local: files present on this device |
 
 ## Tests
 
