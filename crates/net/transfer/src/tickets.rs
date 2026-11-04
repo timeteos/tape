@@ -347,6 +347,28 @@ mod tests {
     }
 
     #[test]
+    fn malformed_answers_are_refused() {
+        let granted = Response::Granted {
+            token: "abc".into(),
+            files: vec![(BlobId([1; 32]), Some("flac".into()))],
+        }
+        .encode()
+        .unwrap();
+        // Every truncation of a valid answer.
+        for end in 0..granted.len() {
+            assert!(Response::decode(&granted[..end]).is_err(), "{end}");
+        }
+        // An unknown kind of answer.
+        assert!(Response::decode(&[9]).is_err());
+        // More files than a ticket covers.
+        let mut many = Encoder::default();
+        many.u8(0);
+        many.text("abc").unwrap();
+        many.u32(MAX_BLOBS as u32 + 1);
+        assert!(Response::decode(&many.finish()).is_err());
+    }
+
+    #[test]
     fn tokens_are_long_and_fresh() {
         let token = new_token();
         assert_eq!(token.len(), 64);

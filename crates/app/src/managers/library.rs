@@ -101,7 +101,21 @@ impl Library {
             .collect();
         let files = self.files.clone();
         Box::pin(async move {
-            let rows = files.get_many(&blobs).await.map_err(storage_error)?;
+            let mut rows = files.get_many(&blobs).await.map_err(storage_error)?;
+            // A present file gone from the disk is recorded missing at once:
+            // it may be shown as a problem, and comes back only once hashed
+            // (`Storage::locate`), not merely because a file is there again.
+            for file in rows.values_mut() {
+                if file.status == Status::Present
+                    && !file.path.exists()
+                    && files
+                        .change_status(file, Status::Missing)
+                        .await
+                        .map_err(storage_error)?
+                {
+                    file.status = Status::Missing;
+                }
+            }
             Ok(LocalFiles(rows))
         })
     }
@@ -231,9 +245,9 @@ impl Library {
         let new_track_ids = self.register_tracks(tracks_to_register).await?;
         summary.imported_tracks = new_track_ids.len();
 
+        // Covers are recorded as they are written.
         let artwork_files = self.store_artworks(artworks_to_store).await?;
         summary.imported_artworks = artwork_files.len();
-        files_to_record.extend(artwork_files);
         self.record_files(files_to_record).await?;
 
         let covers: Vec<_> = new_track_ids
@@ -295,20 +309,42 @@ impl Library {
 
         for artwork in artworks {
             let blob = tape_import::read_artwork(&artwork).map_err(import_error)?;
+            let id = ops_blob(&blob.blob_id)?;
+            // One row per blob: a cover the device has already (another
+            // track's, or one being downloaded) stays as it is.
+            if self
+                .files
+                .locate(id)
+                .await
+                .map_err(storage_error)?
+                .is_some()
+            {
+                continue;
+            }
             let path = self
                 .storage
                 .artwork_original_path(&blob.blob_id, blob.file_extension.as_deref());
-            write_file_if_missing(&path, &blob.bytes).await?;
-            self.write_artwork_thumbnails(&blob.blob_id, &blob.bytes)
-                .await?;
-
-            entries.push(StoredFile {
-                blob: ops_blob(&blob.blob_id)?,
-                path,
+            // Written aside, then moved into place once its row is claimed:
+            // never over a file being downloaded there.
+            let aside = path.with_extension("import");
+            write_file(&aside, &blob.bytes).await?;
+            let file = StoredFile {
+                blob: id,
+                path: path.clone(),
                 status: Status::Present,
                 origin: Origin::App,
                 size: blob.size_bytes,
-            });
+            };
+            if !self.files.claim(&file).await.map_err(storage_error)? {
+                let _ = tokio::fs::remove_file(&aside).await;
+                continue;
+            }
+            tokio::fs::rename(&aside, &path).await.map_err(|error| {
+                AppError::new(format!("failed to write file {}: {error}", path.display()))
+            })?;
+            self.write_artwork_thumbnails(&blob.blob_id, &blob.bytes)
+                .await?;
+            entries.push(file);
         }
 
         Ok(entries)
@@ -321,48 +357,7 @@ impl Library {
         blob_id: &BlobId,
         bytes: &[u8],
     ) -> AppResult<()> {
-        let missing: Vec<(PathBuf, ArtworkThumbnailSpec)> = self
-            .storage
-            .artwork_thumbnail_specs()
-            .into_iter()
-            .map(|spec| (self.storage.artwork_thumbnail_path(blob_id, spec), spec))
-            .filter(|(path, _)| !path.exists())
-            .collect();
-        if missing.is_empty() {
-            return Ok(());
-        }
-        let bytes = bytes.to_vec();
-        let blob_id = blob_id.clone();
-        tokio::task::spawn_blocking(move || {
-            let image = match image::load_from_memory(&bytes) {
-                Ok(image) => image,
-                Err(error) => {
-                    eprintln!(
-                        "[tape-app] skipping artwork thumbnails for blob_id={blob_id:?}: {error}"
-                    );
-                    return Ok(());
-                }
-            };
-            for (path, spec) in missing {
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent).map_err(|error| {
-                        AppError::new(format!("failed to create {}: {error}", parent.display()))
-                    })?;
-                }
-                image
-                    .thumbnail(spec.edge_px, spec.edge_px)
-                    .save_with_format(&path, image_format(spec.format))
-                    .map_err(|error| {
-                        AppError::new(format!(
-                            "failed to write artwork thumbnail {}: {error}",
-                            path.display()
-                        ))
-                    })?;
-            }
-            Ok(())
-        })
-        .await
-        .map_err(|error| AppError::new(format!("artwork thumbnails: {error}")))?
+        write_artwork_thumbnails(&*self.storage, blob_id, bytes).await
     }
 
     async fn set_cover_art(&self, entries: Vec<(TrackId, BlobId, u64)>) -> AppResult<()> {
@@ -401,6 +396,56 @@ fn catalog_config(info: &LibraryInfo, device_id: DeviceId, device_name: String) 
         library_id: info.library_id.clone(),
         library_name: info.name.clone(),
     }
+}
+
+/// Thumbnails of a cover, those not made yet. Decoding and resizing run on
+/// a blocking thread: they would hold up the async runtime.
+pub(crate) async fn write_artwork_thumbnails(
+    storage: &dyn LibraryStorageService,
+    blob_id: &BlobId,
+    bytes: &[u8],
+) -> AppResult<()> {
+    let missing: Vec<(PathBuf, ArtworkThumbnailSpec)> = storage
+        .artwork_thumbnail_specs()
+        .into_iter()
+        .map(|spec| (storage.artwork_thumbnail_path(blob_id, spec), spec))
+        .filter(|(path, _)| !path.exists())
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let bytes = bytes.to_vec();
+    let blob_id = blob_id.clone();
+    tokio::task::spawn_blocking(move || {
+        let image = match image::load_from_memory(&bytes) {
+            Ok(image) => image,
+            Err(error) => {
+                eprintln!(
+                    "[tape-app] skipping artwork thumbnails for blob_id={blob_id:?}: {error}"
+                );
+                return Ok(());
+            }
+        };
+        for (path, spec) in missing {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| {
+                    AppError::new(format!("failed to create {}: {error}", parent.display()))
+                })?;
+            }
+            image
+                .thumbnail(spec.edge_px, spec.edge_px)
+                .save_with_format(&path, image_format(spec.format))
+                .map_err(|error| {
+                    AppError::new(format!(
+                        "failed to write artwork thumbnail {}: {error}",
+                        path.display()
+                    ))
+                })?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|error| AppError::new(format!("artwork thumbnails: {error}")))?
 }
 
 fn catalog_error(error: tape_catalog::CatalogError) -> AppError {
@@ -476,10 +521,7 @@ fn present_here<'a>(
         .map(|file| file.path.as_path())
 }
 
-async fn write_file_if_missing(path: &Path, bytes: &[u8]) -> AppResult<()> {
-    if path.exists() {
-        return Ok(());
-    }
+async fn write_file(path: &Path, bytes: &[u8]) -> AppResult<()> {
     create_parent_dir(path).await?;
     tokio::fs::write(path, bytes).await.map_err(|error| {
         AppError::new(format!("failed to write file {}: {error}", path.display()))

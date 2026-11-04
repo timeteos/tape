@@ -237,12 +237,16 @@ impl Store for MemoryStore {
         &'a self,
         wanted: &'a Wanted,
         path: &'a Path,
-    ) -> TransferFuture<'a, Result<(), String>> {
-        self.rows.lock().unwrap().insert(
-            wanted.blob,
-            (Row::Downloading, path.to_owned(), wanted.size),
-        );
-        Box::pin(async { Ok(()) })
+    ) -> TransferFuture<'a, Result<bool, String>> {
+        let mut rows = self.rows.lock().unwrap();
+        let claimed = !rows.contains_key(&wanted.blob);
+        if claimed {
+            rows.insert(
+                wanted.blob,
+                (Row::Downloading, path.to_owned(), wanted.size),
+            );
+        }
+        Box::pin(async move { Ok(claimed) })
     }
 
     fn finish<'a>(
@@ -323,6 +327,8 @@ struct Setup<'a> {
     corrupt: Vec<&'a str>,
     rows: Vec<(BlobId, Row, PathBuf, u64)>,
     events: Vec<Event>,
+    /// Jobs the downloader still runs from before the start.
+    active: Vec<(BlobId, PathBuf)>,
 }
 
 fn address(n: usize) -> SocketAddr {
@@ -362,7 +368,7 @@ impl Setup<'_> {
             events: sender,
             gate: self.gate,
             corrupt,
-            active: Arc::default(),
+            active: Arc::new(Mutex::new(self.active.into_iter().collect())),
             submitted: Mutex::default(),
         });
         let store = Arc::new(MemoryStore {
@@ -398,6 +404,7 @@ fn setup<'a>(network: &'a SimNetwork, members: Vec<(&'a str, &'a Server)>) -> Se
         corrupt: Vec::new(),
         rows: Vec::new(),
         events: Vec::new(),
+        active: Vec::new(),
     }
 }
 
@@ -718,4 +725,169 @@ async fn a_ticket_expires() {
     assert!(desk.redeem(&token, blob_of(&used)).await.is_some());
     tokio::time::sleep(Duration::from_millis(80)).await;
     assert!(desk.redeem(&token, blob_of(&used)).await.is_none());
+}
+
+#[tokio::test]
+async fn a_download_running_at_start_is_shown_and_can_be_cancelled() {
+    // A mobile system still runs a job from before the restart.
+    let network = network();
+    let dir = tempfile::tempdir().unwrap();
+    let running = song(5);
+    let path = dir.path().join("running.flac");
+    std::fs::write(&path, b"part of it").unwrap();
+    let mut phone = setup(&network, vec![]);
+    phone.rows = vec![(
+        blob_of(&running),
+        Row::Downloading,
+        path.clone(),
+        running.len() as u64,
+    )];
+    phone.active = vec![(blob_of(&running), path.clone())];
+    let phone = phone.start(dir);
+    let mut state = phone.downloads.state();
+    state.wait_for(|state| state.running == 1).await.unwrap();
+    phone.downloads.cancel();
+    state.wait_for(|state| state.is_idle()).await.unwrap();
+    let started = std::time::Instant::now();
+    while phone.store.row(blob_of(&running)).is_some() {
+        assert!(started.elapsed() < Duration::from_secs(5), "never removed");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn a_file_imported_while_its_ticket_was_asked_is_not_downloaded() {
+    let network = network();
+    let one = song(1);
+    let laptop = server(&network.add_node("laptop"), &[&one], MEMBERS);
+    let phone = setup(&network, vec![("laptop", &laptop)]).start(tempfile::tempdir().unwrap());
+    // Imported meanwhile: the row is the user's file when the ticket comes.
+    phone.store.rows.lock().unwrap().insert(
+        blob_of(&one),
+        (
+            Row::Present,
+            PathBuf::from("/music/one.flac"),
+            one.len() as u64,
+        ),
+    );
+    // `absent` saw it present: requested anyway, as if just before.
+    let state = {
+        phone.downloads.request(vec![wanted(&one)]).await;
+        phone.downloads.state().borrow().clone()
+    };
+    assert_eq!(state.batch, 0, "a file here is not even queued");
+    assert!(phone.downloader.submitted.lock().unwrap().is_empty());
+    assert_eq!(
+        phone.store.rows.lock().unwrap()[&blob_of(&one)].1,
+        PathBuf::from("/music/one.flac")
+    );
+}
+
+#[tokio::test]
+async fn an_answer_to_a_request_made_before_a_cancel_is_not_taken_for_a_new_one() {
+    // The member answers the first request, with a refusal, only once the
+    // second one waits: the second must not be failed by it.
+    let network = network();
+    let one = song(1);
+    let node = network.add_node("laptop");
+    let real = server(&network.add_node("spare"), &[&one], MEMBERS);
+    let mut incoming = tape_network::Network::listen(&node, tickets::PROTOCOL);
+    let desk = Arc::clone(&real.desk);
+    tokio::spawn(async move {
+        let first = incoming.recv().await.unwrap();
+        let second = incoming.recv().await.unwrap();
+        first.respond(Response::BadRequest("too late".into()).encode().unwrap());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let request = Request::decode(second.payload()).unwrap();
+        let granted = desk.issue(&PeerId::from("phone"), request).await;
+        second.respond(granted.encode().unwrap());
+    });
+    // The fake downloader reaches the laptop's address through the spare's
+    // desk, which has the file.
+    let laptop_view = Server {
+        shelf: Arc::clone(&real.shelf),
+        desk: Arc::clone(&real.desk),
+        _dir: tempfile::tempdir().unwrap(),
+    };
+    let phone = setup(&network, vec![("laptop", &laptop_view)]).start(tempfile::tempdir().unwrap());
+
+    phone.downloads.request(vec![wanted(&one)]).await;
+    phone.downloads.cancel();
+    phone.downloads.request(vec![wanted(&one)]).await;
+    let mut state = phone.downloads.state();
+    let state = tokio::time::timeout(Duration::from_secs(10), async {
+        state
+            .wait_for(|state| state.batch == 2 && state.is_idle())
+            .await
+            .unwrap()
+            .clone()
+    })
+    .await
+    .expect("the second batch never ended");
+    assert_eq!((state.done, state.failed), (1, 0), "{:?}", state.failures);
+}
+
+#[tokio::test]
+async fn the_oldest_tickets_go_first_and_a_file_gone_is_not_sent() {
+    let network = network();
+    let laptop = network.add_node("laptop");
+    let used = song(1);
+    let served = server(&laptop, &[&used], MEMBERS);
+    let me = PeerId::from("phone");
+    let ask = || Request {
+        library: LIBRARY.into(),
+        blobs: vec![blob_of(&used)],
+    };
+    let token = |response: Response| match response {
+        Response::Granted { token, .. } => token,
+        other => panic!("{other:?}"),
+    };
+    let first = token(served.desk.issue(&me, ask()).await);
+    for _ in 0..1_024 {
+        served.desk.issue(&me, ask()).await;
+    }
+    // Over the limit: the oldest went.
+    assert!(served.desk.redeem(&first, blob_of(&used)).await.is_none());
+    let last = token(served.desk.issue(&me, ask()).await);
+    assert!(served.desk.redeem(&last, blob_of(&used)).await.is_some());
+
+    // The file is gone from the shelf after the ticket was given.
+    let gone = Arc::new(FolderShelf {
+        library: LIBRARY.to_owned(),
+        files: HashMap::new(),
+        used: None,
+        members: Mutex::new(MEMBERS.iter().map(|m| PeerId::from(*m)).collect()),
+    });
+    let desk = TicketDesk::new(Arc::new(DelegateShelf {
+        offer_from: Arc::clone(&served.shelf),
+        locate_from: gone,
+    }));
+    let token = token(desk.issue(&me, ask()).await);
+    assert!(desk.redeem(&token, blob_of(&used)).await.is_none());
+}
+
+/// Offers what one shelf has, finds files on another: a file that went
+/// away between the ticket and the download.
+struct DelegateShelf {
+    offer_from: Arc<FolderShelf>,
+    locate_from: Arc<FolderShelf>,
+}
+
+impl Shelf for DelegateShelf {
+    fn library(&self) -> String {
+        self.offer_from.library()
+    }
+
+    fn offer(&self, blobs: Vec<BlobId>) -> TransferFuture<'_, Vec<(BlobId, Option<String>)>> {
+        self.offer_from.offer(blobs)
+    }
+
+    fn locate(&self, blob: BlobId) -> TransferFuture<'_, Option<PathBuf>> {
+        self.locate_from.locate(blob)
+    }
+
+    fn is_member(&self, peer: &PeerId) -> bool {
+        self.offer_from.is_member(peer)
+    }
 }

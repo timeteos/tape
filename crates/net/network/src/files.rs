@@ -29,6 +29,8 @@ use crate::lan::{LanNetwork, ResponseBody, status};
 
 /// Bytes read from disk and sent at a time.
 const CHUNK: usize = 256 << 10;
+/// A downloader that takes no data for this long is dropped, with its file.
+const STALLED: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub type FilesFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -104,9 +106,17 @@ pub(crate) async fn serve<B>(
                 Ok(0) => return,
                 Ok(read) => {
                     let chunk = Bytes::copy_from_slice(&buffer[..read]);
-                    if sender.send_data(chunk).await.is_err() {
-                        // The downloader went away.
-                        return;
+                    match tokio::time::timeout(STALLED, sender.send_data(chunk)).await {
+                        Ok(Ok(())) => {}
+                        // The downloader went away, or stopped reading.
+                        Ok(Err(_)) => return,
+                        Err(_) => {
+                            sender.abort(std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                "the downloader stopped reading",
+                            ));
+                            return;
+                        }
                     }
                 }
                 Err(error) => {

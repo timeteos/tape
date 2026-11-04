@@ -42,8 +42,9 @@ With the `lan` feature, the real network ([ADR 0004](../../../docs/decisions/000
 - `pairing::private_addresses`: the addresses to put in a code.
 - `files`: `GET /t/<token>/<blob>` sends a file to a ticket holder as it
   is read ([ADR 0005](../../../docs/decisions/0005-downloads.md), section
-  5). It is served on connections *without* a client certificate (ALPN
-  `h2` or `http/1.1`: platform downloaders), which reach nothing else.
+  5). It is served on connections *without* a client certificate
+  (platform downloaders, HTTP/1.1, one request each, 16 at most at once,
+  dropped when they stall), which reach nothing else.
   Whether a token is good is asked of `Tickets` (`tape-transfer`'s desk,
   set with `serve_tickets`).
   `LanNetwork::download` appends to a partial file; the caller checks it.

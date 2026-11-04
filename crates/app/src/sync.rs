@@ -67,6 +67,10 @@ pub(crate) struct AppNetwork {
     pub(crate) peers: Arc<AppPeers>,
     pub(crate) lan: Option<Arc<LanNetwork>>,
     pub(crate) discovery: Option<Discovery>,
+    /// The device's downloads (ADR 0005): one downloader for the device,
+    /// whichever library is open, since the files and their rows are the
+    /// device's. Nothing without a network.
+    pub(crate) downloads: Option<tape_transfer::Downloads>,
 }
 
 impl AppNetwork {
@@ -79,7 +83,9 @@ impl AppNetwork {
         port: Option<u16>,
         discovery: Option<DiscoveryConfig>,
         runtime: Handle,
+        paths: Arc<dyn crate::LibraryStorageService>,
     ) -> Self {
+        let files = store.files.clone();
         let mut addresses = store.peer_addresses().await.unwrap_or_else(|error| {
             eprintln!("[tape-app] cannot read known addresses: {}", error.message);
             HashMap::new()
@@ -124,12 +130,16 @@ impl AppNetwork {
             }
             _ => None,
         };
+        let downloads = lan
+            .as_ref()
+            .map(|lan| crate::downloads::start_device_downloads(lan, &peers, files, paths));
         Self {
             identity,
             device_name,
             peers,
             lan,
             discovery,
+            downloads,
         }
     }
 }
@@ -151,6 +161,8 @@ struct Trust {
     /// The device a library is being joined from, until the library's
     /// member list arrives.
     inviter: Option<(PeerId, DeviceKey)>,
+    /// The open library's id: files are asked of its members, for it.
+    library: Option<String>,
 }
 
 impl AppPeers {
@@ -199,6 +211,15 @@ impl AppPeers {
         let peer = peer_id_of(&key);
         write(&self.trust).inviter = Some((peer.clone(), key));
         self.remember_address(&peer, address);
+    }
+
+    /// The library whose members these are.
+    pub(crate) fn set_library(&self, library: &str) {
+        write(&self.trust).library = Some(library.to_owned());
+    }
+
+    pub(crate) fn library(&self) -> Option<String> {
+        read(&self.trust).library.clone()
     }
 
     /// Whether `peer` is a member of the open library (the device it is

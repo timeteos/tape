@@ -38,13 +38,7 @@ pub trait LibraryStorageService: Send + Sync {
 
     fn audio_path(&self, blob_id: &BlobId, file_extension: Option<&str>) -> PathBuf;
 
-    fn audio_uri(&self, blob_id: &BlobId, file_extension: Option<&str>) -> String;
-
     fn artwork_original_path(&self, blob_id: &BlobId, file_extension: Option<&str>) -> PathBuf;
 
-    fn artwork_original_uri(&self, blob_id: &BlobId, file_extension: Option<&str>) -> String;
-
     fn artwork_thumbnail_path(&self, blob_id: &BlobId, spec: ArtworkThumbnailSpec) -> PathBuf;
-
-    fn artwork_thumbnail_uri(&self, blob_id: &BlobId, spec: ArtworkThumbnailSpec) -> String;
 }

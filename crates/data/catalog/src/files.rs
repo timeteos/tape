@@ -12,10 +12,11 @@ use crate::catalog::Catalog;
 use crate::types::{FileRole, NeededFile};
 
 impl Catalog {
-    /// The files of the tracks matching `filter`: their audio, then their
-    /// covers, each once, in the tracks' order.
+    /// The files of the tracks matching `filter`: their audio, then the
+    /// covers they show (their own, or their album's), each once, in the
+    /// tracks' order.
     pub async fn files(&self, filter: TrackFilter) -> Result<Vec<NeededFile>, CatalogError> {
-        let query = crate::query_sql::tracks_query(TrackQuery {
+        let query = crate::query_sql::track_view_rows_query(TrackQuery {
             filter,
             ..TrackQuery::new()
         })?;
@@ -33,7 +34,7 @@ impl Catalog {
                 size_bytes: row.get::<i64>(2)? as u64,
             });
             if let (Some(blob), Some(size)) =
-                (row.get::<Option<String>>(13)?, row.get::<Option<i64>>(14)?)
+                (row.get::<Option<String>>(8)?, row.get::<Option<i64>>(9)?)
             {
                 covers.push(NeededFile {
                     blob_id: BlobId(blob),

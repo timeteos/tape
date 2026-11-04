@@ -145,30 +145,12 @@ impl LibraryStorageService for TempLibraryStorage {
         self.path("audio", blob_id)
     }
 
-    fn audio_uri(&self, blob_id: &BlobId, file_extension: Option<&str>) -> String {
-        self.audio_path(blob_id, file_extension)
-            .display()
-            .to_string()
-    }
-
     fn artwork_original_path(&self, blob_id: &BlobId, _file_extension: Option<&str>) -> PathBuf {
         self.path("artwork", blob_id)
     }
 
-    fn artwork_original_uri(&self, blob_id: &BlobId, file_extension: Option<&str>) -> String {
-        self.artwork_original_path(blob_id, file_extension)
-            .display()
-            .to_string()
-    }
-
     fn artwork_thumbnail_path(&self, blob_id: &BlobId, _spec: ArtworkThumbnailSpec) -> PathBuf {
         self.path("thumbs", blob_id)
-    }
-
-    fn artwork_thumbnail_uri(&self, blob_id: &BlobId, spec: ArtworkThumbnailSpec) -> String {
-        self.artwork_thumbnail_path(blob_id, spec)
-            .display()
-            .to_string()
     }
 }
 
@@ -233,6 +215,89 @@ fn track_rows(catalog: &crate::CatalogViewModel) -> Vec<crate::TrackRowViewModel
         crate::CatalogViewModel::Tracks(view) => view.rows.clone(),
         _ => Vec::new(),
     }
+}
+
+/// docs/decisions/0005-downloads.md, section 3: a file deleted behind the
+/// app's back is reported missing, and a file put back is trusted again
+/// only once hashed.
+#[test]
+fn a_file_that_disappears_is_missing_until_it_comes_back_unchanged() {
+    let Some(source) = testdata("simple_track") else {
+        eprintln!("skipped: testdata/simple_track is not present");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let music = dir.path().join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    for entry in std::fs::read_dir(&source).unwrap() {
+        let entry = entry.unwrap();
+        if entry.path().is_file() {
+            std::fs::copy(entry.path(), music.join(entry.file_name())).unwrap();
+        }
+    }
+    let app = open_with_storage(&dir.path().join("app"));
+    let sessions = app.watch_session();
+    let StateView::Setup(setup) = app.view_state() else {
+        panic!("a fresh app should start in setup mode");
+    };
+    setup
+        .commands
+        .dispatch(SetupCommand::CreateLibrary {
+            name: "Music".to_owned(),
+        })
+        .unwrap();
+    wait_for(sessions, |session| session.mode == TapeMode::App);
+    let view = app_view(&app);
+    view.commands
+        .dispatch(crate::AppCommand::ImportPath(music))
+        .unwrap();
+    let catalog = wait_for(view.views.catalog.updates.clone(), |catalog| {
+        !track_rows(catalog).is_empty()
+    });
+    let row = track_rows(&catalog).remove(0);
+    let crate::TrackAvailability::Local(path) = row.availability.clone() else {
+        panic!("an imported track is local: {:?}", row.availability);
+    };
+    let bytes = std::fs::read(&path).unwrap();
+    let source = {
+        let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
+            panic!("expected the app");
+        };
+        crate::playback_source::LibraryPlayback {
+            catalog: state.library.catalog.clone(),
+            files: state.library.files.clone(),
+        }
+    };
+    let playable = || {
+        use tape_playback::PlaybackCatalog;
+        app.inner
+            .runtime
+            .block_on(source.resolve_track_for_playback(&row.id))
+            .is_ok()
+    };
+    let shown = |expected: fn(&crate::TrackAvailability) -> bool| {
+        view.commands
+            .dispatch(crate::AppCommand::RefreshLibrary)
+            .unwrap();
+        wait_for(view.views.catalog.updates.clone(), |catalog| {
+            track_rows(catalog)
+                .iter()
+                .find(|shown| shown.id == row.id)
+                .is_some_and(|shown| expected(&shown.availability))
+        });
+    };
+
+    std::fs::remove_file(&path).unwrap();
+    shown(|availability| matches!(availability, crate::TrackAvailability::Missing));
+    assert!(!playable());
+    // Something else at its place: not taken for it.
+    std::fs::write(&path, b"another file").unwrap();
+    assert!(!playable());
+    shown(|availability| matches!(availability, crate::TrackAvailability::Missing));
+    // The same file back: hashed when looked for, then local again.
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(playable());
+    shown(|availability| matches!(availability, crate::TrackAvailability::Local(_)));
 }
 
 /// Import, tag, re-import and reopen through the app, on the real catalog.

@@ -229,8 +229,10 @@ and what the desktop tests is what mobile uses.
   same port, over TLS, **without a client certificate**: the token is the
   authorization. The server therefore accepts connections without a client
   certificate, and refuses them anything but this route; the sync routes
-  still require a trusted certificate. It speaks HTTP/1.1 and HTTP/2, which
-  platform downloaders use.
+  still require a trusted certificate. Since anyone may open such a
+  connection, they are kept cheap: HTTP/1.1 (every platform downloader
+  speaks it), one request each, headers within seconds, a file dropped when
+  the downloader stops reading, and a few at once.
 - The URL holds the peer's address at the time of the ticket. If it
   changes, or the ticket expires before a mobile system runs the job, the
   job fails and the next member is asked (step 5 of section 4).

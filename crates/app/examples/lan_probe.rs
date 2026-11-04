@@ -429,27 +429,11 @@ impl LibraryStorageService for FolderStorage {
         self.path("audio", blob_id, extension)
     }
 
-    fn audio_uri(&self, blob_id: &BlobId, extension: Option<&str>) -> String {
-        self.audio_path(blob_id, extension).display().to_string()
-    }
-
     fn artwork_original_path(&self, blob_id: &BlobId, extension: Option<&str>) -> PathBuf {
         self.path("artwork", blob_id, extension)
     }
 
-    fn artwork_original_uri(&self, blob_id: &BlobId, extension: Option<&str>) -> String {
-        self.artwork_original_path(blob_id, extension)
-            .display()
-            .to_string()
-    }
-
     fn artwork_thumbnail_path(&self, blob_id: &BlobId, _spec: ArtworkThumbnailSpec) -> PathBuf {
         self.path("thumbnails", blob_id, None)
-    }
-
-    fn artwork_thumbnail_uri(&self, blob_id: &BlobId, spec: ArtworkThumbnailSpec) -> String {
-        self.artwork_thumbnail_path(blob_id, spec)
-            .display()
-            .to_string()
     }
 }

@@ -287,19 +287,65 @@ impl Storage {
                 if tokio::fs::try_exists(&file.path).await.unwrap_or(false) {
                     Ok(Some(file.path))
                 } else {
-                    self.set_status(blob, Status::Missing).await?;
+                    self.change_status(&file, Status::Missing).await?;
                     Ok(None)
                 }
             }
             Status::Missing => {
-                if is_file_of(&file.path, blob, file.size).await {
-                    self.set_status(blob, Status::Present).await?;
+                // Only if the row is still the one checked: a download may
+                // have taken it meanwhile.
+                if is_file_of(&file.path, blob, file.size).await
+                    && self.change_status(&file, Status::Present).await?
+                {
                     Ok(Some(file.path))
                 } else {
                     Ok(None)
                 }
             }
         }
+    }
+
+    /// Change the status of `file`'s row only if it is still as `file`
+    /// says (same status, same path). Returns whether it was.
+    pub async fn change_status(&self, file: &StoredFile, status: Status) -> StorageResult<bool> {
+        let changed = self
+            .connection
+            .execute(
+                "UPDATE storage SET status = ?1 WHERE blob_id = ?2 AND status = ?3 AND path = ?4",
+                params![
+                    status.as_str(),
+                    file.blob.to_text(),
+                    file.status.as_str(),
+                    path_text(&file.path)?
+                ],
+            )
+            .await?;
+        Ok(changed > 0)
+    }
+
+    /// Record `file` unless the device has the blob or downloads it
+    /// already (its row says anything but `Missing`): to start a download,
+    /// or to keep a file the app wrote itself. Returns whether it did.
+    pub async fn claim(&self, file: &StoredFile) -> StorageResult<bool> {
+        let changed = self
+            .connection
+            .execute(
+                r#"INSERT INTO storage (blob_id, path, status, origin, size)
+                   VALUES (?1, ?2, ?3, ?4, ?5)
+                   ON CONFLICT (blob_id) DO UPDATE SET
+                       path = excluded.path, status = excluded.status,
+                       origin = excluded.origin, size = excluded.size
+                   WHERE storage.status = 'missing'"#,
+                params![
+                    file.blob.to_text(),
+                    path_text(&file.path)?,
+                    file.status.as_str(),
+                    file.origin.as_str(),
+                    size_sql(file.size)?
+                ],
+            )
+            .await?;
+        Ok(changed > 0)
     }
 
     /// Bytes of the files present, the user's and the app's.
@@ -328,21 +374,9 @@ impl Storage {
 /// on a blocking thread.
 pub async fn is_file_of(path: &Path, blob: BlobId, size: u64) -> bool {
     let path = path.to_owned();
-    tokio::task::spawn_blocking(move || {
-        let Ok(metadata) = std::fs::metadata(&path) else {
-            return false;
-        };
-        if !metadata.is_file() || metadata.len() != size {
-            return false;
-        }
-        let Ok(mut file) = std::fs::File::open(&path) else {
-            return false;
-        };
-        let mut hasher = blake3::Hasher::new();
-        hasher.update_reader(&mut file).is_ok() && *hasher.finalize().as_bytes() == blob.0
-    })
-    .await
-    .unwrap_or(false)
+    tokio::task::spawn_blocking(move || blob.is_content_of(&path, size))
+        .await
+        .unwrap_or(false)
 }
 
 fn read_row(row: &libsql::Row) -> StorageResult<StoredFile> {

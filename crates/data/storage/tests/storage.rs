@@ -152,3 +152,55 @@ async fn a_download_ends_only_if_its_row_still_says_downloading_there() {
     );
     assert_eq!(storage.get(blob).await.unwrap(), None);
 }
+
+#[tokio::test]
+async fn a_status_changes_only_if_the_row_is_still_the_one_looked_at() {
+    // A file found again is hashed; meanwhile a download takes its row.
+    let storage = Storage::in_memory().await.unwrap();
+    let blob = BlobId([5; 32]);
+    let missing = row(blob, Path::new("/music/old.flac"), Status::Missing, 5);
+    storage
+        .record(std::slice::from_ref(&missing))
+        .await
+        .unwrap();
+    let download = row(
+        blob,
+        Path::new("/app/audio/new.flac"),
+        Status::Downloading,
+        5,
+    );
+    assert!(storage.claim(&download).await.unwrap());
+    // The check of the old file must not make the download present.
+    assert!(
+        !storage
+            .change_status(&missing, Status::Present)
+            .await
+            .unwrap()
+    );
+    assert_eq!(storage.get(blob).await.unwrap(), Some(download));
+}
+
+#[tokio::test]
+async fn a_download_is_claimed_only_for_a_file_not_here() {
+    let storage = Storage::in_memory().await.unwrap();
+    let blob = BlobId([6; 32]);
+    let download = row(blob, Path::new("/app/audio/x.flac"), Status::Downloading, 5);
+    // Never seen: claimed.
+    assert!(storage.claim(&download).await.unwrap());
+    // Downloading already: not again.
+    assert!(!storage.claim(&download).await.unwrap());
+    // Imported meanwhile: the user's file stays.
+    let imported = StoredFile {
+        origin: Origin::User,
+        ..row(blob, Path::new("/music/x.flac"), Status::Present, 5)
+    };
+    storage
+        .record(std::slice::from_ref(&imported))
+        .await
+        .unwrap();
+    assert!(!storage.claim(&download).await.unwrap());
+    assert_eq!(storage.get(blob).await.unwrap(), Some(imported.clone()));
+    // Gone from the disk (missing): claimed.
+    storage.set_status(blob, Status::Missing).await.unwrap();
+    assert!(storage.claim(&download).await.unwrap());
+}

@@ -199,6 +199,7 @@ impl TapeApp {
             config.network_port,
             config.discovery.clone(),
             runtime.handle().clone(),
+            services.library_storage.clone(),
         )));
 
         let active_library = runtime
@@ -515,12 +516,6 @@ impl LibraryStorageService for UnavailableLibraryStorageService {
         PathBuf::new()
     }
 
-    fn audio_uri(&self, blob_id: &tape_core::BlobId, file_extension: Option<&str>) -> String {
-        self.audio_path(blob_id, file_extension)
-            .display()
-            .to_string()
-    }
-
     fn artwork_original_path(
         &self,
         _blob_id: &tape_core::BlobId,
@@ -529,32 +524,12 @@ impl LibraryStorageService for UnavailableLibraryStorageService {
         PathBuf::new()
     }
 
-    fn artwork_original_uri(
-        &self,
-        blob_id: &tape_core::BlobId,
-        file_extension: Option<&str>,
-    ) -> String {
-        self.artwork_original_path(blob_id, file_extension)
-            .display()
-            .to_string()
-    }
-
     fn artwork_thumbnail_path(
         &self,
         _blob_id: &tape_core::BlobId,
         _spec: ArtworkThumbnailSpec,
     ) -> PathBuf {
         PathBuf::new()
-    }
-
-    fn artwork_thumbnail_uri(
-        &self,
-        blob_id: &tape_core::BlobId,
-        spec: ArtworkThumbnailSpec,
-    ) -> String {
-        self.artwork_thumbnail_path(blob_id, spec)
-            .display()
-            .to_string()
     }
 }
 

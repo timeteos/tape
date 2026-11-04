@@ -133,6 +133,10 @@ async fn album_list_view(
         )
         .await
         .map_err(catalog_error)?;
+    // The originals of the page's covers, for those without thumbnails.
+    let local = library
+        .local_files(groups.iter().filter_map(|album| album.cover_art.as_ref()))
+        .await?;
     let rows: Vec<AlbumRowViewModel> = groups
         .into_iter()
         .filter_map(|album| {
@@ -142,7 +146,7 @@ async fn album_list_view(
                 artist: album.artist_name.unwrap_or_default(),
                 artwork_path: library.artwork_path_for_view(
                     album.cover_art.as_ref(),
-                    None,
+                    local.path(album.cover_art.as_ref()),
                     ALBUM_ARTWORK_EDGE_PX,
                 ),
             })

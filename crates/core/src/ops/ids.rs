@@ -170,6 +170,22 @@ impl TryFrom<&crate::TagId> for TagId {
 impl BlobId {
     const PREFIX: &'static str = "blake3:";
 
+    /// Whether the file at `path` is this blob: `size` bytes that hash to
+    /// it. Reads the whole file; call it on a blocking thread.
+    pub fn is_content_of(&self, path: &std::path::Path, size: u64) -> bool {
+        let Ok(metadata) = std::fs::metadata(path) else {
+            return false;
+        };
+        if !metadata.is_file() || metadata.len() != size {
+            return false;
+        }
+        let Ok(mut file) = std::fs::File::open(path) else {
+            return false;
+        };
+        let mut hasher = blake3::Hasher::new();
+        hasher.update_reader(&mut file).is_ok() && *hasher.finalize().as_bytes() == self.0
+    }
+
     /// `"blake3:<64 hex digits>"`.
     pub fn to_text(self) -> String {
         format!("{}{self}", Self::PREFIX)

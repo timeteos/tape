@@ -43,7 +43,8 @@ pub struct Job {
 
 /// How a job ended. Every job submitted ends with exactly one event, even
 /// when it ended while the app was not running (delivered at its next
-/// start), and even when it was cancelled.
+/// start), and even when it was cancelled. It is sent once the job has
+/// stopped touching its file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Finished(BlobId),
@@ -59,11 +60,12 @@ pub type EventSender = mpsc::UnboundedSender<Event>;
 pub trait Downloader: Send + Sync {
     /// Hand jobs over. Returns once they are accepted (on mobile: recorded
     /// by the system), not when they are done. A job for a file already
-    /// being downloaded is ignored.
+    /// being downloaded is ignored: the caller submits a file again only
+    /// after the event of its previous job.
     fn submit(&self, jobs: Vec<Job>);
 
-    /// Stop these jobs; their files are deleted, and each ends with a
-    /// `Failed` event.
+    /// Stop these jobs. Each deletes its file and ends with a `Failed`
+    /// event, maybe after this returns.
     fn cancel(&self, ids: &[BlobId]);
 
     /// The jobs this downloader still runs or will run (after a restart on

@@ -509,11 +509,34 @@ async fn the_files_of_an_album_a_tag_or_the_library_are_listed_once_each() {
     );
     // The tag.
     assert_eq!(
-        listed(catalog.files(TrackFilter::has_tag(tag)).await.unwrap()),
+        listed(
+            catalog
+                .files(TrackFilter::has_tag(tag.clone()))
+                .await
+                .unwrap()
+        ),
         [(blob(3), FileRole::Audio, 4_000)]
     );
+    // A track without a cover of its own shows its album's: it comes with
+    // it.
+    let homework = catalog
+        .register_tracks(vec![new_track("Around The World", "Homework", 4)])
+        .await
+        .unwrap();
+    let covered = ops::BlobId([8; 32]);
+    catalog
+        .set_cover_arts(vec![(homework[0].clone(), covered.into(), 600)])
+        .await
+        .unwrap();
+    assert_eq!(
+        listed(catalog.files(TrackFilter::has_tag(tag)).await.unwrap()),
+        [
+            (blob(3), FileRole::Audio, 4_000),
+            (blob(8), FileRole::Cover, 600)
+        ]
+    );
     // The whole library.
-    assert_eq!(catalog.files(TrackFilter::All).await.unwrap().len(), 4);
+    assert_eq!(catalog.files(TrackFilter::All).await.unwrap().len(), 6);
     // What it uses among some blobs: audio and covers, not the others.
     let used = catalog
         .used_among(&[blob(1), blob(9), blob(42)])

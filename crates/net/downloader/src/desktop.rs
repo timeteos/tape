@@ -23,7 +23,6 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::runtime::Handle;
 use tokio::sync::{Semaphore, watch};
-use tokio::task::AbortHandle;
 use tokio_rustls::TlsConnector;
 
 use crate::{Downloader, Event, EventSender, Job, Progress};
@@ -41,8 +40,9 @@ pub struct DesktopDownloader {
 
 struct Shared {
     events: EventSender,
-    /// The jobs waiting for their turn or running. Whoever removes a job
-    /// from here sends its one event.
+    /// The jobs waiting for their turn or running, until they have stopped
+    /// touching their file. A job leaves the map and sends its one event
+    /// under this lock.
     jobs: Mutex<HashMap<BlobId, Running>>,
     turns: Semaphore,
     progress: watch::Sender<Progress>,
@@ -50,9 +50,12 @@ struct Shared {
 }
 
 struct Running {
-    destination: std::path::PathBuf,
-    task: AbortHandle,
+    /// Set to stop the job: it stops at its next network wait or between
+    /// two writes, never in the middle of a file operation.
+    stop: watch::Sender<bool>,
 }
+
+const CANCELLED: &str = "cancelled";
 
 impl DesktopDownloader {
     /// Must be called within a Tokio runtime, which runs the downloads.
@@ -72,37 +75,26 @@ impl DesktopDownloader {
 
 impl Downloader for DesktopDownloader {
     fn submit(&self, jobs: Vec<Job>) {
-        // Locked while spawning, so that a job is in the map before its
-        // task can end.
         let mut running = lock(&self.shared.jobs);
         for job in jobs {
             if running.contains_key(&job.id) {
                 continue;
             }
-            let id = job.id;
-            let destination = job.destination.clone();
-            let task = self
-                .runtime
-                .spawn(run(Arc::clone(&self.shared), job))
-                .abort_handle();
-            running.insert(id, Running { destination, task });
+            let (stop, stopped) = watch::channel(false);
+            running.insert(job.id, Running { stop });
+            self.runtime
+                .spawn(run(Arc::clone(&self.shared), job, stopped));
         }
     }
 
+    /// The jobs stop by themselves: each deletes its file, then sends its
+    /// `Failed` event.
     fn cancel(&self, ids: &[BlobId]) {
+        let running = lock(&self.shared.jobs);
         for id in ids {
-            let Some(job) = lock(&self.shared.jobs).remove(id) else {
-                continue;
-            };
-            job.task.abort();
-            let _ = std::fs::remove_file(&job.destination);
-            self.shared.progress.send_modify(|progress| {
-                progress.remove(id);
-            });
-            let _ = self.shared.events.send(Event::Failed {
-                id: *id,
-                reason: "cancelled".to_owned(),
-            });
+            if let Some(job) = running.get(id) {
+                job.stop.send_replace(true);
+            }
         }
     }
 
@@ -115,30 +107,47 @@ impl Downloader for DesktopDownloader {
     }
 }
 
-async fn run(shared: Arc<Shared>, job: Job) {
-    let result = match shared.turns.acquire().await {
-        Ok(_turn) => fetch(&shared, &job).await,
-        Err(_) => Err("the downloader stopped".to_owned()),
-    };
+async fn run(shared: Arc<Shared>, job: Job, mut stopped: watch::Receiver<bool>) {
+    let result = async {
+        let _turn = or_stop(&mut stopped, shared.turns.acquire())
+            .await?
+            .map_err(|_| "the downloader stopped".to_owned())?;
+        fetch(&shared, &job, &mut stopped).await
+    }
+    .await;
     if result.is_err() {
         let _ = tokio::fs::remove_file(&job.destination).await;
     }
     shared.progress.send_modify(|progress| {
         progress.remove(&job.id);
     });
-    // Cancelled meanwhile: `cancel` sent the event.
-    if lock(&shared.jobs).remove(&job.id).is_none() {
-        return;
-    }
     let event = match result {
         Ok(()) => Event::Finished(job.id),
         Err(reason) => Event::Failed { id: job.id, reason },
     };
+    let mut jobs = lock(&shared.jobs);
+    jobs.remove(&job.id);
     let _ = shared.events.send(event);
 }
 
+/// `future`, unless the job is stopped first.
+async fn or_stop<T>(
+    stopped: &mut watch::Receiver<bool>,
+    future: impl std::future::Future<Output = T>,
+) -> Result<T, String> {
+    tokio::select! {
+        biased;
+        _ = stopped.wait_for(|stop| *stop) => Err(CANCELLED.to_owned()),
+        value = future => Ok(value),
+    }
+}
+
 /// Download `job.url` into `job.destination`, all of it.
-async fn fetch(shared: &Shared, job: &Job) -> Result<(), String> {
+async fn fetch(
+    shared: &Shared,
+    job: &Job,
+    stopped: &mut watch::Receiver<bool>,
+) -> Result<(), String> {
     let uri: Uri = job
         .url
         .parse()
@@ -155,33 +164,44 @@ async fn fetch(shared: &Shared, job: &Job) -> Result<(), String> {
         .map(|path| path.as_str().to_owned())
         .unwrap_or_else(|| "/".to_owned());
 
-    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(authority.as_str()))
-        .await
-        .map_err(|_| format!("{authority} did not answer"))?
-        .map_err(|error| format!("cannot reach {authority}: {error}"))?;
-    let _ = tcp.set_nodelay(true);
-    let name = ServerName::try_from(authority.host().to_owned())
-        .map_err(|_| format!("not a host: {}", authority.host()))?;
-    let tls = tokio::time::timeout(
-        CONNECT_TIMEOUT,
-        TlsConnector::from(Arc::clone(&shared.tls)).connect(name, tcp),
+    let tcp = or_stop(
+        stopped,
+        tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(authority.as_str())),
     )
-    .await
+    .await?
+    .map_err(|_| format!("{authority} did not answer"))?
+    .map_err(|error| format!("cannot reach {authority}: {error}"))?;
+    let _ = tcp.set_nodelay(true);
+    let name = server_name(authority.host())?;
+    let tls = or_stop(
+        stopped,
+        tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            TlsConnector::from(Arc::clone(&shared.tls)).connect(name, tcp),
+        ),
+    )
+    .await?
     .map_err(|_| format!("{authority} did not finish the handshake"))?
     .map_err(|error| format!("TLS with {authority}: {error}"))?;
-    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
-        .await
-        .map_err(|error| format!("HTTP with {authority}: {error}"))?;
+    let (mut sender, connection) = or_stop(
+        stopped,
+        hyper::client::conn::http1::handshake(TokioIo::new(tls)),
+    )
+    .await?
+    .map_err(|error| format!("HTTP with {authority}: {error}"))?;
     tokio::spawn(connection);
 
     let request = Request::get(path)
         .header(http::header::HOST, authority.as_str())
         .body(Empty::<Bytes>::new())
         .map_err(|error| error.to_string())?;
-    let response = tokio::time::timeout(IDLE_TIMEOUT, sender.send_request(request))
-        .await
-        .map_err(|_| format!("{authority} did not answer"))?
-        .map_err(|error| format!("{authority}: {error}"))?;
+    let response = or_stop(
+        stopped,
+        tokio::time::timeout(IDLE_TIMEOUT, sender.send_request(request)),
+    )
+    .await?
+    .map_err(|_| format!("{authority} did not answer"))?
+    .map_err(|error| format!("{authority}: {error}"))?;
     match response.status() {
         StatusCode::OK => {}
         StatusCode::NOT_FOUND => {
@@ -194,8 +214,8 @@ async fn fetch(shared: &Shared, job: &Job) -> Result<(), String> {
     let mut body = response.into_body();
     let mut received: u64 = 0;
     loop {
-        let frame = tokio::time::timeout(IDLE_TIMEOUT, body.frame())
-            .await
+        let frame = or_stop(stopped, tokio::time::timeout(IDLE_TIMEOUT, body.frame()))
+            .await?
             .map_err(|_| format!("nothing received from {authority} for {IDLE_TIMEOUT:?}"))?;
         let Some(frame) = frame else {
             break;
@@ -225,6 +245,16 @@ async fn fetch(shared: &Shared, job: &Job) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// The TLS server name of a URL's host: an IPv6 address comes in brackets
+/// in a URL, not in a server name.
+fn server_name(host: &str) -> Result<ServerName<'static>, String> {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    match bare.parse::<std::net::IpAddr>() {
+        Ok(ip) => Ok(ServerName::IpAddress(ip.into())),
+        Err(_) => ServerName::try_from(bare.to_owned()).map_err(|_| format!("not a host: {host}")),
+    }
 }
 
 async fn create(path: &Path) -> Result<tokio::fs::File, String> {
@@ -299,4 +329,20 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosts_become_server_names() {
+        let ip =
+            |text: &str| ServerName::IpAddress(text.parse::<std::net::IpAddr>().unwrap().into());
+        assert_eq!(server_name("192.168.1.20").unwrap(), ip("192.168.1.20"));
+        assert_eq!(server_name("[::1]").unwrap(), ip("::1"));
+        assert_eq!(server_name("[fe80::1]").unwrap(), ip("fe80::1"));
+        assert!(server_name("tape.local").is_ok());
+        assert!(server_name("not a host").is_err());
+    }
 }

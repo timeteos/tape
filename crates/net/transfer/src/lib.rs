@@ -64,12 +64,14 @@ pub trait Store: Send + Sync + 'static {
     fn absent(&self, wanted: Vec<Wanted>) -> TransferFuture<'_, Vec<Wanted>>;
     /// Where to write the file, in the app's folders.
     fn destination(&self, wanted: &Wanted, extension: Option<&str>) -> PathBuf;
-    /// Record that the file is being downloaded at `path`.
+    /// Record that the file is being downloaded at `path`, unless the
+    /// device has it or downloads it already (it was imported, or asked for
+    /// again, meanwhile). Returns whether the download may start.
     fn begin<'a>(
         &'a self,
         wanted: &'a Wanted,
         path: &'a Path,
-    ) -> TransferFuture<'a, Result<(), String>>;
+    ) -> TransferFuture<'a, Result<bool, String>>;
     /// The file at `path` was downloaded and checked: it is present. Only if
     /// its row still says `downloading` there.
     fn finish<'a>(&'a self, blob: BlobId, path: &'a Path)
@@ -108,21 +110,9 @@ pub trait Shelf: Send + Sync + 'static {
 /// on a blocking thread.
 pub async fn is_file_of(path: &Path, blob: BlobId, size: u64) -> bool {
     let path = path.to_owned();
-    tokio::task::spawn_blocking(move || {
-        let Ok(metadata) = std::fs::metadata(&path) else {
-            return false;
-        };
-        if !metadata.is_file() || metadata.len() != size {
-            return false;
-        }
-        let Ok(mut file) = std::fs::File::open(&path) else {
-            return false;
-        };
-        let mut hasher = blake3::Hasher::new();
-        hasher.update_reader(&mut file).is_ok() && *hasher.finalize().as_bytes() == blob.0
-    })
-    .await
-    .unwrap_or(false)
+    tokio::task::spawn_blocking(move || blob.is_content_of(&path, size))
+        .await
+        .unwrap_or(false)
 }
 
 /// An extension a peer sent, if it is safe to put in a file name: short,

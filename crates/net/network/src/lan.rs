@@ -6,8 +6,8 @@
 //!   ([`Peers::trusted_key`]), and only made to the key expected for the
 //!   peer: a peer's id is proven by the handshake, never claimed.
 //! - Pairing connections (another ALPN) are handed to [`crate::pairing`].
-//! - Connections without a client certificate (platform downloaders, ALPN
-//!   `h2` or `http/1.1`) only reach `GET /t/<token>/<blob>`
+//! - Connections without a client certificate (platform downloaders,
+//!   HTTP/1.1) only reach `GET /t/<token>/<blob>`, a few at a time
 //!   ([`crate::files`]).
 //! - Each side tells the other the port it listens on, so a device that
 //!   connects to us is remembered at an address we can call back.
@@ -35,7 +35,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 pub(crate) use crate::PORT_HEADER_NAME as PORT_HEADER;
 use crate::identity::{Identity, key_of_certificate, peer_id_of};
-use crate::tls::{self, ALPN_H2, ALPN_PAIR, ALPN_SYNC};
+use crate::tls::{self, ALPN_PAIR, ALPN_SYNC};
 use crate::{Incoming, Network, NetworkError, PeerId, Protocol};
 
 /// The port every device listens on. Fixed, so that the pairing code does
@@ -55,6 +55,9 @@ pub(crate) type ResponseBody = Either<Full<Bytes>, Channel<Bytes, std::io::Error
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Handshakes in progress at once; more connections wait.
 const MAX_HANDSHAKES: usize = 256;
+/// Connections without a certificate (ticket downloads) at once: anyone
+/// may open one, so they have their own, small limit, apart from syncing.
+const MAX_ANONYMOUS: usize = 16;
 /// Idle connections are pinged this often, and dropped when a ping is not
 /// answered in [`KEEP_ALIVE_TIMEOUT`]: a peer that left the network, slept
 /// or changed address is noticed instead of waited for.
@@ -183,6 +186,7 @@ pub(crate) struct Inner {
     reachable: watch::Sender<BTreeSet<PeerId>>,
     acceptor: TlsAcceptor,
     handshakes: Arc<Semaphore>,
+    anonymous: Arc<Semaphore>,
     pub(crate) pairing: crate::pairing::Host,
     /// The tickets this device gave out, to send files to their holders.
     pub(crate) tickets: std::sync::RwLock<Option<Arc<dyn crate::files::Tickets>>>,
@@ -214,6 +218,7 @@ impl LanNetwork {
             reachable: watch::Sender::new(BTreeSet::new()),
             acceptor,
             handshakes: Arc::new(Semaphore::new(MAX_HANDSHAKES)),
+            anonymous: Arc::new(Semaphore::new(MAX_ANONYMOUS)),
             pairing: crate::pairing::Host::default(),
             tickets: std::sync::RwLock::new(None),
         });
@@ -432,18 +437,19 @@ impl Inner {
             (Some(ALPN_PAIR), Some(key)) => crate::pairing::serve(self, tls, key, remote).await,
             // Syncing and pairing need a device key.
             (Some(ALPN_SYNC | ALPN_PAIR), None) => {}
-            (Some(ALPN_H2), _) => self.serve_tickets(tls, true).await,
-            (_, _) => self.serve_tickets(tls, false).await,
+            (_, _) => self.serve_tickets(tls).await,
         }
     }
 
     /// A connection for ticket downloads: anyone may open one, and it
-    /// reaches nothing but `GET /t/<token>/<blob>`.
-    async fn serve_tickets(
-        self: Arc<Self>,
-        tls: tokio_rustls::server::TlsStream<TcpStream>,
-        http2: bool,
-    ) {
+    /// reaches nothing but `GET /t/<token>/<blob>`. HTTP/1.1, one request
+    /// per connection, its headers within a few seconds; a file stops when
+    /// the other side stops reading ([`crate::files`]); a few such
+    /// connections at once, the others are closed.
+    async fn serve_tickets(self: Arc<Self>, tls: tokio_rustls::server::TlsStream<TcpStream>) {
+        let Ok(_slot) = Arc::clone(&self.anonymous).try_acquire_owned() else {
+            return;
+        };
         let this = Arc::clone(&self);
         let service = service_fn(move |request| {
             let tickets = this
@@ -453,20 +459,12 @@ impl Inner {
                 .clone();
             async move { Ok::<_, Infallible>(crate::files::serve(tickets, request).await) }
         });
-        let io = TokioIo::new(tls);
-        if http2 {
-            let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
-                .timer(TokioTimer::new())
-                .adaptive_window(true)
-                .serve_connection(io, service)
-                .await;
-        } else {
-            let _ = hyper::server::conn::http1::Builder::new()
-                .timer(TokioTimer::new())
-                .header_read_timeout(HANDSHAKE_TIMEOUT)
-                .serve_connection(io, service)
-                .await;
-        }
+        let _ = hyper::server::conn::http1::Builder::new()
+            .timer(TokioTimer::new())
+            .header_read_timeout(HANDSHAKE_TIMEOUT)
+            .keep_alive(false)
+            .serve_connection(TokioIo::new(tls), service)
+            .await;
     }
 
     async fn serve_sync(

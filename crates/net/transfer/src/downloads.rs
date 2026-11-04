@@ -25,7 +25,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::tickets::{self, MAX_BLOBS, Ticket};
-use crate::{Sources, Store, Wanted, is_file_of};
+use crate::{FileKind, InProgress, Sources, Store, Wanted, is_file_of};
 
 /// Failures kept in [`DownloadState::failures`].
 pub const MAX_FAILURES: usize = 20;
@@ -107,6 +107,8 @@ impl Downloads {
             state: DownloadState::default(),
             published,
             answers,
+            asks: 0,
+            stopping: HashSet::new(),
         };
         let task = tokio::spawn(engine.run(commands_rx, events, answers_rx, progress));
         Self {
@@ -154,6 +156,10 @@ struct Engine<N> {
     state: DownloadState,
     published: watch::Sender<DownloadState>,
     answers: mpsc::UnboundedSender<Answer>,
+    /// Ticket requests made so far: each answer names its request.
+    asks: u64,
+    /// Cancelled downloads that have not ended yet.
+    stopping: HashSet<BlobId>,
 }
 
 struct Tracked {
@@ -166,12 +172,22 @@ struct Tracked {
 
 enum Phase {
     Waiting,
-    Asking(PeerId),
-    Running { peer: PeerId, path: PathBuf },
+    /// A ticket asked of a member, by the request numbered so: an answer
+    /// to an older request (before a cancel) is not this one's.
+    Asking {
+        ask: u64,
+    },
+    /// Handed to the downloader. `peer` is `None` for a download found
+    /// running at start (a mobile system's, from before a restart).
+    Running {
+        peer: Option<PeerId>,
+        path: PathBuf,
+    },
 }
 
 /// A member's answer to a ticket request.
 struct Answer {
+    ask: u64,
     peer: PeerId,
     blobs: Vec<BlobId>,
     result: Result<Ticket, String>,
@@ -186,11 +202,9 @@ impl<N: Network> Engine<N> {
         mut progress: Option<watch::Receiver<Progress>>,
     ) {
         self.settle_leftovers().await;
+        self.publish();
         loop {
             tokio::select! {
-                // Events first: a cancel sends its events before it
-                // returns, and they must be seen before a new request for
-                // the same file.
                 biased;
                 Some(event) = events.recv() => self.on_event(event).await,
                 Some(answer) = answers.recv() => self.on_answer(answer).await,
@@ -200,7 +214,7 @@ impl<N: Network> Engine<N> {
                         let queued = self.on_request(files).await;
                         let _ = reply.send(queued);
                     }
-                    Some(Command::Cancel) => self.on_cancel().await,
+                    Some(Command::Cancel) => self.on_cancel(),
                 },
                 Some(bytes) = changed(&mut progress) => self.running_bytes = bytes,
             }
@@ -208,35 +222,61 @@ impl<N: Network> Engine<N> {
         }
     }
 
-    /// Files the storage says are downloading, that the downloader no longer
-    /// runs (the app stopped, or a mobile system finished them while it was
-    /// away): kept if right, deleted otherwise.
+    /// The rows the storage says are downloading. Those the downloader
+    /// still runs (a mobile system's, from before a restart) are followed
+    /// like the batch's; the others (the app stopped, or the system
+    /// finished them while it was away) are settled by their content.
     async fn settle_leftovers(&mut self) {
         let active: HashSet<BlobId> = self.downloader.active().into_iter().collect();
         for row in self.store.in_progress().await {
-            if !active.contains(&row.blob) {
-                self.settle(row.blob).await;
+            if active.contains(&row.blob) {
+                self.adopt(row);
+            } else {
+                self.settle(row).await;
             }
         }
     }
 
-    /// Settle a file the batch does not track, by its content.
-    async fn settle(&mut self, blob: BlobId) {
-        let row = self
-            .store
-            .in_progress()
-            .await
-            .into_iter()
-            .find(|row| row.blob == blob);
-        let Some(row) = row else {
-            return;
-        };
+    fn adopt(&mut self, row: InProgress) {
+        if self.files.is_empty() {
+            self.new_batch();
+        }
+        self.state.bytes_total += row.size;
+        self.files.insert(
+            row.blob,
+            Tracked {
+                // Its kind does not matter: it is never asked again.
+                wanted: Wanted {
+                    blob: row.blob,
+                    kind: FileKind::Audio,
+                    size: row.size,
+                },
+                tried: Vec::new(),
+                last_error: None,
+                phase: Phase::Running {
+                    peer: None,
+                    path: row.path,
+                },
+            },
+        );
+    }
+
+    /// Keep a downloaded file if it is the right one; otherwise delete it.
+    async fn settle(&mut self, row: InProgress) {
         if is_file_of(&row.path, row.blob, row.size).await
             && self.store.finish(row.blob, &row.path).await.is_ok()
         {
             return;
         }
         self.store.abandon(row.blob).await;
+    }
+
+    fn new_batch(&mut self) {
+        self.state = DownloadState {
+            batch: self.state.batch + 1,
+            ..DownloadState::default()
+        };
+        self.finished_bytes = 0;
     }
 
     async fn on_request(&mut self, files: Vec<Wanted>) -> usize {
@@ -247,12 +287,7 @@ impl<N: Network> Engine<N> {
                 continue;
             }
             if self.files.is_empty() {
-                // A new batch.
-                self.state = DownloadState {
-                    batch: self.state.batch + 1,
-                    ..DownloadState::default()
-                };
-                self.finished_bytes = 0;
+                self.new_batch();
             }
             self.state.bytes_total += wanted.size;
             self.files.insert(
@@ -271,24 +306,32 @@ impl<N: Network> Engine<N> {
     }
 
     /// Ask a ticket for every waiting file, from the next member it was not
-    /// asked of; a file with no member left failed.
+    /// asked of; a file with no member left failed. A file whose cancelled
+    /// download has not ended yet waits for it.
     async fn dispatch(&mut self) {
         let peers = self.sources.peers();
-        let mut asks: Vec<(PeerId, Vec<BlobId>)> = Vec::new();
+        let mut asks: Vec<(PeerId, u64, Vec<BlobId>)> = Vec::new();
         let mut exhausted = Vec::new();
         for (blob, tracked) in &mut self.files {
-            if !matches!(tracked.phase, Phase::Waiting) {
+            if !matches!(tracked.phase, Phase::Waiting) || self.stopping.contains(blob) {
                 continue;
             }
             let Some(peer) = peers.iter().find(|peer| !tracked.tried.contains(peer)) else {
                 exhausted.push(*blob);
                 continue;
             };
-            tracked.phase = Phase::Asking(peer.clone());
-            match asks.iter_mut().find(|(asked, _)| asked == peer) {
-                Some((_, blobs)) => blobs.push(*blob),
-                None => asks.push((peer.clone(), vec![*blob])),
-            }
+            let ask = match asks.iter_mut().find(|(asked, _, _)| asked == peer) {
+                Some((_, ask, blobs)) => {
+                    blobs.push(*blob);
+                    *ask
+                }
+                None => {
+                    self.asks += 1;
+                    asks.push((peer.clone(), self.asks, vec![*blob]));
+                    self.asks
+                }
+            };
+            tracked.phase = Phase::Asking { ask };
         }
         for blob in exhausted {
             let reason = match self
@@ -303,7 +346,7 @@ impl<N: Network> Engine<N> {
             self.fail(blob, reason);
         }
         let library = self.sources.library();
-        for (peer, blobs) in asks {
+        for (peer, ask, blobs) in asks {
             for chunk in blobs.chunks(MAX_BLOBS) {
                 let network = Arc::clone(&self.network);
                 let answers = self.answers.clone();
@@ -313,6 +356,7 @@ impl<N: Network> Engine<N> {
                 tokio::spawn(async move {
                     let result = tickets::ask(&*network, &peer, &library, &blobs).await;
                     let _ = answers.send(Answer {
+                        ask,
                         peer,
                         blobs,
                         result,
@@ -324,17 +368,18 @@ impl<N: Network> Engine<N> {
 
     async fn on_answer(&mut self, answer: Answer) {
         let Answer {
+            ask,
             peer,
             blobs,
             result,
         } = answer;
-        // Only the files still waiting for this answer: the batch may have
-        // been cancelled meanwhile.
+        // Only the files still waiting for this very request: the batch may
+        // have been cancelled, and the files asked again, meanwhile.
         let asked: Vec<BlobId> = blobs
             .into_iter()
             .filter(|blob| {
                 self.files.get(blob).is_some_and(
-                    |tracked| matches!(&tracked.phase, Phase::Asking(at) if *at == peer),
+                    |tracked| matches!(&tracked.phase, Phase::Asking { ask: at, .. } if *at == ask),
                 )
             })
             .collect();
@@ -342,7 +387,7 @@ impl<N: Network> Engine<N> {
             Ok(ticket) => ticket,
             Err(error) => {
                 for blob in asked {
-                    self.try_elsewhere(blob, &peer, error.clone());
+                    self.try_elsewhere(blob, Some(&peer), error.clone());
                 }
                 self.dispatch().await;
                 return;
@@ -353,18 +398,27 @@ impl<N: Network> Engine<N> {
         let mut jobs = Vec::new();
         for blob in asked {
             let Some(extension) = offered.get(&blob) else {
-                self.try_elsewhere(blob, &peer, format!("{peer} does not have it"));
+                self.try_elsewhere(blob, Some(&peer), format!("{peer} does not have it"));
                 continue;
             };
             let Some(address) = address else {
-                self.try_elsewhere(blob, &peer, format!("no address for {peer}"));
+                self.try_elsewhere(blob, Some(&peer), format!("no address for {peer}"));
                 continue;
             };
             let wanted = self.files[&blob].wanted;
             let path = self.store.destination(&wanted, extension.as_deref());
-            if let Err(error) = self.store.begin(&wanted, &path).await {
-                self.fail(blob, error);
-                continue;
+            match self.store.begin(&wanted, &path).await {
+                Ok(true) => {}
+                // The device got it meanwhile (imported, or downloaded for
+                // another request).
+                Ok(false) => {
+                    self.done(blob);
+                    continue;
+                }
+                Err(error) => {
+                    self.fail(blob, error);
+                    continue;
+                }
             }
             jobs.push(Job {
                 id: blob,
@@ -374,7 +428,7 @@ impl<N: Network> Engine<N> {
             });
             if let Some(tracked) = self.files.get_mut(&blob) {
                 tracked.phase = Phase::Running {
-                    peer: peer.clone(),
+                    peer: Some(peer.clone()),
                     path,
                 };
             }
@@ -389,6 +443,13 @@ impl<N: Network> Engine<N> {
         let blob = match &event {
             Event::Finished(blob) | Event::Failed { id: blob, .. } => *blob,
         };
+        // The end of a cancelled download: its file and row go, and the
+        // file may be asked again.
+        if self.stopping.remove(&blob) {
+            self.store.abandon(blob).await;
+            self.dispatch().await;
+            return;
+        }
         let running = self
             .files
             .get(&blob)
@@ -399,10 +460,17 @@ impl<N: Network> Engine<N> {
                 _ => None,
             });
         let Some((peer, path, size)) = running else {
-            // Not one of the batch's downloads (from before a restart, or
-            // cancelled): its file says how it ended.
-            if !self.files.contains_key(&blob) {
-                self.settle(blob).await;
+            // Not one of ours (it ended while the app was away): its file
+            // says how it ended.
+            if !self.files.contains_key(&blob)
+                && let Some(row) = self
+                    .store
+                    .in_progress()
+                    .await
+                    .into_iter()
+                    .find(|row| row.blob == blob)
+            {
+                self.settle(row).await;
             }
             return;
         };
@@ -410,7 +478,10 @@ impl<N: Network> Engine<N> {
             Event::Finished(_) => {
                 if !is_file_of(&path, blob, size).await {
                     self.store.abandon(blob).await;
-                    self.try_elsewhere(blob, &peer, format!("{peer} sent a wrong file"));
+                    let from = peer
+                        .as_ref()
+                        .map_or("the device".to_owned(), |p| p.to_string());
+                    self.try_elsewhere(blob, peer.as_ref(), format!("{from} sent a wrong file"));
                 } else {
                     match self.store.finish(blob, &path).await {
                         Ok(()) => self.done(blob),
@@ -423,29 +494,33 @@ impl<N: Network> Engine<N> {
             }
             Event::Failed { reason, .. } => {
                 self.store.abandon(blob).await;
-                self.try_elsewhere(blob, &peer, reason);
+                self.try_elsewhere(blob, peer.as_ref(), reason);
             }
         }
         self.dispatch().await;
     }
 
-    async fn on_cancel(&mut self) {
+    /// Stop the batch. Running downloads are cancelled; their files and
+    /// rows go when each ends (the downloader may still be writing).
+    fn on_cancel(&mut self) {
         let running: Vec<BlobId> = self
             .files
             .iter()
             .filter(|(_, tracked)| matches!(tracked.phase, Phase::Running { .. }))
             .map(|(blob, _)| *blob)
             .collect();
-        // Their files go, and so do their rows; nothing else of the batch
-        // was started.
         self.files.clear();
+        self.stopping.extend(running.iter().copied());
         self.downloader.cancel(&running);
-        for blob in running {
-            self.store.abandon(blob).await;
-        }
     }
 
-    fn try_elsewhere(&mut self, blob: BlobId, peer: &PeerId, reason: String) {
+    /// Ask the next member. A download found running at start has no
+    /// member to fall back on: it failed.
+    fn try_elsewhere(&mut self, blob: BlobId, peer: Option<&PeerId>, reason: String) {
+        let Some(peer) = peer else {
+            self.fail(blob, reason);
+            return;
+        };
         if let Some(tracked) = self.files.get_mut(&blob) {
             tracked.tried.push(peer.clone());
             tracked.last_error = Some(reason);
@@ -476,7 +551,7 @@ impl<N: Network> Engine<N> {
         let mut running_bytes = 0;
         for (blob, tracked) in &self.files {
             match tracked.phase {
-                Phase::Waiting | Phase::Asking(_) => waiting += 1,
+                Phase::Waiting | Phase::Asking { .. } => waiting += 1,
                 Phase::Running { .. } => {
                     running += 1;
                     running_bytes += self.running_bytes.get(blob).copied().unwrap_or(0);

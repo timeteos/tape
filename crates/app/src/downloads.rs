@@ -21,16 +21,20 @@ use tape_core::ops::BlobId;
 use tape_core::{BlobId as BlobText, TrackFilter};
 use tape_downloader::Downloader;
 use tape_network::PeerId;
-use tape_storage::{Origin, Status, StoredFile};
+use tape_network::lan::LanNetwork;
+use tape_storage::{Origin, Status, Storage, StoredFile};
 use tape_transfer::{
     DownloadState, Downloads, FileKind, InProgress, Shelf, Sources, Store, TicketDesk,
     TransferFuture, Wanted, sanitize_extension,
 };
 use tokio::runtime::Handle;
 
+use crate::managers::library::write_artwork_thumbnails;
 use crate::modes::app::AppState;
 use crate::sync::AppPeers;
-use crate::{AppCommand, AppError, AppResult, CommandSender, DownloadScope, Library};
+use crate::{
+    AppCommand, AppError, AppResult, CommandSender, DownloadScope, Library, LibraryStorageService,
+};
 
 /// Covers larger than this get no thumbnails (they would be read whole
 /// into memory and decoded); the original is shown instead.
@@ -51,26 +55,29 @@ impl Shelf for AppShelf {
         self.library.info.library_id.clone()
     }
 
+    /// In two queries, without hashing anything: a file that went missing
+    /// is not offered until something checks it again.
     fn offer(&self, blobs: Vec<BlobId>) -> TransferFuture<'_, Vec<(BlobId, Option<String>)>> {
         Box::pin(async move {
             let texts: Vec<BlobText> = blobs.iter().map(|blob| BlobText::from(*blob)).collect();
             let Ok(used) = self.library.catalog.used_among(&texts).await else {
                 return Vec::new();
             };
-            let mut offered = Vec::new();
-            for blob in blobs {
-                if !used.contains(&BlobText::from(blob)) {
-                    continue;
-                }
-                if let Ok(Some(path)) = self.library.files.locate(blob).await {
+            let Ok(local) = self.library.local_files(texts.iter()).await else {
+                return Vec::new();
+            };
+            blobs
+                .into_iter()
+                .filter(|blob| used.contains(&BlobText::from(*blob)))
+                .filter_map(|blob| {
+                    let path = local.path(Some(&BlobText::from(blob)))?;
                     let extension = path
                         .extension()
                         .and_then(|extension| extension.to_str())
                         .and_then(sanitize_extension);
-                    offered.push((blob, extension));
-                }
-            }
-            offered
+                    Some((blob, extension))
+                })
+                .collect()
         })
     }
 
@@ -83,18 +90,20 @@ impl Shelf for AppShelf {
     }
 }
 
-/// Downloads go to the app's folders, recorded in the device storage.
+/// Downloads go to the app's folders, recorded in the device storage. One
+/// for the device: the files and their rows are the device's, whichever
+/// library asked for them.
 pub(crate) struct AppStore {
-    pub(crate) library: Library,
+    pub(crate) files: Storage,
+    pub(crate) paths: Arc<dyn LibraryStorageService>,
 }
 
 impl AppStore {
     fn path(&self, blob: BlobId, kind: FileKind, extension: Option<&str>) -> PathBuf {
         let blob = BlobText::from(blob);
-        let storage = &self.library.storage;
         match kind {
-            FileKind::Audio => storage.audio_path(&blob, extension),
-            FileKind::Artwork => storage.artwork_original_path(&blob, extension),
+            FileKind::Audio => self.paths.audio_path(&blob, extension),
+            FileKind::Artwork => self.paths.artwork_original_path(&blob, extension),
         }
     }
 
@@ -112,10 +121,8 @@ impl AppStore {
             return;
         }
         if let Ok(bytes) = tokio::fs::read(path).await
-            && let Err(error) = self
-                .library
-                .write_artwork_thumbnails(&BlobText::from(blob), &bytes)
-                .await
+            && let Err(error) =
+                write_artwork_thumbnails(&*self.paths, &BlobText::from(blob), &bytes).await
         {
             eprintln!(
                 "[tape-app] no thumbnails for a downloaded cover: {}",
@@ -126,23 +133,31 @@ impl AppStore {
 }
 
 impl Store for AppStore {
+    /// The device's rows are made true first: a present file gone is
+    /// missing (and downloaded), a missing file back at its place is
+    /// hashed (and kept, not downloaded).
     fn absent(&self, wanted: Vec<Wanted>) -> TransferFuture<'_, Vec<Wanted>> {
         Box::pin(async move {
             let blobs: Vec<BlobId> = wanted.iter().map(|wanted| wanted.blob).collect();
-            let Ok(rows) = self.library.files.get_many(&blobs).await else {
+            let Ok(rows) = self.files.get_many(&blobs).await else {
                 return Vec::new();
             };
-            wanted
-                .into_iter()
-                .filter(|wanted| match rows.get(&wanted.blob) {
-                    None => true,
+            let mut absent = Vec::new();
+            for wanted in wanted {
+                let here = match rows.get(&wanted.blob) {
+                    None => false,
                     Some(file) => match file.status {
-                        Status::Downloading => false,
-                        Status::Missing => true,
-                        Status::Present => !file.path.exists(),
+                        Status::Downloading => true,
+                        Status::Present | Status::Missing => {
+                            matches!(self.files.locate(wanted.blob).await, Ok(Some(_)))
+                        }
                     },
-                })
-                .collect()
+                };
+                if !here {
+                    absent.push(wanted);
+                }
+            }
+            absent
         })
     }
 
@@ -154,7 +169,7 @@ impl Store for AppStore {
         &'a self,
         wanted: &'a Wanted,
         path: &'a Path,
-    ) -> TransferFuture<'a, Result<(), String>> {
+    ) -> TransferFuture<'a, Result<bool, String>> {
         Box::pin(async move {
             let file = StoredFile {
                 blob: wanted.blob,
@@ -163,9 +178,8 @@ impl Store for AppStore {
                 origin: Origin::App,
                 size: wanted.size,
             };
-            self.library
-                .files
-                .record(&[file])
+            self.files
+                .claim(&file)
                 .await
                 .map_err(|error| error.to_string())
         })
@@ -178,13 +192,16 @@ impl Store for AppStore {
     ) -> TransferFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let finished = self
-                .library
                 .files
                 .finish_download(blob, path)
                 .await
                 .map_err(|error| error.to_string())?;
             if finished {
                 self.make_thumbnails(blob, path).await;
+            } else {
+                // Its row went elsewhere meanwhile (the file was imported):
+                // this copy is nobody's.
+                let _ = tokio::fs::remove_file(path).await;
             }
             Ok(())
         })
@@ -192,7 +209,7 @@ impl Store for AppStore {
 
     fn abandon(&self, blob: BlobId) -> TransferFuture<'_, ()> {
         Box::pin(async move {
-            match self.library.files.abandon_download(blob).await {
+            match self.files.abandon_download(blob).await {
                 Ok(Some(path)) => {
                     let _ = tokio::fs::remove_file(path).await;
                 }
@@ -204,8 +221,7 @@ impl Store for AppStore {
 
     fn in_progress(&self) -> TransferFuture<'_, Vec<InProgress>> {
         Box::pin(async move {
-            self.library
-                .files
+            self.files
                 .with_status(Status::Downloading)
                 .await
                 .unwrap_or_default()
@@ -223,13 +239,12 @@ impl Store for AppStore {
 /// The members of the open library (and the device it is being joined
 /// from), and where they listen.
 pub(crate) struct MemberSources {
-    pub(crate) library: String,
     pub(crate) peers: Arc<AppPeers>,
 }
 
 impl Sources for MemberSources {
     fn library(&self) -> String {
-        self.library.clone()
+        self.peers.library().unwrap_or_default()
     }
 
     fn peers(&self) -> Vec<PeerId> {
@@ -243,19 +258,42 @@ impl Sources for MemberSources {
     }
 }
 
-/// Start the session's downloads (nothing without a network): serve this
-/// device's files to ticket holders, download with the platform's
-/// downloader, and show the progress.
+/// The device's downloads, for as long as the app runs: one downloader,
+/// whichever library is open. Must be called within the runtime.
+pub(crate) fn start_device_downloads(
+    lan: &Arc<LanNetwork>,
+    peers: &Arc<AppPeers>,
+    files: Storage,
+    paths: Arc<dyn LibraryStorageService>,
+) -> Downloads {
+    let (events, events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let downloader: Arc<dyn Downloader> = tape_downloader::platform(events);
+    Downloads::start(
+        Arc::clone(lan),
+        downloader,
+        events_rx,
+        Arc::new(AppStore { files, paths }),
+        Arc::new(MemberSources {
+            peers: Arc::clone(peers),
+        }),
+    )
+}
+
+/// The open library's part: serve its files to ticket holders, ask its
+/// members for files, and show the device's downloads.
 pub(crate) fn start_downloads(
     state: &AppState,
     runtime: &Handle,
     commands: CommandSender<AppCommand>,
 ) {
-    let Some(lan) = state.network.lan.clone() else {
+    let (Some(lan), Some(downloads)) =
+        (state.network.lan.clone(), state.network.downloads.as_ref())
+    else {
         return;
     };
     let peers = Arc::clone(&state.network.peers);
-    let downloads = {
+    peers.set_library(&state.library.info.library_id);
+    {
         let _entered = runtime.enter();
         let desk = TicketDesk::new(Arc::new(AppShelf {
             library: state.library.clone(),
@@ -276,26 +314,10 @@ pub(crate) fn start_downloads(
             let _serving = serving;
             std::future::pending::<()>().await
         });
-        let (events, events_rx) = tokio::sync::mpsc::unbounded_channel();
-        let downloader: Arc<dyn Downloader> = tape_downloader::platform(events);
-        Downloads::start(
-            Arc::clone(&lan),
-            downloader,
-            events_rx,
-            Arc::new(AppStore {
-                library: state.library.clone(),
-            }),
-            Arc::new(MemberSources {
-                library: state.library.info.library_id.clone(),
-                peers,
-            }),
-        )
-    };
-    let mut progress = downloads.state();
-    if state.downloads.set(Arc::new(downloads)).is_err() {
-        return;
     }
+    let mut progress = downloads.state();
     let shown = state.clone();
+    shown.publish_downloads(|view| show(view, &progress.borrow()));
     state.spawn_session_task(runtime, async move {
         // The batch and its count of files done at the last refresh.
         let mut refreshed = ((0, 0), Instant::now());
@@ -311,7 +333,7 @@ pub(crate) fn start_downloads(
 }
 
 struct StopServing {
-    lan: Arc<tape_network::lan::LanNetwork>,
+    lan: Arc<LanNetwork>,
     tickets: Arc<dyn tape_network::files::Tickets>,
     _server: crate::sync::AbortOnDrop,
 }
@@ -349,9 +371,9 @@ fn show(view: &mut crate::DownloadsViewModel, state: &DownloadState) {
 /// Download the files of `scope` this device does not have.
 pub(crate) async fn download(state: &AppState, scope: DownloadScope) -> AppResult<()> {
     let downloads = state
+        .network
         .downloads
-        .get()
-        .cloned()
+        .as_ref()
         .ok_or_else(|| AppError::new("downloading needs the network, which is off"))?;
     let filter = match scope {
         DownloadScope::Track(track) => TrackFilter::Id(track),
@@ -387,7 +409,7 @@ pub(crate) async fn download(state: &AppState, scope: DownloadScope) -> AppResul
 }
 
 pub(crate) fn cancel(state: &AppState) -> AppResult<()> {
-    if let Some(downloads) = state.downloads.get() {
+    if let Some(downloads) = &state.network.downloads {
         downloads.cancel();
     }
     Ok(())

@@ -23,9 +23,8 @@ use crate::identity::{Identity, key_of_certificate};
 /// Application protocols, negotiated in the TLS handshake (ALPN).
 pub(crate) const ALPN_SYNC: &[u8] = b"tape/1";
 pub(crate) const ALPN_PAIR: &[u8] = b"tape-pair/2";
-/// What platform downloaders offer; they present no certificate and only
-/// reach ticket downloads ([`crate::files`]).
-pub(crate) const ALPN_H2: &[u8] = b"h2";
+/// What platform downloaders get: they present no certificate and only
+/// reach ticket downloads ([`crate::files`]), over HTTP/1.1.
 pub(crate) const ALPN_HTTP1: &[u8] = b"http/1.1";
 
 /// Every certificate presents itself under this name; it is never checked.
@@ -44,12 +43,7 @@ pub(crate) fn server_config(identity: &Identity) -> Result<ServerConfig, Error> 
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(verifier)
         .with_single_cert(vec![identity.certificate()], identity.private_key())?;
-    config.alpn_protocols = vec![
-        ALPN_SYNC.to_vec(),
-        ALPN_PAIR.to_vec(),
-        ALPN_H2.to_vec(),
-        ALPN_HTTP1.to_vec(),
-    ];
+    config.alpn_protocols = vec![ALPN_SYNC.to_vec(), ALPN_PAIR.to_vec(), ALPN_HTTP1.to_vec()];
     Ok(config)
 }
 
