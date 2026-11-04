@@ -1,9 +1,7 @@
 # 0003. One storage per device, shared by all its libraries
 
 - Status: Accepted; the `storage` table is implemented (`tape-storage`),
-  the `libraries` table is still in `tape-app`'s config store. Imported
-  files are still recorded where they are until
-  [0006](0006-importing-files.md) is implemented
+  the `libraries` table is still in `tape-app`'s config store
 - Date: 2026-11-01
 
 ## Context

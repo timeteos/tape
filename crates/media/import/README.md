@@ -1,45 +1,31 @@
 # `tape-import`
 
-But :
-- scanner des fichiers audio locaux ;
-- extraire les métadonnées utiles ;
-- identifier le contenu par hash stable ;
-- produire un plan d'import que l'application peut valider puis insérer.
+Importing files ([ADR 0006](../../../docs/decisions/0006-importing-files.md)),
+desktop only: the desktop app adapts these two functions to the app's
+`Importer` trait. Nothing here touches a database or the network.
 
-Cette couche correspond à ce que le repo d'inspiration sépare entre découverte de fichiers et décodage de métadonnées. L'écriture dans la base appartient à `tape-app` / `Library`.
+- `list(root)`: the files under a folder that may be audio, sorted by
+  path, with their size, modification time and the cover of their folder.
+  One walk of the folders; no file is opened.
+- `prepare(source, scratch)`: reads the source without changing it and
+  writes into `scratch` its normalized copy (its audio, without its
+  metadata), hashed as it is written, and its cover; returns them with the
+  fields of its track, read from its tags (`lofty`).
 
-Interfaces :
-- `scan_path(path)` pour lancer un scan récursif sur un fichier ou dossier ;
-- `ImportPlan` pour inspecter les pistes candidates, chemins ignorés et erreurs ;
-- `ImportTrackCandidate` pour représenter les métadonnées et le blob détectés pour un fichier audio.
+## Normalized copies
 
-Découpage interne visé :
-- `discover` : parcours filesystem et filtrage ;
-- `decode` : lecture des métadonnées ;
-- `ingest` : production des enregistrements métier ;
-- `checkpoint` : état local pour éviter les rescans inutiles ;
-- `watch` : surveillance locale en temps réel.
+One module per format in `src/formats/`: FLAC, MP3, MP4 (AAC, ALAC), Ogg
+Vorbis and Opus, WAV. What each keeps and drops is in the ADR, section 1.
+The format is told by the content; any other is refused as `Unsupported`,
+a damaged file as `Failed`, never a panic.
 
-Le repo d'inspiration est utile ici parce qu'il sépare aussi :
-- les commandes de scan ;
-- les événements de progression ;
-- les checkpoints de scan ;
-- la résolution des dossiers manquants et des rescans forcés.
+## Tests
 
-Tape n'a pas besoin de recopier cette API, mais gagnera à garder cette séparation entre moteur d'import, politique locale de scan et remontée d'événements.
-
-Contraintes :
-- le chemin local reste dans le plan ; le catalogue décide ensuite quoi en faire ;
-- l'identité de contenu repose sur `BlobId` et `TrackId` dérivés du hash BLAKE3 ;
-- les fichiers non audio sont ignorés explicitement plutôt que traités comme des erreurs.
-
-État actuel :
-- import récursif fonctionnel ;
-- lecture des métadonnées via `lofty` ;
-- production d'un plan d'import sans écriture dans la base.
-
-Crates externes probables à évaluer pour la suite :
-- `lofty` pour les tags audio ;
-- `notify` pour la surveillance de dossiers ;
-- `postcard` pour des checkpoints binaires légers si le scan incrémental sort de la base ;
-- éventuellement `infer` ou une logique équivalente si l'extension du fichier devient insuffisante.
+- `src/formats/tests.rs`: on `tests/fixtures/` (one second of sine per
+  format, made by `tests/fixtures/make.sh` with ffmpeg), tagged at test
+  time as a tagger would: the same copy whatever the tags, no tag left,
+  the copy decodes (symphonia, and ffmpeg when installed); crafted files
+  refused.
+- `tests/import.rs`: `list` and `prepare`.
+- `examples/import_folder.rs`: makes the copies of a real folder and says
+  how long it took and what was refused.

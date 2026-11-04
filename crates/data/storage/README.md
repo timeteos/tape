@@ -7,9 +7,13 @@ shared by all the libraries of the device. See
 
 ## Owns
 
-- One row per blob: `path`, `status` (`present`, `downloading`,
-  `missing`), `origin` (`user`: imported in place, never deleted by the
-  app; `app`: in the app's folders), `size`.
+- One row per blob: `path` (always in the app's folders), `status`
+  (`present`, `downloading`, `missing`), `size`.
+- `claim` (a download) and `claim_for_import` (an import, which may also
+  take a `missing` row back: ADR 0006).
+- `imported_sources`: the files imported on this device, with their size
+  and modification time, so that importing a folder again skips those
+  unchanged.
 - `locate(blob)`: where the file is if it is here, keeping the row true:
   a present file gone becomes `missing`; a missing file found again is
   hashed and becomes `present` if unchanged.

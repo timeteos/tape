@@ -1,9 +1,7 @@
 # 0005: Downloading files from other devices
 
 - Status: Accepted; implemented on desktop. Mobile downloaders (Android,
-  iOS) are not written yet: the desktop one is used everywhere. The
-  `storage` table still has an `origin` column, removed with
-  [0006](0006-importing-files.md)
+  iOS) are not written yet: the desktop one is used everywhere
 - Date: 2026-11-04
 
 ## Context

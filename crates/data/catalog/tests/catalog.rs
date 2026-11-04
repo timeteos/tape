@@ -721,3 +721,35 @@ async fn a_member_renamed_while_removed_ends_the_same_everywhere() {
     assert_eq!(device_rows(&laptop).await, device_rows(&phone).await);
     assert!(laptop.devices().await.unwrap().is_empty());
 }
+
+/// ADR 0006: an imported track and its cover are written together, the
+/// cover pointing at the track written just before it.
+#[tokio::test]
+async fn imported_tracks_are_written_with_their_covers() {
+    let catalog = memory_catalog(LAPTOP).await;
+    let cover = BlobId::from(ops::BlobId([9; 32]));
+    let tracks = catalog
+        .register_tracks_with_covers(vec![
+            (
+                new_track("One More Time", "Discovery", 1),
+                Some((cover.clone(), 300)),
+            ),
+            (new_track("Da Funk", "Homework", 3), None),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(tracks.len(), 2);
+
+    let first = catalog.track(&tracks[0]).await.unwrap().unwrap();
+    assert_eq!(first.title, "One More Time");
+    assert_eq!(first.cover_art, Some(cover));
+    assert_eq!(first.cover_art_size_bytes, Some(300));
+    let second = catalog.track(&tracks[1]).await.unwrap().unwrap();
+    assert_eq!(second.title, "Da Funk");
+    assert_eq!(second.cover_art, None);
+
+    // Reopened (rebuilt from the log), the same.
+    let rebuilt = snapshot(&catalog).await;
+    catalog.rebuild().await.unwrap();
+    assert_eq!(snapshot(&catalog).await, rebuilt);
+}

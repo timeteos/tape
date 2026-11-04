@@ -255,20 +255,35 @@ impl Catalog {
         let tx = self.inner.connection.transaction().await?;
         let mut written = Vec::new();
         for kind in kinds {
-            for operation in next.write(wall, kind).map_err(CatalogError::Write)? {
-                operation
-                    .validate()
-                    .map_err(|error| CatalogError::InvalidOperation(operation.id, error))?;
-                check_live_targets(&tx, &operation).await?;
-                projection::apply(&tx, &operation, self.inner.device_id).await?;
-                log::insert(&tx, &operation).await?;
-                written.push(operation);
-            }
+            self.write_one(&tx, &mut next, wall, kind, &mut written)
+                .await?;
         }
         tx.commit().await?;
         *author = next;
         self.publish(written.clone());
         Ok(written)
+    }
+
+    /// One operation of `next` (after the `Observed` it may need), checked,
+    /// applied and logged in `tx`, appended to `written`.
+    async fn write_one(
+        &self,
+        tx: &libsql::Transaction,
+        next: &mut Author,
+        wall: Timestamp,
+        kind: OperationKind,
+        written: &mut Vec<Operation>,
+    ) -> Result<(), CatalogError> {
+        for operation in next.write(wall, kind).map_err(CatalogError::Write)? {
+            operation
+                .validate()
+                .map_err(|error| CatalogError::InvalidOperation(operation.id, error))?;
+            check_live_targets(tx, &operation).await?;
+            projection::apply(tx, &operation, self.inner.device_id).await?;
+            log::insert(tx, &operation).await?;
+            written.push(operation);
+        }
+        Ok(())
     }
 
     fn publish(&self, operations: Vec<Operation>) {
@@ -301,6 +316,60 @@ impl Catalog {
         Ok(Self::created_ids(&written)
             .map(|id| TrackId::from(ops::TrackId(id)))
             .collect())
+    }
+
+    /// Imported tracks and their covers, in one transaction: a track is
+    /// never written without the cover it was imported with (ADR 0006).
+    pub async fn register_tracks_with_covers(
+        &self,
+        tracks: Vec<(NewTrack, Option<(BlobId, u64)>)>,
+    ) -> Result<Vec<TrackId>, CatalogError> {
+        if tracks.is_empty() {
+            return Ok(Vec::new());
+        }
+        let wall = Timestamp(now_ms());
+        let mut author = self.inner.author.lock().await;
+        let mut next = author.clone();
+        let tx = self.inner.connection.transaction().await?;
+        let mut written = Vec::new();
+        let mut ids = Vec::with_capacity(tracks.len());
+        for (track, cover) in tracks {
+            let cover = cover
+                .map(|(blob, size)| blob_op_id(&blob).map(|blob| (blob, size)))
+                .transpose()?;
+            let start = written.len();
+            self.write_one(
+                &tx,
+                &mut next,
+                wall,
+                OperationKind::RegisterTrack(track),
+                &mut written,
+            )
+            .await?;
+            let id = ops::TrackId(
+                Self::created_ids(&written[start..])
+                    .last()
+                    .expect("a track was written"),
+            );
+            ids.push(TrackId::from(id));
+            if let Some((blob, size)) = cover {
+                self.write_one(
+                    &tx,
+                    &mut next,
+                    wall,
+                    OperationKind::SetTrackField {
+                        track: id,
+                        value: TrackValue::Cover { blob, size },
+                    },
+                    &mut written,
+                )
+                .await?;
+            }
+        }
+        tx.commit().await?;
+        *author = next;
+        self.publish(written);
+        Ok(ids)
     }
 
     pub async fn set_cover_arts(

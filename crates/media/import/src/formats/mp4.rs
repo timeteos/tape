@@ -16,6 +16,21 @@ use super::{copy_range, damaged, io_error, read_at};
 
 /// A `moov` larger than this is not read (a few MB for hours of audio).
 const MAX_MOOV: u64 = 64 * 1024 * 1024;
+/// An `ftyp` larger than this is not one (a few dozen bytes in practice).
+const MAX_FTYP: u64 = 4096;
+
+/// The boxes the copy looks into, each where it belongs: the path to the
+/// chunk tables (`moov/trak/mdia/minf/stbl`) and to the handlers. A box
+/// elsewhere is copied as it is. This also bounds the depth of the
+/// rewriting, whatever the file nests.
+const CONTAINERS: &[(&[u8; 4], &[u8; 4])] = &[
+    (b"moov", b"trak"),
+    (b"trak", b"mdia"),
+    (b"trak", b"edts"),
+    (b"mdia", b"minf"),
+    (b"minf", b"stbl"),
+    (b"minf", b"dinf"),
+];
 
 pub(super) fn normalize<R: Read + Seek>(
     input: &mut R,
@@ -57,6 +72,9 @@ pub(super) fn normalize<R: Read + Seek>(
             "an MP4 index over 64 MB".to_owned(),
         ));
     }
+    if ftyp.end - ftyp.start > MAX_FTYP {
+        return Err(damaged("an MP4 ftyp box too large"));
+    }
 
     let mut ftyp_bytes = vec![0u8; (ftyp.end - ftyp.start) as usize];
     read_at(input, ftyp.start, &mut ftyp_bytes)?;
@@ -74,13 +92,16 @@ pub(super) fn normalize<R: Read + Seek>(
     // The size of the new index does not depend on the shift: build it once
     // to know where the audio lands, then with the shift.
     let mut index = Index::default();
-    let unshifted = write_box(*b"moov", &rewrite(&moov_body, 0, audio, &mut index)?);
+    let unshifted = write_box(
+        *b"moov",
+        &rewrite(*b"moov", &moov_body, 0, audio, &mut index)?,
+    );
     index.check()?;
     let new_audio_start = (ftyp_bytes.len() + unshifted.len()) as u64 + mdat_header;
     let shift = new_audio_start as i64 - mdat.body as i64;
     let moov_bytes = write_box(
         *b"moov",
-        &rewrite(&moov_body, shift, audio, &mut Index::default())?,
+        &rewrite(*b"moov", &moov_body, shift, audio, &mut Index::default())?,
     );
 
     out.write_all(&ftyp_bytes).map_err(io_error)?;
@@ -163,9 +184,11 @@ impl Index {
     }
 }
 
-/// The content of a container box, rewritten: the boxes dropped, the
-/// chunk positions shifted by `shift`. `audio` is where the audio was.
+/// The content of the container box `parent`, rewritten: the boxes
+/// dropped, the chunk positions shifted by `shift`. `audio` is where the
+/// audio was.
 fn rewrite(
+    parent: [u8; 4],
     body: &[u8],
     shift: i64,
     audio: (u64, u64),
@@ -192,18 +215,25 @@ fn rewrite(
             return Err(damaged("a bad MP4 box"));
         }
         let child = &body[pos + header..pos + size];
+        let contained = CONTAINERS
+            .iter()
+            .any(|(outer, inner)| **outer == parent && **inner == kind);
         match &kind {
             b"udta" | b"meta" | b"free" | b"skip" | b"wide" => {}
-            b"trak" | b"mdia" | b"minf" | b"stbl" | b"edts" | b"dinf" => {
-                out.extend(write_box(kind, &rewrite(child, shift, audio, index)?));
+            _ if contained => {
+                out.extend(write_box(kind, &rewrite(kind, child, shift, audio, index)?));
             }
-            b"stco" => out.extend(write_box(kind, &shift_offsets::<4>(child, shift, audio)?)),
-            b"co64" => out.extend(write_box(kind, &shift_offsets::<8>(child, shift, audio)?)),
+            b"stco" if &parent == b"stbl" => {
+                out.extend(write_box(kind, &shift_offsets::<4>(child, shift, audio)?))
+            }
+            b"co64" if &parent == b"stbl" => {
+                out.extend(write_box(kind, &shift_offsets::<8>(child, shift, audio)?))
+            }
             _ => {
-                if &kind == b"hdlr" && child.len() >= 12 {
+                if &kind == b"hdlr" && &parent == b"mdia" && child.len() >= 12 {
                     index.handlers.push(child[8..12].try_into().unwrap());
                 }
-                if &kind == b"stsd" && child.len() >= 16 {
+                if &kind == b"stsd" && &parent == b"stbl" && child.len() >= 16 {
                     index.sample_entries.push(child[12..16].try_into().unwrap());
                 }
                 out.extend_from_slice(&body[pos..pos + size]);

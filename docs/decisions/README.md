@@ -15,7 +15,7 @@ yet says so in its status.
 | [0003](0003-device-storage.md) | One storage per device, shared by all its libraries | Accepted, not implemented |
 | [0004](0004-network-and-pairing.md) | Network and pairing | Accepted |
 | [0005](0005-downloads.md) | Downloading files from other devices | Accepted, not implemented |
-| [0006](0006-importing-files.md) | Importing files: normalized copies, an optional service | Accepted, not implemented |
+| [0006](0006-importing-files.md) | Importing files: normalized copies, an optional service | Accepted, implemented on desktop |
 
 ## Template
 

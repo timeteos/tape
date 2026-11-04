@@ -1,7 +1,6 @@
 # 0006. Importing files
 
-- Status: Accepted, not implemented: today's import still records files
-  where they are, hashes them whole, and runs in `tape-app`
+- Status: Accepted; implemented on desktop
 - Date: 2026-11-04
 
 ## Context
@@ -57,13 +56,20 @@ What the copy keeps, per format:
 |---|---|---|
 | FLAC | `fLaC`, `STREAMINFO`, `SEEKTABLE`, `CUESHEET`, the frames | every other block, and anything before `fLaC` |
 | MP3 | the frames, including the first Xing/Info/LAME frame (gapless playback, seeking) | ID3v2, ID3v1, APE |
-| M4A | `ftyp`, `moov` without `udta` (with its offsets corrected), `mdat` | `udta`, `free`/`skip` boxes |
+| M4A | `ftyp`, `moov` without `udta` (with its offsets corrected), `mdat`, always in that order | `udta`, `meta`, `free`/`skip`/`wide` boxes, with iTunes' gapless information (`iTunSMPB`, kept in `ilst`); the edit list (`elst`) that other encoders use stays |
 | Ogg Vorbis, Opus | identification and setup headers, audio pages; the comment header kept but empty, vendor string included (it is mandatory), pages renumbered and checksums recomputed | the comments, the vendor string and pictures |
-| WAV | `RIFF` header, `fmt `, `data` | every other chunk |
+| WAV | `RIFF` header, `fmt `, `fact` (compressed WAV), `data` | every other chunk |
 
 Any other format is refused, with a message: the import reports it and
 goes on with the next file. The format is told by the file's content, not
 its extension.
+
+A file is input nobody checked: a damaged or crafted one is refused, never
+a crash. Every size read in a file is checked against the file before
+anything is allocated from it (an MP4 `ftyp` over 4 KB, an index over
+64 MB are refused), and an MP4 is only looked into along the boxes that
+lead to its chunk tables (`moov/trak/mdia/minf/stbl`), so that nesting
+boxes without end does not exhaust the stack.
 
 The library becomes the only place for a track's metadata. The tags are
 read once, when the copy is made. Re-importing a file whose tags changed
@@ -174,10 +180,20 @@ seen half written at its place. It is emptied when the app starts.
    next batch.
 
 Tracks are written by batches of `RegisterTrack` (100 at a time, and
-whatever is left at the end): they appear in the library while the import
-runs, and a crash loses at most the batch in progress. A file is always in
-place before its track is written: after a crash, at worst a file is in
-place without a track, and the next import of that file finds it there.
+whatever is left at the end), each with the operation setting its cover in
+the same transaction: they appear in the library while the import runs,
+and a crash loses at most the batch in progress, never a cover alone (the
+track would then be known at the next import, which would not set it). A
+file is always in place before its track is written: after a crash, at
+worst a file is in place without a track, and the next import of that file
+finds it there.
+
+Placing a file (row reserved, file renamed, row `present`) runs on a task
+of its own, which the session ending does not cut. A crash in between
+leaves a `downloading` row: at the next start, the downloads settle it
+(kept if the file is whole, forgotten otherwise), or the app does when the
+network is off and there are no downloads. Otherwise the next import would
+take that row for a running download and drop its copy.
 
 Two sources giving the same blob in one import make one track.
 
@@ -188,7 +204,8 @@ all of it. On the folder measured above, that is at least the 11 s of
 reading. What can be fast is everything else:
 
 - **Listing**: one walk of the folders, which also finds each folder's
-  cover once, instead of once per file. No file is opened.
+  cover once, instead of once per file. No file is opened. Links are
+  followed (a loop is skipped), folders that cannot be read are skipped.
 - **One read of each source**: the normalized copy is hashed as it is
   written, not read again afterwards.
 - **Several files at a time**: up to the number of cores minus one,
@@ -268,6 +285,8 @@ is removed.
   track (a new field in the protocol), or computed by the app.
 - **More formats**: AIFF, WavPack, Monkey's Audio... Refused for now.
 - **Lyrics**, removed with the rest: a field of the track later, maybe.
+- **Playing every copy everywhere**: the desktop player (rodio, symphonia)
+  decodes neither Opus nor ALAC yet; Apple's players do not read Ogg.
 - **Several covers per album**: only one is kept per track.
 
 Checking what was imported (albums without a cover, a title holding the
@@ -291,8 +310,11 @@ one file at a time.
     their tags give the same copy; the copy of a copy is the same copy;
     the copy decodes; a file in an unknown format is refused; a file
     whose extension lies is told by its content.
-  - `tape-app`, with a fake importer: the three cases of section 4, a
-    `missing` file put back, a crash between placing a file and writing
-    its track, a source skipped by `imported_sources` and one re-read
-    because its modification time changed, and `can_import` false
+  - `tape-import`, on crafted files: boxes nested without end, a huge
+    `ftyp`, a WAV without its last padding byte.
+  - `tape-app`, with `tape-import` behind the trait: a `missing` file put
+    back, a source skipped by `imported_sources` and one re-read because
+    its modification time changed, files refused and reported, rows left
+    `downloading` settled at start without network, and no import
     without an importer.
+  - `tape-catalog`: tracks and their covers written together.

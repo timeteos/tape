@@ -1002,3 +1002,61 @@ fn a_device_without_an_importer_cannot_import() {
             .contains("not available on this device")
     );
 }
+
+/// Astra's review of ADR 0006: files left being written by a run that
+/// stopped are settled at the next start even with the network off (no
+/// download service does it then): a whole file is kept, the others
+/// forgotten. Otherwise an import would take their rows for running
+/// downloads and drop its copies.
+#[test]
+fn files_left_being_written_are_settled_at_start_without_network() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = music(dir.path(), SIMPLE);
+    let app_dir = dir.path().join("app");
+    let app = open_with_storage(&app_dir);
+    let view = app_with_library(&app);
+    import(&view, &music, |import| import.imported == 2);
+    drop(view);
+    drop(app);
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let files = runtime.block_on(async {
+        let database = libsql::Builder::new_local(app_dir.join("tape.db"))
+            .build()
+            .await
+            .unwrap();
+        let connection = database.connect().unwrap();
+        connection.busy_timeout(Duration::from_secs(5)).unwrap();
+        tape_storage::Storage::new(Arc::new(connection))
+            .await
+            .unwrap()
+    });
+    let present = runtime
+        .block_on(files.with_status(tape_storage::Status::Present))
+        .unwrap();
+    // One whole file left "downloading", one never written.
+    let whole = present[0].clone();
+    let ghost = tape_storage::StoredFile {
+        blob: tape_core::ops::BlobId([7; 32]),
+        path: app_dir.join("files/audio/ghost.flac"),
+        status: tape_storage::Status::Downloading,
+        size: 10,
+    };
+    runtime.block_on(async {
+        files
+            .set_status(whole.blob, tape_storage::Status::Downloading)
+            .await
+            .unwrap();
+        assert!(files.claim(&ghost).await.unwrap());
+    });
+
+    let _reopened = open_with_storage(&app_dir);
+
+    runtime.block_on(async {
+        assert_eq!(files.get(whole.blob).await.unwrap(), Some(whole.clone()));
+        assert_eq!(files.get(ghost.blob).await.unwrap(), None);
+    });
+}

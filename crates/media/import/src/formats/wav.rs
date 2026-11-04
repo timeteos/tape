@@ -33,8 +33,9 @@ pub(super) fn normalize<R: Read + Seek>(
             b"data" if data.is_none() => data = Some((body, size)),
             _ => {}
         }
-        // Chunks are aligned on two bytes.
-        pos = body + size + (size & 1);
+        // Chunks are aligned on two bytes; the padding byte of the last one
+        // is often missing.
+        pos = (body + size + (size & 1)).min(len);
     }
     let (Some(fmt), Some(data)) = (fmt, data) else {
         return Err(damaged("WAV without its fmt or data chunk"));

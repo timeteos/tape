@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use tape_core::BlobId as BlobText;
 use tape_core::ops::{BlobId, NewTrack};
-use tape_core::{BlobId as BlobText, TrackId};
 use tape_storage::{ImportedSource, Status, StoredFile};
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
@@ -377,29 +377,21 @@ impl Import {
         let sources = std::mem::take(&mut self.sources);
         self.in_batch.clear();
         if !batch.is_empty() {
-            let (tracks, covers): (Vec<NewTrack>, Vec<Option<(BlobText, u64)>>) = batch
-                .into_iter()
-                .map(|pending| (pending.track, pending.cover))
-                .unzip();
-            let ids: Vec<TrackId> = self
+            // A track and its cover in one transaction: a crash between the
+            // two would lose the cover for good, since the track would be
+            // known at the next import.
+            let ids = self
                 .library
                 .catalog
-                .register_tracks(tracks)
+                .register_tracks_with_covers(
+                    batch
+                        .into_iter()
+                        .map(|pending| (pending.track, pending.cover))
+                        .collect(),
+                )
                 .await
                 .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
             self.progress.imported += ids.len();
-            let covers: Vec<(TrackId, BlobText, u64)> = ids
-                .into_iter()
-                .zip(covers)
-                .filter_map(|(track, cover)| cover.map(|(blob, size)| (track, blob, size)))
-                .collect();
-            if !covers.is_empty() {
-                self.library
-                    .catalog
-                    .set_cover_arts(covers)
-                    .await
-                    .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
-            }
             let _ = self.commands.dispatch(AppCommand::RefreshLibrary);
         }
         self.library
@@ -443,7 +435,17 @@ enum Kind {
 
 /// Moves `file` into place, or deletes it if the device has the file
 /// already or is downloading it. A `missing` file is replaced.
+///
+/// On a task of its own: the session ending (another library opened)
+/// does not cut it between reserving the row and settling it.
 async fn place(library: &Library, file: &PreparedFile, kind: Kind) -> AppResult<()> {
+    let (library, file) = (library.clone(), file.clone());
+    tokio::spawn(async move { place_now(&library, &file, kind).await })
+        .await
+        .map_err(|error| AppError::new(format!("import: {error}")))?
+}
+
+async fn place_now(library: &Library, file: &PreparedFile, kind: Kind) -> AppResult<()> {
     let text = BlobText::from(file.blob);
     let destination = match kind {
         Kind::Audio => library.storage.audio_path(&text, Some(file.extension)),
@@ -539,6 +541,31 @@ fn nanos(time: SystemTime) -> i64 {
         .map_or(0, |since| {
             i64::try_from(since.as_nanos()).unwrap_or(i64::MAX)
         })
+}
+
+/// Rows left `downloading` by a run of the app that stopped while writing
+/// files (a crash during an import or a download), when no download
+/// service settles them (the network is off): a whole file is kept, the
+/// others are forgotten and deleted. Without this, an import of the same
+/// file would take the row for a running download and drop its copy.
+pub(crate) async fn settle_leftovers(files: &tape_storage::Storage) {
+    for row in files
+        .with_status(Status::Downloading)
+        .await
+        .unwrap_or_default()
+    {
+        if tape_storage::is_file_of(&row.path, row.blob, row.size).await
+            && files
+                .finish_download(row.blob, &row.path)
+                .await
+                .unwrap_or(false)
+        {
+            continue;
+        }
+        if let Ok(Some(path)) = files.abandon_download(row.blob).await {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+    }
 }
 
 /// The scratch folder, emptied: copies left by an import the app did not

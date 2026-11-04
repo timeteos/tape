@@ -1,8 +1,7 @@
 # 0002. Crate layout and dependency rules
 
 - Status: Accepted; not fully implemented (`data/libraries` does not exist
-  yet, and `tape-app` still depends on `tape-import`, see
-  [0006](0006-importing-files.md))
+  yet)
 - Date: 2026-10-31
 
 ## Context

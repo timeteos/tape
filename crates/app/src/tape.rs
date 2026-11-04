@@ -217,6 +217,10 @@ impl TapeApp {
             runtime.handle().clone(),
             services.library_storage.clone(),
         )));
+        if network.downloads.is_none() {
+            // Nothing else settles the files a stopped run was writing.
+            runtime.block_on(crate::imports::settle_leftovers(&config_store.files));
+        }
 
         let active_library = runtime
             .block_on(config_store.active_library())

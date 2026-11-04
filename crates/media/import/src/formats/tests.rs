@@ -293,3 +293,84 @@ fn the_pages_of_an_ogg_copy_are_numbered_in_order_and_checksummed() {
         assert!(count > 8, "{name}: {count} pages");
     }
 }
+
+/// A crafted MP4 nesting boxes deeply is refused, not a stack overflow.
+#[test]
+fn an_mp4_nesting_boxes_without_end_is_refused() {
+    let depth = 10_000;
+    let mut nested = Vec::new();
+    for _ in 0..depth {
+        let mut outer = ((nested.len() + 8) as u32).to_be_bytes().to_vec();
+        outer.extend_from_slice(b"trak");
+        outer.extend_from_slice(&nested);
+        nested = outer;
+    }
+    let mut file = b"\0\0\0\x10ftypM4A \0\0\0\0".to_vec();
+    file.extend_from_slice(&((nested.len() + 8) as u32).to_be_bytes());
+    file.extend_from_slice(b"moov");
+    file.extend_from_slice(&nested);
+    file.extend_from_slice(b"\0\0\0\x10mdat01234567");
+    assert!(copy_of(&file).is_err());
+}
+
+/// An `ftyp` box claiming to be huge is refused before anything is read
+/// into memory: the file below is 2 GB of zeros around a real index and
+/// audio, never held whole.
+#[test]
+fn an_mp4_with_a_huge_ftyp_is_refused() {
+    let real = fs::read(fixture("sine.m4a")).unwrap();
+    let ftyp = u32::from_be_bytes(real[..4].try_into().unwrap()) as usize;
+    let huge: u32 = 2_000_000_000;
+    let mut head = huge.to_be_bytes().to_vec();
+    head.extend_from_slice(&real[4..ftyp]);
+    let mut file = Sparse {
+        parts: vec![(0, head), (u64::from(huge), real[ftyp..].to_vec())],
+        len: u64::from(huge) + (real.len() - ftyp) as u64,
+        pos: 0,
+    };
+    let error = normalize(&mut file, &mut std::io::sink()).unwrap_err();
+    assert!(error.to_string().contains("ftyp"), "{error}");
+}
+
+/// A file of `len` bytes, zero but for `parts` (offset, bytes).
+struct Sparse {
+    parts: Vec<(u64, Vec<u8>)>,
+    len: u64,
+    pos: u64,
+}
+
+impl std::io::Read for Sparse {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = buf.len().min((self.len - self.pos.min(self.len)) as usize);
+        for (i, byte) in buf[..n].iter_mut().enumerate() {
+            let at = self.pos + i as u64;
+            *byte = self
+                .parts
+                .iter()
+                .find(|(start, bytes)| at >= *start && at < start + bytes.len() as u64)
+                .map_or(0, |(start, bytes)| bytes[(at - start) as usize]);
+        }
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl std::io::Seek for Sparse {
+    fn seek(&mut self, from: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.pos = match from {
+            std::io::SeekFrom::Start(at) => at,
+            std::io::SeekFrom::End(back) => self.len.saturating_add_signed(back),
+            std::io::SeekFrom::Current(by) => self.pos.saturating_add_signed(by),
+        };
+        Ok(self.pos)
+    }
+}
+
+/// A WAV whose last chunk lacks its padding byte is read, not overrun.
+#[test]
+fn a_wav_without_its_last_padding_byte_is_read() {
+    let plain = fs::read(fixture("sine.wav")).unwrap();
+    let mut file = plain.clone();
+    file.extend_from_slice(b"LIST\x01\0\0\0x");
+    assert_eq!(copy_of(&file).unwrap(), copy_of(&plain).unwrap());
+}
