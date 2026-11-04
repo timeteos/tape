@@ -1,0 +1,233 @@
+# 0007. Playback
+
+- Status: Proposed
+- Date: 2026-11-04
+
+## Context
+
+Playing music is a queue (what plays, what comes next) and a player (what
+turns a file into sound). Today both are in `tape-playback`:
+
+- `PlaybackEngine` holds a flat list of track ids and an index, resolves
+  each track to its file through the catalog, and hands the platform's
+  `AudioBackend` **one track at a time** (`load`, `play`, `seek`...).
+- `AudioBackend` has three implementations: rodio on desktop, Media3
+  (ExoPlayer) on Android through JNI, nothing real on iOS.
+- The app learns that a track ended by asking the backend every 500 ms.
+- A richer queue exists in `tape-core::tracklist` (history, tracks added
+  to play next, the rest in order or shuffled) but nothing uses it.
+
+One track at a time means no player can prepare the next one: skipping
+waits for a file to be opened and a decoder set up, there are gaps between
+tracks, and on mobile, where the system may suspend the app, the native
+player has nothing to play once its one track ends. Nothing is integrated
+with the system either (lock screen, media keys, headphones' buttons).
+
+Every platform has a native player that does all this when it is given a
+list of files: ExoPlayer on Android, `AVQueuePlayer` on iOS. Desktops have
+no such player worth the dependency: there, a player of our own, in Rust,
+does the same.
+
+**Only files on the device are played.** A track whose file was not
+downloaded (or imported) on this device cannot be played or put in the
+queue: there is no streaming, and playing never downloads anything
+([0005](0005-downloads.md)).
+
+## Decision
+
+### 1. One crate, two parts, like the downloads
+
+`crates/media/player`, `tape-player`, replaces `tape-playback`. Like the
+downloads ([0005](0005-downloads.md): `tape-transfer` and
+`tape-downloader`), it has a part common to every platform and a part
+that differs per platform, behind a trait:
+
+- **The common part, `Playback`**: takes a queue and commands, and drives
+  the platform's player. It decides what plays next; the player only
+  plays what it is given.
+- **The platform's player, `Player`**: plays a short list of local files
+  (the *window*, section 3) and reports what it does. One implementation
+  per platform, compiled for that platform, and a simulated one for tests.
+
+The crate knows nothing of the catalog or the device storage: what it
+needs of them is a trait the app implements (section 4), as for the
+protocol crates ([0002](0002-crate-layout.md), rule 2).
+
+### 2. The queue and the commands
+
+The queue is `tape-core::tracklist`'s, moved into the crate:
+
+- the **history**: the tracks played, most recent last;
+- the **current** track;
+- the tracks **added** by the user ("play next" at the front, "add to
+  queue" at the back);
+- the **rest**: the list the user started playing from (an album, a tag,
+  the library), in its order or shuffled. Shuffling is a permutation of
+  indices, so a library of 100,000 tracks is shuffled without being
+  copied.
+
+Commands, all from the app:
+
+| Command | Effect |
+|---|---|
+| `PlayList { tracks, start, shuffle }` | the rest becomes `tracks`, played from `start`; the added tracks stay |
+| `PlayNext(track)` / `AddToQueue(track)` | a track added at the front or the back of the added ones |
+| `Remove(position)` / `Move(from, to)` | edit the added tracks and the rest |
+| `Jump(position)` | play a track of the queue now |
+| `Play`, `Pause`, `Toggle`, `Seek(ms)` | the current track |
+| `Next` | the next track of the queue |
+| `Previous` | back to the start of the current track if it has played more than 3 s, otherwise the previous one of the history |
+| `Stop` | stop and forget the current track; the queue stays |
+
+What `Playback` publishes, through a `watch` channel as the downloads do:
+the state (playing, paused, stopped), the current track, and a version of
+the queue that changes when the queue does (the UI reads the part it
+shows). The position is read on demand (`Playback::position`), when the
+UI shows it: no polling to learn that a track ended (section 3).
+
+Everything in the queue is local, and nothing else enters it. The app
+only gives tracks whose file is here (it filters the list it plays from).
+A file that disappears after it was queued (`missing`) is found out when
+the window is built: the track is skipped, and reported (section 4).
+
+### 3. The window: what the player is given
+
+The player is never given the whole queue: a shuffled library would be
+100,000 items, and native players handle a few. It is given a **window**:
+the previous track, the current one, and the next ones (2 by default).
+Each item says everything the player needs, without asking back:
+
+```rust
+pub struct Item {
+    pub track: TrackId,
+    pub path: PathBuf,                // a file of this device, present
+    pub title: String,                // for the lock screen and the
+    pub artist: String,               // system's media controls
+    pub album: Option<String>,
+    pub cover: Option<PathBuf>,
+    pub duration_ms: Option<u64>,
+}
+
+pub trait Player: Send {
+    /// What to play: `items`, of which `items[current]` plays now (from
+    /// `start_ms`). Items the player already has are kept as they are
+    /// (decoder ready, buffers filled): the window is set again after every
+    /// change of the queue and every track started, usually only adding
+    /// one item at the end.
+    fn set_window(&mut self, items: Vec<Item>, current: usize, start_ms: u64);
+
+    fn play(&mut self);
+    fn pause(&mut self);
+    fn seek(&mut self, position_ms: u64);
+    /// Moves within the window, as the system's media controls do.
+    fn next(&mut self);
+    fn previous(&mut self);
+    fn stop(&mut self);
+
+    fn position_ms(&self) -> u64;
+}
+```
+
+The player goes from one item of the window to the next **by itself**,
+without waiting for the app: without a gap, and even while the app is
+suspended on mobile. It tells what happened through events, sent on a
+channel given when it is made (as for the downloader):
+
+```rust
+pub enum PlayerEvent {
+    /// `track` started playing (on its own, by `next`, or by the system's
+    /// controls).
+    Started { track: TrackId },
+    /// The player plays, is paused, or stopped (the window ran out).
+    State(PlayerState),
+    /// `track` could not be played: the player goes on with the next.
+    Failed { track: TrackId, reason: String },
+    /// A command from the system: the lock screen, media keys, a headset.
+    /// `Playback` treats it as the app's own command.
+    Command(Command),
+}
+```
+
+On `Started`, `Playback` moves the queue to that track and sets the window
+again (one more item at its end). If the app was suspended and several
+tracks played meanwhile, the events are waiting for it: it catches up.
+
+Skipping fast (`Next` pressed repeatedly) only moves within the window,
+whose items are ready: each press is instant, and each press cancels what
+the previous one started. The player prepares the items ahead (opens the
+file, sets up the decoder, decodes the first hundreds of milliseconds),
+from the local disk only.
+
+### 4. What the app gives `Playback`
+
+```rust
+pub trait Tracks: Send + Sync {
+    /// The item of `track`, if its file is here and present; `None`
+    /// otherwise, and the track is skipped.
+    fn item<'a>(&'a self, track: &'a TrackId) -> BoxFuture<'a, Option<Item>>;
+}
+```
+
+The app implements it with the catalog (title, artist, cover) and the
+device storage (`Storage::locate`: present and there). It also listens to
+`Playback`'s events to record listens as today: a listen when a track
+starts, listening time as it plays.
+
+### 5. The players
+
+| Platform | Player | System integration |
+|---|---|---|
+| Android | Media3 ExoPlayer in a `MediaSessionService`, the window as its media items; reached through JNI, its Kotlin side in the Expo module | the media session: notification, lock screen, headset and Bluetooth buttons, audio focus, background playback |
+| iOS | `AVQueuePlayer`, the window as its items | `AVAudioSession` (playback category, background audio), Now Playing and remote commands |
+| Linux, Windows, macOS | ours: symphonia decodes, cpal plays; one thread decodes ahead into a ring buffer, the next item is opened and its decoder ready before the current one ends, so tracks follow without a gap | later: MPRIS on Linux, the system media controls on Windows and macOS |
+| Tests | simulated: items "play" in a virtual time the test advances, events in order, deterministic | |
+
+The desktop player plays FLAC, MP3, AAC and ALAC (in MP4) and WAV. Ogg
+(Vorbis, Opus) is not a goal on desktop; Apple's players do not read it
+either.
+
+Like the downloaders, the mobile players are written after the desktop
+one; until then the desktop player is used on every platform, in the
+foreground.
+
+## Alternatives considered
+
+- **The whole queue to the native player.** No `Playback` to write, but a
+  shuffled library is too large for it, each platform would shuffle, add
+  and remove its own way, and the queue would be written four times.
+- **One track at a time** (today). Simple, but no preparation of the next
+  track, gaps, and nothing to play when a mobile app is suspended.
+- **Our own player everywhere**, mobile included. One player to write, the
+  same formats everywhere; but no hardware decoding (battery), and the
+  system integration, the hardest part on mobile, is to be written anyway.
+- **A cross-platform library** (rodio, which the desktop uses today). It
+  plays one source after another but gives no control over preparing the
+  next one, and its seeking and position are approximate. symphonia and
+  cpal, which it is built on, are kept; rodio goes.
+- **Polling the player** (today, every 500 ms). Events say when a track
+  starts or ends; only the position is read, when shown.
+
+## Open questions
+
+- **Ogg at import**: the desktop and Apple players do not play it; only
+  Android does. Import keeps accepting it, or refuses it?
+- **Repeat** (the queue again, one track again): not in this decision.
+- **The queue across restarts**: lost when the app stops, for now.
+- **The window's size**: 1 previous and 2 next to start with; to be
+  measured.
+- **Crossfade**: possible in the desktop player, not planned.
+
+## Consequences
+
+- `tape-playback` is replaced by `tape-player`; `tape-core::tracklist`
+  moves into it. rodio leaves the workspace; symphonia and cpal come in.
+- The app's controllers send commands and read `Playback`'s state; they
+  no longer resolve tracks or poll the player. The play buttons are only
+  offered on tracks whose file is here.
+- The Android code in `tape-mobile-bridge` (one track at a time over JNI)
+  is replaced by a window over JNI and a `MediaSessionService`.
+- Tests: `Playback` against the simulated player (a queue played to its
+  end, `Next` pressed faster than tracks start, the system's commands,
+  a file gone missing, events caught up after a suspension, shuffle);
+  the desktop player on the fixtures of `tape-import` (tracks follow each
+  other without a gap, seeking, a damaged file reported and skipped).
