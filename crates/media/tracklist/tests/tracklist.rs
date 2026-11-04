@@ -274,16 +274,79 @@ fn the_version_changes_with_every_change() {
 }
 
 #[test]
-fn a_long_shuffled_list_is_not_written_out() {
+fn short_shuffled_lists_play_each_track_once_from_any_start() {
+    for len in 1..=4u32 {
+        for start in 0..len as usize {
+            for seed in 0..20 {
+                let mut tracklist = Tracklist::new();
+                let first = tracklist.play_list(list(len), start, Some(seed));
+                assert_eq!(first, Some(start as u32 + 1));
+                let mut played = vec![first.unwrap()];
+                played.extend(tracklist.upcoming(10));
+                played.sort_unstable();
+                assert_eq!(played, list(len), "len {len}, start {start}, seed {seed}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_list_holding_a_track_twice_gets_its_order_back() {
     let mut tracklist = Tracklist::new();
-    let tracks: Vec<u32> = (0..2_000_000).collect();
-    let started = std::time::Instant::now();
-    tracklist.play_list(tracks, 123_456, Some(42));
+    tracklist.play_list(vec![0, 1, 2, 1, 3], 0, Some(42));
+    tracklist.set_shuffle(None);
+    assert_eq!(tracklist.upcoming(4), vec![1, 2, 1, 3]);
+}
+
+#[test]
+fn the_list_order_comes_back_after_swaps_too() {
+    let mut tracklist = Tracklist::new();
+    tracklist.play_list(vec![0, 1, 2], 0, None);
+    tracklist.swap(1, 2);
+    assert_eq!(tracklist.upcoming(2), vec![2, 1]);
+    tracklist.set_shuffle(None);
+    assert_eq!(tracklist.upcoming(2), vec![1, 2]);
+}
+
+#[test]
+fn asking_for_more_upcoming_tracks_than_there_are_is_fine() {
+    let tracklist: Tracklist<u32> = Tracklist::new();
+    assert!(tracklist.upcoming(usize::MAX).is_empty());
+    let mut tracklist = Tracklist::new();
+    tracklist.play_list(list(3), 0, None);
+    assert_eq!(tracklist.upcoming(usize::MAX), vec![2, 3]);
+}
+
+#[test]
+fn tracks_inserted_just_before_the_list_do_not_join_it() {
+    // The head goes back before the list; what is then added and played
+    // lands right before the list's first track, which repeat still finds.
+    let mut tracklist = Tracklist::new();
+    tracklist.play_track(42);
+    tracklist.play_list(vec![1, 2], 0, None);
+    tracklist.jump(0);
+    tracklist.add_to_queue(&[7]);
+    assert_eq!(tracklist.next(), Some(7));
+    assert_eq!(tracklist.entries(0..4), vec![42, 7, 1, 2]);
+    tracklist.set_repeat(Repeat::All);
+    assert_eq!(tracklist.upcoming(4), vec![1, 2, 1, 2]);
+    // Removing the list's first track: the next one starts it.
+    assert_eq!(tracklist.remove(2), Some(1));
+    assert_eq!(tracklist.upcoming(3), vec![2, 2, 2]);
+}
+
+#[test]
+fn a_long_list_is_written_out_only_as_far_as_it_is_played() {
+    let mut tracklist = Tracklist::new();
+    tracklist.play_list((0..2_000_000).collect(), 0, Some(42));
     for _ in 0..1_000 {
         tracklist.next();
     }
-    assert_eq!(tracklist.upcoming(3).len(), 3);
-    assert_eq!(tracklist.len(), 2_000_000);
-    // Writing two million tracks out would take far longer.
-    assert!(started.elapsed() < std::time::Duration::from_millis(500));
+    tracklist.upcoming(10);
+    tracklist.swap(1_005, 1_002);
+    assert_eq!(tracklist.written_out(), 1_006);
+    let mut in_order = Tracklist::new();
+    in_order.play_list((0..2_000_000).collect(), 500_000, None);
+    in_order.next();
+    assert_eq!(in_order.written_out(), 500_002);
 }

@@ -18,7 +18,7 @@
 mod feistel;
 mod rest;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::ops::Range;
 use std::sync::Arc;
@@ -269,7 +269,7 @@ impl<T: Track> Tracklist<T> {
             Some(list) => list.start,
             None => 0,
         });
-        let mut tracks = Vec::with_capacity(n);
+        let mut tracks = Vec::with_capacity(n.min(virtual_len));
         let mut position = at;
         while tracks.len() < n {
             if position >= virtual_len {
@@ -300,6 +300,13 @@ impl<T: Track> Tracklist<T> {
     /// included): what shows it knows when to read it again.
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// How many positions of the tape are written out (tests: the rest of
+    /// a list stays computed).
+    #[doc(hidden)]
+    pub fn written_out(&self) -> usize {
+        self.cells.len()
     }
 
     pub fn shuffled(&self) -> bool {
@@ -401,20 +408,22 @@ impl<T: Track> Tracklist<T> {
         if self.rest.as_ref().is_some_and(|rest| rest.contains(track)) {
             self.write_out_all();
         }
-        let mut position = 0;
-        while position < self.cells.len() {
-            if self.cells[position] != track {
-                position += 1;
-                continue;
-            }
-            self.cells.remove(position);
-            self.removed_cell(position);
-            if let Some(head) = self.head
-                && position < head
-            {
-                self.head = Some(head - 1);
-            }
+        // In one pass: the head and the start of the list move back by the
+        // cells removed before them (the head stays on the next cell if its
+        // own is removed; so does the start of the list).
+        let before = |end: usize, cells: &[T]| {
+            cells[..end.min(cells.len())]
+                .iter()
+                .filter(|cell| **cell == track)
+                .count()
+        };
+        if let Some(head) = self.head {
+            self.head = Some(head - before(head, &self.cells));
         }
+        if let Some(list) = &mut self.list {
+            list.start -= before(list.start, &self.cells);
+        }
+        self.cells.retain(|cell| *cell != track);
         let len = self.len();
         if len == 0 {
             self.head = None;
@@ -442,9 +451,6 @@ impl<T: Track> Tracklist<T> {
     /// `None`: it takes back the order of the list. The current track, the
     /// history and the tracks added by the user do not move.
     pub fn set_shuffle(&mut self, seed: Option<u64>) {
-        if seed.is_none() && !self.shuffled {
-            return;
-        }
         let at = self.next_position();
         let mut ahead = self.cells.split_off(at);
         if let Some(rest) = self.rest.take() {
@@ -455,20 +461,25 @@ impl<T: Track> Tracklist<T> {
                 self.rest = Rest::shuffled(ahead.into(), seed);
             }
             None => {
-                let order: HashMap<T, usize> = self
-                    .list
-                    .as_ref()
-                    .map(|list| {
-                        list.tracks
-                            .iter()
-                            .enumerate()
-                            .map(|(index, track)| (*track, index))
-                            .collect()
+                // Where each track is in the list; a track the list holds
+                // twice takes its places in turn.
+                let mut places: HashMap<T, VecDeque<usize>> = HashMap::new();
+                if let Some(list) = &self.list {
+                    for (index, track) in list.tracks.iter().enumerate() {
+                        places.entry(*track).or_default().push_back(index);
+                    }
+                }
+                let mut keyed: Vec<(Option<usize>, T)> = ahead
+                    .into_iter()
+                    .map(|track| {
+                        let place = places.get_mut(&track).and_then(VecDeque::pop_front);
+                        (place, track)
                     })
-                    .unwrap_or_default();
+                    .collect();
                 // Tracks that are not of the list (none, in practice) keep
                 // their order, first.
-                ahead.sort_by_key(|track| order.get(track).copied());
+                keyed.sort_by_key(|(place, _)| *place);
+                let ahead: Vec<T> = keyed.into_iter().map(|(_, track)| track).collect();
                 self.rest = Rest::in_order(ahead.into(), 0);
             }
         }

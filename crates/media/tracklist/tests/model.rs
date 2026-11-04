@@ -7,8 +7,6 @@
 //! the order the tracklist chose holds exactly the right tracks, and adopts
 //! it.
 
-use std::collections::HashMap;
-
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use tape_tracklist::{Repeat, Tracklist};
@@ -154,8 +152,13 @@ fn agree(model: &Model, tracklist: &Tracklist<u32>, step: &str) {
     );
 }
 
-/// A list of distinct tracks, as a view of the library gives.
+/// A list of tracks, distinct as a view of the library gives them, or not
+/// (one time in ten).
 fn random_list(rng: &mut StdRng) -> Vec<u32> {
+    if rng.random_bool(0.1) {
+        let len = rng.random_range(0..10);
+        return (0..len).map(|_| rng.random_range(0..4)).collect();
+    }
     let len = if rng.random_bool(0.1) {
         rng.random_range(0..300)
     } else {
@@ -332,19 +335,26 @@ fn step(rng: &mut StdRng, model: &mut Model, tracklist: &mut Tracklist<u32>) -> 
         }
         17 => {
             tracklist.set_shuffle(None);
-            if model.shuffled {
-                let order: HashMap<u32, usize> = model
-                    .list
-                    .iter()
-                    .enumerate()
-                    .map(|(index, track)| (*track, index))
-                    .collect();
-                let at = model.at();
-                let mut ahead = model.tape.split_off(at);
-                ahead.sort_by_key(|track| order.get(track).copied());
-                model.tape.extend(ahead);
-                model.shuffled = false;
-            }
+            // Each track of the list at its place; a track the list holds
+            // twice takes its places in turn (whichever copy: they are the
+            // same).
+            let at = model.at();
+            let ahead = model.tape.split_off(at);
+            let mut taken = vec![false; model.list.len()];
+            let mut keyed: Vec<(Option<usize>, u32)> = ahead
+                .into_iter()
+                .map(|track| {
+                    let place = (0..model.list.len())
+                        .find(|index| !taken[*index] && model.list[*index] == track);
+                    if let Some(index) = place {
+                        taken[index] = true;
+                    }
+                    (place, track)
+                })
+                .collect();
+            keyed.sort_by_key(|(place, _)| *place);
+            model.tape.extend(keyed.into_iter().map(|(_, track)| track));
+            model.shuffled = false;
             "set_shuffle(None)".to_owned()
         }
         _ => {
