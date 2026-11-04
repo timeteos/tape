@@ -753,3 +753,60 @@ async fn imported_tracks_are_written_with_their_covers() {
     catalog.rebuild().await.unwrap();
     assert_eq!(snapshot(&catalog).await, rebuilt);
 }
+
+/// Astra's re-check: a batch written after learning operations from
+/// another device starts with an `Observed`, which is not a track; the
+/// covers still point at their tracks. A batch failing on its last track
+/// writes nothing, publishes nothing, and the next write goes on from the
+/// same sequence.
+#[tokio::test]
+async fn imported_tracks_and_covers_after_an_observed_or_a_failure() {
+    let laptop = empty_catalog(LAPTOP).await;
+    let phone = empty_catalog(PHONE).await;
+    phone.create_tag("from the phone").await.unwrap();
+    sync(&phone, &laptop).await;
+
+    let cover = BlobId::from(ops::BlobId([9; 32]));
+    let mut events = laptop.subscribe_operations();
+    let tracks = laptop
+        .register_tracks_with_covers(vec![
+            (new_track("One", "Album", 1), Some((cover.clone(), 300))),
+            (new_track("Two", "Album", 2), Some((cover.clone(), 300))),
+        ])
+        .await
+        .unwrap();
+    let mut kinds = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        kinds.push(event.operation.kind);
+    }
+    assert!(matches!(kinds[0], OperationKind::Observed { .. }));
+    assert_eq!(kinds.len(), 5);
+    for (track, title) in tracks.iter().zip(["One", "Two"]) {
+        let track = laptop.track(track).await.unwrap().unwrap();
+        assert_eq!(track.title, title);
+        assert_eq!(track.cover_art, Some(cover.clone()));
+    }
+
+    let before = snapshot(&laptop).await;
+    let clock = laptop.clock().await.unwrap();
+    let mut empty_title = new_track("", "Album", 4);
+    empty_title.title.clear();
+    let failed = laptop
+        .register_tracks_with_covers(vec![
+            (new_track("Three", "Album", 3), Some((cover.clone(), 300))),
+            (empty_title, None),
+        ])
+        .await;
+    assert!(failed.is_err());
+    assert_eq!(snapshot(&laptop).await, before);
+    assert_eq!(laptop.clock().await.unwrap(), clock);
+    assert!(events.try_recv().is_err(), "a failed batch published");
+
+    // The next write takes the sequence the failed batch did not use.
+    let next = laptop
+        .register_tracks(vec![new_track("Three", "Album", 3)])
+        .await
+        .unwrap();
+    let ops::TrackId(id) = ops::TrackId::try_from(&next[0]).unwrap();
+    assert_eq!(id.sequence, clock.get(LAPTOP) + 1);
+}

@@ -1037,8 +1037,10 @@ fn files_left_being_written_are_settled_at_start_without_network() {
     let present = runtime
         .block_on(files.with_status(tape_storage::Status::Present))
         .unwrap();
-    // One whole file left "downloading", one never written.
+    // One whole file left "downloading", one cut short, one never written.
     let whole = present[0].clone();
+    let corrupt = present[1].clone();
+    std::fs::write(&corrupt.path, b"cut short").unwrap();
     let ghost = tape_storage::StoredFile {
         blob: tape_core::ops::BlobId([7; 32]),
         path: app_dir.join("files/audio/ghost.flac"),
@@ -1046,10 +1048,12 @@ fn files_left_being_written_are_settled_at_start_without_network() {
         size: 10,
     };
     runtime.block_on(async {
-        files
-            .set_status(whole.blob, tape_storage::Status::Downloading)
-            .await
-            .unwrap();
+        for file in [&whole, &corrupt] {
+            files
+                .set_status(file.blob, tape_storage::Status::Downloading)
+                .await
+                .unwrap();
+        }
         assert!(files.claim(&ghost).await.unwrap());
     });
 
@@ -1057,6 +1061,8 @@ fn files_left_being_written_are_settled_at_start_without_network() {
 
     runtime.block_on(async {
         assert_eq!(files.get(whole.blob).await.unwrap(), Some(whole.clone()));
+        assert_eq!(files.get(corrupt.blob).await.unwrap(), None);
+        assert!(!corrupt.path.exists(), "the file cut short was kept");
         assert_eq!(files.get(ghost.blob).await.unwrap(), None);
     });
 }
