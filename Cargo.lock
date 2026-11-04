@@ -7561,6 +7561,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tape-tracklist"
+version = "0.1.0"
+dependencies = [
+ "rand 0.10.3",
+]
+
+[[package]]
 name = "tape-transfer"
 version = "0.1.0"
 dependencies = [

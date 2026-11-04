@@ -53,42 +53,58 @@ The crate knows nothing of the catalog or the device storage: what it
 needs of them is a trait the app implements (section 4), as for the
 protocol crates ([0002](0002-crate-layout.md), rule 2).
 
-### 2. The queue and the commands
+### 2. The tracklist and the commands
 
-The queue is `tape-core::tracklist`'s, moved into the crate:
+The tracklist is a crate of its own, `tape-tracklist` (pure logic, no
+files, no time, no randomness of its own), which `Playback` holds:
 
-- the **history**: the tracks played, most recent last;
-- the **current** track;
-- the tracks **added** by the user ("play next" at the front, "add to
-  queue" at the back);
-- the **rest**: the list the user started playing from (an album, a tag,
-  the library), in its order or shuffled. Shuffling is a permutation of
-  indices, so a library of 100,000 tracks is shuffled without being
-  copied.
+- A **tape** and a **head**, like a Turing machine's: the track under the
+  head plays; left of it, the history, which is everything the head passed
+  (tracks jumped over included); right of it, the tracks to come from the
+  list the user started (an album, a tag, the library), in its order or
+  shuffled. "Previous" moves the head back, "next" forward, a click in
+  the tracklist moves it there.
+- The tracks **added** by the user, apart from the tape: "play next" at
+  their front, "add to queue" at their back. They play before the rest of
+  the tape, and take their place on it (just after the head) when they do.
+  The UI reads them on their own (`added()`), to show them apart.
+- A list started in order puts the tracks before the one clicked behind
+  the head, as if played: "previous" goes back through the album.
+  Shuffled, the track clicked plays first.
+- Only what was played or touched is written out; the rest of the list is
+  computed position by position, and a shuffle is a permutation of indices
+  (a Feistel network): a list of 100,000 tracks is neither copied nor
+  shuffled in memory. For now the list's track ids are given in full
+  (16 bytes a track); a source reading them from the database as needed
+  can come later without changing the tracklist.
 
-Commands, all from the app:
-
-| Command | Effect |
+| Operation | Effect |
 |---|---|
-| `PlayList { tracks, start, shuffle }` | the rest becomes `tracks`, played from `start`; the added tracks stay |
-| `PlayNext(track)` / `AddToQueue(track)` | a track added at the front or the back of the added ones |
-| `Remove(position)` / `Move(from, to)` | edit the added tracks and the rest |
-| `Jump(position)` | play a track of the queue now |
-| `Play`, `Pause`, `Toggle`, `Seek(ms)` | the current track |
-| `Next` | the next track of the queue |
-| `Previous` | back to the start of the current track if it has played more than 3 s, otherwise the previous one of the history |
-| `Stop` | stop and forget the current track; the queue stays |
+| `play_list(tracks, start, shuffle)` | the list becomes `tracks`, `tracks[start]` plays; what was ahead goes, the added tracks stay |
+| `play_track(track)` | `track` plays now, written just after the head |
+| `next()`, `previous()`, `jump(position)`, `jump_added(index)` | move the head (an added track jumped to: those before it are written as played) |
+| `play_next(tracks)`, `add_to_queue(tracks)`, `swap_added`, `remove_added`, `clear_added` | the added tracks |
+| `swap(a, b)`, `remove(position)` | the tape ahead of the head only: the history does not change |
+| `forget(track)` | from everywhere (deleted, or its file gone); the head moves on if it was playing |
+| `set_shuffle(seed)` | shuffles what is ahead, or puts it back in the list's order |
+| `set_repeat(mode)` | `All`: after the end, back to where the list started; `One` is the player's (next still moves on) |
+| `current()`, `len()`, `entries(range)`, `added()`, `upcoming(n)`, `recent(n)`, `version()` | reading; `upcoming(n)` is exactly what `n` calls to `next` return |
+
+Commands, all from the app, map onto these, plus those of the current
+track: `Play`, `Pause`, `Toggle`, `Seek(ms)`, `Stop`, and `Previous`
+going back to the start of the current track if it has played more than
+3 s.
 
 What `Playback` publishes, through a `watch` channel as the downloads do:
-the state (playing, paused, stopped), the current track, and a version of
-the queue that changes when the queue does (the UI reads the part it
-shows). The position is read on demand (`Playback::position`), when the
-UI shows it: no polling to learn that a track ended (section 3).
+the state (playing, paused, stopped), the current track, and the
+tracklist's version (the UI reads the part it shows). The position is
+read on demand (`Playback::position`), when the UI shows it: no polling
+to learn that a track ended (section 3).
 
-Everything in the queue is local, and nothing else enters it. The app
+Everything in the tracklist is local, and nothing else enters it. The app
 only gives tracks whose file is here (it filters the list it plays from).
 A file that disappears after it was queued (`missing`) is found out when
-the window is built: the track is skipped, and reported (section 4).
+the window is built: the track is forgotten and reported (section 4).
 
 ### 3. The window: what the player is given
 
@@ -212,7 +228,7 @@ foreground.
 - **Ogg at import**: the desktop and Apple players do not play it; only
   Android does. Import keeps accepting it, or refuses it?
 - **Repeat** (the queue again, one track again): not in this decision.
-- **The queue across restarts**: lost when the app stops, for now.
+- **The tracklist across restarts**: lost when the app stops, for now.
 - **The window's size**: 1 previous and 2 next to start with; to be
   measured.
 - **Crossfade**: possible in the desktop player, not planned.
@@ -220,7 +236,8 @@ foreground.
 ## Consequences
 
 - `tape-playback` is replaced by `tape-player`; `tape-core::tracklist`
-  moves into it. rodio leaves the workspace; symphonia and cpal come in.
+  became `tape-tracklist`. rodio leaves the workspace; symphonia and cpal
+  come in.
 - The app's controllers send commands and read `Playback`'s state; they
   no longer resolve tracks or poll the player. The play buttons are only
   offered on tracks whose file is here.

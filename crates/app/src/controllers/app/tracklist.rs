@@ -1,12 +1,7 @@
-use tape_core::tracklist::TrackListPosition;
-
 use crate::AppError;
 use crate::modes::app::AppState;
 
-pub(crate) async fn activate(
-    state: &AppState,
-    _position: TrackListPosition,
-) -> Result<(), AppError> {
+pub(crate) async fn activate(state: &AppState, _position: usize) -> Result<(), AppError> {
     not_implemented(state, "activate tracklist entry")
 }
 

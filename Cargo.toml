@@ -30,6 +30,7 @@ tape-playback = { path = "crates/media/playback" }
 tape-replication = { path = "crates/net/replication" }
 tape-storage = { path = "crates/data/storage" }
 tape-transfer = { path = "crates/net/transfer" }
+tape-tracklist = { path = "crates/media/tracklist" }
 
 # External crates.
 bytes = "1"
