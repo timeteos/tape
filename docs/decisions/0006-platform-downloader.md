@@ -97,7 +97,8 @@ CREATE TABLE storage (
     path    TEXT NOT NULL,
     status  TEXT NOT NULL,  -- present | downloading | missing
     origin  TEXT NOT NULL,  -- user | app
-    size    INTEGER NOT NULL
+    size    INTEGER NOT NULL,
+    reference INTEGER NOT NULL DEFAULT 1  -- libraries of this device using it
 );
 ```
 
@@ -116,15 +117,28 @@ CREATE TABLE storage (
   (downloads, covers extracted at import): the app may delete it, to free
   space.
 - `size` gives the space used, for freeing space later.
+- **`reference`**: how many libraries of this device use the blob (which
+  ones is not recorded). 1 when the row is made, by the library that
+  imports or downloads it; another library importing or downloading the
+  same blob adds 1; a library removed from the device, or no longer using
+  the blob, takes 1 off. At 0, no library needs the file: an `app` file
+  may be deleted.
 
 No blob, no row: a file never seen on this device has no row. Thumbnails
 are not in the table; they are made from the cover and named by its hash.
 
-The per-library references of 0003 (one row per `(blob, library)`) are
-dropped: which libraries use a blob is asked of the libraries when needed
-(freeing space), as 0003 already allowed. The libraries' `blob_cache`
-table goes away; the catalog only says which blobs a track, an album or a
-tag needs.
+0003 kept references as one row per `(blob, library)` rather than an
+integer, because an integer is not idempotent: the library database and
+the device database are two files, updating both cannot be atomic, and an
+import interrupted between the two and redone counts twice. The counter is
+kept anyway, for its simplicity, as a **cache that can be wrong and is
+rebuilt**: counting, for each blob, the libraries of the device whose
+catalog uses it gives the true value. It is rebuilt when a library is
+added to or removed from the device, and before anything is deleted to
+free space, so a drift never deletes a file a library needs.
+
+The libraries' `blob_cache` table goes away; the catalog only says which
+blobs a track, an album or a tag needs.
 
 ### 3. Downloading: the common part
 
@@ -210,6 +224,8 @@ challenge.
   who would see a track become "not downloaded" without knowing why.
 - **Storage rows per library** (0003). Two libraries holding a track would
   disagree on its file; the device has one file per blob.
+- **References as `(blob, library)` rows** (0003). Idempotent, but a
+  second table for what a count, rebuilt before it matters, also gives.
 
 ## Open questions
 
@@ -231,6 +247,7 @@ challenge.
 - A download is in progress if and only if its row says `downloading`; a
   file is played or sent only if its row says `present`, which it says
   only once checked.
-- The app never deletes a `user` file.
+- The app never deletes a `user` file, and deletes an `app` file only
+  after rebuilding its `reference` count and finding 0.
 - One server, one port; connections without a client certificate reach
   only `/t/`.
