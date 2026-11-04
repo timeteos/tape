@@ -119,6 +119,11 @@ like the rest ([`docs/operations.md`](../operations.md)):
   concurrent and is permanent for that key: a device that comes back resets
   its identity (new key) and is paired again.
 
+**Every member has every right.** The devices of a library belong to one
+user or one group (a family): any member may write any operation,
+including adding or removing a device, and operations are not signed. A
+member trusts what another member relays.
+
 Consequences: pairing once with any member is enough, every other member
 learns the new device at its next sync; removing a device reaches everyone
 the same way; and the trust store is a query on the libraries
@@ -311,6 +316,13 @@ permissions.
   carry the same code later.
 - **Comparing a short string on both screens** (as Bluetooth does). Needs
   both devices in front of the user and relies on them actually comparing.
+
+## Known limits
+
+- **A removal reaches each member when it syncs.** A member that was off
+  (a phone with a flat battery, a laptop shut) when a device was removed
+  still accepts that device until it learns the removal. Nothing can warn
+  a device that is off.
 
 ## Open questions
 

@@ -126,8 +126,7 @@ CREATE TABLE storage (
     path    TEXT NOT NULL,
     status  TEXT NOT NULL,  -- present | downloading | missing
     origin  TEXT NOT NULL,  -- user | app
-    size    INTEGER NOT NULL,
-    reference INTEGER NOT NULL DEFAULT 1  -- libraries of this device using it
+    size    INTEGER NOT NULL
 );
 ```
 
@@ -139,31 +138,27 @@ CREATE TABLE storage (
   disk unplugged; the app is not alone on the disk). Set whenever the app
   looks for a `present` file and does not find it: playing, sending it to
   a peer, listing what to download. The UI shows these tracks as a
-  problem. Downloading the file again, or importing it again, makes it
-  `present`.
+  problem. A `missing` file found again at its place (a disk plugged back)
+  is hashed before it is `present` again: the app does not trust a file it
+  lost sight of. Downloading it is like downloading a file never seen: the
+  row becomes `downloading`, and what it was before does not matter.
 - **`origin`**: `user` for a file the user imported, in their own folders:
   the app never deletes or moves it. `app` for a file in the app's folders
   (downloads, covers extracted at import): the app may delete it, to free
   space.
 - `size` gives the space used, for freeing space later.
-- **`reference`**: how many libraries of this device use the blob (which
-  ones is not recorded). 1 when the row is made, by the library that
-  imports or downloads it; another library importing or downloading the
-  same blob adds 1; a library removed from the device, or no longer using
-  the blob, takes 1 off. At 0, no library needs the file: an `app` file
-  may be deleted.
 
 No blob, no row: a file never seen on this device has no row. Thumbnails
 are not in the table; they are made from the cover and named by its hash.
 
-An integer is not idempotent: the library database and
-the device database are two files, updating both cannot be atomic, and an
-import interrupted between the two and redone counts twice. The counter is
-kept anyway, for its simplicity, as a **cache that can be wrong and is
-rebuilt**: counting, for each blob, the libraries of the device whose
-catalog uses it gives the true value. It is rebuilt when a library is
-added to or removed from the device, and before anything is deleted to
-free space, so a drift never deletes a file a library needs.
+**No reference count.** Which libraries use a file is not stored: it is
+asked of the libraries (every library database of the device) when a file
+might be deleted. That is slower than reading a counter, but deleting is
+rare, and a counter kept next to the libraries would drift: a library
+starts using a file through sync without importing or downloading it.
+
+**Freeing space** removes the files and their rows: the tracks become "not
+downloaded", which is not a problem to report, unlike `missing`.
 
 The libraries' `blob_cache` table goes away; the catalog only says which
 blobs a track, an album or a tag needs.
@@ -280,6 +275,9 @@ challenge.
   deleting the tracks. The table allows it; not done.
 - **Detecting `missing` without use**: a scan at start, or when the
   library opens? For now only when a file is looked for.
+- **Hashing files found again**: a disk of 100,000 tracks plugged back
+  means hashing them all. Done anyway for now; may be relaxed (size and
+  modification time) later.
 - **The UI** only has "Download all files" in the library info; albums and
   tags are commands without buttons yet.
 - **Mobile implementations**: the Kotlin worker and the Swift delegate,
@@ -295,8 +293,8 @@ challenge.
   file is played or sent only if its row says `present`, which it says
   only once checked.
 - The app never deletes a `user` file. It deletes an `app` file in three
-  cases only: a download that did not end `present`; a file no library
-  uses any more (its `reference`, rebuilt just before, is 0; if a library
+  cases only: a download that did not end `present`; a file no library of
+  the device uses any more (asked of every library just before; if one
   cannot be read, nothing is deleted); and freeing space, when the user
   asks for it (the tracks stay).
 - One server, one port; connections without a client certificate reach

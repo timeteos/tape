@@ -24,8 +24,8 @@ the storage is implemented), next to its library databases. It starts with two t
 - **`libraries`**: one row per library on this device (id, name, where its
   database is).
 - **`storage`**: the mapping from blob id to an actual file on this device,
-  its state (`present`, `downloading`, `missing`), whether it is the
-  user's file or the app's, and a reference count. Its columns are given in
+  its state (`present`, `downloading`, `missing`) and whether it is the
+  user's file or the app's. Its columns are given in
   [0005](0005-downloads.md), section 3.
 
 Library databases only ever mention blob ids ([0001](0001-sql-tables-are-the-read-model.md),
@@ -41,14 +41,11 @@ user can remove downloaded files to free space without deleting the tracks.
 Conversely, deleting a track does not have to delete its file, which another
 track or another library may use.
 
-To help the app decide, the storage keeps a reference count per blob: the
-number of libraries of this device that use it, as an integer. An integer
-is not idempotent (the library database and the device database are two
-files, an update of both cannot be atomic, and an import interrupted and
-redone counts twice), so the count is a cache: the true value is
-rebuilt by asking each library whether it uses the blob, when a library is
-added to or removed from the device and before anything is deleted. A
-wrong count can therefore never delete a file a library needs.
+Which libraries use a file is not stored in the device database: when a
+file might be deleted, the app asks every library database of the device.
+Deleting is rare, and a count kept next to the libraries would drift (a
+library starts using a file through sync, without importing it). If a
+library cannot be read, nothing is deleted.
 
 ### Why storage and network are abstracted
 
@@ -84,8 +81,10 @@ per platform ([0002](0002-crate-layout.md), rule 6). There are two reasons:
   `RegisterTrack.source`.
 - **One storage per library.** Each library would hold its own copy of a file
   shared with another library.
-- **References as one row per `(blob, library)`.** Idempotent, but a
-  second table for what a count, rebuilt before it matters, also gives.
+- **Keeping references** (a count per blob, or one row per
+  `(blob, library)`). Quicker to read, but the libraries change through
+  sync without telling the device database, so it must be checked against
+  them before deleting anyway.
 - **The storage deciding on its own when to delete a file.** It would need
   to know about tracks, downloads and the user's choices, which are the
   app's.
@@ -95,9 +94,9 @@ per platform ([0002](0002-crate-layout.md), rule 6). There are two reasons:
 - Target crates: `data/libraries` (the `libraries` table) and `data/storage`
   (the `storage` table and the platform-specific file access). The catalog
   depends on neither; `tape-app` wires them together.
-- Removing a library from a device removes its references; the app then
-  asks the storage to delete the files no other library uses and that are
-  its own (`origin = app`). A user's file is never deleted.
+- Removing a library from a device: the app then asks the storage to
+  delete the files no other library uses and that are its own
+  (`origin = app`). A user's file is never deleted.
 - Whether a track's file is here, not here, or missing (was here, has
   disappeared) is a query on the storage, not a column of the library.
   Whether a peer has it is only known by asking ([0005](0005-downloads.md)).
