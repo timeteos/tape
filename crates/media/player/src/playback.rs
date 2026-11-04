@@ -88,6 +88,11 @@ struct Core {
     windows: VecDeque<(u64, Vec<Entry>)>,
     /// The number of the last window sent.
     seq: u64,
+    /// The refill sent and not acknowledged yet: at most one is in flight.
+    refill_in_flight: Option<u64>,
+    /// A refill was wanted while one was in flight: one fresh refill is
+    /// sent when it is acknowledged.
+    refill_wanted: bool,
     /// The number of the last explicit move. Events of an older one are
     /// from before it.
     generation: u64,
@@ -157,6 +162,8 @@ impl Playback {
                 playing: None,
                 windows: VecDeque::new(),
                 seq: 0,
+                refill_in_flight: None,
+                refill_wanted: false,
                 generation: 0,
                 fails: 0,
             }),
@@ -218,9 +225,15 @@ async fn follow(inner: Weak<Inner>, mut events: mpsc::UnboundedReceiver<PlayerEv
         while let Ok(event) = events.try_recv() {
             moved |= inner.on_event(&mut core, event).await;
         }
-        if moved && core.playing.is_some() {
-            inner.window(&mut core, true).await;
+        if moved {
+            inner.refill(&mut core).await;
         }
+        inner.publish(&core);
+    }
+    // The channel closed: the player is gone.
+    if let Some(inner) = inner.upgrade() {
+        let mut core = inner.core.lock().await;
+        Inner::forget_player(&mut core);
         inner.publish(&core);
     }
 }
@@ -277,6 +290,13 @@ impl Inner {
             }
             PlayerEvent::Window { seq, applied } => {
                 core.acknowledge(seq, applied);
+                if core.refill_in_flight == Some(seq) {
+                    core.refill_in_flight = None;
+                    if core.refill_wanted && core.playing.is_some() {
+                        // One refill, from the tracklist as it is now.
+                        self.window(core, true).await;
+                    }
+                }
                 false
             }
             // From before an explicit move.
@@ -391,8 +411,15 @@ impl Inner {
 
     fn stop_player(core: &mut Core) {
         core.player.stop();
+        Self::forget_player(core);
+    }
+
+    /// Nothing plays, and nothing the player said is of use.
+    fn forget_player(core: &mut Core) {
         core.playing = None;
         core.windows.clear();
+        core.refill_in_flight = None;
+        core.refill_wanted = false;
         core.fails = 0;
         core.status = PlayerState::Stopped;
     }
@@ -513,6 +540,8 @@ impl Inner {
                 core.playing = Some(current_id);
             }
             core.seq += 1;
+            core.refill_wanted = false;
+            core.refill_in_flight = refill.then_some(core.seq);
             core.windows.push_back((core.seq, entries));
             core.player.set_window(Window {
                 seq: core.seq,
@@ -548,7 +577,18 @@ impl Inner {
     /// An edit that leaves the current track playing: only the upcoming
     /// items may change.
     async fn refresh(&self, core: &mut Core) {
-        if core.playing.is_some() {
+        self.refill(core).await;
+    }
+
+    /// Sends a refill, unless one is in flight: then one is sent when it is
+    /// acknowledged, so a player that does not answer is not sent more.
+    async fn refill(&self, core: &mut Core) {
+        if core.playing.is_none() {
+            return;
+        }
+        if core.refill_in_flight.is_some() {
+            core.refill_wanted = true;
+        } else {
             self.window(core, true).await;
         }
     }

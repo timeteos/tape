@@ -52,6 +52,12 @@ resampler, clears buffered audio, and discards the prefix of the seek packet
 before the requested sample. Seeking runs on the worker, without decoding
 the preceding audio. The position follows the timestamp reached.
 
+Opening, decoding and seeking catch unwinding panics per item. A panicking
+decoder is discarded, the item reports Failed, and the next item plays.
+Only the worker owns the event sender. The player handle and callbacks keep
+none, so an unexpected worker exit closes the event channel even while the
+handle is alive. Commands sent to a dead worker are ignored.
+
 A worker owns the engine and output stream. It fills a lock-free ring of
 about half a second. The callback consumes samples without locks or
 allocations, outputs silence on pause or underrun, and publishes its consumed
@@ -100,7 +106,9 @@ buffers after two minutes of playback and accurate forward and backward
 seeks. Counter WAVs check sample-exact joins and seeks; resampled WAVs check
 rounded frame counts and absence of silence at joins. Synthetic channel
 frames test downmix weights. An injected stream factory tests device loss,
-failed reopening, and resuming with a different output configuration.
+failed reopening, and resuming with a different output configuration. Tests
+also inject decoder panics and verify channel closure after worker exit or
+panic while the player handle is alive.
 To hear a short window on the default
 output, run `cargo test -p tape-player --features desktop --test desktop
 real_output -- --ignored`. Device buffering adds latency beyond the ring;

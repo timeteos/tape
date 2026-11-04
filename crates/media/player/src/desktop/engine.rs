@@ -1,6 +1,25 @@
 use super::decode::Audio;
 use crate::{Item, PlayerEvent, Window};
-use std::collections::VecDeque;
+use std::{
+    collections::VecDeque,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
+
+/// A decoder may panic on malformed input. Discard that item's decoder
+/// after an unwind, just as for a normal decoding error.
+fn try_decode<T>(operation: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    match catch_unwind(AssertUnwindSafe(operation)) {
+        Ok(result) => result,
+        Err(payload) => {
+            let message = payload
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied())
+                .unwrap_or("unknown panic");
+            Err(format!("audio decoder panicked: {message}"))
+        }
+    }
+}
 
 struct Ready {
     item: Item,
@@ -88,11 +107,9 @@ impl Engine {
     }
     fn prepare(&mut self, index: usize) {
         if self.items[index].audio.is_none() {
-            self.items[index].audio = Some(Audio::open(
-                &self.items[index].item,
-                self.rate,
-                self.channels,
-            ));
+            self.items[index].audio = Some(try_decode(|| {
+                Audio::open(&self.items[index].item, self.rate, self.channels)
+            }));
             self.items[index].frame = 0;
         }
     }
@@ -101,7 +118,7 @@ impl Engine {
         if self.items[index].frame != frame {
             let ready = &mut self.items[index];
             if let Some(Ok(audio)) = &mut ready.audio {
-                match audio.seek(frame) {
+                match try_decode(|| audio.seek(frame)) {
                     Ok(reached) => ready.frame = reached,
                     Err(reason) => ready.audio = Some(Err(reason)),
                 }
@@ -136,7 +153,7 @@ impl Engine {
             let mut failure = None;
             if let Some(Ok(audio)) = &mut self.items[index].audio {
                 while count < capacity {
-                    if let Err(reason) = audio.refill() {
+                    if let Err(reason) = try_decode(|| audio.refill()) {
                         failure = Some(reason);
                         break;
                     }
@@ -203,7 +220,7 @@ impl Engine {
             let target =
                 (u128::from(ms) * u128::from(self.rate) / 1000).min(usize::MAX as u128) as usize;
             if let Some(Ok(audio)) = &mut self.items[i].audio {
-                match audio.seek(target) {
+                match try_decode(|| audio.seek(target)) {
                     Ok(reached) => {
                         self.frame = reached;
                         self.items[i].frame = reached;
@@ -263,5 +280,69 @@ impl Engine {
         // Window acknowledgements survive audio replacement and flushing.
         self.events
             .retain(|event| matches!(event, PlayerEvent::Window { .. }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use tape_core::ops::{DeviceId, OpId, TrackId};
+
+    #[test]
+    fn decoder_panics_fail_only_the_current_item() {
+        for during_seek in [false, true] {
+            let item = Item {
+                id: 1,
+                track: TrackId(OpId::new(DeviceId(1), 1)),
+                path: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../import/tests/fixtures/sine.flac"),
+                title: String::new(),
+                artist: String::new(),
+                album: None,
+                cover: None,
+                duration_ms: Some(1000),
+            };
+            let mut engine = Engine::new(48_000, 2);
+            engine.set_window(Window {
+                seq: 1,
+                generation: 7,
+                items: vec![item.clone(), Item { id: 2, ..item }],
+                current: 0,
+                if_playing: None,
+            });
+            assert_eq!(
+                engine.pop_event(),
+                Some(PlayerEvent::Window {
+                    seq: 1,
+                    applied: true
+                })
+            );
+            engine.prepare(0);
+            engine.items[0]
+                .audio
+                .as_mut()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .panic_on_decode = true;
+            if during_seek {
+                engine.seek(500);
+            }
+            assert_eq!(engine.fill(&mut [0.0; 512]), 512);
+            assert!(
+                matches!(engine.pop_event(), Some(PlayerEvent::Failed { id: 1, generation: 7, reason }) if reason.contains("injected decoder panic"))
+            );
+            assert_eq!(
+                engine.pop_event(),
+                Some(PlayerEvent::Started {
+                    id: 2,
+                    generation: 7
+                })
+            );
+            assert!(engine.pop_event().is_none());
+            assert_eq!(engine.id(), Some(2));
+            assert!(engine.fill(&mut [0.0; 512]) > 0);
+        }
     }
 }

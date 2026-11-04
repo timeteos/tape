@@ -29,7 +29,8 @@ enum Op {
 }
 
 struct State {
-    events: PlayerEvents,
+    /// `None` after `close_events`: the player is dead.
+    events: Option<PlayerEvents>,
     items: Vec<Item>,
     /// Index in `items`. After the last item ends it stays there, stopped.
     current: Option<usize>,
@@ -51,7 +52,9 @@ struct State {
 impl State {
     fn send(&self, event: PlayerEvent) {
         // The receiver may be gone at the end of a test.
-        let _ = self.events.send(event);
+        if let Some(events) = &self.events {
+            let _ = events.send(event);
+        }
     }
 
     fn duration(&self, index: usize) -> u64 {
@@ -218,7 +221,7 @@ pub struct SimHandle {
 impl SimPlayer {
     pub fn new(events: PlayerEvents) -> (SimPlayer, SimHandle) {
         let state = Arc::new(Mutex::new(State {
-            events,
+            events: Some(events),
             items: Vec::new(),
             current: None,
             position_ms: 0,
@@ -284,8 +287,21 @@ impl SimHandle {
 
     /// From now on what the player is told waits for
     /// [`SimHandle::apply_queued`], as for an asynchronous player.
+    /// Turning it off first does what waited, in order.
     pub fn queue_commands(&self, queueing: bool) {
-        self.lock().queueing = queueing;
+        let mut sim = self.lock();
+        if !queueing {
+            let queued = std::mem::take(&mut sim.queued);
+            for op in queued {
+                sim.run(op);
+            }
+        }
+        sim.queueing = queueing;
+    }
+
+    /// The player dies: it says nothing more, and the channel closes.
+    pub fn close_events(&self) {
+        self.lock().events = None;
     }
 
     /// Does what waited (windows, play, pause, seek, stop), in the order

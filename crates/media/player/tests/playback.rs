@@ -861,7 +861,7 @@ async fn refills_an_asynchronous_player_never_applied_do_not_lose_the_entries() 
     rig.settle().await;
     assert_eq!(rig.sim.current(), Some(t(1)));
 
-    // Ten edits: ten refills wait to be applied.
+    // Ten edits: one refill waits to be applied, one is wanted.
     for n in 21..=30 {
         rig.command(Command::AddToQueue(vec![t(n)])).await;
     }
@@ -873,7 +873,7 @@ async fn refills_an_asynchronous_player_never_applied_do_not_lose_the_entries() 
     rig.settle().await;
     rig.sim.apply_queued();
     rig.settle().await;
-    assert!(rig.sim.dropped_windows() >= 10);
+    assert!(rig.sim.dropped_windows() >= 1);
 
     assert_eq!(rig.sim.current(), Some(t(3)));
     assert_eq!(rig.current().await, Some(t(3)));
@@ -987,7 +987,7 @@ async fn edits_while_paused_keep_the_memory_bounded() {
 }
 
 #[tokio::test]
-async fn windows_in_flight_are_kept_until_the_player_applies_them() {
+async fn one_refill_at_a_time_is_in_flight() {
     let rig = rig();
     rig.sim.queue_commands(true);
     rig.play_list(ts(1..=8), 0).await;
@@ -995,14 +995,50 @@ async fn windows_in_flight_are_kept_until_the_player_applies_them() {
     rig.settle().await;
     assert_eq!(rig.playback.retained().await.0, 1);
 
-    for n in 21..=25 {
-        rig.command(Command::AddToQueue(vec![t(n)])).await;
+    // The player does not answer: 100 edits, one refill sent.
+    for n in 0..100 {
+        rig.command(Command::AddToQueue(vec![t(21 + n % 5)])).await;
+        rig.command(Command::ClearAdded).await;
     }
-    assert_eq!(rig.playback.retained().await.0, 6);
+    rig.command(Command::AddToQueue(vec![t(25), t(26)])).await;
+    assert_eq!(rig.playback.retained().await.0, 2);
 
+    // It answers: the one refill is applied, and one fresh refill follows,
+    // from the tracklist as it is now.
     rig.sim.apply_queued();
     rig.settle().await;
+    assert_eq!(rig.sim.windows().len(), 2);
+    rig.sim.apply_queued();
+    rig.settle().await;
+    assert_eq!(rig.sim.windows().len(), 3);
+    assert_eq!(rig.last_window(), (vec![t(1), t(25), t(26)], 0));
     assert_eq!(rig.playback.retained().await.0, 1);
+}
+
+#[tokio::test]
+async fn a_dead_player_leaves_nothing_playing() {
+    let rig = started(4).await;
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Playing);
+    rig.sim.close_events();
+    // The player's only sender is gone: the channel closes.
+    rig.settle().await;
+    let state = rig.playback.state().borrow().clone();
+    assert_eq!(state.status, PlayerState::Stopped);
+    assert_eq!(rig.playback.retained().await, (0, 0));
+}
+
+#[tokio::test]
+async fn turning_the_queue_off_does_what_waited_first() {
+    let rig = rig();
+    rig.sim.queue_commands(true);
+    rig.play_list(ts(1..=4), 0).await;
+    rig.sim.apply_queued();
+    rig.settle().await;
+    rig.command(Command::Next).await;
+    rig.sim.queue_commands(false);
+    rig.command(Command::Seek(700)).await;
+    assert_eq!(rig.sim.current(), Some(t(2)));
+    assert_eq!(rig.sim.position_ms(), 700);
 }
 
 #[tokio::test]

@@ -41,10 +41,16 @@ enum Command {
     Pause,
     Seek(u64),
     Stop,
+    #[cfg(test)]
+    EndWorker {
+        panic: bool,
+    },
 }
 
 /// A desktop player. Commands return before decoding or device work starts.
 /// Dropping it closes the command channel; the worker then releases the stream.
+/// Only the worker owns the event sender. Its exit closes the event channel
+/// even if this handle or the callback's shared state is still alive.
 pub struct DesktopPlayer {
     commands: mpsc::Sender<Command>,
     shared: Arc<Shared>,
@@ -341,6 +347,11 @@ fn run<S>(
                 let mut flush = false;
                 let mut keep = false;
                 match command {
+                    #[cfg(test)]
+                    Command::EndWorker { panic } => {
+                        assert!(!panic, "injected worker panic");
+                        break;
+                    }
                     Command::Window(window) => {
                         if window
                             .if_playing
@@ -533,6 +544,41 @@ mod tests {
             thread::sleep(Duration::from_millis(2));
         }
     }
+    #[tokio::test]
+    async fn worker_exit_closes_events_while_the_player_is_alive() {
+        for panic in [false, true] {
+            let shared = Arc::new(Shared::default());
+            let (producer, _consumer) = rtrb::RingBuffer::new(48_000);
+            let (commands, receiver) = mpsc::channel();
+            let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+            let state = shared.clone();
+            let worker = thread::spawn(move || {
+                run(receiver, ((), producer, 48_000, 2), state, events, || {
+                    Err("no test device".into())
+                })
+            });
+            let mut player = DesktopPlayer { commands, shared };
+            player.send(Command::EndWorker { panic });
+            let closed = tokio::time::timeout(Duration::from_secs(3), received.recv()).await;
+            assert_eq!(closed, Ok(None), "worker exit must close the event channel");
+            assert_eq!(worker.join().is_err(), panic);
+            // A live handle and callback state must not keep the events open.
+            // Commands to the dead worker are intentionally ignored.
+            player.play();
+            player.pause();
+            player.seek(500);
+            player.stop();
+            player.set_window(Window {
+                seq: 1,
+                generation: 1,
+                items: vec![item(1)],
+                current: 0,
+                if_playing: None,
+            });
+            assert!(received.is_closed());
+        }
+    }
+
     #[test]
     fn device_loss_reopens_on_play_and_restores_the_consumed_cursor() {
         struct TestStream(Arc<AtomicBool>);

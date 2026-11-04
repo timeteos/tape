@@ -16,6 +16,8 @@ use crate::Item;
 
 /// A streaming decoder. Only a few packets and one resampling block stay in memory.
 pub(super) struct Audio {
+    #[cfg(test)]
+    pub(super) panic_on_decode: bool,
     format: Box<dyn FormatReader>,
     decoder: Box<dyn Decoder>,
     track: u32,
@@ -75,6 +77,8 @@ impl Audio {
             .unwrap_or(TimeBase::new(1, source_rate));
         let duration_ts = track.codec_params.n_frames;
         let mut audio = Self {
+            #[cfg(test)]
+            panic_on_decode: false,
             track: track.id,
             format: probed.format,
             decoder,
@@ -102,6 +106,8 @@ impl Audio {
     /// Seeks to a file timestamp, then discards only the packet prefix before
     /// the requested sample. No audio before that packet is decoded.
     pub fn seek(&mut self, frame: usize) -> Result<usize, String> {
+        #[cfg(test)]
+        assert!(!self.panic_on_decode, "injected decoder panic");
         // Convert with integers first. A float round-trip through seconds
         // can otherwise move an exact PCM seek back by one sample.
         let target = (frame as u128 * u128::from(self.time_base.denom)
@@ -156,6 +162,8 @@ impl Audio {
     }
 
     pub fn refill(&mut self) -> Result<(), String> {
+        #[cfg(test)]
+        assert!(!self.panic_on_decode, "injected decoder panic");
         if !self.samples.is_empty() {
             return Ok(());
         }

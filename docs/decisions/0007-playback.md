@@ -194,8 +194,12 @@ step:
 - **The player acknowledges every window** (`Window { seq, applied }`),
   before any event the window causes. `Playback` keeps only the window the
   player has and those still on their way to it, to know what the ids it
-  may report stand for: bounded by the windows in flight, however long
-  the session and whatever the edits.
+  may report stand for. At most one refill is on its way at a time:
+  edits made meanwhile are gathered into one refill sent when the player
+  answers. So what is kept is bounded (the window the player has, one
+  refill, and explicit moves in flight), however long the session,
+  whatever the edits, even with a player that stopped answering. A player
+  that dies closes its channel: playback is then stopped.
 - **Explicit moves are numbered** (`generation`); a refill carries the
   number of the move it follows, and the player tags its events with the
   number of the latest window it applied. An event of an older number
