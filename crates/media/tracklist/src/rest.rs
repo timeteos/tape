@@ -96,9 +96,4 @@ impl<T: Track> Rest<T> {
     pub(crate) fn iter(&self) -> impl Iterator<Item = T> + '_ {
         (0..self.remaining()).map(|index| self.get(index).expect("still to come"))
     }
-
-    /// Whether `track` is still to come.
-    pub(crate) fn contains(&self, track: T) -> bool {
-        self.iter().any(|candidate| candidate == track)
-    }
 }

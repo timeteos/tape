@@ -9,7 +9,7 @@
 
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
-use tape_tracklist::{Repeat, Tracklist};
+use tape_tracklist::{Place, Repeat, Tracklist};
 
 #[derive(Debug, Clone, Default)]
 struct Model {
@@ -97,11 +97,14 @@ impl Model {
         if len == 0 {
             self.head = None;
             self.list_start = None;
+            self.list.clear();
         } else if self.head.is_some_and(|head| head >= len) {
             self.head = Some(len - 1);
         }
         if self.list_start.is_some_and(|start| start >= len) {
+            // The list is gone, and its order with it.
             self.list_start = None;
+            self.list.clear();
         }
     }
 }
@@ -142,6 +145,35 @@ fn agree(model: &Model, tracklist: &Tracklist<u32>, step: &str) {
                 .collect()),
         "{step}: recent"
     );
+    // `find` gives the first place of each track: the added tracks, then the
+    // tape from just after the head, then from its start.
+    let at = model.at();
+    let order: Vec<usize> = (at..model.tape.len())
+        .chain(0..at.min(model.tape.len()))
+        .collect();
+    // A few: the tracks around the head, the added ones, one absent.
+    let mut values: Vec<u32> = model.tape[at.saturating_sub(2)..]
+        .iter()
+        .take(4)
+        .chain(model.added.iter().take(2))
+        .chain(model.tape.first())
+        .copied()
+        .collect();
+    values.push(9999);
+    for value in values {
+        let expected = model
+            .added
+            .iter()
+            .position(|added| *added == value)
+            .map(Place::Added)
+            .or_else(|| {
+                order
+                    .iter()
+                    .find(|p| model.tape[**p] == value)
+                    .map(|p| Place::Tape(*p))
+            });
+        assert_eq!(tracklist.find(value), expected, "{step}: find({value})");
+    }
     // What `upcoming` announces is what `next` plays.
     let mut ahead = tracklist.clone();
     let played: Vec<u32> = (0..6).map_while(|_| ahead.next()).collect();
@@ -320,6 +352,15 @@ fn step(rng: &mut StdRng, model: &mut Model, tracklist: &mut Tracklist<u32>) -> 
             } else {
                 candidates[rng.random_range(0..candidates.len())]
             };
+            if rng.random_bool(0.3) {
+                // Every track of the same tens, through a predicate.
+                let tens = track / 10;
+                tracklist.forget_matching(|t| *t / 10 == tens);
+                for value in tens * 10..tens * 10 + 10 {
+                    model.forget(value);
+                }
+                return format!("forget_matching(tens of {track})");
+            }
             tracklist.forget(track);
             model.forget(track);
             format!("forget({track})")

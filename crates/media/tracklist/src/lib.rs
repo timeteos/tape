@@ -44,6 +44,15 @@ pub enum Repeat {
     One,
 }
 
+/// Where a track is: see [`Tracklist::find`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// The `index`-th of the tracks added by the user.
+    Added(usize),
+    /// A position of the tape.
+    Tape(usize),
+}
+
 /// The tape, its head, and the tracks added by the user.
 #[derive(Debug, Clone)]
 pub struct Tracklist<T> {
@@ -284,6 +293,23 @@ impl<T: Track> Tracklist<T> {
         tracks
     }
 
+    /// Where `track` is: among the added tracks, or at a position of the
+    /// tape (searched from just after the head to the end, then from the
+    /// start to the head). The first found. Searching the rest of a list
+    /// computes it position by position: cheap near the head, as long as
+    /// the list far from it.
+    pub fn find(&self, track: T) -> Option<Place> {
+        if let Some(index) = self.added.iter().position(|added| *added == track) {
+            return Some(Place::Added(index));
+        }
+        let at = self.next_position();
+        let len = self.len();
+        (at..len)
+            .chain(0..at.min(len))
+            .find(|position| self.get(*position) == Some(track))
+            .map(Place::Tape)
+    }
+
     /// The `n` tracks just behind the head, the nearest first.
     pub fn recent(&self, n: usize) -> Vec<T> {
         let Some(head) = self.head else {
@@ -404,8 +430,18 @@ impl<T: Track> Tracklist<T> {
     /// or its file is gone. If it was playing, the head moves to the
     /// position after (or, at the end, before).
     pub fn forget(&mut self, track: T) {
-        self.added.retain(|added| *added != track);
-        if self.rest.as_ref().is_some_and(|rest| rest.contains(track)) {
+        self.forget_matching(|candidate| *candidate == track);
+    }
+
+    /// [`Tracklist::forget`] for every track `matches` accepts (all the
+    /// occurrences of one track, when tracks carry an occurrence id).
+    pub fn forget_matching(&mut self, matches: impl Fn(&T) -> bool) {
+        self.added.retain(|added| !matches(added));
+        if self
+            .rest
+            .as_ref()
+            .is_some_and(|rest| rest.iter().any(|t| matches(&t)))
+        {
             self.write_out_all();
         }
         // In one pass: the head and the start of the list move back by the
@@ -414,7 +450,7 @@ impl<T: Track> Tracklist<T> {
         let before = |end: usize, cells: &[T]| {
             cells[..end.min(cells.len())]
                 .iter()
-                .filter(|cell| **cell == track)
+                .filter(|cell| matches(cell))
                 .count()
         };
         if let Some(head) = self.head {
@@ -423,7 +459,7 @@ impl<T: Track> Tracklist<T> {
         if let Some(list) = &mut self.list {
             list.start -= before(list.start, &self.cells);
         }
-        self.cells.retain(|cell| *cell != track);
+        self.cells.retain(|cell| !matches(cell));
         let len = self.len();
         if len == 0 {
             self.head = None;
