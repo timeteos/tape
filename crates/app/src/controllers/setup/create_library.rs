@@ -13,21 +13,23 @@ pub(crate) async fn handle(
     state.publish_status(StatusViewModel::default());
 
     eprintln!("[tape-app] setup create library requested name={name}");
+    let library_id = uuid::Uuid::new_v4().to_string();
     let info = app
         .inner
         .config_store
         .create(CreateLibraryInput {
             name,
-            db_path: Some(app.inner.config_store.default_library_db_path()),
+            db_path: Some(app.inner.config_store.library_db_path(&library_id)),
             files_path: Some(app.config().files_path.clone()),
-            library_id: None,
+            library_id: Some(library_id),
         })
         .await?;
     let identity = &app.inner.network.identity;
     let device_name = app.config().device_name.clone();
+    let device = crate::sync::new_device_id();
     let library = Library::create(
         info,
-        identity.device_id(),
+        device,
         device_name.clone(),
         app.inner.services.library_storage.clone(),
     )
@@ -36,7 +38,7 @@ pub(crate) async fn handle(
     // AddDevice), and draws the secret members find each other with.
     library
         .catalog
-        .add_device(identity.key(), device_name)
+        .add_device(device, identity.key(), device_name)
         .await
         .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
     library

@@ -17,15 +17,30 @@ Operation {
 }
 ```
 
-- **Device id:** the first 8 bytes of the BLAKE3 hash of the device's
-  public key (see `AddDevice`). The key pair is drawn once by each device and
-  kept in its config store, with a hash of the identifier the operating
-  system gives the machine (Linux `/etc/machine-id`, macOS `IOPlatformUUID`,
-  Windows `MachineGuid`, Android `ANDROID_ID`). If the data directory turns
-  up on another machine (copied to a new laptop, restored onto a new phone by
-  a backup), the hash no longer matches and the device draws a new key, hence
-  a new id, so two machines never write under the same id. With a handful of
-  devices per library a collision is practically impossible.
+- **Device id:** the id a device writes its operations under *in this
+  library*: 64 random bits, drawn when the device becomes a member (it
+  creates the library, or is paired into it), never derived from anything.
+  A device has two identities that must not be confused:
+  - its **key** (P-256), one per device, for every library: it proves who a
+    peer is on the network (ADR 0004);
+  - its **device id**, one per membership: the `device` of its operation
+    ids, recorded with its key by `AddDevice`.
+
+  A device that becomes a member again (removed, then paired again; reset
+  after a clock problem) gets a new device id, so it starts numbering its
+  operations from 1 under an id nobody has seen. It can never reuse an
+  operation id it wrote before, even one that only reached a device it
+  cannot see: an operation whose id is known is skipped without being
+  compared, so a reused id would make devices diverge silently.
+
+  The key is drawn once by each device and kept in its config store, with
+  a hash of the identifier the operating system gives the machine (Linux
+  `/etc/machine-id`, macOS `IOPlatformUUID`, Windows `MachineGuid`, Android
+  `ANDROID_ID`). If the data directory turns up on another machine (copied
+  to a new laptop, restored onto a new phone by a backup), the hash no
+  longer matches and the device draws a new key: it is a member of nothing
+  and is paired again, under new device ids. With a handful of devices per
+  library, two equal device ids are practically impossible.
 - **Ids of tracks and tags:** the id of the operation that created them,
   e.g. `laptop/42`. Devices number their own operations, so ids never collide
   even when devices are offline.
@@ -275,37 +290,59 @@ Fields: track id, tag id.
 
 ### `AddDevice`: a device joined the library
 
-Fields: the device's public key (P-256, compressed, 33 bytes) and its name.
-Written by the member that ran the pairing, and by the device that creates
-the library, for itself, as the library's first operation.
+Fields: the device id, the device's key (P-256, compressed, 33 bytes) and
+its name.
 
-- The device id is derived from the key (the first 8 bytes of its BLAKE3
-  hash), the same id the device writes its operations under.
-- Inserts the `devices` row with `name_version` = this operation's version.
-  If the row exists (two members added the same device concurrently), only
-  the name is updated, if the version is higher.
-- Ignored if the device was removed: a removed key never becomes a member
-  again. A device that comes back (a lost phone found) resets its identity,
-  which draws a new key, and is paired again.
+Written:
+
+- by the device that creates the library, for itself, as the library's
+  first operation (it draws its device id);
+- by the member that pairs a device: it draws the new member's device id
+  and sends it at pairing, with its own;
+- by the device that joined, for the member that paired it, so that it
+  trusts that member before its first sync.
+
+Applying it:
+
+- Inserts the `devices` row `(id, key, name)` with `name_version` = this
+  operation's version. If the row exists (the same membership written by
+  the joiner and by the member that paired it), only the name is updated,
+  if the version is higher.
+- Ignored if that device id was removed.
+- A key may have several rows: a device removed and paired again has its
+  old id in `removed_devices` and a new one in `devices`. The member that
+  pairs a device whose key already has a row writes `RemoveDevice` for the
+  old id in the same batch, so that one key has one member row, except
+  after two concurrent pairings of the same device, which both stay (the
+  same device listed twice; removing one leaves the other).
+
+**Trust**: a key may sync the library if and only if it has a row in
+`devices`. Removing a device id removes the key's trust unless another
+row of the key remains.
 
 ### `RenameDevice`: the user renamed a device
 
 Fields: device id, new name.
 
 - `UPDATE devices SET name = ?, name_version = ? WHERE id = ? AND ? > name_version`.
-- Ignored if the device was removed.
+- Ignored if the device id was removed.
 
 ### `RemoveDevice`: a device was removed from the library
 
-Fields: device id. Written by any member ("this phone was lost"), or by the
-device itself to leave the library.
+Fields: device id. Written by any member ("this phone was lost"), by the
+device itself to leave the library, or by the member that pairs a device
+again (see `AddDevice`).
 
 - Inserts the id in `removed_devices` and deletes the `devices` row. The
   removal wins over everything concurrent: a later `AddDevice` or
-  `RenameDevice` for it changes nothing.
+  `RenameDevice` for that id changes nothing. It removes a membership, not
+  a key: the device may be paired again, and becomes a member under a new
+  device id.
 - It takes effect as it propagates: a member that has not received it yet
   still syncs with the removed device. The removed device keeps its copy of
-  the library; it can no longer sync it.
+  the library; it can no longer sync it. Paired again, it replaces that
+  copy with the library as the members have it: what it wrote after being
+  refused never reached anyone and is lost.
 - Operations the removed device wrote before anyone refused it are applied
   like any other.
 - The member that removes a device writes a `SetDiscoverySecret` with a new

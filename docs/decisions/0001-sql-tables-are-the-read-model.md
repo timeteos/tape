@@ -92,10 +92,14 @@ Applying an operation, appending it to the log and advancing the clock happen
 in one transaction, so a crash cannot apply an operation twice.
 
 Device identity: a device id must never write two different operations with
-the same sequence number. A device keeps a fingerprint of its machine next to
-its id and draws a new id when its data turns up on another machine (copied
-or restored there); see [`docs/operations.md`](../operations.md) for the
-remaining case, a backup restored on the same machine.
+the same sequence number. So a device id is drawn at random each time a
+device becomes a member of a library, and never reused: a device removed
+and paired again, or reset, writes under a new one. A device keeps a
+fingerprint of its machine next to its key and draws a new key when its
+data turns up on another machine (copied or restored there), which makes it
+a member of nothing until it is paired again. See
+[`docs/operations.md`](../operations.md) for the remaining case, a backup
+restored on the same machine.
 
 Not decided yet: the order of tracks in a playlist. Unordered playlists are
 tags.

@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use tape_catalog_model::Replica;
-use tape_core::ops::{DeviceKey, DiscoverySecret, OperationKind, TrackField, TrackValue};
+use tape_core::ops::{DeviceId, DeviceKey, DiscoverySecret, OperationKind, TrackField, TrackValue};
 
 #[test]
 fn a_removal_keeps_an_addition_its_author_had_not_seen() {
@@ -428,11 +428,14 @@ fn key(n: u8) -> DeviceKey {
     DeviceKey(key)
 }
 
-fn add_device(replica: &mut Replica, at: u64, key: DeviceKey, name: &str) {
+const TABLET: DeviceId = DeviceId(0x7ab);
+
+fn add_device(replica: &mut Replica, at: u64, device: DeviceId, key: DeviceKey, name: &str) {
     write(
         replica,
         at,
         OperationKind::AddDevice {
+            device,
             key,
             name: name.into(),
         },
@@ -440,19 +443,19 @@ fn add_device(replica: &mut Replica, at: u64, key: DeviceKey, name: &str) {
 }
 
 #[test]
-fn a_device_added_on_two_devices_is_one_member_named_by_the_latest() {
-    // docs/operations.md, AddDevice: the id comes from the key, the name is
-    // last-writer-wins.
+fn a_membership_added_on_two_devices_is_one_member_named_by_the_latest() {
+    // docs/operations.md, AddDevice: the joiner and the member that paired
+    // it both write it; the name is last-writer-wins.
     let mut phone = Replica::new(PHONE);
     let mut laptop = Replica::new(LAPTOP);
-    add_device(&mut phone, 1_000, key(9), "Tablet");
-    add_device(&mut laptop, 1_001, key(9), "My tablet");
+    add_device(&mut phone, 1_000, TABLET, key(9), "Tablet");
+    add_device(&mut laptop, 1_001, TABLET, key(9), "My tablet");
     sync_both(&mut phone, &mut laptop);
 
     let devices = phone.snapshot().devices;
     assert_eq!(devices.len(), 1);
-    assert_eq!(devices[&key(9).device_id()].name, "My tablet");
-    assert_eq!(devices[&key(9).device_id()].key, key(9));
+    assert_eq!(devices[&TABLET].name, "My tablet");
+    assert_eq!(devices[&TABLET].key, key(9));
     assert_eq!(phone.snapshot(), laptop.snapshot());
 }
 
@@ -461,9 +464,9 @@ fn removing_a_device_wins_over_its_concurrent_rename_and_is_permanent() {
     // docs/operations.md, RemoveDevice.
     let mut phone = Replica::new(PHONE);
     let mut laptop = Replica::new(LAPTOP);
-    add_device(&mut phone, 1_000, key(9), "Tablet");
+    add_device(&mut phone, 1_000, TABLET, key(9), "Tablet");
     sync(&phone, &mut laptop);
-    let tablet = key(9).device_id();
+    let tablet = TABLET;
 
     write(
         &mut laptop,
@@ -482,14 +485,61 @@ fn removing_a_device_wins_over_its_concurrent_rename_and_is_permanent() {
     assert!(phone.snapshot().devices.is_empty());
     assert_eq!(phone.snapshot(), laptop.snapshot());
 
-    // Adding the same key again, even later and knowingly, changes nothing.
-    add_device(&mut phone, 3_000, key(9), "Tablet");
+    // Adding the same membership again, even later and knowingly, changes
+    // nothing.
+    add_device(&mut phone, 3_000, tablet, key(9), "Tablet");
     sync_both(&mut phone, &mut laptop);
     assert!(laptop.snapshot().devices.is_empty());
-    // A new key (the device reset its identity) is a new member.
-    add_device(&mut phone, 3_001, key(10), "Tablet");
+}
+
+#[test]
+fn a_removed_device_paired_again_is_a_member_under_a_new_id() {
+    // docs/operations.md, RemoveDevice: it removes a membership, not a key.
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    add_device(&mut phone, 1_000, TABLET, key(9), "Tablet");
+    sync(&phone, &mut laptop);
+    write(
+        &mut laptop,
+        2_000,
+        OperationKind::RemoveDevice { device: TABLET },
+    );
     sync_both(&mut phone, &mut laptop);
-    assert_eq!(laptop.snapshot().devices.len(), 1);
+
+    let again = DeviceId(0x7ac);
+    add_device(&mut phone, 3_000, again, key(9), "Tablet");
+    sync_both(&mut phone, &mut laptop);
+    let devices = laptop.snapshot().devices;
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[&again].key, key(9));
+    assert_eq!(phone.snapshot(), laptop.snapshot());
+}
+
+#[test]
+fn removing_an_old_membership_concurrently_with_a_new_one_keeps_the_new_one() {
+    // The phone pairs the tablet again (new id) while the laptop, unaware,
+    // removes the tablet's old id.
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    add_device(&mut phone, 1_000, TABLET, key(9), "Tablet");
+    sync(&phone, &mut laptop);
+
+    let again = DeviceId(0x7ac);
+    write(
+        &mut phone,
+        2_000,
+        OperationKind::RemoveDevice { device: TABLET },
+    );
+    add_device(&mut phone, 2_001, again, key(9), "Tablet");
+    write(
+        &mut laptop,
+        2_002,
+        OperationKind::RemoveDevice { device: TABLET },
+    );
+    sync_both(&mut phone, &mut laptop);
+    let devices = laptop.snapshot().devices;
+    assert_eq!(devices.keys().copied().collect::<Vec<_>>(), vec![again]);
+    assert_eq!(phone.snapshot(), laptop.snapshot());
 }
 
 #[test]

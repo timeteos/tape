@@ -49,7 +49,7 @@ pub const STEPS: usize = 150;
 const TAG_NAMES: [&str; 3] = ["jazz", "rock", "chill"];
 const DEVICE_NAMES: [&str; 3] = ["Laptop", "Phone", "Tablet"];
 
-/// A small pool of keys, so that two devices sometimes add the same one.
+/// A small pool of keys, so that a key sometimes has two memberships.
 fn device_key(n: u8) -> DeviceKey {
     let mut key = [n; 33];
     key[0] = 0x02;
@@ -174,10 +174,17 @@ impl Sim {
                 track: *rng.pick(&tracks)?,
                 tag: *rng.pick(&tags)?,
             },
-            80..=81 => OperationKind::AddDevice {
-                key: device_key(rng.below(5) as u8),
-                name: rng.pick(&DEVICE_NAMES)?.to_string(),
-            },
+            // A small pool of ids and keys: the same membership is
+            // sometimes added twice (the joiner and the member that paired
+            // it), a key sometimes comes back under a new id.
+            80..=81 => {
+                let n = rng.below(6) as u8;
+                OperationKind::AddDevice {
+                    device: DeviceId(0x900 + n as u64),
+                    key: device_key(n / 2),
+                    name: rng.pick(&DEVICE_NAMES)?.to_string(),
+                }
+            }
             82 => OperationKind::RenameDevice {
                 device: *rng.pick(&devices)?,
                 name: rng.pick(&DEVICE_NAMES)?.to_string(),

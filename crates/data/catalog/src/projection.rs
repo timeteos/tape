@@ -92,7 +92,7 @@ pub(crate) async fn apply(
         OperationKind::RemoveTagFromTrack { track, tag } => {
             remove_tag(connection, operation, *track, *tag).await
         }
-        OperationKind::AddDevice { key, name } => {
+        OperationKind::AddDevice { device, key, name } => {
             connection
                 .execute(
                     r#"INSERT INTO devices (id, key, name, name_v)
@@ -101,7 +101,7 @@ pub(crate) async fn apply(
                        ON CONFLICT (id) DO UPDATE SET name = excluded.name, name_v = excluded.name_v
                        WHERE excluded.name_v > devices.name_v"#,
                     params![
-                        device_to_sql(key.device_id()),
+                        device_to_sql(*device),
                         key.0.to_vec(),
                         name.as_str(),
                         version

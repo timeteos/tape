@@ -195,7 +195,6 @@ impl TapeApp {
         let identity = runtime
             .block_on(config_store.device_identity(&config.machine_id))
             .map_err(|error| AppError::new(format!("failed to read the device key: {error}")))?;
-        let device_id = identity.device_id();
         let network = Arc::new(runtime.block_on(AppNetwork::start(
             identity,
             config.device_name.clone(),
@@ -210,7 +209,7 @@ impl TapeApp {
             .map_err(|error| AppError::new(format!("failed to read active library: {error}")))?;
         let Some(library_info) = active_library else {
             eprintln!("[tape-app] no active library configured; entering setup");
-            let setup = SetupState::new(config.device_name.clone(), device_text(device_id));
+            let setup = SetupState::new(config.device_name.clone(), network.identity.peer_id().0);
             return Ok(Self::with_state(
                 config,
                 network,
@@ -230,7 +229,6 @@ impl TapeApp {
         let library = runtime
             .block_on(config_store.load_db(
                 library_info,
-                device_id,
                 config.device_name.clone(),
                 services.library_storage.clone(),
             ))
@@ -371,7 +369,7 @@ impl TapeApp {
         eprintln!("[tape-app] entering setup mode");
         self.set_state(TapeState::Setup(SetupState::new(
             self.inner.config.device_name.clone(),
-            device_text(self.inner.network.identity.device_id()),
+            self.inner.network.identity.peer_id().0,
         )));
     }
 

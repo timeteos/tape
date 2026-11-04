@@ -44,13 +44,14 @@ impl Library {
         }
     }
 
+    /// Open a library this device has. Its device id is the one it was
+    /// created with.
     pub async fn open(
         info: LibraryInfo,
-        device_id: DeviceId,
         device_name: impl Into<String>,
         storage: Arc<dyn LibraryStorageService>,
     ) -> AppResult<Self> {
-        let catalog = Catalog::open(catalog_config(&info, device_id, device_name.into()))
+        let catalog = Catalog::open(info.db_path.clone(), device_name)
             .await
             .map_err(catalog_error)?;
         Ok(Self::new(info, catalog, storage))

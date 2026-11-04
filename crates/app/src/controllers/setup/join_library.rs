@@ -36,21 +36,28 @@ pub(crate) async fn join_at(
         .map_err(|error| AppError::new(error.to_string()))?;
     network.peers.trust_inviter(joined.inviter, joined.address);
 
+    let db_path = app.inner.config_store.library_db_path(&joined.library.id);
+    // A copy kept from a previous membership (this device was removed, or
+    // reset) is replaced: what it wrote since was refused by the members,
+    // and it wrote under a device id that is over (docs/operations.md,
+    // RemoveDevice).
+    remove_library_files(&db_path)?;
     let info = app
         .inner
         .config_store
         .create(CreateLibraryInput {
             name: joined.library.name,
-            db_path: Some(app.inner.config_store.default_library_db_path()),
+            db_path: Some(db_path),
             files_path: Some(app.config().files_path.clone()),
             library_id: Some(joined.library.id),
         })
         .await?;
-    // An empty library: the first sync brings everything, including this
-    // device's own membership, written by the inviter.
+    // An empty library under the device id the inviter drew: the first
+    // sync brings everything, including this membership, written by the
+    // inviter.
     let library = Library::create(
         info,
-        network.identity.device_id(),
+        joined.device,
         device_name,
         app.inner.services.library_storage.clone(),
     )
@@ -59,11 +66,34 @@ pub(crate) async fn join_at(
     // trusting it even if the app stops before the first sync.
     library
         .catalog
-        .add_device(joined.inviter, joined.inviter_name)
+        .add_device(joined.library.inviter, joined.inviter, joined.inviter_name)
         .await
         .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
     if let Err(error) = app.enter_app_async(library).await {
         app.show_error(error.message);
+    }
+    Ok(())
+}
+
+/// Delete a library's database and its journal files, if there are any.
+fn remove_library_files(db_path: &std::path::Path) -> Result<(), AppError> {
+    let Some(name) = db_path.file_name() else {
+        return Ok(());
+    };
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = name.to_os_string();
+        file.push(suffix);
+        let path = db_path.with_file_name(file);
+        match std::fs::remove_file(&path) {
+            Ok(()) => eprintln!("[tape-app] replaced the previous copy {}", path.display()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(AppError::new(format!(
+                    "cannot replace the previous copy of the library {}: {error}",
+                    path.display()
+                )));
+            }
+        }
     }
     Ok(())
 }

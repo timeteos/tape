@@ -1,6 +1,6 @@
 # tape-replication
 
-`tape.replication/1`: synchronizes a library's operation log between devices.
+`tape.replication/2`: synchronizes a library's operation log between devices.
 See [ADR 0001](../../../docs/decisions/0001-sql-tables-are-the-read-model.md)
 and [ADR 0002](../../../docs/decisions/0002-crate-layout.md).
 

@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 
 use libsql::params;
-use tape_core::ops::DeviceId;
 use tape_network::PeerId;
 use tape_network::identity::Identity;
 
@@ -120,18 +119,21 @@ impl ConfigStore {
     pub async fn load_db(
         &self,
         input: LibraryInfo,
-        device_id: DeviceId,
         device_name: impl Into<String>,
         storage: Arc<dyn LibraryStorageService>,
     ) -> AppResult<Library> {
-        Library::open(input, device_id, device_name, storage).await
+        Library::open(input, device_name, storage).await
     }
 
-    pub(crate) fn default_library_db_path(&self) -> PathBuf {
-        self.db_path
-            .parent()
-            .map(|parent| parent.join("libraries").join("default").join("catalog.db"))
-            .unwrap_or_else(|| PathBuf::from("libraries/default/catalog.db"))
+    /// Where a library's database lives: one folder per library id, so
+    /// that joining a library this device had a copy of replaces that copy
+    /// and nothing else.
+    pub(crate) fn library_db_path(&self, library_id: &str) -> PathBuf {
+        let relative = Path::new("libraries").join(library_id).join("catalog.db");
+        match self.db_path.parent() {
+            Some(parent) => parent.join(relative),
+            None => relative,
+        }
     }
 
     pub async fn create(&self, input: CreateLibraryInput) -> AppResult<LibraryInfo> {
@@ -211,8 +213,8 @@ impl ConfigStore {
             eprintln!(
                 "[tape-app] this data directory was used on another machine as device {}; \
                  this machine becomes device {}",
-                previous.device_id(),
-                identity.device_id()
+                previous.peer_id(),
+                identity.peer_id()
             );
         }
         self.set_meta("device_key", &hex_encode(identity.pkcs8()))

@@ -346,9 +346,6 @@ fn app_view(app: &TapeApp) -> AppCommandView {
 /// The laptop creates the library "Music" with the tag "jazz", shows a code,
 /// and the phone joins with it, until the phone has the tag.
 fn create_and_join(laptop: &TapeApp, phone: &TapeApp) -> (AppCommandView, AppCommandView) {
-    use crate::tape::TapeState;
-    use tape_network::pairing_code::PairingCode;
-
     let sessions = laptop.watch_session();
     let StateView::Setup(setup) = laptop.view_state() else {
         panic!("a fresh app starts in setup mode");
@@ -371,6 +368,23 @@ fn create_and_join(laptop: &TapeApp, phone: &TapeApp) -> (AppCommandView, AppCom
     wait_for(laptop_view.views.tags.updates.clone(), |tags| {
         tag_names(tags) == ["jazz"]
     });
+    let phone_view = invite_and_join(laptop, &laptop_view, phone);
+
+    // The first sync brings the library.
+    wait_for(phone_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["jazz"]
+    });
+    (laptop_view, phone_view)
+}
+
+/// The laptop invites; the phone, in setup mode, joins.
+fn invite_and_join(
+    laptop: &TapeApp,
+    laptop_view: &AppCommandView,
+    phone: &TapeApp,
+) -> AppCommandView {
+    use crate::tape::TapeState;
+    use tape_network::pairing_code::PairingCode;
 
     laptop_view
         .commands
@@ -406,13 +420,14 @@ fn create_and_join(laptop: &TapeApp, phone: &TapeApp) -> (AppCommandView, AppCom
         ))
         .unwrap();
     wait_for(phone_sessions, |session| session.mode == TapeMode::App);
-    let phone_view = app_view(phone);
+    app_view(phone)
+}
 
-    // The first sync brings the library.
-    wait_for(phone_view.views.tags.updates.clone(), |tags| {
-        tag_names(tags) == ["jazz"]
-    });
-    (laptop_view, phone_view)
+fn open_catalog(app: &TapeApp) -> tape_catalog::Catalog {
+    let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
+        panic!("expected the app");
+    };
+    state.library.catalog.clone()
 }
 
 fn members(info: &crate::LibraryInfoViewModel) -> Vec<String> {
@@ -494,7 +509,7 @@ fn a_device_joins_with_the_code_and_edits_flow_both_ways() {
     assert_eq!(secret(&phone), Some(drawn));
 
     // Removing the phone draws a new one.
-    let phone_id = phone.inner.network.identity.device_id().to_string();
+    let phone_id = crate::tape::device_text(open_catalog(&phone).device_id());
     laptop_view
         .commands
         .dispatch(crate::AppCommand::RemoveDevice {
@@ -506,6 +521,86 @@ fn a_device_joins_with_the_code_and_edits_flow_both_ways() {
     });
     let rotated = secret(&laptop).unwrap();
     assert_ne!(rotated, drawn);
+}
+
+/// A removed device paired again comes back under a new device id, with
+/// the same key: it replaces the copy it kept, and edits flow again both
+/// ways (docs/operations.md, RemoveDevice).
+#[test]
+fn a_removed_device_paired_again_syncs_under_a_new_device_id() {
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let laptop = open_networked(laptop_dir.path(), "Laptop");
+    let phone = open_networked(phone_dir.path(), "Phone");
+    let (laptop_view, phone_view) = create_and_join(&laptop, &phone);
+    wait_for(laptop_view.views.library_info.updates.clone(), |info| {
+        members(info) == ["Laptop", "Phone"]
+    });
+    let old_id = open_catalog(&phone).device_id();
+
+    // Removed, the phone writes something nobody will accept.
+    laptop_view
+        .commands
+        .dispatch(crate::AppCommand::RemoveDevice {
+            device_id: crate::tape::device_text(old_id),
+        })
+        .unwrap();
+    wait_for(laptop_view.views.library_info.updates.clone(), |info| {
+        members(info) == ["Laptop"]
+    });
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::CreateTag {
+            name: "refused".to_owned(),
+            track_id: None,
+        })
+        .unwrap();
+    wait_for(phone_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["jazz", "refused"]
+    });
+    drop(phone_view);
+
+    // Paired again, from the setup screen.
+    phone.enter_setup();
+    let phone_view = invite_and_join(&laptop, &laptop_view, &phone);
+    wait_for(laptop_view.views.library_info.updates.clone(), |info| {
+        members(info) == ["Laptop", "Phone"]
+    });
+    let new_id = open_catalog(&phone).device_id();
+    assert_ne!(new_id, old_id);
+    // Its copy was replaced by the members' library.
+    wait_for(phone_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["jazz"]
+    });
+    let laptop_members = laptop
+        .inner
+        .runtime
+        .block_on(open_catalog(&laptop).devices())
+        .unwrap();
+    assert!(laptop_members.iter().any(|device| device.id == new_id));
+    assert!(laptop_members.iter().all(|device| device.id != old_id));
+
+    // Edits flow both ways again.
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::CreateTag {
+            name: "back".to_owned(),
+            track_id: None,
+        })
+        .unwrap();
+    wait_for(laptop_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["back", "jazz"]
+    });
+    laptop_view
+        .commands
+        .dispatch(crate::AppCommand::CreateTag {
+            name: "rock".to_owned(),
+            track_id: None,
+        })
+        .unwrap();
+    wait_for(phone_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["back", "jazz", "rock"]
+    });
 }
 
 /// Both devices restart on new ports, so neither address they remember

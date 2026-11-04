@@ -8,7 +8,9 @@ use crate::sync::refresh_members;
 use crate::{AppError, AppResult};
 
 /// Open an invitation and show its code. When a device joins with it, it
-/// becomes a member (`AddDevice`) and is accepted.
+/// becomes a member under a device id drawn now (`AddDevice`) and is
+/// accepted. A device that was a member before (removed, or reset) comes
+/// back under the new id.
 pub(crate) async fn invite(state: &AppState) -> AppResult<()> {
     let network = state.network.clone();
     let lan = network
@@ -21,6 +23,7 @@ pub(crate) async fn invite(state: &AppState) -> AppResult<()> {
     let library = InvitedLibrary {
         id: state.library.info.library_id.clone(),
         name: state.library.info.name.clone(),
+        inviter: state.library.device_id(),
     };
     let mut invitation = lan
         .invite(library, &network.device_name, address)
@@ -48,30 +51,23 @@ pub(crate) async fn invite(state: &AppState) -> AppResult<()> {
             return;
         };
         let name = request.name.clone();
-        let added = state.library.catalog.add_device(request.key, &name).await;
-        let member = match &added {
-            Ok(_) => state
-                .library
-                .catalog
-                .devices()
-                .await
-                .is_ok_and(|devices| devices.iter().any(|device| device.key == request.key)),
-            Err(_) => false,
-        };
-        if member {
-            refresh_members(&state, &state.library, &network).await;
-            request.accept();
-            state.publish_invitation(None, Some(format!("{name} joined the library")));
-        } else {
-            request.decline();
-            let reason = match added {
-                Err(error) => format!("{name} could not join: {error:?}"),
-                // AddDevice is ignored for a removed key.
-                Ok(_) => format!(
-                    "{name} was removed from this library before; reset its data to add it again"
-                ),
-            };
-            state.publish_invitation(None, Some(reason));
+        let device = crate::sync::new_device_id();
+        match state
+            .library
+            .catalog
+            .add_device(device, request.key, &name)
+            .await
+        {
+            Ok(()) => {
+                refresh_members(&state, &state.library, &network).await;
+                request.accept(device);
+                state.publish_invitation(None, Some(format!("{name} joined the library")));
+            }
+            Err(error) => {
+                request.decline();
+                let reason = format!("{name} could not join: {error:?}");
+                state.publish_invitation(None, Some(reason));
+            }
         }
     });
     Ok(())
@@ -100,7 +96,7 @@ pub(crate) async fn remove(state: &AppState, device_id: &str) -> AppResult<()> {
     let device = u64::from_str_radix(device_id, 16)
         .map(DeviceId)
         .map_err(|_| AppError::new(format!("not a device id: {device_id}")))?;
-    if device == state.network.identity.device_id() {
+    if device == state.library.device_id() {
         return Err(AppError::new("this device cannot remove itself"));
     }
     state

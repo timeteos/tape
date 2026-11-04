@@ -25,8 +25,12 @@ transfer), and the real network: identity, pairing, discovery. See [ADR 0002](..
 With the `lan` feature, the real network ([ADR 0004](../../../docs/decisions/0004-network-and-pairing.md)):
 
 - `identity`: this device's P-256 key pair and self-signed certificate; the
-  compressed public key is the `DeviceKey` recorded in libraries, its hash
-  the device id, and the peer id on the network is that id in hex.
+  compressed public key is the `DeviceKey` recorded in libraries, and the
+  peer id on the network is the start of its hash, in hex. It is not the
+  device id operations carry, which is drawn per library membership
+  (`docs/operations.md`, "Device id").
+- `pairing`: the welcome tells the joining device its device id, drawn by
+  the inviter, and the inviter's.
 - `lan::LanNetwork`: implements `Network` over TLS 1.3 and TCP, with HTTP/2
   inside (`POST /p/<protocol>`). Both sides present their certificate;
   a sync connection is only accepted from, and only made to, a trusted key

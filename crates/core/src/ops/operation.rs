@@ -65,7 +65,7 @@ impl Operation {
                     return Err(InvalidOperation::EmptyRequiredText);
                 }
             }
-            OperationKind::AddDevice { key, name } => {
+            OperationKind::AddDevice { key, name, .. } => {
                 if !key.is_well_formed() {
                     return Err(InvalidOperation::BadDeviceKey);
                 }
@@ -175,9 +175,10 @@ pub enum OperationKind {
         track: TrackId,
         tag: TagId,
     },
-    /// A device joined the library: it may sync it from now on. Its id is
-    /// [`DeviceKey::device_id`].
+    /// A device joined the library under `device`: its key may sync it
+    /// from now on.
     AddDevice {
+        device: DeviceId,
         key: DeviceKey,
         name: String,
     },
@@ -185,7 +186,8 @@ pub enum OperationKind {
         device: DeviceId,
         name: String,
     },
-    /// The device may no longer sync this library, for good.
+    /// This membership ends, for good: the device id is never a member
+    /// again. The device itself may be paired again, under a new id.
     RemoveDevice {
         device: DeviceId,
     },

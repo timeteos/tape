@@ -265,7 +265,10 @@ pub struct DownloadsViewModel {
 /// A member of the library.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceViewModel {
+    /// Its device id in this library (to remove it).
     pub id: String,
+    /// The device on the network: what syncing is reported by.
+    pub peer: String,
     pub name: String,
     pub this_device: bool,
     /// Syncing with it; nothing for this device.

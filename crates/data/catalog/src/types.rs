@@ -4,9 +4,12 @@ use serde::{Deserialize, Serialize};
 use tape_core::ops::{DeviceId, DeviceKey};
 use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackId};
 
+/// What a new catalog is created with ([`crate::Catalog::create`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogConfig {
     pub db_path: PathBuf,
+    /// This device's id in the library, drawn for this membership; kept by
+    /// the catalog from then on.
     pub device_id: DeviceId,
     pub device_name: String,
     pub library_id: String,

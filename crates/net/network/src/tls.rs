@@ -22,7 +22,7 @@ use crate::identity::{Identity, key_of_certificate};
 
 /// Application protocols, negotiated in the TLS handshake (ALPN).
 pub(crate) const ALPN_SYNC: &[u8] = b"tape/1";
-pub(crate) const ALPN_PAIR: &[u8] = b"tape-pair/1";
+pub(crate) const ALPN_PAIR: &[u8] = b"tape-pair/2";
 
 /// Every certificate presents itself under this name; it is never checked.
 pub(crate) const SERVER_NAME: &str = "tape";

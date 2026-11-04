@@ -1,8 +1,13 @@
 use std::fmt;
 
-/// A device, in every library it belongs to: derived from its public key
-/// ([`DeviceKey::device_id`]). With a handful of devices per library a
-/// collision is practically impossible.
+/// A device's membership of one library: the id its operations carry
+/// there. Drawn at random each time a device becomes a member (it creates
+/// the library, or is paired into it), and recorded with its key by
+/// `AddDevice`; a device paired again gets a new one, so it never reuses an
+/// operation id (docs/operations.md, "Device id"). Not derived from the key,
+/// which is the device on the network, the same in all its libraries. With
+/// a handful of devices per library two equal ids are practically
+/// impossible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DeviceId(pub u64);
 
@@ -14,18 +19,11 @@ impl fmt::Display for DeviceId {
 
 /// A device's public key: P-256, SEC1 compressed (a `0x02` or `0x03` byte,
 /// then the 32-byte x coordinate). Proves who a peer is on the network
-/// (ADR 0004); its hash is the device id.
+/// (ADR 0004), in every library the device belongs to.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DeviceKey(pub [u8; 33]);
 
 impl DeviceKey {
-    /// The first 8 bytes of the key's BLAKE3 hash, big-endian.
-    pub fn device_id(&self) -> DeviceId {
-        let hash = blake3::hash(&self.0);
-        let (first, _) = hash.as_bytes().split_first_chunk::<8>().expect("32 bytes");
-        DeviceId(u64::from_be_bytes(*first))
-    }
-
     /// Has the prefix of a compressed point. Whether it is on the curve is
     /// checked by the network when the key is used.
     pub fn is_well_formed(&self) -> bool {
@@ -239,13 +237,9 @@ mod device_key_tests {
     use super::*;
 
     #[test]
-    fn the_device_id_is_the_start_of_the_key_hash() {
-        let key = DeviceKey([2; 33]);
-        let hash = blake3::hash(&key.0);
-        let expected = u64::from_be_bytes(hash.as_bytes()[..8].try_into().unwrap());
-        assert_eq!(key.device_id(), DeviceId(expected));
-        assert_ne!(DeviceKey([3; 33]).device_id(), key.device_id());
-        assert!(key.is_well_formed());
+    fn a_key_is_well_formed_with_the_prefix_of_a_compressed_point() {
+        assert!(DeviceKey([2; 33]).is_well_formed());
+        assert!(DeviceKey([3; 33]).is_well_formed());
         assert!(!DeviceKey([4; 33]).is_well_formed());
     }
 }

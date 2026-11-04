@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use ring::hmac;
 use spake2::{Ed25519Group, Identity as SpakeIdentity, Password, Spake2};
-use tape_core::ops::DeviceKey;
+use tape_core::ops::{DeviceId, DeviceKey};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
@@ -101,6 +101,9 @@ impl From<PairingCodeError> for PairingError {
 pub struct InvitedLibrary {
     pub id: String,
     pub name: String,
+    /// The inviter's device id in that library, so that the joining
+    /// device records it as a member before its first sync.
+    pub inviter: DeviceId,
 }
 
 /// An open invitation: show `code`, then wait for a device on `requests`.
@@ -114,8 +117,9 @@ pub struct Invitation {
 }
 
 /// A device that typed the right code, waiting for the app's decision. The
-/// app adds it to the library (`AddDevice`) before accepting, so that the
-/// device is trusted when it connects to sync. Dropping it declines.
+/// app draws its device id and adds it to the library (`AddDevice`) before
+/// accepting, so that the device is trusted when it connects to sync.
+/// Dropping it declines.
 #[derive(Debug)]
 pub struct JoinRequest {
     pub key: DeviceKey,
@@ -123,16 +127,18 @@ pub struct JoinRequest {
     /// Where the device connected from (its listening port is learned when
     /// it syncs).
     pub address: IpAddr,
-    decision: oneshot::Sender<bool>,
+    decision: oneshot::Sender<Option<DeviceId>>,
 }
 
 impl JoinRequest {
-    pub fn accept(self) {
-        let _ = self.decision.send(true);
+    /// Accept the device as a member under `device`, its device id in the
+    /// library, which it learns now.
+    pub fn accept(self, device: DeviceId) {
+        let _ = self.decision.send(Some(device));
     }
 
     pub fn decline(self) {
-        let _ = self.decision.send(false);
+        let _ = self.decision.send(None);
     }
 }
 
@@ -144,6 +150,8 @@ pub struct Joined {
     /// Where to sync with the inviter.
     pub address: SocketAddr,
     pub library: InvitedLibrary,
+    /// This device's device id in the library, drawn by the inviter.
+    pub device: DeviceId,
 }
 
 /// The inviter's side: at most one open invitation.
@@ -302,12 +310,13 @@ async fn join(
     let welcome = read_frame(&mut stream)
         .await
         .map_err(|_| PairingError::Declined)?;
-    let (library, inviter_name) = decode_welcome(&welcome).ok_or(PairingError::Declined)?;
+    let (library, inviter_name, device) = decode_welcome(&welcome).ok_or(PairingError::Declined)?;
     Ok(Joined {
         inviter,
         inviter_name,
         address,
         library,
+        device,
     })
 }
 
@@ -336,13 +345,11 @@ pub(crate) async fn serve<S>(
         address: remote.ip(),
         decision,
     };
-    let accepted = requests.send(request).await.is_ok()
-        && matches!(
-            tokio::time::timeout(DECISION_TIMEOUT, decided).await,
-            Ok(Ok(true))
-        );
-    if accepted {
-        let welcome = encode_welcome(&library, &inviter_name);
+    if requests.send(request).await.is_err() {
+        return;
+    }
+    if let Ok(Ok(Some(device))) = tokio::time::timeout(DECISION_TIMEOUT, decided).await {
+        let welcome = encode_welcome(&library, &inviter_name, device);
         let _ = write_frame(&mut stream, &welcome).await;
         let _ = stream.shutdown().await;
     }
@@ -530,16 +537,21 @@ fn tag(
     hmac::sign(key, &transcript(role, exporter, inviter, joiner))
 }
 
-fn encode_welcome(library: &InvitedLibrary, inviter_name: &str) -> Vec<u8> {
+/// The library's id and name and the inviter's name (each a length on two
+/// bytes, then UTF-8), then the inviter's and the joiner's device ids (8
+/// bytes each), little-endian.
+fn encode_welcome(library: &InvitedLibrary, inviter_name: &str, joiner: DeviceId) -> Vec<u8> {
     let mut bytes = Vec::new();
     for text in [library.id.as_str(), library.name.as_str(), inviter_name] {
         bytes.extend_from_slice(&(text.len() as u16).to_le_bytes());
         bytes.extend_from_slice(text.as_bytes());
     }
+    bytes.extend_from_slice(&library.inviter.0.to_le_bytes());
+    bytes.extend_from_slice(&joiner.0.to_le_bytes());
     bytes
 }
 
-fn decode_welcome(mut bytes: &[u8]) -> Option<(InvitedLibrary, String)> {
+fn decode_welcome(mut bytes: &[u8]) -> Option<(InvitedLibrary, String, DeviceId)> {
     let mut texts = Vec::new();
     for _ in 0..3 {
         let (length, rest) = bytes.split_first_chunk::<2>()?;
@@ -548,12 +560,20 @@ fn decode_welcome(mut bytes: &[u8]) -> Option<(InvitedLibrary, String)> {
         texts.push(String::from_utf8(text.to_vec()).ok()?);
         bytes = rest;
     }
+    let (inviter, rest) = bytes.split_first_chunk::<8>()?;
+    let (joiner, rest) = rest.split_first_chunk::<8>()?;
+    if !rest.is_empty() {
+        return None;
+    }
     let inviter_name = texts.pop()?;
     let name = texts.pop()?;
     let id = texts.pop()?;
-    bytes
-        .is_empty()
-        .then_some((InvitedLibrary { id, name }, inviter_name))
+    let library = InvitedLibrary {
+        id,
+        name,
+        inviter: DeviceId(u64::from_le_bytes(*inviter)),
+    };
+    Some((library, inviter_name, DeviceId(u64::from_le_bytes(*joiner))))
 }
 
 async fn write_frame<S: AsyncWrite + Unpin>(
@@ -637,11 +657,16 @@ mod tests {
         let library = InvitedLibrary {
             id: "lib-1".into(),
             name: "Musique é".into(),
+            inviter: DeviceId(u64::MAX - 1),
         };
+        let welcome = encode_welcome(&library, "Laptop", DeviceId(3));
         assert_eq!(
-            decode_welcome(&encode_welcome(&library, "Laptop")),
-            Some((library, "Laptop".to_owned()))
+            decode_welcome(&welcome),
+            Some((library, "Laptop".to_owned(), DeviceId(3)))
         );
+        // Truncated, or followed by anything: refused.
+        assert_eq!(decode_welcome(&welcome[..welcome.len() - 1]), None);
+        assert_eq!(decode_welcome(&[welcome.as_slice(), &[0]].concat()), None);
         assert_eq!(decode_welcome(&[1, 0]), None);
         assert_eq!(decode_welcome(&[]), None);
     }
@@ -669,6 +694,7 @@ mod tests {
         let library = InvitedLibrary {
             id: "l".into(),
             name: "Music".into(),
+            inviter: DeviceId(1),
         };
         let invitation = laptop
             .invite(library, "Laptop", Ipv4Addr::new(10, 0, 0, 2))
@@ -690,6 +716,7 @@ mod tests {
             let library = InvitedLibrary {
                 id: "l".into(),
                 name: "Music".into(),
+                inviter: DeviceId(1),
             };
             let (requests, _) = mpsc::channel(1);
             host.open("CODE".into(), library, "Laptop".into(), requests)

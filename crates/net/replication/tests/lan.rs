@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::tag;
+use tape_core::ops::DeviceId;
 use tape_network::identity::Identity;
 use tape_network::lan::{LanConfig, LanNetwork, MemoryPeers};
 use tape_network::pairing::InvitedLibrary;
@@ -21,9 +22,10 @@ struct Device {
 }
 
 impl Device {
-    async fn start() -> Self {
+    /// `device`: its device id in the library.
+    async fn start(device: DeviceId) -> Self {
         let identity = Identity::generate().unwrap();
-        let log = Arc::new(MemoryLog::new(identity.device_id()));
+        let log = Arc::new(MemoryLog::new(device));
         let peers = Arc::new(MemoryPeers::new());
         let config = LanConfig {
             port: 0,
@@ -56,8 +58,10 @@ impl Device {
 
 #[tokio::test]
 async fn two_devices_pair_then_replicate() {
-    let laptop = Device::start().await;
-    let phone = Device::start().await;
+    const LAPTOP: DeviceId = DeviceId(1);
+    const PHONE: DeviceId = DeviceId(2);
+    let laptop = Device::start(LAPTOP).await;
+    let phone = Device::start(PHONE).await;
     for i in 0..300 {
         laptop.log.write(tag(&format!("laptop {i}"))).unwrap();
     }
@@ -70,6 +74,7 @@ async fn two_devices_pair_then_replicate() {
             InvitedLibrary {
                 id: "library-1".into(),
                 name: "Music".into(),
+                inviter: LAPTOP,
             },
             "Laptop",
             Ipv4Addr::new(192, 168, 1, 20),
@@ -80,7 +85,7 @@ async fn two_devices_pair_then_replicate() {
     let inviter = tokio::spawn(async move {
         let request = invitation.requests.recv().await.unwrap();
         laptop_peers.trust(request.key, None);
-        request.accept();
+        request.accept(PHONE);
     });
     let joined = phone
         .network
@@ -88,6 +93,7 @@ async fn two_devices_pair_then_replicate() {
         .await
         .unwrap();
     inviter.await.unwrap();
+    assert_eq!((joined.library.inviter, joined.device), (LAPTOP, PHONE));
     phone.peers.trust(joined.inviter, Some(joined.address));
 
     // The phone pulls the library, then writes and pushes.
@@ -111,7 +117,7 @@ async fn two_devices_pair_then_replicate() {
 /// dropped by the caller's timeout, and shown as interrupted, not running.
 #[tokio::test]
 async fn a_sync_dropped_before_the_end_is_reported_interrupted() {
-    let laptop = Device::start().await;
+    let laptop = Device::start(DeviceId(1)).await;
     let silent = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .unwrap();

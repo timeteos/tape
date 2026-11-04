@@ -60,9 +60,10 @@ sit behind a cargo feature, so
 
 The `Network` trait stays as it is. On the real network:
 
-- **A peer's id is its device id** (16 hex digits), which is the hash of
-  its public key. It is proven by the TLS handshake: `Incoming::from()` is
-  a verified identity, never a claim.
+- **A peer's id is the hash of its public key** (16 hex digits). It is
+  proven by the TLS handshake: `Incoming::from()` is a verified identity,
+  never a claim. It is not the device id its operations carry, which is
+  per library (below).
 - **`peers()` lists trusted peers with an open connection**, not every
   device on the network.
 
@@ -98,12 +99,19 @@ needed). Protocols keep being tested over the simulation.
 ### 3. Identity, pairing and addresses
 
 **Identity.** Each device generates an ECDSA P-256 key pair once and keeps
-it in its config store, next to its device id, with the same rule: redrawn
-when the data directory turns up on another machine. P-256 rather than
-Ed25519 because platform HTTP stacks must complete a TLS handshake with
-it (see 4), and iOS's does not handle Ed25519 certificates well. The device id of the operations
-becomes derived from the public key (its first 8 bytes of hash), so a device
-has one identity instead of two that must change together.
+it in its config store, with a fingerprint of its machine: redrawn when the
+data directory turns up on another machine. P-256 rather than Ed25519
+because platform HTTP stacks must complete a TLS handshake with it (see 4),
+and iOS's does not handle Ed25519 certificates well.
+
+The key is the device on the network, the same for all its libraries. The
+**device id** its operations carry is another thing: drawn at random each
+time the device becomes a member of a library, recorded with the key by
+`AddDevice`. A device removed from a library and paired again comes back
+under a new device id, with the same key, so it never reuses an operation
+id it wrote before (the reason is in
+[`docs/operations.md`](../operations.md), "Device id"), and its other
+libraries are not touched.
 
 **Who is trusted: library members, replicated (decided).** Trust is
 transitive: a device paired with any member is trusted by all of them.
@@ -111,13 +119,16 @@ Pairing is done for a library ("add a device to this library"), and the
 members of a library are recorded in the library itself, with merge rules
 like the rest ([`docs/operations.md`](../operations.md)):
 
-- `AddDevice { key, name }`: written by the member that ran the pairing,
-  and by the creator of the library for itself;
+- `AddDevice { device, key, name }`: written by the member that ran the
+  pairing (it draws the new device id), by the joining device for that
+  member, and by the creator of the library for itself;
 - `RenameDevice { device, name }`: last writer wins;
 - `RemoveDevice { device }`: "this phone was lost", from any member, or
   "leave this library" from the device itself. Removal wins over anything
-  concurrent and is permanent for that key: a device that comes back resets
-  its identity (new key) and is paired again.
+  concurrent and is permanent for that device id, not for the key: the
+  device may be paired again, under a new device id.
+
+A key is trusted by a library while it has a member row there.
 
 **Every member has every right.** The devices of a library belong to one
 user or one group (a family): any member may write any operation,
@@ -177,12 +188,19 @@ listens on the fixed port                       decodes 192.168.1.20 and the tok
                 SPAKE2 on the code, bound to the TLS session
                 (each side proves it knows the code and sees the same
                  two certificates: no one sits in the middle)
-sends library id + name            ------>
                           <------  sends device name
-writes AddDevice(phone, its key) to the library
-                          <------  creates the library locally and syncs on
-                                   the same connection: the whole log, then
-                                   files on demand
+draws the phone's device id,
+writes AddDevice(that id, its key, its name)
+(and RemoveDevice of the phone's previous id
+ if it was a member already)
+sends library id + name, its own   ------>
+name and device id, the phone's
+device id
+                          <------  creates the library locally (replacing a
+                                   copy it kept from a previous membership),
+                                   writes AddDevice for the laptop, and
+                                   syncs: the whole log, then files on
+                                   demand
 ```
 
 The code expires after 5 minutes, after 3 failed attempts, or once used.
@@ -262,7 +280,7 @@ Rust decides, the platform only carries bytes while the app is suspended.
 The details are in [0005](0005-downloads.md).
 
 - **Everything speaks HTTP over TLS, on one server and one port.** A
-  protocol request is `POST /p/tape.replication/1` with the binary message
+  protocol request is `POST /p/tape.replication/2` with the binary message
   as body, on a connection where both sides present a certificate made
   from their device key and check the other's against the trust store.
 - **Files are downloaded with a ticket**, on every platform. System

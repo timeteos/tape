@@ -165,23 +165,23 @@ impl AppState {
             let mut known: HashMap<String, DeviceSyncViewModel> = info
                 .devices
                 .drain(..)
-                .map(|device| (device.id, device.sync))
+                .map(|device| (device.peer, device.sync))
                 .collect();
             info.devices = devices
                 .into_iter()
                 .map(|mut device| {
-                    device.sync = known.remove(&device.id).unwrap_or_default();
+                    device.sync = known.remove(&device.peer).unwrap_or_default();
                     device
                 })
                 .collect();
         });
     }
 
-    /// Where syncing stands with each device, by device id.
+    /// Where syncing stands with each device, by peer id.
     pub(crate) fn publish_sync(&self, mut sync: HashMap<String, DeviceSyncViewModel>) {
         self.library_info.update(|info| {
             for device in &mut info.devices {
-                if let Some(status) = sync.remove(&device.id) {
+                if let Some(status) = sync.remove(&device.peer) {
                     device.sync = status;
                 }
             }

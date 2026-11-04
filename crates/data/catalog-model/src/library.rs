@@ -272,17 +272,16 @@ impl Library {
                 self.deleted_tags.insert(*tag);
                 self.tag_adds.retain(|(_, tagged), _| tagged != tag);
             }
-            OperationKind::AddDevice { key, name } => {
-                let device = key.device_id();
-                if !self.removed_devices.contains(&device) {
-                    match self.devices.get_mut(&device) {
+            OperationKind::AddDevice { device, key, name } => {
+                if !self.removed_devices.contains(device) {
+                    match self.devices.get_mut(device) {
                         Some(existing) => existing.name.set(name.clone(), version),
                         None => {
                             let state = DeviceState {
                                 key: *key,
                                 name: Lww::new(name.clone(), version),
                             };
-                            self.devices.insert(device, state);
+                            self.devices.insert(*device, state);
                         }
                     }
                 }

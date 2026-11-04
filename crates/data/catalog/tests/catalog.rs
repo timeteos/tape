@@ -133,7 +133,7 @@ async fn a_reopened_catalog_continues_its_sequence() {
     catalog.create_tag("one").await.unwrap(); // Observed + tag
     drop(catalog);
 
-    let reopened = Catalog::open(config).await.unwrap();
+    let reopened = Catalog::open(config.db_path, "laptop").await.unwrap();
     assert_eq!(
         reopened.library_info().await.unwrap().library_name,
         "Library"
@@ -158,14 +158,7 @@ async fn opening_a_file_that_is_not_a_catalog_fails() {
         .execute("CREATE TABLE something (x INTEGER)", ())
         .await
         .unwrap();
-    let result = Catalog::open(CatalogConfig {
-        db_path: path,
-        device_id: LAPTOP,
-        device_name: "laptop".into(),
-        library_id: "lib".into(),
-        library_name: "Library".into(),
-    })
-    .await;
+    let result = Catalog::open(path, "laptop").await;
     assert!(matches!(result, Err(CatalogError::Schema(_))));
 }
 
@@ -294,19 +287,25 @@ async fn blob_ids_round_trip_between_views_and_operations() {
     );
 }
 
+fn device_key(n: u8) -> ops::DeviceKey {
+    let mut key = [n; 33];
+    key[0] = 0x02;
+    ops::DeviceKey(key)
+}
+
 #[tokio::test]
 async fn members_are_added_renamed_and_removed_for_good() {
     let laptop = memory_catalog(LAPTOP).await;
     let phone = memory_catalog(PHONE).await;
-    let key = |n: u8| {
-        let mut key = [n; 33];
-        key[0] = 0x02;
-        ops::DeviceKey(key)
-    };
+    let key = device_key;
 
-    let laptop_id = laptop.add_device(key(1), "Laptop").await.unwrap();
-    let phone_id = laptop.add_device(key(2), "Phone").await.unwrap();
-    assert_eq!(phone_id, key(2).device_id());
+    let laptop_id = ops::DeviceId(0x11);
+    let phone_id = ops::DeviceId(0x22);
+    laptop
+        .add_device(laptop_id, key(1), "Laptop")
+        .await
+        .unwrap();
+    laptop.add_device(phone_id, key(2), "Phone").await.unwrap();
     sync(&laptop, &phone).await;
     phone.rename_device(phone_id, "My phone").await.unwrap();
     sync(&phone, &laptop).await;
@@ -335,8 +334,8 @@ async fn members_are_added_renamed_and_removed_for_good() {
         .remove_device(phone_id, ops::DiscoverySecret([2; 32]))
         .await
         .unwrap();
-    // Adding the removed key again changes nothing.
-    laptop.add_device(key(2), "Phone").await.unwrap();
+    // Adding the removed membership again changes nothing.
+    laptop.add_device(phone_id, key(2), "Phone").await.unwrap();
     sync(&laptop, &phone).await;
     for catalog in [&laptop, &phone] {
         let devices = catalog.devices().await.unwrap();
@@ -352,6 +351,79 @@ async fn members_are_added_renamed_and_removed_for_good() {
         Err(CatalogError::NotFound(_))
     ));
     assert_eq!(snapshot(&laptop).await, snapshot(&phone).await);
+}
+
+#[tokio::test]
+async fn a_removed_device_paired_again_is_a_member_under_a_new_id() {
+    // docs/operations.md, RemoveDevice: a membership ends, not a key.
+    let laptop = memory_catalog(LAPTOP).await;
+    let phone = memory_catalog(PHONE).await;
+    let old = ops::DeviceId(0x22);
+    let new = ops::DeviceId(0x23);
+    laptop
+        .add_device(old, device_key(2), "Phone")
+        .await
+        .unwrap();
+    laptop
+        .remove_device(old, ops::DiscoverySecret([2; 32]))
+        .await
+        .unwrap();
+    laptop
+        .add_device(new, device_key(2), "Phone")
+        .await
+        .unwrap();
+    sync(&laptop, &phone).await;
+    for catalog in [&laptop, &phone] {
+        let devices = catalog.devices().await.unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!((devices[0].id, devices[0].key), (new, device_key(2)));
+    }
+    assert_eq!(snapshot(&laptop).await, snapshot(&phone).await);
+}
+
+#[tokio::test]
+async fn pairing_a_member_again_ends_its_previous_membership() {
+    // docs/operations.md, AddDevice: one key, one member row.
+    let laptop = memory_catalog(LAPTOP).await;
+    let phone = memory_catalog(PHONE).await;
+    let old = ops::DeviceId(0x22);
+    let new = ops::DeviceId(0x23);
+    laptop
+        .add_device(old, device_key(2), "Phone")
+        .await
+        .unwrap();
+    // The joiner records the same membership: nothing to end.
+    laptop
+        .add_device(old, device_key(2), "Phone")
+        .await
+        .unwrap();
+    assert_eq!(laptop.devices().await.unwrap().len(), 1);
+    // Paired again: the old id ends in the same write.
+    let written = laptop.operations().await.unwrap().len();
+    laptop
+        .add_device(new, device_key(2), "Phone")
+        .await
+        .unwrap();
+    let operations = laptop.operations().await.unwrap();
+    let kinds: Vec<_> = operations[written..]
+        .iter()
+        .map(|operation| operation.kind.clone())
+        .filter(|kind| !matches!(kind, ops::OperationKind::Observed { .. }))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ops::OperationKind::RemoveDevice { device: old },
+            ops::OperationKind::AddDevice {
+                device: new,
+                key: device_key(2),
+                name: "Phone".into()
+            },
+        ]
+    );
+    sync(&laptop, &phone).await;
+    let devices = phone.devices().await.unwrap();
+    assert_eq!(devices.iter().map(|d| d.id).collect::<Vec<_>>(), vec![new]);
 }
 
 #[tokio::test]

@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
 use tape_catalog::{CatalogOperationEvent, Device};
-use tape_core::ops::{DeviceKey, DiscoverySecret};
+use tape_core::ops::{DeviceId, DeviceKey, DiscoverySecret};
 use tape_network::NetworkError;
 use tape_network::PeerId;
 use tape_network::discovery::{Discovery, DiscoveryConfig};
@@ -51,6 +51,13 @@ const SYNC_TIMEOUT: Duration = Duration::from_secs(120);
 /// SetDiscoverySecret): when it is created, and when a device is removed.
 pub(crate) fn new_discovery_secret() -> DiscoverySecret {
     DiscoverySecret(rand::random())
+}
+
+/// A new device id, for a membership that starts: this device creating a
+/// library, or a device being paired into it (docs/operations.md, "Device
+/// id"). Never reused.
+pub(crate) fn new_device_id() -> DeviceId {
+    DeviceId(rand::random())
 }
 
 pub(crate) struct AppNetwork {
@@ -291,7 +298,7 @@ async fn run_sync_loop(
     replicator: Arc<Replicator<CatalogLog, LanNetwork>>,
     commands: CommandSender<AppCommand>,
 ) {
-    let own = network.identity.device_id();
+    let own = library.device_id();
     let mut events = library.catalog.subscribe_operations();
     let mut found = network.discovery.as_ref().map(Discovery::found);
     loop {
@@ -348,7 +355,7 @@ async fn sync_round(
     }
 }
 
-/// The replicator's activity as each device's sync status, by device id.
+/// The replicator's activity as each device's sync status, by peer id.
 /// `last_synced` remembers the last success of each peer, since the
 /// activity only keeps the last outcome.
 fn device_sync(
@@ -472,6 +479,7 @@ pub(crate) async fn refresh_members(state: &AppState, library: &Library, network
                 .into_iter()
                 .map(|device| DeviceViewModel {
                     id: device.id.to_string(),
+                    peer: peer_id_of(&device.key).0,
                     name: device.name,
                     this_device: device.key == own,
                     sync: DeviceSyncViewModel::default(),
@@ -552,7 +560,7 @@ mod tests {
         let other = Identity::generate().unwrap().key();
         let peers = AppPeers::new(own, HashMap::new(), store, runtime.handle());
         let device = |key: DeviceKey| Device {
-            id: key.device_id(),
+            id: DeviceId(u64::from_str_radix(&peer_id_of(&key).0, 16).unwrap()),
             key,
             name: "device".to_owned(),
         };

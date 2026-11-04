@@ -6,6 +6,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use tape_core::ops::DeviceId;
 use tape_network::identity::{Identity, peer_id_of};
 use tape_network::lan::{LanConfig, LanNetwork, MemoryPeers};
 use tape_network::pairing::{InvitedLibrary, MAX_ATTEMPTS, PairingError};
@@ -185,6 +186,7 @@ fn library() -> InvitedLibrary {
     InvitedLibrary {
         id: "library-1".into(),
         name: "Music".into(),
+        inviter: DeviceId(7),
     }
 }
 
@@ -208,7 +210,7 @@ async fn pairing_with_the_right_code_exchanges_keys_and_the_library() {
     let inviter = tokio::spawn(async move {
         let request = invitation.requests.recv().await.unwrap();
         let joined = (request.key, request.name.clone());
-        request.accept();
+        request.accept(DeviceId(8));
         joined
     });
     let joined = phone
@@ -224,6 +226,7 @@ async fn pairing_with_the_right_code_exchanges_keys_and_the_library() {
     assert_eq!(joined.inviter_name, "Laptop");
     assert_eq!(joined.library, library());
     assert_eq!(joined.address, laptop.address());
+    assert_eq!(joined.device, DeviceId(8));
 
     // The invitation is used.
     assert_eq!(
@@ -284,7 +287,12 @@ async fn a_wrong_code_then_the_right_one_pairs() {
         Err(PairingError::WrongCode)
     );
     let inviter = tokio::spawn(async move {
-        invitation.requests.recv().await.unwrap().accept();
+        invitation
+            .requests
+            .recv()
+            .await
+            .unwrap()
+            .accept(DeviceId(8));
     });
     phone
         .network

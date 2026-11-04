@@ -3,15 +3,17 @@
 //!
 //! A device has one P-256 key pair, kept by the app in its config store.
 //! Its public key, compressed, is the [`DeviceKey`] recorded in libraries;
-//! its hash is the device id; on the network the device is the [`PeerId`]
-//! "<device id as 16 hex digits>". The certificate is self-signed: peers
-//! never check names or dates, only that the key is the one they trust.
+//! on the network the device is the [`PeerId`] "<the first 8 bytes of the
+//! key's BLAKE3 hash, as 16 hex digits>", the same in all its libraries
+//! (the device ids its operations carry are per library, and not derived
+//! from the key). The certificate is self-signed: peers never check names
+//! or dates, only that the key is the one they trust.
 
 use std::fmt;
 
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use tape_core::ops::{DeviceId, DeviceKey};
+use tape_core::ops::DeviceKey;
 
 use crate::PeerId;
 
@@ -75,10 +77,6 @@ impl Identity {
         self.key
     }
 
-    pub fn device_id(&self) -> DeviceId {
-        self.key.device_id()
-    }
-
     pub fn peer_id(&self) -> PeerId {
         peer_id_of(&self.key)
     }
@@ -100,9 +98,12 @@ impl fmt::Debug for Identity {
     }
 }
 
-/// How a device is named on the network: its device id, 16 hex digits.
+/// How a device is named on the network: the first 8 bytes of its key's
+/// BLAKE3 hash, as 16 hex digits.
 pub fn peer_id_of(key: &DeviceKey) -> PeerId {
-    PeerId(key.device_id().to_string())
+    let hash = blake3::hash(&key.0);
+    let (first, _) = hash.as_bytes().split_first_chunk::<8>().expect("32 bytes");
+    PeerId(format!("{:016x}", u64::from_be_bytes(*first)))
 }
 
 /// `0x04 || x || y` (65 bytes) to `0x02/0x03 || x` (33 bytes).
@@ -146,11 +147,12 @@ mod tests {
         let restored = Identity::from_pkcs8(identity.pkcs8()).unwrap();
         assert_eq!(restored.key(), identity.key());
         assert!(identity.key().is_well_formed());
-        assert_eq!(identity.device_id(), identity.key().device_id());
-        assert_eq!(
-            identity.peer_id(),
-            PeerId(format!("{:016x}", identity.device_id().0))
+        let hash = blake3::hash(&identity.key().0);
+        let expected = format!(
+            "{:016x}",
+            u64::from_be_bytes(hash.as_bytes()[..8].try_into().unwrap())
         );
+        assert_eq!(identity.peer_id(), PeerId(expected));
     }
 
     #[test]

@@ -57,17 +57,32 @@ fn blob_op_id(id: &BlobId) -> Result<ops::BlobId, CatalogError> {
 }
 
 impl Catalog {
-    /// Open an existing catalog.
-    pub async fn open(config: CatalogConfig) -> Result<Self, CatalogError> {
-        if !config.db_path.exists() && config.db_path != Path::new(":memory:") {
+    /// Open an existing catalog. It keeps the device id it was created
+    /// with: a device id belongs to one membership of the library
+    /// (docs/operations.md, "Device id").
+    pub async fn open(
+        db_path: impl Into<PathBuf>,
+        device_name: impl Into<String>,
+    ) -> Result<Self, CatalogError> {
+        let db_path = db_path.into();
+        if !db_path.exists() && db_path != Path::new(":memory:") {
             return Err(CatalogError::NotFound(format!(
                 "catalog database does not exist: {}",
-                config.db_path.display()
+                db_path.display()
             )));
         }
-        let connection = connect(&config.db_path).await?;
+        let connection = connect(&db_path).await?;
         schema::validate(&connection).await?;
-        Self::start(config, connection).await
+        let mut rows = connection
+            .query("SELECT device_id FROM local_device WHERE id = 1", ())
+            .await?;
+        let row = rows
+            .next()
+            .await?
+            .ok_or_else(|| CatalogError::NotFound("local_device row".to_owned()))?;
+        let device_id = log::device_from_sql(row.get(0)?);
+        drop(rows);
+        Self::start(db_path, device_id, device_name.into(), connection).await
     }
 
     /// Create a new, empty catalog.
@@ -85,24 +100,35 @@ impl Catalog {
                 ],
             )
             .await?;
-        Self::start(config, connection).await
+        Self::start(
+            config.db_path,
+            config.device_id,
+            config.device_name,
+            connection,
+        )
+        .await
     }
 
-    async fn start(config: CatalogConfig, connection: Connection) -> Result<Self, CatalogError> {
+    async fn start(
+        db_path: PathBuf,
+        device_id: DeviceId,
+        device_name: String,
+        connection: Connection,
+    ) -> Result<Self, CatalogError> {
         connection
             .execute(
                 r#"INSERT INTO local_device (id, device_id, device_name) VALUES (1, ?1, ?2)
-                   ON CONFLICT (id) DO UPDATE SET device_id = excluded.device_id, device_name = excluded.device_name"#,
-                params![log::device_to_sql(config.device_id), config.device_name.as_str()],
+                   ON CONFLICT (id) DO UPDATE SET device_name = excluded.device_name"#,
+                params![log::device_to_sql(device_id), device_name.as_str()],
             )
             .await?;
-        let author = log::restore_author(&connection, config.device_id).await?;
+        let author = log::restore_author(&connection, device_id).await?;
         let (events, _) = broadcast::channel(256);
         Ok(Self {
             inner: Arc::new(CatalogInner {
-                device_id: config.device_id,
+                device_id,
                 connection,
-                db_path: config.db_path,
+                db_path,
                 author: Mutex::new(author),
                 events,
             }),
@@ -236,6 +262,18 @@ impl Catalog {
             return Ok(Vec::new());
         }
         let mut author = self.inner.author.lock().await;
+        self.write_locked(&mut author, wall, kinds).await
+    }
+
+    /// [`Catalog::write_at`] with the author already locked, which keeps
+    /// out every other write and every received operation: what the caller
+    /// read under the lock is still true.
+    async fn write_locked(
+        &self,
+        author: &mut Author,
+        wall: Timestamp,
+        kinds: Vec<OperationKind>,
+    ) -> Result<Vec<Operation>, CatalogError> {
         let mut next = author.clone();
         let tx = self.inner.connection.transaction().await?;
         let mut written = Vec::new();
@@ -252,7 +290,6 @@ impl Catalog {
         }
         tx.commit().await?;
         *author = next;
-        drop(author);
         self.publish(written.clone());
         Ok(written)
     }
@@ -647,19 +684,33 @@ impl Catalog {
 
     // ---- Members ----------------------------------------------------------
 
-    /// Make a device a member of the library (pairing, or this device when
-    /// it creates the library). Ignored if that key was removed.
+    /// Make a device a member of the library under `device`, a device id
+    /// drawn for this membership (pairing, or this device when it creates
+    /// the library). A membership the same key already has under another id
+    /// is removed in the same write: the device was paired again
+    /// (docs/operations.md, `AddDevice`). Ignored if `device` was removed.
     pub async fn add_device(
         &self,
+        device: DeviceId,
         key: DeviceKey,
         name: impl Into<String>,
-    ) -> Result<DeviceId, CatalogError> {
-        self.write(vec![OperationKind::AddDevice {
+    ) -> Result<(), CatalogError> {
+        let mut author = self.inner.author.lock().await;
+        let mut kinds: Vec<OperationKind> = self
+            .devices()
+            .await?
+            .into_iter()
+            .filter(|member| member.key == key && member.id != device)
+            .map(|member| OperationKind::RemoveDevice { device: member.id })
+            .collect();
+        kinds.push(OperationKind::AddDevice {
+            device,
             key,
             name: name.into(),
-        }])
-        .await?;
-        Ok(key.device_id())
+        });
+        self.write_locked(&mut author, Timestamp(now_ms()), kinds)
+            .await
+            .map(drop)
     }
 
     pub async fn rename_device(
@@ -675,7 +726,8 @@ impl Catalog {
         .map(drop)
     }
 
-    /// The device may no longer sync this library, for good. The discovery
+    /// This membership ends, for good: the device may no longer sync this
+    /// library, unless it is paired again (under a new id). The discovery
     /// secret is replaced in the same write, so that the removed device no
     /// longer recognizes the members on a network; `new_secret` must be
     /// freshly drawn.

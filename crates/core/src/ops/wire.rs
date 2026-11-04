@@ -308,8 +308,9 @@ impl Encoder {
                 self.op_id(track.0);
                 self.op_id(tag.0);
             }
-            OperationKind::AddDevice { key, name } => {
+            OperationKind::AddDevice { device, key, name } => {
                 self.u8(kind::ADD_DEVICE);
+                self.u64(device.0);
                 self.bytes.extend_from_slice(&key.0);
                 self.text(name)?;
             }
@@ -523,6 +524,7 @@ impl<'a> Decoder<'a> {
                 tag: self.tag()?,
             },
             kind::ADD_DEVICE => OperationKind::AddDevice {
+                device: DeviceId(self.u64()?),
                 key: DeviceKey(self.take()?),
                 name: self.text()?,
             },
@@ -639,6 +641,7 @@ mod tests {
                 tag: TAG,
             },
             OperationKind::AddDevice {
+                device: DeviceId(76),
                 key: DeviceKey([3; 33]),
                 name: "Phone".into(),
             },
@@ -702,10 +705,11 @@ mod tests {
         );
         assert_eq!(
             size(OperationKind::AddDevice {
+                device: DeviceId(76),
                 key: DeviceKey([2; 33]),
                 name: "Phone".into()
             }),
-            HEADER_SIZE + 33 + 2 + 5
+            HEADER_SIZE + 8 + 33 + 2 + 5
         );
         assert_eq!(
             size(OperationKind::SetDiscoverySecret {
