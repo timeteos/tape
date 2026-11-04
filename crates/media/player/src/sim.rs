@@ -3,8 +3,12 @@
 //! Deterministic, in a virtual time the test drives with
 //! [`SimHandle::advance`]: no timers, no threads. Items "play" for their
 //! `duration_ms` (1000 if unknown). An item whose file name starts with
-//! `broken` fails when it would start. Windows are applied at once, with
-//! the `if_playing` check, as a real player does on its own thread.
+//! `broken` fails when it would start. An item is announced (`Started`,
+//! `Failed`) when it is heard: when it is selected while playing, or when
+//! `play` is called on it. Windows are applied at once, with the
+//! `if_playing` check, as a real player does on its own thread; or, after
+//! [`SimHandle::queue_windows`], when the test says
+//! ([`SimHandle::apply_windows`]), as an asynchronous player does.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -24,6 +28,11 @@ struct State {
     /// The windows applied: the tracks, and the index of the current.
     windows: Vec<(Vec<TrackId>, usize)>,
     dropped: usize,
+    /// The selected item has not been announced yet (not heard).
+    unannounced: bool,
+    /// Windows wait for `apply_windows`.
+    queueing: bool,
+    queued: Vec<Window>,
     /// The generation of the last window applied, put in the events.
     generation: u64,
     given: Vec<Item>,
@@ -54,28 +63,69 @@ impl State {
         self.send(PlayerEvent::Ended { id, generation });
     }
 
-    /// Starts `index` from its beginning; a broken one fails and the next
-    /// starts, or the window ends.
-    fn start_item(&mut self, mut index: usize) {
-        loop {
-            self.current = Some(index);
-            self.position_ms = 0;
+    /// Selects `index`, from its beginning. It is announced when heard.
+    fn select(&mut self, index: usize) {
+        self.current = Some(index);
+        self.position_ms = 0;
+        self.unannounced = true;
+        if self.state == PlayerState::Playing {
+            self.announce();
+        }
+    }
+
+    /// The selected item is heard: it starts; a broken one fails and the
+    /// next starts, or the window ends.
+    fn announce(&mut self) {
+        self.unannounced = false;
+        while let Some(index) = self.current {
             let id = self.items[index].id;
+            let generation = self.generation;
             if !self.is_broken(index) {
-                let generation = self.generation;
                 self.send(PlayerEvent::Started { id, generation });
                 return;
             }
             self.send(PlayerEvent::Failed {
                 id,
                 reason: "simulated: broken file".to_string(),
-                generation: self.generation,
+                generation,
             });
             if index + 1 >= self.items.len() {
                 self.ended(index);
                 return;
             }
-            index += 1;
+            self.current = Some(index + 1);
+            self.position_ms = 0;
+        }
+    }
+
+    /// Applies a window, unless it is a refill of an item no longer
+    /// playing.
+    fn apply(&mut self, window: Window) {
+        let playing = self.current.map(|index| self.items[index].id);
+        if let Some(id) = window.if_playing
+            && playing != Some(id)
+        {
+            self.dropped += 1;
+            return;
+        }
+        let Window {
+            items,
+            current,
+            generation,
+            ..
+        } = window;
+        self.generation = generation;
+        self.windows
+            .push((items.iter().map(|item| item.track).collect(), current));
+        self.given.extend(items.iter().cloned());
+        let same = playing.is_some() && playing == items.get(current).map(|item| item.id);
+        self.items = items;
+        if self.items.is_empty() {
+            self.current = None;
+        } else if same {
+            self.current = Some(current);
+        } else {
+            self.select(current);
         }
     }
 
@@ -89,7 +139,7 @@ impl State {
             }
             ms -= left;
             if index + 1 < self.items.len() {
-                self.start_item(index + 1);
+                self.select(index + 1);
             } else {
                 self.ended(index);
             }
@@ -119,6 +169,9 @@ impl SimPlayer {
             state: PlayerState::Stopped,
             windows: Vec::new(),
             dropped: 0,
+            unannounced: false,
+            queueing: false,
+            queued: Vec::new(),
             generation: 0,
             given: Vec::new(),
         }));
@@ -138,38 +191,21 @@ impl SimPlayer {
 impl Player for SimPlayer {
     fn set_window(&mut self, window: Window) {
         let mut sim = self.lock();
-        let playing = sim.current.map(|index| sim.items[index].id);
-        if let Some(id) = window.if_playing
-            && playing != Some(id)
-        {
-            sim.dropped += 1;
-            return;
-        }
-        let Window {
-            items,
-            current,
-            generation,
-            ..
-        } = window;
-        sim.generation = generation;
-        sim.windows
-            .push((items.iter().map(|item| item.track).collect(), current));
-        sim.given.extend(items.iter().cloned());
-        let same = playing.is_some() && playing == items.get(current).map(|item| item.id);
-        sim.items = items;
-        if sim.items.is_empty() {
-            sim.current = None;
-        } else if same {
-            sim.current = Some(current);
+        if sim.queueing {
+            sim.queued.push(window);
         } else {
-            sim.start_item(current);
+            sim.apply(window);
         }
     }
 
     fn play(&mut self) {
         let mut sim = self.lock();
-        if sim.current.is_some() {
+        // A queueing player has the intent to play before it has a window.
+        if sim.current.is_some() || sim.queueing {
             sim.state = PlayerState::Playing;
+        }
+        if sim.current.is_some() && sim.unannounced {
+            sim.announce();
         }
     }
 
@@ -192,6 +228,8 @@ impl Player for SimPlayer {
         sim.items.clear();
         sim.current = None;
         sim.position_ms = 0;
+        sim.unannounced = false;
+        sim.queued.clear();
         sim.state = PlayerState::Stopped;
     }
 
@@ -210,6 +248,23 @@ impl SimHandle {
     /// the window runs out the player stops on its last item (`Ended`).
     pub fn advance(&self, ms: u64) {
         self.lock().advance(ms);
+    }
+
+    /// From now on windows wait for [`SimHandle::apply_windows`].
+    pub fn queue_windows(&self, queueing: bool) {
+        self.lock().queueing = queueing;
+    }
+
+    /// Applies the windows that waited, in order, each with its own check.
+    pub fn apply_windows(&self) {
+        let mut sim = self.lock();
+        let queued = std::mem::take(&mut sim.queued);
+        for window in queued {
+            sim.apply(window);
+        }
+        if sim.state == PlayerState::Playing && sim.unannounced {
+            sim.announce();
+        }
     }
 
     /// Presses a button of the system's controls.

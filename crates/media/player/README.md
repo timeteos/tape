@@ -75,14 +75,20 @@ channel. Mono output averages all source channels. Stereo output uses the
 source speaker layout: front left/right pass through, centre and left/right
 surrounds contribute at 0.707, and LFE is dropped. A common gain normalizes
 the downmix to avoid clipping. Larger outputs map matching speakers to the
-conventional mono/stereo/quad/5.1/6.1/7.1 order; unmatched speakers stay silent.
-CPAL provides a channel count rather than speaker positions.
+conventional mono/stereo/quad/5.1/6.1/7.1 order. Unmatched source speakers
+fold into nearby positions: side and rear surrounds are equivalent,
+rear-centre splits to both rear speakers (or both fronts), and height and
+other positions fold to the fronts or centre. LFE is retained or folded for
+outputs larger than stereo. The combined contributions are normalized;
+unused output speakers stay silent. CPAL provides a channel count rather
+than speaker positions.
 
 A terminal stream error closes the stream and pauses on the last consumed
 frame. The next Play opens the default device again. A replacement with a
 different rate or channel count rebuilds decoding and resumes at the saved
-position. If opening fails, the player logs the error and stays paused until
-another Play. Route changes and underruns that leave the stream usable do
+position. Device loss and failed reopening both report a system Pause
+command so Playback reflects the imposed pause. If opening fails, the player
+also logs the error and stays paused until another Play. Route changes and underruns that leave the stream usable do
 not trigger recovery. System media controls are not implemented.
 
 `cargo test -p tape-player --features desktop` tests the engine with the

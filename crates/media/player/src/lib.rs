@@ -28,7 +28,7 @@ use std::pin::Pin;
 use tape_core::ops::TrackId;
 use tokio::sync::mpsc;
 
-pub use playback::{Playback, PlaybackEvent, PlaybackState};
+pub use playback::{Occurrence, Playback, PlaybackEvent, PlaybackState};
 pub use sim::{SimHandle, SimPlayer};
 pub use tape_tracklist::{Repeat, Tracklist};
 

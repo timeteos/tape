@@ -3,20 +3,23 @@
 //!
 //! The player is given a window of a few items and moves through it by
 //! itself. The tracklist follows what is heard: when the player reports an
-//! entry started, the tracklist is put on its track, whatever the app did
-//! to the tracklist meanwhile (what the user inserted stays ahead).
+//! entry started, the tracklist is put on it, whatever the app did to the
+//! tracklist meanwhile (what the user inserted stays ahead).
 //!
-//! Every entry of a window has an id and a kind, fixed when it is made.
-//! A window that refills (the player is on item `p`) is applied by the
-//! player only if it still plays `p`; one that moves is applied always and
-//! starts a new generation, so what the player said before it is ignored.
-//! `Playback` never calls a player or `Tracks` from inside them: its lock
-//! is held.
+//! What identifies an entry is in the tracklist itself: it holds
+//! [`Occurrence`]s, a track with an id of its own, so a track twice in a
+//! list is two entries. The id of an occurrence is the id of its item in
+//! the window. A window that refills (the player is on item `p`) is applied
+//! by the player only if it still plays `p`; one that moves is applied
+//! always and starts a new generation, so what the player said before it is
+//! ignored. `Playback` never calls a player or `Tracks` from inside them:
+//! its lock is held.
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Weak};
 
 use tape_core::ops::TrackId;
+use tape_tracklist::Place;
 use tokio::sync::{Mutex, broadcast, mpsc, watch};
 
 use crate::{Command, Item, Player, PlayerEvent, PlayerState, Repeat, Tracklist, Tracks, Window};
@@ -25,11 +28,14 @@ use crate::{Command, Item, Player, PlayerEvent, PlayerState, Repeat, Tracklist, 
 const NEXT: usize = 2;
 /// "Previous" restarts the current track if it has played more than this.
 const RESTART_AFTER_MS: u64 = 3000;
-/// How far ahead to look for a track the player went to, if an edit moved
-/// it.
-const SEARCH: usize = 16;
-/// How many windows of one generation are remembered at most.
-const WINDOWS_MAX: usize = 8;
+
+/// An entry of the tracklist: a track, and the id of this occurrence of it
+/// (a list holding a track twice has two occurrences, with different ids).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Occurrence {
+    pub track: TrackId,
+    pub id: u64,
+}
 
 /// What `Playback` publishes on every change.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -54,39 +60,20 @@ pub enum PlaybackEvent {
     Failed { track: TrackId, reason: String },
 }
 
-/// How the ids of a window are chosen, and how the player takes it.
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
-    /// An explicit move to a new current track: all ids are fresh.
-    Fresh,
-    /// An explicit move to the next entry, which the player may have ready.
-    Forward,
-    /// An explicit move to the previous entry.
-    Back,
-    /// The player plays the entry `playing`: the window is refilled around
-    /// it, and dropped by the player if it has moved on.
-    Refill,
-}
-
-/// What an entry was when it was made.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Kind {
-    Previous,
-    Current,
-    Ahead,
-    /// A copy of the current track under `Repeat::One`.
-    RepeatCopy,
-}
-
+/// An entry of a window sent to the player.
 #[derive(Clone)]
 struct Entry {
+    /// The id of the item: the occurrence's, unless it appears twice in the
+    /// window (the end of a list that repeats), or is a copy.
     id: u64,
-    track: TrackId,
-    kind: Kind,
+    occurrence: Occurrence,
+    /// A copy of the current track under `Repeat::One`: the tracklist
+    /// stays where it is when the player gets to it.
+    copy: bool,
 }
 
 struct Core {
-    tracklist: Tracklist<TrackId>,
+    tracklist: Tracklist<Occurrence>,
     player: Box<dyn Player>,
     /// What the app asked for (and the end of the tracklist): the player
     /// tells nothing of it.
@@ -95,8 +82,11 @@ struct Core {
     /// The entry we believe the player plays.
     playing: Option<u64>,
     /// The windows sent in this generation, oldest first (those the player
-    /// dropped included: it may have gone on into them). Those that do not
-    /// hold the entry the player now plays are forgotten.
+    /// dropped included: it may have gone on into them, and an entry the
+    /// user has since removed from the tracklist can still be reported).
+    /// Those that do not hold the entry the player last reported are
+    /// forgotten: the player only moves forward, within a window it has.
+    /// None is forgotten on a count, so none the player may report is lost.
     windows: VecDeque<Vec<Entry>>,
     /// The number of the last explicit move. Events of an older one are
     /// from before it.
@@ -189,8 +179,9 @@ impl Playback {
         self.inner.events.subscribe()
     }
 
-    /// Reads the tracklist (for the UI: entries, added, upcoming...).
-    pub async fn tracklist<R>(&self, read: impl FnOnce(&Tracklist<TrackId>) -> R) -> R {
+    /// Reads the tracklist (for the UI: entries, added, upcoming...). Its
+    /// entries are [`Occurrence`]s: `.track` is the track.
+    pub async fn tracklist<R>(&self, read: impl FnOnce(&Tracklist<Occurrence>) -> R) -> R {
         read(&self.inner.core.lock().await.tracklist)
     }
 
@@ -226,7 +217,7 @@ async fn follow(inner: Weak<Inner>, mut events: mpsc::UnboundedReceiver<PlayerEv
             moved |= inner.on_event(&mut core, event).await;
         }
         if moved && core.playing.is_some() {
-            inner.window(&mut core, Mode::Refill).await;
+            inner.window(&mut core, true).await;
         }
         inner.publish(&core);
     }
@@ -236,7 +227,7 @@ impl Inner {
     fn publish(&self, core: &Core) {
         let new = PlaybackState {
             status: core.status,
-            current: core.tracklist.current(),
+            current: core.tracklist.current().map(|o| o.track),
             version: core.tracklist.version(),
             shuffled: core.tracklist.shuffled(),
             repeat: core.tracklist.repeat(),
@@ -253,6 +244,17 @@ impl Inner {
     fn emit(&self, event: PlaybackEvent) {
         // Nobody may be listening.
         let _ = self.events.send(event);
+    }
+
+    /// New occurrences of `tracks`, one id each.
+    fn occurrences(core: &mut Core, tracks: &[TrackId]) -> Vec<Occurrence> {
+        tracks
+            .iter()
+            .map(|track| Occurrence {
+                track: *track,
+                id: Self::fresh_id(core),
+            })
+            .collect()
     }
 
     /// True if the tracklist followed the player: the window must be
@@ -290,16 +292,14 @@ impl Inner {
         if core.playing == Some(id) {
             // The explicit move's own start: the tracklist is there already.
             core.prune(id);
-            if core.tracklist.current() == Some(entry.track) {
-                self.emit(PlaybackEvent::Started(entry.track));
+            if core.tracklist.current() == Some(entry.occurrence) {
+                self.emit(PlaybackEvent::Started(entry.occurrence.track));
             }
             return false;
         }
-        if !Self::follow_to(core, &entry) {
-            return false;
-        }
+        Self::follow_to(core, &entry);
         core.prune(id);
-        self.emit(PlaybackEvent::Started(entry.track));
+        self.emit(PlaybackEvent::Started(entry.occurrence.track));
         true
     }
 
@@ -308,14 +308,15 @@ impl Inner {
             return false;
         };
         self.emit(PlaybackEvent::Failed {
-            track: entry.track,
+            track: entry.occurrence.track,
             reason,
         });
         core.fails += 1;
-        let moved = core.playing != Some(id) && Self::follow_to(core, &entry);
+        let moved = core.playing != Some(id);
         if moved {
-            core.prune(id);
+            Self::follow_to(core, &entry);
         }
+        core.prune(id);
         if core.fails >= core.budget() {
             // Nothing plays: do not go round again.
             Self::stop_player(core);
@@ -329,8 +330,8 @@ impl Inner {
         let Some(entry) = core.find(id) else {
             return;
         };
-        if core.playing != Some(id) && !Self::follow_to(core, &entry) {
-            return;
+        if core.playing != Some(id) {
+            Self::follow_to(core, &entry);
         }
         core.prune(id);
         if core.fails >= core.budget() {
@@ -338,10 +339,9 @@ impl Inner {
             return;
         }
         let intent = core.status;
-        if core.tracklist.repeat() == Repeat::One {
-            self.window(core, Mode::Fresh).await;
-        } else if core.tracklist.next().is_some() {
-            self.window(core, Mode::Forward).await;
+        // One track again and again: the same occurrence starts over.
+        if core.tracklist.repeat() == Repeat::One || core.tracklist.next().is_some() {
+            self.window(core, false).await;
         } else {
             core.status = PlayerState::Stopped;
             return;
@@ -353,41 +353,38 @@ impl Inner {
     }
 
     /// The player went on by itself to `entry`: the tracklist is put on its
-    /// track. The player's choice is the truth; what the user inserted
-    /// meanwhile stays ahead. False for an entry that cannot be reached by
-    /// going on (the player does not go back).
-    fn follow_to(core: &mut Core, entry: &Entry) -> bool {
-        match entry.kind {
-            Kind::RepeatCopy => {}
-            Kind::Ahead => {
-                let tracklist = &mut core.tracklist;
-                let ahead = tracklist.upcoming(SEARCH);
-                match ahead.iter().position(|track| *track == entry.track) {
-                    Some(0) => {
-                        tracklist.next();
-                    }
-                    found => {
-                        // An edit changed what is ahead: take the track out
-                        // of where it is, and put it under the head.
-                        if let Some(index) = found {
-                            let added = tracklist.added().len();
-                            if index < added {
-                                tracklist.remove_added(index);
-                            } else if let Some(head) = tracklist.head() {
-                                let position = head + 1 + (index - added);
-                                if tracklist.get(position) == Some(entry.track) {
-                                    tracklist.remove(position);
-                                }
-                            }
+    /// occurrence, wherever it is now. The player's choice is the truth;
+    /// what the user inserted meanwhile stays ahead.
+    fn follow_to(core: &mut Core, entry: &Entry) {
+        if !entry.copy {
+            let occurrence = entry.occurrence;
+            let tracklist = &mut core.tracklist;
+            match tracklist.find(occurrence) {
+                Some(Place::Added(index)) => {
+                    tracklist.remove_added(index);
+                    tracklist.play_track(occurrence);
+                }
+                Some(Place::Tape(position)) => {
+                    let head = tracklist.head().unwrap_or(0);
+                    if position <= head {
+                        // Behind: the list went round, or it was swapped
+                        // behind. (At the head, it is there already.)
+                        if position != head {
+                            tracklist.jump(position);
                         }
-                        tracklist.play_track(entry.track);
+                    } else if position == head + 1 && tracklist.added().is_empty() {
+                        tracklist.next();
+                    } else {
+                        tracklist.remove(position);
+                        tracklist.play_track(occurrence);
                     }
                 }
+                // The user removed it meanwhile: it is heard, so it is on
+                // the tape again, once.
+                None => tracklist.play_track(occurrence),
             }
-            Kind::Previous | Kind::Current => return false,
         }
         core.playing = Some(entry.id);
-        true
     }
 
     fn stop_player(core: &mut Core) {
@@ -406,175 +403,144 @@ impl Inner {
 
     /// Gives the player the window of the tracklist. A track whose file is
     /// gone is forgotten and reported, and the window is built again.
-    async fn window(&self, core: &mut Core, mut mode: Mode) {
+    /// `refill`: the player plays `playing`, the window is around it and
+    /// dropped by the player if it has moved on. Otherwise the move is
+    /// explicit.
+    async fn window(&self, core: &mut Core, mut refill: bool) {
         loop {
             let Some(current) = core.tracklist.current() else {
                 Self::stop_player(core);
                 return;
             };
-            if mode == Mode::Refill {
+            if refill {
                 // The current track may have changed under us (forgotten).
                 let same = core
                     .playing
                     .and_then(|id| core.find(id))
-                    .is_some_and(|entry| entry.track == current);
+                    .is_some_and(|entry| entry.occurrence == current);
                 if !same {
-                    mode = Mode::Fresh;
+                    refill = false;
                 }
             }
 
-            let mut plan: Vec<(TrackId, Kind)> = core
+            let mut plan: Vec<(Occurrence, bool)> = core
                 .tracklist
                 .recent(1)
                 .into_iter()
-                .map(|track| (track, Kind::Previous))
+                .map(|occurrence| (occurrence, false))
                 .collect();
             let index = plan.len();
-            plan.push((current, Kind::Current));
+            plan.push((current, false));
             if core.tracklist.repeat() == Repeat::One {
-                plan.extend([(current, Kind::RepeatCopy); NEXT]);
+                plan.extend([(current, true); NEXT]);
             } else {
                 let ahead = core.tracklist.upcoming(NEXT);
-                plan.extend(ahead.into_iter().map(|track| (track, Kind::Ahead)));
+                plan.extend(ahead.into_iter().map(|occurrence| (occurrence, false)));
             }
 
             let mut items: Vec<Item> = Vec::with_capacity(plan.len());
             let mut missing = None;
-            for (track, _) in &plan {
-                if let Some(item) = items.iter().find(|item| item.track == *track) {
+            for (occurrence, _) in &plan {
+                let track = occurrence.track;
+                if let Some(item) = items.iter().find(|item| item.track == track) {
                     items.push(item.clone());
-                } else if let Some(item) = self.tracks.item(*track).await {
+                } else if let Some(item) = self.tracks.item(track).await {
                     items.push(item);
                 } else {
-                    missing = Some(*track);
+                    missing = Some(track);
                     break;
                 }
             }
             if let Some(track) = missing {
-                core.tracklist.forget(track);
+                core.tracklist.forget_matching(|o| o.track == track);
                 self.emit(PlaybackEvent::Missing(track));
                 continue;
             }
 
-            // The window the player plays from, and where it is in it: the
-            // entries around the current one may keep their ids.
-            let (old, anchor) = Self::anchor(core, mode, current);
-            let current_id = match (mode, anchor) {
-                (Mode::Refill, _) => core.playing.expect("a refill needs the playing entry"),
-                (_, Some(anchor)) => old[anchor].id,
-                _ => Self::fresh_id(core),
-            };
-            let mut used = vec![false; old.len()];
-            if let Some(anchor) = anchor {
-                used[anchor] = true;
+            // Copies the player has ready keep their ids: those after the
+            // entry it plays.
+            let mut spare: VecDeque<u64> = VecDeque::new();
+            if refill
+                && let Some(window) = core
+                    .windows
+                    .iter()
+                    .rev()
+                    .find(|window| window.iter().any(|entry| Some(entry.id) == core.playing))
+            {
+                let at = window
+                    .iter()
+                    .position(|entry| Some(entry.id) == core.playing)
+                    .unwrap_or(0);
+                spare.extend(window[at + 1..].iter().filter(|e| e.copy).map(|e| e.id));
             }
+            let current_id = if refill {
+                core.playing.expect("a refill needs the playing entry")
+            } else {
+                current.id
+            };
+            let mut used = HashSet::from([current_id]);
             let mut entries = Vec::with_capacity(plan.len());
-            for (position, (track, kind)) in plan.iter().enumerate() {
+            for (position, (occurrence, copy)) in plan.iter().enumerate() {
                 let id = if position == index {
                     current_id
+                } else if *copy {
+                    spare.pop_front().unwrap_or_else(|| Self::fresh_id(core))
+                } else if used.contains(&occurrence.id) {
+                    // Twice in the window (the list went round).
+                    Self::fresh_id(core)
                 } else {
-                    let reused = anchor.and_then(|anchor| {
-                        let candidates: Box<dyn Iterator<Item = usize>> = if position < index {
-                            // The nearest before.
-                            Box::new((0..anchor).rev())
-                        } else {
-                            Box::new(anchor + 1..old.len())
-                        };
-                        candidates.into_iter().find(|&other| {
-                            let entry = &old[other];
-                            !used[other]
-                                && entry.track == *track
-                                && match kind {
-                                    Kind::Previous => true,
-                                    Kind::Ahead => entry.kind == Kind::Ahead,
-                                    Kind::RepeatCopy => entry.kind == Kind::RepeatCopy,
-                                    Kind::Current => false,
-                                }
-                        })
-                    });
-                    match reused {
-                        Some(other) => {
-                            used[other] = true;
-                            old[other].id
-                        }
-                        None => Self::fresh_id(core),
-                    }
+                    occurrence.id
                 };
+                used.insert(id);
                 entries.push(Entry {
                     id,
-                    track: *track,
-                    kind: *kind,
+                    occurrence: *occurrence,
+                    copy: *copy || (position == index && refill && current_id != current.id),
                 });
             }
             for (item, entry) in items.iter_mut().zip(&entries) {
                 item.id = entry.id;
             }
 
-            if mode != Mode::Refill {
+            if !refill {
                 // An explicit move: what the player says from now on is of
                 // a new generation.
                 core.generation += 1;
                 core.windows.clear();
                 core.playing = Some(current_id);
             }
-            core.windows.push_back(entries);
-            while core.windows.len() > WINDOWS_MAX {
-                core.windows.pop_front();
+            let same_as_last = core
+                .windows
+                .back()
+                .is_some_and(|last| last.iter().map(|e| e.id).eq(entries.iter().map(|e| e.id)));
+            if !same_as_last {
+                core.windows.push_back(entries);
             }
             core.player.set_window(Window {
                 items,
                 current: index,
-                if_playing: (mode == Mode::Refill).then_some(current_id),
+                if_playing: refill.then_some(current_id),
                 generation: core.generation,
             });
             return;
         }
     }
 
-    /// The newest window holding the entry the player plays, and the
-    /// position in it of the entry that becomes current: the playing one
-    /// for a refill, the one next to it for a move forward or back (if it
-    /// is the new current track).
-    fn anchor(core: &Core, mode: Mode, current: TrackId) -> (Vec<Entry>, Option<usize>) {
-        let Some(playing) = core.playing else {
-            return (Vec::new(), None);
-        };
-        let Some(window) = core
-            .windows
-            .iter()
-            .rev()
-            .find(|window| window.iter().any(|entry| entry.id == playing))
-        else {
-            return (Vec::new(), None);
-        };
-        let at = window.iter().position(|entry| entry.id == playing);
-        let anchor = match (mode, at) {
-            (Mode::Refill, at) => at,
-            (Mode::Forward, Some(at)) => Some(at + 1),
-            (Mode::Back, Some(at)) => at.checked_sub(1),
-            _ => None,
-        }
-        .filter(|&anchor| {
-            anchor < window.len() && (mode == Mode::Refill || window[anchor].track == current)
-        });
-        (window.clone(), anchor)
-    }
-
     /// A move to a new current track: set the window, and play if asked
     /// (from a stopped player, from the beginning).
-    async fn start(&self, core: &mut Core, play: bool, mode: Mode) {
+    async fn start(&self, core: &mut Core, play: bool) {
         core.fails = 0;
         if play && (core.playing.is_none() || core.status == PlayerState::Stopped) {
             core.player.stop();
             core.playing = None;
         }
-        let mode = if core.playing.is_none() {
-            Mode::Fresh
-        } else {
-            mode
-        };
-        self.window(core, mode).await;
+        let before = core.playing;
+        self.window(core, false).await;
         if play && core.playing.is_some() {
+            if core.playing == before {
+                // The same entry (a jump to the head): start it over.
+                core.player.seek(0);
+            }
             core.player.play();
             core.status = PlayerState::Playing;
         }
@@ -584,7 +550,7 @@ impl Inner {
     /// items may change.
     async fn refresh(&self, core: &mut Core) {
         if core.playing.is_some() {
-            self.window(core, Mode::Refill).await;
+            self.window(core, true).await;
         }
     }
 
@@ -595,27 +561,29 @@ impl Inner {
                 start,
                 shuffle,
             } => {
+                let tracks = Self::occurrences(core, &tracks);
                 if core.tracklist.play_list(tracks, start, shuffle).is_some() {
-                    self.start(core, true, Mode::Fresh).await;
+                    self.start(core, true).await;
                 }
             }
             Command::PlayTrack(track) => {
+                let track = Self::occurrences(core, &[track])[0];
                 core.tracklist.play_track(track);
-                self.start(core, true, Mode::Fresh).await;
+                self.start(core, true).await;
             }
             Command::Jump(position) => {
                 if core.tracklist.jump(position).is_some() {
-                    self.start(core, true, Mode::Fresh).await;
+                    self.start(core, true).await;
                 }
             }
             Command::JumpAdded(index) => {
                 if core.tracklist.jump_added(index).is_some() {
-                    self.start(core, true, Mode::Fresh).await;
+                    self.start(core, true).await;
                 }
             }
             Command::Next => {
                 if core.tracklist.next().is_some() {
-                    self.start(core, false, Mode::Forward).await;
+                    self.start(core, false).await;
                 } else {
                     Self::stop_player(core);
                 }
@@ -624,16 +592,18 @@ impl Inner {
                 if core.player.position_ms() > RESTART_AFTER_MS {
                     core.player.seek(0);
                 } else if core.tracklist.previous().is_some() {
-                    self.start(core, false, Mode::Back).await;
+                    self.start(core, false).await;
                 } else {
                     core.player.seek(0);
                 }
             }
             Command::PlayNext(tracks) => {
+                let tracks = Self::occurrences(core, &tracks);
                 core.tracklist.play_next(&tracks);
                 self.refresh(core).await;
             }
             Command::AddToQueue(tracks) => {
+                let tracks = Self::occurrences(core, &tracks);
                 core.tracklist.add_to_queue(&tracks);
                 self.refresh(core).await;
             }
@@ -658,7 +628,7 @@ impl Inner {
                 self.refresh(core).await;
             }
             Command::Forget(track) => {
-                core.tracklist.forget(track);
+                core.tracklist.forget_matching(|o| o.track == track);
                 self.refresh(core).await;
             }
             Command::SetShuffle(seed) => {
@@ -678,7 +648,7 @@ impl Inner {
                     core.player.play();
                     core.status = PlayerState::Playing;
                 } else if core.tracklist.current().is_some() {
-                    self.start(core, true, Mode::Fresh).await;
+                    self.start(core, true).await;
                 }
             }
             Command::Pause => {

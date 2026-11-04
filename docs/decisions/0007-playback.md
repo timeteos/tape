@@ -160,20 +160,26 @@ starts an item, the user may press "next" again. Three things keep them in
 step without either waiting for the other, and without state to keep in
 step:
 
-- **Every entry has an id**, unique for the life of `Playback`: two
-  occurrences of a track (a list holding it twice, the copies under
-  `Repeat::One`) are two entries. An entry keeps its id from one window to
-  the next, so the player keeps it prepared ("next" switches to an entry
-  it has ready). Each entry also keeps the kind it was made with: the
-  previous track, the current one, one ahead, or a copy of the current one
-  under `Repeat::One`.
-- **The tracklist follows what is heard.** When the player says it
-  started an entry ahead, the tracklist goes to that track: to the next
-  position if that is the track, otherwise (an edit changed what is ahead
-  meanwhile) the track is taken out of what is ahead and played under the
-  head, so that what the user inserted stays ahead. The player's choice is
-  never corrected: what plays is what the tracklist says played. A copy
-  under `Repeat::One` leaves the tracklist where it is.
+- **Every entry of the tracklist is an occurrence with an id.**
+  `Playback` holds a `Tracklist<Occurrence>` (a track and an id from its
+  counter): a list started gives each of its tracks a fresh occurrence, so
+  do the tracks added and played. Two occurrences of a track (a list
+  holding it twice) are two entries; an occurrence keeps its id whatever
+  the edits (swaps, removals, shuffles). The window's items carry those
+  ids (the copies under `Repeat::One`, which are not entries of the
+  tracklist, get ids of their own), so the player keeps prepared what it
+  already has.
+- **The tracklist follows what is heard, exactly.** When the player says
+  it started an entry, `Playback` finds that occurrence in the tracklist
+  (`Tracklist::find`, no limit) and moves there: to the next position if
+  it is next; if an edit moved it meanwhile, it is taken out of what is
+  ahead (or of the added tracks) and played under the head, so that what
+  the user inserted stays ahead; behind the head (a list going round
+  under `Repeat::All`), the head goes back to it; gone (removed meanwhile),
+  it is played under the head, once. A copy under `Repeat::One` leaves the
+  tracklist where it is. The player's choice is never corrected: what
+  played is what the tracklist says played. Nothing is guessed, so
+  nothing is bounded by a search depth or a count of windows remembered.
 - **A refill is conditional**: a window that only changes what is around
   the current entry (after an edit, or after the player moved on) says
   `if_playing: Some(id)`, and the player applies it only if it still plays

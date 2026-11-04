@@ -418,6 +418,10 @@ fn run<S>(
                                 }
                                 Err(error) => {
                                     eprintln!("cannot reopen audio output: {error}");
+                                    state = PlayerState::Paused;
+                                    shared.playing.store(false, Ordering::Release);
+                                    let _ =
+                                        events.send(PlayerEvent::Command(crate::Command::Pause));
                                     shared.gate.store(0, Ordering::Release);
                                     continue;
                                 }
@@ -590,7 +594,12 @@ mod tests {
         assert_eq!(attempts.load(Ordering::Acquire), 0);
         assert_eq!(shared.position.load(Ordering::Acquire), position);
         sender.send(Command::Play).unwrap();
-        wait(|| attempts.load(Ordering::Acquire) == 1);
+        wait(|| {
+            received
+                .try_recv()
+                .is_ok_and(|event| event == PlayerEvent::Command(crate::Command::Pause))
+        });
+        assert_eq!(attempts.load(Ordering::Acquire), 1);
         assert!(!shared.playing.load(Ordering::Acquire));
         sender.send(Command::Play).unwrap();
         let mut replacement = replacement_rx.recv_timeout(Duration::from_secs(3)).unwrap();

@@ -7,12 +7,17 @@ use std::sync::{Arc, Mutex};
 
 use tape_core::ops::{DeviceId, OpId, TrackId};
 use tape_player::{
-    Command, Item, Playback, PlaybackEvent, PlayerState, Repeat, SimHandle, SimPlayer, Tracks,
+    Command, Item, Occurrence, Playback, PlaybackEvent, PlayerState, Repeat, SimHandle, SimPlayer,
+    Tracks,
 };
 use tokio::sync::{broadcast, mpsc, watch};
 
 fn t(n: u32) -> TrackId {
     TrackId(OpId::new(DeviceId(1), n))
+}
+
+fn tracks_of(occurrences: Vec<Occurrence>) -> Vec<TrackId> {
+    occurrences.into_iter().map(|o| o.track).collect()
 }
 
 fn ts(range: std::ops::RangeInclusive<u32>) -> Vec<TrackId> {
@@ -115,7 +120,7 @@ impl Rig {
 
     async fn current(&self) -> Option<TrackId> {
         self.playback
-            .tracklist(|tracklist| tracklist.current())
+            .tracklist(|tracklist| tracklist.current().map(|o| o.track))
             .await
     }
 
@@ -288,7 +293,10 @@ async fn a_track_whose_file_is_gone_is_skipped() {
 
     assert_eq!(rig.last_window(), (vec![t(1), t(3), t(4)], 0));
     assert!(rig.drain().contains(&PlaybackEvent::Missing(t(2))));
-    let entries = rig.playback.tracklist(|l| l.entries(0..l.len())).await;
+    let entries = rig
+        .playback
+        .tracklist(|l| tracks_of(l.entries(0..l.len())))
+        .await;
     assert_eq!(entries, vec![t(1), t(3), t(4), t(5)]);
 
     // The clicked track itself is gone: the next one plays.
@@ -750,9 +758,14 @@ async fn an_insert_while_a_refill_waits_does_not_confuse_the_tracklist() {
 
     assert_eq!(rig.sim.current(), Some(t(3)));
     assert_eq!(rig.current().await, Some(t(3)));
-    assert_eq!(rig.playback.tracklist(|l| l.upcoming(1)).await, vec![t(21)]);
     assert_eq!(
-        rig.playback.tracklist(|l| l.added().to_vec()).await,
+        rig.playback.tracklist(|l| tracks_of(l.upcoming(1))).await,
+        vec![t(21)]
+    );
+    assert_eq!(
+        rig.playback
+            .tracklist(|l| tracks_of(l.added().to_vec()))
+            .await,
         vec![t(21)]
     );
     assert_eq!(rig.last_window(), (vec![t(2), t(3), t(21), t(4)], 1));
@@ -833,4 +846,108 @@ async fn repeating_one_track_does_not_grow_what_is_remembered() {
     assert_eq!(started, 50);
     assert_eq!(rig.current().await, Some(t(1)));
     assert!(rig.playback.known_len().await <= 16);
+}
+
+#[tokio::test]
+async fn refills_an_asynchronous_player_never_applied_do_not_lose_the_entries() {
+    let rig = rig();
+    rig.sim.queue_windows(true);
+    rig.play_list(ts(1..=12), 0).await;
+    rig.sim.apply_windows();
+    rig.settle().await;
+    assert_eq!(rig.sim.current(), Some(t(1)));
+
+    // Ten edits: ten refills wait to be applied.
+    for n in 21..=30 {
+        rig.command(Command::AddToQueue(vec![t(n)])).await;
+    }
+    // The player goes on in the window it has: 2, then 3.
+    rig.advance(2000).await;
+    assert_eq!(rig.sim.current(), Some(t(3)));
+    // Now the waiting refills come: all are rejected.
+    rig.sim.apply_windows();
+    rig.settle().await;
+    rig.sim.apply_windows();
+    rig.settle().await;
+    assert!(rig.sim.dropped_windows() >= 10);
+
+    assert_eq!(rig.sim.current(), Some(t(3)));
+    assert_eq!(rig.current().await, Some(t(3)));
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Playing);
+    // The queue the user made is still ahead, in order.
+    let added = rig
+        .playback
+        .tracklist(|l| tracks_of(l.added().to_vec()))
+        .await;
+    assert_eq!(added, ts(21..=30));
+    // And the player goes on into it.
+    rig.advance(1000).await;
+    rig.sim.apply_windows();
+    rig.settle().await;
+    assert_eq!(rig.current().await, Some(t(21)));
+}
+
+#[tokio::test]
+async fn a_list_going_round_with_an_insert_plays_the_insert_then_the_next() {
+    let rig = rig();
+    rig.play_list(ts(1..=2), 1).await;
+    rig.command(Command::SetRepeat(Repeat::All)).await;
+    // The insert waits for the files; the player starts its prepared A, the
+    // wrap of the list.
+    rig.files.gate.send_replace(false);
+    let playback = rig.playback.clone();
+    let edit = tokio::spawn(async move { playback.command(Command::PlayNext(vec![t(21)])).await });
+    rig.settle().await;
+    rig.sim.advance(1000);
+    rig.files.gate.send_replace(true);
+    rig.settle().await;
+    edit.await.unwrap();
+    rig.settle().await;
+
+    assert_eq!(rig.sim.current(), Some(t(1)));
+    assert_eq!(rig.current().await, Some(t(1)));
+    let entries = rig
+        .playback
+        .tracklist(|l| tracks_of(l.entries(0..l.len())))
+        .await;
+    assert_eq!(entries, vec![t(1), t(2)]);
+
+    rig.advance(1000).await;
+    assert_eq!(rig.current().await, Some(t(21)));
+    rig.advance(1000).await;
+    assert_eq!(rig.current().await, Some(t(2)));
+    assert_eq!(rig.sim.current(), Some(t(2)));
+}
+
+#[tokio::test]
+async fn twenty_tracks_inserted_before_the_prepared_one_stay_ahead() {
+    let rig = rig();
+    for n in 31..=50 {
+        rig.files.add(n, &format!("{n}.mp3"));
+    }
+    rig.play_list(ts(1..=6), 0).await;
+    rig.files.gate.send_replace(false);
+    let playback = rig.playback.clone();
+    let edit = tokio::spawn(async move { playback.command(Command::PlayNext(ts(31..=50))).await });
+    rig.settle().await;
+    rig.sim.advance(1000);
+    rig.files.gate.send_replace(true);
+    rig.settle().await;
+    edit.await.unwrap();
+    rig.settle().await;
+
+    assert_eq!(rig.sim.current(), Some(t(2)));
+    assert_eq!(rig.current().await, Some(t(2)));
+    let (twos, added) = rig
+        .playback
+        .tracklist(|l| {
+            let tape = tracks_of(l.entries(0..l.len()));
+            (
+                tape.iter().filter(|track| **track == t(2)).count(),
+                tracks_of(l.added().to_vec()),
+            )
+        })
+        .await;
+    assert_eq!(twos, 1);
+    assert_eq!(added, ts(31..=50));
 }
