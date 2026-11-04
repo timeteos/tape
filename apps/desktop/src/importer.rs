@@ -1,0 +1,18 @@
+//! The desktop's importer (ADR 0006): `tape-import`, as the app's
+//! `Importer`.
+
+use std::path::Path;
+
+use tape_app::{ImportError, Importer, Prepared, Source};
+
+pub(crate) struct DesktopImporter;
+
+impl Importer for DesktopImporter {
+    fn list(&self, root: &Path) -> Result<Vec<Source>, ImportError> {
+        tape_import::list(root)
+    }
+
+    fn prepare(&self, source: &Source, scratch: &Path) -> Result<Prepared, ImportError> {
+        tape_import::prepare(source, scratch)
+    }
+}

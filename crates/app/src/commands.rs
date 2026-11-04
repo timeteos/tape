@@ -29,7 +29,10 @@ pub enum AppCommand {
     // catalog
     SetCatalogQuery(CatalogQuery),
     RefreshLibrary,
+    /// Import a folder or a file, after the imports already asked for.
     ImportPath(PathBuf),
+    /// Stop the import running and drop those waiting.
+    CancelImports,
 
     // music control
     PlayTrack(TrackId),

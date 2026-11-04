@@ -7,6 +7,7 @@ use tokio::sync::{mpsc, watch};
 use crate::commands::{RuntimeCommand, SessionCommand};
 use crate::controllers::app::{catalog, tags};
 use crate::controllers::run_controller;
+use crate::importer::Importer;
 use crate::library_storage::{ArtworkThumbnailSpec, LibraryStorageFuture, LibraryStorageService};
 use crate::managers::ConfigStore;
 use crate::modes::app::AppState;
@@ -48,6 +49,9 @@ pub struct TapeAppConfig {
 pub struct TapeAppServices {
     pub library_storage: Arc<dyn LibraryStorageService>,
     pub audio_backend: Arc<dyn AudioBackendFactory>,
+    /// The device's importer, if it can import (ADR 0006): the desktop app
+    /// gives one, mobile none.
+    pub importer: Option<Arc<dyn Importer>>,
 }
 
 impl Default for TapeAppServices {
@@ -55,7 +59,16 @@ impl Default for TapeAppServices {
         Self {
             library_storage: Arc::new(UnavailableLibraryStorageService),
             audio_backend: Arc::new(DummyAudioBackendFactory),
+            importer: None,
         }
+    }
+}
+
+impl TapeAppConfig {
+    /// Where imports write their copies before moving them into place: next
+    /// to the app's files, on the same disk.
+    pub(crate) fn import_scratch(&self) -> PathBuf {
+        self.files_path.join("import")
     }
 }
 
@@ -178,6 +191,9 @@ impl TapeApp {
             "[tape-app] opening config store {}",
             config.db_path.display()
         );
+        if services.importer.is_some() {
+            crate::imports::empty_scratch(&config.import_scratch());
+        }
         let runtime = Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -353,6 +369,18 @@ impl TapeApp {
         );
         crate::downloads::start_downloads(
             &state,
+            &self.inner.runtime,
+            self.command_sender(session, RuntimeCommand::App),
+        );
+        let imports = self.inner.services.importer.clone().map(|importer| {
+            Arc::new(crate::imports::ImportService {
+                importer,
+                scratch: self.inner.config.import_scratch(),
+            })
+        });
+        crate::imports::start_imports(
+            &state,
+            imports,
             &self.inner.runtime,
             self.command_sender(session, RuntimeCommand::App),
         );

@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use tape_core::ops::BlobId;
-use tape_storage::{Origin, Status, Storage, StoredFile, is_file_of};
+use tape_storage::{ImportedSource, Status, Storage, StoredFile, is_file_of};
 
 fn blob_of(bytes: &[u8]) -> BlobId {
     BlobId(*blake3::hash(bytes).as_bytes())
@@ -14,7 +14,6 @@ fn row(blob: BlobId, path: &Path, status: Status, size: u64) -> StoredFile {
         blob,
         path: path.to_owned(),
         status,
-        origin: Origin::App,
         size,
     }
 }
@@ -27,10 +26,7 @@ async fn rows_are_recorded_replaced_and_removed() {
     assert_eq!(storage.get(a).await.unwrap(), None);
 
     let first = row(a, Path::new("/music/a.flac"), Status::Present, 10);
-    let second = StoredFile {
-        origin: Origin::User,
-        ..row(b, Path::new("/music/b.mp3"), Status::Downloading, 20)
-    };
+    let second = row(b, Path::new("/music/b.mp3"), Status::Downloading, 20);
     storage
         .record(&[first.clone(), second.clone()])
         .await
@@ -50,7 +46,6 @@ async fn rows_are_recorded_replaced_and_removed() {
     assert_eq!(storage.get(a).await.unwrap(), Some(moved));
 
     storage.set_status(b, Status::Present).await.unwrap();
-    assert_eq!(storage.present_bytes().await.unwrap(), (20, 10));
     storage.remove(b).await.unwrap();
     assert_eq!(storage.get(b).await.unwrap(), None);
 }
@@ -164,10 +159,7 @@ async fn a_status_changes_only_if_the_row_is_still_the_one_looked_at() {
         .record(std::slice::from_ref(&missing))
         .await
         .unwrap();
-    let imported = StoredFile {
-        origin: Origin::User,
-        ..row(blob, Path::new("/music/new.flac"), Status::Present, 5)
-    };
+    let imported = row(blob, Path::new("/music/new.flac"), Status::Present, 5);
     storage
         .record(std::slice::from_ref(&imported))
         .await
@@ -191,11 +183,8 @@ async fn a_download_is_claimed_only_for_a_file_never_seen() {
     assert!(storage.claim(&download).await.unwrap());
     // Downloading already: not again.
     assert!(!storage.claim(&download).await.unwrap());
-    // Imported meanwhile: the user's file stays.
-    let imported = StoredFile {
-        origin: Origin::User,
-        ..row(blob, Path::new("/music/x.flac"), Status::Present, 5)
-    };
+    // Imported meanwhile: the imported file stays.
+    let imported = row(blob, Path::new("/music/x.flac"), Status::Present, 5);
     storage
         .record(std::slice::from_ref(&imported))
         .await
@@ -213,4 +202,59 @@ async fn a_download_is_claimed_only_for_a_file_never_seen() {
             ..imported
         })
     );
+}
+
+#[tokio::test]
+async fn an_import_takes_a_row_never_seen_or_missing_but_not_another() {
+    let storage = Storage::in_memory().await.unwrap();
+    let blob = BlobId([7; 32]);
+    let copy = row(blob, Path::new("/app/audio/x.flac"), Status::Downloading, 5);
+    // Never seen: taken.
+    assert!(storage.claim_for_import(&copy).await.unwrap());
+    // Being written (by a download or another import): not taken.
+    assert!(!storage.claim_for_import(&copy).await.unwrap());
+    // Present: not taken.
+    storage.set_status(blob, Status::Present).await.unwrap();
+    assert!(!storage.claim_for_import(&copy).await.unwrap());
+    // Missing: the user imports the file again, the copy takes its place.
+    let lost = row(blob, Path::new("/app/audio/old.flac"), Status::Missing, 5);
+    storage.record(std::slice::from_ref(&lost)).await.unwrap();
+    assert!(storage.claim_for_import(&copy).await.unwrap());
+    assert_eq!(storage.get(blob).await.unwrap(), Some(copy));
+}
+
+#[tokio::test]
+async fn imported_sources_are_remembered_by_path() {
+    let storage = Storage::in_memory().await.unwrap();
+    let source = |path: &str, modified: i64, blob: u8| ImportedSource {
+        path: path.into(),
+        size: 10,
+        modified,
+        blob: BlobId([blob; 32]),
+    };
+    let a = source("/music/a.flac", 1, 1);
+    let b = source("/music/b.flac", 2, 2);
+    storage
+        .record_imported_sources(&[a.clone(), b.clone()])
+        .await
+        .unwrap();
+    let found = storage
+        .imported_sources(&[a.path.clone(), "/music/c.flac".into()])
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[&a.path], a);
+
+    // Imported again after a change: replaced.
+    let changed = source("/music/a.flac", 3, 3);
+    storage
+        .record_imported_sources(std::slice::from_ref(&changed))
+        .await
+        .unwrap();
+    let found = storage
+        .imported_sources(&[a.path.clone(), b.path.clone()])
+        .await
+        .unwrap();
+    assert_eq!(found[&a.path], changed);
+    assert_eq!(found[&b.path], b);
 }

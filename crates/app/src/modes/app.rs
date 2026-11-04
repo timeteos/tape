@@ -40,6 +40,8 @@ pub(crate) struct AppState {
     library_info: RuntimeNode<LibraryInfoViewModel>,
     session_tasks: Arc<SessionTasks>,
     pub(crate) network: Arc<AppNetwork>,
+    /// The imports asked for in this session.
+    pub(crate) imports: Arc<crate::imports::ImportQueue>,
     /// Set while a ticker-issued `RefreshPlayback` is queued, so a busy
     /// controller doesn't accumulate a backlog of identical refreshes.
     playback_refresh_pending: Arc<AtomicBool>,
@@ -77,6 +79,7 @@ impl AppState {
             library_info: RuntimeNode::named("app.library_info", library_info),
             session_tasks: Arc::new(SessionTasks::default()),
             network,
+            imports: Arc::default(),
             playback_refresh_pending: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -137,8 +140,12 @@ impl AppState {
         }
     }
 
-    pub(crate) fn publish_status(&self, status: StatusViewModel) {
-        self.status.publish(status);
+    pub(crate) fn status(&self) -> StatusViewModel {
+        self.status.current()
+    }
+
+    pub(crate) fn update_status(&self, update: impl FnOnce(&mut StatusViewModel)) {
+        self.status.update(update);
     }
 
     pub(crate) fn publish_last_error(&self, message: impl Into<String>) {

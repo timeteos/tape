@@ -11,9 +11,9 @@ use gpui::{
 };
 use tape_app::{
     AppCommand, AppView, CatalogFilter, CatalogGroupSort, CatalogQuery, CatalogViewModel,
-    CommandSender, FALLBACK_TRACK_SORT, ImportProgressPhase, LibraryInfoViewModel, PlayerViewModel,
-    SearchBarViewModel, Session, SetupCommand, SetupView, StateView, StatusViewModel,
-    TagsViewModel, TapeApp, TapeMode, TrackSortAttribute, TrackSortSpec, TracklistViewModel,
+    CommandSender, FALLBACK_TRACK_SORT, LibraryInfoViewModel, PlayerViewModel, SearchBarViewModel,
+    Session, SetupCommand, SetupView, StateView, StatusViewModel, TagsViewModel, TapeApp, TapeMode,
+    TrackSortAttribute, TrackSortSpec, TracklistViewModel,
 };
 use tape_core::{TagId, TrackId};
 use tokio::sync::watch;
@@ -132,15 +132,12 @@ pub(crate) enum ImportState {
     Idle,
     /// The system file picker is open.
     PickingPath,
-    /// Scanning the selected path to build a preview.
+    /// Listing the files of the selected path, for a preview.
     Scanning { path: PathBuf },
     /// Preview of what will be imported.
-    Preview {
-        path: PathBuf,
-        audio_files: usize,
-        ignored_files: usize,
-    },
-    /// Import is running.
+    Preview { path: PathBuf, audio_files: usize },
+    /// The import runs, or has ended: the modal shows its progress, then
+    /// what came of it. Closing the modal does not stop it.
     Importing { path: PathBuf },
 }
 
@@ -330,7 +327,6 @@ impl TapeRoot {
                 let _ = this.update(cx, |this, cx| {
                     this.status_view = next_view;
                     this.local_error = None;
-                    this.sync_import_modal_from_status();
                     cx.notify();
                 });
             }
@@ -378,13 +374,6 @@ impl TapeRoot {
                     if !should_keep_scroll {
                         this.track_scroll_handle
                             .scroll_to_item(0, ScrollStrategy::Top);
-                    }
-
-                    // If an import was in progress, close the modal now that
-                    // the library has been refreshed by the controller.
-                    if matches!(this.import_state, ImportState::Importing { .. }) {
-                        this.import_state = ImportState::Idle;
-                        this.library_setup_modal = None;
                     }
 
                     cx.notify();
@@ -451,7 +440,6 @@ impl TapeRoot {
                 let _ = this.update(cx, |this, cx| {
                     this.status_view = next_view;
                     this.local_error = None;
-                    this.sync_import_modal_from_status();
                     cx.notify();
                 });
             }
@@ -499,7 +487,6 @@ impl TapeRoot {
         self.search_view = search_view;
         self.tags_view = tags_view;
         self.status_view = status_view;
-        self.sync_import_modal_from_status();
         self.library_info_view = library_info_view;
         let (app_commands, setup_commands) = command_facades(state);
         self.app_commands = app_commands;
@@ -507,19 +494,6 @@ impl TapeRoot {
         self.is_filter_panel_open = false;
         self.is_tracklist_panel_open = false;
         self.track_tag_menu = None;
-    }
-
-    fn sync_import_modal_from_status(&mut self) {
-        let import_finished = self
-            .status_view
-            .import
-            .as_ref()
-            .is_some_and(|progress| progress.phase == ImportProgressPhase::Finished);
-
-        if import_finished && matches!(self.import_state, ImportState::Importing { .. }) {
-            self.import_state = ImportState::Idle;
-            self.library_setup_modal = None;
-        }
     }
 
     pub(crate) fn dispatch(&mut self, command: AppCommand) {

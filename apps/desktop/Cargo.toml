@@ -20,6 +20,7 @@ gpui_platform.workspace = true
 smallvec = "1"
 tape-app.workspace = true
 tape-core.workspace = true
+tape-import.workspace = true
 tape-network.workspace = true
 tape-playback.workspace = true
 tokio.workspace = true

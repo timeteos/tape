@@ -1,6 +1,5 @@
 pub(crate) mod catalog;
 mod devices;
-pub(crate) mod import;
 mod playback;
 mod search;
 pub(crate) mod tags;
@@ -15,7 +14,8 @@ pub(crate) async fn handle(state: AppState, command: AppCommand) -> Result<(), A
         AppCommand::SetSearchQuery(query) => search::set_query(&state, query).await,
         AppCommand::SetCatalogQuery(query) => catalog::set_query(&state, query).await,
         AppCommand::RefreshLibrary => catalog::refresh(&state).await,
-        AppCommand::ImportPath(path) => import::import_path(&state, path).await,
+        AppCommand::ImportPath(path) => crate::imports::import(&state, path),
+        AppCommand::CancelImports => crate::imports::cancel(&state),
 
         AppCommand::PlayTrack(track_id) => playback::play_track(&state, track_id).await,
         AppCommand::TogglePlayback => playback::toggle(&state).await,

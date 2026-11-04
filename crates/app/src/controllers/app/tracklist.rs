@@ -1,7 +1,7 @@
 use tape_core::tracklist::TrackListPosition;
 
+use crate::AppError;
 use crate::modes::app::AppState;
-use crate::{AppError, StatusViewModel};
 
 pub(crate) async fn activate(
     state: &AppState,
@@ -19,9 +19,6 @@ pub(crate) async fn restart_current(state: &AppState) -> Result<(), AppError> {
 }
 
 fn not_implemented(state: &AppState, action: &str) -> Result<(), AppError> {
-    state.publish_status(StatusViewModel {
-        last_error: Some(format!("{action} is not implemented yet")),
-        ..StatusViewModel::default()
-    });
+    state.publish_last_error(format!("{action} is not implemented yet"));
     Ok(())
 }

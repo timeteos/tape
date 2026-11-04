@@ -36,7 +36,8 @@ impl TapeRoot {
                         }),
                     )),
             ),
-            TapeMode::App => (
+            // Only a device with an importer can import (ADR 0006).
+            TapeMode::App if self.status_view.can_import => (
                 "Your library is empty",
                 "Import local music to add tracks to this library.",
                 div().flex().gap_2().child(Self::header_button(
@@ -48,6 +49,11 @@ impl TapeRoot {
                         cx.notify();
                     }),
                 )),
+            ),
+            TapeMode::App => (
+                "Your library is empty",
+                "Its tracks will appear here as they arrive from other devices.",
+                div().flex(),
             ),
             _ => ("Library", "", div().flex()),
         };

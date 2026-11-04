@@ -72,6 +72,8 @@ pub fn open_android_app_shell(
                 cache_root.join("artwork"),
             )),
             audio_backend: Arc::new(MobileAudioBackendFactory),
+            // Mobile does not import (ADR 0006).
+            importer: None,
         },
     )?;
     Ok(MobileBridge::new(app))

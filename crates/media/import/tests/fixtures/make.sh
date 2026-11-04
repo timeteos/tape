@@ -14,6 +14,6 @@ ffmpeg $src $common -ac 1 -c:a libmp3lame -b:a 64k -id3v2_version 0 -write_id3v1
 ffmpeg $src $common -ac 1 -c:a aac -b:a 64k sine.m4a
 ffmpeg $src $common -ac 1 -c:a aac -b:a 64k -movflags +faststart sine-faststart.m4a
 ffmpeg $src $common -ac 1 -c:a alac sine-alac.m4a
-ffmpeg $src $common -ac 1 -c:a libvorbis -q:a 0 sine.ogg
-ffmpeg $src $common -ac 1 -c:a libopus -b:a 32k sine.opus
+ffmpeg $src $common -ac 1 -c:a libvorbis -q:a 0 -page_duration 100000 sine.ogg
+ffmpeg $src $common -ac 1 -c:a libopus -b:a 32k -page_duration 100000 sine.opus
 ffmpeg $src $common -ac 1 -ar 8000 -c:a pcm_s16le sine.wav

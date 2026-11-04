@@ -5,6 +5,7 @@ use clap::Parser;
 use tape_app::{AppError, AudioBackendFactory, TapeApp, TapeAppConfig, TapeAppServices};
 use tape_playback::{AudioBackend, RodioAudioBackend};
 
+mod importer;
 mod library_storage;
 
 #[derive(Debug, Parser)]
@@ -58,6 +59,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 files_path,
             )),
             audio_backend: Arc::new(DesktopAudioBackendFactory),
+            importer: Some(Arc::new(importer::DesktopImporter)),
         },
     )?;
     tape_ui::run(app)?;

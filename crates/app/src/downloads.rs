@@ -22,7 +22,7 @@ use tape_core::{BlobId as BlobText, TrackFilter};
 use tape_downloader::Downloader;
 use tape_network::PeerId;
 use tape_network::lan::LanNetwork;
-use tape_storage::{Origin, Status, Storage, StoredFile};
+use tape_storage::{Status, Storage, StoredFile};
 use tape_transfer::{
     DownloadState, Downloads, FileKind, InProgress, Shelf, Sources, Store, TicketDesk,
     TransferFuture, Wanted, sanitize_extension,
@@ -172,7 +172,6 @@ impl Store for AppStore {
                 blob: wanted.blob,
                 path: path.to_owned(),
                 status: Status::Downloading,
-                origin: Origin::App,
                 size: wanted.size,
             };
             self.files

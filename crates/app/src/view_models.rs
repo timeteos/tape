@@ -207,26 +207,44 @@ pub struct TagViewModel {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StatusViewModel {
     pub last_error: Option<String>,
+    /// Whether this device can import (ADR 0006): desktop can, mobile not.
+    pub can_import: bool,
+    /// The import running, or the last one.
     pub import: Option<ImportProgressViewModel>,
 }
 
+/// An import: "312 of 4,000 files". It runs in the background; nothing
+/// waits for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportProgressViewModel {
     pub path: PathBuf,
     pub phase: ImportProgressPhase,
-    pub completed: usize,
+    /// Files found that may be audio; `None` while they are looked for.
     pub total: Option<usize>,
-    pub imported_tracks: usize,
-    pub duplicate_paths: usize,
-    pub ignored_paths: usize,
-    pub failed_paths: usize,
+    /// Files dealt with so far, whatever came of them.
+    pub done: usize,
+    /// New tracks written to the library.
+    pub imported: usize,
+    /// Files whose track the library has already.
+    pub already_there: usize,
+    /// Files in a format that is not supported.
+    pub unsupported: usize,
+    /// Files that could not be read or written.
+    pub failed: usize,
+    /// Why files were not imported (the first 100): the file, the reason.
+    pub problems: Vec<(PathBuf, String)>,
+    /// Imports asked for that wait for this one to end.
+    pub waiting: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportProgressPhase {
-    Scanning,
-    Committing,
+    /// Looking for the files.
+    Listing,
+    Importing,
     Finished,
+    /// Stopped by the user; what was imported stays.
+    Cancelled,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

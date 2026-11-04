@@ -10,8 +10,12 @@
 //!   alone on the disk: a file deleted or a disk unplugged is reported, not
 //!   forgotten, and nothing is done about it by itself (no download).
 //!
-//! [`Origin`] says whose file it is: the user's (imported in place, never
-//! deleted or moved by the app) or the app's (in its own folders).
+//! Every file is in the app's own folders: downloads, the copies made at
+//! import, covers (ADR 0006).
+//!
+//! The device database also remembers the sources imported on this device
+//! ([`ImportedSource`]), so that importing a folder again skips the files
+//! already imported without opening them.
 //!
 //! The storage does what it is told; deciding what to download or delete is
 //! the app's job. The one thing it does on its own is keep `Present` and
@@ -51,40 +55,24 @@ impl Status {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Origin {
-    /// Imported from the user's folders: the app never deletes or moves it.
-    User,
-    /// In the app's folders (downloads, covers extracted at import): the
-    /// app may delete it.
-    App,
-}
-
-impl Origin {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::User => "user",
-            Self::App => "app",
-        }
-    }
-
-    fn parse(text: &str) -> Result<Self, StorageError> {
-        match text {
-            "user" => Ok(Self::User),
-            "app" => Ok(Self::App),
-            other => Err(StorageError(format!("unknown origin {other:?}"))),
-        }
-    }
-}
-
 /// A row of the table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredFile {
     pub blob: BlobId,
     pub path: PathBuf,
     pub status: Status,
-    pub origin: Origin,
     pub size: u64,
+}
+
+/// A file imported on this device: where it was, as it was then, and the
+/// blob of its copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedSource {
+    pub path: PathBuf,
+    pub size: u64,
+    /// Its modification time, in nanoseconds since 1970.
+    pub modified: i64,
+    pub blob: BlobId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,9 +99,14 @@ CREATE TABLE IF NOT EXISTS storage (
     blob_id TEXT PRIMARY KEY,
     path    TEXT NOT NULL,
     status  TEXT NOT NULL,
-    origin  TEXT NOT NULL,
     size    INTEGER NOT NULL
-)
+);
+CREATE TABLE IF NOT EXISTS imported_sources (
+    path     TEXT PRIMARY KEY,
+    size     INTEGER NOT NULL,
+    modified INTEGER NOT NULL,
+    blob_id  TEXT NOT NULL
+);
 "#;
 
 /// Rows looked up per query, below SQLite's limit on parameters.
@@ -128,7 +121,7 @@ pub struct Storage {
 impl Storage {
     /// On the device database's connection; makes the table if needed.
     pub async fn new(connection: Arc<Connection>) -> StorageResult<Self> {
-        connection.execute(SCHEMA, ()).await?;
+        connection.execute_batch(SCHEMA).await?;
         Ok(Self { connection })
     }
 
@@ -148,7 +141,7 @@ impl Storage {
         for chunk in blobs.chunks(CHUNK) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
             let sql = format!(
-                "SELECT blob_id, path, status, origin, size FROM storage \
+                "SELECT blob_id, path, status, size FROM storage \
                  WHERE blob_id IN ({placeholders})"
             );
             let ids: Vec<String> = chunk.iter().map(|blob| blob.to_text()).collect();
@@ -169,7 +162,7 @@ impl Storage {
         let mut rows = self
             .connection
             .query(
-                "SELECT blob_id, path, status, origin, size FROM storage WHERE status = ?1 \
+                "SELECT blob_id, path, status, size FROM storage WHERE status = ?1 \
                  ORDER BY blob_id",
                 [status.as_str()],
             )
@@ -190,16 +183,15 @@ impl Storage {
         let tx = self.connection.transaction().await?;
         for file in files {
             tx.execute(
-                r#"INSERT INTO storage (blob_id, path, status, origin, size)
-                   VALUES (?1, ?2, ?3, ?4, ?5)
+                r#"INSERT INTO storage (blob_id, path, status, size)
+                   VALUES (?1, ?2, ?3, ?4)
                    ON CONFLICT (blob_id) DO UPDATE SET
                        path = excluded.path, status = excluded.status,
-                       origin = excluded.origin, size = excluded.size"#,
+                       size = excluded.size"#,
                 params![
                     file.blob.to_text(),
                     path_text(&file.path)?,
                     file.status.as_str(),
-                    file.origin.as_str(),
                     size_sql(file.size)?
                 ],
             )
@@ -323,22 +315,21 @@ impl Storage {
         Ok(changed > 0)
     }
 
-    /// Record `file` if the device has no row for the blob: to start a
-    /// download, or to keep a file the app wrote itself. Returns whether it
-    /// did. A `Missing` row is not taken either: a missing file is the
-    /// user's to deal with, nothing replaces it by itself.
+    /// Record `file` if the device has no row for the blob, to start a
+    /// download. Returns whether it did. A `Missing` row is not taken
+    /// either: a missing file is the user's to deal with, no download
+    /// replaces it by itself.
     pub async fn claim(&self, file: &StoredFile) -> StorageResult<bool> {
         let changed = self
             .connection
             .execute(
-                r#"INSERT INTO storage (blob_id, path, status, origin, size)
-                   VALUES (?1, ?2, ?3, ?4, ?5)
+                r#"INSERT INTO storage (blob_id, path, status, size)
+                   VALUES (?1, ?2, ?3, ?4)
                    ON CONFLICT (blob_id) DO NOTHING"#,
                 params![
                     file.blob.to_text(),
                     path_text(&file.path)?,
                     file.status.as_str(),
-                    file.origin.as_str(),
                     size_sql(file.size)?
                 ],
             )
@@ -346,25 +337,91 @@ impl Storage {
         Ok(changed > 0)
     }
 
-    /// Bytes of the files present, the user's and the app's.
-    pub async fn present_bytes(&self) -> StorageResult<(u64, u64)> {
-        let mut rows = self
+    /// Record `file` for an import that puts its file in place: if the
+    /// device has no row for the blob, or a `Missing` one (the user
+    /// imported the file again: ADR 0005, section 3). Returns whether it
+    /// did; a `Present` or `Downloading` row stays as it is.
+    pub async fn claim_for_import(&self, file: &StoredFile) -> StorageResult<bool> {
+        let changed = self
             .connection
-            .query(
-                "SELECT origin, COALESCE(SUM(size), 0) FROM storage \
-                 WHERE status = 'present' GROUP BY origin",
-                (),
+            .execute(
+                r#"INSERT INTO storage (blob_id, path, status, size)
+                   VALUES (?1, ?2, ?3, ?4)
+                   ON CONFLICT (blob_id) DO UPDATE SET
+                       path = excluded.path, status = excluded.status,
+                       size = excluded.size
+                   WHERE storage.status = 'missing'"#,
+                params![
+                    file.blob.to_text(),
+                    path_text(&file.path)?,
+                    file.status.as_str(),
+                    size_sql(file.size)?
+                ],
             )
             .await?;
-        let (mut user, mut app) = (0, 0);
-        while let Some(row) = rows.next().await? {
-            let bytes = row.get::<i64>(1)?.max(0) as u64;
-            match Origin::parse(&row.get::<String>(0)?)? {
-                Origin::User => user = bytes,
-                Origin::App => app = bytes,
+        Ok(changed > 0)
+    }
+
+    /// What this device remembers of these sources, for those it imported.
+    pub async fn imported_sources(
+        &self,
+        paths: &[PathBuf],
+    ) -> StorageResult<HashMap<PathBuf, ImportedSource>> {
+        let mut found = HashMap::new();
+        for chunk in paths.chunks(CHUNK) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT path, size, modified, blob_id FROM imported_sources \
+                 WHERE path IN ({placeholders})"
+            );
+            let texts = chunk
+                .iter()
+                .map(|path| path_text(path).map(str::to_owned))
+                .collect::<StorageResult<Vec<String>>>()?;
+            let mut rows = self
+                .connection
+                .query(&sql, libsql::params_from_iter(texts))
+                .await?;
+            while let Some(row) = rows.next().await? {
+                let blob: String = row.get(3)?;
+                let source = ImportedSource {
+                    path: PathBuf::from(row.get::<String>(0)?),
+                    size: row.get::<i64>(1)?.max(0) as u64,
+                    modified: row.get::<i64>(2)?,
+                    blob: BlobId::parse_text(&blob)
+                        .map_err(|_| StorageError(format!("bad blob id {blob}")))?,
+                };
+                found.insert(source.path.clone(), source);
             }
         }
-        Ok((user, app))
+        Ok(found)
+    }
+
+    /// Remember these sources as imported, replacing what was remembered of
+    /// the same paths, in one transaction.
+    pub async fn record_imported_sources(&self, sources: &[ImportedSource]) -> StorageResult<()> {
+        if sources.is_empty() {
+            return Ok(());
+        }
+        let tx = self.connection.transaction().await?;
+        for source in sources {
+            tx.execute(
+                r#"INSERT INTO imported_sources (path, size, modified, blob_id)
+                   VALUES (?1, ?2, ?3, ?4)
+                   ON CONFLICT (path) DO UPDATE SET
+                       size = excluded.size, modified = excluded.modified,
+                       blob_id = excluded.blob_id"#,
+                params![
+                    path_text(&source.path)?,
+                    size_sql(source.size)?,
+                    source.modified,
+                    source.blob.to_text()
+                ],
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 }
 
@@ -383,8 +440,7 @@ fn read_row(row: &libsql::Row) -> StorageResult<StoredFile> {
         blob: BlobId::parse_text(&blob).map_err(|_| StorageError(format!("bad blob id {blob}")))?,
         path: PathBuf::from(row.get::<String>(1)?),
         status: Status::parse(&row.get::<String>(2)?)?,
-        origin: Origin::parse(&row.get::<String>(3)?)?,
-        size: row.get::<i64>(4)?.max(0) as u64,
+        size: row.get::<i64>(3)?.max(0) as u64,
     })
 }
 

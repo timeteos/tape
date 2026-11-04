@@ -154,15 +154,46 @@ impl LibraryStorageService for TempLibraryStorage {
     }
 }
 
+/// The desktop's importer: `tape-import`, counting the files it prepares.
+#[derive(Default)]
+struct TestImporter {
+    prepared: std::sync::atomic::AtomicUsize,
+}
+
+impl crate::Importer for TestImporter {
+    fn list(&self, root: &Path) -> Result<Vec<crate::Source>, crate::ImportError> {
+        tape_import::list(root)
+    }
+
+    fn prepare(
+        &self,
+        source: &crate::Source,
+        scratch: &Path,
+    ) -> Result<crate::Prepared, crate::ImportError> {
+        self.prepared
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tape_import::prepare(source, scratch)
+    }
+}
+
+fn storage_services(dir: &Path, importer: Option<Arc<TestImporter>>) -> TapeAppServices {
+    TapeAppServices {
+        library_storage: Arc::new(TempLibraryStorage {
+            root: dir.join("files"),
+        }),
+        importer: importer.map(|importer| importer as Arc<dyn crate::Importer>),
+        ..TapeAppServices::default()
+    }
+}
+
 fn open_with_storage(dir: &Path) -> TapeApp {
+    open_with_importer(dir, Arc::default())
+}
+
+fn open_with_importer(dir: &Path, importer: Arc<TestImporter>) -> TapeApp {
     TapeApp::open_with_services(
         TapeAppConfig::new("test-device", dir.join("tape.db")),
-        TapeAppServices {
-            library_storage: Arc::new(TempLibraryStorage {
-                root: dir.join("files"),
-            }),
-            ..TapeAppServices::default()
-        },
+        storage_services(dir, Some(importer)),
     )
     .unwrap()
 }
@@ -202,12 +233,56 @@ fn created_library_and_reopened_library_enter_the_app_the_same_way() {
     assert_eq!(reopened_view.views.tags.view, created.views.tags.view);
 }
 
-/// `testdata/` (not committed) next to the workspace root, if present.
-fn testdata(name: &str) -> Option<PathBuf> {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .map(|dir| dir.join("testdata").join(name))
-        .find(|path| path.exists())
+/// A folder of `files` from `tape-import`'s fixtures (one second of sine
+/// in each format, without tags: each is named after its file), in `dir`.
+fn music(dir: &Path, files: &[&str]) -> PathBuf {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../media/import/tests/fixtures");
+    let music = dir.join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    for file in files {
+        std::fs::copy(fixtures.join(file), music.join(file)).unwrap();
+    }
+    music
+}
+
+/// Two tracks.
+const SIMPLE: &[&str] = &["sine.flac", "sine.mp3"];
+/// Four tracks.
+const ALBUM: &[&str] = &["sine.flac", "sine.mp3", "sine.ogg", "sine.m4a"];
+
+/// A fresh app with a library, in the app.
+fn app_with_library(app: &TapeApp) -> AppCommandView {
+    let sessions = app.watch_session();
+    let StateView::Setup(setup) = app.view_state() else {
+        panic!("a fresh app should start in setup mode");
+    };
+    setup
+        .commands
+        .dispatch(SetupCommand::CreateLibrary {
+            name: "Music".to_owned(),
+        })
+        .unwrap();
+    wait_for(sessions, |session| session.mode == TapeMode::App);
+    app_view(app)
+}
+
+/// Import `folder` and wait for the end of the import that `done` tells
+/// apart from the previous ones.
+fn import(
+    view: &AppCommandView,
+    folder: &Path,
+    mut done: impl FnMut(&crate::ImportProgressViewModel) -> bool,
+) -> crate::ImportProgressViewModel {
+    view.commands
+        .dispatch(crate::AppCommand::ImportPath(folder.to_owned()))
+        .unwrap();
+    wait_for(view.views.status.updates.clone(), |status| {
+        status.import.as_ref().is_some_and(|import| {
+            import.phase == crate::ImportProgressPhase::Finished && done(import)
+        })
+    })
+    .import
+    .unwrap()
 }
 
 fn track_rows(catalog: &crate::CatalogViewModel) -> Vec<crate::TrackRowViewModel> {
@@ -222,37 +297,16 @@ fn track_rows(catalog: &crate::CatalogViewModel) -> Vec<crate::TrackRowViewModel
 /// only once hashed.
 #[test]
 fn a_file_that_disappears_is_missing_until_it_comes_back_unchanged() {
-    let Some(source) = testdata("simple_track") else {
-        eprintln!("skipped: testdata/simple_track is not present");
-        return;
-    };
     let dir = tempfile::tempdir().unwrap();
-    let music = dir.path().join("music");
-    std::fs::create_dir_all(&music).unwrap();
-    for entry in std::fs::read_dir(&source).unwrap() {
-        let entry = entry.unwrap();
-        if entry.path().is_file() {
-            std::fs::copy(entry.path(), music.join(entry.file_name())).unwrap();
-        }
-    }
+    let music = music(dir.path(), SIMPLE);
     let app = open_with_storage(&dir.path().join("app"));
-    let sessions = app.watch_session();
-    let StateView::Setup(setup) = app.view_state() else {
-        panic!("a fresh app should start in setup mode");
-    };
-    setup
-        .commands
-        .dispatch(SetupCommand::CreateLibrary {
-            name: "Music".to_owned(),
-        })
-        .unwrap();
-    wait_for(sessions, |session| session.mode == TapeMode::App);
-    let view = app_view(&app);
+    let view = app_with_library(&app);
+    import(&view, &music, |import| import.imported == 2);
     view.commands
-        .dispatch(crate::AppCommand::ImportPath(music))
+        .dispatch(crate::AppCommand::RefreshLibrary)
         .unwrap();
     let catalog = wait_for(view.views.catalog.updates.clone(), |catalog| {
-        !track_rows(catalog).is_empty()
+        track_rows(catalog).len() == 2
     });
     let row = track_rows(&catalog).remove(0);
     let crate::TrackAvailability::Local(path) = row.availability.clone() else {
@@ -303,36 +357,18 @@ fn a_file_that_disappears_is_missing_until_it_comes_back_unchanged() {
 /// Import, tag, re-import and reopen through the app, on the real catalog.
 #[test]
 fn imported_tracks_can_be_tagged_and_survive_a_reopen() {
-    let Some(album) = testdata("full_albums") else {
-        eprintln!("skipped: testdata/full_albums is not present");
-        return;
-    };
     let dir = tempfile::tempdir().unwrap();
+    let album = music(dir.path(), ALBUM);
     let app = open_with_storage(dir.path());
-    let sessions = app.watch_session();
-    let StateView::Setup(setup) = app.view_state() else {
-        panic!("a fresh app should start in setup mode");
-    };
-    setup
-        .commands
-        .dispatch(SetupCommand::CreateLibrary {
-            name: "Test library".to_owned(),
-        })
-        .unwrap();
-    wait_for(sessions, |session| session.mode == TapeMode::App);
-    let StateView::App(view) = app.view_state() else {
-        panic!("creating a library should enter the app");
-    };
+    let view = app_with_library(&app);
 
-    view.commands
-        .dispatch(crate::AppCommand::ImportPath(album.clone()))
-        .unwrap();
+    let done = import(&view, &album, |import| import.imported == 4);
+    assert_eq!((done.done, done.total, done.failed), (4, Some(4), 0));
     let catalog = wait_for(view.views.catalog.updates.clone(), |catalog| {
-        !track_rows(catalog).is_empty()
+        track_rows(catalog).len() == 4
     });
     let rows = track_rows(&catalog);
     let imported = rows.len();
-    assert!(imported >= 2, "the albums have several tracks");
 
     let first = rows[0].id.clone();
     view.commands
@@ -351,13 +387,11 @@ fn imported_tracks_can_be_tagged_and_survive_a_reopen() {
     assert_eq!(tags.tags[0].name, "favourite");
 
     // The same files again: nothing new.
-    view.commands
-        .dispatch(crate::AppCommand::ImportPath(album))
-        .unwrap();
+    let again = import(&view, &album, |import| import.already_there == 4);
+    assert_eq!(again.imported, 0);
     view.commands
         .dispatch(crate::AppCommand::RefreshLibrary)
         .unwrap();
-    std::thread::sleep(Duration::from_millis(500));
     assert_eq!(
         track_rows(&view.views.catalog.updates.borrow()).len(),
         imported
@@ -387,16 +421,7 @@ fn open_networked_with(
     config.device_name = name.to_owned();
     config.network_port = Some(0);
     config.discovery = discovery;
-    TapeApp::open_with_services(
-        config,
-        TapeAppServices {
-            library_storage: Arc::new(TempLibraryStorage {
-                root: dir.join("files"),
-            }),
-            ..TapeAppServices::default()
-        },
-    )
-    .unwrap()
+    TapeApp::open_with_services(config, storage_services(dir, Some(Arc::default()))).unwrap()
 }
 
 type AppCommandView = crate::CommandView<crate::AppCommand, crate::AppView>;
@@ -740,23 +765,14 @@ fn members_whose_addresses_all_changed_find_each_other_again() {
 /// them, downloads the library, and then has the very same files.
 #[test]
 fn a_joined_device_downloads_the_library_on_demand() {
-    let Some(album) = testdata("simple_track") else {
-        eprintln!("skipped: testdata/simple_track is not present");
-        return;
-    };
     let laptop_dir = tempfile::tempdir().unwrap();
+    let album = music(laptop_dir.path(), SIMPLE);
     let phone_dir = tempfile::tempdir().unwrap();
     let laptop = open_networked(laptop_dir.path(), "Laptop");
     let phone = open_networked(phone_dir.path(), "Phone");
     let (laptop_view, phone_view) = create_and_join(&laptop, &phone);
 
-    laptop_view
-        .commands
-        .dispatch(crate::AppCommand::ImportPath(album.clone()))
-        .unwrap();
-    wait_for(laptop_view.views.catalog.updates.clone(), |catalog| {
-        track_rows(catalog).len() == 2
-    });
+    import(&laptop_view, &album, |import| import.imported == 2);
     // The phone learns of them at the next sync, without their files.
     phone_view
         .commands
@@ -862,4 +878,127 @@ fn a_joined_device_downloads_the_library_on_demand() {
     std::thread::sleep(Duration::from_millis(500));
     assert!(!path.exists());
     assert!(playable(&lost).is_none());
+}
+
+/// ADR 0006, section 5: an unchanged file imported before is not read
+/// again; a changed one is.
+#[test]
+fn importing_again_reads_only_the_files_that_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let album = music(dir.path(), ALBUM);
+    let importer = Arc::new(TestImporter::default());
+    let app = open_with_importer(&dir.path().join("app"), Arc::clone(&importer));
+    let view = app_with_library(&app);
+    let prepared = || importer.prepared.load(std::sync::atomic::Ordering::Relaxed);
+
+    import(&view, &album, |import| import.imported == 4);
+    assert_eq!(prepared(), 4);
+
+    let again = import(&view, &album, |import| import.already_there == 4);
+    assert_eq!((again.imported, again.done), (0, 4));
+    assert_eq!(prepared(), 4, "unchanged files were read again");
+
+    // A file touched (its tags edited, say): read again, the same track.
+    let touched = std::fs::File::options()
+        .write(true)
+        .open(album.join("sine.ogg"))
+        .unwrap();
+    touched
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
+        .unwrap();
+    let third = import(&view, &album, |import| {
+        import.already_there == 4 && prepared() == 5
+    });
+    assert_eq!(third.imported, 0);
+}
+
+/// ADR 0006, section 4: a file whose track the library has, but which is
+/// not here (missing), is put back by importing it again.
+#[test]
+fn importing_again_puts_a_missing_file_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = music(dir.path(), SIMPLE);
+    let app = open_with_storage(&dir.path().join("app"));
+    let view = app_with_library(&app);
+    import(&view, &music, |import| import.imported == 2);
+    view.commands
+        .dispatch(crate::AppCommand::RefreshLibrary)
+        .unwrap();
+    let catalog = wait_for(view.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog).len() == 2
+    });
+    let row = track_rows(&catalog).remove(0);
+    let crate::TrackAvailability::Local(path) = row.availability.clone() else {
+        panic!("an imported track is local: {:?}", row.availability);
+    };
+    std::fs::remove_file(&path).unwrap();
+    view.commands
+        .dispatch(crate::AppCommand::RefreshLibrary)
+        .unwrap();
+    wait_for(view.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog).iter().any(|shown| {
+            shown.id == row.id && shown.availability == crate::TrackAvailability::Missing
+        })
+    });
+
+    let again = import(&view, &music, |import| import.already_there == 2);
+    assert_eq!(again.imported, 0);
+    view.commands
+        .dispatch(crate::AppCommand::RefreshLibrary)
+        .unwrap();
+    wait_for(view.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog).iter().any(|shown| {
+            shown.id == row.id && matches!(shown.availability, crate::TrackAvailability::Local(_))
+        })
+    });
+    assert!(path.exists());
+}
+
+/// Files that are not audio, whatever their name, are reported, and the
+/// others imported.
+#[test]
+fn files_that_cannot_be_imported_are_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = music(dir.path(), SIMPLE);
+    std::fs::write(music.join("fake.mp3"), b"not audio").unwrap();
+    let app = open_with_storage(&dir.path().join("app"));
+    let view = app_with_library(&app);
+
+    let done = import(&view, &music, |import| import.done == 3);
+
+    assert_eq!((done.imported, done.unsupported, done.failed), (2, 1, 0));
+    assert_eq!(done.problems.len(), 1);
+    assert!(done.problems[0].0.ends_with("fake.mp3"));
+    // Nothing left behind in the scratch folder.
+    let scratch = dir.path().join("app/files/import");
+    assert_eq!(std::fs::read_dir(scratch).unwrap().count(), 0);
+}
+
+/// ADR 0006, section 2: a device without an importer (mobile) cannot
+/// import, and says so.
+#[test]
+fn a_device_without_an_importer_cannot_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = music(dir.path(), SIMPLE);
+    let app = TapeApp::open_with_services(
+        TapeAppConfig::new("test-device", dir.path().join("app/tape.db")),
+        storage_services(&dir.path().join("app"), None),
+    )
+    .unwrap();
+    let view = app_with_library(&app);
+    assert!(!view.views.status.updates.borrow().can_import);
+
+    view.commands
+        .dispatch(crate::AppCommand::ImportPath(music))
+        .unwrap();
+
+    let status = wait_for(view.views.status.updates.clone(), |status| {
+        status.last_error.is_some()
+    });
+    assert!(
+        status
+            .last_error
+            .unwrap()
+            .contains("not available on this device")
+    );
 }

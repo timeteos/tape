@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{Context, KeyDownEvent, PathPromptOptions, div, px, svg};
 
-use tape_app::{AppCommand, SetupCommand};
+use tape_app::{AppCommand, ImportProgressPhase, SetupCommand};
 
 use crate::icons::Icon;
 use crate::root::{ImportState, LibrarySetupModal, TapeRoot};
@@ -362,18 +362,17 @@ impl TapeRoot {
                                     cx.notify();
 
                                     let scan_path = path.clone();
+                                    // The same listing as the import's.
                                     let scan_task = cx.background_spawn(async move {
-                                        scan_directory_preview(&scan_path)
+                                        tape_import::list(&scan_path)
+                                            .map_or(0, |sources| sources.len())
                                     });
 
                                     cx.spawn(async move |this, cx| {
-                                        let (audio_files, ignored_files) = scan_task.await;
+                                        let audio_files = scan_task.await;
                                         let _ = this.update(cx, |this, cx| {
-                                            this.import_state = ImportState::Preview {
-                                                path,
-                                                audio_files,
-                                                ignored_files,
-                                            };
+                                            this.import_state =
+                                                ImportState::Preview { path, audio_files };
                                             cx.notify();
                                         });
                                     })
@@ -401,13 +400,8 @@ impl TapeRoot {
                         .into_any_element(),
                 );
             }
-            ImportState::Preview {
-                path,
-                audio_files,
-                ignored_files,
-            } => {
+            ImportState::Preview { path, audio_files } => {
                 let audio_files = *audio_files;
-                let ignored_files = *ignored_files;
                 let path_display = path.display().to_string();
                 let import_path = path.clone();
 
@@ -422,22 +416,11 @@ impl TapeRoot {
                                 .text_color(t.text_secondary)
                                 .child(path_display),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(div().text_sm().child(format!(
-                                    "{} audio file{} found",
-                                    audio_files,
-                                    if audio_files == 1 { "" } else { "s" }
-                                )))
-                                .child(div().text_sm().text_color(t.text_muted).child(format!(
-                                    "{} non-audio file{} will be ignored",
-                                    ignored_files,
-                                    if ignored_files == 1 { "" } else { "s" }
-                                ))),
-                        )
+                        .child(div().text_sm().child(format!(
+                            "{} audio file{} found",
+                            audio_files,
+                            if audio_files == 1 { "" } else { "s" }
+                        )))
                         .into_any_element(),
                 );
 
@@ -460,11 +443,9 @@ impl TapeRoot {
                                     };
                                     cx.notify();
                                     let path = import_path.clone();
+                                    // The import runs in the background; the
+                                    // modal follows it until it is closed.
                                     this.dispatch(AppCommand::ImportPath(path));
-                                    // The import runs asynchronously on the app controller.
-                                    // The library subscription handler in root.rs will
-                                    // detect the Importing state and auto-close the modal
-                                    // once the library refreshes.
                                 }),
                             ))
                             .child(Self::header_button(
@@ -499,27 +480,65 @@ impl TapeRoot {
             ImportState::Importing { path } => {
                 let progress = self.status_view.import.as_ref();
                 let progress_label = progress
-                    .map(|progress| match progress.phase {
-                        tape_app::ImportProgressPhase::Scanning => match progress.total {
-                            Some(total) => {
-                                format!("Scanning {} of {} files", progress.completed, total)
-                            }
-                            None => "Scanning files".to_owned(),
-                        },
-                        tape_app::ImportProgressPhase::Committing => {
-                            format!("Writing {} tracks", progress.completed)
+                    .map(|progress| {
+                        let plural = |count: usize| if count == 1 { "" } else { "s" };
+                        let mut label = match progress.phase {
+                            ImportProgressPhase::Listing => "Looking for files".to_owned(),
+                            ImportProgressPhase::Importing => format!(
+                                "{} of {} files",
+                                progress.done,
+                                progress.total.unwrap_or(0)
+                            ),
+                            ImportProgressPhase::Finished => "Done".to_owned(),
+                            ImportProgressPhase::Cancelled => "Stopped".to_owned(),
+                        };
+                        label.push_str(&format!(
+                            ": {} track{} imported",
+                            progress.imported,
+                            plural(progress.imported)
+                        ));
+                        if progress.already_there > 0 {
+                            label.push_str(&format!(
+                                ", {} already in the library",
+                                progress.already_there
+                            ));
                         }
-                        tape_app::ImportProgressPhase::Finished => {
-                            format!("Imported {} tracks", progress.imported_tracks)
+                        if progress.unsupported > 0 {
+                            label.push_str(&format!(", {} not supported", progress.unsupported));
                         }
+                        if progress.failed > 0 {
+                            label.push_str(&format!(", {} failed", progress.failed));
+                        }
+                        label
                     })
                     .unwrap_or_else(|| "Preparing import".to_owned());
+                let running = progress.is_none_or(|progress| {
+                    matches!(
+                        progress.phase,
+                        ImportProgressPhase::Listing | ImportProgressPhase::Importing
+                    )
+                });
+                let problems: Vec<String> = progress
+                    .map(|progress| {
+                        progress
+                            .problems
+                            .iter()
+                            .map(|(path, reason)| {
+                                let name = path
+                                    .file_name()
+                                    .map(|name| name.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                                format!("{name}: {reason}")
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let progress_ratio = progress
                     .and_then(|progress| {
                         progress
                             .total
                             .filter(|total| *total > 0)
-                            .map(|total| progress.completed as f32 / total as f32)
+                            .map(|total| progress.done as f32 / total as f32)
                     })
                     .unwrap_or(0.0)
                     .clamp(0.0, 1.0);
@@ -558,56 +577,45 @@ impl TapeRoot {
                         )
                         .into_any_element(),
                 );
+                if !problems.is_empty() {
+                    children.push(
+                        div()
+                            .id("import-problems")
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .max_h(px(160.))
+                            .overflow_y_scroll()
+                            .text_xs()
+                            .text_color(t.text_muted)
+                            .children(problems.into_iter().map(|problem| div().child(problem)))
+                            .into_any_element(),
+                    );
+                }
+                children.push(if running {
+                    Self::header_button(
+                        "cancel-import",
+                        "Stop importing",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.dispatch(AppCommand::CancelImports);
+                            cx.notify();
+                        }),
+                    )
+                } else {
+                    Self::header_button(
+                        "close-import",
+                        "Close",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.close_library_setup_modal();
+                            cx.notify();
+                        }),
+                    )
+                });
             }
         }
 
         children
     }
-}
-
-/// Scans a directory recursively and counts audio vs non-audio files for
-/// preview purposes. Returns `(audio_files, ignored_files)`.
-fn scan_directory_preview(root: &std::path::Path) -> (usize, usize) {
-    let audio_extensions: &[&str] = &[
-        "aac", "aiff", "flac", "m4a", "mp3", "mp4", "ogg", "opus", "wav", "wma",
-    ];
-
-    fn is_audio_file(path: &std::path::Path, extensions: &[&str]) -> bool {
-        path.extension()
-            .and_then(|ext| ext.to_str())
-            .map(|ext| extensions.contains(&ext.to_ascii_lowercase().as_str()))
-            .unwrap_or(false)
-    }
-
-    if root.is_file() {
-        return if is_audio_file(root, audio_extensions) {
-            (1, 0)
-        } else {
-            (0, 1)
-        };
-    }
-
-    let mut audio = 0usize;
-    let mut ignored = 0usize;
-    let mut dirs = vec![root.to_path_buf()];
-
-    while let Some(dir) = dirs.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(ft) = entry.file_type() else { continue };
-            if ft.is_dir() {
-                dirs.push(entry.path());
-            } else if ft.is_file() {
-                if is_audio_file(&entry.path(), audio_extensions) {
-                    audio += 1;
-                } else {
-                    ignored += 1;
-                }
-            }
-        }
-    }
-
-    (audio, ignored)
 }

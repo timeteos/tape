@@ -1,6 +1,7 @@
 pub mod album;
 pub mod artist;
 pub mod feistel;
+pub mod import;
 pub mod ops;
 pub mod query;
 pub mod tracklist;

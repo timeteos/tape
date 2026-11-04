@@ -1,0 +1,66 @@
+//! What an importer hands the app (ADR 0006): a user's file turned into a
+//! normalized copy, its cover, and the fields of its track.
+//!
+//! The types live here so that the importer (`tape-import`) produces them
+//! without depending on the app, which owns the trait.
+
+use std::fmt;
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use crate::ops::{BlobId, NewTrack};
+
+/// A file found under the folder being imported, not opened yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    pub path: PathBuf,
+    pub size: u64,
+    pub modified: SystemTime,
+    /// An image file in the same folder (`cover.jpg`, `folder.png`...),
+    /// the cover when the file has none of its own.
+    pub folder_cover: Option<PathBuf>,
+}
+
+/// A source made ready: its copy and its cover are written, not placed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    /// The fields of `RegisterTrack`, read from the tags. `track.blob` and
+    /// `track.size` are `audio`'s.
+    pub track: NewTrack,
+    pub audio: PreparedFile,
+    pub cover: Option<PreparedFile>,
+}
+
+/// A file written by the importer, in the folder it was given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedFile {
+    /// Where it was written: the app moves it into place or deletes it.
+    pub path: PathBuf,
+    /// The BLAKE3 hash of the bytes at `path`.
+    pub blob: BlobId,
+    pub size: u64,
+    /// "flac", "mp3", "m4a", "ogg", "opus", "wav"; "jpg", "png", "gif",
+    /// "webp" for a cover.
+    pub extension: &'static str,
+}
+
+/// Why a file was not imported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportError {
+    /// Not a format the importer can make a copy of (ADR 0006, section 1).
+    Unsupported(String),
+    /// A file it should handle, but could not: unreadable, damaged, a disk
+    /// error.
+    Failed(String),
+}
+
+impl fmt::Display for ImportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unsupported(message) => write!(f, "not supported: {message}"),
+            Self::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for ImportError {}

@@ -2,6 +2,8 @@ mod commands;
 mod controllers;
 mod downloads;
 mod error;
+mod importer;
+mod imports;
 mod library_storage;
 mod managers;
 mod modes;
@@ -16,10 +18,11 @@ mod view_models;
 
 pub use commands::{AppCommand, CatalogFilter, CatalogQuery, DownloadScope, SetupCommand};
 pub use error::{AppError, AppResult};
+pub use importer::{ImportError, Importer, Prepared, PreparedFile, Source};
 pub use library_storage::{
     ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageFuture, LibraryStorageService,
 };
-pub use managers::{CreateLibraryInput, Library, LibraryImportSummary, LibraryInfo};
+pub use managers::{CreateLibraryInput, Library, LibraryInfo};
 pub use modes::app::AppView;
 pub use modes::setup::SetupView;
 pub use replication::CatalogLog;

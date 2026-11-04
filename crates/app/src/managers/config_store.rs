@@ -45,6 +45,9 @@ impl ConfigStore {
 
         let database = libsql::Builder::new_local(db_path.clone()).build().await?;
         let connection = database.connect()?;
+        // Another connection may be reading or writing (an app closing in
+        // the same process, a test): wait for it rather than fail at once.
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
         initialize_config_store(&connection).await?;
 
         if !db_existed {
