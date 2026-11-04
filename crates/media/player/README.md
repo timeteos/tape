@@ -71,13 +71,28 @@ and are skipped. Symphonia's gapless option is enabled; container and codec
 support determines whether encoder padding is removed (AAC in MP4 can keep
 padding). Rubato's FFT resampler converts each item's rate to the default
 device rate, with its filter delay removed. Mono goes to every output
-channel; other layouts keep the available channels and drop extras. There
-is no surround downmix, device hotplug recovery, or system media controls.
+channel. Mono output averages all source channels. Stereo output uses the
+source speaker layout: front left/right pass through, centre and left/right
+surrounds contribute at 0.707, and LFE is dropped. A common gain normalizes
+the downmix to avoid clipping. Larger outputs map matching speakers to the
+conventional mono/stereo/quad/5.1/6.1/7.1 order; unmatched speakers stay silent.
+CPAL provides a channel count rather than speaker positions.
+
+A terminal stream error closes the stream and pauses on the last consumed
+frame. The next Play opens the default device again. A replacement with a
+different rate or channel count rebuilds decoding and resumes at the saved
+position. If opening fails, the player logs the error and stays paused until
+another Play. Route changes and underruns that leave the stream usable do
+not trigger recovery. System media controls are not implemented.
 
 `cargo test -p tape-player --features desktop` tests the engine with the
 import fixtures, without a device. A generated ten-minute WAV checks bounded
 buffers after two minutes of playback and accurate forward and backward
-seeks. To hear a short window on the default
+seeks. Counter WAVs check sample-exact joins and seeks; resampled WAVs check
+rounded frame counts and absence of silence at joins. Synthetic channel
+frames test downmix weights. An injected stream factory tests device loss,
+failed reopening, and resuming with a different output configuration.
+To hear a short window on the default
 output, run `cargo test -p tape-player --features desktop --test desktop
 real_output -- --ignored`. Device buffering adds latency beyond the ring;
 Started means consumed by the callback, before the hardware plays it.

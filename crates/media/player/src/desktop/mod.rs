@@ -1,6 +1,7 @@
 //! Desktop output and a device-free decoding engine.
 mod decode;
 mod engine;
+mod mix;
 pub use engine::Engine;
 
 use crate::{Player, PlayerEvent, PlayerEvents, PlayerState, Window};
@@ -62,9 +63,15 @@ impl DesktopPlayer {
                 match result {
                     Ok((stream, producer, rate, channels)) => {
                         if ready.send(Ok(())).is_ok() {
-                            run(receiver, producer, rate, channels, state, events);
+                            let reopening = state.clone();
+                            run(
+                                receiver,
+                                (stream, producer, rate, channels),
+                                state,
+                                events,
+                                move || open_stream(reopening.clone()),
+                            );
                         }
-                        drop(stream);
                     }
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -102,7 +109,7 @@ impl Player for DesktopPlayer {
     }
 }
 
-type Output = (cpal::Stream, rtrb::Producer<Sample>, u32, usize);
+type Output<S = cpal::Stream> = (S, rtrb::Producer<Sample>, u32, usize);
 fn open_stream(shared: Arc<Shared>) -> Result<Output, String> {
     let device = cpal::default_host()
         .default_output_device()
@@ -142,8 +149,16 @@ fn build<T: cpal::SizedSample + cpal::FromSample<f32>>(
         move |out: &mut [T], _| {
             render(out, &mut consumer, &shared);
         },
-        move |_| {
-            errors.error.store(true, Ordering::Release);
+        move |error| {
+            // Route changes and underruns leave the stream usable.
+            if !matches!(
+                error.kind(),
+                cpal::ErrorKind::DeviceChanged
+                    | cpal::ErrorKind::Xrun
+                    | cpal::ErrorKind::RealtimeDenied
+            ) {
+                errors.error.store(true, Ordering::Release);
+            }
         },
         None,
     )
@@ -236,14 +251,15 @@ fn observe(
     consumed
 }
 
-fn run(
+fn run<S>(
     receiver: mpsc::Receiver<Command>,
-    mut producer: rtrb::Producer<Sample>,
-    rate: u32,
-    channels: usize,
+    output: Output<S>,
     shared: Arc<Shared>,
     events: PlayerEvents,
+    mut reopen: impl FnMut() -> Result<Output<S>, String>,
 ) {
+    let (stream, mut producer, mut rate, mut channels) = output;
+    let mut stream = Some(stream);
     let mut engine = Engine::new(rate, channels);
     let mut segments = VecDeque::<Segment>::new();
     let mut audible = (None, 0, false);
@@ -271,11 +287,39 @@ fn run(
             shared.playing.store(false, Ordering::Release);
         }
         if shared.error.swap(false, Ordering::AcqRel) {
+            shared.playing.store(false, Ordering::Release);
+            // Dropping the stream finishes any callback before the final
+            // consumed cursor is read. Queued, unheard audio is discarded.
+            drop(stream.take());
+            observe(
+                &mut segments,
+                &shared,
+                &events,
+                channels,
+                &mut audible,
+                event_generation,
+            );
+            engine.restore(audible);
+            segments.clear();
+            trailing.clear();
+            exhausted = false;
+            generation = shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            shared.skip_start.store(0, Ordering::Release);
+            shared.skip_end.store(0, Ordering::Release);
+            eprintln!("audio output lost; Play will reopen the default device");
             let _ = events.send(PlayerEvent::Command(crate::Command::Pause));
             state = PlayerState::Paused;
-            shared.playing.store(false, Ordering::Release);
         }
-        match receiver.try_recv() {
+        // There is no callback to monitor while disconnected. Retry only
+        // when Play arrives, and sleep on the command channel until then.
+        let command = if stream.is_some() {
+            receiver.try_recv()
+        } else {
+            receiver
+                .recv()
+                .map_err(|_| mpsc::TryRecvError::Disconnected)
+        };
+        match command {
             Ok(command) => {
                 // The callback never waits. Claim its consumption gate before
                 // checking a refill, so a boundary cannot move during application.
@@ -358,6 +402,27 @@ fn run(
                         exhausted = false;
                     }
                     Command::Play => {
+                        if stream.is_none() {
+                            match reopen() {
+                                Ok((replacement, next_producer, next_rate, next_channels)) => {
+                                    engine.reconfigure(next_rate, next_channels, audible);
+                                    audible = engine.cursor();
+                                    producer = next_producer;
+                                    stream = Some(replacement);
+                                    rate = next_rate;
+                                    channels = next_channels;
+                                    buffer.resize(256 * channels, 0.0);
+                                    shared
+                                        .position
+                                        .store(engine.position_ms(), Ordering::Release);
+                                }
+                                Err(error) => {
+                                    eprintln!("cannot reopen audio output: {error}");
+                                    shared.gate.store(0, Ordering::Release);
+                                    continue;
+                                }
+                            }
+                        }
                         if audible.0.is_some() && state != PlayerState::Playing {
                             state = PlayerState::Playing;
                         }
@@ -389,7 +454,8 @@ fn run(
             Err(mpsc::TryRecvError::Disconnected) => break,
             Err(mpsc::TryRecvError::Empty) => {}
         }
-        if !exhausted && audible.0.is_some() && producer.slots() >= buffer.len() {
+        if stream.is_some() && !exhausted && audible.0.is_some() && producer.slots() >= buffer.len()
+        {
             let count = engine.fill(&mut buffer);
             let cursor = engine.cursor();
             let mut pending = Vec::new();
@@ -454,6 +520,100 @@ mod tests {
         }
     }
     #[test]
+    fn device_loss_reopens_on_play_and_restores_the_consumed_cursor() {
+        struct TestStream(Arc<AtomicBool>);
+        impl Drop for TestStream {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let shared = Arc::new(Shared::default());
+        let closed = Arc::new(AtomicBool::new(false));
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (producer, mut consumer) = rtrb::RingBuffer::new(48_000);
+        let (sender, receiver) = mpsc::channel();
+        let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let (replacement_tx, replacement_rx) = mpsc::channel();
+        let state = shared.clone();
+        let initial = TestStream(closed.clone());
+        let opened = attempts.clone();
+        let worker = thread::spawn(move || {
+            run(
+                receiver,
+                (initial, producer, 48_000, 2),
+                state,
+                events,
+                move || {
+                    if opened.fetch_add(1, Ordering::AcqRel) == 0 {
+                        return Err("device still disconnected".into());
+                    }
+                    let (producer, consumer) = rtrb::RingBuffer::new(12_000);
+                    replacement_tx.send(consumer).unwrap();
+                    Ok((
+                        TestStream(Arc::new(AtomicBool::new(false))),
+                        producer,
+                        24_000,
+                        1,
+                    ))
+                },
+            )
+        });
+        sender
+            .send(Command::Window(Window {
+                generation: 7,
+                items: vec![item(1)],
+                current: 0,
+                if_playing: None,
+            }))
+            .unwrap();
+        sender.send(Command::Play).unwrap();
+        wait(|| consumer.slots() >= 512 && shared.playing.load(Ordering::Acquire));
+        render(&mut [0.0f32; 512], &mut consumer, &shared);
+        wait(|| {
+            received.try_recv().is_ok_and(|event| {
+                event
+                    == PlayerEvent::Started {
+                        id: 1,
+                        generation: 7,
+                    }
+            })
+        });
+        let position = shared.position.load(Ordering::Acquire);
+        shared.error.store(true, Ordering::Release);
+        wait(|| {
+            received
+                .try_recv()
+                .is_ok_and(|event| event == PlayerEvent::Command(crate::Command::Pause))
+        });
+        assert!(closed.load(Ordering::Acquire));
+        assert!(!shared.playing.load(Ordering::Acquire));
+        assert_eq!(attempts.load(Ordering::Acquire), 0);
+        assert_eq!(shared.position.load(Ordering::Acquire), position);
+        sender.send(Command::Play).unwrap();
+        wait(|| attempts.load(Ordering::Acquire) == 1);
+        assert!(!shared.playing.load(Ordering::Acquire));
+        sender.send(Command::Play).unwrap();
+        let mut replacement = replacement_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        wait(|| replacement.slots() >= 240 && shared.playing.load(Ordering::Acquire));
+        render(&mut [0.0f32; 240], &mut replacement, &shared);
+        let resumed = shared.position.load(Ordering::Acquire);
+        assert!(
+            resumed.abs_diff(position + 10) <= 1,
+            "resume must use consumption, not the decoder's queued position"
+        );
+        sender.send(Command::Pause).unwrap();
+        wait(|| !shared.playing.load(Ordering::Acquire));
+        while let Ok(event) = received.try_recv() {
+            assert!(!matches!(
+                event,
+                PlayerEvent::Started { .. } | PlayerEvent::Failed { .. }
+            ));
+        }
+        drop(sender);
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn restoring_a_queued_occurrence_reopens_its_decoder() {
         let mut engine = Engine::new(48_000, 2);
         engine.set_window(Window {
@@ -501,7 +661,11 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
         let state = shared.clone();
-        let worker = thread::spawn(move || run(receiver, producer, 48_000, 2, state, events));
+        let worker = thread::spawn(move || {
+            run(receiver, ((), producer, 48_000, 2), state, events, || {
+                Err("no test device".into())
+            })
+        });
         sender
             .send(Command::Window(Window {
                 generation: 1,

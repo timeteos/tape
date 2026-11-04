@@ -228,6 +228,22 @@ impl Engine {
     pub(super) fn cursor(&self) -> (Option<usize>, usize, bool) {
         (self.current, self.frame, self.started)
     }
+    /// Rebuilds decoding for a replacement output without repeating Started.
+    pub(super) fn reconfigure(
+        &mut self,
+        rate: u32,
+        channels: usize,
+        mut cursor: (Option<usize>, usize, bool),
+    ) {
+        cursor.1 = (cursor.1 as u128 * u128::from(rate) / u128::from(self.rate)) as usize;
+        self.rate = rate;
+        self.channels = channels;
+        for ready in &mut self.items {
+            ready.audio = None;
+            ready.frame = 0;
+        }
+        self.restore(cursor);
+    }
     pub(super) fn restore(&mut self, cursor: (Option<usize>, usize, bool)) {
         // Reposition lazily. Keeping a queued current occurrence never needs
         // a seek when its last queued frame matches the decoder's position.

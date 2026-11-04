@@ -180,7 +180,9 @@ fn failures_and_repeat() {
         generation: 1,
         items: vec![
             item(1, "missing.flac"),
-            item(2, "sine.ogg"),
+            // Opus: symphonia has no decoder for it, whatever features the
+            // workspace turns on (Vorbis may decode).
+            item(2, "sine.opus"),
             item(4, "sine.opus"),
             repeated.clone(),
             Item {
@@ -454,4 +456,141 @@ fn long_wav_streams_with_bounded_buffers_and_file_seeks() {
     assert_eq!(engine.position_ms(), 0);
     assert_eq!(engine.fill(&mut output), output.len());
     assert!((output[output.len() - 1] - 40.0 / 32768.0).abs() < 0.002);
+}
+
+fn write_wav(path: &std::path::Path, rate: u32, samples: &[i16]) {
+    use std::io::Write;
+    let mut file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+    let size = samples.len() as u32 * 2;
+    file.write_all(b"RIFF").unwrap();
+    file.write_all(&(36 + size).to_le_bytes()).unwrap();
+    file.write_all(b"WAVEfmt ").unwrap();
+    file.write_all(&16u32.to_le_bytes()).unwrap();
+    file.write_all(&1u16.to_le_bytes()).unwrap();
+    file.write_all(&1u16.to_le_bytes()).unwrap();
+    file.write_all(&rate.to_le_bytes()).unwrap();
+    file.write_all(&(rate * 2).to_le_bytes()).unwrap();
+    file.write_all(&2u16.to_le_bytes()).unwrap();
+    file.write_all(&16u16.to_le_bytes()).unwrap();
+    file.write_all(b"data").unwrap();
+    file.write_all(&size.to_le_bytes()).unwrap();
+    for sample in samples {
+        file.write_all(&sample.to_le_bytes()).unwrap();
+    }
+    file.flush().unwrap();
+}
+
+#[test]
+fn wav_joins_are_sample_exact() {
+    let directory = tempfile::tempdir().unwrap();
+    let samples: Vec<i16> = (0..23_010)
+        .map(|i| (i * 17 % 30_001 - 15_000) as i16)
+        .collect();
+    let paths = [
+        directory.path().join("a.wav"),
+        directory.path().join("b.wav"),
+    ];
+    write_wav(&paths[0], 48_000, &samples[..10_003]);
+    write_wav(&paths[1], 48_000, &samples[10_003..]);
+    let items = paths
+        .into_iter()
+        .enumerate()
+        .map(|(i, path)| Item {
+            path,
+            ..item(i as u32, "unused")
+        })
+        .collect();
+    let mut engine = Engine::new(48_000, 2);
+    engine.set_window(Window {
+        items,
+        current: 0,
+        if_playing: None,
+        generation: 1,
+    });
+    let (actual, events, boundaries) = drain(&mut engine);
+    let expected: Vec<f32> = samples
+        .iter()
+        .flat_map(|v| [f32::from(*v) / 32768.0; 2])
+        .collect();
+    assert_eq!(
+        actual, expected,
+        "join must not insert, duplicate, or drop samples"
+    );
+    assert_eq!(boundaries, [0, 10_003]);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, PlayerEvent::Failed { .. }))
+    );
+}
+
+#[test]
+fn resampled_wav_joins_have_exact_lengths_and_no_silent_gap() {
+    let directory = tempfile::tempdir().unwrap();
+    for rate in [44_100u32, 8_000] {
+        let counts = [4_411usize, 7_891];
+        let mut items = Vec::new();
+        for (i, count) in counts.into_iter().enumerate() {
+            let path = directory.path().join(format!("{rate}-{i}.wav"));
+            let samples: Vec<i16> = (0..count).map(|n| (2000 + n % 10000) as i16).collect();
+            write_wav(&path, rate, &samples);
+            items.push(Item {
+                path,
+                ..item(i as u32, "unused")
+            });
+        }
+        let mut engine = Engine::new(48_000, 2);
+        engine.set_window(Window {
+            items,
+            current: 0,
+            if_playing: None,
+            generation: 1,
+        });
+        let (samples, _, boundaries) = drain(&mut engine);
+        let expected =
+            counts.map(|count| (count as f64 * 48_000.0 / f64::from(rate)).round() as usize);
+        assert_eq!(boundaries, [0, expected[0]]);
+        assert_eq!(samples.len() / 2, expected.iter().sum::<usize>());
+        let total =
+            (counts.iter().sum::<usize>() as f64 * 48_000.0 / f64::from(rate)).round() as usize;
+        assert!((samples.len() / 2).abs_diff(total) <= 2);
+        let join = boundaries[1] * 2;
+        for window in samples[join - 256..join + 256].windows(16) {
+            assert!(
+                window.iter().any(|v| v.abs() > 0.001),
+                "resampling inserted silence at the join"
+            );
+        }
+    }
+}
+
+#[test]
+fn wav_seek_starts_at_the_requested_sample() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("seek.wav");
+    let samples: Vec<i16> = (0..96_000)
+        .map(|i| (i * 17 % 30_001 - 15_000) as i16)
+        .collect();
+    write_wav(&path, 48_000, &samples);
+    let mut engine = Engine::new(48_000, 2);
+    engine.set_window(Window {
+        items: vec![Item {
+            path,
+            ..item(1, "unused")
+        }],
+        current: 0,
+        if_playing: None,
+        generation: 1,
+    });
+    for ms in (0..2000).step_by(7).chain((0..2000).rev().step_by(9)) {
+        engine.seek(ms);
+        assert_eq!(engine.position_ms(), ms);
+        let mut output = [0.0; 2];
+        assert_eq!(engine.fill(&mut output), 2);
+        assert_eq!(
+            output,
+            [f32::from(samples[ms as usize * 48]) / 32768.0; 2],
+            "seek to {ms} ms"
+        );
+    }
 }

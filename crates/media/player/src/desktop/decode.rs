@@ -102,14 +102,20 @@ impl Audio {
     /// Seeks to a file timestamp, then discards only the packet prefix before
     /// the requested sample. No audio before that packet is decoded.
     pub fn seek(&mut self, frame: usize) -> Result<usize, String> {
-        let mut time = Time::new(
-            frame as u64 / u64::from(self.rate),
-            (frame as u64 % u64::from(self.rate)) as f64 / f64::from(self.rate),
+        // Convert with integers first. A float round-trip through seconds
+        // can otherwise move an exact PCM seek back by one sample.
+        let target = (frame as u128 * u128::from(self.time_base.denom)
+            / (u128::from(self.rate) * u128::from(self.time_base.numer)))
+        .min(u128::from(u64::MAX)) as u64;
+        let target = self
+            .duration_ts
+            .map_or(target, |duration| target.min(duration));
+        let ticks = u128::from(target) * u128::from(self.time_base.numer);
+        let denominator = u128::from(self.time_base.denom);
+        let time = Time::new(
+            (ticks / denominator) as u64,
+            (ticks % denominator) as f64 / f64::from(self.time_base.denom),
         );
-        if let Some(duration) = self.duration_ts {
-            let target = self.time_base.calc_timestamp(time).min(duration);
-            time = self.time_base.calc_time(target);
-        }
         let reached = self
             .format
             .seek(
@@ -125,10 +131,8 @@ impl Audio {
             resampler.reset();
         }
         self.skip = self.resampler.as_ref().map_or(0, |r| r.output_delay());
-        self.source_skip = self.timestamp_frames(
-            reached.required_ts.saturating_sub(reached.actual_ts),
-            self.source_rate,
-        );
+        self.source_skip =
+            self.timestamp_frames(target.saturating_sub(reached.actual_ts), self.source_rate);
         for channel in &mut self.input {
             channel.clear();
         }
@@ -136,7 +140,7 @@ impl Audio {
         self.source_frames = 0;
         self.output_frames = 0;
         self.eof = false;
-        Ok(self.timestamp_frames(reached.required_ts, self.rate))
+        Ok(self.timestamp_frames(target, self.rate))
     }
     fn timestamp_frames(&self, ts: u64, rate: u32) -> usize {
         (u128::from(ts) * u128::from(self.time_base.numer) * u128::from(rate)
@@ -175,26 +179,27 @@ impl Audio {
             if decoded.spec().rate != self.source_rate {
                 return Err("sample rate changed within track".into());
             }
-            let source_channels = decoded.spec().channels.count();
+            let layout = decoded.spec().channels;
+            let source_channels = layout.count();
             let mut buffer = SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
             buffer.copy_interleaved_ref(decoded);
+            let mut mixed = vec![0.0; self.channels];
             for frame in buffer.samples().chunks_exact(source_channels) {
                 if self.source_skip > 0 {
                     self.source_skip -= 1;
                     continue;
                 }
-                for ch in 0..self.channels {
-                    self.input[ch].push_back(if source_channels == 1 {
-                        frame[0]
-                    } else {
-                        frame.get(ch).copied().unwrap_or(0.0)
-                    });
+                super::mix::mix(frame, layout, &mut mixed);
+                for (channel, value) in self.input.iter_mut().zip(&mixed) {
+                    channel.push_back(*value);
                 }
                 self.source_frames += 1;
             }
         }
         let target = (self.source_frames as u64 * u64::from(self.rate)
-            / u64::from(self.source_rate)) as usize;
+            + u64::from(self.source_rate) / 2)
+            / u64::from(self.source_rate);
+        let target = target as usize;
         if self.eof && self.output_frames >= target {
             return Ok(());
         }
