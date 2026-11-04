@@ -21,7 +21,7 @@ yet says so in its status.
 ```markdown
 # NNNN. Title
 
-- Status: Proposed | Accepted | Superseded by NNNN
+- Status: Proposed | Accepted | Accepted, not implemented (say which part)
 - Date: YYYY-MM-DD
 
 ## Context

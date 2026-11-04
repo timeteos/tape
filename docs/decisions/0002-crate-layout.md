@@ -1,6 +1,7 @@
 # 0002. Crate layout and dependency rules
 
-- Status: Accepted
+- Status: Accepted; not fully implemented (the target crates below, and
+  `net/downloader`, do not exist yet)
 - Date: 2026-10-31
 
 ## Context
@@ -46,7 +47,7 @@ crates/
     import/             tape-import        scanning + metadata extraction
     playback/           tape-playback      audio engine
   net/
-    network/            tape-network       transport traits + simulated network
+    network/            tape-network       the Network trait, the simulated and the real network (0004)
     replication/        tape-replication   operation-log sync protocol
     transfer/           tape-transfer      downloading files from other devices (0005)
     downloader/         tape-downloader    the platform's downloader, compiled per platform (0005)
@@ -54,12 +55,14 @@ crates/
 
 Target crates not created yet: `data/libraries` (the registry of the
 libraries on this device, today in `tape-app`'s config store),
-`data/storage`
-(blob id to file, shared by all libraries of a device, see
-[0003](0003-device-storage.md)), and `testkit` if simulation helpers end up
-shared by several crates. They are built on `tape-network`; nothing is
-ported from the previous networking code, which was deleted. Device keys,
-trust and pairing live in `tape-network` itself, and there is no discovery
+`data/storage` (blob id to file, shared by all libraries of a device, see
+[0003](0003-device-storage.md)), `net/downloader` (see
+[0005](0005-downloads.md)), and `testkit` if simulation helpers end up
+shared by several crates.
+
+The network crates were rebuilt on `tape-network`; nothing was ported
+from the previous networking code, which was deleted. Device keys, trust,
+pairing and finding members again (mDNS) live in `tape-network` itself
 ([0004](0004-network-and-pairing.md)).
 
 ### Dependency graph (target)
@@ -85,12 +88,12 @@ flowchart TD
     app --> import
     app --> playback
     app --> transfer
+    app --> downloader
     app --> replication
     app --> catalog
     app --> storage
     import --> storage
     playback --> storage
-    transfer --> storage
     transfer --> network
     transfer --> downloader
     replication --> network
@@ -103,11 +106,16 @@ Every crate may depend on `tape-core`; it is omitted from the graph.
 1. **The catalog has no network dependency.** It is purely local.
 2. **Protocol crates do not depend on storage crates.** `tape-replication`
    defines an `OpLog` trait; `tape-app` provides the adapter from
-   `tape-catalog` to it. This is what allows testing the protocol with an
-   in-memory log.
+   `tape-catalog` to it. `tape-transfer` likewise defines what it needs of
+   the storage and the catalog as traits. This is what allows testing the
+   protocols with in-memory fakes.
 3. **All peer communication goes through `tape-network`.** No protocol crate
    opens sockets itself. The network trait has a real implementation and a
-   simulated one used by tests.
+   simulated one used by tests. The one exception is the file downloads
+   themselves: `tape-downloader` hands a URL to the platform's HTTP client
+   (the system's on mobile, ours on desktop), because a system downloader
+   can only be given a URL; the ticket that URL carries is obtained through
+   `tape-network` ([0005](0005-downloads.md)).
 4. **Each protocol crate owns its message types**, versioned by a protocol
    identifier (e.g. `tape.replication/1`), so an old build fails cleanly
    instead of misreading messages.

@@ -36,7 +36,7 @@ Decided with the user:
 - **Progress is optional**: a mobile system may show it in its own live
   notification; then the Rust side reports nothing more than files done.
 - **No protection against a device impersonating a peer** on the local
-  network (section 5): not worth it for this app, for now.
+  network (section 6): not worth it for this app, for now.
 - **Files belong to the device, not to a library**: one table, `storage`,
   in the device database, says for each blob where its file is and in
   what state. A file that disappeared is marked `missing`, not forgotten,
@@ -48,8 +48,8 @@ Decided with the user:
 
 ```text
 crates/net/downloader/   tape-downloader   the Downloader trait, one implementation per platform
-crates/net/transfer/     tape-transfer     the common part: tickets, peers in turn, checking, the batch's state
-crates/net/network/      tape-network      the server's routes: tickets, and files by ticket
+crates/net/transfer/     tape-transfer     the common part: tickets (both sides), peers in turn, checking, the batch's state
+crates/net/network/      tape-network      the transport: routes /t/<token>/<blob> to tape-transfer
 crates/data/storage/     tape-storage      the storage table, in the device database
 crates/data/catalog/     tape-catalog      which blobs a track, an album, a tag, the library need
 crates/app/src/downloads.rs                wiring, and the commands Download / CancelDownloads
@@ -57,7 +57,11 @@ crates/app/src/downloads.rs                wiring, and the commands Download / C
 
 The catalog says what a library needs, the storage what the device has,
 `tape-transfer` gets the difference, and only `tape-downloader` differs
-per platform.
+per platform. `tape-transfer` owns the ticket protocol like
+`tape-replication` owns its own: its messages travel through the `Network`
+trait, and the network only hands the `/t/` requests to it. It reaches
+the catalog and the storage through traits the app implements
+([0002](0002-crate-layout.md), rule 2).
 
 ### 2. The downloader: one folder, one trait, compiled per platform
 
@@ -73,14 +77,16 @@ crates/net/downloader/          tape-downloader
 it is compiled for; the app only holds an `Arc<dyn Downloader>`. The trait
 exists for that and for tests (a fake downloader). The Kotlin worker and
 the Swift session delegate live in the mobile apps; the crate holds their
-Rust side. Until they exist, the desktop implementation compiles on mobile
-too (it works while the app is in the foreground).
+Rust side. Until they exist, `platform()` returns the desktop
+implementation on mobile too (it works while the app is in the
+foreground): the `cfg` above is the target, not the first step.
 
 ```rust
 pub struct Job {
     pub id: BlobId,
     pub url: String,           // a ticket URL (section 5)
-    pub destination: PathBuf,  // the final path of the file
+    pub destination: PathBuf,  // the final path of the file, in the app's folders
+    pub size: u64,             // a downloader that can stops beyond it
 }
 
 pub enum Event {
@@ -107,7 +113,8 @@ pub trait Downloader: Send + Sync {
 ```
 
 A downloader carries bytes and nothing else: it does not check files, pick
-peers or retry. A failed job deletes what it wrote.
+peers or retry. A failed job deletes what it wrote. The desktop one runs 3
+jobs at a time.
 
 ### 3. The device storage: the `storage` table
 
@@ -166,29 +173,41 @@ blobs a track, an album or a tag needs.
 In `tape-transfer`, the same on every platform, around the `Downloader`:
 
 1. **Asked** for an album, a tag, the library: the catalog lists the
-   blobs, the storage keeps those not `present`.
-2. **Tickets**: the first member is asked, over the authenticated
-   connection, for a ticket for all of them (section 5). It answers which
-   it has, with their extension.
-3. **Submit**: a job per file it has, written directly to its final path
-   (`<storage>/<kind>/<hash>.<ext>`), each recorded `downloading`.
+   blobs, with their kind (audio, cover) and size; the storage keeps those
+   neither `present` nor already `downloading` (one job per blob on the
+   device, whoever asked).
+2. **Tickets**: the first member of the open library is asked, over the
+   authenticated connection, for a ticket for all of them (section 5). It
+   answers which it has, with their extension.
+3. **Submit**: each file the member has is recorded `downloading` first,
+   then handed over as a job, written directly to its final path
+   (`<storage>/<kind>/<hash>.<ext>`).
 4. **Finished**: the file's size and BLAKE3 hash are checked; it becomes
    `present` (thumbnails for a cover). A file that does not match is
    deleted and counts as failed.
-5. **Failed**, or files the first member did not have: the same with the
-   next member, then the next; when none is left, the file is failed and
-   its row removed (or put back to `missing` if it was).
-6. **At start**: the events missed while the app was away are taken in;
-   then `downloading` rows the downloader no longer runs (`active()`) are
-   leftovers: their file is deleted, their row removed.
+5. **Failed** (unreachable, ticket expired or refused, wrong file), or
+   files the member did not have: the next member is asked, once each;
+   when none is left, the file is failed and its row removed. Nothing is
+   retried on its own after that: the user asks again.
+6. **At start**, and whenever the downloader's events were missed: every
+   `downloading` row the downloader no longer runs (`active()`) is settled
+   by its file: there and matching its size and hash, it becomes
+   `present`; otherwise the file is deleted and the row removed. Events
+   only make this quicker: the file itself is the truth, so a crash
+   between an event and its row, or a job ending between `active()` and
+   the check, loses nothing.
 
 Writing directly to the final path needs no rename: the row's status, not
-the file's name, says whether it can be read.
+the file's name, says whether it can be read. The extension a peer sends
+is used only if it is short, lowercase letters and digits; otherwise the
+file has none.
 
 The batch's state (`DownloadState`: files downloading, done, failed, the
 latest failures, and bytes when the platform reports them) is a `watch`,
-shown in the UI as today. `cancel` cancels the jobs and removes their
-rows.
+shown in the UI as today. It is not persisted: after a restart, what is
+still `downloading` is shown, and what failed while the app was away is
+simply not downloaded. `cancel` cancels every job still running and
+removes their rows.
 
 ### 5. The protocol: tickets
 
@@ -197,18 +216,22 @@ download, desktop included, goes through a ticket: one way to download,
 and what the desktop tests is what mobile uses.
 
 - **`POST /p/tape.tickets/1`**, on the sync connection (mutual TLS, a
-  trusted member): a list of blobs. The answer: a token (256 random bits),
-  and for each blob the device has, its extension. A ticket lives a few
-  hours, in memory only; removing the member who asked revokes it.
-- **`GET /t/<token>/<blob>`**: the file, if the ticket covers it. On the
+  trusted member): a library id and a list of blobs. The answer: a token
+  (256 random bits), and for each blob the device has *and that library
+  uses*, its extension: a member of one library gets nothing of another
+  library's files, although the files are stored per device. A ticket
+  lives 6 hours, in memory only (a restart of the server voids it).
+- **`GET /t/<token>/<blob>`**: the file, if the ticket covers it, its
+  requester is still trusted, and the file is still `present`: checked at
+  every request, not only when the ticket was made. On the
   same port, over TLS, **without a client certificate**: the token is the
   authorization. The server therefore accepts connections without a client
   certificate, and refuses them anything but this route; the sync routes
   still require a trusted certificate. It speaks HTTP/1.1 and HTTP/2, which
   platform downloaders use.
 - The URL holds the peer's address at the time of the ticket. If it
-  changes, the job fails and is retried (step 5 of section 4) with a fresh ticket from
-  the address discovery found.
+  changes, or the ticket expires before a mobile system runs the job, the
+  job fails and the next member is asked (step 5 of section 4).
 
 ### 6. Not protected: a device impersonating a peer
 
@@ -271,8 +294,11 @@ challenge.
 - A download is in progress if and only if its row says `downloading`; a
   file is played or sent only if its row says `present`, which it says
   only once checked.
-- The app never deletes a `user` file, and deletes an `app` file only
-  after rebuilding its `reference` count and finding 0.
+- The app never deletes a `user` file. It deletes an `app` file in three
+  cases only: a download that did not end `present`; a file no library
+  uses any more (its `reference`, rebuilt just before, is 0; if a library
+  cannot be read, nothing is deleted); and freeing space, when the user
+  asks for it (the tracks stay).
 - One server, one port; connections without a client certificate reach
   only `/t/`.
 - Tests: the common part against a fake downloader (jobs that finish,

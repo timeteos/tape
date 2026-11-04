@@ -18,8 +18,8 @@ where it is.
 
 ## Decision
 
-Each device has one device database (today `config.db`) next to its library
-databases. It starts with two tables:
+Each device has one device database, `device.db` (named `config.db` until
+the storage is implemented), next to its library databases. It starts with two tables:
 
 - **`libraries`**: one row per library on this device (id, name, where its
   database is).
@@ -63,10 +63,13 @@ per platform ([0002](0002-crate-layout.md), rule 6). There are two reasons:
      let an app write anywhere: it writes in its own private folders, and it
      reaches the user's music through the Storage Access Framework or
      MediaStore, which give `content://` URIs, not paths. The storage
-     therefore hands out an opaque location, not a `PathBuf`.
+     therefore records and hands out an opaque location (`storage.path`
+     may be a URI), not a `PathBuf`. Files the app writes itself
+     (downloads, covers) are always in its own folders, which are real
+     paths on every platform.
    - *Network:* on desktop the app can download for as long as it runs.
      Mobile systems suspend apps in the background and their sockets with
-     them, so a long download (a whole album, a library database) must be
+     them, so a long download (a whole album, a whole library) must be
      handed to the platform's own background download service
      (WorkManager on Android, background `URLSession` on iOS); see
      [0005](0005-downloads.md). Replication stays
@@ -93,6 +96,10 @@ per platform ([0002](0002-crate-layout.md), rule 6). There are two reasons:
   (the `storage` table and the platform-specific file access). The catalog
   depends on neither; `tape-app` wires them together.
 - Removing a library from a device removes its references; the app then
-  asks the storage to delete the files no other library uses.
-- Track availability (here / on a peer / missing) is a query on the storage,
-  not a column of the library.
+  asks the storage to delete the files no other library uses and that are
+  its own (`origin = app`). A user's file is never deleted.
+- Whether a track's file is here, not here, or missing (was here, has
+  disappeared) is a query on the storage, not a column of the library.
+  Whether a peer has it is only known by asking ([0005](0005-downloads.md)).
+- Storage operations that touch the disk can fail (a file deleted behind
+  the app's back, a disk unplugged): the app is not alone on the disk.

@@ -1,12 +1,14 @@
 # 0004: Network and pairing
 
-Status: accepted, implemented (background downloads and address exchange
-between peers are not yet; discovery on mobile needs its platform part)
+Status: accepted, implemented except: section 4 (files, tickets: see
+[0005](0005-downloads.md), not implemented), the exchange of addresses
+between peers, and the platform part of discovery on mobile.
 
 ## Context
 
-The replication protocol is done and talks to peers through the `Network`
-trait of `tape-network`, which today only has a simulated implementation.
+The replication protocol talks to peers through the `Network` trait of
+`tape-network`, which, when this was decided, only had a simulated
+implementation.
 To sync two real devices we need:
 
 - a real transport, where every request comes from a device the user paired;
@@ -15,8 +17,8 @@ To sync two real devices we need:
 - later, transfers of audio files, which on mobile must survive the app
   being suspended ([0003](0003-device-storage.md)).
 
-ADR [0002](0002-crate-layout.md) planned separate `identity`, `discovery` and
-`network` crates. This ADR revisits that.
+Separate `identity`, `discovery` and `network` crates were planned at
+first; this ADR puts them in one crate (section 1).
 
 ## Decision
 
@@ -44,7 +46,7 @@ Modules of `tape-network`:
 | `lib.rs` | `Network` trait, `PeerId`, `Protocol`, errors | no |
 | `sim` | simulated network | no |
 | `identity` | this device's key pair and certificate | no |
-| `lan` | `LanNetwork`: TLS over TCP, HTTP/2, implements `Network`; the `Peers` trait (trusted keys and addresses, implemented by the app) | no |
+| `lan` | `LanNetwork`: TLS over TCP, HTTP/2 (and HTTP/1.1 for ticket downloads, 0005), implements `Network`; the `Peers` trait (trusted keys and addresses, implemented by the app) | no |
 | `tls` | TLS configuration and certificate checks (private) | no |
 | `pairing_code` | encoding of the pairing code (IP + token), pure functions | no |
 | `pairing` | the pairing ceremony over the transport; the local addresses to put in a code | no |
@@ -75,7 +77,7 @@ impl LanNetwork {
     /// "Add a device": the code to show (`invitation.code.to_display()`),
     /// and the devices that proved it (`invitation.requests`), which the app
     /// adds to the library before accepting them.
-    pub fn invite(&self, library: InvitedLibrary, address: Ipv4Addr)
+    pub fn invite(&self, library: InvitedLibrary, inviter_name: &str, address: Ipv4Addr)
         -> Result<Invitation, PairingError>;
     /// "Join a library" on the new device, with the code typed by the user.
     pub async fn join(&self, code: &str, device_name: &str) -> Result<Joined, PairingError>;
@@ -98,8 +100,8 @@ needed). Protocols keep being tested over the simulation.
 **Identity.** Each device generates an ECDSA P-256 key pair once and keeps
 it in its config store, next to its device id, with the same rule: redrawn
 when the data directory turns up on another machine. P-256 rather than
-Ed25519 because platform HTTP stacks must verify it (see 4), and iOS's
-does not handle Ed25519 certificates well. The device id of the operations
+Ed25519 because platform HTTP stacks must complete a TLS handshake with
+it (see 4), and iOS's does not handle Ed25519 certificates well. The device id of the operations
 becomes derived from the public key (its first 8 bytes of hash), so a device
 has one identity instead of two that must change together.
 
@@ -351,8 +353,8 @@ permissions.
 
 ## Consequences
 
-- Replaces the `identity` and `discovery` crates planned in 0002; discovery
-  is a module of `tape-network`, used only to find members again.
+- No `identity` or `discovery` crate: both are modules of `tape-network`;
+  discovery is used only to find members again.
 - Adds `AddDevice`, `RenameDevice`, `RemoveDevice` and `SetDiscoverySecret`
   to `docs/operations.md`.
 - `PeerId` changes type; the simulation derives keys from node names.

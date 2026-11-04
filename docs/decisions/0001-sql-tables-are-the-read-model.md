@@ -1,6 +1,8 @@
 # 0001. SQL tables are the read model, the operation log is the replicated truth
 
-- Status: Accepted
+- Status: Accepted; consequence 4 not fully implemented (where files are
+  is still recorded in each library's `blob_cache`, until
+  [0003](0003-device-storage.md))
 - Date: 2026-10-31
 
 ## Context
@@ -71,7 +73,7 @@ SQL:
 | Listen count, listening time | Counter | `+=` is correct: operation ids guarantee each operation is applied exactly once. |
 | Deleting a tag vs. a concurrent use of it (tagging a track with it, renaming it, untagging, deleting it again) | Delete wins: a deleted tag stays deleted | Keep a tombstone for the deleted tag id. Operations that target it stay in the log but change no table, and never fail. |
 | Deleting a track vs. a concurrent use of it (edit, tag, listen) | Delete wins | Same as tags: a tombstone, and later operations on that track id change nothing. Importing the file again creates a *new* track: no tags, no listens (iTunes does the same). |
-| Two tags with the same name (created or renamed concurrently) | Both are kept; the one with the higher version is shown as "jazz - 1" | The displayed name is computed from the set of live tags, so it does not depend on which creation arrived first. No operation is emitted to rename it. |
+| Two tags with the same name (created or renamed concurrently) | Both are kept; the one with the higher version is shown as "jazz - 1" (a third "jazz - 2", and so on; see [`docs/operations.md`](../operations.md)) | The displayed name is computed from the set of live tags, so it does not depend on which creation arrived first. No operation is emitted to rename it. |
 | The same audio file imported on two devices | Two tracks | Each import creates its own track; both point to the same blob, which a device stores once ([0003](0003-device-storage.md)). The user deletes the duplicate. |
 
 **Ids.** A track or a tag is identified by the id of the operation that
@@ -144,9 +146,11 @@ Consequences:
 - whether a track is playable here, downloadable from a peer, or missing is
   computed by asking the storage, never stored in the library tables;
 - the only columns that may differ between devices are local preferences
-  (`tags.last_used`, `tags.sort_by`) and bookkeeping timestamps
-  (`created_at_ms`, `updated_at_ms`). They are excluded from convergence
-  checks. Any new one is added to this list.
+  (`tags.last_used`, `tags.sort_by`), bookkeeping timestamps
+  (`created_at_ms`, `updated_at_ms`) and the local ids of albums and
+  artists (two devices compare albums and artists by their fields, not by
+  id). They are excluded from convergence checks. Any new one is added to
+  this list.
 
 ### 5. Bootstrapping a device copies a consistent snapshot
 
