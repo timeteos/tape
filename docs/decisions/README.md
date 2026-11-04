@@ -16,7 +16,7 @@ yet says so in its status.
 | [0004](0004-network-and-pairing.md) | Network and pairing | Accepted |
 | [0005](0005-downloads.md) | Downloading files from other devices | Accepted, not implemented |
 | [0006](0006-importing-files.md) | Importing files: normalized copies, an optional service | Accepted, implemented on desktop |
-| [0007](0007-playback.md) | Playback: a queue, and a player per platform given a window of it | Proposed |
+| [0007](0007-playback.md) | Playback: a tracklist, and a player per platform given a window of it | Accepted, not implemented (players, app) |
 
 ## Template
 

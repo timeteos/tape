@@ -1,0 +1,13 @@
+[package]
+name = "tape-player"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+tape-core.workspace = true
+tape-tracklist.workspace = true
+tokio = { workspace = true, features = ["sync", "rt", "time", "macros"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "test-util"] }

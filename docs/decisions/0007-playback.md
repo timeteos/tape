@@ -1,6 +1,8 @@
 # 0007. Playback
 
-- Status: Proposed
+- Status: Accepted; the tracklist and the common part (`tape-tracklist`,
+  `tape-player` with a simulated player) are written, the platforms'
+  players and the app's use of them are not
 - Date: 2026-11-04
 
 ## Context
@@ -108,10 +110,12 @@ the window is built: the track is forgotten and reported (section 4).
 
 ### 3. The window: what the player is given
 
-The player is never given the whole queue: a shuffled library would be
+The player is never given the whole tracklist: a shuffled library would be
 100,000 items, and native players handle a few. It is given a **window**:
-the previous track, the current one, and the next ones (2 by default).
-Each item says everything the player needs, without asking back:
+the previous track, the current one, and the next 2 (`upcoming(2)`; under
+`Repeat::One`, the current track twice more, so the player loops it with
+no special support). Each item says everything the player needs, without
+asking back:
 
 ```rust
 pub struct Item {
@@ -125,21 +129,17 @@ pub struct Item {
 }
 
 pub trait Player: Send {
-    /// What to play: `items`, of which `items[current]` plays now (from
-    /// `start_ms`). Items the player already has are kept as they are
-    /// (decoder ready, buffers filled): the window is set again after every
-    /// change of the queue and every track started, usually only adding
-    /// one item at the end.
-    fn set_window(&mut self, items: Vec<Item>, current: usize, start_ms: u64);
-
+    /// What to play: `items`, of which `items[current]` plays now. If it is
+    /// the track playing now, it goes on where it is; otherwise it starts
+    /// from its beginning. Items the player already has stay ready (decoder
+    /// set up, buffers filled). Does not change playing or paused.
+    /// `window` numbers the window, growing with every call.
+    fn set_window(&mut self, items: Vec<Item>, current: usize, window: u64);
     fn play(&mut self);
     fn pause(&mut self);
     fn seek(&mut self, position_ms: u64);
-    /// Moves within the window, as the system's media controls do.
-    fn next(&mut self);
-    fn previous(&mut self);
+    /// Stops and forgets the window.
     fn stop(&mut self);
-
     fn position_ms(&self) -> u64;
 }
 ```
@@ -151,28 +151,37 @@ channel given when it is made (as for the downloader):
 
 ```rust
 pub enum PlayerEvent {
-    /// `track` started playing (on its own, by `next`, or by the system's
-    /// controls).
-    Started { track: TrackId },
+    /// `track` started playing; `window` is the number of the window it
+    /// belongs to (the latest the player was given when it started).
+    Started { track: TrackId, window: u64 },
     /// The player plays, is paused, or stopped (the window ran out).
     State(PlayerState),
     /// `track` could not be played: the player goes on with the next.
-    Failed { track: TrackId, reason: String },
+    Failed { track: TrackId, reason: String, window: u64 },
     /// A command from the system: the lock screen, media keys, a headset.
-    /// `Playback` treats it as the app's own command.
+    /// `Playback` treats it as the app's own.
     Command(Command),
 }
 ```
 
-On `Started`, `Playback` moves the queue to that track and sets the window
-again (one more item at its end). If the app was suspended and several
-tracks played meanwhile, the events are waiting for it: it catches up.
+On a `Started` of the latest window, `Playback` moves the tracklist to
+that track (the next one, the previous one, or further when several
+played while the app was suspended: the events wait for it) and sets the
+window again, one item further. A `Started` of an older window was caused
+by a window since replaced (`Next` pressed repeatedly): it moves nothing.
+Numbering windows needs no state to keep in step with the player; waiting
+for the events one's own commands should cause did, and got it wrong after
+a stop.
 
-Skipping fast (`Next` pressed repeatedly) only moves within the window,
-whose items are ready: each press is instant, and each press cancels what
-the previous one started. The player prepares the items ahead (opens the
-file, sets up the decoder, decodes the first hundreds of milliseconds),
-from the local disk only.
+Skipping fast only moves within the window, whose items are ready: each
+press is instant, and each press replaces what the previous one started.
+The player prepares the items ahead (opens the file, sets up the decoder,
+decodes the first hundreds of milliseconds), from the local disk only.
+
+Only the track the tracklist ends up on counts as played (`Started` sent
+to the app, for listens): tracks skipped through did not play. A click on
+the track playing (in a list, or in the tracklist) starts it over; `Next`
+and `Previous` do not.
 
 ### 4. What the app gives `Playback`
 
@@ -180,7 +189,7 @@ from the local disk only.
 pub trait Tracks: Send + Sync {
     /// The item of `track`, if its file is here and present; `None`
     /// otherwise, and the track is skipped.
-    fn item<'a>(&'a self, track: &'a TrackId) -> BoxFuture<'a, Option<Item>>;
+    fn item<'a>(&'a self, track: TrackId) -> Pin<Box<dyn Future<Output = Option<Item>> + Send + 'a>>;
 }
 ```
 

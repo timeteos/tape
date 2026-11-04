@@ -7541,6 +7541,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tape-player"
+version = "0.1.0"
+dependencies = [
+ "tape-core",
+ "tape-tracklist",
+ "tokio",
+]
+
+[[package]]
 name = "tape-replication"
 version = "0.1.0"
 dependencies = [

@@ -48,6 +48,7 @@ crates/
     import/             tape-import        normalized copies of audio files, desktop only (0006)
     playback/           tape-playback      audio engine (replaced by tape-player, 0007)
     tracklist/          tape-tracklist     what plays, what played, what comes next (0007)
+    player/             tape-player        the tracklist driving the platform's player (0007)
   net/
     network/            tape-network       the Network trait, the simulated and the real network (0004)
     replication/        tape-replication   operation-log sync protocol
