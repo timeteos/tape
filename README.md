@@ -180,7 +180,7 @@ La communication entre appareils, réécrite pour être testable sans réseau r�
 - `tape-network` définit le trait de transport et un réseau simulé (partitions, messages perdus ou dupliqués) ;
 - `tape-replication` implémente l'échange du journal d'opérations (`tape.replication/2`), testé par simulation.
 
-Avec la feature `lan`, `tape-network` fournit aussi le vrai réseau : TLS 1.3 sur TCP entre appareils appairés, et le pairing par un code de 8 caractères qui contient l'adresse de l'appareil et un jeton ([ADR 0004](docs/decisions/0004-network-and-pairing.md)). L'app synchronise la bibliothèque ouverte avec ses autres appareils (au démarrage, toutes les 30 s et après chaque modification) ; sur desktop, « Rejoindre une bibliothèque » à l'accueil et « Ajouter un appareil » dans les infos de la bibliothèque. Les fichiers audio se téléchargent à la demande depuis les autres appareils (un morceau, un album, un tag ou toute la bibliothèque), avec reprise et vérification de l'empreinte ([ADR 0005](docs/decisions/0005-downloads.md)) ; sur desktop, « Download all files » dans les infos de la bibliothèque.
+Avec la feature `lan`, `tape-network` fournit aussi le vrai réseau : TLS 1.3 sur TCP entre appareils appairés, et le pairing par un code de 8 caractères qui contient l'adresse de l'appareil et un jeton ([ADR 0004](docs/decisions/0004-network-and-pairing.md)). L'app synchronise la bibliothèque ouverte avec ses autres appareils (au démarrage, toutes les 30 s et après chaque modification) ; sur desktop, « Rejoindre une bibliothèque » à l'accueil et « Ajouter un appareil » dans les infos de la bibliothèque. Les fichiers audio se téléchargent à la demande depuis les autres appareils (un morceau, un album, un tag ou toute la bibliothèque), avec vérification de l'empreinte ([ADR 0005](docs/decisions/0005-downloads.md)) ; sur desktop, « Download all files » dans les infos de la bibliothèque.
 
 
 ## TODO
@@ -189,7 +189,9 @@ Avec la feature `lan`, `tape-network` fournit aussi le vrai réseau : TLS 1.3 su
 - Enrichir la référence de vue envoyée à `tape-app` quand les vrais filtres tags arriveront, pour que la dérivation de tracklist reste correcte même avec chargement partiel.
 - Déclencher la synchronisation par un mécanisme de réveil entre appareils (`notify/wakeup + pull`) au-dessus de `tape-replication`, plutôt que par polling.
 - Ajouter une vraie file de transferts de blobs : priorités, reprise après interruption, limite de bande passante, état détaillé par téléchargement.
-- Écrire les lecteurs Android et iOS ([ADR 0007](docs/decisions/0007-playback.md)).
+- Écrire le lecteur iOS ; celui d'Android est fait ([ADR 0007](docs/decisions/0007-playback.md)).
+- Pouvoir vraiment supprimer des morceaux du téléphone : `tape-storage` sait oublier un fichier, mais l'app n'a ni l'opération (vérifier qu'aucune bibliothèque ne l'utilise, le retirer de la file de lecture, supprimer le fichier) ni le bouton. Décider d'abord comment noter « garder sur ce téléphone », sinon « tout télécharger » ramène ce qu'on a supprimé ([ADR 0003](docs/decisions/0003-device-storage.md)).
+- Passer à Turso (low).
 - Implémenter l'interaction tags dans `tape-app` et la UI desktop : liste des tags, sélection de filtres, création/renommage, ajout/retrait sur piste, puis intégration à la dérivation de tracklist.
 - Évaluer explicitement les crates externes suivantes pour les prochaines phases :
   - surveillance filesystem : `notify`
@@ -205,8 +207,10 @@ Avec la feature `lan`, `tape-network` fournit aussi le vrai réseau : TLS 1.3 su
 - themes
 
 ## TODO mobile
-- travailler sur le controle dans la barre de notification + la rendre clickable
-- édition des tags
+
+- Construire une vraie UI : l'actuelle sert surtout à tester.
+- Édition des tags.
+- Communiquer entre Rust et JS par JSI plutôt que par sérialisation JSON (low).
 
 ## TODO
 
