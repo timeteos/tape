@@ -237,8 +237,9 @@ pub trait Tracks: Send + Sync {
 
 The app implements it with the catalog (title, artist, cover) and the
 device storage (`Storage::locate`: present and there). It also listens to
-`Playback`'s events to record listens as today: a listen when a track
-starts, listening time as it plays.
+`Playback`'s events and state to record listens; what counts as a listen
+is specified with the operations that record it
+([operations](../operations.md), `RecordListen`).
 
 ### 5. The players
 
