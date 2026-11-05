@@ -82,7 +82,7 @@
 |----------|-------|----------|---------|
 | `LIBRARY_TRACK_PUBLISH_LEN` | 128 | `tape-app/controllers/state.rs` | Minimum rows published per view update |
 | `LIBRARY_TRACK_BUFFER_LEN` | 1024 | `tape-app/controllers/state.rs` | Max rows cached in memory |
-| Observer debounce | 16ms | `tape-mobile-bridge/commands.rs` | Coalesce rapid view model changes |
+| Observer debounce | 16ms | `native/src/commands.rs` | Coalesce rapid view model changes |
 | `drawDistance` | 3000px | `VirtualizedTrackList.tsx` | FlashList pre-renders cells this far ahead |
 | Overscan | ±200 items | `VirtualizedTrackList.tsx` | Extra range requested beyond visible items |
 | Dedup margin | 50 items | `app/index.tsx` | Skip redundant range requests |
@@ -209,12 +209,12 @@ To build release: `npx expo run:android --variant release` (note: ~18 min build 
 
 | File | Role |
 |------|------|
-| `crates/mobile-bridge/src/commands.rs` | `MobileBridge` — Rust bridge API, observer lifecycle |
-| `crates/mobile-bridge/src/android.rs` | JNI exports, snapshot callback |
+| `apps/mobile/native/src/commands.rs` | `MobileBridge` — Rust bridge API, observer lifecycle |
+| `apps/mobile/native/src/android.rs` | JNI exports, snapshot callback |
 | `crates/app/src/controllers/refresh.rs` | `set_library_track_visible_range`, publish range logic |
 | `crates/app/src/controllers/state.rs` | Buffer/publish size constants |
-| `../../crates/mobile-bridge/android/.../TapeMobileBridgeModule.kt` | Expo module, events, JNI declarations |
-| `../../crates/mobile-bridge/src/index.ts` | JS bridge bindings |
+| `native/android/.../TapeMobileBridgeModule.kt` | Expo module, events, JNI declarations |
+| `native/src/index.ts` | JS bridge bindings |
 | `src/tape/client.ts` | `TapeMobileClient` interface and implementation |
 | `src/components/VirtualizedTrackList.tsx` | FlashList wrapper, range reporting, row components |
 | `app/index.tsx` | Top-level state, snapshot subscription, range dedup |

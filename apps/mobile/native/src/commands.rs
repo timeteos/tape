@@ -183,7 +183,7 @@ impl MobileBridge {
                 {
                     Ok(rt) => rt,
                     Err(err) => {
-                        eprintln!("[tape-mobile-bridge] failed to create observer runtime: {err}");
+                        eprintln!("[tape-mobile] failed to create observer runtime: {err}");
                         return;
                     }
                 };
@@ -223,7 +223,7 @@ impl MobileBridge {
                     }
                 });
 
-                eprintln!("[tape-mobile-bridge] observer thread exiting");
+                eprintln!("[tape-mobile] observer thread exiting");
             })
             .expect("failed to spawn observer thread");
 

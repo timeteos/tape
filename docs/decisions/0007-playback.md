@@ -312,7 +312,7 @@ either.
 The Android player is implemented in `crates/media/player/android/` and
 `src/android.rs`. Its Expo module is autolinked by the mobile app. The bridge
 installs the application context before opening Rust; its `PlayerFactory`
-creates an `AndroidPlayer`. All JNI exports are in `libtape_mobile_bridge.so`.
+creates an `AndroidPlayer`. All JNI exports are in `libtape_mobile.so`.
 iOS still has no player and its factory reports an error.
 
 Rust posts window JSON and transport operations to the application looper
@@ -396,7 +396,7 @@ player after an exception. Kotlin callbacks only send channel events.
   no longer resolve tracks or poll the player for track changes (the
   position is read from it, to be shown). The play buttons are only
   offered on tracks whose file is here.
-- The Android code in `tape-mobile-bridge` (one track at a time over JNI)
+- The former Android code in the mobile bridge (one track at a time over JNI)
   is deleted. A window over JNI and a `MediaSessionService` replace it, in
   `crates/media/player/` (Kotlin in `android/`, its JNI side in
   `src/android.rs`).

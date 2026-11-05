@@ -38,12 +38,15 @@ apps/mobile/
     index.tsx             # Tape mobile screen
     _layout.tsx           # Root layout
   assets/                 # Images, fonts
+  native/                 # tape-mobile: Rust entry point and Expo bindings
 ```
 
 ### Native Modules
 
-Native modules live beside their Rust features in `crates/`, linked as Bun links.
-Expo autolinking searches those crate folders, and Metro watches `crates/`.
+Feature modules live beside their Rust features in `crates/`, linked as Bun links.
+The app's Rust entry point and Expo bindings live in `native/`, linked as
+`tape-mobile-bridge`. Expo autolinking finds it through that dependency and
+searches the feature folders; Metro watches `crates/` and the app root.
 
 After creating or modifying a native module:
 1. Run `bun install --frozen-lockfile` (installs the local packages)
@@ -60,12 +63,14 @@ The bridge acquires it before starting Rust networking. Joining does not
 scan for libraries: the desktop's invitation code carries its address.
 The legacy NSD experiment is not used by the join flow.
 
-### `../../crates/mobile-bridge/`
+### `native/`
 
-Thin Expo module around `crates/mobile-bridge`.
+The `tape-mobile` Rust package assembles the phone app, alongside its Expo
+bindings. The JS package remains `tape-mobile-bridge` and the Expo module remains
+`TapeMobileBridge`. Feature implementations stay in `crates/`.
 
 On Android it:
-- compiles the Rust crate as `libtape_mobile_bridge.so` for Android ABIs;
+- compiles the Rust crate as `libtape_mobile.so` for Android ABIs;
 - loads the shared library from Kotlin;
 - opens the `tape-app` `TapeApp` with Android-provided services and app-private storage paths;
 - exposes snapshot and command methods to React Native.
@@ -87,7 +92,7 @@ Native filesystem APIs:
    - artwork/cache root: `<context.cacheDir>/tape`
    - database import staging: `<context.filesDir>/tape/database-imports`
 4. Kotlin calls JNI `nativeOpen(deviceId, dbPath, filesPath, cachePath)`.
-5. `crates/mobile-bridge` opens `TapeApp` with `TapeAppServices`, including the
+5. `tape-mobile` in `native/` opens `TapeApp` with `TapeAppServices`, including the
    mobile storage service and player factory, and stores the bridge in a process slot.
 
 Platform code lives with its feature, beside the Rust crate (ADR 0002, rule 9).
@@ -115,12 +120,12 @@ The mobile app bridges into these Rust crates from the workspace:
 
 | Crate | Role | Status |
 |-------|------|--------|
-| `tape-mobile-bridge` | Mobile DTO facade and Android JNI exports | Linked on Android |
+| `tape-mobile` | Mobile Rust entry point, assembly, DTOs and Android JNI exports | Linked on Android |
 | `tape-app` | TapeApp, commands, subscriptions, view models | Linked on Android |
 | `tape-core` | Shared types (NodeId, DeviceId, TrackId, etc.) | Linked through Rust bridge |
 | `tape-catalog` | Business logic, operations journal, materialized state | Linked through Rust bridge |
 
-`crates/mobile-bridge` is compiled as both an `rlib` and an Android `cdylib`. The Expo module Kotlin code calls it through JNI.
+`native/` is compiled as both an `rlib` and an Android `cdylib` (`libtape_mobile.so`). The Expo module Kotlin code calls it through JNI.
 
 The main mobile app UI talks to the Rust-backed app bridge; the network module supplies the multicast lock independently of JavaScript listeners.
 
@@ -198,6 +203,7 @@ If USB and Wi-Fi adb both list the S9, set `ANDROID_SERIAL` explicitly before
 installing or testing.
 
 Every bridge build runs `:tape-mobile-bridge:checkJniExports` after Rust builds.
-It uses Python 3 and the NDK's `llvm-nm -D` to compare all crate Kotlin
-`external fun` declarations with each ABI's `libtape_mobile_bridge.so`, failing
-on missing exports. Its source is in the bridge's `android/tools/` folder.
+It uses Python 3 and the NDK's `llvm-nm -D` to compare Kotlin `external fun`
+declarations in both `native/` and the feature crates with each ABI's
+`libtape_mobile.so`, failing on missing exports. Its source is in
+`native/android/tools/`.

@@ -121,8 +121,8 @@ Started means consumed by the callback, before the hardware plays it.
 
 `android/` is an Expo module beside this crate. It owns Media3 1.11.1 ExoPlayer,
 `TapePlaybackService` and the session controls. `src/android.rs` implements
-`Player` through JNI; the bridge links its exports into the single
-`libtape_mobile_bridge.so` and installs the Kotlin host before opening the app.
+`Player` through JNI; the mobile entry point (`apps/mobile/native`) links its exports into the single
+`libtape_mobile.so` and installs the Kotlin host before opening the app.
 Only file data sources are allowed.
 
 Commands post to the application looper and return. Window acknowledgements

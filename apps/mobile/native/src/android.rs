@@ -23,7 +23,7 @@ fn lock_bridge_slot() -> MutexGuard<'static, Option<MobileBridge>> {
     match bridge_slot().lock() {
         Ok(slot) => slot,
         Err(error) => {
-            eprintln!("[tape-mobile-bridge] recovering poisoned mobile bridge lock");
+            eprintln!("[tape-mobile] recovering poisoned mobile bridge lock");
             error.into_inner()
         }
     }
@@ -47,7 +47,7 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
         let files_path = PathBuf::from(java_string(&mut env, &files_path)?);
         let cache_path = PathBuf::from(java_string(&mut env, &cache_path)?);
         eprintln!(
-            "[tape-mobile-bridge] nativeOpen machine_id={} device_name={} db_path={} files_path={} cache_path={}",
+            "[tape-mobile] nativeOpen machine_id={} device_name={} db_path={} files_path={} cache_path={}",
             machine_id,
             device_name,
             db_path.display(),
@@ -66,9 +66,9 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
             // announcements on most phones (ADR 0004).
             config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());
             *slot = Some(open_android_app_shell(config, cache_path)?);
-            eprintln!("[tape-mobile-bridge] nativeOpen completed");
+            eprintln!("[tape-mobile] nativeOpen completed");
         } else {
-            eprintln!("[tape-mobile-bridge] nativeOpen skipped because bridge is already open");
+            eprintln!("[tape-mobile] nativeOpen skipped because bridge is already open");
         }
 
         Ok(())
@@ -360,13 +360,13 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
                 return;
             };
             let Ok(mut env) = handle.vm.attach_current_thread() else {
-                eprintln!("[tape-mobile-bridge] observer: failed to attach JNI thread");
+                eprintln!("[tape-mobile] observer: failed to attach JNI thread");
                 return;
             };
             if let Err(err) =
                 env.call_method(handle.module.as_obj(), "onSnapshotChanged", "()V", &[])
             {
-                eprintln!("[tape-mobile-bridge] observer: onSnapshotChanged call failed: {err}");
+                eprintln!("[tape-mobile] observer: onSnapshotChanged call failed: {err}");
             }
         });
 
@@ -408,7 +408,7 @@ fn run_catching<T>(
         Ok(result) => result,
         Err(payload) => {
             let reason = panic_message(&payload);
-            eprintln!("[tape-mobile-bridge] panic in {label}: {reason}");
+            eprintln!("[tape-mobile] panic in {label}: {reason}");
             Err(MobileBridgeError::new(format!(
                 "panic in {label}: {reason}"
             )))
@@ -486,7 +486,7 @@ fn throw_if_err(env: &mut JNIEnv, result: MobileBridgeResult<()>) {
 }
 
 fn throw_error(env: &mut JNIEnv, error: MobileBridgeError) {
-    eprintln!("[tape-mobile-bridge] throwing Java exception: {}", error);
+    eprintln!("[tape-mobile] throwing Java exception: {}", error);
     let _ = env.throw_new("java/lang/RuntimeException", error.to_string());
 }
 

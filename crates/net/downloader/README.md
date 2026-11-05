@@ -42,8 +42,8 @@ Tests:
 - `android/src/androidTest`: real WorkManager with a self-signed HTTPS server,
   size errors, cancellation before and during IO, duplicate submit, active jobs,
   retry of a cancelled blob, and success/failure replay after host recreation.
-- The bridge's `checkJniExports` Gradle task scans this module's Kotlin externals
-  as well as the player and bridge, checking the sole `libtape_mobile_bridge.so`.
+- The mobile entry point's `checkJniExports` Gradle task scans this module's Kotlin externals
+  as well as the player and bridge, checking the sole `libtape_mobile.so`.
 
 From `apps/mobile/android` (set the installed JDK 21, SDK and phone serial):
 

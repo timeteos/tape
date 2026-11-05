@@ -26,9 +26,25 @@ class JniDeclarationsTest(unittest.TestCase):
             source = root / "android/src/main/java/Bridge.kt"
             source.parent.mkdir(parents=True)
             source.write_text("package test.feature\nclass Bridge { external fun nativeJoin() }")
-            args = SimpleNamespace(sources=root, nm="llvm-nm", libraries=[root / "bridge.so"])
+            args = SimpleNamespace(sources=[root], nm="llvm-nm", libraries=[root / "bridge.so"])
             with patch("argparse.ArgumentParser.parse_args", return_value=args), patch("subprocess.check_output", return_value="000 T unrelated\n"):
                 with self.assertRaisesRegex(SystemExit, "nativeJoin"):
+                    check.main()
+
+    def test_app_and_feature_roots_are_both_checked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            roots = [root / "apps/mobile/native", root / "crates"]
+            for folder, name in zip(roots, ["Mobile", "Player"]):
+                source = folder / "android/src/main/java/Host.kt"
+                source.parent.mkdir(parents=True)
+                source.write_text(f"package test\nobject {name} {{ external fun nativeInstall() }}")
+            args = SimpleNamespace(sources=roots, nm="llvm-nm", libraries=[root / "mobile.so"])
+            with patch("argparse.ArgumentParser.parse_args", return_value=args), patch("subprocess.check_output", return_value="000 T Java_test_Mobile_nativeInstall\n"):
+                with self.assertRaisesRegex(SystemExit, "Java_test_Player_nativeInstall"):
+                    check.main()
+            with patch("argparse.ArgumentParser.parse_args", return_value=args), patch("subprocess.check_output", return_value="000 T Java_test_Player_nativeInstall\n"):
+                with self.assertRaisesRegex(SystemExit, "Java_test_Mobile_nativeInstall"):
                     check.main()
 
     def test_jni_escaping(self):

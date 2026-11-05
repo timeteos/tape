@@ -57,10 +57,10 @@ tape/
   apps/
     desktop/
     mobile/
+      native/        tape-mobile
   crates/
     core/            tape-core
     app/             tape-app
-    mobile-bridge/   tape-mobile-bridge
     data/
       catalog/       tape-catalog
     media/

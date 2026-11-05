@@ -4,7 +4,8 @@ apply plugin: 'org.jetbrains.kotlin.android'
 group = 'expo.modules.tapemobilebridge'
 version = '0.1.0'
 
-def repoRoot = file("${projectDir}/../../..")
+def repoRoot = file("${projectDir}/../../../..")
+def nativeRoot = file("${projectDir}/..")
 def generatedJniLibsDir = file("${buildDir}/generated/rustJniLibs")
 def cargoTargetDir = file("${buildDir}/cargo-target")
 
@@ -68,6 +69,9 @@ tasks.register("buildRustBridge") {
   inputs.files(fileTree("${repoRoot}/crates") {
     exclude "**/android/build/**", "**/android/.gradle/**", "**/__pycache__/**"
   })
+  inputs.files(fileTree(nativeRoot) {
+    exclude "android/build/**", "android/.gradle/**", "**/__pycache__/**"
+  })
   inputs.file(file("${repoRoot}/Cargo.toml"))
   inputs.file(file("${repoRoot}/Cargo.lock"))
   outputs.dir(generatedJniLibsDir)
@@ -89,7 +93,7 @@ tasks.register("buildRustBridge") {
       }
 
       def processBuilder = new ProcessBuilder(
-        "cargo", "build", "--locked", "-p", "tape-mobile-bridge", "--target", target.triple
+        "cargo", "build", "--locked", "-p", "tape-mobile", "--target", target.triple
       )
       processBuilder.directory(repoRoot)
       processBuilder.inheritIO()
@@ -113,8 +117,8 @@ tasks.register("buildRustBridge") {
       def outputDir = file("${generatedJniLibsDir}/${target.abi}")
       outputDir.mkdirs()
       java.nio.file.Files.copy(
-        file("${cargoTargetDir}/${target.triple}/debug/libtape_mobile_bridge.so").toPath(),
-        file("${outputDir}/libtape_mobile_bridge.so").toPath(),
+        file("${cargoTargetDir}/${target.triple}/debug/libtape_mobile.so").toPath(),
+        file("${outputDir}/libtape_mobile.so").toPath(),
         java.nio.file.StandardCopyOption.REPLACE_EXISTING
       )
     }
@@ -123,15 +127,18 @@ tasks.register("buildRustBridge") {
 
 tasks.register("checkJniExports") {
   dependsOn("buildRustBridge")
-  inputs.files(fileTree("${repoRoot}/crates") { include "**/src/main/**/*.kt"; exclude "**/build/**" })
+  [file("${repoRoot}/crates"), nativeRoot].each { sourceRoot ->
+    inputs.files(fileTree(sourceRoot) { include "**/src/main/**/*.kt"; exclude "**/build/**" })
+  }
   inputs.file(file("${projectDir}/tools/check-jni.py"))
   inputs.dir(generatedJniLibsDir)
   doLast {
     def hostTag = org.gradle.internal.os.OperatingSystem.current().isMacOsX() ? "darwin-x86_64" : "linux-x86_64"
     def nm = file("${android.ndkDirectory}/toolchains/llvm/prebuilt/${hostTag}/bin/llvm-nm")
-    def libraries = androidTargets.collect { file("${generatedJniLibsDir}/${it.abi}/libtape_mobile_bridge.so").absolutePath }
+    def libraries = androidTargets.collect { file("${generatedJniLibsDir}/${it.abi}/libtape_mobile.so").absolutePath }
     def command = ["python3", file("${projectDir}/tools/check-jni.py").absolutePath,
-      "--sources", file("${repoRoot}/crates").absolutePath, "--nm", nm.absolutePath] + libraries
+      "--sources", file("${repoRoot}/crates").absolutePath,
+      "--sources", nativeRoot.absolutePath, "--nm", nm.absolutePath] + libraries
     def process = new ProcessBuilder(command).inheritIO().start()
     if (process.waitFor() != 0) throw new GradleException("Kotlin/Rust JNI export check failed")
   }

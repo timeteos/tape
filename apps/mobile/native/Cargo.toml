@@ -1,5 +1,5 @@
 [package]
-name = "tape-mobile-bridge"
+name = "tape-mobile"
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true

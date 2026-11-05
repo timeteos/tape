@@ -105,7 +105,7 @@ pub struct TapeAppServices {
 ```
 
 - `apps/desktop` gives one, built on `tape-import`.
-- `tape-mobile-bridge` gives `None`. `tape-app` does not depend on
+- `tape-mobile` gives `None`. `tape-app` does not depend on
   `tape-import` or `lofty`, so they are not compiled for mobile.
 - The views say whether this device can import (`can_import`), and the
   UI shows the import button only then. Without an importer, the import

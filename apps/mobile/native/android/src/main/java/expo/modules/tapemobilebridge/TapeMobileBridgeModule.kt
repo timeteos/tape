@@ -151,7 +151,7 @@ class TapeMobileBridgeModule : Module() {
         private var isOpen = false
 
         init {
-            System.loadLibrary("tape_mobile_bridge")
+            System.loadLibrary("tape_mobile")
         }
     }
 }

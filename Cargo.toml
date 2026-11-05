@@ -4,7 +4,7 @@ members = [
     "apps/desktop",
     "crates/app",
     "crates/core",
-    "crates/mobile-bridge",
+    "apps/mobile/native",
     "crates/data/*",
     "crates/media/*",
     "crates/net/*",

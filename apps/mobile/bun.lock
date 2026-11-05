@@ -31,7 +31,7 @@
         "react-native-worklets": "0.13.0",
         "tape-discovery": "link:../../crates/net/network",
         "tape-downloader": "link:../../crates/net/downloader",
-        "tape-mobile-bridge": "link:../../crates/mobile-bridge",
+        "tape-mobile-bridge": "link:./native",
         "tape-player": "link:../../crates/media/player",
       },
       "devDependencies": {
@@ -1405,7 +1405,7 @@
 
     "tape-downloader": ["tape-downloader@link:../../crates/net/downloader", {}],
 
-    "tape-mobile-bridge": ["tape-mobile-bridge@link:../../crates/mobile-bridge", {}],
+    "tape-mobile-bridge": ["tape-mobile-bridge@link:./native", {}],
 
     "tape-player": ["tape-player@link:../../crates/media/player", {}],
 

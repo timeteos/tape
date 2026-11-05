@@ -7521,7 +7521,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tape-mobile-bridge"
+name = "tape-mobile"
 version = "0.1.0"
 dependencies = [
  "jni 0.21.1",

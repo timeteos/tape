@@ -48,11 +48,16 @@ def declarations(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--sources", type=Path, required=True)
+    parser.add_argument("--sources", type=Path, action="append", required=True)
     parser.add_argument("--nm", required=True)
     parser.add_argument("libraries", nargs="+", type=Path)
     args = parser.parse_args()
-    expected = declarations(args.sources)
+    expected = {}
+    for root in args.sources:
+        for symbol, source in declarations(root).items():
+            if symbol in expected:
+                raise ValueError(f"duplicate JNI declaration: {symbol}")
+            expected[symbol] = source
     for library in args.libraries:
         output = subprocess.check_output([args.nm, "-D", "--defined-only", str(library)], text=True)
         exported = {line.split()[-1] for line in output.splitlines() if line.split()}
