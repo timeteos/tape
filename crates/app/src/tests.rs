@@ -1309,6 +1309,44 @@ fn next_previous_and_seek_go_through() {
 }
 
 #[test]
+fn upcoming_tracklist_entries_can_be_swapped() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, view, players) = app_with_players(dir.path());
+    let all = rows(&view);
+
+    play(&view, &all[0]);
+    until("the player", || players.made() == 1);
+    let tracklist = wait_for(view.views.tracklist.updates.clone(), |tracklist| {
+        tracklist.total_count == 3
+    });
+    assert_eq!(tracklist.head, Some(0));
+    let ids = |tracklist: &crate::TracklistViewModel| -> Vec<_> {
+        tracklist.rows.iter().map(|row| row.id.clone()).collect()
+    };
+    let before = ids(&tracklist);
+
+    // The current track does not move.
+    view.commands
+        .dispatch(crate::AppCommand::SwapTracklistEntries(0, 2))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(ids(&view.views.tracklist.updates.borrow()), before);
+
+    // Two upcoming entries do, and the view is republished.
+    view.commands
+        .dispatch(crate::AppCommand::SwapTracklistEntries(1, 2))
+        .unwrap();
+    let after = wait_for(view.views.tracklist.updates.clone(), |tracklist| {
+        ids(tracklist) != before
+    });
+    assert_eq!(
+        ids(&after),
+        vec![before[0].clone(), before[2].clone(), before[1].clone()]
+    );
+    assert_eq!(after.head, Some(0));
+}
+
+#[test]
 fn a_dead_player_is_replaced_on_the_next_play() {
     let dir = tempfile::tempdir().unwrap();
     let (app, view, players) = app_with_players(dir.path());

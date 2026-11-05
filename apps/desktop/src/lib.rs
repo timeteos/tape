@@ -53,6 +53,9 @@ actions!(
     ]
 );
 
+#[cfg(feature = "frame-overlay")]
+actions!(tape_ui, [ToggleFrameOverlay, ResetFrameOverlayStats]);
+
 pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
     gpui_platform::application()
         .with_assets(UiAssets::new())
@@ -69,6 +72,13 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                 KeyBinding::new("ctrl-p", OpenSearch, Some("Tape")),
                 KeyBinding::new("space", TogglePlayback, Some("Tape")),
                 KeyBinding::new("escape", ClearSearch, Some("TapeSearch")),
+            ]);
+
+            // No context: works in both the "Tape" and "TapeSearch" key contexts.
+            #[cfg(feature = "frame-overlay")]
+            cx.bind_keys([
+                KeyBinding::new("f12", ToggleFrameOverlay, None),
+                KeyBinding::new("shift-f12", ResetFrameOverlayStats, None),
             ]);
 
             let bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);
@@ -95,6 +105,8 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                     ..Default::default()
                 },
                 move |window, cx| {
+                    #[cfg(feature = "frame-overlay")]
+                    window.set_debug_frame_overlay_mode(gpui::DebugFrameOverlayMode::Full);
                     let view = cx.new(|cx| TapeRoot::new(app_shell, cx));
                     view.focus_handle(cx).focus(window, cx);
                     view

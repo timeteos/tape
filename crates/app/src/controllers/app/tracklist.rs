@@ -9,6 +9,12 @@ pub(crate) async fn activate(state: &AppState, position: usize) -> Result<(), Ap
     transport(state, Command::Jump(position)).await
 }
 
+/// Swaps two upcoming entries; the player ignores positions that are not
+/// ahead of the current track.
+pub(crate) async fn swap(state: &AppState, a: usize, b: usize) -> Result<(), AppError> {
+    transport(state, Command::Swap(a, b)).await
+}
+
 pub(crate) async fn clear(state: &AppState) -> Result<(), AppError> {
     transport(state, Command::Clear).await
 }

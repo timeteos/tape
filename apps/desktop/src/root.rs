@@ -102,7 +102,12 @@ pub(crate) struct TapeRoot {
     pub(crate) progress_bar_bounds: Option<Bounds<Pixels>>,
     pub(crate) local_error: Option<String>,
     pub(crate) track_scroll_handle: UniformListScrollHandle,
+    pub(crate) tracklist_scroll_handle: UniformListScrollHandle,
     pub(crate) scrollbar_drag: ScrollbarDrag,
+    /// Separate from `scrollbar_drag`: every scrollbar's mouse-move handler
+    /// scrolls its list while its drag state is set, so sharing one state
+    /// would scroll both lists at once.
+    pub(crate) tracklist_scrollbar_drag: ScrollbarDrag,
     /// Subscriptions bound to the current core session; replaced (and thereby
     /// cancelled) on every session change.
     session_tasks: Vec<Task<()>>,
@@ -274,7 +279,9 @@ impl TapeRoot {
             progress_bar_bounds: None,
             local_error: None,
             track_scroll_handle: UniformListScrollHandle::default(),
+            tracklist_scroll_handle: UniformListScrollHandle::default(),
             scrollbar_drag: new_scrollbar_drag(),
+            tracklist_scrollbar_drag: new_scrollbar_drag(),
             session_tasks: Vec::new(),
         };
 
@@ -555,8 +562,10 @@ impl TapeRoot {
         self.is_tracklist_panel_open = !self.is_tracklist_panel_open;
 
         if !was_open && self.is_tracklist_panel_open {
-            self.track_scroll_handle
-                .scroll_to_item(0, ScrollStrategy::Top);
+            // Bring the current track into view.
+            let head = self.tracklist_view.head.unwrap_or(0);
+            self.tracklist_scroll_handle
+                .scroll_to_item(head, ScrollStrategy::Center);
         }
     }
 
@@ -1090,6 +1099,27 @@ impl Focusable for TapeRoot {
     }
 }
 
+/// Handlers for gpui's frame-time overlay actions (F12 / Shift-F12).
+#[cfg(feature = "frame-overlay")]
+fn frame_overlay_actions<E: InteractiveElement>(element: E, cx: &mut Context<TapeRoot>) -> E {
+    element
+        .on_action(cx.listener(
+            |_: &mut TapeRoot, _: &crate::ToggleFrameOverlay, window, _| {
+                window.cycle_debug_frame_overlay_mode();
+            },
+        ))
+        .on_action(cx.listener(
+            |_: &mut TapeRoot, _: &crate::ResetFrameOverlayStats, window, _| {
+                window.reset_debug_frame_overlay_stats();
+            },
+        ))
+}
+
+#[cfg(not(feature = "frame-overlay"))]
+fn frame_overlay_actions<E: InteractiveElement>(element: E, _: &mut Context<TapeRoot>) -> E {
+    element
+}
+
 impl Render for TapeRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame_start = Instant::now();
@@ -1213,6 +1243,7 @@ impl Render for TapeRoot {
             .on_action(cx.listener(Self::open_search_action))
             .on_action(cx.listener(Self::toggle_playback_action))
             .on_action(cx.listener(Self::clear_search_action))
+            .map(|this| frame_overlay_actions(this, cx))
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_mouse_move(cx.listener(Self::handle_global_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_global_mouse_up))

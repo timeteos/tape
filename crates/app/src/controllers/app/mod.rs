@@ -30,6 +30,7 @@ pub(crate) async fn handle(state: AppState, command: AppCommand) -> Result<(), A
         AppCommand::RefreshPlayback => playback::refresh(&state).await,
 
         AppCommand::ActivateTracklistEntry(position) => tracklist::activate(&state, position).await,
+        AppCommand::SwapTracklistEntries(a, b) => tracklist::swap(&state, a, b).await,
         AppCommand::ClearTracklist => tracklist::clear(&state).await,
         AppCommand::RestartCurrentTrack => tracklist::restart_current(&state).await,
 

@@ -226,7 +226,7 @@ async fn tracklist_view_model(
     state: &AppState,
     playback: &Playback,
 ) -> Result<TracklistViewModel, AppError> {
-    let (total_count, ids) = playback
+    let (total_count, head, ids) = playback
         .tracklist(|tracklist| {
             let end = tracklist.len().min(TRACKLIST_ROWS);
             let ids: Vec<TrackId> = tracklist
@@ -234,7 +234,7 @@ async fn tracklist_view_model(
                 .into_iter()
                 .map(|entry| TrackId::from(entry.track))
                 .collect();
-            (tracklist.len(), ids)
+            (tracklist.len(), tracklist.head(), ids)
         })
         .await;
     let rows = track_rows_for_queue(state, &ids).await?;
@@ -242,6 +242,7 @@ async fn tracklist_view_model(
         total_count,
         visible_range: 0..rows.len(),
         rows,
+        head,
     })
 }
 

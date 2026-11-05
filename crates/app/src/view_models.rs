@@ -184,6 +184,9 @@ pub struct TracklistViewModel {
     pub total_count: usize,
     pub visible_range: Range<usize>,
     pub rows: Vec<TrackRowViewModel>,
+    /// The tape position of the current track, if there is one. Rows before
+    /// it are history, rows after it are upcoming.
+    pub head: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

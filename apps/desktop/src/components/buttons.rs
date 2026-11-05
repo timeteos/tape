@@ -20,7 +20,7 @@ impl TapeRoot {
             .py_2()
             .bg(if active { t.bg_active } else { t.bg_base })
             .hover(|style| style.bg(theme().bg_muted))
-            .rounded_md()
+            .rounded_sm()
             .cursor_pointer()
             .text_color(t.text_primary)
             .child(label.into())

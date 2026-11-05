@@ -53,6 +53,9 @@ pub enum AppCommand {
     // tracklist
     /// Play the track at this position of the tracklist's tape.
     ActivateTracklistEntry(usize),
+    /// Swap two upcoming entries of the tracklist: positions ahead of the
+    /// current track. Nothing happens otherwise.
+    SwapTracklistEntries(usize, usize),
     ClearTracklist,
     RestartCurrentTrack,
 

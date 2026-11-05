@@ -304,7 +304,7 @@ impl TapeRoot {
     }
 
     /// A very light horizontal rule between sidebar sections.
-    fn sidebar_divider() -> gpui::AnyElement {
+    pub(crate) fn sidebar_divider() -> gpui::AnyElement {
         div()
             .flex_none()
             .mx_2()
@@ -343,120 +343,6 @@ impl TapeRoot {
                 this.hover(|style| style.bg(theme().ghost_hover))
             })
             .child(icon)
-    }
-
-    pub(crate) fn render_tracklist_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = theme();
-        let entries = self.tracklist_view.rows.clone();
-
-        div()
-            .w(t.panel_width)
-            .h_full()
-            .flex_none()
-            .flex_shrink_0()
-            .p_3()
-            .bg(t.bg_panel)
-            .border_l_1()
-            .border_color(t.border)
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Tracklist"),
-                    )
-                    .child(Self::header_button(
-                        "clear-tracklist",
-                        "Clear",
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            this.clear_tracklist();
-                            cx.notify();
-                        }),
-                    )),
-            )
-            .when(entries.is_empty(), |this| {
-                this.child(
-                    div()
-                        .text_color(t.text_muted)
-                        .child("The tracklist is empty for now."),
-                )
-            })
-            .when(!entries.is_empty(), |this| {
-                this.child(
-                    div()
-                        .id("tracklist-scroll")
-                        .flex_1()
-                        .overflow_y_scroll()
-                        .child(div().flex().flex_col().gap_1().children(
-                            entries.into_iter().enumerate().map(|(index, entry)| {
-                                let tag_menu_track_id = entry.id.clone();
-                                let tag_menu_track_title = entry.title.clone();
-                                let tag_menu_tag_ids = entry.tag_ids.clone();
-                                let tag_button_active = !entry.tag_ids.is_empty()
-                                    || self
-                                        .track_tag_menu
-                                        .as_ref()
-                                        .is_some_and(|menu| menu.track_id == entry.id);
-                                div()
-                                    .id(("tracklist-entry", index))
-                                    .px_2()
-                                    .py_2()
-                                    .rounded_md()
-                                    .bg(t.bg_panel)
-                                    .hover(|style| style.bg(theme().track_bg_hover))
-                                    .cursor_pointer()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .flex_grow(1.)
-                                                    .truncate()
-                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .child(entry.title),
-                                            )
-                                            .child(Self::track_tag_button(
-                                                ("tracklist-entry-tags", index),
-                                                tag_button_active,
-                                                cx.listener(
-                                                    move |this, event: &gpui::ClickEvent, _, cx| {
-                                                        cx.stop_propagation();
-                                                        this.open_track_tag_menu(
-                                                            tag_menu_track_id.clone(),
-                                                            tag_menu_track_title.clone(),
-                                                            tag_menu_tag_ids.clone(),
-                                                            event.position(),
-                                                        );
-                                                        cx.notify();
-                                                    },
-                                                ),
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(t.text_muted)
-                                            .truncate()
-                                            .child(entry.artist),
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.dispatch(AppCommand::ActivateTracklistEntry(index));
-                                        cx.notify();
-                                    }))
-                            }),
-                        )),
-                )
-            })
-            .into_any_element()
     }
 }
 

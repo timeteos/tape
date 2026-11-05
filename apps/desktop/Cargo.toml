@@ -12,6 +12,11 @@ path = "src/lib.rs"
 name = "tape"
 path = "src/main.rs"
 
+[features]
+default = ["frame-overlay"]
+# gpui's built-in debug frame-time overlay (Zed's `dev::ToggleFpsOverlay`).
+frame-overlay = ["gpui/profiler"]
+
 [dependencies]
 blake3.workspace = true
 clap.workspace = true
