@@ -116,7 +116,7 @@ Started means consumed by the callback, before the hardware plays it.
 
 ## Android player
 
-`android/` is an Expo module beside this crate. It owns Media3 ExoPlayer,
+`android/` is an Expo module beside this crate. It owns Media3 1.11.1 ExoPlayer,
 `TapePlaybackService` and the session controls. `src/android.rs` implements
 `Player` through JNI; the bridge links its exports into the single
 `libtape_mobile_bridge.so` and installs the Kotlin host before opening the app.
@@ -139,7 +139,8 @@ From `apps/mobile/android`, with the Android SDK and JDK 21 configured:
 JVM tests cover incremental edits and position snapshots. Instrumentation
 uses generated local WAVs and a broken file to check acknowledgements,
 natural transitions, refills preserving position, rejected stale refills,
-failure recovery, system commands, paused selection and release. Host Rust
+failure recovery and final failure, explicit moves and generations, system
+commands, paused selection, stop and release. Host Rust
 tests cover the exact window encoding, including full-width occurrence ids
 and escaped paths. The instrumentation uses the same Kotlin engine as the
 service, without requiring React Native or a catalog.
