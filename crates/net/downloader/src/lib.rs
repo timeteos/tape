@@ -9,7 +9,7 @@
 //!
 //! - desktop: [`desktop::DesktopDownloader`], a plain HTTPS client run by
 //!   the app, which dies with the process;
-//! - Android: WorkManager jobs reached over JNI, persisted across restarts;
+//! - Android: WorkManager jobs reached over UniFFI, persisted across restarts;
 //! - iOS, later: a background `URLSession`; the desktop fallback currently
 //!   works while the app is in the foreground.
 //!
@@ -24,10 +24,10 @@ use std::sync::Arc;
 use tape_core::ops::BlobId;
 use tokio::sync::{mpsc, watch};
 
-#[cfg(target_os = "android")]
-pub mod android;
-#[cfg(any(target_os = "android", test))]
-mod android_wire;
+#[cfg(feature = "uniffi")]
+pub mod mobile;
+#[cfg(feature = "uniffi")]
+uniffi::setup_scaffolding!();
 pub mod desktop;
 
 /// A file to download.
@@ -91,9 +91,9 @@ pub trait Downloader: Send + Sync {
 /// process) and logs why. Must be called within a Tokio runtime, which
 /// the fallback needs.
 pub fn platform(events: EventSender) -> Arc<dyn Downloader> {
-    #[cfg(target_os = "android")]
+    #[cfg(all(target_os = "android", feature = "uniffi"))]
     {
-        match android::AndroidDownloader::new(events.clone()) {
+        match mobile::NativeDownloader::new(events.clone()) {
             Ok(downloader) => Arc::new(downloader),
             Err(error) => {
                 eprintln!(
@@ -104,7 +104,7 @@ pub fn platform(events: EventSender) -> Arc<dyn Downloader> {
             }
         }
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(all(target_os = "android", feature = "uniffi")))]
     {
         Arc::new(desktop::DesktopDownloader::new(events))
     }

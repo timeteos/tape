@@ -1,5 +1,6 @@
 package expo.modules.tapemobilebridge
 
+import uniffi.tapemobile.*
 import android.provider.Settings
 import androidx.core.os.bundleOf
 import expo.modules.kotlin.modules.Module
@@ -14,7 +15,9 @@ class TapeMobileBridgeModule : Module() {
 
         OnStartObserving {
             ensureOpen()
-            nativeStartObserving()
+            nativeStartObserving(object : SnapshotObserver {
+                override fun onSnapshotChanged() { this@TapeMobileBridgeModule.onSnapshotChanged() }
+            })
         }
 
         OnStopObserving {
@@ -127,25 +130,6 @@ class TapeMobileBridgeModule : Module() {
         sendEvent("onSnapshotChanged", bundleOf())
     }
 
-    private external fun nativeOpen(deviceId: String, deviceName: String, dbPath: String, filesPath: String, cachePath: String)
-    private external fun nativeGetSnapshot(): String
-    private external fun nativeSetSearchQuery(query: String)
-    private external fun nativeSetLibraryGroupBy(groupBy: String)
-    private external fun nativeSetLibraryTrackVisibleRange(start: Int, end: Int)
-    private external fun nativeSetSelectedTags(selectedTagIdsJson: String?)
-    private external fun nativeRefreshLibrary()
-    private external fun nativeSelectTrack(trackId: String)
-    private external fun nativePlayTrack(trackId: String)
-    private external fun nativeActivateTrackFromView(trackId: String, shuffling: Boolean)
-    private external fun nativeTogglePlayback()
-    private external fun nativeSeekPlayback(positionMs: Double)
-    private external fun nativeDownloadTrack(trackId: String)
-    private external fun nativeJoinLibrary(code: String)
-    private external fun nativeDownloadLibrary()
-    private external fun nativeNextTrack()
-    private external fun nativePreviousTrack()
-    private external fun nativeStartObserving()
-    private external fun nativeStopObserving()
 
     companion object {
         private var isOpen = false

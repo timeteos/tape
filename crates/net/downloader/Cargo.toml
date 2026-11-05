@@ -4,7 +4,11 @@ edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
+[features]
+uniffi = ["dep:uniffi"]
+
 [dependencies]
+uniffi = { workspace = true, optional = true }
 bytes.workspace = true
 http.workspace = true
 http-body-util.workspace = true
@@ -15,9 +19,6 @@ tape-core.workspace = true
 tokio = { workspace = true, features = ["fs"] }
 tokio-rustls.workspace = true
 
-[target.'cfg(target_os = "android")'.dependencies]
-jni = "0.21"
-serde_json.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

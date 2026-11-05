@@ -1,0 +1,320 @@
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+use tape_app::TapeAppConfig;
+
+use crate::{
+    MobileBridge, MobileBridgeError, MobileBridgeResult, commands::MobileLibraryGroupBy,
+    open_android_app_shell,
+};
+
+static BRIDGE: OnceLock<Mutex<Option<MobileBridge>>> = OnceLock::new();
+
+fn bridge_slot() -> &'static Mutex<Option<MobileBridge>> {
+    BRIDGE.get_or_init(|| Mutex::new(None))
+}
+
+fn lock_bridge_slot() -> MutexGuard<'static, Option<MobileBridge>> {
+    match bridge_slot().lock() {
+        Ok(slot) => slot,
+        Err(error) => {
+            eprintln!("[tape-mobile] recovering poisoned mobile bridge lock");
+            error.into_inner()
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn native_open(
+    machine_id: String,
+    device_name: String,
+    db_path: String,
+    files_path: String,
+    cache_path: String,
+) -> MobileBridgeResult<()> {
+    run_catching("nativeOpen", || {
+        // "android-<ANDROID_ID>": identifies this phone, not the device in a library.
+        let db_path = PathBuf::from(db_path);
+        let files_path = PathBuf::from(files_path);
+        let cache_path = PathBuf::from(cache_path);
+        eprintln!(
+            "[tape-mobile] nativeOpen machine_id={} device_name={} db_path={} files_path={} cache_path={}",
+            machine_id,
+            device_name,
+            db_path.display(),
+            files_path.display(),
+            cache_path.display()
+        );
+
+        let mut slot = lock_bridge_slot();
+
+        if slot.is_none() {
+            let mut config = TapeAppConfig::new(machine_id, db_path);
+            config.device_name = device_name;
+            config.files_path = files_path;
+            config.network_port = Some(tape_network::lan::DEFAULT_PORT);
+            // Needs a Wi-Fi multicast lock held by the Kotlin side to receive
+            // announcements on most phones (ADR 0004).
+            config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());
+            *slot = Some(open_android_app_shell(config, cache_path)?);
+            eprintln!("[tape-mobile] nativeOpen completed");
+        } else {
+            eprintln!("[tape-mobile] nativeOpen skipped because bridge is already open");
+        }
+
+        Ok(())
+    })
+}
+
+#[uniffi::export]
+pub fn native_get_snapshot() -> MobileBridgeResult<String> {
+    run_catching("nativeGetSnapshot", || {
+        with_bridge(|bridge| {
+            serde_json::to_string(&bridge.snapshot()?).map_err(|error| {
+                MobileBridgeError::new(format!("serialize snapshot failed: {error}"))
+            })
+        })
+    })
+}
+
+#[uniffi::export]
+pub fn native_set_search_query(query: String) -> MobileBridgeResult<()> {
+    run_catching("nativeSetSearchQuery", || {
+        with_bridge(|bridge| bridge.set_search_query(query))
+    })
+}
+
+#[uniffi::export]
+pub fn native_set_library_group_by(group_by: String) -> MobileBridgeResult<()> {
+    run_catching("nativeSetLibraryGroupBy", || {
+        let group_by = parse_group_by(group_by)?;
+        with_bridge(|bridge| bridge.set_library_group_by(group_by))
+    })
+}
+
+#[uniffi::export]
+pub fn native_set_library_track_visible_range(start: i32, end: i32) -> MobileBridgeResult<()> {
+    run_catching("nativeSetLibraryTrackVisibleRange", || {
+        let (start, end) = checked_range(start, end)?;
+        with_bridge(|bridge| bridge.set_library_track_visible_range(start, end))
+    })
+}
+
+#[uniffi::export]
+pub fn native_set_selected_tags(tag_ids_json: Option<String>) -> MobileBridgeResult<()> {
+    run_catching("nativeSetSelectedTags", || {
+        let tag_ids = tag_ids_json.map(|json| {
+            serde_json::from_str::<Vec<String>>(&json).map_err(|error| {
+                MobileBridgeError::new(format!("parse selected tag ids failed: {error}"))
+            })
+        });
+        let tag_ids = match tag_ids {
+            Some(result) => Some(result?),
+            None => None,
+        };
+        with_bridge(|bridge| bridge.set_selected_tags(tag_ids))
+    })
+}
+
+#[uniffi::export]
+pub fn native_refresh_library() -> MobileBridgeResult<()> {
+    run_catching("nativeRefreshLibrary", || {
+        with_bridge(|bridge| bridge.refresh_library())
+    })
+}
+
+#[uniffi::export]
+pub fn native_create_library(name: String) -> MobileBridgeResult<()> {
+    run_catching("nativeCreateLibrary", || {
+        with_bridge(|bridge| bridge.create_library(name))
+    })
+}
+
+#[uniffi::export]
+pub fn native_join_library(code: String) -> MobileBridgeResult<()> {
+    run_catching("nativeJoinLibrary", || {
+        with_bridge(|bridge| bridge.join_library(code))
+    })
+}
+
+#[uniffi::export]
+pub fn native_invite_device() -> MobileBridgeResult<()> {
+    run_catching("nativeInviteDevice", || {
+        with_bridge(|bridge| bridge.invite_device())
+    })
+}
+
+#[uniffi::export]
+pub fn native_cancel_invitation() -> MobileBridgeResult<()> {
+    run_catching("nativeCancelInvitation", || {
+        with_bridge(|bridge| bridge.cancel_invitation())
+    })
+}
+
+#[uniffi::export]
+pub fn native_remove_device(device_id: String) -> MobileBridgeResult<()> {
+    run_catching("nativeRemoveDevice", || {
+        with_bridge(|bridge| bridge.remove_device(device_id))
+    })
+}
+
+#[uniffi::export]
+pub fn native_select_track(track_id: String) -> MobileBridgeResult<()> {
+    run_catching("nativeSelectTrack", || {
+        with_bridge(|bridge| bridge.select_track(track_id))
+    })
+}
+
+#[uniffi::export]
+pub fn native_play_track(track_id: String) -> MobileBridgeResult<()> {
+    run_catching("nativePlayTrack", || {
+        with_bridge(|bridge| bridge.play_track(track_id))
+    })
+}
+
+#[uniffi::export]
+pub fn native_activate_track_from_view(
+    track_id: String,
+    shuffling: bool,
+) -> MobileBridgeResult<()> {
+    run_catching("nativeActivateTrackFromView", || {
+        with_bridge(|bridge| bridge.activate_track_from_view(track_id, shuffling))
+    })
+}
+
+#[uniffi::export]
+pub fn native_toggle_playback() -> MobileBridgeResult<()> {
+    run_catching("nativeTogglePlayback", || {
+        with_bridge(|bridge| bridge.toggle_playback())
+    })
+}
+
+#[uniffi::export]
+pub fn native_seek_playback(position_ms: f64) -> MobileBridgeResult<()> {
+    run_catching("nativeSeekPlayback", || {
+        let position_ms = checked_millis(position_ms)?;
+        with_bridge(|bridge| bridge.seek_playback(position_ms))
+    })
+}
+
+#[uniffi::export]
+pub fn native_download_track(track_id: String) -> MobileBridgeResult<()> {
+    run_catching("nativeDownloadTrack", || {
+        with_bridge(|bridge| bridge.download_track(track_id))
+    })
+}
+
+#[uniffi::export]
+pub fn native_download_library() -> MobileBridgeResult<()> {
+    run_catching("nativeDownloadLibrary", || {
+        with_bridge(|bridge| bridge.download_library())
+    })
+}
+
+#[uniffi::export]
+pub fn native_next_track() -> MobileBridgeResult<()> {
+    run_catching("nativeNextTrack", || {
+        with_bridge(|bridge| bridge.next_track())
+    })
+}
+
+#[uniffi::export]
+pub fn native_previous_track() -> MobileBridgeResult<()> {
+    run_catching("nativePreviousTrack", || {
+        with_bridge(|bridge| bridge.previous_track())
+    })
+}
+
+#[uniffi::export(with_foreign)]
+pub trait SnapshotObserver: Send + Sync {
+    fn on_snapshot_changed(&self) -> Result<(), MobileBridgeError>;
+}
+
+#[uniffi::export]
+pub fn native_start_observing(observer: Arc<dyn SnapshotObserver>) -> MobileBridgeResult<()> {
+    let callback = Arc::new(move || {
+        if let Err(error) = observer.on_snapshot_changed() {
+            eprintln!("[tape-mobile] snapshot observer failed: {error}");
+        }
+    });
+    with_bridge(|bridge| {
+        bridge.start_observing(callback);
+        Ok(())
+    })
+}
+
+#[uniffi::export]
+pub fn native_stop_observing() -> MobileBridgeResult<()> {
+    run_catching("nativeStopObserving", || {
+        with_bridge(|bridge| {
+            bridge.stop_observing();
+            Ok(())
+        })
+    })
+}
+
+fn with_bridge<T>(f: impl FnOnce(&MobileBridge) -> MobileBridgeResult<T>) -> MobileBridgeResult<T> {
+    let slot = lock_bridge_slot();
+    let bridge = slot
+        .as_ref()
+        .ok_or_else(|| MobileBridgeError::new("mobile bridge is not open"))?;
+    f(bridge)
+}
+
+fn run_catching<T>(
+    label: &str,
+    f: impl FnOnce() -> MobileBridgeResult<T>,
+) -> MobileBridgeResult<T> {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(result) => result,
+        Err(payload) => {
+            let reason = panic_message(&payload);
+            eprintln!("[tape-mobile] panic in {label}: {reason}");
+            Err(MobileBridgeError::new(format!(
+                "panic in {label}: {reason}"
+            )))
+        }
+    }
+}
+
+fn parse_group_by(value: String) -> MobileBridgeResult<MobileLibraryGroupBy> {
+    match value.as_str() {
+        "track" => Ok(MobileLibraryGroupBy::Track),
+        "album" => Ok(MobileLibraryGroupBy::Album),
+        "artist" => Ok(MobileLibraryGroupBy::Artist),
+        other => Err(MobileBridgeError::new(format!(
+            "unknown library group: {other}"
+        ))),
+    }
+}
+
+fn checked_range(start: i32, end: i32) -> MobileBridgeResult<(u32, u32)> {
+    if start < 0 || end < 0 || end < start {
+        return Err(MobileBridgeError::new(format!(
+            "invalid visible range {start}..{end}"
+        )));
+    }
+
+    Ok((start as u32, end as u32))
+}
+
+fn checked_millis(value: f64) -> MobileBridgeResult<u64> {
+    if !value.is_finite() || value < 0.0 {
+        return Err(MobileBridgeError::new(format!(
+            "invalid playback position: {value}"
+        )));
+    }
+
+    Ok(value.round() as u64)
+}
+
+fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_owned()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "non-string panic payload".to_owned()
+    }
+}

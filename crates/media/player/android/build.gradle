@@ -21,9 +21,19 @@ android {
 }
 
 dependencies {
+  implementation 'net.java.dev.jna:jna:5.19.1@aar'
   implementation 'androidx.media3:media3-exoplayer:1.11.1'
   implementation 'androidx.media3:media3-session:1.11.1'
   testImplementation 'junit:junit:4.13.2'
   androidTestImplementation 'androidx.test:runner:1.6.2'
   androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+}
+
+
+// Compile only this feature's generated package; the app owns the single cdylib.
+def bridgeProject = project(':tape-mobile-bridge')
+android.sourceSets.main.java.srcDir(
+  new File(bridgeProject.buildDir, "generated/uniffi/uniffi/tapeplayer"))
+tasks.matching { it.name == "preBuild" }.configureEach {
+  dependsOn(":tape-mobile-bridge:generateUniffiBindings")
 }

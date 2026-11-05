@@ -7,6 +7,7 @@ version = '0.1.0'
 def repoRoot = file("${projectDir}/../../../..")
 def nativeRoot = file("${projectDir}/..")
 def generatedJniLibsDir = file("${buildDir}/generated/rustJniLibs")
+def generatedBindingsDir = file("${buildDir}/generated/uniffi")
 def cargoTargetDir = file("${buildDir}/cargo-target")
 
 android {
@@ -23,6 +24,7 @@ android {
   sourceSets {
     main {
       jniLibs.srcDirs += generatedJniLibsDir
+      java.srcDir file("${generatedBindingsDir}/uniffi/tapemobile")
     }
   }
 
@@ -37,6 +39,7 @@ android {
 }
 
 dependencies {
+  implementation 'net.java.dev.jna:jna:5.19.1@aar'
   implementation project(':expo-modules-core')
   implementation project(':tape-player')
   implementation project(':tape-downloader')
@@ -93,7 +96,7 @@ tasks.register("buildRustBridge") {
       }
 
       def processBuilder = new ProcessBuilder(
-        "cargo", "build", "--locked", "-p", "tape-mobile", "--target", target.triple
+        "cargo", "build", "--locked", "-p", "tape-mobile", "--features", "uniffi", "--target", target.triple
       )
       processBuilder.directory(repoRoot)
       processBuilder.inheritIO()
@@ -125,25 +128,24 @@ tasks.register("buildRustBridge") {
   }
 }
 
-tasks.register("checkJniExports") {
+
+tasks.register("generateUniffiBindings") {
   dependsOn("buildRustBridge")
-  [file("${repoRoot}/crates"), nativeRoot].each { sourceRoot ->
-    inputs.files(fileTree(sourceRoot) { include "**/src/main/**/*.kt"; exclude "**/build/**" })
-  }
-  inputs.file(file("${projectDir}/tools/check-jni.py"))
-  inputs.dir(generatedJniLibsDir)
+  inputs.dir(cargoTargetDir)
+  inputs.files(file("${repoRoot}/tools/uniffi-bindgen/Cargo.toml"),
+    file("${repoRoot}/tools/uniffi-bindgen/src/main.rs"))
+  outputs.dir(generatedBindingsDir)
   doLast {
-    def hostTag = org.gradle.internal.os.OperatingSystem.current().isMacOsX() ? "darwin-x86_64" : "linux-x86_64"
-    def nm = file("${android.ndkDirectory}/toolchains/llvm/prebuilt/${hostTag}/bin/llvm-nm")
-    def libraries = androidTargets.collect { file("${generatedJniLibsDir}/${it.abi}/libtape_mobile.so").absolutePath }
-    def command = ["python3", file("${projectDir}/tools/check-jni.py").absolutePath,
-      "--sources", file("${repoRoot}/crates").absolutePath,
-      "--sources", nativeRoot.absolutePath, "--nm", nm.absolutePath] + libraries
-    def process = new ProcessBuilder(command).inheritIO().start()
-    if (process.waitFor() != 0) throw new GradleException("Kotlin/Rust JNI export check failed")
+    delete(generatedBindingsDir)
+    def library = file("${cargoTargetDir}/${androidTargets.first().triple}/debug/libtape_mobile.so")
+    def command = ["cargo", "run", "--locked", "-p", "tape-uniffi-bindgen", "--",
+      "generate", "--library", library.absolutePath, "--language", "kotlin",
+      "--out-dir", generatedBindingsDir.absolutePath]
+    def process = new ProcessBuilder(command).directory(repoRoot).inheritIO().start()
+    if (process.waitFor() != 0) throw new GradleException("UniFFI binding generation failed")
   }
 }
 
 tasks.matching { it.name == "preBuild" }.configureEach {
-  dependsOn("checkJniExports")
+  dependsOn("generateUniffiBindings")
 }

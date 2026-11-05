@@ -1,7 +1,9 @@
 //! The mobile app's Rust entry point: platform service assembly, commands and DTOs.
 //! Feature implementations live in their own crates (ADR 0002, rule 9).
-#[cfg(target_os = "android")]
-mod android;
+#[cfg(feature = "uniffi")]
+mod mobile;
+#[cfg(feature = "uniffi")]
+uniffi::setup_scaffolding!();
 pub mod commands;
 pub mod dto;
 
@@ -20,25 +22,28 @@ use tape_player::{Player, PlayerEvent};
 use tokio::sync::mpsc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MobileBridgeError {
-    message: String,
+#[cfg_attr(feature = "uniffi", derive(uniffi::Error))]
+pub enum MobileBridgeError {
+    Failure { reason: String },
 }
 
 impl MobileBridgeError {
     pub fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
+        Self::Failure {
+            reason: message.into(),
         }
     }
 
     pub fn message(&self) -> &str {
-        &self.message
+        match self {
+            Self::Failure { reason } => reason,
+        }
     }
 }
 
 impl std::fmt::Display for MobileBridgeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
+        f.write_str(self.message())
     }
 }
 
@@ -83,13 +88,13 @@ struct MobilePlayerFactory;
 
 impl PlayerFactory for MobilePlayerFactory {
     fn create(&self) -> Result<(Box<dyn Player>, mpsc::UnboundedReceiver<PlayerEvent>), AppError> {
-        #[cfg(target_os = "android")]
+        #[cfg(all(target_os = "android", feature = "uniffi"))]
         {
             let (sender, receiver) = mpsc::unbounded_channel();
-            let player = tape_player::android::AndroidPlayer::new(sender).map_err(AppError::new)?;
+            let player = tape_player::mobile::NativePlayer::new(sender).map_err(AppError::new)?;
             Ok((Box::new(player), receiver))
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(all(target_os = "android", feature = "uniffi")))]
         Err(AppError::new("No player on this platform yet"))
     }
 }
@@ -215,4 +220,11 @@ fn clean_extension(extension: Option<&str>) -> Option<String> {
 
 fn storage_error(error: std::io::Error) -> AppError {
     AppError::new(format!("failed to prepare mobile library storage: {error}"))
+}
+
+#[cfg(feature = "uniffi")]
+impl From<uniffi::UnexpectedUniFFICallbackError> for MobileBridgeError {
+    fn from(error: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::new(error.to_string())
+    }
 }

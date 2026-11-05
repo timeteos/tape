@@ -20,16 +20,13 @@ import androidx.media3.datasource.FileDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
-import org.json.JSONObject
+import uniffi.tapeplayer.*
 import java.io.File
-
-// Event and transport values are defined in JniProtocol (TapePlayerHost.kt).
-data class TapeEvent(val kind: Int, val id: Long = 0, val generation: Long = 0, val value: Long = 0, val reason: String = "")
 
 /** Owned by the application looper. Tests use the same engine as the service. */
 class TapePlayer(
     context: Context,
-    private val emit: (TapeEvent) -> Unit,
+    private val emit: (NativePlayerEvent) -> Unit,
     private val snapshot: (PositionSnapshot) -> Unit = {},
 ) {
     // FileDataSource makes network playback impossible, even with a bad window.
@@ -38,8 +35,8 @@ class TapePlayer(
         .setHandleAudioBecomingNoisy(true)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
         .build()
-    val controls = SessionControls(player) { command, position ->
-        emit(TapeEvent(JniProtocol.COMMAND, position.coerceAtLeast(0), value = command))
+    val controls = SessionControls(player) { command ->
+        emit(NativePlayerEvent.Command(command))
     }
     val session: MediaSession = MediaSession.Builder(context, controls).apply {
         // Tapping the notification brings the app forward, like its launcher icon.
@@ -83,14 +80,14 @@ class TapePlayer(
             override fun onPlayWhenReadyChanged(ready: Boolean, reason: Int) {
                 if (!ready && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
                     reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)) {
-                    emit(TapeEvent(JniProtocol.COMMAND, value = JniProtocol.PAUSE))
+                    emit(NativePlayerEvent.Command(PlayerCommand.Pause))
                 }
             }
             override fun onPlaybackSuppressionReasonChanged(reason: Int) {
                 val next = reason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
                 if (next != interrupted) {
                     interrupted = next
-                    emit(TapeEvent(JniProtocol.INTERRUPTED, value = if (next) 1 else 0))
+                    emit(NativePlayerEvent.Interrupted(next))
                 }
                 publishPosition()
             }
@@ -111,7 +108,7 @@ class TapePlayer(
         if (failure != null && player.playWhenReady) {
             val failed = failure!!
             failure = null
-            emit(TapeEvent(JniProtocol.FAILED, failed.id.toULong().toLong(), generation, reason = failed.reason))
+            emit(NativePlayerEvent.Failed(failed.id.toULong(), generation.toULong(), failed.reason))
             if (player.hasNextMediaItem()) {
                 announced = null
                 player.seekToNextMediaItem()
@@ -126,33 +123,31 @@ class TapePlayer(
         if (player.isPlaying && announced != id) {
             announced = id
             ended = false
-            emit(TapeEvent(JniProtocol.STARTED, id.toULong().toLong(), generation))
+            emit(NativePlayerEvent.Started(id.toULong(), generation.toULong()))
         }
     }
     private fun finish() {
         if (editing || released || failure != null) return
         val id = player.currentMediaItem?.mediaId ?: return
-        if (!ended) { ended = true; emit(TapeEvent(JniProtocol.ENDED, id.toULong().toLong(), generation)) }
+        if (!ended) { ended = true; emit(NativePlayerEvent.Ended(id.toULong(), generation.toULong())) }
     }
     private fun publishPosition() {
         snapshot(PositionSnapshot(player.currentPosition.coerceAtLeast(0), SystemClock.elapsedRealtime(), player.isPlaying,
             if (player.duration >= 0) player.duration else Long.MAX_VALUE))
     }
-    fun setWindow(json: String) {
+    fun setWindow(window: PlayerWindow) {
         check(Looper.myLooper() == player.applicationLooper)
-        val window = JSONObject(json)
-        val seq = window.getString("seq").toULong().toLong()
+        val seq = window.seq
         val currentId = player.currentMediaItem?.mediaId
-        val condition = if (window.isNull("if_playing")) null else window.getString("if_playing")
+        val condition = window.ifPlaying?.toString()
         if (condition != null && condition != currentId) {
-            emit(TapeEvent(JniProtocol.WINDOW, seq, value = 0)); return
+            emit(NativePlayerEvent.Window(seq, false)); return
         }
         // Acknowledge before any synchronous listener invoked by playlist edits.
-        emit(TapeEvent(JniProtocol.WINDOW, seq, value = 1))
-        generation = window.getString("generation").toULong().toLong()
-        val items = window.getJSONArray("items")
-        val next = (0 until items.length()).map { mediaItem(items.getJSONObject(it)) }
-        val selected = window.getInt("current")
+        emit(NativePlayerEvent.Window(seq, true))
+        generation = window.generation.toLong()
+        val next = window.items.map { mediaItem(it) }
+        val selected = window.current.toInt()
         val same = currentId != null && currentId == next.getOrNull(selected)?.mediaId
         editing = true
         try {
@@ -198,7 +193,7 @@ class TapePlayer(
         announced = null; ended = false; failure = null
         if (interrupted) {
             interrupted = false
-            emit(TapeEvent(JniProtocol.INTERRUPTED, value = 0))
+            emit(NativePlayerEvent.Interrupted(false))
         }
         publishPosition()
     }
@@ -209,20 +204,20 @@ class TapePlayer(
         session.release()
         player.release()
         snapshot(PositionSnapshot())
-        emit(TapeEvent(JniProtocol.CLOSED))
+        emit(NativePlayerEvent.Closed)
     }
-    private fun mediaItem(item: JSONObject): MediaItem {
-        val metadata = MediaMetadata.Builder().setTitle(item.getString("title")).setArtist(item.getString("artist"))
-        if (!item.isNull("album")) metadata.setAlbumTitle(item.getString("album"))
-        if (!item.isNull("cover")) metadata.setArtworkUri(Uri.fromFile(File(item.getString("cover"))))
-        if (!item.isNull("duration_ms")) metadata.setDurationMs(item.getLong("duration_ms"))
-        return MediaItem.Builder().setMediaId(item.getString("id"))
-            .setUri(Uri.fromFile(File(item.getString("path")))).setMediaMetadata(metadata.build()).build()
+    private fun mediaItem(item: WindowItem): MediaItem {
+        val metadata = MediaMetadata.Builder().setTitle(item.title).setArtist(item.artist)
+        item.album?.let { metadata.setAlbumTitle(it) }
+        item.cover?.let { metadata.setArtworkUri(Uri.fromFile(File(it))) }
+        item.durationMs?.let { metadata.setDurationMs(it.toLong()) }
+        return MediaItem.Builder().setMediaId(item.id.toString())
+            .setUri(Uri.fromFile(File(item.path))).setMediaMetadata(metadata.build()).build()
     }
 }
 
 /** Every system transport entry point becomes a tracklist command. */
-class SessionControls(player: Player, private val command: (Long, Long) -> Unit) : ForwardingSimpleBasePlayer(player) {
+class SessionControls(player: Player, private val command: (PlayerCommand) -> Unit) : ForwardingSimpleBasePlayer(player) {
     override fun getState(): State {
         val state = super.getState()
         val commands = Player.Commands.Builder().addAll(
@@ -237,20 +232,20 @@ class SessionControls(player: Player, private val command: (Long, Long) -> Unit)
         return state.buildUpon().setAvailableCommands(commands).build()
     }
     override fun handleSetPlayWhenReady(ready: Boolean): ListenableFuture<*> {
-        command(if (ready) JniProtocol.PLAY else JniProtocol.PAUSE, 0)
+        command(if (ready) PlayerCommand.Play else PlayerCommand.Pause)
         return Futures.immediateVoidFuture()
     }
     override fun handleStop(): ListenableFuture<*> {
-        command(JniProtocol.STOP, 0)
+        command(PlayerCommand.Stop)
         return Futures.immediateVoidFuture()
     }
     override fun handleSeek(index: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
         when (seekCommand) {
-            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> command(JniProtocol.NEXT, 0)
-            Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> command(JniProtocol.PREVIOUS, 0)
+            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> command(PlayerCommand.Next)
+            Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> command(PlayerCommand.Previous)
             Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, Player.COMMAND_SEEK_BACK,
             Player.COMMAND_SEEK_FORWARD, Player.COMMAND_SEEK_TO_DEFAULT_POSITION ->
-                command(JniProtocol.SEEK, positionMs.coerceAtLeast(0))
+                command(PlayerCommand.Seek(positionMs.coerceAtLeast(0).toULong()))
         }
         return Futures.immediateVoidFuture()
     }

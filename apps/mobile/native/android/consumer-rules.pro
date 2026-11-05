@@ -1,2 +1,3 @@
-# Rust calls these Kotlin entry points by their JNI names.
--keep class expo.modules.tapemobilebridge.TapeMobileBridgeModule { *; }
+# JNA reflects native interfaces, structures and callbacks.
+-keep class com.sun.jna.** { *; }
+-keep class uniffi.tapemobile.** { *; }
