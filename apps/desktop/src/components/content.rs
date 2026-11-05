@@ -1,109 +1,60 @@
 use gpui::prelude::*;
 use gpui::{Context, div, px, relative};
+
 use tape_app::{
-    AppCommand, CatalogGroupSort, CatalogViewModel, DEFAULT_TRACK_SORT, FALLBACK_TRACK_SORT,
-    SortOrder, TrackSortAttribute,
+    CatalogGroupSort, CatalogViewModel, FALLBACK_TRACK_SORT, SortOrder, TrackSortAttribute,
 };
 
-use crate::icons::Icon;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
 impl TapeRoot {
-    pub(crate) fn render_content_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        div()
-            .w_full()
-            .h(px(36.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(Self::icon_button(
-                        "toggle-tags",
-                        Icon::PanelTags,
-                        self.is_filter_panel_open,
-                        cx.listener(|this, _, _, cx| {
-                            this.is_filter_panel_open = !this.is_filter_panel_open;
-                            cx.notify();
-                        }),
-                    ))
-                    .children(
-                        [
-                            CatalogGroupSort::Track(DEFAULT_TRACK_SORT),
-                            CatalogGroupSort::Album([Default::default(), Default::default()]),
-                            CatalogGroupSort::Artist,
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, group_by)| {
-                            let t = theme();
-                            let is_selected = same_group(self.library_group_by(), group_by);
-                            div()
-                                .id(("group-by", index))
-                                .cursor_pointer()
-                                .text_color(if is_selected {
-                                    t.text_primary
-                                } else {
-                                    t.text_muted
-                                })
-                                .font_weight(if is_selected {
-                                    gpui::FontWeight::SEMIBOLD
-                                } else {
-                                    gpui::FontWeight::NORMAL
-                                })
-                                .child(group_label(group_by))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_catalog_query(group_by, 0..200);
-                                    cx.notify();
-                                }))
-                        }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .when(!self.search_view.query.is_empty(), |this| {
-                        let t = theme();
-                        this.child(
-                            div()
-                                .px_2()
-                                .py_1()
-                                .bg(t.bg_muted)
-                                .rounded_md()
-                                .text_sm()
-                                .child(format!("\"{}\"", self.search_view.query)),
-                        )
-                    })
-                    .when(!self.search_view.query.is_empty(), |this| {
-                        this.child(Self::header_button(
-                            "clear-search",
-                            "Clear",
-                            false,
-                            cx.listener(|this, _, _, cx| {
-                                this.search_query.clear();
-                                this.search_draft.clear();
-                                this.dispatch(AppCommand::SetSearchQuery(String::new()));
-                                cx.notify();
-                            }),
-                        ))
-                    })
-                    .child(Self::icon_button(
-                        "open-search",
-                        Icon::PanelSearch,
-                        self.is_search_modal_open,
-                        cx.listener(|this, _, _, cx| {
-                            this.open_search_modal();
-                            cx.notify();
-                        }),
-                    )),
-            )
-            .into_any_element()
+    /// Title header for the selected tags. Only rendered in library listings
+    /// while a tag selection is active.
+    pub(crate) fn render_content_header(&self) -> Option<gpui::AnyElement> {
+        if !matches!(
+            self.catalog_view,
+            CatalogViewModel::Tracks(_)
+                | CatalogViewModel::Albums(_)
+                | CatalogViewModel::Artists(_)
+        ) {
+            return None;
+        }
+        let selected = self.tags_view.selected_tags.as_ref()?;
+        let title = if selected.is_empty() {
+            "Untagged".to_owned()
+        } else {
+            self.tags_view
+                .tags
+                .iter()
+                .filter(|tag| selected.contains(&tag.id))
+                .map(|tag| tag.name.as_str())
+                .collect::<Vec<_>>()
+                .join(" & ")
+        };
+        let t = theme();
+        Some(
+            div()
+                .w_full()
+                .flex_none()
+                .px_4()
+                .pt_4()
+                .pb_2()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .w_full()
+                        .truncate()
+                        .text_size(px(20.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child(title),
+                )
+                // TODO: description line under the title. Tags only have an id
+                // and a name for now, so there is nothing to show yet.
+                .into_any_element(),
+        )
     }
 
     pub(crate) fn render_sort_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -120,6 +71,8 @@ impl TapeRoot {
             .items_center()
             .px_3()
             .gap_2()
+            .border_b_1()
+            .border_color(t.border)
             .text_sm()
             .text_color(t.text_secondary)
             .child(div().w(px(28.)).flex_none())
@@ -190,7 +143,7 @@ enum TrackSortKey {
     Duration,
 }
 
-fn group_label(group: CatalogGroupSort) -> &'static str {
+pub(crate) fn group_label(group: CatalogGroupSort) -> &'static str {
     match group {
         CatalogGroupSort::Track(_) => "Tracks",
         CatalogGroupSort::Album(_) => "Albums",
@@ -198,7 +151,7 @@ fn group_label(group: CatalogGroupSort) -> &'static str {
     }
 }
 
-fn same_group(left: CatalogGroupSort, right: CatalogGroupSort) -> bool {
+pub(crate) fn same_group(left: CatalogGroupSort, right: CatalogGroupSort) -> bool {
     matches!(
         (left, right),
         (CatalogGroupSort::Track(_), CatalogGroupSort::Track(_))

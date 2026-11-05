@@ -48,6 +48,7 @@ impl TapeRoot {
             .flex_1()
             .flex()
             .flex_col()
+            .p_3()
             .overflow_hidden()
             .child(
                 div()

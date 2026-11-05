@@ -11,9 +11,9 @@ use gpui::{
 };
 use tape_app::{
     AppCommand, AppView, CatalogFilter, CatalogGroupSort, CatalogQuery, CatalogViewModel,
-    CommandSender, FALLBACK_TRACK_SORT, LibraryInfoViewModel, PlayerViewModel, SearchBarViewModel,
-    Session, SetupCommand, SetupView, StateView, StatusViewModel, TagsViewModel, TapeApp, TapeMode,
-    TrackSortAttribute, TrackSortSpec, TracklistViewModel,
+    CommandSender, DEFAULT_ALBUM_SORT, FALLBACK_TRACK_SORT, LibraryInfoViewModel, PlayerViewModel,
+    SearchBarViewModel, Session, SetupCommand, SetupView, StateView, StatusViewModel,
+    TagsViewModel, TapeApp, TapeMode, TrackSortAttribute, TrackSortSpec, TracklistViewModel,
 };
 use tape_core::{TagId, TrackId};
 use tokio::sync::watch;
@@ -92,6 +92,8 @@ pub(crate) struct TapeRoot {
     /// The pairing code being typed in the "Join a library" modal.
     pub(crate) join_code: String,
     pub(crate) is_filter_panel_open: bool,
+    pub(crate) is_library_section_collapsed: bool,
+    pub(crate) is_tags_section_collapsed: bool,
     pub(crate) is_tracklist_panel_open: bool,
 
     pub(crate) import_state: ImportState,
@@ -263,7 +265,9 @@ impl TapeRoot {
             track_tag_menu: None,
             create_library_name: String::new(),
             join_code: String::new(),
-            is_filter_panel_open: false,
+            is_filter_panel_open: true,
+            is_library_section_collapsed: false,
+            is_tags_section_collapsed: false,
             is_tracklist_panel_open: false,
             import_state: ImportState::Idle,
             progress_interaction: ProgressInteractionState::Idle,
@@ -491,7 +495,7 @@ impl TapeRoot {
         let (app_commands, setup_commands) = command_facades(state);
         self.app_commands = app_commands;
         self.setup_commands = setup_commands;
-        self.is_filter_panel_open = false;
+        self.is_filter_panel_open = true;
         self.is_tracklist_panel_open = false;
         self.track_tag_menu = None;
     }
@@ -794,9 +798,7 @@ impl TapeRoot {
         match &self.catalog_view {
             CatalogViewModel::Tracks(tracks) => CatalogGroupSort::Track(tracks.sort),
             CatalogViewModel::Albums(albums) => CatalogGroupSort::Album(albums.sort),
-            CatalogViewModel::Album(_) => {
-                CatalogGroupSort::Album([Default::default(), Default::default()])
-            }
+            CatalogViewModel::Album(_) => CatalogGroupSort::Album(DEFAULT_ALBUM_SORT),
             CatalogViewModel::Artists(_) | CatalogViewModel::Artist(_) => CatalogGroupSort::Artist,
         }
     }
@@ -1256,18 +1258,16 @@ impl Render for TapeRoot {
                                 .flex_1()
                                 .flex_basis(relative(0.))
                                 .overflow_hidden()
-                                .p_3()
                                 .flex()
-                                .flex_col()
-                                .gap_2()
+                                .when(self.is_filter_panel_open, |this| {
+                                    this.child(self.render_filter_panel(cx))
+                                })
                                 .child(
                                     div()
                                         .flex_1()
+                                        .flex_basis(relative(0.))
                                         .flex()
                                         .overflow_hidden()
-                                        .when(self.is_filter_panel_open, |this| {
-                                            this.child(self.render_filter_panel(cx))
-                                        })
                                         .child(
                                             div()
                                                 .flex_1()
@@ -1275,8 +1275,7 @@ impl Render for TapeRoot {
                                                 .overflow_hidden()
                                                 .flex()
                                                 .flex_col()
-                                                .gap_3()
-                                                .child(self.render_content_header(cx))
+                                                .children(self.render_content_header())
                                                 .when_some(
                                                     self.local_error.clone().or_else(|| {
                                                         self.status_view.last_error.clone()
@@ -1284,6 +1283,8 @@ impl Render for TapeRoot {
                                                     |this, error| {
                                                         this.child(
                                                             div()
+                                                                .px_3()
+                                                                .py_2()
                                                                 .text_sm()
                                                                 .text_color(t.text_error)
                                                                 .child(error),

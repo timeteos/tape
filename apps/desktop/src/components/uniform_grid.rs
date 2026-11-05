@@ -17,6 +17,7 @@ pub struct UniformGrid {
     item_count: usize,
     scroll_handle: Option<UniformListScrollHandle>,
     min_item_width: Pixels,
+    max_item_width: Option<Pixels>,
     gap: Pixels,
     top_padding: Pixels,
     bottom_padding: Pixels,
@@ -31,13 +32,63 @@ pub struct UniformGridFrameState {
     items: SmallVec<[AnyElement; 64]>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct GridMetrics {
     columns: usize,
     item_width: Pixels,
     item_height: Pixels,
     row_stride: Pixels,
     row_count: usize,
+    /// Horizontal offset of the first column. Non-zero when items reached
+    /// `max_item_width`: the block of columns is then centered and the
+    /// leftover width becomes equal margins on both sides (the gap between
+    /// items does not grow).
+    offset_x: Pixels,
+}
+
+#[derive(Clone, Copy)]
+struct GridSizing {
+    min_item_width: Pixels,
+    max_item_width: Option<Pixels>,
+    gap: Pixels,
+    item_extra_height: Pixels,
+}
+
+impl GridSizing {
+    /// As many columns of at least `min_item_width` as fit; items then grow
+    /// to fill the row, up to `max_item_width`.
+    fn metrics(self, viewport_width: Pixels, item_count: usize) -> GridMetrics {
+        let width = viewport_width.max(px(0.0));
+        let gap = self.gap.max(px(0.0));
+        let min_item_width = self.min_item_width.max(px(1.0));
+
+        let columns = (((width + gap) / (min_item_width + gap)).floor().max(1.0)) as usize;
+        let fill_width = if columns > 1 {
+            (width - (columns.saturating_sub(1) as f32) * gap) / columns as f32
+        } else {
+            width
+        }
+        .max(px(0.0));
+        let item_width = match self.max_item_width {
+            Some(max) => fill_width.min(max.max(min_item_width)),
+            None => fill_width,
+        };
+        let used_width = item_width * columns as f32 + gap * columns.saturating_sub(1) as f32;
+        let offset_x = ((width - used_width) / 2.0).max(px(0.0));
+
+        let item_height = item_width + self.item_extra_height;
+        let row_stride = item_height + gap;
+        let row_count = item_count.div_ceil(columns.max(1));
+
+        GridMetrics {
+            columns,
+            item_width,
+            item_height,
+            row_stride,
+            row_count,
+            offset_x,
+        }
+    }
 }
 
 impl UniformGrid {
@@ -55,6 +106,7 @@ impl UniformGrid {
             item_count,
             scroll_handle,
             min_item_width: px(DEFAULT_MIN_ITEM_WIDTH),
+            max_item_width: None,
             gap: px(0.0),
             top_padding: px(0.0),
             bottom_padding: px(0.0),
@@ -78,6 +130,13 @@ impl UniformGrid {
         self
     }
 
+    /// Items stop growing past this width; the extra space goes to equal
+    /// margins on the sides of the grid.
+    pub fn max_item_width(mut self, width: Pixels) -> Self {
+        self.max_item_width = Some(width);
+        self
+    }
+
     pub fn gap(mut self, gap: Pixels) -> Self {
         self.gap = gap;
         self
@@ -95,30 +154,17 @@ impl UniformGrid {
         self
     }
 
+    fn sizing(&self) -> GridSizing {
+        GridSizing {
+            min_item_width: self.min_item_width,
+            max_item_width: self.max_item_width,
+            gap: self.gap,
+            item_extra_height: self.item_extra_height,
+        }
+    }
+
     fn compute_metrics(&self, viewport_width: Pixels) -> GridMetrics {
-        let width = viewport_width.max(px(0.0));
-        let gap = self.gap.max(px(0.0));
-        let min_item_width = self.min_item_width.max(px(1.0));
-
-        let columns = (((width + gap) / (min_item_width + gap)).floor().max(1.0)) as usize;
-        let item_width = if columns > 1 {
-            (width - (columns.saturating_sub(1) as f32) * gap) / columns as f32
-        } else {
-            width
-        }
-        .max(px(0.0));
-
-        let item_height = item_width + self.item_extra_height;
-        let row_stride = item_height + gap;
-        let row_count = self.item_count.div_ceil(columns.max(1));
-
-        GridMetrics {
-            columns,
-            item_width,
-            item_height,
-            row_stride,
-            row_count,
-        }
+        self.sizing().metrics(viewport_width, self.item_count)
     }
 
     fn content_size_for(&self, bounds: Bounds<Pixels>) -> gpui::Size<Pixels> {
@@ -163,9 +209,7 @@ impl Element for UniformGrid {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let auto_height = self.auto_height;
         let item_count = self.item_count;
-        let min_item_width = self.min_item_width;
-        let gap = self.gap;
-        let item_extra_height = self.item_extra_height;
+        let sizing = self.sizing();
         let top_padding = self.top_padding;
         let bottom_padding = self.bottom_padding;
 
@@ -188,19 +232,9 @@ impl Element for UniformGrid {
                             _ => px(0.0),
                         };
                         let w = w.max(px(0.0));
-                        let g = gap.max(px(0.0));
-                        let min_w = min_item_width.max(px(1.0));
-                        let cols = (((w + g) / (min_w + g)).floor().max(1.0)) as usize;
-                        let item_w = if cols > 1 {
-                            (w - (cols.saturating_sub(1) as f32) * g) / cols as f32
-                        } else {
-                            w
-                        }
-                        .max(px(0.0));
-                        let item_h = item_w + item_extra_height;
-                        let row_stride = item_h + g;
-                        let row_count = item_count.div_ceil(cols.max(1));
-                        let content_h = row_stride * row_count + top_padding + bottom_padding;
+                        let metrics = sizing.metrics(w, item_count);
+                        let content_h =
+                            metrics.row_stride * metrics.row_count + top_padding + bottom_padding;
                         size(w, content_h)
                     })
                 } else {
@@ -288,7 +322,9 @@ impl Element for UniformGrid {
                                 }
 
                                 let origin = point(
-                                    bounds.origin.x + (metrics.item_width + gap) * col,
+                                    bounds.origin.x
+                                        + metrics.offset_x
+                                        + (metrics.item_width + gap) * col,
                                     row_y,
                                 );
 
@@ -351,6 +387,7 @@ impl Element for UniformGrid {
 
                             let origin = point(
                                 bounds.origin.x
+                                    + metrics.offset_x
                                     + (metrics.item_width + gap) * col
                                     + scroll_offset.x,
                                 row_y,
@@ -407,4 +444,52 @@ pub fn uniform_grid(
     render_item: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> UniformGrid {
     UniformGrid::new(id, item_count, scroll_handle.into(), render_item)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sizing(max: Option<f32>) -> GridSizing {
+        GridSizing {
+            min_item_width: px(100.0),
+            max_item_width: max.map(px),
+            gap: px(10.0),
+            item_extra_height: px(20.0),
+        }
+    }
+
+    #[test]
+    fn items_fill_the_row_below_the_max() {
+        // 3 columns of 100 fit in 340; they grow to (340 - 2*10) / 3.
+        let m = sizing(Some(120.0)).metrics(px(340.0), 7);
+        assert_eq!(m.columns, 3);
+        assert_eq!(m.item_width, px(320.0 / 3.0));
+        assert_eq!(m.offset_x, px(0.0));
+        assert_eq!(m.row_count, 3);
+    }
+
+    #[test]
+    fn items_stop_at_the_max_and_the_grid_is_centered() {
+        // 3 columns would grow to ~123: capped at 110, gaps stay 10, and
+        // the 30 left over is split on both sides.
+        let m = sizing(Some(110.0)).metrics(px(380.0), 3);
+        assert_eq!(m.columns, 3);
+        assert_eq!(m.item_width, px(110.0));
+        assert_eq!(m.offset_x, px(15.0));
+        assert_eq!(m.item_height, px(130.0));
+    }
+
+    #[test]
+    fn without_a_max_items_always_fill() {
+        let m = sizing(None).metrics(px(380.0), 3);
+        assert_eq!(m.item_width, px(360.0 / 3.0));
+        assert_eq!(m.offset_x, px(0.0));
+    }
+
+    #[test]
+    fn a_max_below_the_min_is_ignored() {
+        let m = sizing(Some(50.0)).metrics(px(340.0), 3);
+        assert_eq!(m.item_width, px(100.0));
+    }
 }

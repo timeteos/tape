@@ -75,28 +75,100 @@ impl TapeRoot {
         area: WindowControlArea,
         on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     ) -> gpui::AnyElement {
+        // Mirrors Zed's `WindowControl` on Linux: a 20px round ghost button.
+        let t = theme();
         div()
             .id(id)
-            .w(px(36.))
-            .h(px(36.))
-            .window_control_area(area)
+            .cursor_pointer()
             .flex()
             .items_center()
             .justify_center()
+            .w_5()
+            .h_5()
+            .rounded_full()
+            .window_control_area(area)
+            .hover(|style| style.bg(theme().ghost_hover))
+            .active(|style| style.bg(theme().ghost_selected))
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .child(Self::icon_image_colored(icon, 16., t.icon))
+            .on_click(move |event, window, cx| {
+                cx.stop_propagation();
+                on_click(event, window, cx);
+            })
+            .into_any_element()
+    }
+
+    /// A 22x22 ghost icon button (Zed `IconButton` look).
+    pub(crate) fn ghost_icon_button(
+        id: impl Into<gpui::ElementId>,
+        icon: Icon,
+        on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    ) -> gpui::AnyElement {
+        let t = theme();
+        div()
+            .id(id)
+            .flex_none()
+            .w(px(22.))
+            .h(px(22.))
+            .rounded_sm()
             .cursor_pointer()
-            .hover(|style| style.bg(theme().bg_muted))
-            .child(Self::icon_image(icon, 16.))
-            .on_click(on_click)
+            .flex()
+            .items_center()
+            .justify_center()
+            .hover(|style| style.bg(theme().ghost_hover))
+            .active(|style| style.bg(theme().ghost_selected))
+            .child(Self::icon_image_colored(icon, 14., t.icon))
+            .on_click(move |event, window, cx| {
+                cx.stop_propagation();
+                on_click(event, window, cx);
+            })
+            .into_any_element()
+    }
+
+    /// A small ghost text button (12px label, 22px tall).
+    pub(crate) fn ghost_text_button(
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<SharedString>,
+        on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    ) -> gpui::AnyElement {
+        let t = theme();
+        div()
+            .id(id)
+            .flex_none()
+            .h(px(22.))
+            .px(px(6.))
+            .rounded_sm()
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .text_size(px(12.))
+            .font_weight(gpui::FontWeight::NORMAL)
+            .text_color(t.text_secondary)
+            .hover(|style| style.bg(theme().ghost_hover))
+            .active(|style| style.bg(theme().ghost_selected))
+            .child(label.into())
+            .on_click(move |event, window, cx| {
+                cx.stop_propagation();
+                on_click(event, window, cx);
+            })
             .into_any_element()
     }
 
     pub(crate) fn icon_image(icon: Icon, size_px: f32) -> gpui::AnyElement {
-        let t = theme();
+        Self::icon_image_colored(icon, size_px, theme().text_primary)
+    }
+
+    pub(crate) fn icon_image_colored(
+        icon: Icon,
+        size_px: f32,
+        color: gpui::Rgba,
+    ) -> gpui::AnyElement {
         svg()
             .path(icon.asset_path())
             .w(px(size_px))
             .h(px(size_px))
-            .text_color(t.text_primary)
+            .flex_none()
+            .text_color(color)
             .into_any_element()
     }
 }

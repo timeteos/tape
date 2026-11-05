@@ -49,7 +49,6 @@ impl TapeRoot {
             .relative()
             .px_3()
             .py_1()
-            .bg(t.track_bg)
             .hover(|style| style.bg(theme().track_bg_hover))
             .border_b_1()
             .border_color(t.border)
@@ -123,6 +122,7 @@ impl TapeRoot {
         if track_data.rows.is_empty() {
             return div()
                 .flex_1()
+                .p_3()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -141,14 +141,7 @@ impl TapeRoot {
             .flex_1()
             .flex()
             .flex_col()
-            .gap_2()
             .overflow_hidden()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(t.text_muted)
-                    .child(format!("{row_count} tracks")),
-            )
             .child(self.render_sort_header(cx))
             .child(
                 div()
