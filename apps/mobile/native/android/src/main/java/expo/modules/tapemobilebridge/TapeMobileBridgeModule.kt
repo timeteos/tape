@@ -7,6 +7,14 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
 
+/** JavaScript sees Rust's error message as before, not the generated class. */
+internal inline fun <T> bridge(block: () -> T): T =
+    try {
+        block()
+    } catch (error: MobileBridgeException.Failure) {
+        throw RuntimeException(error.reason)
+    }
+
 class TapeMobileBridgeModule : Module() {
     override fun definition() = ModuleDefinition {
         Name("TapeMobileBridge")
@@ -14,84 +22,40 @@ class TapeMobileBridgeModule : Module() {
         Events("onSnapshotChanged")
 
         OnStartObserving {
-            ensureOpen()
-            nativeStartObserving(object : SnapshotObserver {
-                override fun onSnapshotChanged() { this@TapeMobileBridgeModule.onSnapshotChanged() }
-            })
+            bridge {
+                ensureOpen()
+                nativeStartObserving(object : SnapshotObserver {
+                    override fun onSnapshotChanged() { this@TapeMobileBridgeModule.onSnapshotChanged() }
+                })
+            }
         }
 
         OnStopObserving {
-            nativeStopObserving()
+            bridge { nativeStopObserving() }
         }
 
-        AsyncFunction("getSnapshot") {
-            ensureOpen()
-            nativeGetSnapshot()
-        }
-
-        AsyncFunction("setSearchQuery") { query: String ->
-            ensureOpen()
-            nativeSetSearchQuery(query)
-        }
-
-        AsyncFunction("setLibraryGroupBy") { groupBy: String ->
-            ensureOpen()
-            nativeSetLibraryGroupBy(groupBy)
-        }
-
+        AsyncFunction("getSnapshot") { bridge { ensureOpen(); nativeGetSnapshot() } }
+        AsyncFunction("setSearchQuery") { query: String -> bridge { ensureOpen(); nativeSetSearchQuery(query) } }
+        AsyncFunction("setLibraryGroupBy") { groupBy: String -> bridge { ensureOpen(); nativeSetLibraryGroupBy(groupBy) } }
         AsyncFunction("setLibraryTrackVisibleRange") { start: Int, end: Int ->
-            ensureOpen()
-            nativeSetLibraryTrackVisibleRange(start, end)
+            bridge { ensureOpen(); nativeSetLibraryTrackVisibleRange(start, end) }
         }
-
         AsyncFunction("setSelectedTags") { selectedTagIdsJson: String? ->
-            ensureOpen()
-            nativeSetSelectedTags(selectedTagIdsJson)
+            bridge { ensureOpen(); nativeSetSelectedTags(selectedTagIdsJson) }
         }
-
-        AsyncFunction("refreshLibrary") {
-            ensureOpen()
-            nativeRefreshLibrary()
-        }
-
-        AsyncFunction("selectTrack") { trackId: String ->
-            ensureOpen()
-            nativeSelectTrack(trackId)
-        }
-
-        AsyncFunction("playTrack") { trackId: String ->
-            ensureOpen()
-            nativePlayTrack(trackId)
-        }
-
+        AsyncFunction("refreshLibrary") { bridge { ensureOpen(); nativeRefreshLibrary() } }
+        AsyncFunction("selectTrack") { trackId: String -> bridge { ensureOpen(); nativeSelectTrack(trackId) } }
+        AsyncFunction("playTrack") { trackId: String -> bridge { ensureOpen(); nativePlayTrack(trackId) } }
         AsyncFunction("activateTrackFromView") { trackId: String, shuffling: Boolean ->
-            ensureOpen()
-            nativeActivateTrackFromView(trackId, shuffling)
+            bridge { ensureOpen(); nativeActivateTrackFromView(trackId, shuffling) }
         }
-
-        AsyncFunction("togglePlayback") {
-            ensureOpen()
-            nativeTogglePlayback()
-        }
-
-        AsyncFunction("seekPlayback") { positionMs: Double ->
-            ensureOpen()
-            nativeSeekPlayback(positionMs)
-        }
-
-        AsyncFunction("downloadTrack") { trackId: String ->
-            ensureOpen()
-            nativeDownloadTrack(trackId)
-        }
-
-        AsyncFunction("joinLibrary") { code: String ->
-            ensureOpen()
-            nativeJoinLibrary(code)
-        }
-        AsyncFunction("downloadLibrary") { ensureOpen(); nativeDownloadLibrary() }
-        AsyncFunction("nextTrack") { ensureOpen(); nativeNextTrack() }
-        AsyncFunction("previousTrack") { ensureOpen(); nativePreviousTrack() }
-
+        AsyncFunction("togglePlayback") { bridge { ensureOpen(); nativeTogglePlayback() } }
+        AsyncFunction("seekPlayback") { positionMs: Double -> bridge { ensureOpen(); nativeSeekPlayback(positionMs) } }
+        AsyncFunction("downloadTrack") { trackId: String -> bridge { ensureOpen(); nativeDownloadTrack(trackId) } }
+        AsyncFunction("joinLibrary") { code: String -> bridge { ensureOpen(); nativeJoinLibrary(code) } }
+        AsyncFunction("downloadLibrary") { bridge { ensureOpen(); nativeDownloadLibrary() } }
+        AsyncFunction("nextTrack") { bridge { ensureOpen(); nativeNextTrack() } }
+        AsyncFunction("previousTrack") { bridge { ensureOpen(); nativePreviousTrack() } }
     }
 
     @Synchronized

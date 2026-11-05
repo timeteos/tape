@@ -96,6 +96,19 @@ pub fn downloader_event(token: i64, outcome: DownloadOutcome) -> bool {
         .get(&token)
         .is_some_and(|sender| sender.send(event).is_ok())
 }
+fn attach(host: &dyn DownloaderHost, events: EventSender) -> Result<i64, String> {
+    let token = NEXT.fetch_add(1, Ordering::Relaxed);
+    senders().insert(token, events);
+    if let Err(error) = host.attach(token) {
+        // The host may have installed its receiver before failing: detach
+        // it, or it would keep settling WorkManager jobs (and deleting
+        // their files) while the desktop fallback downloads.
+        let _ = host.detach(token);
+        senders().remove(&token);
+        return Err(error.to_string());
+    }
+    Ok(token)
+}
 pub struct NativeDownloader {
     token: i64,
 }
@@ -104,13 +117,9 @@ impl NativeDownloader {
         let host = HOST
             .get()
             .ok_or("Mobile downloader host is not installed")?;
-        let token = NEXT.fetch_add(1, Ordering::Relaxed);
-        senders().insert(token, events);
-        if let Err(error) = host.attach(token) {
-            senders().remove(&token);
-            return Err(error.to_string());
-        }
-        Ok(Self { token })
+        Ok(Self {
+            token: attach(host.as_ref(), events)?,
+        })
     }
     fn failed(&self, id: BlobId, reason: String) {
         if let Some(sender) = senders().get(&self.token) {
@@ -226,6 +235,42 @@ mod tests {
             }
         );
         drop(adapter);
+        assert!(receiver.is_closed());
+    }
+
+    /// Installs its receiver, then throws, like a Kotlin host whose
+    /// delivery of persisted outcomes fails during attach.
+    #[derive(Default)]
+    struct AttachThrows {
+        detached: Mutex<Vec<i64>>,
+    }
+    impl DownloaderHost for AttachThrows {
+        fn attach(&self, _: i64) -> Result<(), HostError> {
+            Err(HostError::Failure {
+                reason: "deliver threw".into(),
+            })
+        }
+        fn submit(&self, _: i64, _: Vec<DownloadJob>) -> Result<Vec<DownloadOutcome>, HostError> {
+            unreachable!()
+        }
+        fn cancel(&self, _: i64, _: Vec<String>) -> Result<(), HostError> {
+            unreachable!()
+        }
+        fn active(&self, _: i64) -> Result<Option<Vec<String>>, HostError> {
+            unreachable!()
+        }
+        fn detach(&self, token: i64) -> Result<(), HostError> {
+            self.detached.lock().unwrap().push(token);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn failed_attach_detaches_the_host_and_drops_the_sender() {
+        let host = AttachThrows::default();
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        assert_eq!(attach(&host, sender), Err("deliver threw".into()));
+        assert_eq!(host.detached.lock().unwrap().len(), 1);
         assert!(receiver.is_closed());
     }
 

@@ -133,7 +133,11 @@ tasks.register("generateUniffiBindings") {
   dependsOn("buildRustBridge")
   inputs.dir(cargoTargetDir)
   inputs.files(file("${repoRoot}/tools/uniffi-bindgen/Cargo.toml"),
-    file("${repoRoot}/tools/uniffi-bindgen/src/main.rs"))
+    file("${repoRoot}/tools/uniffi-bindgen/src/main.rs"),
+    // Binding configuration: a change here alone must regenerate the Kotlin.
+    file("${repoRoot}/apps/mobile/native/uniffi.toml"),
+    file("${repoRoot}/crates/media/player/uniffi.toml"),
+    file("${repoRoot}/crates/net/downloader/uniffi.toml"))
   outputs.dir(generatedBindingsDir)
   doLast {
     delete(generatedBindingsDir)
