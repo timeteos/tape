@@ -100,10 +100,32 @@ impl AppPlayer {
             .clone()
     }
 
+    /// No new command and no new `Playback` from now on. Called as soon as
+    /// close starts, before waiting for the commands in flight.
+    pub(crate) fn reject_new_commands(&self) {
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .closed = true;
+    }
+
     /// Flush and drain all players made in this library before its tasks
-    /// are aborted. The writer owns the catalog until it finishes.
-    pub(crate) async fn shutdown(&self) -> bool {
-        let _commands = self.commands.write().await;
+    /// are aborted. The writer owns the catalog until it finishes. Bounded
+    /// by `deadline`, even if a command is stuck in catalog I/O.
+    pub(crate) async fn shutdown(&self, deadline: Instant) -> bool {
+        // Reserve the last part of the same overall budget for closing Playback
+        // even when a command never returns from catalog IO.
+        let guard_deadline = deadline - std::time::Duration::from_millis(100);
+        let _commands =
+            match tokio::time::timeout_at(guard_deadline.into(), self.commands.write()).await {
+                Ok(guard) => Some(guard),
+                Err(_) => {
+                    eprintln!(
+                        "[tape-app] close deadline reached with a playback command still running"
+                    );
+                    None
+                }
+            };
         let (playback, accounting) = {
             let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
             session.closed = true;
@@ -123,19 +145,24 @@ impl AppPlayer {
                 session.finished
             })
             .collect::<Vec<_>>();
-        bounded_drain(async move {
-            if let Some(playback) = playback {
-                playback.close().await;
-            }
-            finish_accounting(completions).await
-        })
-        .await
+        if let Some(playback) = playback {
+            playback.close().await;
+        }
+        bounded_drain(deadline, finish_accounting(completions)).await
     }
 
     /// The live `Playback`, or a new one with a new player.
     async fn get_or_create(&self, state: &AppState) -> Result<Playback, AppError> {
         if let Some(playback) = self.live().await {
             return Ok(playback);
+        }
+        if self
+            .session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .closed
+        {
+            return Err(AppError::new("playback session is closing"));
         }
         let (player, events) = self.factory.create()?;
         let tracks = Arc::new(crate::playback_source::LibraryTracks {
@@ -733,7 +760,7 @@ mod tests {
             }),
             !stuck
         );
-        assert!(before.elapsed() < Duration::from_secs(3));
+        assert!(before.elapsed() < Duration::from_secs(4));
         if stuck {
             reader.abort();
             writer.abort();
@@ -823,9 +850,10 @@ mod tests {
                 drains.clone(),
             );
             std::thread::spawn(move || {
-                tasks.shutdown(&runtime, async move {
+                let deadline = crate::runtime::close_deadline();
+                tasks.shutdown(&runtime, deadline, async move {
                     drains.fetch_add(1, Ordering::SeqCst);
-                    audio.shutdown().await
+                    audio.shutdown(deadline).await
                 });
                 returned.fetch_add(1, Ordering::SeqCst);
             })
@@ -916,7 +944,11 @@ mod tests {
         });
         ready.await.unwrap();
         let closing_audio = audio.clone();
-        let close = tokio::spawn(async move { closing_audio.shutdown().await });
+        let close = tokio::spawn(async move {
+            closing_audio
+                .shutdown(crate::runtime::close_deadline())
+                .await
+        });
         tokio::task::yield_now().await;
         assert!(!close.is_finished());
         assert!(!audio.session.lock().unwrap().closed);
@@ -928,5 +960,110 @@ mod tests {
         assert!(audio.command_guard().await.is_err());
         playback.command(tape_player::Command::Seek(999)).await;
         assert_eq!(*operations.lock().unwrap(), vec!["seek", "stop"]);
+    }
+
+    /// Records what it is told; never blocks, as the `Player` contract asks.
+    struct RecordingPlayer(Arc<Mutex<Vec<&'static str>>>);
+    impl Player for RecordingPlayer {
+        fn set_window(&mut self, _: tape_player::Window) {
+            self.0.lock().unwrap().push("window");
+        }
+        fn play(&mut self) {
+            self.0.lock().unwrap().push("play");
+        }
+        fn pause(&mut self) {}
+        fn seek(&mut self, _: u64) {}
+        fn stop(&mut self) {
+            self.0.lock().unwrap().push("stop");
+        }
+        fn position_ms(&self) -> u64 {
+            0
+        }
+    }
+
+    /// A catalog lookup that waits until the test opens the gate.
+    struct StuckTracks(Arc<Semaphore>);
+    impl tape_player::Tracks for StuckTracks {
+        fn item<'a>(
+            &'a self,
+            track: TrackId,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Option<tape_player::Item>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                self.0.acquire().await.unwrap().forget();
+                Some(tape_player::Item {
+                    id: 0,
+                    track,
+                    path: "/music/a.flac".into(),
+                    title: "A".into(),
+                    artist: "B".into(),
+                    album: None,
+                    cover: None,
+                    duration_ms: Some(10_000),
+                })
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_stuck_in_catalog_io_cannot_hold_close_past_the_deadline() {
+        let operations = Arc::new(Mutex::new(Vec::new()));
+        let gate = Arc::new(Semaphore::new(0));
+        let (_events, receiver) = mpsc::unbounded_channel();
+        let playback = Playback::start(
+            Box::new(RecordingPlayer(operations.clone())),
+            receiver,
+            Arc::new(StuckTracks(gate.clone())),
+        );
+        let audio = Arc::new(AppPlayer::new(Arc::new(SimPlayerFactory)));
+        audio.session.lock().unwrap().playback = Some(playback.clone());
+
+        // One command is stuck in the controller's own catalog I/O, holding
+        // a live clone, before it reaches Playback.
+        let (before, before_ready) = oneshot::channel();
+        let (resume, resumed) = oneshot::channel::<()>();
+        let before_audio = audio.clone();
+        let stuck_before = tokio::spawn(async move {
+            let guard = before_audio.command_guard().await.unwrap();
+            let playback = guard.live().await.unwrap();
+            before.send(()).unwrap();
+            let _ = resumed.await;
+            playback
+                .command(tape_player::Command::PlayTrack(track(2)))
+                .await;
+        });
+        before_ready.await.unwrap();
+        // Another is stuck inside Playback, in its catalog lookup, holding
+        // Playback's lock.
+        let (inside, inside_ready) = oneshot::channel();
+        let inside_audio = audio.clone();
+        let stuck_inside = tokio::spawn(async move {
+            let guard = inside_audio.command_guard().await.unwrap();
+            let playback = guard.live().await.unwrap();
+            inside.send(()).unwrap();
+            playback
+                .command(tape_player::Command::PlayTrack(track(1)))
+                .await;
+        });
+        inside_ready.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        // PlayTrack stops the idle player before its lookup.
+        assert_eq!(*operations.lock().unwrap(), vec!["stop"]);
+
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(300);
+        audio.reject_new_commands();
+        audio.shutdown(deadline).await;
+        assert!(started.elapsed() < Duration::from_millis(600));
+        assert!(playback.is_dead().await);
+        assert!(audio.command_guard().await.is_err());
+
+        // Both commands resume after close: neither plays anything.
+        gate.add_permits(10);
+        resume.send(()).unwrap();
+        stuck_inside.await.unwrap();
+        stuck_before.await.unwrap();
+        // Close stopped it once more; no window, no play after that.
+        assert_eq!(*operations.lock().unwrap(), vec!["stop", "stop"]);
     }
 }

@@ -150,6 +150,7 @@ struct Inner {
     state: watch::Sender<PlaybackState>,
     events: broadcast::Sender<PlaybackEvent>,
     tracks: Arc<dyn Tracks>,
+    closing: watch::Sender<bool>,
 }
 
 /// The common part of playing: cheap to clone.
@@ -186,6 +187,7 @@ impl Playback {
             state: watch::channel(PlaybackState::default()).0,
             events: broadcast::channel(64).0,
             tracks,
+            closing: watch::channel(false).0,
         });
         tokio::spawn(follow(Arc::downgrade(&inner), events));
         Playback { inner }
@@ -193,19 +195,26 @@ impl Playback {
 
     pub async fn command(&self, command: Command) {
         let mut core = self.inner.core.lock().await;
-        self.inner.run(&mut core, command).await;
+        let mut closing = self.inner.closing.subscribe();
+        tokio::select! {
+            biased;
+            _ = closing.wait_for(|closed| *closed) => {},
+            _ = self.inner.run(&mut core, command) => {},
+        }
+        if *closing.borrow() {
+            self.inner.close_core(&mut core);
+        }
         self.inner.publish(&core);
     }
 
     /// Permanently stop this playback session. Unlike a user Stop, later
     /// commands (including system controls) cannot resume it through a clone.
     pub async fn close(&self) {
+        // A command may hold core while awaiting Tracks. Cancel that lookup
+        // before waiting for the lock; platform Player calls never block.
+        self.inner.closing.send_replace(true);
         let mut core = self.inner.core.lock().await;
-        if core.dead {
-            return;
-        }
-        self.inner.stop_player(&mut core);
-        core.dead = true;
+        self.inner.close_core(&mut core);
         self.inner.publish(&core);
     }
 
@@ -255,12 +264,24 @@ async fn follow(inner: Weak<Inner>, mut events: mpsc::UnboundedReceiver<PlayerEv
     while let Some(event) = events.recv().await {
         let Some(inner) = inner.upgrade() else { return };
         let mut core = inner.core.lock().await;
-        let mut moved = inner.on_event(&mut core, event).await;
-        while let Ok(event) = events.try_recv() {
-            moved |= inner.on_event(&mut core, event).await;
+        let mut closing = inner.closing.subscribe();
+        tokio::select! {
+            biased;
+            _ = closing.wait_for(|closed| *closed) => {},
+            _ = async {
+                let mut moved = inner.on_event(&mut core, event).await;
+                while let Ok(event) = events.try_recv() {
+                    moved |= inner.on_event(&mut core, event).await;
+                }
+                if moved {
+                    inner.refill(&mut core).await;
+                }
+            } => {},
         }
-        if moved {
-            inner.refill(&mut core).await;
+        if *closing.borrow() {
+            inner.close_core(&mut core);
+            inner.publish(&core);
+            return;
         }
         inner.publish(&core);
     }
@@ -275,6 +296,13 @@ async fn follow(inner: Weak<Inner>, mut events: mpsc::UnboundedReceiver<PlayerEv
 }
 
 impl Inner {
+    fn close_core(&self, core: &mut Core) {
+        if !core.dead {
+            self.stop_player(core);
+            core.dead = true;
+        }
+    }
+
     fn publish(&self, core: &Core) {
         let new = PlaybackState {
             status: core.status,

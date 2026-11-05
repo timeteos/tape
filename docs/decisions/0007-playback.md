@@ -256,8 +256,14 @@ Commands hold a shared guard for their full execution (including catalog
 awaits); shutdown waits for the exclusive guard, marks closing, and rejects
 later commands before they can obtain or create Playback. It permanently
 closes Playback so a retained clone or late system control cannot resume it.
-After in-flight commands finish, the drain is bounded to two seconds and logs
-a timeout before aborting remaining tasks. A cancelled writer receiver is
+One close deadline (3 s) covers both the wait for in-flight commands and the
+drain. A command stuck past it (in catalog I/O) does not hold close: shutdown
+marks closing anyway and closes `Playback`, which cancels a catalog lookup it
+was waiting on and rejects every later command, so the stuck command plays
+nothing when it resumes. This relies on `Player` methods never blocking (they
+post and return). Quitting while a replaced library is still draining waits
+for it too, within the same deadline, and no library is opened after quit
+begins. A timeout is logged before the remaining tasks are aborted. A cancelled writer receiver is
 logged as failure, and the other writers are still awaited. A process kill still loses heard time
 not written yet ([operations](../operations.md)).
 

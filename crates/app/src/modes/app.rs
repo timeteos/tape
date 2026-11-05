@@ -114,10 +114,19 @@ impl AppState {
 
     /// Stop the long-lived tasks owned by this session. Called when the app
     /// transitions away from this state.
-    pub(crate) fn shutdown(&self, runtime: &Handle) {
+    pub(crate) fn start_shutdown(
+        &self,
+        runtime: &Handle,
+        deadline: std::time::Instant,
+    ) -> tokio::sync::watch::Receiver<bool> {
+        self.audio.reject_new_commands();
         let audio = self.audio.clone();
         self.session_tasks
-            .shutdown(runtime, async move { audio.shutdown().await });
+            .start_shutdown(runtime, async move { audio.shutdown(deadline).await })
+    }
+
+    pub(crate) fn shutdown_finished(&self) -> bool {
+        self.session_tasks.is_finished()
     }
 
     pub(crate) fn to_view(&self) -> AppView {

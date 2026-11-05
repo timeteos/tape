@@ -164,6 +164,11 @@ pub struct Window {
 /// was told to do (play, pause: [`Playback`] knows). It is never given the
 /// whole tracklist.
 ///
+/// Every method must return promptly: post work to the player's thread and
+/// return, never wait for IO, decoding or another thread. `position_ms` reads a
+/// snapshot. This lets [`Playback::close`] stop a session within the app's close
+/// deadline. Desktop, Android and the simulated player follow this rule.
+///
 /// Its methods must not call into [`Playback`]: the lock of `Playback` is
 /// held while it calls them, and it would deadlock.
 pub trait Player: Send {

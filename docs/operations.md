@@ -278,9 +278,11 @@ goes on counting from there, and still counts at most one listen. What is
 heard when the app is killed while playing is lost. A normal library close
 or app quit instead ends the current play like Stop and flushes it. The app
 drains queued catalog writes while the library is still open, before aborting
-session tasks. Once in-flight playback commands finish, concurrent close callers share one
-drain-then-abort operation. Its writer wait is at most two seconds; a stuck writer is logged and
-shutdown continues, so writes still pending at that timeout may be lost.
+session tasks. Concurrent close callers share one drain-then-abort operation.
+Waiting for in-flight playback commands and draining the writer share one
+three-second deadline (a library being replaced when the app quits shares it
+too); what is stuck past it is logged and shutdown continues, so writes still
+pending then may be lost.
 
 **What they do to the tables.**
 

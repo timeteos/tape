@@ -1383,6 +1383,62 @@ fn normal_quit_flushes_the_current_listen_while_the_catalog_is_open() {
 }
 
 #[test]
+fn quit_during_a_library_transition_waits_for_the_old_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, view, players) = app_with_players(dir.path());
+    let catalog = open_catalog(&app);
+    let all = rows(&view);
+    play(&view, &all[0]);
+    until("playing", || {
+        players.made() == 1 && players.handle(0).state() == tape_player::PlayerState::Playing
+    });
+    std::thread::sleep(Duration::from_millis(700));
+    let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
+        panic!("expected the app");
+    };
+    // A command in flight holds the old library's drain back.
+    let (held, hold) = std::sync::mpsc::channel::<()>();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let command_state = state.clone();
+    app.inner.runtime.spawn(async move {
+        let _guard = command_state.audio.command_guard().await.unwrap();
+        held.send(()).unwrap();
+        let _ = released.await;
+    });
+    hold.recv().unwrap();
+
+    let transition_app = app.clone();
+    let transition = std::thread::spawn(move || transition_app.enter_setup());
+    until("the setup state", || {
+        matches!(
+            app.current_session_state().1,
+            crate::tape::TapeState::Setup(_)
+        )
+    });
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = release.send(());
+    });
+    let before = std::time::Instant::now();
+    app.shutdown();
+    assert!(before.elapsed() >= Duration::from_millis(250));
+    releaser.join().unwrap();
+    transition.join().unwrap();
+    let track = app
+        .inner
+        .runtime
+        .block_on(catalog.track(&all[0].id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(track.listen_count, 1);
+
+    // Once quitting, no session is installed any more.
+    let (session, _) = app.current_session_state();
+    app.enter_setup();
+    assert_eq!(app.current_session_state().0, session);
+}
+
+#[test]
 fn dropping_the_app_flushes_before_shutting_down_its_runtime() {
     let dir = tempfile::tempdir().unwrap();
     let (app, view, players) = app_with_players(dir.path());
