@@ -4,7 +4,7 @@ apply plugin: 'org.jetbrains.kotlin.android'
 group = 'expo.modules.tapemobilebridge'
 version = '0.1.0'
 
-def repoRoot = file("${projectDir}/../../../../..")
+def repoRoot = file("${projectDir}/../../..")
 def generatedJniLibsDir = file("${buildDir}/generated/rustJniLibs")
 def cargoTargetDir = file("${buildDir}/cargo-target")
 
@@ -53,8 +53,20 @@ def androidTargets = [
   [abi: "x86_64", triple: "x86_64-linux-android", linker: "x86_64-linux-android${rustApiLevel}-clang"],
 ]
 
+def requestedAbis = providers.gradleProperty("reactNativeArchitectures").orNull
+if (requestedAbis) {
+  def abis = requestedAbis.split(",").collect { it.trim() }
+  if (abis.any { abi -> !androidTargets.any { it.abi == abi } }) {
+    throw new GradleException("Unsupported reactNativeArchitectures: ${requestedAbis}")
+  }
+  androidTargets = androidTargets.findAll { it.abi in abis }
+}
+
 tasks.register("buildRustBridge") {
-  inputs.dir(file("${repoRoot}/crates"))
+  inputs.property("abis", androidTargets.collect { it.abi })
+  inputs.files(fileTree("${repoRoot}/crates") {
+    exclude "**/android/build/**", "**/android/.gradle/**"
+  })
   inputs.file(file("${repoRoot}/Cargo.toml"))
   inputs.file(file("${repoRoot}/Cargo.lock"))
   outputs.dir(generatedJniLibsDir)
@@ -68,6 +80,7 @@ tasks.register("buildRustBridge") {
     def toolchainBin = file("${ndkRoot}/toolchains/llvm/prebuilt/${hostTag}/bin")
     def llvmAr = file("${toolchainBin}/llvm-ar")
 
+    delete(generatedJniLibsDir)
     androidTargets.each { target ->
       def linker = file("${toolchainBin}/${target.linker}")
       if (!linker.exists()) {

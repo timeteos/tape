@@ -2,12 +2,6 @@
 
 Cross-platform mobile app (Android & iOS) for [Tape](../../README.md), a personal music player with local library sync between devices.
 
-> **Out of date with the Rust core.** Networking (pairing, joining a library,
-> downloads) was removed from the core and the mobile bridge to be rebuilt
-> on `tape-network` (see [ADR 0002](../../docs/decisions/0002-crate-layout.md)).
-> The bridge no longer exports the pairing and download entry points, and the
-> mobile app has not been updated: it does not build against the bridge as is.
-
 ## Quick Start
 
 ```bash
@@ -43,24 +37,22 @@ apps/mobile/
   app/                    # File-based routing (Expo Router)
     index.tsx             # Tape mobile screen
     _layout.tsx           # Root layout
-  modules/                # Local Expo native modules
-    tape-discovery/       # mDNS/NSD discovery module
-    tape-mobile-bridge/   # Rust-backed app shell bridge
   assets/                 # Images, fonts
 ```
 
 ### Native Modules
 
-Native modules live in `modules/` and are linked as local dependencies in `package.json` (e.g. `"tape-discovery": "./modules/tape-discovery"`).
+Native modules live beside their Rust features in `crates/`, linked as file dependencies.
+Expo autolinking searches those crate folders, and Metro watches `crates/`.
 
 After creating or modifying a native module:
-1. Run `bun install --frozen-lockfile` (creates symlink in node_modules)
+1. Run `bun install --frozen-lockfile` (installs the local packages)
 2. Run `npx expo prebuild --platform android --clean` (regenerates native project)
 3. Rebuild with `npx expo run:android`
 
 Metro cache may need clearing after module changes: `npx expo start --dev-client --clear`
 
-### `modules/tape-discovery/`
+### `../../crates/net/network/`
 
 Uses Android's **NsdManager** to browse for `_tape._tcp.` services on the local network. This matches the mDNS service type advertised by the desktop app's `tape-replication` crate.
 
@@ -76,7 +68,7 @@ Uses Android's **NsdManager** to browse for `_tape._tcp.` services on the local 
 
 iOS implementation is stubbed (Network.framework `NWBrowser`).
 
-### `modules/tape-mobile-bridge/`
+### `../../crates/mobile-bridge/`
 
 Thin Expo module around `crates/mobile-bridge`.
 
@@ -103,14 +95,14 @@ Native filesystem APIs:
    - artwork/cache root: `<context.cacheDir>/tape`
    - database import staging: `<context.filesDir>/tape/database-imports`
 4. Kotlin calls JNI `nativeOpen(deviceId, dbPath, filesPath, cachePath)`.
-5. `crates/mobile-bridge` configures `TapeAppConfig` with the Android app-private files/cache
-   paths and passes the Android audio backend to `TapeApp`.
-6. The bridge calls `tape_app::TapeApp::open_with_audio_backend(config, backend)` and stores the resulting
-   `MobileBridge` in a process-global slot.
+5. `crates/mobile-bridge` opens `TapeApp` with `TapeAppServices`, including the
+   mobile storage service and player factory, and stores the bridge in a process slot.
 
-The important boundary is that subsystem traits live in their own crates, while `tape-app/src/app.rs`
-assembles the concrete app services. Android-specific code stays in the Android Expo module/JNI
-bridge, and desktop-specific code stays in the desktop binary entrypoint.
+Platform code lives with its feature, beside the Rust crate (ADR 0002, rule 9).
+The bridge Gradle task builds Rust into one shared library. Set
+`-PreactNativeArchitectures=arm64-v8a` to build only the connected phone's ABI.
+The committed Bun patch updates React Native's foojay resolver for Gradle 9.
+Use JDK 21 and the installed Android NDK when building.
 
 #### Lesson kept from the removed database bootstrap
 
@@ -143,7 +135,7 @@ The standalone `tape-discovery` module remains available for platform-native dis
 
 ## Development Notes
 
-- **Java 17 required** for Android builds (Java 25 is too new for Gradle)
+- **Java 21 required** for Android builds (Java 25 is too new for Gradle)
 - **Expo SDK 55** / React Native 0.83.10
 - **New Architecture enabled** (`newArchEnabled: true` in app.json)
 - **Cannot use Expo Go** once native modules are added — must use dev client (`npx expo run:android`)

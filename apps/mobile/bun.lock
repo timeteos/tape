@@ -32,8 +32,8 @@
         "react-native-svg": "15.15.3",
         "react-native-web": "~0.21.0",
         "react-native-worklets": "0.7.4",
-        "tape-discovery": "./modules/tape-discovery",
-        "tape-mobile-bridge": "./modules/tape-mobile-bridge",
+        "tape-discovery": "file:../../crates/net/network",
+        "tape-mobile-bridge": "file:../../crates/mobile-bridge",
       },
       "devDependencies": {
         "@types/react": "~19.2.10",
@@ -42,6 +42,9 @@
         "typescript": "~5.9.2",
       },
     },
+  },
+  "patchedDependencies": {
+    "@react-native/gradle-plugin@0.83.10": "patches/@react-native%2Fgradle-plugin@0.83.10.patch",
   },
   "packages": {
     "@babel/code-frame": ["@babel/code-frame@7.29.7", "", { "dependencies": { "@babel/helper-validator-identifier": "^7.29.7", "js-tokens": "^4.0.0", "picocolors": "^1.1.1" } }, "sha512-Aup7aUOfpbAUg2ROOJN6Iw5f9DMBlzu0mIkm/malLQFN/YQgO48wCj0Kxa3sEHJvPVFg7siR+qRInwXd2qhQKw=="],
@@ -1540,9 +1543,9 @@
 
     "supports-preserve-symlinks-flag": ["supports-preserve-symlinks-flag@1.0.0", "", {}, "sha512-ot0WnXS9fgdkgIcePe6RHNk1WA8+muPa6cSjeR3V8K27q9BB1rTE3R1p7Hv0z1ZyAc8s6Vvv8DIyWf681MAt0w=="],
 
-    "tape-discovery": ["tape-discovery@file:modules/tape-discovery", {}],
+    "tape-discovery": ["tape-discovery@file:../../crates/net/network", {}],
 
-    "tape-mobile-bridge": ["tape-mobile-bridge@file:modules/tape-mobile-bridge", {}],
+    "tape-mobile-bridge": ["tape-mobile-bridge@file:../../crates/mobile-bridge", {}],
 
     "terminal-link": ["terminal-link@2.1.1", "", { "dependencies": { "ansi-escapes": "^4.2.1", "supports-hyperlinks": "^2.0.0" } }, "sha512-un0FmiRUQNr5PJqy9kP7c40F5BOfpGlYTrxonDChEZB7pzZxRNp/bt+ymiy9/npwXya9KH99nJ/GXFIiUkYGFQ=="],
 

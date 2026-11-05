@@ -1,8 +1,7 @@
 # 0002. Crate layout and dependency rules
 
 - Status: Accepted; not fully implemented (`data/libraries` does not exist
-  yet; the Kotlin and Swift code still sits in `apps/mobile/modules`, see
-  rule 9)
+  yet)
 - Date: 2026-10-31
 
 ## Context
@@ -186,7 +185,8 @@ Every crate may depend on `tape-core`; it is omitted from the graph.
   top of `tape-network`.
 - Build scripts that list crate paths (the Android Gradle build) watch the
   whole `crates/` folder instead of individual crates.
-- The existing Kotlin and Swift move out of `apps/mobile/modules`:
+- The existing Kotlin and Swift moved out of `apps/mobile/modules`:
   `tape-discovery` (the Wi-Fi multicast lock) to `crates/net/network/`,
-  the player to `crates/media/player/` when the Android player is written,
-  the rest of `tape-mobile-bridge` to `crates/mobile-bridge/`.
+  the legacy player remains in the bridge until the Android player is written
+  in `crates/media/player/`,
+  `tape-mobile-bridge` to `crates/mobile-bridge/`.

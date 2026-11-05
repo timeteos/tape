@@ -213,8 +213,8 @@ To build release: `npx expo run:android --variant release` (note: ~18 min build 
 | `crates/mobile-bridge/src/android.rs` | JNI exports, snapshot callback |
 | `crates/app/src/controllers/refresh.rs` | `set_library_track_visible_range`, publish range logic |
 | `crates/app/src/controllers/state.rs` | Buffer/publish size constants |
-| `modules/tape-mobile-bridge/android/.../TapeMobileBridgeModule.kt` | Expo module, events, JNI declarations |
-| `modules/tape-mobile-bridge/src/index.ts` | JS bridge bindings |
+| `../../crates/mobile-bridge/android/.../TapeMobileBridgeModule.kt` | Expo module, events, JNI declarations |
+| `../../crates/mobile-bridge/src/index.ts` | JS bridge bindings |
 | `src/tape/client.ts` | `TapeMobileClient` interface and implementation |
 | `src/components/VirtualizedTrackList.tsx` | FlashList wrapper, range reporting, row components |
 | `app/index.tsx` | Top-level state, snapshot subscription, range dedup |
