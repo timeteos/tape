@@ -91,13 +91,26 @@ completion notifications request permission on the first download; a Live Activi
 extension for continuous progress is not yet provided. Force-quitting the app
 cancels background transfers under iOS policy; device scheduling and LAN access
 remain system controlled.
-Each iOS job has a persisted attempt UUID in its task description. Accepted,
-creating, running and completed states distinguish a task never created from
-one with a possibly queued completion. Missing creating/running tasks remain
-unresolved and make `active()` unknown. Cancellation waits for the final
-completion callback, file removal, Rust acknowledgement and its journal save;
-late callbacks from old attempts cannot affect a replacement. Journal failures
-retain pending state and retry on callbacks, host operations and a one-second timer.
+The iOS journal state machine has running and terminal attempts and returns effects
+for task creation/resume/cancel, file deletion/move, persistence, delivery and rejection.
+All decisions and destination moves execute on one serial queue. A task is created
+suspended, tagged with its attempt UUID, recorded as running, then resumed. A failed
+save cancels it and returns a per-job failure. Terminal attempts can be replaced
+atomically even while acknowledgement removal is unsaved; no submit is silently
+ignored. Old or unreadable journals are logged and discarded, without migration.
+After session recreation and getAllTasks, untracked tasks are cancelled. A running
+entry without a task makes `active()` unknown for a 10-second queued-callback grace
+period, then fails with "interrupted" unless a real callback settled it first.
+Cancel immediately makes an attempt terminal with Failed("cancelled"), cancels a
+known task, deletes its destination, attempts persistence and delivers to Rust.
+Removal errors except not-found are logged without delaying the cancelled outcome.
+It never waits for URLSession callbacks or acknowledgement persistence. Late
+callbacks for cancelled/unknown attempts only discard temporary files; no later
+write can reach the destination. Failed saves do not prevent in-memory delivery
+once Rust accepts the event. Persistence and unavailable receivers retry on callbacks,
+host operations and a one-second timer; replay after process death is at least once.
+Transfer tolerates terminal events for untracked blobs by settling any remaining
+in-progress row from its file, or ignoring the event when no row remains.
 Background URLSession follows redirects automatically without invoking the
 redirection delegate. The host rejects a final response whose scheme, host,
 effective port or path differs from the requested URL, before accepting its

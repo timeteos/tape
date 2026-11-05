@@ -72,13 +72,27 @@ From `apps/mobile/android` (set the installed JDK 21, SDK and phone serial):
 `ios/TapeDownloaderHost.swift` implements the same foreign host using a persistent
 background URLSession. The app bridge installs it before opening Rust; Expo's
 AppDelegate subscriber reconnects the session when iOS delivers background events.
-A journal under Application Support records jobs before task resume, and outcomes
-before delivery to Rust. Each attempt has a UUID in its task description. Attach
-replays pending outcomes and fails accepted jobs whose task was never created.
-Missing tasks that might have queued delegates remain unresolved (`active() = nil`).
-Cancellation waits for final completion, failed-file removal and persisted Rust
-acknowledgement; journal failures retry every second and on host/delegate calls.
-Stale callbacks cannot affect a replacement attempt. Each download needs HTTP 200 and an
+A versioned journal under Application Support contains running and terminal attempts.
+The host creates a suspended task, tags it with an attempt UUID, persists its running
+entry, then resumes it. A failed save cancels the suspended task and returns a per-job
+failure. Every submit is recorded or explicitly rejected; a terminal attempt can be
+replaced in the same journal write even while its acknowledgement save is pending.
+Unreadable or old journals are logged and discarded; there is no legacy migration.
+
+All state decisions and moves into the destination run on one serial queue.
+Cancel marks the attempt terminal with Failed("cancelled"), cancels any known task,
+deletes the destination, attempts persistence and delivers to Rust before returning.
+Removal errors other than not-found are logged; they do not block the cancelled
+outcome. Cancel never waits for URLSession callbacks or acknowledgement persistence.
+Late callbacks for cancelled or unknown attempts only discard temporary files and
+cannot write the destination. In-memory delivery occurs once when Rust accepts it,
+even if saving fails; unavailable receivers and journal writes retry every second
+and on host/delegate calls. Replay across process death is at least once.
+
+After session recreation and getAllTasks, untracked tasks are cancelled. Running
+entries with no task make `active() = nil` while queued callbacks get a 10-second
+grace period. A real callback wins during that period; otherwise they end with
+Failed("interrupted"). Each download needs HTTP 200 and an
 exact size before it moves to the final destination. Blob hashes are checked by
 transfer as usual. TLS trust accepts the peer's self-signed certificate for this
 session only (ADR 0005); pinning is not implemented. Background sessions follow
@@ -101,6 +115,8 @@ Run the Foundation-only attempt/journal XCTest suite on a Mac with Xcode:
 swift test --package-path crates/net/downloader/ios
 ```
 
-It exercises cancellation/reuse with stale callbacks, persistence and acknowledgement
-failures, replay after relaunch, missing/untagged tasks, foreign-session completion
-and final-response redirect validation. It does not simulate iOS background scheduling.
+It drives the pure state machine and its effects with controlled persistence,
+task callbacks and time: immediate cancellation, stale-file discard, delivery despite
+save failure, transactional submit/replacement, relaunch reconciliation and grace,
+at-least-once replay, session routing and redirect validation. The host executes these
+effects; the suite does not simulate real URLSession scheduling or filesystem errors.
