@@ -7,7 +7,7 @@
 │  Rust (tape-app / TapeApp)                                 │
 │                                                             │
 │  ┌─────────────┐    ┌──────────────┐    ┌───────────────┐  │
-│  │ Command Loop│◄───│ mpsc channel │◄───│ JNI bridge    │  │
+│  │ Command Loop│◄───│ mpsc channel │◄───│ UniFFI bridge    │  │
 │  │ (tokio task)│    └──────────────┘    └───────────────┘  │
 │  └──────┬──────┘                                            │
 │         │ processes commands, updates state                  │
@@ -25,20 +25,20 @@
 │  │ Observer Thread (snapshot-observer)   │                   │
 │  │  - tokio select! on all watch Rx     │                   │
 │  │  - 16ms debounce                     │                   │
-│  │  - calls JNI callback on change      │                   │
+│  │  - calls UniFFI callback on change      │                   │
 │  └──────────────┬───────────────────────┘                   │
 └─────────────────┼───────────────────────────────────────────┘
-                  │ JNI: module.onSnapshotChanged()
+                  │ UniFFI: module.onSnapshotChanged()
                   ▼
 ┌─────────────────────────────────────────────────────────────┐
 │  Kotlin (TapeMobileBridgeModule — Expo Module)              │
 │                                                             │
 │  onSnapshotChanged() → sendEvent("onSnapshotChanged")       │
 │                                                             │
-│  AsyncFunction("getSnapshot") → JNI nativeGetSnapshot()     │
+│  AsyncFunction("getSnapshot") → UniFFI nativeGetSnapshot()     │
 │    → Rust: shell.view() → serialize to JSON → return        │
 │                                                             │
-│  AsyncFunction("setLibraryTrackVisibleRange") → JNI         │
+│  AsyncFunction("setLibraryTrackVisibleRange") → UniFFI         │
 │    → Rust: shell.send(SetLibraryTrackVisibleRange)          │
 │    → returns immediately (fire-and-forget)                   │
 └─────────────────┬───────────────────────────────────────────┘
@@ -61,14 +61,14 @@
 1. **User scrolls** → FlashList fires `onViewableItemsChanged`
 2. **JS calculates** needed range (visible items ± 200 overscan), clamped to `[0, totalCount]`
 3. **Dedup check**: skip if range fits within `lastRequestedRange ± 50` margin or current backend window ± 50 margin
-4. **Bridge call**: `setLibraryTrackVisibleRange(start, end)` → Kotlin → JNI → Rust
+4. **Bridge call**: `setLibraryTrackVisibleRange(start, end)` → Kotlin → UniFFI → Rust
 5. **Rust enqueues** `AppCommand::SetLibraryTrackVisibleRange` into mpsc channel, returns immediately (~1ms)
 6. **Rust command loop** processes it:
    - Computes publish range (at least `LIBRARY_TRACK_PUBLISH_LEN=128` rows, or larger if requested range is bigger)
    - Checks if buffer already covers the range (`buffer_hit=true` → skip DB query)
    - If cache miss: queries catalog, loads pages into `WindowedRowBuffer` (buffer size = 1024 rows)
    - Updates `watch::Sender<LibraryViewModel>` with new rows
-7. **Observer thread** detects change on `watch::Receiver`, waits 16ms debounce, calls JNI `onSnapshotChanged()`
+7. **Observer thread** detects change on `watch::Receiver`, waits 16ms debounce, calls UniFFI `onSnapshotChanged()`
 8. **Expo sends event** to JS thread
 9. **JS `refreshSnapshot()`** calls `getSnapshot()` → Rust serializes entire `AppDto` to JSON → returns to JS
 10. **React re-renders** → FlashList diffs and recycles cells
@@ -210,10 +210,10 @@ To build release: `npx expo run:android --variant release` (note: ~18 min build 
 | File | Role |
 |------|------|
 | `apps/mobile/native/src/commands.rs` | `MobileBridge` — Rust bridge API, observer lifecycle |
-| `apps/mobile/native/src/android.rs` | JNI exports, snapshot callback |
+| `apps/mobile/native/src/mobile.rs` | UniFFI exports, snapshot callback |
 | `crates/app/src/controllers/refresh.rs` | `set_library_track_visible_range`, publish range logic |
 | `crates/app/src/controllers/state.rs` | Buffer/publish size constants |
-| `native/android/.../TapeMobileBridgeModule.kt` | Expo module, events, JNI declarations |
+| `native/android/.../TapeMobileBridgeModule.kt` | Expo module, events, generated UniFFI calls |
 | `native/src/index.ts` | JS bridge bindings |
 | `src/tape/client.ts` | `TapeMobileClient` interface and implementation |
 | `src/components/VirtualizedTrackList.tsx` | FlashList wrapper, range reporting, row components |

@@ -1,5 +1,6 @@
 package expo.modules.tapeplayer
 
+import uniffi.tapeplayer.*
 import android.content.Context
 import android.content.Intent
 import android.os.Handler
@@ -8,21 +9,8 @@ import android.os.SystemClock
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
-/** JNI mapping, mirrored by named constants in src/android.rs.
- * Events: id is the occurrence (WINDOW: seq, COMMAND SEEK: position), value is
- * applied/interrupted or the transport command; generation tags item events.
- * Operations: data is window JSON, value is the seek position. */
-object JniProtocol {
-    const val WINDOW = 0; const val STARTED = 1; const val ENDED = 2
-    const val FAILED = 3; const val COMMAND = 4; const val INTERRUPTED = 5; const val CLOSED = 9
-    const val CREATE = 0; const val SET_WINDOW = 1; const val PLAY_OP = 2
-    const val PAUSE_OP = 3; const val SEEK_OP = 4; const val STOP_OP = 5; const val RELEASE = 6
-    const val PLAY = 0L; const val PAUSE = 1L; const val NEXT = 2L
-    const val PREVIOUS = 3L; const val SEEK = 4L; const val STOP = 5L
-}
-
 /** The process owns the engine; the service only hosts its session. */
-object TapePlayerHost {
+object TapePlayerHost : PlayerHost {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var context: Context
     private var token = 0L
@@ -32,10 +20,10 @@ object TapePlayerHost {
 
     fun install(context: Context) {
         this.context = context.applicationContext
-        nativeInstall()
+        installPlayerHost(this)
     }
 
-    internal fun open(context: Context, token: Long, emit: (TapeEvent) -> Unit) {
+    internal fun open(context: Context, token: Long, emit: (NativePlayerEvent) -> Unit) {
         this.context = context.applicationContext
         release()
         this.token = token
@@ -56,43 +44,39 @@ object TapePlayerHost {
             this.service = null
         }
     }
-    fun dispatch(token: Long, operation: Int, data: String, value: Long) {
-        handler.post {
-            try {
-                if (operation == JniProtocol.CREATE) {
-                    open(context, token) { event ->
-                        nativeEvent(token, event.kind, event.id, event.generation, event.value, event.reason)
-                    }
-                } else if (token == this.token) {
-                    when (operation) {
-                        JniProtocol.SET_WINDOW -> engine?.setWindow(data)
-                        JniProtocol.PLAY_OP -> {
-                            // User initiated, with the app in foreground. Background
-                            // service starts and process-death resumption are not handled.
-                            if (engine != null && service == null) context.startService(Intent(context, TapePlaybackService::class.java))
-                            engine?.play()
-                        }
-                        JniProtocol.PAUSE_OP -> engine?.pause()
-                        JniProtocol.SEEK_OP -> engine?.seek(value)
-                        JniProtocol.STOP_OP -> engine?.stop()
-                        JniProtocol.RELEASE -> release()
-                    }
-                }
-            } catch (error: Exception) {
+    // Every mutating call posts and returns, including release.
+    private fun post(token: Long, action: () -> Unit) {
+        check(handler.post {
+            try { action() }
+            catch (error: Exception) {
                 android.util.Log.e("TapePlayer", "Player operation failed", error)
                 if (token == this.token) release()
-                nativeEvent(token, JniProtocol.CLOSED, 0, 0, 0, "")
+                playerEvent(token, NativePlayerEvent.Closed)
             }
+        }) { "Player looper is closed" }
+    }
+    override fun create(token: Long) = post(token) {
+        open(context, token) { event -> playerEvent(token, event) }
+    }
+    override fun setWindow(token: Long, window: PlayerWindow) = post(token) {
+        if (token == this.token) engine?.setWindow(window)
+    }
+    override fun play(token: Long) = post(token) {
+        if (token == this.token) {
+            if (engine != null && service == null) context.startService(Intent(context, TapePlaybackService::class.java))
+            engine?.play()
         }
     }
-    fun position(token: Long): Long {
+    override fun pause(token: Long) = post(token) { if (token == this.token) engine?.pause() }
+    override fun seek(token: Long, ms: ULong) = post(token) { if (token == this.token) engine?.seek(ms.toLong()) }
+    override fun stop(token: Long) = post(token) { if (token == this.token) engine?.stop() }
+    override fun release(token: Long) = post(token) { if (token == this.token) release() }
+    override fun position(token: Long): ULong {
         val (owner, snapshot) = reading
-        return if (owner == token) snapshot.positionAt(SystemClock.elapsedRealtime()) else 0
+        return (if (owner == token) snapshot.positionAt(SystemClock.elapsedRealtime()) else 0).toULong()
     }
     internal fun isHosting(): Boolean = service != null
     fun session(): MediaSession? = engine?.session
-    private external fun nativeInstall()
-    private external fun nativeEvent(token: Long, kind: Int, id: Long, generation: Long, value: Long, reason: String)
 }
 
 class TapePlaybackService : MediaSessionService() {

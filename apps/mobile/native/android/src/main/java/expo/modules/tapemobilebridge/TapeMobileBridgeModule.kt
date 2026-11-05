@@ -1,10 +1,19 @@
 package expo.modules.tapemobilebridge
 
+import uniffi.tapemobile.*
 import android.provider.Settings
 import androidx.core.os.bundleOf
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
+
+/** JavaScript sees Rust's error message as before, not the generated class. */
+internal inline fun <T> bridge(block: () -> T): T =
+    try {
+        block()
+    } catch (error: MobileBridgeException.Failure) {
+        throw RuntimeException(error.reason)
+    }
 
 class TapeMobileBridgeModule : Module() {
     override fun definition() = ModuleDefinition {
@@ -13,82 +22,40 @@ class TapeMobileBridgeModule : Module() {
         Events("onSnapshotChanged")
 
         OnStartObserving {
-            ensureOpen()
-            nativeStartObserving()
+            bridge {
+                ensureOpen()
+                nativeStartObserving(object : SnapshotObserver {
+                    override fun onSnapshotChanged() { this@TapeMobileBridgeModule.onSnapshotChanged() }
+                })
+            }
         }
 
         OnStopObserving {
-            nativeStopObserving()
+            bridge { nativeStopObserving() }
         }
 
-        AsyncFunction("getSnapshot") {
-            ensureOpen()
-            nativeGetSnapshot()
-        }
-
-        AsyncFunction("setSearchQuery") { query: String ->
-            ensureOpen()
-            nativeSetSearchQuery(query)
-        }
-
-        AsyncFunction("setLibraryGroupBy") { groupBy: String ->
-            ensureOpen()
-            nativeSetLibraryGroupBy(groupBy)
-        }
-
+        AsyncFunction("getSnapshot") { bridge { ensureOpen(); nativeGetSnapshot() } }
+        AsyncFunction("setSearchQuery") { query: String -> bridge { ensureOpen(); nativeSetSearchQuery(query) } }
+        AsyncFunction("setLibraryGroupBy") { groupBy: String -> bridge { ensureOpen(); nativeSetLibraryGroupBy(groupBy) } }
         AsyncFunction("setLibraryTrackVisibleRange") { start: Int, end: Int ->
-            ensureOpen()
-            nativeSetLibraryTrackVisibleRange(start, end)
+            bridge { ensureOpen(); nativeSetLibraryTrackVisibleRange(start, end) }
         }
-
         AsyncFunction("setSelectedTags") { selectedTagIdsJson: String? ->
-            ensureOpen()
-            nativeSetSelectedTags(selectedTagIdsJson)
+            bridge { ensureOpen(); nativeSetSelectedTags(selectedTagIdsJson) }
         }
-
-        AsyncFunction("refreshLibrary") {
-            ensureOpen()
-            nativeRefreshLibrary()
-        }
-
-        AsyncFunction("selectTrack") { trackId: String ->
-            ensureOpen()
-            nativeSelectTrack(trackId)
-        }
-
-        AsyncFunction("playTrack") { trackId: String ->
-            ensureOpen()
-            nativePlayTrack(trackId)
-        }
-
+        AsyncFunction("refreshLibrary") { bridge { ensureOpen(); nativeRefreshLibrary() } }
+        AsyncFunction("selectTrack") { trackId: String -> bridge { ensureOpen(); nativeSelectTrack(trackId) } }
+        AsyncFunction("playTrack") { trackId: String -> bridge { ensureOpen(); nativePlayTrack(trackId) } }
         AsyncFunction("activateTrackFromView") { trackId: String, shuffling: Boolean ->
-            ensureOpen()
-            nativeActivateTrackFromView(trackId, shuffling)
+            bridge { ensureOpen(); nativeActivateTrackFromView(trackId, shuffling) }
         }
-
-        AsyncFunction("togglePlayback") {
-            ensureOpen()
-            nativeTogglePlayback()
-        }
-
-        AsyncFunction("seekPlayback") { positionMs: Double ->
-            ensureOpen()
-            nativeSeekPlayback(positionMs)
-        }
-
-        AsyncFunction("downloadTrack") { trackId: String ->
-            ensureOpen()
-            nativeDownloadTrack(trackId)
-        }
-
-        AsyncFunction("joinLibrary") { code: String ->
-            ensureOpen()
-            nativeJoinLibrary(code)
-        }
-        AsyncFunction("downloadLibrary") { ensureOpen(); nativeDownloadLibrary() }
-        AsyncFunction("nextTrack") { ensureOpen(); nativeNextTrack() }
-        AsyncFunction("previousTrack") { ensureOpen(); nativePreviousTrack() }
-
+        AsyncFunction("togglePlayback") { bridge { ensureOpen(); nativeTogglePlayback() } }
+        AsyncFunction("seekPlayback") { positionMs: Double -> bridge { ensureOpen(); nativeSeekPlayback(positionMs) } }
+        AsyncFunction("downloadTrack") { trackId: String -> bridge { ensureOpen(); nativeDownloadTrack(trackId) } }
+        AsyncFunction("joinLibrary") { code: String -> bridge { ensureOpen(); nativeJoinLibrary(code) } }
+        AsyncFunction("downloadLibrary") { bridge { ensureOpen(); nativeDownloadLibrary() } }
+        AsyncFunction("nextTrack") { bridge { ensureOpen(); nativeNextTrack() } }
+        AsyncFunction("previousTrack") { bridge { ensureOpen(); nativePreviousTrack() } }
     }
 
     @Synchronized
@@ -127,25 +94,6 @@ class TapeMobileBridgeModule : Module() {
         sendEvent("onSnapshotChanged", bundleOf())
     }
 
-    private external fun nativeOpen(deviceId: String, deviceName: String, dbPath: String, filesPath: String, cachePath: String)
-    private external fun nativeGetSnapshot(): String
-    private external fun nativeSetSearchQuery(query: String)
-    private external fun nativeSetLibraryGroupBy(groupBy: String)
-    private external fun nativeSetLibraryTrackVisibleRange(start: Int, end: Int)
-    private external fun nativeSetSelectedTags(selectedTagIdsJson: String?)
-    private external fun nativeRefreshLibrary()
-    private external fun nativeSelectTrack(trackId: String)
-    private external fun nativePlayTrack(trackId: String)
-    private external fun nativeActivateTrackFromView(trackId: String, shuffling: Boolean)
-    private external fun nativeTogglePlayback()
-    private external fun nativeSeekPlayback(positionMs: Double)
-    private external fun nativeDownloadTrack(trackId: String)
-    private external fun nativeJoinLibrary(code: String)
-    private external fun nativeDownloadLibrary()
-    private external fun nativeNextTrack()
-    private external fun nativePreviousTrack()
-    private external fun nativeStartObserving()
-    private external fun nativeStopObserving()
 
     companion object {
         private var isOpen = false

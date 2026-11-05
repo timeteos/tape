@@ -1,6 +1,8 @@
 # 0007. Playback
 
-- Status: Accepted; written: the tracklist (`tape-tracklist`), the common
+- Status: Accepted; Android player implemented; iOS app bridge implemented,
+  iOS player host not implemented.
+  Written: the tracklist (`tape-tracklist`), the common
   part (`tape-player` with a simulated player), the desktop and Android
   players, and the app's use of them. Not written: the iOS player
   (playing there reports an error)
@@ -16,7 +18,7 @@ turns a file into sound). Before this decision both were in `tape-playback`
   each track to its file through the catalog, and handed the platform's
   `AudioBackend` **one track at a time** (`load`, `play`, `seek`...).
 - `AudioBackend` had three implementations: rodio on desktop, Media3
-  (ExoPlayer) on Android through JNI, nothing real on iOS.
+  (ExoPlayer) on Android, nothing real on iOS.
 - The app learned that a track ended by asking the backend every 500 ms.
 - A richer queue existed in `tape-core::tracklist` (history, tracks added
   to play next, the rest in order or shuffled) but nothing used it.
@@ -306,7 +308,7 @@ is specified with the operations that record it
 
 | Platform | Player | System integration |
 |---|---|---|
-| Android | Media3 ExoPlayer in a `MediaSessionService`, the window as its media items; reached through JNI, its Kotlin side in `crates/media/player/android/` ([0002](0002-crate-layout.md), rule 9) | the media session: notification, lock screen, headset and Bluetooth buttons, audio focus, background playback |
+| Android | Media3 ExoPlayer in a `MediaSessionService`, the window as its media items; reached through UniFFI, its Kotlin side in `crates/media/player/android/` ([0002](0002-crate-layout.md), rule 9) | the media session: notification, lock screen, headset and Bluetooth buttons, audio focus, background playback |
 | iOS | `AVQueuePlayer`, the window as its items | `AVAudioSession` (playback category, background audio), Now Playing and remote commands |
 | Linux, Windows, macOS | ours: symphonia decodes, cpal plays; one thread decodes ahead into a ring buffer, the next item is opened and its decoder ready before the current one ends, so tracks follow without a gap | later: MPRIS on Linux, the system media controls on Windows and macOS |
 | Tests | simulated: items "play" in a virtual time the test advances, events in order, deterministic | |
@@ -316,14 +318,14 @@ The desktop player plays FLAC, MP3, AAC and ALAC (in MP4) and WAV. Ogg
 either.
 
 The Android player is implemented in `crates/media/player/android/` and
-`src/android.rs`. Its Expo module is autolinked by the mobile app. The bridge
-installs the application context before opening Rust; its `PlayerFactory`
-creates an `AndroidPlayer`. All JNI exports are in `libtape_mobile.so`.
+`src/mobile.rs`. Its Expo module is autolinked by the mobile app. The bridge
+installs the `PlayerHost` foreign trait before opening Rust; its `PlayerFactory`
+creates a `NativePlayer`. All scaffolding is in `libtape_mobile.so`.
 iOS still has no player and its factory reports an error.
 
-Rust posts window JSON and transport operations to the application looper
+Rust posts typed windows and transport operations to the application looper
 without waiting. Occurrence ids, window sequence numbers and generations
-cross JSON as strings. A pure playlist diff inserts, removes and moves media
+cross as full-width unsigned integers. A pure playlist diff inserts, removes and moves media
 items without removing retained occurrences. Conditional windows are checked
 on that looper and acknowledged before playlist listeners can report events.
 Window application is a transaction: item events are suppressed throughout
@@ -348,11 +350,11 @@ and converts session transport operations into Rust commands; the tracklist owns
 moves and seeks. Next and Previous are always advertised. Controllers cannot
 prepare, edit playlists, set repeat/shuffle, or seek to an indexed media item.
 Seeks within the current item normalize negative and unset positions to zero
-before JNI. Permanent audio focus loss and becoming noisy report Pause commands;
+before the UniFFI call. Permanent audio focus loss and becoming noisy report Pause commands;
 transient focus suppression reports `Interrupted` on and off. Item metadata
 includes title, artist, album, artwork URI and
 duration. A main-looper timer publishes an immutable position snapshot every
-100 ms and on playback changes. JNI reads and extrapolates that snapshot
+100 ms and on playback changes. The UniFFI host reads and extrapolates that snapshot
 without posting to the main thread.
 
 The process owns the engine (ExoPlayer and its MediaSession). Destroying the
@@ -402,10 +404,8 @@ player after an exception. Kotlin callbacks only send channel events.
   no longer resolve tracks or poll the player for track changes (the
   position is read from it, to be shown). The play buttons are only
   offered on tracks whose file is here.
-- The former Android code in the mobile bridge (one track at a time over JNI)
-  is deleted. A window over JNI and a `MediaSessionService` replace it, in
-  `crates/media/player/` (Kotlin in `android/`, its JNI side in
-  `src/android.rs`).
+- The Android window player and its MediaSessionService live together in
+  `crates/media/player/`, with typed UniFFI transport in `src/mobile.rs`.
 - Tests: `Playback` against the simulated player (a queue played to its
   end, `Next` pressed faster than tracks start, the system's commands,
   a file gone missing, events caught up after a suspension, shuffle);

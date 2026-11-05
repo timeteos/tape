@@ -1,0 +1,7 @@
+[bindings.kotlin]
+package_name = "uniffi.tapedownloader"
+cdylib_name = "tape_mobile"
+
+[bindings.swift]
+module_name = "TapeDownloader"
+ffi_module_name = "TapeDownloaderFFI"

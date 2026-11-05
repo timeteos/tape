@@ -21,6 +21,7 @@ android {
 }
 
 dependencies {
+  implementation 'net.java.dev.jna:jna:5.19.1@aar'
   implementation 'androidx.work:work-runtime:2.12.0'
   implementation 'com.squareup.okhttp3:okhttp:5.5.1'
   androidTestImplementation 'com.squareup.okhttp3:mockwebserver:5.5.1'
@@ -28,4 +29,13 @@ dependencies {
   testImplementation 'junit:junit:4.13.2'
   androidTestImplementation 'androidx.test:runner:1.6.2'
   androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+}
+
+
+// Compile only this feature's generated package; the app owns the single cdylib.
+def bridgeProject = project(':tape-mobile-bridge')
+android.sourceSets.main.java.srcDir(
+  new File(bridgeProject.buildDir, "generated/uniffi/uniffi/tapedownloader"))
+tasks.matching { it.name == "preBuild" }.configureEach {
+  dependsOn(":tape-mobile-bridge:generateUniffiBindings")
 }

@@ -1,6 +1,7 @@
 [workspace]
 default-members = ["apps/desktop"]
 members = [
+    "tools/uniffi-bindgen",
     "apps/desktop",
     "crates/app",
     "crates/core",
@@ -33,6 +34,7 @@ tape-transfer = { path = "crates/net/transfer" }
 tape-tracklist = { path = "crates/media/tracklist" }
 
 # External crates.
+uniffi = "=0.32.0"
 bytes = "1"
 http = "1"
 http-body-util = { version = "0.1", features = ["channel"] }

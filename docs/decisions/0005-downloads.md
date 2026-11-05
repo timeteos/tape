@@ -1,7 +1,7 @@
 # 0005: Downloading files from other devices
 
-- Status: Accepted; implemented on desktop and Android. iOS still uses the
-  foreground desktop fallback
+- Status: Accepted; desktop, Android and iOS implemented (mobile uses UniFFI).
+  iOS uses a background URLSession host through UniFFI; live progress UI pending
 - Date: 2026-11-04
 
 ## Context
@@ -69,10 +69,10 @@ the catalog and the storage through traits the app implements
 ```text
 crates/net/downloader/          tape-downloader
   src/lib.rs                      the trait Downloader; Job, Event, Progress
-  src/desktop.rs                  HTTPS client; selected on desktop and, for now, iOS
-  src/android.rs                  #[cfg(target_os = "android")]: JNI calls to WorkManager
+  src/desktop.rs                  HTTPS client; desktop and Android missing-host fallback
+  src/mobile.rs                   opt-in UniFFI: DownloaderHost, NativeDownloader, jobs and outcomes
   android/                        Kotlin worker, persisted jobs and outcomes; Expo package
-  src/ios.rs                      #[cfg(target_os = "ios")]: background URLSession
+  ios/                            Swift background URLSession host and Expo subscriber
 ```
 
 `tape_downloader::platform(events)` returns the implementation of the platform
@@ -80,9 +80,44 @@ it is compiled for; the app only holds an `Arc<dyn Downloader>`. The trait
 exists for that and for tests (a fake downloader). The Kotlin worker and
 the Swift session delegate live in the crate's folder too, in `android/`
 and `ios/`, next to their Rust side ([0002](0002-crate-layout.md),
-rule 9). Android selects `AndroidDownloader`; the bridge installs its Kotlin
-host before opening the Rust app. iOS still selects the desktop implementation
-while its background `URLSession` is not written.
+rule 9). Android selects `NativeDownloader`; the bridge installs its Kotlin
+host before opening the Rust app. iOS installs its Swift host before opening
+Rust too. Its persistent background URLSession continues transfers outside the
+foreground and reconnects through an Expo AppDelegate subscriber. A JSON journal
+keeps jobs and outcomes until Rust accepts them. Completed files are checked for
+HTTP status and size before moving from the system temporary location; transfer
+still verifies their hashes. Failed/cancelled files are removed. Optional local
+completion notifications request permission on the first download; a Live Activity
+extension for continuous progress is not yet provided. Force-quitting the app
+cancels background transfers under iOS policy; device scheduling and LAN access
+remain system controlled.
+The iOS journal state machine has running and terminal attempts and returns effects
+for task creation/resume/cancel, file deletion/move, persistence, delivery and rejection.
+All decisions and destination moves execute on one serial queue. A task is created
+suspended, tagged with its attempt UUID, recorded as running, then resumed. A failed
+save cancels it and returns a per-job failure. Terminal attempts can be replaced
+atomically even while acknowledgement removal is unsaved; no submit is silently
+ignored. Old or unreadable journals are logged and discarded, without migration.
+After session recreation and getAllTasks, untracked tasks are cancelled. A running
+entry without a task makes `active()` unknown for a 10-second queued-callback grace
+period, then fails with "interrupted" unless a real callback settled it first.
+Cancel immediately makes an attempt terminal with Failed("cancelled"), cancels a
+known task, deletes its destination, attempts persistence and delivers to Rust.
+Removal errors except not-found are logged without delaying the cancelled outcome.
+It never waits for URLSession callbacks or acknowledgement persistence. Late
+callbacks for cancelled/unknown attempts only discard temporary files; no later
+write can reach the destination. Failed saves do not prevent in-memory delivery
+once Rust accepts the event. Persistence and unavailable receivers retry on callbacks,
+host operations and a one-second timer; replay after process death is at least once.
+Transfer tolerates terminal events for untracked blobs by settling any remaining
+in-progress row from its file, or ignoring the event when no row remains.
+Background URLSession follows redirects automatically without invoking the
+redirection delegate. The host rejects a final response whose scheme, host,
+effective port or path differs from the requested URL, before accepting its
+file and again at completion. This cannot prevent sending a ticket on a redirect;
+`tape-transfer`'s blob hash check remains the content guarantee.
+If the iOS host cannot attach, downloads report an unavailable-host failure;
+there is no silent foreground fallback on iOS.
 
 Android uses WorkManager 2.12.0 with one unique work per blob id and `KEEP`:
 submitting an active blob again does not replace its job or destination.
@@ -92,7 +127,7 @@ over HTTPS/HTTP 1.1 with a per-client certificate and hostname verifier (section
 notification, with the `dataSync` foreground service type and permissions.
 The Rust progress watch is optional and is not supplied on Android.
 
-JNI submit, attach, `active()`, `cancel()` and detach wait on their calling
+UniFFI submit, attach, `active()`, `cancel()` and detach wait on their calling
 background thread (never the main thread; Kotlin asserts that) until the
 control executor has done the work. Submit returns once WorkManager has
 recorded each job; a job it could not record is returned to Rust, which sends
@@ -130,7 +165,7 @@ pub enum Event {
 }
 
 /// Every job has one outcome, sent to the channel given to `platform(events)`:
-/// even after an app restart, even if cancelled. Android may replay an outcome
+/// even after an app restart, even if cancelled. Mobile may replay an outcome
 /// after a crash during delivery; settlement by file makes duplicates harmless.
 pub trait Downloader: Send + Sync {
     /// Hand jobs over, not waiting for completion. Returns once the platform
@@ -325,8 +360,11 @@ challenge.
   modification time) later.
 - **The UI** has track and whole-library download actions on mobile; albums
   and tags are commands without buttons yet.
-- **iOS implementation**: the Swift background session delegate, persisted
-  outcomes and local-network permission. Android's WorkManager path is implemented.
+- **iOS real-device validation**: the Swift delegate, persisted attempts/outcomes,
+  cancellation and local-network permission support are implemented. Suspension,
+  background wake/relaunch, TLS challenges and permission behavior need a real
+  iPhone. Rust mDNS's multicast-entitlement requirement remains open (0004);
+  no entitlement has been requested. Live Activity progress remains pending.
 - **Android scheduling limits**: foreground workers remain subject to the OS's
   quotas, data-sync time limits and user force-stop policy; no download resuming
   is implemented. Certificate pinning remains a later change (section 6).

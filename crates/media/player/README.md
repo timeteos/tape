@@ -120,8 +120,9 @@ Started means consumed by the callback, before the hardware plays it.
 ## Android player
 
 `android/` is an Expo module beside this crate. It owns Media3 1.11.1 ExoPlayer,
-`TapePlaybackService` and the session controls. `src/android.rs` implements
-`Player` through JNI; the mobile entry point (`apps/mobile/native`) links its exports into the single
+`TapePlaybackService` and the session controls. `src/mobile.rs` implements
+`NativePlayer` through the UniFFI `PlayerHost` foreign trait. The mobile entry
+point (`apps/mobile/native`) links its scaffolding into the single
 `libtape_mobile.so` and installs the Kotlin host before opening the app.
 Only file data sources are allowed.
 
@@ -147,8 +148,9 @@ Paused preparation failures wait for Play before reporting Failed and moving
 on; replacing that occurrence drops the failure. Session controls use
 `ForwardingSimpleBasePlayer` with one command list: Next/Previous always
 available, current-item seeks only, no prepare, playlist edits or repeat/shuffle.
-Negative/unset seek positions become zero before JNI. Named protocol constants
-in `src/android.rs` and `TapePlayerHost.kt` document their mapping.
+Negative/unset seek positions become zero before crossing the boundary.
+Typed `PlayerWindow`, `WindowItem`, `NativePlayerEvent` and `PlayerCommand`
+replace hand-maintained encodings. Host exceptions close the token's channel.
 
 `PlayerEvent::Interrupted(bool)` publishes temporary system silence through
 `PlaybackState.interrupted` while preserving the user's status. Transient focus
@@ -180,7 +182,7 @@ replace the last item while playing/paused, exercise real transient audio
 focus loss and return (including Pause, Stop, refills and replacements during
 the interruption), and destroy
 and restart the service while keeping its engine and channel alive. Host Rust
-tests cover the exact window encoding, including full-width occurrence ids
+tests cover the window record conversion, including full-width occurrence ids
 and escaped paths. The instrumentation uses the same Kotlin engine as the
 service, without requiring React Native or a catalog.
 
@@ -190,3 +192,5 @@ playback commands, then shares one drain-then-abort completion among all close
 callers. A normal user Stop remains resumable. The writer's two-second timeout
 starts after in-flight commands complete; cancellation of a writer is logged
 as failure rather than treated as a successful drain.
+
+Android bindings use opt-in UniFFI 0.32 procedural macros; iOS bindings are not implemented.

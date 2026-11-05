@@ -6,11 +6,17 @@ The platform's downloader, behind one trait. See [ADR 0005](../../../docs/decisi
 or `Failed` goes to its event channel. It does not pick peers, retry, or check
 hashes: `tape-transfer` does. Only files settled as present may be played.
 
-`platform()` selects `android::AndroidDownloader` on Android and the Rust HTTPS
-client on desktop (also the temporary foreground fallback on iOS). The desktop
+`platform()` selects `mobile::NativeDownloader` on Android and iOS and the Rust HTTPS
+client on desktop (also Android's fallback if its host cannot attach). iOS
+reports failed jobs if its background host cannot attach, without a foreground
+fallback. The desktop
 client runs three files at a time and dies with the process.
 
 The Android Expo package and Kotlin code live alongside the Rust crate.
+The opt-in `uniffi` feature exposes `DownloaderHost`, `DownloadJob` and
+`DownloadOutcome` in `src/mobile.rs`. Kotlin installs the foreign host with
+`installDownloaderHost` and reports acknowledged outcomes through
+`downloaderEvent`. Generated bindings live only in Gradle's build directory.
 `TapeDownloaderHost.install(context)` runs before the bridge opens the Rust app.
 WorkManager keeps one connected-network job per blob (`KEEP`), including across
 process restarts. Each foreground worker uses HTTPS/HTTP 1.1, accepts self-signed
@@ -20,7 +26,7 @@ A `dataSync` foreground service and progress notification cover long batches;
 bytes go to WorkManager, and Rust `progress()` returns `None`. The manifest carries
 foreground service, data sync and notification permissions.
 
-JNI submit, attach, `active()`, `cancel()` and detach wait on their calling
+UniFFI submit, attach, `active()`, `cancel()` and detach wait on their calling
 background thread (never the main thread). Submit returns once WorkManager has
 recorded each job; per-job recording failures, and any submit/cancel that never
 reaches WorkManager, end in synthesized `Failed` events in Rust. `active()`
@@ -36,8 +42,8 @@ no other feature has retained terminal outcomes. Dropping the Rust adapter
 detaches events without cancelling persisted jobs.
 
 Android remains subject to OS job quotas, foreground data-sync limits and force
-stop. Downloads restart from scratch after a failure; certificate pinning and
-the iOS background implementation are still pending. `POST_NOTIFICATIONS` is
+stop. Downloads restart from scratch after a failure; certificate pinning
+is still pending. `POST_NOTIFICATIONS` is
 declared but not requested at runtime, so the progress notification may not
 show on Android 13+; the foreground service still runs.
 
@@ -45,18 +51,72 @@ Tests:
 
 - `tests/desktop.rs`: real ticket routes, download, oversized file, bad ticket,
   unreachable peer and cancellation.
-- `src/android_wire.rs`: JSON jobs/ids, escaped paths, large sizes, invalid ids.
+- `src/mobile.rs` (feature `uniffi`): typed jobs/outcomes, paths, large sizes, invalid ids.
 - `android/src/test`: exact-size copy, bounds, cancellation and progress.
 - `android/src/androidTest`: real WorkManager with a self-signed HTTPS server,
   size errors, cancellation before and during IO, duplicate submit, active jobs,
   retry of a cancelled blob, success/failure replay after host recreation,
   submit recorded before returning, and a tag-less work failing `active()`
   without blocking other jobs.
-- The mobile entry point's `checkJniExports` Gradle task scans this module's Kotlin externals
-  as well as the player and bridge, checking the sole `libtape_mobile.so`.
+- The mobile entry point generates Kotlin bindings from the unstripped
+  `libtape_mobile.so`; checksum checks enforce the contract at load time.
 
 From `apps/mobile/android` (set the installed JDK 21, SDK and phone serial):
 
 ```sh
 ./gradlew :tape-downloader:testDebugUnitTest :tape-downloader:connectedDebugAndroidTest -PreactNativeArchitectures=arm64-v8a
 ```
+
+### iOS
+
+`ios/TapeDownloaderHost.swift` implements the same foreign host using a persistent
+background URLSession. The app bridge installs it before opening Rust; Expo's
+AppDelegate subscriber reconnects the session when iOS delivers background events.
+A versioned journal under Application Support contains running and terminal attempts.
+The host creates a suspended task, tags it with an attempt UUID, persists its running
+entry, then resumes it. A failed save cancels the suspended task and returns a per-job
+failure. Every submit is recorded or explicitly rejected; a terminal attempt can be
+replaced in the same journal write even while its acknowledgement save is pending.
+Unreadable or old journals are logged and discarded; there is no legacy migration.
+
+All state decisions and moves into the destination run on one serial queue.
+Cancel marks the attempt terminal with Failed("cancelled"), cancels any known task,
+deletes the destination, attempts persistence and delivers to Rust before returning.
+Removal errors other than not-found are logged; they do not block the cancelled
+outcome. Cancel never waits for URLSession callbacks or acknowledgement persistence.
+Late callbacks for cancelled or unknown attempts only discard temporary files and
+cannot write the destination. In-memory delivery occurs once when Rust accepts it,
+even if saving fails; unavailable receivers and journal writes retry every second
+and on host/delegate calls. Replay across process death is at least once.
+
+After session recreation and getAllTasks, untracked tasks are cancelled. Running
+entries with no task make `active() = nil` while queued callbacks get a 10-second
+grace period. A real callback wins during that period; otherwise they end with
+Failed("interrupted"). Each download needs HTTP 200 and an
+exact size before it moves to the final destination. Blob hashes are checked by
+transfer as usual. TLS trust accepts the peer's self-signed certificate for this
+session only (ADR 0005); pinning is not implemented. Background sessions follow
+redirects automatically; the final scheme/host/effective port/path must match
+the requested URL or the job fails. Transfer's hash check guarantees content.
+
+URLSession owns temporary files and OS scheduling. Completion notifications are
+optional, with permission requested on first submit; continuous Live Activity
+progress is pending. A force-quit cancels background transfers according to iOS
+policy. LAN permission support is implemented. Real-device testing must cover
+suspension, relaunch, LAN permissions, TLS challenges and cancellation, and resolve
+whether Rust mDNS needs Apple's multicast entitlement (not requested).
+Generated Swift and headers live in ignored
+`ios/build/generated`; the feature pod compiles them while the app bridge links
+the single Rust XCFramework. Both use workspace UniFFI 0.32 library mode.
+
+Run the Foundation-only attempt/journal XCTest suite on a Mac with Xcode:
+
+```sh
+swift test --package-path crates/net/downloader/ios
+```
+
+It drives the pure state machine and its effects with controlled persistence,
+task callbacks and time: immediate cancellation, stale-file discard, delivery despite
+save failure, transactional submit/replacement, relaunch reconciliation and grace,
+at-least-once replay, session routing and redirect validation. The host executes these
+effects; the suite does not simulate real URLSession scheduling or filesystem errors.

@@ -1,2 +1,5 @@
-# Rust calls these Kotlin entry points by their JNI names.
--keep class expo.modules.tapeplayer.TapePlayerHost { *; }
+# JNA reflects native interfaces, structures and callbacks.
+-keep class com.sun.jna.** { *; }
+# JNA's desktop-only AWT helpers are unreachable on Android.
+-dontwarn java.awt.**
+-keep class uniffi.tapeplayer.** { *; }

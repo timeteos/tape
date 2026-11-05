@@ -5,25 +5,50 @@ The mobile app's Rust entry point, alongside its Expo bindings. Like
 commands to app commands and app views to DTOs; feature code belongs in the
 feature crates ([ADR 0002](../../../docs/decisions/0002-crate-layout.md), rule 9).
 
-Cargo builds `tape-mobile` as an rlib and a single cdylib, `libtape_mobile.so` on
-Android. The JS package stays `tape-mobile-bridge`, the Expo module stays
+Cargo builds `tape-mobile` as an rlib, a cdylib (`libtape_mobile.so` on Android),
+and an iOS static library. The JS package stays `tape-mobile-bridge`, the Expo module stays
 `TapeMobileBridge`, and the Kotlin/Swift class names stay stable. The mobile app
 links this package with `link:./native`; no package under `crates/` depends on it.
 
-iOS is an explicit stub; building and linking the Rust entry point there is pending.
+iOS uses `ios/build-rust.sh`, run during pod installation (before CocoaPods
+enumerates generated sources) and again before Xcode compilation. It builds
+release static libraries for `aarch64-apple-ios` and `aarch64-apple-ios-sim`,
+generates Swift in library mode from that archive with the workspace generator,
+and packages the slices as `ios/build/TapeRust.xcframework`. Cargo caches builds;
+Swift and archives are always regenerated together, avoiding checksum drift.
+All generated output is ignored; downloader bindings are copied into that
+feature's `ios/build/generated` for CocoaPods source discovery. Intel simulators
+are not supported by this script.
+
+The Swift module lazily opens Rust using Application Support for the database
+and files and Caches for artwork. Downloaded files are excluded from iCloud
+backup. Snapshot events use the generated foreign observer, and Rust failure
+reasons become Expo exceptions. The downloader feature pod installs a background
+URLSession host; playback still reports `No player on this platform yet`.
 
 The Android Gradle task resolves the workspace four levels above `android/`,
 tracks Rust inputs in this folder and `crates/`, and builds the ABIs selected by
-`reactNativeArchitectures`. `checkJniExports` scans Kotlin externals in both this
-folder and the feature crates and checks every symbol in the shared library.
+`reactNativeArchitectures`. `generateUniffiBindings` then runs the workspace
+`tape-uniffi-bindgen` (UniFFI 0.32.0) in library mode on the unstripped Cargo
+output. The generated Kotlin lives in the bridge's Gradle build directory.
+The bridge, player and downloader compile their own generated package, each
+depending on that generation task. JNA 5.19.1 is packaged as an AAR; consumer
+rules retain JNA and generated classes with release R8 enabled.
 The player and downloader install their own hosts before Rust opens the app.
+
+`src/mobile.rs` exports the app commands and JSON snapshots. Kotlin implements
+the `SnapshotObserver` foreign trait for change notifications; the Expo event
+and JavaScript JSON contract remain unchanged. Foreign callback exceptions
+become Rust errors rather than unwinding across the boundary.
 
 From the workspace root:
 
 ```sh
 cargo test -p tape-mobile
 cargo clippy -p tape-mobile --all-targets -- -D warnings
-python3 -m unittest discover -s apps/mobile/native/android/tools -p 'test_*.py'
+cargo test -p tape-mobile -p tape-player -p tape-downloader --features tape-mobile/uniffi
 ```
 
 See [the mobile README](../README.md) for prebuild, Android builds and device setup.
+
+Android and iOS bindings use opt-in UniFFI 0.32 procedural macros.

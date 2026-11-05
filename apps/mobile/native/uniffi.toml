@@ -1,0 +1,7 @@
+[bindings.kotlin]
+package_name = "uniffi.tapemobile"
+cdylib_name = "tape_mobile"
+
+[bindings.swift]
+module_name = "TapeMobile"
+ffi_module_name = "TapeMobileFFI"

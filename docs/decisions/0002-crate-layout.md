@@ -1,7 +1,8 @@
 # 0002. Crate layout and dependency rules
 
-- Status: Accepted; not fully implemented (`data/libraries` does not exist
-  yet)
+- Status: Accepted; Android bindings implemented; iOS app bridge and downloader
+  implemented, iOS player pending.
+  Layout not fully implemented (`data/libraries` does not exist yet)
 - Date: 2026-10-31
 
 ## Context
@@ -143,7 +144,7 @@ Every crate may depend on `tape-core`; it is omitted from the graph.
    ```text
    crates/media/player/
      Cargo.toml, src/            Rust: Playback, the desktop player
-     src/android.rs              #[cfg(target_os = "android")]: the Rust side of the JNI calls
+     src/mobile.rs               opt-in UniFFI: typed records, foreign host traits and events
      android/                    Kotlin: ExoPlayer in its MediaSessionService
      ios/                        Swift: AVQueuePlayer
      package.json                the two small files that make the folder an Expo module
@@ -154,16 +155,17 @@ Every crate may depend on `tape-core`; it is omitted from the graph.
    files. Each such folder is an Expo module of its own, found by the
    app through Expo autolinking's search paths; its Kotlin and Swift are
    built by the app's Gradle and Xcode builds as usual. All the Rust still
-   ends up in one native library, `libtape_mobile.so`, built by `tape-mobile`
+   ends up in one native library (`libtape_mobile.so` on Android, a static
+   archive packaged as an XCFramework on iOS), built by `tape-mobile`
    in `apps/mobile/native/`. This is the mobile app's Rust entry point,
    the counterpart of `apps/desktop`, and lives with the app. It holds only
    assembly: opening `TapeApp` with the phone's services, mapping JS commands
    to `AppCommand`, and views to DTOs. Its Expo bindings live there too;
    `TapeMobileBridge` remains their module name. It contains no feature code:
    players, downloads and networking stay in their feature crates, whose
-   JNI exports are linked into the app's single cdylib.
+   UniFFI scaffolding is linked into the app's single native library.
 
-   Why: a feature is read, changed and reviewed as a whole. The JNI
+   Why: a feature is read, changed and reviewed as a whole. The typed mobile
    contract of the player is a Rust file and a Kotlin file in the same
    folder, not one in `crates/` and one four levels down in `apps/`.
 
@@ -187,7 +189,7 @@ Every crate may depend on `tape-core`; it is omitted from the graph.
   tell the design from what is being removed. Those features come back on
   top of `tape-network`.
 - The Android Gradle build watches `crates/` and `apps/mobile/native/` for
-  Rust inputs, and checks JNI declarations in both folders.
+  Rust inputs, and generates typed Kotlin bindings from the unstripped app library.
 - The existing Kotlin and Swift moved out of `apps/mobile/modules`:
   `tape-discovery` (the Wi-Fi multicast lock) to `crates/net/network/`,
   the Android player to `crates/media/player/`,

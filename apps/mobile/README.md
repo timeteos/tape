@@ -77,7 +77,41 @@ On Android it:
 
 The React Native UI calls this through `src/tape/client.ts`.
 
-iOS is currently an explicit stub and still needs a native Rust build/link path.
+iOS uses generated UniFFI Swift bindings and a Rust static XCFramework. The
+app bridge and background URLSession downloader work through native modules;
+the iOS player host remains pending, so playback reports an error.
+
+#### iOS build (Apple Silicon Mac)
+
+Install Xcode, CocoaPods, Bun and Rust, then:
+
+```sh
+export PATH=/opt/homebrew/bin:$HOME/.cargo/bin:$PATH
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+# From apps/mobile:
+bun install
+npx expo prebuild --platform ios --no-install
+(cd ios && pod install)
+npx expo run:ios --configuration Release --device "iPhone 17" --no-bundler
+# If Expo's final Simulator opening fails due to macOS automation permissions:
+xcrun simctl launch booted com.timo-obrecht.tape
+```
+
+Pod installation builds both Rust release slices and generates Swift with the
+workspace's version-pinned bindgen. Xcode refreshes these before compilation.
+Outputs live in ignored `native/ios/build`; do not commit them. Changes to Rust
+or its interface are picked up by the next build. Only arm64 simulators and
+arm64 devices are included. First builds compile all Rust dependencies.
+
+The generated Info.plist declares local network access and `_tape._tcp` Bonjour
+services. Rust uses its own UDP multicast mDNS implementation: on real iOS
+devices this additionally needs Apple's restricted
+`com.apple.developer.networking.multicast` entitlement. It has not been requested
+or added; simulator discovery does not establish device entitlement readiness.
+See [Apple's local network privacy note](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy).
+Downloads live under Application Support with backup exclusion on the files
+directory. The downloader requests optional completion notifications; Live
+Activity progress is pending.
 
 #### Android startup path
 
@@ -91,7 +125,7 @@ Native filesystem APIs:
    - blobs/media: `<context.filesDir>/tape/files`
    - artwork/cache root: `<context.cacheDir>/tape`
    - database import staging: `<context.filesDir>/tape/database-imports`
-4. Kotlin calls JNI `nativeOpen(deviceId, dbPath, filesPath, cachePath)`.
+4. Kotlin calls generated `nativeOpen(machineId, deviceName, dbPath, filesPath, cachePath)`.
 5. `tape-mobile` in `native/` opens `TapeApp` with `TapeAppServices`, including the
    mobile storage service and player factory, and stores the bridge in a process slot.
 
@@ -120,12 +154,13 @@ The mobile app bridges into these Rust crates from the workspace:
 
 | Crate | Role | Status |
 |-------|------|--------|
-| `tape-mobile` | Mobile Rust entry point, assembly, DTOs and Android JNI exports | Linked on Android |
-| `tape-app` | TapeApp, commands, subscriptions, view models | Linked on Android |
+| `tape-mobile` | Mobile Rust entry point, assembly, DTOs and UniFFI exports | Linked on Android and iOS |
+| `tape-app` | TapeApp, commands, subscriptions, view models | Linked on Android and iOS |
 | `tape-core` | Shared types (NodeId, DeviceId, TrackId, etc.) | Linked through Rust bridge |
 | `tape-catalog` | Business logic, operations journal, materialized state | Linked through Rust bridge |
 
-`native/` is compiled as both an `rlib` and an Android `cdylib` (`libtape_mobile.so`). The Expo module Kotlin code calls it through JNI.
+`native/` produces an `rlib`, an Android `cdylib` (`libtape_mobile.so`) and an
+iOS `staticlib`. Kotlin and Swift call it through generated UniFFI bindings.
 
 The main mobile app UI talks to the Rust-backed app bridge; the network module supplies the multicast lock independently of JavaScript listeners.
 
@@ -184,7 +219,7 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
 The setup and home DTOs include app status; library information includes
 batch download counts and the latest failure so errors are visible.
 
-### Standalone release and JNI check
+### Standalone release and UniFFI check
 
 Use system JDK 21 (`JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64`) and the
 Android SDK, then run from `apps/mobile/android`:
@@ -202,8 +237,8 @@ bundle needs no Metro server. Output: `app/build/outputs/apk/release/app-release
 If USB and Wi-Fi adb both list the S9, set `ANDROID_SERIAL` explicitly before
 installing or testing.
 
-Every bridge build runs `:tape-mobile-bridge:checkJniExports` after Rust builds.
-It uses Python 3 and the NDK's `llvm-nm -D` to compare Kotlin `external fun`
-declarations in both `native/` and the feature crates with each ABI's
-`libtape_mobile.so`, failing on missing exports. Its source is in
-`native/android/tools/`.
+Every bridge build runs `:tape-mobile-bridge:generateUniffiBindings` after Rust
+builds. The workspace generator reads the unstripped Cargo library in library
+mode and writes Kotlin to the Gradle build directory. Each module compiles its
+own package. UniFFI checks contracts and checksums at load time; JNA and
+generated classes have consumer R8 rules for minified releases.

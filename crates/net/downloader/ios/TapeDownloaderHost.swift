@@ -1,0 +1,216 @@
+import Foundation
+import Security
+import UserNotifications
+import ExpoModulesCore
+import UIKit
+
+// Every state transition and destination operation runs on control. Delegates
+// synchronously enter it while URLSession's temporary download file is valid.
+public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownloadDelegate, @unchecked Sendable {
+  public static let shared = TapeDownloaderHost()
+  public static let sessionID = "com.timo-obrecht.tape.downloads"
+  public static func install() { installDownloaderHost(host: shared) }
+  private let control = DispatchQueue(label: "tape.downloads.control")
+  private var state = DownloadJournal()
+  private var token: Int64?
+  private var knownTasks: [String: URLSessionTask] = [:]
+  private var backgroundCompletion: (() -> Void)?
+  private var finishedBackgroundEvents = false
+  private let journal: URL
+  private var session: URLSession!
+  private var retry: DispatchSourceTimer?
+
+  private override init() {
+    let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("tape/downloader")
+    journal = base.appendingPathComponent("jobs.json")
+    super.init()
+    if FileManager.default.fileExists(atPath: journal.path) {
+      do { state = try DownloadJournal.restore(Data(contentsOf: journal)) }
+      catch { NSLog("[tape-downloader] discarding unreadable/old journal: %@", String(describing: error)) }
+    }
+    let config = URLSessionConfiguration.background(withIdentifier: Self.sessionID)
+    config.sessionSendsLaunchEvents = true
+    config.isDiscretionary = false
+    config.httpMaximumConnectionsPerHost = 3
+    let delegates = OperationQueue()
+    delegates.maxConcurrentOperationCount = 1
+    session = URLSession(configuration: config, delegate: self, delegateQueue: delegates)
+    // Start the 10-second missing-task grace only after getAllTasks returns.
+    session.getAllTasks { tasks in
+      self.control.async {
+        for task in tasks {
+          self.knownTasks[self.tag(task)] = task
+        }
+        self.execute(self.state.reconcile(Array(self.knownTasks.keys), now: ProcessInfo.processInfo.systemUptime))
+        self.flush()
+      }
+    }
+    let timer = DispatchSource.makeTimerSource(queue: control)
+    timer.schedule(deadline: .now() + 1, repeating: 1)
+    timer.setEventHandler { [weak self] in
+      guard let self else { return }
+      self.execute(self.state.tick(now: ProcessInfo.processInfo.systemUptime))
+      self.flush()
+    }
+    retry = timer
+    timer.resume()
+  }
+  private func tag(_ task: URLSessionTask) -> String {
+    task.taskDescription ?? "untagged:\(task.taskIdentifier)"
+  }
+  private func persist(_ data: Data) throws {
+    try FileManager.default.createDirectory(at: journal.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try data.write(to: journal, options: .atomic)
+  }
+  @discardableResult
+  private func execute(_ effects: [DownloadJournal.Effect]) -> [DownloadOutcome] {
+    var failures: [DownloadOutcome] = []
+    for effect in effects {
+      switch effect {
+      case .create(let entry):
+        let task = session.downloadTask(with: URL(string: entry.url)!)
+        task.taskDescription = entry.attempt
+        knownTasks[entry.attempt] = task
+        failures += execute(state.taskCreated(entry))
+      case .resume(let attempt):
+        if let task = knownTasks[attempt], task.state == .suspended { task.resume() }
+      case .cancel(let attempt):
+        knownTasks.removeValue(forKey: attempt)?.cancel()
+      case .delete(let path):
+        do { try FileManager.default.removeItem(atPath: path) }
+        catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileNoSuchFileError {}
+        catch { NSLog("[tape-downloader] file removal failed: %@", String(describing: error)) }
+      case .move(let attempt, let temporary, let path):
+        do {
+          let destination = URL(fileURLWithPath: path)
+          try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+          if FileManager.default.fileExists(atPath: path) { try FileManager.default.removeItem(at: destination) }
+          try FileManager.default.moveItem(atPath: temporary, toPath: path)
+          failures += execute(state.moved(attempt, error: nil))
+        } catch {
+          failures += execute(state.moved(attempt, temporary: temporary, error: error.localizedDescription))
+        }
+      case .persist(let data, let submitted):
+        do {
+          try persist(data)
+          failures += execute(state.persisted(submitted))
+        } catch {
+          NSLog("[tape-downloader] retrying journal: %@", String(describing: error))
+          failures += execute(state.persistenceFailed(submitted, reason: error.localizedDescription))
+        }
+      case .deliver(let entry):
+        if state.needsDelivery(entry.attempt), let token, downloaderEvent(token: token, outcome: DownloadOutcome(
+          id: entry.id, success: entry.success == true, reason: entry.reason)) {
+          state.acknowledge(entry.attempt)
+          let content = UNMutableNotificationContent()
+          content.title = entry.success == true ? "Tape download complete" : "Tape download failed"
+          content.body = entry.success == true ? "Your music is available on this device." : entry.reason
+          UNUserNotificationCenter.current().add(UNNotificationRequest(
+            identifier: "tape.downloads", content: content, trigger: nil))
+        }
+      case .rejected(let entry, let reason):
+        failures.append(DownloadOutcome(id: entry.id, success: false, reason: reason))
+      }
+    }
+    return failures
+  }
+  private func flush() { execute(state.retry()) }
+  public func attach(token: Int64) throws {
+    control.sync { self.token = token; flush() }
+  }
+  public func detach(token: Int64) throws {
+    control.sync { if self.token == token { self.token = nil } }
+  }
+  public func active(token: Int64) throws -> [String]? {
+    control.sync {
+      flush()
+      return state.active(knownTasks.values.filter {
+        $0.state == .running || $0.state == .suspended
+      }.map { tag($0) })
+    }
+  }
+  public func submit(token: Int64, jobs: [DownloadJob]) throws -> [DownloadOutcome] {
+    if !jobs.isEmpty {
+      UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+    return control.sync {
+      flush()
+      var failures: [DownloadOutcome] = []
+      for job in jobs {
+        guard let url = URL(string: job.url), url.scheme == "https", url.host != nil else {
+          failures.append(DownloadOutcome(id: job.id, success: false, reason: "Invalid download URL"))
+          continue
+        }
+        failures += execute(state.submit(id: job.id, destination: job.destination, size: job.size, url: job.url))
+      }
+      return failures
+    }
+  }
+  public func cancel(token: Int64, ids: [String]) throws {
+    control.sync { execute(state.cancel(ids: ids)); flush() }
+  }
+  public func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                         didFinishDownloadingTo location: URL) {
+    control.sync {
+      var bytes: Int?
+      var fileError: String?
+      do { bytes = try location.resourceValues(forKeys: [.fileSizeKey]).fileSize }
+      catch { fileError = error.localizedDescription }
+      execute(state.received(downloadTask.taskDescription, temporary: location.path,
+        status: (downloadTask.response as? HTTPURLResponse)?.statusCode,
+        response: downloadTask.response?.url, bytes: bytes, fileError: fileError))
+      flush()
+    }
+  }
+  public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    control.sync {
+      knownTasks.removeValue(forKey: tag(task))
+      execute(state.complete(task.taskDescription, error: error?.localizedDescription))
+      flush()
+    }
+  }
+  public func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                         didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                         totalBytesExpectedToWrite: Int64) {
+    control.sync {
+      execute(state.progress(downloadTask.taskDescription, bytes: totalBytesWritten))
+      flush()
+    }
+  }
+  // ADR 0005: ticket authorizes download, transfer's hash authenticates bytes.
+  public func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+    if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+       let trust = challenge.protectionSpace.serverTrust {
+      completionHandler(.useCredential, URLCredential(trust: trust))
+    } else { completionHandler(.performDefaultHandling, nil) }
+  }
+  public func handleBackgroundEvents(_ completion: @escaping () -> Void) {
+    let finished = control.sync {
+      if finishedBackgroundEvents { finishedBackgroundEvents = false; return true }
+      backgroundCompletion = completion
+      return false
+    }
+    if finished { DispatchQueue.main.async(execute: completion) }
+  }
+  public func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+    let completion = control.sync {
+      flush()
+      let result = backgroundCompletion
+      backgroundCompletion = nil
+      finishedBackgroundEvents = result == nil
+      return result
+    }
+    if let completion { DispatchQueue.main.async(execute: completion) }
+  }
+}
+
+public class TapeDownloaderAppDelegate: ExpoAppDelegateSubscriber {
+  public func application(_ application: UIApplication,
+                          handleEventsForBackgroundURLSession identifier: String,
+                          completionHandler: @escaping () -> Void) {
+    DownloadJournal.routeBackground(identifier, own: TapeDownloaderHost.sessionID,
+      completion: completionHandler, handle: { TapeDownloaderHost.shared.handleBackgroundEvents($0) })
+  }
+}

@@ -9,9 +9,8 @@
 //!
 //! - desktop: [`desktop::DesktopDownloader`], a plain HTTPS client run by
 //!   the app, which dies with the process;
-//! - Android: WorkManager jobs reached over JNI, persisted across restarts;
-//! - iOS, later: a background `URLSession`; the desktop fallback currently
-//!   works while the app is in the foreground.
+//! - Android: WorkManager jobs reached over UniFFI, persisted across restarts;
+//! - iOS: a background `URLSession` host with persisted jobs and outcomes.
 //!
 //! A downloader carries bytes and nothing else: it does not check files,
 //! pick peers or retry (`tape-transfer` does). A failed or cancelled job
@@ -24,10 +23,10 @@ use std::sync::Arc;
 use tape_core::ops::BlobId;
 use tokio::sync::{mpsc, watch};
 
-#[cfg(target_os = "android")]
-pub mod android;
-#[cfg(any(target_os = "android", test))]
-mod android_wire;
+#[cfg(feature = "uniffi")]
+pub mod mobile;
+#[cfg(feature = "uniffi")]
+uniffi::setup_scaffolding!();
 pub mod desktop;
 
 /// A file to download.
@@ -85,27 +84,68 @@ pub trait Downloader: Send + Sync {
     }
 }
 
-/// The downloader of the platform this is compiled for. On Android, if
-/// the Kotlin host is not installed or cannot be attached, this falls
-/// back to the desktop downloader (foreground only, dies with the
-/// process) and logs why. Must be called within a Tokio runtime, which
-/// the fallback needs.
+/// The platform downloader. Android retains its foreground fallback if its
+/// host cannot attach. iOS reports failed jobs instead: it must not silently
+/// replace background transfers with foreground downloads. Must be called
+/// within a Tokio runtime, which the desktop implementation needs.
 pub fn platform(events: EventSender) -> Arc<dyn Downloader> {
-    #[cfg(target_os = "android")]
+    #[cfg(all(any(target_os = "android", target_os = "ios"), feature = "uniffi"))]
     {
-        match android::AndroidDownloader::new(events.clone()) {
+        match mobile::NativeDownloader::new(events.clone()) {
             Ok(downloader) => Arc::new(downloader),
             Err(error) => {
-                eprintln!(
-                    "Android downloader unavailable ({error}); \
+                #[cfg(target_os = "ios")]
+                {
+                    eprintln!("iOS downloader unavailable: {error}");
+                    Arc::new(UnavailableDownloader {
+                        events,
+                        reason: error,
+                    })
+                }
+                #[cfg(not(target_os = "ios"))]
+                {
+                    eprintln!(
+                        "Mobile downloader unavailable ({error}); \
                      using the foreground desktop downloader"
-                );
-                Arc::new(desktop::DesktopDownloader::new(events))
+                    );
+                    Arc::new(desktop::DesktopDownloader::new(events))
+                }
             }
         }
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(all(any(target_os = "android", target_os = "ios"), feature = "uniffi")))]
     {
         Arc::new(desktop::DesktopDownloader::new(events))
+    }
+}
+
+#[cfg(all(target_os = "ios", feature = "uniffi"))]
+struct UnavailableDownloader {
+    events: EventSender,
+    reason: String,
+}
+
+#[cfg(all(target_os = "ios", feature = "uniffi"))]
+impl Downloader for UnavailableDownloader {
+    fn submit(&self, jobs: Vec<Job>) {
+        for job in jobs {
+            let _ = self.events.send(Event::Failed {
+                id: job.id,
+                reason: format!("iOS background downloader unavailable: {}", self.reason),
+            });
+        }
+    }
+
+    fn cancel(&self, ids: &[BlobId]) {
+        for id in ids {
+            let _ = self.events.send(Event::Failed {
+                id: *id,
+                reason: "cancelled".into(),
+            });
+        }
+    }
+
+    fn active(&self) -> Option<Vec<BlobId>> {
+        None
     }
 }

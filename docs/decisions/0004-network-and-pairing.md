@@ -1,8 +1,9 @@
 # 0004: Network and pairing
 
-Status: accepted, implemented except: the exchange of addresses between
-peers, the iOS platform part of discovery, and the mobile
-downloaders of section 4 ([0005](0005-downloads.md)).
+Status: accepted; transport, pairing and both mobile downloaders are implemented
+([0005](0005-downloads.md)). Peer address exchange remains pending. iOS LAN
+permission declarations and prompt support are implemented; real-iPhone validation
+of Rust mDNS and the need for Apple's multicast entitlement remain open.
 
 ## Context
 
@@ -273,6 +274,9 @@ Android and iOS. What differs is permissions: on iOS a local-network prompt
   (`NWBrowser` / `NWListener`) does not. If needed, the platform announces
   and browses with Bonjour, and Rust keeps building and recognizing the
   names (`beacon_name`, `recognize`).
+  The current implementation uses Rust mDNS with a native local-network prompt;
+  real-iPhone tests must establish whether the multicast entitlement is required.
+  It has not been requested; a native Bonjour replacement is not implemented.
 
 ### 4. Files: one server, tickets for downloads
 
