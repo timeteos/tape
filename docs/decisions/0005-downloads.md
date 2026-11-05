@@ -1,7 +1,7 @@
 # 0005: Downloading files from other devices
 
-- Status: Accepted; implemented on desktop and Android. iOS still uses the
-  foreground desktop fallback
+- Status: Accepted; desktop and Android implemented (Android uses UniFFI).
+  iOS bindings not implemented; it still uses the foreground desktop fallback
 - Date: 2026-11-04
 
 ## Context
@@ -70,7 +70,7 @@ the catalog and the storage through traits the app implements
 crates/net/downloader/          tape-downloader
   src/lib.rs                      the trait Downloader; Job, Event, Progress
   src/desktop.rs                  HTTPS client; selected on desktop and, for now, iOS
-  src/android.rs                  #[cfg(target_os = "android")]: JNI calls to WorkManager
+  src/mobile.rs                   opt-in UniFFI: DownloaderHost, NativeDownloader, jobs and outcomes
   android/                        Kotlin worker, persisted jobs and outcomes; Expo package
   src/ios.rs                      #[cfg(target_os = "ios")]: background URLSession
 ```
@@ -80,7 +80,7 @@ it is compiled for; the app only holds an `Arc<dyn Downloader>`. The trait
 exists for that and for tests (a fake downloader). The Kotlin worker and
 the Swift session delegate live in the crate's folder too, in `android/`
 and `ios/`, next to their Rust side ([0002](0002-crate-layout.md),
-rule 9). Android selects `AndroidDownloader`; the bridge installs its Kotlin
+rule 9). Android selects `NativeDownloader`; the bridge installs its Kotlin
 host before opening the Rust app. iOS still selects the desktop implementation
 while its background `URLSession` is not written.
 
@@ -92,7 +92,7 @@ over HTTPS/HTTP 1.1 with a per-client certificate and hostname verifier (section
 notification, with the `dataSync` foreground service type and permissions.
 The Rust progress watch is optional and is not supplied on Android.
 
-JNI submit, attach, `active()`, `cancel()` and detach wait on their calling
+UniFFI submit, attach, `active()`, `cancel()` and detach wait on their calling
 background thread (never the main thread; Kotlin asserts that) until the
 control executor has done the work. Submit returns once WorkManager has
 recorded each job; a job it could not record is returned to Rust, which sends

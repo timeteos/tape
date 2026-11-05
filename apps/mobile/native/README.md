@@ -14,16 +14,27 @@ iOS is an explicit stub; building and linking the Rust entry point there is pend
 
 The Android Gradle task resolves the workspace four levels above `android/`,
 tracks Rust inputs in this folder and `crates/`, and builds the ABIs selected by
-`reactNativeArchitectures`. `checkJniExports` scans Kotlin externals in both this
-folder and the feature crates and checks every symbol in the shared library.
+`reactNativeArchitectures`. `generateUniffiBindings` then runs the workspace
+`tape-uniffi-bindgen` (UniFFI 0.32.0) in library mode on the unstripped Cargo
+output. The generated Kotlin lives in the bridge's Gradle build directory.
+The bridge, player and downloader compile their own generated package, each
+depending on that generation task. JNA 5.19.1 is packaged as an AAR; consumer
+rules retain JNA and generated classes with release R8 enabled.
 The player and downloader install their own hosts before Rust opens the app.
+
+`src/mobile.rs` exports the app commands and JSON snapshots. Kotlin implements
+the `SnapshotObserver` foreign trait for change notifications; the Expo event
+and JavaScript JSON contract remain unchanged. Foreign callback exceptions
+become Rust errors rather than unwinding across the boundary.
 
 From the workspace root:
 
 ```sh
 cargo test -p tape-mobile
 cargo clippy -p tape-mobile --all-targets -- -D warnings
-python3 -m unittest discover -s apps/mobile/native/android/tools -p 'test_*.py'
+cargo test -p tape-mobile -p tape-player -p tape-downloader --features tape-mobile/uniffi
 ```
 
 See [the mobile README](../README.md) for prebuild, Android builds and device setup.
+
+Android bindings use opt-in UniFFI 0.32 procedural macros; iOS bindings are not implemented.

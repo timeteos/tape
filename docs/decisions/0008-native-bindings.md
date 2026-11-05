@@ -1,7 +1,6 @@
 # 0008. Native bindings: UniFFI between Rust and Kotlin or Swift
 
-- Status: Accepted, not implemented. Android first (a phone is at hand and
-  the app runs there), then iOS on the same Rust code
+- Status: Accepted; Android implemented, iOS not implemented
 - Date: 2026-11-05
 
 ## Context
@@ -16,13 +15,9 @@ Three boundaries join Rust to the platform's code on mobile:
 - **The downloader** (`crates/net/downloader`, [0005](0005-downloads.md)):
   Rust submits jobs to WorkManager, WorkManager reports outcomes.
 
-All three are hand-written JNI: every function is named twice (a
-`Java_…` symbol in Rust, an `external fun` in Kotlin), events and
-operations are numeric constants mirrored in both languages, and data
-crosses as JSON (`android_wire.rs`). Nothing but a Gradle task listing
-the exported symbols checks that both sides agree; a mismatch is found at
-run time, on the phone. iOS has none of it, and would need a second
-hand-written layer in C.
+All three use UniFFI procedural macros. Each feature owns its typed interface
+and Kotlin host. The app links their scaffolding into one library; generated
+Kotlin bindings check API checksums when loaded. iOS implementations remain pending.
 
 ## Decision
 
@@ -43,8 +38,8 @@ hand-written layer in C.
    Rust side (`NativePlayer`, `NativeDownloader`) is the same for both
    platforms.
 5. **Calls from the platform are exported functions** taking typed records
-   and enums (a window, an event, a job, an outcome). JSON, numeric
-   constants and the export checker go away: UniFFI checks at load that the
+   and enums (a window, an event, a job, an outcome). Hand-written transport
+   encodings and the export checker are absent: UniFFI checks at load that the
    bindings match the library (API checksums) and fails loudly if not.
 6. **Bindings are generated, never committed**: at build time, from the
    built library ("library mode"), into the build directory. Each crate
@@ -63,7 +58,7 @@ hand-written layer in C.
 
 ## Alternatives
 
-- **Keep hand-written JNI**: what exists. Each change is written four times
+- **Keep hand-written JNI**: the previous transport. Each change was written four times
   (Rust, Kotlin, the constants, the JSON), and iOS doubles that.
 - **A C ABI with cbindgen**: generates the C header only; Kotlin still
   needs JNI by hand and Swift a wrapper by hand.
@@ -79,14 +74,17 @@ hand-written layer in C.
 - A Rust panic inside an exported function becomes a Kotlin exception; a
   Kotlin exception inside a host method becomes an error on the Rust side,
   handled as a failed host (as today).
-- `src/android.rs`, `src/android_wire.rs` and the JNI constants
-  (`JniProtocol`) are deleted in the player and the downloader; the app's
-  `src/android.rs` becomes exported functions. The `jni` crate leaves the
-  workspace.
-- Once implemented, 0002, 0005 and 0007 describe the bindings as they are
-  (file names, the hosts' installation), and this record's status says so.
-- Tests: the Rust tests of the player, downloader and app are unchanged;
-  the conversion tests of `android_wire.rs` become tests of the records'
-  conversions; the Kotlin instrumented tests keep passing on a phone; and a
-  manual run on the phone checks joining, downloading, playing and the
-  notification's controls.
+- Feature interfaces live in `src/mobile.rs`, gated by the opt-in `uniffi`
+  feature. The app's Gradle build enables that feature explicitly.
+- `generateUniffiBindings` depends on `buildRustBridge`, reads the unstripped
+  library in the Cargo target directory and runs the workspace's version-pinned
+  `tape-uniffi-bindgen`. Each Android module compiles only its generated
+  Kotlin package from the bridge's build directory; no generated source is committed.
+- Every foreign method returns a result. Each error type converts
+  `UnexpectedUniFFICallbackError`, so unexpected Kotlin exceptions follow
+  the same host-failure path as declared errors.
+- No workspace crate directly depends on `jni`. Cargo.lock still includes it
+  for CPAL's optional Android backend; the mobile app does not link that backend.
+- Tests cover record conversions, existing playback and download behavior,
+  Kotlin unit tests and phone instrumentation. Release installation checks
+  binding contracts and JNA loading; join/download/playback receive manual testing.

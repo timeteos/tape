@@ -6,11 +6,15 @@ The platform's downloader, behind one trait. See [ADR 0005](../../../docs/decisi
 or `Failed` goes to its event channel. It does not pick peers, retry, or check
 hashes: `tape-transfer` does. Only files settled as present may be played.
 
-`platform()` selects `android::AndroidDownloader` on Android and the Rust HTTPS
+`platform()` selects `mobile::NativeDownloader` on Android and the Rust HTTPS
 client on desktop (also the temporary foreground fallback on iOS). The desktop
 client runs three files at a time and dies with the process.
 
 The Android Expo package and Kotlin code live alongside the Rust crate.
+The opt-in `uniffi` feature exposes `DownloaderHost`, `DownloadJob` and
+`DownloadOutcome` in `src/mobile.rs`. Kotlin installs the foreign host with
+`installDownloaderHost` and reports acknowledged outcomes through
+`downloaderEvent`. Generated bindings live only in Gradle's build directory.
 `TapeDownloaderHost.install(context)` runs before the bridge opens the Rust app.
 WorkManager keeps one connected-network job per blob (`KEEP`), including across
 process restarts. Each foreground worker uses HTTPS/HTTP 1.1, accepts self-signed
@@ -20,7 +24,7 @@ A `dataSync` foreground service and progress notification cover long batches;
 bytes go to WorkManager, and Rust `progress()` returns `None`. The manifest carries
 foreground service, data sync and notification permissions.
 
-JNI submit, attach, `active()`, `cancel()` and detach wait on their calling
+UniFFI submit, attach, `active()`, `cancel()` and detach wait on their calling
 background thread (never the main thread). Submit returns once WorkManager has
 recorded each job; per-job recording failures, and any submit/cancel that never
 reaches WorkManager, end in synthesized `Failed` events in Rust. `active()`
@@ -45,18 +49,20 @@ Tests:
 
 - `tests/desktop.rs`: real ticket routes, download, oversized file, bad ticket,
   unreachable peer and cancellation.
-- `src/android_wire.rs`: JSON jobs/ids, escaped paths, large sizes, invalid ids.
+- `src/mobile.rs` (feature `uniffi`): typed jobs/outcomes, paths, large sizes, invalid ids.
 - `android/src/test`: exact-size copy, bounds, cancellation and progress.
 - `android/src/androidTest`: real WorkManager with a self-signed HTTPS server,
   size errors, cancellation before and during IO, duplicate submit, active jobs,
   retry of a cancelled blob, success/failure replay after host recreation,
   submit recorded before returning, and a tag-less work failing `active()`
   without blocking other jobs.
-- The mobile entry point's `checkJniExports` Gradle task scans this module's Kotlin externals
-  as well as the player and bridge, checking the sole `libtape_mobile.so`.
+- The mobile entry point generates Kotlin bindings from the unstripped
+  `libtape_mobile.so`; checksum checks enforce the contract at load time.
 
 From `apps/mobile/android` (set the installed JDK 21, SDK and phone serial):
 
 ```sh
 ./gradlew :tape-downloader:testDebugUnitTest :tape-downloader:connectedDebugAndroidTest -PreactNativeArchitectures=arm64-v8a
 ```
+
+Android bindings use opt-in UniFFI 0.32 procedural macros; iOS bindings are not implemented.
