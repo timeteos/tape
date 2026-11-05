@@ -62,6 +62,12 @@ impl Default for AlbumSortAttribute {
     }
 }
 
+/// Same value as `[AlbumSortAttribute::default(); 2]`.
+pub const DEFAULT_ALBUM_SORT: [AlbumSortAttribute; 2] = [
+    AlbumSortAttribute::Title(SortOrder::Down),
+    AlbumSortAttribute::Title(SortOrder::Down),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PlaybackState {
     #[default]

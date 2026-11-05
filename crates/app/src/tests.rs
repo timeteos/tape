@@ -408,7 +408,15 @@ fn imported_tracks_can_be_tagged_and_survive_a_reopen() {
     let StateView::App(again) = reopened.view_state() else {
         panic!("reopening should enter the app directly");
     };
-    let reopened_rows = track_rows(&again.views.catalog.view);
+    assert!(matches!(
+        again.views.catalog.view,
+        crate::CatalogViewModel::Albums(_)
+    ));
+    show_tracks(&again);
+    let reopened = wait_for(again.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog).len() == imported
+    });
+    let reopened_rows = track_rows(&reopened);
     assert_eq!(reopened_rows.len(), imported);
     assert_eq!(reopened_rows, track_rows(&catalog));
 }
@@ -435,7 +443,19 @@ fn app_view(app: &TapeApp) -> AppCommandView {
     let StateView::App(view) = app.view_state() else {
         panic!("expected the app");
     };
+    show_tracks(&view);
     view
+}
+
+/// The catalog opens grouped by albums; these tests read track rows.
+fn show_tracks(view: &AppCommandView) {
+    view.commands
+        .dispatch(crate::AppCommand::SetCatalogQuery(crate::CatalogQuery {
+            group_and_sort_by: crate::CatalogGroupSort::Track(crate::DEFAULT_TRACK_SORT),
+            filter: crate::CatalogFilter::Tags(None),
+            requested_range: 0..200,
+        }))
+        .unwrap();
 }
 
 /// The laptop creates the library "Music" with the tag "jazz", shows a code,
