@@ -73,17 +73,34 @@ From `apps/mobile/android` (set the installed JDK 21, SDK and phone serial):
 background URLSession. The app bridge installs it before opening Rust; Expo's
 AppDelegate subscriber reconnects the session when iOS delivers background events.
 A journal under Application Support records jobs before task resume, and outcomes
-before delivery to Rust. Attach replays pending outcomes; transfer's startup file
-checks settle tasks lost across process death. Cancellation waits for delegates
-to finish and remove failed files. Each completed download needs HTTP 200 and an
+before delivery to Rust. Each attempt has a UUID in its task description. Attach
+replays pending outcomes and fails accepted jobs whose task was never created.
+Missing tasks that might have queued delegates remain unresolved (`active() = nil`).
+Cancellation waits for final completion, failed-file removal and persisted Rust
+acknowledgement; journal failures retry every second and on host/delegate calls.
+Stale callbacks cannot affect a replacement attempt. Each download needs HTTP 200 and an
 exact size before it moves to the final destination. Blob hashes are checked by
 transfer as usual. TLS trust accepts the peer's self-signed certificate for this
-session only (ADR 0005); pinning is not implemented.
+session only (ADR 0005); pinning is not implemented. Background sessions follow
+redirects automatically; the final scheme/host/effective port/path must match
+the requested URL or the job fails. Transfer's hash check guarantees content.
 
 URLSession owns temporary files and OS scheduling. Completion notifications are
 optional, with permission requested on first submit; continuous Live Activity
 progress is pending. A force-quit cancels background transfers according to iOS
-policy. Real-device testing must cover suspension, relaunch, LAN permissions,
-TLS challenges and cancellation. Generated Swift and headers live in ignored
+policy. LAN permission support is implemented. Real-device testing must cover
+suspension, relaunch, LAN permissions, TLS challenges and cancellation, and resolve
+whether Rust mDNS needs Apple's multicast entitlement (not requested).
+Generated Swift and headers live in ignored
 `ios/build/generated`; the feature pod compiles them while the app bridge links
 the single Rust XCFramework. Both use workspace UniFFI 0.32 library mode.
+
+Run the Foundation-only attempt/journal XCTest suite on a Mac with Xcode:
+
+```sh
+swift test --package-path crates/net/downloader/ios
+```
+
+It exercises cancellation/reuse with stale callbacks, persistence and acknowledgement
+failures, replay after relaunch, missing/untagged tasks, foreign-session completion
+and final-response redirect validation. It does not simulate iOS background scheduling.

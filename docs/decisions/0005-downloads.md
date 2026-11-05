@@ -1,6 +1,6 @@
 # 0005: Downloading files from other devices
 
-- Status: Accepted; desktop and Android implemented (Android uses UniFFI).
+- Status: Accepted; desktop, Android and iOS implemented (mobile uses UniFFI).
   iOS uses a background URLSession host through UniFFI; live progress UI pending
 - Date: 2026-11-04
 
@@ -91,6 +91,18 @@ completion notifications request permission on the first download; a Live Activi
 extension for continuous progress is not yet provided. Force-quitting the app
 cancels background transfers under iOS policy; device scheduling and LAN access
 remain system controlled.
+Each iOS job has a persisted attempt UUID in its task description. Accepted,
+creating, running and completed states distinguish a task never created from
+one with a possibly queued completion. Missing creating/running tasks remain
+unresolved and make `active()` unknown. Cancellation waits for the final
+completion callback, file removal, Rust acknowledgement and its journal save;
+late callbacks from old attempts cannot affect a replacement. Journal failures
+retain pending state and retry on callbacks, host operations and a one-second timer.
+Background URLSession follows redirects automatically without invoking the
+redirection delegate. The host rejects a final response whose scheme, host,
+effective port or path differs from the requested URL, before accepting its
+file and again at completion. This cannot prevent sending a ticket on a redirect;
+`tape-transfer`'s blob hash check remains the content guarantee.
 If the iOS host cannot attach, downloads report an unavailable-host failure;
 there is no silent foreground fallback on iOS.
 
@@ -140,7 +152,7 @@ pub enum Event {
 }
 
 /// Every job has one outcome, sent to the channel given to `platform(events)`:
-/// even after an app restart, even if cancelled. Android may replay an outcome
+/// even after an app restart, even if cancelled. Mobile may replay an outcome
 /// after a crash during delivery; settlement by file makes duplicates harmless.
 pub trait Downloader: Send + Sync {
     /// Hand jobs over, not waiting for completion. Returns once the platform
@@ -335,8 +347,11 @@ challenge.
   modification time) later.
 - **The UI** has track and whole-library download actions on mobile; albums
   and tags are commands without buttons yet.
-- **iOS implementation**: the Swift background session delegate, persisted
-  outcomes and local-network permission. Android's WorkManager path is implemented.
+- **iOS real-device validation**: the Swift delegate, persisted attempts/outcomes,
+  cancellation and local-network permission support are implemented. Suspension,
+  background wake/relaunch, TLS challenges and permission behavior need a real
+  iPhone. Rust mDNS's multicast-entitlement requirement remains open (0004);
+  no entitlement has been requested. Live Activity progress remains pending.
 - **Android scheduling limits**: foreground workers remain subject to the OS's
   quotas, data-sync time limits and user force-stop policy; no download resuming
   is implemented. Certificate pinning remains a later change (section 6).

@@ -10,7 +10,7 @@ Pod::Spec.new do |s|
   s.dependency 'ExpoModulesCore'
   bridge = File.expand_path('../../../../apps/mobile/native/ios', __dir__)
   raise 'Tape binding generation failed' unless system('bash', File.join(bridge, 'build-rust.sh'))
-  s.source_files = '*.swift', 'build/generated/TapeDownloader.swift', 'build/generated/TapeDownloaderFFI.h'
+  s.source_files = 'TapeDownloaderHost.swift', 'DownloadJournal.swift', 'build/generated/TapeDownloader.swift', 'build/generated/TapeDownloaderFFI.h'
   s.preserve_paths = 'build/generated/*'
   s.pod_target_xcconfig = {
     'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'x86_64',
