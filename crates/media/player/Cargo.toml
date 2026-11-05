@@ -17,5 +17,10 @@ tape-tracklist.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "time", "macros"] }
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "test-util"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+serde_json.workspace = true

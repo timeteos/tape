@@ -18,6 +18,11 @@ pub mod desktop;
 #[cfg(feature = "desktop")]
 pub use desktop::DesktopPlayer;
 
+#[cfg(target_os = "android")]
+pub mod android;
+#[cfg(any(target_os = "android", test))]
+mod android_wire;
+
 mod playback;
 pub mod sim;
 

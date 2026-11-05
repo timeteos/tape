@@ -187,6 +187,5 @@ Every crate may depend on `tape-core`; it is omitted from the graph.
   whole `crates/` folder instead of individual crates.
 - The existing Kotlin and Swift moved out of `apps/mobile/modules`:
   `tape-discovery` (the Wi-Fi multicast lock) to `crates/net/network/`,
-  the legacy player remains in the bridge until the Android player is written
-  in `crates/media/player/`,
+  the Android player to `crates/media/player/`,
   `tape-mobile-bridge` to `crates/mobile-bridge/`.

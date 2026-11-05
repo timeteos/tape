@@ -7560,8 +7560,10 @@ name = "tape-player"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "jni 0.21.1",
  "rtrb",
  "rubato",
+ "serde_json",
  "symphonia",
  "tape-core",
  "tape-tracklist",

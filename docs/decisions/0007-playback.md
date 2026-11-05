@@ -1,9 +1,9 @@
 # 0007. Playback
 
 - Status: Accepted; written: the tracklist (`tape-tracklist`), the common
-  part (`tape-player` with a simulated player), the desktop player, and the
-  app's use of them on desktop. Not written: the Android and iOS players
-  (the app has no player there: playing reports an error)
+  part (`tape-player` with a simulated player), the desktop and Android
+  players, and the app's use of them. Not written: the iOS player
+  (playing there reports an error)
 - Date: 2026-11-04
 
 ## Context
@@ -256,9 +256,30 @@ The desktop player plays FLAC, MP3, AAC and ALAC (in MP4) and WAV. Ogg
 (Vorbis, Opus) is not a goal on desktop; Apple's players do not read it
 either.
 
-Like the downloaders, the mobile players are written after the desktop
-one; until then mobile has no player: its `PlayerFactory` returns an error
-and playing reports it.
+The Android player is implemented in `crates/media/player/android/` and
+`src/android.rs`. Its Expo module is autolinked by the mobile app. The bridge
+installs the application context before opening Rust; its `PlayerFactory`
+creates an `AndroidPlayer`. All JNI exports are in `libtape_mobile_bridge.so`.
+iOS still has no player and its factory reports an error.
+
+Rust posts window JSON and transport operations to the application looper
+without waiting. Occurrence ids, window sequence numbers and generations
+cross JSON as strings. A pure playlist diff inserts, removes and moves media
+items without removing retained occurrences. Conditional windows are checked
+on that looper and acknowledged before playlist listeners can report events.
+`Started` follows Media3's playing state and media-item transitions; `Ended`
+marks the end of the window. A failed item is reported and the next item is
+prepared, or the window ends. Repeat and shuffle are disabled. The media
+source uses `FileDataSource`, so even a malformed window cannot stream.
+
+A `ForwardingPlayer` converts session transport operations into Rust commands;
+the tracklist owns moves and seeks. Audio focus loss and becoming noisy report
+Pause commands. Item metadata includes title, artist, album, artwork URI and
+duration. A main-looper timer publishes an immutable position snapshot every
+100 ms and on playback changes. JNI reads and extrapolates that snapshot
+without posting to the main thread. The service releases its session and
+player on destruction, which drops the Rust event sender; the app creates a
+new player on the next play. Kotlin callbacks only send channel events.
 
 ## Alternatives considered
 
@@ -299,7 +320,7 @@ and playing reports it.
 - The Android code in `tape-mobile-bridge` (one track at a time over JNI)
   is deleted. A window over JNI and a `MediaSessionService` replace it, in
   `crates/media/player/` (Kotlin in `android/`, its JNI side in
-  `src/android.rs`), when the Android player is written.
+  `src/android.rs`).
 - Tests: `Playback` against the simulated player (a queue played to its
   end, `Next` pressed faster than tracks start, the system's commands,
   a file gone missing, events caught up after a suspension, shuffle);

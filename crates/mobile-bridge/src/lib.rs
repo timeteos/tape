@@ -81,9 +81,14 @@ struct MobilePlayerFactory;
 
 impl PlayerFactory for MobilePlayerFactory {
     fn create(&self) -> Result<(Box<dyn Player>, mpsc::UnboundedReceiver<PlayerEvent>), AppError> {
-        // The Android player is written in `tape-player` (ADR 0007); the
-        // other targets have none either.
-        Err(AppError::new("Android player not written yet"))
+        #[cfg(target_os = "android")]
+        {
+            let (sender, receiver) = mpsc::unbounded_channel();
+            let player = tape_player::android::AndroidPlayer::new(sender).map_err(AppError::new)?;
+            Ok((Box::new(player), receiver))
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(AppError::new("No player on this platform yet"))
     }
 }
 

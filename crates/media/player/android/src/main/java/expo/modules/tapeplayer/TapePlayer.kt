@@ -1,0 +1,191 @@
+package expo.modules.tapeplayer
+
+import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.datasource.FileDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaSession
+import org.json.JSONObject
+import java.io.File
+
+// Kind: window, started, ended, failed, command, closed (9).
+data class TapeEvent(val kind: Int, val id: Long = 0, val generation: Long = 0, val value: Long = 0, val reason: String = "")
+
+/** Owned by the application looper. Tests use the same engine as the service. */
+class TapePlayer(
+    context: Context,
+    private val emit: (TapeEvent) -> Unit,
+    private val snapshot: (PositionSnapshot) -> Unit = {},
+) {
+    // FileDataSource makes network playback impossible, even with a bad window.
+    val player = ExoPlayer.Builder(context)
+        .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory { FileDataSource() })
+        .setHandleAudioBecomingNoisy(true)
+        .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
+        .build()
+    val controls = SessionControls(player) { command, position ->
+        emit(TapeEvent(4, position, value = command))
+    }
+    val session: MediaSession = MediaSession.Builder(context, controls).build()
+    private val handler = Handler(player.applicationLooper)
+    private var generation = 0L
+    private var announced: String? = null
+    private var ended = false
+    private var released = false
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!released) { publishPosition(); handler.postDelayed(this, 100) }
+        }
+    }
+
+    init {
+        player.repeatMode = Player.REPEAT_MODE_OFF
+        player.shuffleModeEnabled = false
+        player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                if (item?.mediaId != announced) announce()
+                publishPosition()
+            }
+            override fun onIsPlayingChanged(isPlaying: Boolean) { announce(); publishPosition() }
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED) finish()
+                announce()
+                publishPosition()
+            }
+            override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
+                publishPosition()
+            }
+            override fun onPlayWhenReadyChanged(ready: Boolean, reason: Int) {
+                if (!ready && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
+                    reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)) {
+                    emit(TapeEvent(4, value = 1))
+                }
+            }
+            override fun onPlaybackSuppressionReasonChanged(reason: Int) {
+                if (reason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) {
+                    emit(TapeEvent(4, value = 1))
+                }
+                publishPosition()
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                val item = player.currentMediaItem ?: return
+                emit(TapeEvent(3, item.mediaId.toULong().toLong(), generation, reason = error.message ?: error.errorCodeName))
+                if (player.hasNextMediaItem()) {
+                    announced = null
+                    player.seekToNextMediaItem()
+                    player.prepare()
+                } else { finish(); player.pause() }
+            }
+        })
+        handler.post(tick)
+    }
+
+    private fun announce() {
+        val id = player.currentMediaItem?.mediaId ?: return
+        if (player.isPlaying && announced != id) {
+            announced = id
+            ended = false
+            emit(TapeEvent(1, id.toULong().toLong(), generation))
+        }
+    }
+    private fun finish() {
+        val id = player.currentMediaItem?.mediaId ?: return
+        if (!ended) { ended = true; emit(TapeEvent(2, id.toULong().toLong(), generation)) }
+    }
+    private fun publishPosition() {
+        snapshot(PositionSnapshot(player.currentPosition.coerceAtLeast(0), SystemClock.elapsedRealtime(), player.isPlaying,
+            if (player.duration >= 0) player.duration else Long.MAX_VALUE))
+    }
+    fun setWindow(json: String) {
+        check(Looper.myLooper() == player.applicationLooper)
+        val window = JSONObject(json)
+        val seq = window.getString("seq").toULong().toLong()
+        val currentId = player.currentMediaItem?.mediaId
+        val condition = if (window.isNull("if_playing")) null else window.getString("if_playing")
+        if (condition != null && condition != currentId) {
+            emit(TapeEvent(0, seq, value = 0)); return
+        }
+        // Acknowledge before any synchronous listener invoked by playlist edits.
+        emit(TapeEvent(0, seq, value = 1))
+        generation = window.getString("generation").toULong().toLong()
+        val items = window.getJSONArray("items")
+        val next = (0 until items.length()).map { mediaItem(items.getJSONObject(it)) }
+        val selected = window.getInt("current")
+        val same = currentId != null && currentId == next.getOrNull(selected)?.mediaId
+        val wantedPlay = player.playWhenReady
+        // When replacing the current item, prevent an intermediate playlist item
+        // from sounding while the incremental edits are being applied.
+        if (!same) { player.pause(); announced = null; ended = false }
+        val old = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
+        for (edit in windowEdits(old, next.map { it.mediaId })) {
+            when (edit) {
+                is WindowEdit.Remove -> player.removeMediaItem(edit.index)
+                is WindowEdit.Insert -> player.addMediaItem(edit.index, next[edit.index])
+                is WindowEdit.Move -> player.moveMediaItem(edit.from, edit.to)
+            }
+        }
+        if (selected in next.indices) {
+            if (!same) player.seekTo(selected, 0)
+            if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        }
+        player.playWhenReady = wantedPlay
+        publishPosition()
+    }
+    fun play() { player.play(); announce(); publishPosition() }
+    fun pause() { player.pause(); publishPosition() }
+    fun seek(ms: Long) { player.seekTo(ms.coerceAtLeast(0)); publishPosition() }
+    fun stop() { player.stop(); player.clearMediaItems(); announced = null; ended = false; publishPosition() }
+    fun release() {
+        if (released) return
+        released = true
+        handler.removeCallbacks(tick)
+        session.release()
+        player.release()
+        snapshot(PositionSnapshot())
+        emit(TapeEvent(9))
+    }
+    private fun mediaItem(item: JSONObject): MediaItem {
+        val metadata = MediaMetadata.Builder().setTitle(item.getString("title")).setArtist(item.getString("artist"))
+        if (!item.isNull("album")) metadata.setAlbumTitle(item.getString("album"))
+        if (!item.isNull("cover")) metadata.setArtworkUri(Uri.fromFile(File(item.getString("cover"))))
+        if (!item.isNull("duration_ms")) metadata.setDurationMs(item.getLong("duration_ms"))
+        return MediaItem.Builder().setMediaId(item.getString("id"))
+            .setUri(Uri.fromFile(File(item.getString("path")))).setMediaMetadata(metadata.build()).build()
+    }
+}
+
+/** Every system transport entry point becomes a tracklist command. */
+class SessionControls(player: Player, private val command: (Long, Long) -> Unit) : ForwardingPlayer(player) {
+    override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands().buildUpon()
+        .remove(Player.COMMAND_CHANGE_MEDIA_ITEMS).remove(Player.COMMAND_SET_MEDIA_ITEM)
+        .remove(Player.COMMAND_SET_REPEAT_MODE).remove(Player.COMMAND_SET_SHUFFLE_MODE)
+        .remove(Player.COMMAND_PREPARE)
+        .add(Player.COMMAND_SEEK_TO_NEXT).add(Player.COMMAND_SEEK_TO_PREVIOUS)
+        .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM).add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+        .build()
+    override fun play() = command(0, 0)
+    override fun pause() = command(1, 0)
+    override fun setPlayWhenReady(ready: Boolean) = command(if (ready) 0 else 1, 0)
+    override fun stop() = command(5, 0)
+    override fun seekToNext() = command(2, 0)
+    override fun seekToNextMediaItem() = command(2, 0)
+    override fun seekToPrevious() = command(3, 0)
+    override fun seekToPreviousMediaItem() = command(3, 0)
+    override fun seekTo(positionMs: Long) = command(4, positionMs)
+    override fun seekTo(mediaItemIndex: Int, positionMs: Long) = command(4, positionMs)
+    override fun seekToDefaultPosition() = command(4, 0)
+    override fun seekToDefaultPosition(mediaItemIndex: Int) = command(4, 0)
+    override fun seekBack() = command(4, (currentPosition - seekBackIncrement).coerceAtLeast(0))
+    override fun seekForward() = command(4, currentPosition + seekForwardIncrement)
+}

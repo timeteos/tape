@@ -13,7 +13,7 @@ tracklist and a player per platform. Two parts, as for the downloads.
   problems (`Started`, `Missing`, `Failed`) on a `broadcast` channel.
 - **`Player`**, a trait: plays the window, goes from one item to the next
   by itself, reports through `PlayerEvent`s on a channel given when it is
-  made. One implementation per platform (later steps).
+  made. Desktop and Android are implemented; iOS is pending.
 
 The app gives `Playback` the files through the `Tracks` trait. A track
 with no file on the device is forgotten from the tracklist and reported:
@@ -113,3 +113,33 @@ To hear a short window on the default
 output, run `cargo test -p tape-player --features desktop --test desktop
 real_output -- --ignored`. Device buffering adds latency beyond the ring;
 Started means consumed by the callback, before the hardware plays it.
+
+## Android player
+
+`android/` is an Expo module beside this crate. It owns Media3 ExoPlayer,
+`TapePlaybackService` and the session controls. `src/android.rs` implements
+`Player` through JNI; the bridge links its exports into the single
+`libtape_mobile_bridge.so` and installs the Kotlin host before opening the app.
+Only file data sources are allowed.
+
+Commands post to the application looper and return. Window acknowledgements
+precede their events. The pure `WindowEdits` diff keeps retained occurrences
+in ExoPlayer, preserving the current position across refills. Media ids are
+occurrence ids. System controls send Rust commands rather than modifying
+ExoPlayer directly. Position reads extrapolate a volatile immutable snapshot,
+updated on the main looper every 100 ms and on player changes. Releasing the
+engine or destroying its service closes the Rust event channel.
+
+From `apps/mobile/android`, with the Android SDK and JDK 21 configured:
+
+```sh
+./gradlew :tape-player:testDebugUnitTest :tape-player:connectedDebugAndroidTest -PreactNativeArchitectures=arm64-v8a
+```
+
+JVM tests cover incremental edits and position snapshots. Instrumentation
+uses generated local WAVs and a broken file to check acknowledgements,
+natural transitions, refills preserving position, rejected stale refills,
+failure recovery, system commands, paused selection and release. Host Rust
+tests cover the exact window encoding, including full-width occurrence ids
+and escaped paths. The instrumentation uses the same Kotlin engine as the
+service, without requiring React Native or a catalog.
