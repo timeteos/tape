@@ -37,6 +37,7 @@ async fn play_from_view(
     track_id: TrackId,
     shuffle: Option<u64>,
 ) -> Result<(), AppError> {
+    let guard = state.audio.command_guard().await?;
     let track = op_id(&track_id)?;
     let tracks = tracks_here_in_view(state);
     let command = match tracks.iter().position(|candidate| *candidate == track) {
@@ -50,19 +51,21 @@ async fn play_from_view(
             Command::PlayTrack(track)
         }
     };
-    send(state, command).await
+    send(state, &guard, command).await
 }
 
 pub(crate) async fn play_next(state: &AppState, track_id: TrackId) -> Result<(), AppError> {
+    let guard = state.audio.command_guard().await?;
     let track = op_id(&track_id)?;
     ensure_here(state, track).await?;
-    send(state, Command::PlayNext(vec![track])).await
+    send(state, &guard, Command::PlayNext(vec![track])).await
 }
 
 pub(crate) async fn add_to_queue(state: &AppState, track_id: TrackId) -> Result<(), AppError> {
+    let guard = state.audio.command_guard().await?;
     let track = op_id(&track_id)?;
     ensure_here(state, track).await?;
-    send(state, Command::AddToQueue(vec![track])).await
+    send(state, &guard, Command::AddToQueue(vec![track])).await
 }
 
 pub(crate) async fn toggle(state: &AppState) -> Result<(), AppError> {
@@ -89,7 +92,8 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
 
 /// A command for what is playing: nothing happens if nothing is.
 pub(crate) async fn transport(state: &AppState, command: Command) -> Result<(), AppError> {
-    if let Some(playback) = state.audio.live().await {
+    let guard = state.audio.command_guard().await?;
+    if let Some(playback) = guard.live().await {
         playback.command(command).await;
         publish(state).await?;
     }
@@ -98,8 +102,12 @@ pub(crate) async fn transport(state: &AppState, command: Command) -> Result<(), 
 
 /// A command that starts or queues tracks: makes the player if there is no
 /// live one (the first play, or after the player died).
-async fn send(state: &AppState, command: Command) -> Result<(), AppError> {
-    let playback = state.audio.get_or_create(state).await?;
+async fn send(
+    state: &AppState,
+    guard: &crate::player::PlayerCommand<'_>,
+    command: Command,
+) -> Result<(), AppError> {
+    let playback = guard.get_or_create(state).await?;
     playback.command(command).await;
     publish(state).await
 }

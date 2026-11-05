@@ -8,12 +8,13 @@ use std::time::Instant;
 
 use tape_core::ops::TrackId;
 use tape_player::{Playback, PlaybackEvent, PlaybackState, Player, PlayerEvent, PlayerState};
-use tokio::runtime::Handle;
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::sync::{RwLock, RwLockReadGuard, broadcast, mpsc, oneshot, watch};
 
 use crate::AppError;
 use crate::listens::{Listens, Write};
 use crate::modes::app::AppState;
+use crate::runtime::bounded_drain;
+#[cfg(test)]
 use crate::runtime::drain_before_abort;
 
 /// Makes the platform's player, and the channel it reports on. Called again
@@ -38,6 +39,7 @@ impl PlayerFactory for SimPlayerFactory {
 pub(crate) struct AppPlayer {
     factory: Arc<dyn PlayerFactory>,
     session: Mutex<PlayerSession>,
+    commands: RwLock<()>,
     /// Held while the player and tracklist views are published, so that
     /// the last one published is the newest. Holds the version of the
     /// tracklist last published.
@@ -61,12 +63,30 @@ impl AppPlayer {
         Self {
             factory,
             session: Mutex::new(PlayerSession::default()),
+            commands: RwLock::new(()),
             publishing: tokio::sync::Mutex::new(u64::MAX),
         }
     }
 
+    /// Held across the whole command, including validation and catalog I/O.
+    pub(crate) async fn command_guard(&self) -> Result<PlayerCommand<'_>, AppError> {
+        let guard = self.commands.read().await;
+        if self
+            .session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .closed
+        {
+            return Err(AppError::new("playback session is closing"));
+        }
+        Ok(PlayerCommand {
+            owner: self,
+            _guard: guard,
+        })
+    }
+
     /// The `Playback`, if there is one and its player is alive.
-    pub(crate) async fn live(&self) -> Option<Playback> {
+    async fn live(&self) -> Option<Playback> {
         let playback = self.current()?;
         (!playback.is_dead().await).then_some(playback)
     }
@@ -82,7 +102,8 @@ impl AppPlayer {
 
     /// Flush and drain all players made in this library before its tasks
     /// are aborted. The writer owns the catalog until it finishes.
-    pub(crate) fn shutdown(&self, runtime: &Handle) {
+    pub(crate) async fn shutdown(&self) -> bool {
+        let _commands = self.commands.write().await;
         let (playback, accounting) = {
             let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
             session.closed = true;
@@ -93,7 +114,7 @@ impl AppPlayer {
         };
         let cutoff = Instant::now();
         if playback.is_none() && accounting.is_empty() {
-            return;
+            return true;
         }
         let completions = accounting
             .into_iter()
@@ -102,18 +123,17 @@ impl AppPlayer {
                 session.finished
             })
             .collect::<Vec<_>>();
-        drain_before_abort(runtime, async move {
+        bounded_drain(async move {
             if let Some(playback) = playback {
-                playback.command(tape_player::Command::Stop).await;
+                playback.close().await;
             }
-            for finished in completions {
-                let _ = finished.await;
-            }
-        });
+            finish_accounting(completions).await
+        })
+        .await
     }
 
     /// The live `Playback`, or a new one with a new player.
-    pub(crate) async fn get_or_create(&self, state: &AppState) -> Result<Playback, AppError> {
+    async fn get_or_create(&self, state: &AppState) -> Result<Playback, AppError> {
         if let Some(playback) = self.live().await {
             return Ok(playback);
         }
@@ -155,6 +175,32 @@ impl AppPlayer {
         *self.publishing.lock().await = u64::MAX;
         Ok(playback)
     }
+}
+
+/// A playback handle can only be obtained while commands exclude shutdown.
+pub(crate) struct PlayerCommand<'a> {
+    owner: &'a AppPlayer,
+    _guard: RwLockReadGuard<'a, ()>,
+}
+
+impl PlayerCommand<'_> {
+    pub(crate) async fn live(&self) -> Option<Playback> {
+        self.owner.live().await
+    }
+    pub(crate) async fn get_or_create(&self, state: &AppState) -> Result<Playback, AppError> {
+        self.owner.get_or_create(state).await
+    }
+}
+
+async fn finish_accounting(completions: Vec<oneshot::Receiver<()>>) -> bool {
+    let mut successful = true;
+    for finished in completions {
+        if finished.await.is_err() {
+            eprintln!("[tape-app] accounting writer was cancelled before its drain completed");
+            successful = false;
+        }
+    }
+    successful
 }
 
 /// Publishes UI snapshots independently of the accounting reader and writer.
@@ -348,6 +394,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
     use tape_core::ops::{DeviceId, OpId};
+    use tokio::runtime::Handle;
     use tokio::sync::Semaphore;
 
     fn track(n: u32) -> TrackId {
@@ -721,5 +768,165 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn stuck_writer_cannot_hold_close_past_the_bound() {
         close_accounting(false, true).await;
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn concurrent_shutdowns_share_the_whole_drain_then_abort() {
+        let runtime = Handle::current();
+        let tasks = Arc::new(crate::runtime::SessionTasks::default());
+        let audio = Arc::new(AppPlayer::new(Arc::new(SimPlayerFactory)));
+        let gate = Arc::new(Semaphore::new(0));
+        let writer_gate = gate.clone();
+        let (writes, input) = mpsc::unbounded_channel();
+        let (saved, mut output) = mpsc::unbounded_channel();
+        let (finished, completion) = oneshot::channel();
+        tasks.spawn(&runtime, async move {
+            write_accounting(input, move |item| {
+                let gate = writer_gate.clone();
+                let saved = saved.clone();
+                async move {
+                    gate.acquire().await.unwrap().forget();
+                    saved.send(item).unwrap();
+                }
+            })
+            .await;
+            let _ = finished.send(());
+        });
+        let expected = vec![
+            AccountingWrite::Listen(Write::Listen(track(1))),
+            AccountingWrite::Listen(Write::ListeningTime(track(1), 5)),
+        ];
+        writes
+            .send(AccountingWrite::Listen(Write::Listen(track(1))))
+            .unwrap();
+        writes
+            .send(AccountingWrite::Listen(Write::ListeningTime(track(1), 5)))
+            .unwrap();
+        drop(writes);
+        let (stop, _stopping) = oneshot::channel();
+        audio
+            .session
+            .lock()
+            .unwrap()
+            .accounting
+            .push(AccountingSession {
+                stop,
+                finished: completion,
+            });
+        let returned = Arc::new(AtomicU64::new(0));
+        let drains = Arc::new(AtomicU64::new(0));
+        let launch = || {
+            let (runtime, tasks, audio, returned, drains) = (
+                runtime.clone(),
+                tasks.clone(),
+                audio.clone(),
+                returned.clone(),
+                drains.clone(),
+            );
+            std::thread::spawn(move || {
+                tasks.shutdown(&runtime, async move {
+                    drains.fetch_add(1, Ordering::SeqCst);
+                    audio.shutdown().await
+                });
+                returned.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        let first = launch();
+        while !audio.session.lock().unwrap().closed {
+            tokio::task::yield_now().await;
+        }
+        let second = launch();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert_eq!(returned.load(Ordering::SeqCst), 0);
+        assert!(output.try_recv().is_err());
+        gate.add_permits(2);
+        tokio::task::spawn_blocking(move || {
+            first.join().unwrap();
+            second.join().unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!(returned.load(Ordering::SeqCst), 2);
+        assert_eq!(drains.load(Ordering::SeqCst), 1);
+        let mut actual = Vec::new();
+        while let Some(item) = output.recv().await {
+            actual.push(item);
+        }
+        assert_eq!(actual, expected);
+    }
+
+    #[tokio::test]
+    async fn cancelled_completion_is_failure_and_does_not_skip_healthy_writers() {
+        let (cancelled, closed) = oneshot::channel();
+        let (healthy, waiting) = oneshot::channel();
+        drop(cancelled);
+        let drain = tokio::spawn(finish_accounting(vec![closed, waiting]));
+        tokio::task::yield_now().await;
+        assert!(!drain.is_finished());
+        healthy.send(()).unwrap();
+        assert!(!drain.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_a_command_holding_a_live_clone_across_an_await() {
+        struct EmptyTracks;
+        impl tape_player::Tracks for EmptyTracks {
+            fn item<'a>(
+                &'a self,
+                _: TrackId,
+            ) -> std::pin::Pin<Box<dyn Future<Output = Option<tape_player::Item>> + Send + 'a>>
+            {
+                Box::pin(async { None })
+            }
+        }
+        struct RecordingPlayer(Arc<Mutex<Vec<&'static str>>>);
+        impl Player for RecordingPlayer {
+            fn set_window(&mut self, _: tape_player::Window) {}
+            fn play(&mut self) {
+                self.0.lock().unwrap().push("play");
+            }
+            fn pause(&mut self) {}
+            fn seek(&mut self, _: u64) {
+                self.0.lock().unwrap().push("seek");
+            }
+            fn stop(&mut self) {
+                self.0.lock().unwrap().push("stop");
+            }
+            fn position_ms(&self) -> u64 {
+                0
+            }
+        }
+        let operations = Arc::new(Mutex::new(Vec::new()));
+        let (_events, receiver) = mpsc::unbounded_channel();
+        let playback = Playback::start(
+            Box::new(RecordingPlayer(operations.clone())),
+            receiver,
+            Arc::new(EmptyTracks),
+        );
+        let audio = Arc::new(AppPlayer::new(Arc::new(SimPlayerFactory)));
+        audio.session.lock().unwrap().playback = Some(playback.clone());
+        let (suspended, ready) = oneshot::channel();
+        let (resume, resumed) = oneshot::channel();
+        let command_audio = audio.clone();
+        let command = tokio::spawn(async move {
+            let guard = command_audio.command_guard().await.unwrap();
+            let playback = guard.live().await.unwrap();
+            suspended.send(()).unwrap();
+            resumed.await.unwrap();
+            playback.command(tape_player::Command::Seek(123)).await;
+        });
+        ready.await.unwrap();
+        let closing_audio = audio.clone();
+        let close = tokio::spawn(async move { closing_audio.shutdown().await });
+        tokio::task::yield_now().await;
+        assert!(!close.is_finished());
+        assert!(!audio.session.lock().unwrap().closed);
+        assert!(operations.lock().unwrap().is_empty());
+        resume.send(()).unwrap();
+        command.await.unwrap();
+        assert!(close.await.unwrap());
+        assert_eq!(*operations.lock().unwrap(), vec!["seek", "stop"]);
+        assert!(audio.command_guard().await.is_err());
+        playback.command(tape_player::Command::Seek(999)).await;
+        assert_eq!(*operations.lock().unwrap(), vec!["seek", "stop"]);
     }
 }

@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::sync::Mutex;
+use std::sync::{Mutex, Once};
 
 use std::time::Duration;
 use tokio::runtime::{Handle, RuntimeFlavor};
@@ -88,30 +88,54 @@ impl<V: Clone + PartialEq> RuntimeNode<V> {
 
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Run the drain on the owning runtime. Blocking callers on that runtime
-/// release their worker so the reader and catalog writer can finish.
-pub(crate) fn drain_before_abort(
-    runtime: &Handle,
-    drain: impl Future<Output = ()> + Send + 'static,
-) -> bool {
-    let (done, finished) = std::sync::mpsc::channel();
-    let task = runtime.spawn(async move {
-        drain.await;
-        let _ = done.send(());
-    });
-    let wait = || finished.recv_timeout(CLOSE_TIMEOUT).is_ok();
-    let drained = if Handle::try_current()
+/// Keep a synchronous close from blocking a worker needed by commands or
+/// accounting. The drain itself applies its timeout after commands finish.
+fn blocking<T>(wait: impl FnOnce() -> T) -> T {
+    if Handle::try_current()
         .is_ok_and(|handle| handle.runtime_flavor() == RuntimeFlavor::MultiThread)
     {
         tokio::task::block_in_place(wait)
     } else {
         wait()
-    };
-    if !drained {
-        eprintln!("[tape-app] timed out draining playback accounting after 2 seconds");
-        task.abort();
     }
-    drained
+}
+
+pub(crate) async fn bounded_drain(drain: impl Future<Output = bool>) -> bool {
+    match tokio::time::timeout(CLOSE_TIMEOUT, drain).await {
+        Ok(successful) => successful,
+        Err(_) => {
+            eprintln!("[tape-app] timed out draining playback accounting after 2 seconds");
+            false
+        }
+    }
+}
+
+fn run_on_runtime(runtime: &Handle, future: impl Future<Output = bool> + Send + 'static) -> bool {
+    let (done, finished) = std::sync::mpsc::channel();
+    runtime.spawn(async move {
+        let _ = done.send(future.await);
+    });
+    blocking(|| match finished.recv() {
+        Ok(successful) => successful,
+        Err(_) => {
+            eprintln!("[tape-app] shutdown task was cancelled before completion");
+            false
+        }
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn drain_before_abort(
+    runtime: &Handle,
+    drain: impl Future<Output = ()> + Send + 'static,
+) -> bool {
+    run_on_runtime(runtime, async move {
+        bounded_drain(async move {
+            drain.await;
+            true
+        })
+        .await
+    })
 }
 
 /// Long-lived background tasks that belong to one app session (e.g. the
@@ -121,9 +145,18 @@ pub(crate) fn drain_before_abort(
 /// One-shot jobs that should run to completion even after a transition
 /// (imports, creating a library, which performs the transition itself)
 /// are deliberately *not* registered here.
-#[derive(Default)]
 pub(crate) struct SessionTasks {
     inner: Mutex<SessionTasksInner>,
+    shutdown: Once,
+}
+
+impl Default for SessionTasks {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::new(SessionTasksInner::default()),
+            shutdown: Once::new(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -147,8 +180,23 @@ impl SessionTasks {
         }
     }
 
+    /// Exactly one caller drains and aborts. Concurrent callers wait for
+    /// that entire operation, without applying their own shorter deadline.
+    pub(crate) fn shutdown(
+        &self,
+        runtime: &Handle,
+        drain: impl Future<Output = bool> + Send + 'static,
+    ) {
+        blocking(|| {
+            self.shutdown.call_once(|| {
+                run_on_runtime(runtime, drain);
+                self.abort_all();
+            })
+        });
+    }
+
     /// Call only after graceful accounting has drained (or timed out).
-    pub(crate) fn abort_all(&self) {
+    fn abort_all(&self) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.closed = true;
         for handle in inner.handles.drain(..) {

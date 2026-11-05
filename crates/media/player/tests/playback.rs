@@ -1305,3 +1305,19 @@ async fn accounting_stream_orders_intent_starts_interruptions_and_stop() {
     rig.advance(1234).await;
     assert_eq!(rig.current().await, Some(t(2)));
 }
+
+#[tokio::test]
+async fn closing_a_session_rejects_commands_from_clones_and_system_controls() {
+    let rig = rig();
+    rig.play_list(ts(1..=3), 0).await;
+    let clone = rig.playback.clone();
+    rig.playback.close().await;
+    clone.command(Command::Play).await;
+    rig.sim.press(Command::Play);
+    rig.sim.set_interrupted(true);
+    rig.settle().await;
+    assert!(clone.is_dead().await);
+    assert_eq!(clone.state().borrow().status, PlayerState::Stopped);
+    assert!(!clone.state().borrow().interrupted);
+    assert_eq!(rig.sim.state(), PlayerState::Stopped);
+}

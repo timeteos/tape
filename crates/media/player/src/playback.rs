@@ -108,9 +108,8 @@ struct Core {
     generation: u64,
     /// Failures since the last start.
     fails: usize,
-    /// The player died (its event channel closed). Nothing plays any more:
-    /// commands are ignored, so that nothing claims to play. The app makes
-    /// a new `Playback` with a new player.
+    /// The player died or this session was explicitly closed. Nothing
+    /// plays and later commands are ignored, including system controls.
     dead: bool,
     interrupted: bool,
 }
@@ -198,6 +197,18 @@ impl Playback {
         self.inner.publish(&core);
     }
 
+    /// Permanently stop this playback session. Unlike a user Stop, later
+    /// commands (including system controls) cannot resume it through a clone.
+    pub async fn close(&self) {
+        let mut core = self.inner.core.lock().await;
+        if core.dead {
+            return;
+        }
+        self.inner.stop_player(&mut core);
+        core.dead = true;
+        self.inner.publish(&core);
+    }
+
     /// The state, published on every change.
     pub fn state(&self) -> watch::Receiver<PlaybackState> {
         self.inner.state.subscribe()
@@ -220,8 +231,8 @@ impl Playback {
         self.inner.core.lock().await.player.position_ms()
     }
 
-    /// The player died (its event channel closed): nothing plays any more
-    /// and commands are ignored. The app makes a new `Playback`.
+    /// The player died (its event channel closed), or this session was
+    /// explicitly closed. Commands are ignored; resumption needs a new Playback.
     pub async fn is_dead(&self) -> bool {
         self.inner.core.lock().await.dead
     }
@@ -315,6 +326,9 @@ impl Inner {
     /// True if the tracklist followed the player: the window must be
     /// refilled.
     async fn on_event(&self, core: &mut Core, event: PlayerEvent) -> bool {
+        if core.dead {
+            return false;
+        }
         match event {
             PlayerEvent::Started { id, generation } if generation == core.generation => {
                 self.on_started(core, id)

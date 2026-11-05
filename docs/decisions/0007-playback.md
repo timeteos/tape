@@ -250,9 +250,15 @@ Playing: accounting uses the last Status it read.
 A normal library close or app quit ends the current play like Stop and drains
 accounting's queued writes while the catalog is open, before session tasks
 are aborted or the runtime is shut down. The desktop quit hook calls this
-explicitly; dropping the app also performs it. The drain is bounded to two
-seconds and logs a timeout, then aborts remaining tasks so a stuck catalog
-cannot hold shutdown indefinitely. A process kill still loses heard time
+explicitly; dropping the app also performs it. Each session runs shutdown
+once: concurrent callers wait for that same drain-then-abort completion.
+Commands hold a shared guard for their full execution (including catalog
+awaits); shutdown waits for the exclusive guard, marks closing, and rejects
+later commands before they can obtain or create Playback. It permanently
+closes Playback so a retained clone or late system control cannot resume it.
+After in-flight commands finish, the drain is bounded to two seconds and logs
+a timeout before aborting remaining tasks. A cancelled writer receiver is
+logged as failure, and the other writers are still awaited. A process kill still loses heard time
 not written yet ([operations](../operations.md)).
 
 The player reports what happens to the items and nothing of what it was

@@ -192,3 +192,12 @@ seconds and logs if the writer is stuck. The desktop quit hook and app-drop
 fallback both use this shutdown path; a process kill still loses unwritten
 time. Tests cover lost starts/interruptions, a blocked writer, graceful drains,
 close while playing, real catalog writes on close/quit, and the timeout.
+
+Shutdown runs once per session. Every concurrent close waits for that same
+drain-then-abort operation. Playback commands hold a shared guard throughout
+execution; shutdown acquires the exclusive guard before marking closing and
+stopping playback. Later commands are rejected before looking up or creating
+a player. Playback is closed permanently, so stale clones and late system
+controls cannot restart it. The two-second writer bound starts after commands
+finish. Cancelled writer completions are logged as failures while healthy
+writers are still drained.

@@ -115,8 +115,9 @@ impl AppState {
     /// Stop the long-lived tasks owned by this session. Called when the app
     /// transitions away from this state.
     pub(crate) fn shutdown(&self, runtime: &Handle) {
-        self.audio.shutdown(runtime);
-        self.session_tasks.abort_all();
+        let audio = self.audio.clone();
+        self.session_tasks
+            .shutdown(runtime, async move { audio.shutdown().await });
     }
 
     pub(crate) fn to_view(&self) -> AppView {

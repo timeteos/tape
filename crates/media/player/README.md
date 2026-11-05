@@ -183,3 +183,10 @@ and restart the service while keeping its engine and channel alive. Host Rust
 tests cover the exact window encoding, including full-width occurrence ids
 and escaped paths. The instrumentation uses the same Kotlin engine as the
 service, without requiring React Native or a catalog.
+
+`Playback::close()` ends a session permanently, including through retained
+clones and system controls. The app serializes shutdown against complete
+playback commands, then shares one drain-then-abort completion among all close
+callers. A normal user Stop remains resumable. The writer's two-second timeout
+starts after in-flight commands complete; cancellation of a writer is logged
+as failure rather than treated as a successful drain.

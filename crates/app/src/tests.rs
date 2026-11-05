@@ -1306,7 +1306,10 @@ fn a_dead_player_is_replaced_on_the_next_play() {
         panic!("expected the app");
     };
     until("the player to be found dead", || {
-        app.inner.runtime.block_on(state.audio.live()).is_none()
+        app.inner
+            .runtime
+            .block_on(async { state.audio.command_guard().await.unwrap().live().await })
+            .is_none()
     });
     // The view shows nothing playing.
     wait_for(view.views.player.updates.clone(), |player| {
@@ -1364,6 +1367,19 @@ fn normal_quit_flushes_the_current_listen_while_the_catalog_is_open() {
         .unwrap();
     assert_eq!(track.listen_count, 1);
     app.shutdown();
+    drop(app);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    assert_eq!(
+        runtime
+            .block_on(catalog.track(&all[0].id))
+            .unwrap()
+            .unwrap()
+            .listen_count,
+        1
+    );
 }
 
 #[test]
