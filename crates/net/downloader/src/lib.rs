@@ -61,10 +61,12 @@ pub type Progress = HashMap<BlobId, u64>;
 pub type EventSender = mpsc::UnboundedSender<Event>;
 
 pub trait Downloader: Send + Sync {
-    /// Hand jobs over without waiting for completion. Android posts durable
-    /// enqueueing to its control executor without blocking the main thread.
-    /// A job for a file already being downloaded is ignored: submit again only
-    /// after the event of its previous job.
+    /// Hand jobs over without waiting for completion. Returns once the
+    /// platform has recorded every job it accepted (on Android, once
+    /// WorkManager has recorded each job); a job the platform could not
+    /// record ends with a `Failed` event instead. Never blocks the main
+    /// thread. A job for a file already being downloaded is ignored:
+    /// submit again only after the event of its previous job.
     fn submit(&self, jobs: Vec<Job>);
 
     /// Stop these jobs. Each deletes its file and ends with a `Failed`
@@ -72,8 +74,9 @@ pub trait Downloader: Send + Sync {
     fn cancel(&self, ids: &[BlobId]);
 
     /// The jobs this downloader still runs or will run (after a restart on
-    /// desktop: none).
-    fn active(&self) -> Vec<BlobId>;
+    /// desktop: none). `None` means unknown (the platform could not be
+    /// asked): callers must not settle anything from it.
+    fn active(&self) -> Option<Vec<BlobId>>;
 
     /// Bytes received by the running jobs, if this platform reports them:
     /// one that shows them itself (a live notification) may not.
@@ -82,11 +85,24 @@ pub trait Downloader: Send + Sync {
     }
 }
 
-/// The downloader of the platform this is compiled for.
+/// The downloader of the platform this is compiled for. On Android, if
+/// the Kotlin host is not installed or cannot be attached, this falls
+/// back to the desktop downloader (foreground only, dies with the
+/// process) and logs why. Must be called within a Tokio runtime, which
+/// the fallback needs.
 pub fn platform(events: EventSender) -> Arc<dyn Downloader> {
     #[cfg(target_os = "android")]
     {
-        Arc::new(android::AndroidDownloader::new(events))
+        match android::AndroidDownloader::new(events.clone()) {
+            Ok(downloader) => Arc::new(downloader),
+            Err(error) => {
+                eprintln!(
+                    "Android downloader unavailable ({error}); \
+                     using the foreground desktop downloader"
+                );
+                Arc::new(desktop::DesktopDownloader::new(events))
+            }
+        }
     }
     #[cfg(not(target_os = "android"))]
     {

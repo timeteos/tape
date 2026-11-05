@@ -32,55 +32,84 @@ internal class DownloadController(context: Context) {
 
     fun attach(receiver: ((Outcome) -> Boolean)?) { control.execute { sink = receiver; deliver() } }
 
-    fun submit(jobs: List<DownloadJob>) {
-        control.execute {
-            // Deliver a previous attempt before allowing the same blob to run again.
-            deliver()
-            for (job in jobs) {
-                try {
-                    require(job.size >= 0 && File(job.destination).isAbsolute)
-                    val request = OneTimeWorkRequestBuilder<DownloadWorker>()
-                        .setInputData(workDataOf(DownloadWorker.BLOB to job.id, DownloadWorker.URL to job.url,
-                            DownloadWorker.DESTINATION to job.destination, DownloadWorker.SIZE to job.size))
-                        .addTag(DownloadWorker.TAG).addTag(DownloadWorker.BLOB_TAG + job.id)
-                        .addTag(DownloadWorker.PATH_TAG + job.destination)
-                        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-                        .build()
-                    work.enqueueUniqueWork(job.id, ExistingWorkPolicy.KEEP, request).result.get()
-                } catch (error: Exception) {
-                    sink?.invoke(Outcome(job.id, false, error.message ?: "could not enqueue download"))
-                }
+    /** Attach and deliver pending outcomes before returning, so a failed
+     * attach is reported to the caller instead of leaving a deaf adapter. */
+    fun attachBlocking(receiver: ((Outcome) -> Boolean)?) = blocking { sink = receiver; deliver() }
+
+    /** Record every job in WorkManager before returning (never on the main
+     * thread). Returns the outcome of each job that was not recorded;
+     * accepted jobs report through the sink like any other download. */
+    fun submit(jobs: List<DownloadJob>): List<Outcome> = blocking {
+        // Deliver a previous attempt before allowing the same blob to run again.
+        deliver()
+        jobs.mapNotNull { job ->
+            try {
+                require(job.size >= 0 && File(job.destination).isAbsolute)
+                val request = OneTimeWorkRequestBuilder<DownloadWorker>()
+                    .setInputData(workDataOf(DownloadWorker.BLOB to job.id, DownloadWorker.URL to job.url,
+                        DownloadWorker.DESTINATION to job.destination, DownloadWorker.SIZE to job.size))
+                    .addTag(DownloadWorker.TAG).addTag(DownloadWorker.BLOB_TAG + job.id)
+                    .addTag(DownloadWorker.PATH_TAG + job.destination)
+                    .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                    .build()
+                work.enqueueUniqueWork(job.id, ExistingWorkPolicy.KEEP, request).result.get()
+                null
+            } catch (error: Exception) {
+                Outcome(job.id, false, error.message ?: "could not enqueue download")
             }
         }
     }
 
+    /** The blobs still running. Fails the whole call if any of our works
+     * lacks its blob tag: skipping it could hide a live download, and the
+     * caller treats a failure as "unknown" and settles nothing. */
     fun active(): List<String> = blocking {
         infos().filter { !it.state.isFinished }.map { blob(it) }.distinct()
     }
 
     fun cancel(ids: List<String>) = blocking {
-        val cancelled = infos().filter { !it.state.isFinished && blob(it) in ids }
-        for (info in cancelled) work.cancelWorkById(info.id).result.get()
-        // Cancellation in WorkManager's database is earlier than IO stopping.
-        // The worker checks that database under this same lock before opening a file.
-        for (info in cancelled) DownloadIo.locked(info.id) { File(path(info)).delete() }
+        // A work whose blob tag cannot be read cannot match an id, so it
+        // cannot block cancelling the others.
+        val cancelled = infos().filter { !it.state.isFinished && blobOrNull(it) in ids }
+        for (info in cancelled) {
+            try {
+                work.cancelWorkById(info.id).result.get()
+            } finally {
+                // Cancellation in WorkManager's database is earlier than IO stopping.
+                // The worker checks that database under this same lock before opening a file.
+                try {
+                    DownloadIo.locked(info.id) { pathOrNull(info)?.let { File(it).delete() } }
+                } catch (error: Exception) {
+                    // One work's cleanup must not block the rest; deliver()
+                    // below retries the delete for terminal works.
+                }
+            }
+        }
         deliver()
     }
 
     private fun infos(): List<WorkInfo> = work.getWorkInfosByTag(DownloadWorker.TAG).get()
-    private fun blob(info: WorkInfo) = info.tags.first { it.startsWith(DownloadWorker.BLOB_TAG) }.removePrefix(DownloadWorker.BLOB_TAG)
-    private fun path(info: WorkInfo) = info.tags.first { it.startsWith(DownloadWorker.PATH_TAG) }.removePrefix(DownloadWorker.PATH_TAG)
+    private fun blob(info: WorkInfo) = info.tags.firstOrNull { it.startsWith(DownloadWorker.BLOB_TAG) }
+        ?.removePrefix(DownloadWorker.BLOB_TAG) ?: error("download work ${info.id} has no blob tag")
+    private fun blobOrNull(info: WorkInfo) = info.tags.firstOrNull { it.startsWith(DownloadWorker.BLOB_TAG) }
+        ?.removePrefix(DownloadWorker.BLOB_TAG)
+    private fun pathOrNull(info: WorkInfo) = info.tags.firstOrNull { it.startsWith(DownloadWorker.PATH_TAG) }
+        ?.removePrefix(DownloadWorker.PATH_TAG)
 
     private fun deliver() {
         val receiver = sink ?: return
         val infos = infos()
         for (info in infos) {
             if (!info.state.isFinished || info.id.toString() in acknowledged) continue
+            // A work we cannot identify has no outcome to deliver; it must
+            // not block the others (and is never acknowledged or pruned here).
+            val blob = blobOrNull(info) ?: continue
+            val path = pathOrNull(info) ?: continue
             val success = info.state == WorkInfo.State.SUCCEEDED
-            DownloadIo.locked(info.id) { if (!success) File(path(info)).delete() }
+            DownloadIo.locked(info.id) { if (!success) File(path).delete() }
             val reason = if (info.state == WorkInfo.State.CANCELLED) "cancelled"
                 else info.outputData.getString(DownloadWorker.REASON) ?: "download failed"
-            if (!receiver(Outcome(blob(info), success, if (success) "" else reason))) return
+            if (!receiver(Outcome(blob, success, if (success) "" else reason))) return
             // Save before another attempt can be enqueued. Otherwise an older
             // terminal WorkInfo could be replayed against that newer attempt.
             acknowledged.add(info.id.toString())

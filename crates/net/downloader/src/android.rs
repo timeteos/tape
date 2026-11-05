@@ -7,6 +7,7 @@ use jni::{
 };
 use std::{
     collections::HashMap,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Mutex, OnceLock,
         atomic::{AtomicI64, Ordering},
@@ -36,25 +37,35 @@ static NEXT: AtomicI64 = AtomicI64::new(1);
 fn senders() -> &'static Mutex<HashMap<i64, EventSender>> {
     EVENTS.get_or_init(Default::default)
 }
+fn lock_senders() -> std::sync::MutexGuard<'static, HashMap<i64, EventSender>> {
+    senders().lock().unwrap_or_else(|e| e.into_inner())
+}
 
 pub struct AndroidDownloader {
     token: i64,
 }
 impl AndroidDownloader {
-    pub fn new(events: EventSender) -> Self {
+    /// Fails if the Kotlin host is not installed or cannot be attached,
+    /// mirroring the Android player: `platform` falls back to the
+    /// foreground desktop downloader instead of a deaf adapter.
+    pub fn new(events: EventSender) -> Result<Self, String> {
+        if HOST.get().is_none() {
+            return Err("Android downloader host is not installed".into());
+        }
         let downloader = Self {
             token: NEXT.fetch_add(1, Ordering::Relaxed),
         };
-        senders()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(downloader.token, events);
+        lock_senders().insert(downloader.token, events);
         if let Err(error) = downloader.call(operation::ATTACH, "") {
-            // The bridge installs the host before opening the Rust app. Keep
-            // the sender so submit can report the error for each requested file.
-            eprintln!("Android downloader attach failed: {error}");
+            lock_senders().remove(&downloader.token);
+            return Err(format!("Android downloader attach failed: {error}"));
         }
-        downloader
+        Ok(downloader)
+    }
+    fn send(&self, event: Event) {
+        if let Some(sender) = lock_senders().get(&self.token) {
+            let _ = sender.send(event);
+        }
     }
     fn call(&self, operation: i32, data: &str) -> Result<String, String> {
         let host = HOST
@@ -75,9 +86,11 @@ impl AndroidDownloader {
         match result {
             Ok(value) => {
                 let result = JString::from(value.l().map_err(|e| e.to_string())?);
-                env.get_string(&result)
-                    .map(Into::into)
-                    .map_err(|e| e.to_string())
+                let text = env.get_string(&result).map_err(|e| e.to_string());
+                if text.is_err() {
+                    let _ = env.exception_clear();
+                }
+                text.map(Into::into)
             }
             Err(error) => {
                 let _ = env.exception_clear();
@@ -87,57 +100,87 @@ impl AndroidDownloader {
     }
 }
 impl Downloader for AndroidDownloader {
+    /// Blocks until WorkManager has recorded each job (never on the main
+    /// thread: Kotlin asserts that). Jobs it did not record, and a submit
+    /// that never reached it, end with synthesized `Failed` events.
     fn submit(&self, jobs: Vec<Job>) {
-        if let Err(reason) = self.call(operation::SUBMIT, &android_wire::jobs(&jobs))
-            && let Some(sender) = senders()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&self.token)
-        {
-            for job in jobs {
-                let _ = sender.send(Event::Failed {
-                    id: job.id,
-                    reason: reason.clone(),
-                });
+        if jobs.is_empty() {
+            return;
+        }
+        match self.call(operation::SUBMIT, &android_wire::jobs(&jobs)) {
+            Ok(data) => match android_wire::parse_failures(&data) {
+                Ok(failures) => {
+                    for event in failures {
+                        self.send(event);
+                    }
+                }
+                // Kotlin answered but unreadably: the jobs may well be
+                // recorded, so failing them here could race the real
+                // works. Their outcomes still arrive as events.
+                Err(error) => {
+                    eprintln!("Android downloader submit reply unreadable: {error}");
+                }
+            },
+            Err(reason) => {
+                for event in android_wire::all_failed(&jobs, &reason) {
+                    self.send(event);
+                }
             }
         }
     }
     fn cancel(&self, ids: &[BlobId]) {
         if let Err(error) = self.call(operation::CANCEL, &android_wire::ids(ids)) {
             eprintln!("Android downloader cancellation failed: {error}");
+            for event in android_wire::all_cancelled(ids) {
+                self.send(event);
+            }
         }
     }
-    fn active(&self) -> Vec<BlobId> {
+    fn active(&self) -> Option<Vec<BlobId>> {
         match self
             .call(operation::ACTIVE, "")
             .and_then(|data| android_wire::parse_ids(&data))
         {
-            Ok(ids) => ids,
+            Ok(ids) => Some(ids),
             Err(error) => {
                 eprintln!("Android downloader query failed: {error}");
-                Vec::new()
+                None
             }
         }
     }
 }
 impl Drop for AndroidDownloader {
     fn drop(&mut self) {
+        // DETACH waits for the sink to be cleared (blocking detach in
+        // Kotlin), so no queued delivery can call this token afterwards.
         let _ = self.call(operation::DETACH, "");
-        senders()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.token);
+        lock_senders().remove(&self.token);
+    }
+}
+
+fn clear_pending(env: &mut JNIEnv) {
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_expo_modules_tapedownloader_TapeDownloaderHost_nativeInstall(
-    env: JNIEnv,
+    mut env: JNIEnv,
     object: JObject,
 ) {
-    if let (Ok(vm), Ok(object)) = (env.get_java_vm(), env.new_global_ref(object)) {
-        let _ = HOST.set(Host { vm, object });
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        match (env.get_java_vm(), env.new_global_ref(object)) {
+            (Ok(vm), Ok(object)) => {
+                let _ = HOST.set(Host { vm, object });
+            }
+            _ => {
+                clear_pending(&mut env);
+                eprintln!("Android downloader host could not be installed");
+            }
+        }
+    }));
+    clear_pending(&mut env);
 }
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_expo_modules_tapedownloader_TapeDownloaderHost_nativeEvent(
@@ -148,29 +191,35 @@ pub extern "system" fn Java_expo_modules_tapedownloader_TapeDownloaderHost_nativ
     id: JString,
     reason: JString,
 ) -> jboolean {
-    let Ok(id) = env.get_string(&id) else {
-        return 0;
-    };
-    let Ok(id) = BlobId::parse_text(&String::from(id)) else {
-        return 0;
-    };
-    let event = match kind {
-        event::FINISHED => Event::Finished(id),
-        event::FAILED => {
-            let Ok(reason) = env.get_string(&reason) else {
-                return 0;
-            };
-            Event::Failed {
-                id,
-                reason: reason.into(),
+    let delivered = catch_unwind(AssertUnwindSafe(|| {
+        let id = match env.get_string(&id) {
+            Ok(id) => String::from(id),
+            Err(_) => {
+                clear_pending(&mut env);
+                return false;
             }
-        }
-        _ => return 0,
-    };
-    senders()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&token)
-        .is_some_and(|sender| sender.send(event).is_ok())
-        .into()
+        };
+        let Ok(id) = BlobId::parse_text(&id) else {
+            return false;
+        };
+        let event = match kind {
+            event::FINISHED => Event::Finished(id),
+            event::FAILED => {
+                let reason = match env.get_string(&reason) {
+                    Ok(reason) => String::from(reason),
+                    Err(_) => {
+                        clear_pending(&mut env);
+                        return false;
+                    }
+                };
+                Event::Failed { id, reason }
+            }
+            _ => return false,
+        };
+        lock_senders()
+            .get(&token)
+            .is_some_and(|sender| sender.send(event).is_ok())
+    }));
+    clear_pending(&mut env);
+    delivered.unwrap_or(false).into()
 }

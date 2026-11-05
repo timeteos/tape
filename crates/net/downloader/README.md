@@ -20,18 +20,26 @@ A `dataSync` foreground service and progress notification cover long batches;
 bytes go to WorkManager, and Rust `progress()` returns `None`. The manifest carries
 foreground service, data sync and notification permissions.
 
-JNI submissions post to a control executor; they do not wait on the main thread.
-`active()` and `cancel()` must run off the main thread. Cancellation waits for IO
-to stop and for the file to be removed, and sends `Failed` before returning.
-Terminal WorkManager outcomes are replayed when Rust attaches and acknowledged
-on disk by work UUID before a new attempt can start. A crash during delivery can
-repeat an outcome; transfer settlement uses the file as its truth. Completed work
-is pruned when no other feature has retained terminal outcomes. Dropping the Rust
-adapter detaches events without cancelling persisted jobs.
+JNI submit, attach, `active()`, `cancel()` and detach wait on their calling
+background thread (never the main thread). Submit returns once WorkManager has
+recorded each job; per-job recording failures, and any submit/cancel that never
+reaches WorkManager, end in synthesized `Failed` events in Rust. `active()`
+returns `None` (unknown) when the platform cannot be asked or a work lacks its
+blob tag, and transfer then settles nothing. Cancellation waits for IO to stop
+and for the file to be removed, and sends `Failed` before returning. If the
+Kotlin host is not installed or cannot be attached, `platform()` logs why and
+falls back to the desktop downloader (foreground only). Terminal WorkManager
+outcomes are replayed when Rust attaches and acknowledged on disk by work UUID
+before a new attempt can start. A crash during delivery can repeat an outcome;
+transfer settlement uses the file as its truth. Completed work is pruned when
+no other feature has retained terminal outcomes. Dropping the Rust adapter
+detaches events without cancelling persisted jobs.
 
 Android remains subject to OS job quotas, foreground data-sync limits and force
-stop. Downloads restart from scratch after a failure; certificate pinning and the
-iOS background implementation are still pending.
+stop. Downloads restart from scratch after a failure; certificate pinning and
+the iOS background implementation are still pending. `POST_NOTIFICATIONS` is
+declared but not requested at runtime, so the progress notification may not
+show on Android 13+; the foreground service still runs.
 
 Tests:
 
@@ -41,7 +49,9 @@ Tests:
 - `android/src/test`: exact-size copy, bounds, cancellation and progress.
 - `android/src/androidTest`: real WorkManager with a self-signed HTTPS server,
   size errors, cancellation before and during IO, duplicate submit, active jobs,
-  retry of a cancelled blob, and success/failure replay after host recreation.
+  retry of a cancelled blob, success/failure replay after host recreation,
+  submit recorded before returning, and a tag-less work failing `active()`
+  without blocking other jobs.
 - The mobile entry point's `checkJniExports` Gradle task scans this module's Kotlin externals
   as well as the player and bridge, checking the sole `libtape_mobile.so`.
 

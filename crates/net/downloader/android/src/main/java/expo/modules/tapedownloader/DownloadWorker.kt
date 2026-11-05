@@ -21,7 +21,10 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.*
 
 /** WorkManager can mark a cancelled work finished before its socket has closed.
- * This lock covers all file access, including cleanup, until the IO really stops. */
+ * These locks are striped by work id, so the IO and the cleanup of the *same*
+ * work are serialized until the IO really stops. Two attempts for one file
+ * hold different locks: a late attempt is kept off the file by the persisted
+ * state re-check in the worker, not by this lock. */
 internal object DownloadIo {
     private val locks = Array(64) { ReentrantLock() }
     val executor = Executors.newFixedThreadPool(3)
@@ -99,9 +102,10 @@ class DownloadWorker(context: Context, parameters: WorkerParameters) : Coroutine
             .setOngoing(true)
             .setProgress(100, percentDone(bytes, size), size == 0L)
             .build()
-        val notificationId = (id.hashCode() and Int.MAX_VALUE).coerceAtLeast(1)
-        return if (Build.VERSION.SDK_INT >= 29) ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        else ForegroundInfo(notificationId, notification)
+        // One shared notification slot for all downloads: work UUIDs hashed
+        // into an int could collide and clobber another download's notice.
+        return if (Build.VERSION.SDK_INT >= 29) ForegroundInfo(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        else ForegroundInfo(NOTIFICATION_ID, notification)
     }
 
     companion object {
@@ -115,6 +119,7 @@ class DownloadWorker(context: Context, parameters: WorkerParameters) : Coroutine
         const val BLOB_TAG = "tape-blob:"
         const val PATH_TAG = "tape-path:"
         private const val CHANNEL = "tape-downloads"
+        private const val NOTIFICATION_ID = 4201
 
         // ADR 0005 §6: trust is relaxed for this client only. The ticket authorizes
         // access and Rust checks the file hash. No process-wide TLS defaults change.

@@ -148,6 +148,44 @@ class DownloadTest {
         assertEquals(1, server.requestCount)
         assertNull(outcomes.poll(200, TimeUnit.MILLISECONDS))
     }
+    @Test fun submitIsRecordedBeforeReturning() {
+        server.enqueue(MockResponse().setBody("x".repeat(4096)).throttleBody(1024, 100, TimeUnit.MILLISECONDS))
+        val job = job(4096)
+        val failures = controller.submit(listOf(job))
+        assertTrue(failures.isEmpty())
+        // No waiting: WorkManager already holds the job when submit returns.
+        assertTrue(WorkManager.getInstance(context).getWorkInfosForUniqueWork(job.id).get().isNotEmpty())
+        assertEquals(listOf(job.id), controller.active())
+        assertTrue(outcome().success)
+    }
+    @Test fun brokenWorkCannotBlockActiveReportingOrCancellingOthers() {
+        // A work carrying our tag but no blob/path tags, as a corrupt or
+        // legacy database row would: active() must fail (unknown), while
+        // submit/cancel of well-formed jobs still work.
+        val work = WorkManager.getInstance(context)
+        server.enqueue(MockResponse().setBody("x".repeat(4096)).throttleBody(1024, 100, TimeUnit.MILLISECONDS))
+        val broken = androidx.work.OneTimeWorkRequestBuilder<DownloadWorker>()
+            .setInputData(androidx.work.workDataOf(DownloadWorker.URL to server.url("/t/token/blob").toString(),
+                DownloadWorker.DESTINATION to File(folder, "broken.bin").absolutePath, DownloadWorker.SIZE to 4096L))
+            .addTag(DownloadWorker.TAG).build()
+        work.enqueue(broken).result.get()
+        waitFor { work.getWorkInfoById(broken.id).get()?.state == WorkInfo.State.RUNNING }
+        try {
+            assertThrows(Exception::class.java) { controller.active() }
+            server.enqueue(MockResponse().setBody("x".repeat(4096)).throttleBody(1024, 100, TimeUnit.MILLISECONDS))
+            val job = job(4096)
+            assertTrue(controller.submit(listOf(job)).isEmpty())
+            waitFor { File(job.destination).length() > 0 }
+            controller.cancel(listOf(job.id))
+            assertFalse(outcomes.poll()!!.success)
+            assertFalse(File(job.destination).exists())
+        } finally {
+            // The broken row is never acknowledged, so prune it directly or
+            // it would poison every later test in this process.
+            work.cancelWorkById(broken.id).result.get()
+            work.pruneWork().result.get()
+        }
+    }
     @Test fun plainHttpIsRejected() {
         val job = job(5).copy(url = "http://127.0.0.1:1234/t/token/blob")
         controller.submit(listOf(job))

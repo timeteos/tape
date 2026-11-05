@@ -98,8 +98,8 @@ impl Downloader for DesktopDownloader {
         }
     }
 
-    fn active(&self) -> Vec<BlobId> {
-        lock(&self.shared.jobs).keys().copied().collect()
+    fn active(&self) -> Option<Vec<BlobId>> {
+        Some(lock(&self.shared.jobs).keys().copied().collect())
     }
 
     fn progress(&self) -> Option<watch::Receiver<Progress>> {

@@ -92,13 +92,20 @@ over HTTPS/HTTP 1.1 with a per-client certificate and hostname verifier (section
 notification, with the `dataSync` foreground service type and permissions.
 The Rust progress watch is optional and is not supplied on Android.
 
-JNI submit/attach/detach calls post to a control executor and return without
-waiting for the main thread. Submit is durably enqueued on that executor;
-`active()` and `cancel()` wait on their calling background thread. Cancellation
-waits for file IO to stop, deletes the file, and sends `Failed` before returning.
-The worker checks persisted cancellation before opening the destination, so a
-cancelled worker that starts late cannot recreate it. Size underflow or overflow,
-HTTP errors and IO errors fail the work and remove its file.
+JNI submit, attach, `active()`, `cancel()` and detach wait on their calling
+background thread (never the main thread; Kotlin asserts that) until the
+control executor has done the work. Submit returns once WorkManager has
+recorded each job; a job it could not record is returned to Rust, which sends
+its `Failed`. A submit or cancel that never reaches WorkManager likewise ends
+in synthesized `Failed` events (for a cancel, `cancelled`). `active()` reports
+`None` (unknown) when the platform cannot be asked or a work lacks its blob
+tag, and step 6 then settles nothing. Cancellation waits for file IO to stop,
+deletes the file, and sends `Failed` before returning. The worker checks
+persisted cancellation before opening the destination, so a cancelled worker
+that starts late cannot recreate it. Size underflow or overflow, HTTP errors
+and IO errors fail the work and remove its file. If the Kotlin host is not
+installed or cannot be attached, `platform()` falls back to the desktop
+downloader (foreground only) and logs why.
 
 A tagged WorkManager observer sends terminal outcomes when the Rust receiver is
 attached, including work that ended while the app was absent. Delivered work ids
@@ -126,17 +133,18 @@ pub enum Event {
 /// even after an app restart, even if cancelled. Android may replay an outcome
 /// after a crash during delivery; settlement by file makes duplicates harmless.
 pub trait Downloader: Send + Sync {
-    /// Hand jobs over, not waiting for completion. Android posts persistence
-    /// to its control executor without blocking the main thread. A job for a
-    /// file already being downloaded is ignored.
+    /// Hand jobs over, not waiting for completion. Returns once the platform
+    /// has recorded every accepted job (Android: in WorkManager); a job it
+    /// could not record ends with `Failed`. Never blocks the main thread.
+    /// A job for a file already being downloaded is ignored.
     fn submit(&self, jobs: Vec<Job>);
     /// Stop jobs; their files are deleted, and their `Failed` events are
     /// sent before this returns (a job is named by its file: a later job
     /// for the same file must not be mistaken for it).
     fn cancel(&self, ids: &[BlobId]);
     /// The jobs this downloader still runs (on desktop, after a restart:
-    /// none).
-    fn active(&self) -> Vec<BlobId>;
+    /// none). `None` means unknown: settle nothing from it.
+    fn active(&self) -> Option<Vec<BlobId>>;
     /// Bytes received by the running jobs, if this platform reports them
     /// (it may show them itself, in a notification).
     fn progress(&self) -> Option<watch::Receiver<Progress>> { None }
@@ -218,10 +226,12 @@ In `tape-transfer`, the same on every platform, around the `Downloader`:
 6. **At start**, and whenever the downloader's events were missed: every
    `downloading` row the downloader no longer runs (`active()`) is settled
    by its file: there and matching its size and hash, it becomes
-   `present`; otherwise the file is deleted and the row removed. Events
-   only make this quicker: the file itself is the truth, so a crash
-   between an event and its row, or a job ending between `active()` and
-   the check, loses nothing.
+   `present`; otherwise the file is deleted and the row removed. If
+   `active()` is unknown (`None`), nothing is settled: the rows wait for
+   the next start or for each job's own event. Events only make this
+   quicker: the file itself is the truth, so a crash between an event and
+   its row, or a job ending between `active()` and the check, loses
+   nothing.
 
 Writing directly to the final path needs no rename: the row's status, not
 the file's name, says whether it can be read. The extension a peer sends
@@ -320,6 +330,9 @@ challenge.
 - **Android scheduling limits**: foreground workers remain subject to the OS's
   quotas, data-sync time limits and user force-stop policy; no download resuming
   is implemented. Certificate pinning remains a later change (section 6).
+- **Android notifications**: `POST_NOTIFICATIONS` is declared but never
+  requested at runtime, so on Android 13+ the progress notification may not
+  show; the foreground service still runs.
 
 ## Consequences
 

@@ -2,11 +2,14 @@ package expo.modules.tapedownloader
 
 import android.content.Context
 import org.json.JSONArray
+import org.json.JSONObject
 
 /** JNI protocol, mirrored by crates/net/downloader/src/android.rs:
  * operations ATTACH=0, SUBMIT=1, CANCEL=2, ACTIVE=3, DETACH=4;
  * events FINISHED=0, FAILED=1. Jobs and ids cross as JSON; ids include blake3:.
- * Callbacks only enqueue Rust events. They never call the transfer engine. */
+ * SUBMIT replies with the jobs WorkManager did not record ([{"id","reason"}]);
+ * ACTIVE fails the call when the running set is unknown. Callbacks only
+ * enqueue Rust events. They never call the transfer engine. */
 object TapeDownloaderHost {
     private const val ATTACH = 0
     private const val SUBMIT = 1
@@ -28,20 +31,23 @@ object TapeDownloaderHost {
         when (operation) {
             ATTACH -> {
                 attachedToken = token
-                controller.attach { outcome ->
+                controller.attachBlocking { outcome ->
                     nativeEvent(token, if (outcome.success) FINISHED else FAILED, outcome.id, outcome.reason)
                 }
             }
             SUBMIT -> {
                 val array = JSONArray(data)
-                controller.submit((0 until array.length()).map { index ->
+                val failures = controller.submit((0 until array.length()).map { index ->
                     val job = array.getJSONObject(index)
                     DownloadJob(job.getString("id"), job.getString("url"), job.getString("destination"), job.getLong("size"))
                 })
+                return JSONArray(failures.map { failure ->
+                    JSONObject().put("id", failure.id).put("reason", failure.reason)
+                }).toString()
             }
             CANCEL -> controller.cancel(ids(data))
             ACTIVE -> return JSONArray(controller.active()).toString()
-            DETACH -> if (attachedToken == token) controller.attach(null)
+            DETACH -> if (attachedToken == token) controller.detach()
             else -> error("unknown downloader operation $operation")
         }
         return ""
