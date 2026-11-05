@@ -1,10 +1,7 @@
-pub mod commands;
-pub mod dto;
-#[cfg(target_os = "android")]
-pub mod playback;
-
 #[cfg(target_os = "android")]
 mod android;
+pub mod commands;
+pub mod dto;
 
 use std::num::TryFromIntError;
 use std::path::{Path, PathBuf};
@@ -13,11 +10,12 @@ use std::sync::Arc;
 pub use commands::MobileBridge;
 pub use dto::{AppDto, AppStateDto};
 use tape_app::{
-    AppError, AppResult, ArtworkImageFormat, ArtworkThumbnailSpec, AudioBackendFactory,
-    LibraryStorageFuture, LibraryStorageService, TapeApp, TapeAppConfig, TapeAppServices,
+    AppError, AppResult, ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageFuture,
+    LibraryStorageService, PlayerFactory, TapeApp, TapeAppConfig, TapeAppServices,
 };
 use tape_core::BlobId;
-use tape_playback::{AudioBackend, DummyAudioBackend};
+use tape_player::{Player, PlayerEvent};
+use tokio::sync::mpsc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MobileBridgeError {
@@ -71,7 +69,7 @@ pub fn open_android_app_shell(
                 files_root,
                 cache_root.join("artwork"),
             )),
-            audio_backend: Arc::new(MobileAudioBackendFactory),
+            player: Arc::new(MobilePlayerFactory),
             // Mobile does not import (ADR 0006).
             importer: None,
         },
@@ -79,19 +77,13 @@ pub fn open_android_app_shell(
     Ok(MobileBridge::new(app))
 }
 
-struct MobileAudioBackendFactory;
+struct MobilePlayerFactory;
 
-impl AudioBackendFactory for MobileAudioBackendFactory {
-    fn create(&self) -> Result<Box<dyn AudioBackend>, AppError> {
-        #[cfg(target_os = "android")]
-        {
-            Ok(Box::new(playback::AndroidMedia3AudioBackend::new()))
-        }
-
-        #[cfg(not(target_os = "android"))]
-        {
-            Ok(Box::new(DummyAudioBackend::default()))
-        }
+impl PlayerFactory for MobilePlayerFactory {
+    fn create(&self) -> Result<(Box<dyn Player>, mpsc::UnboundedReceiver<PlayerEvent>), AppError> {
+        // The Android player is written in `tape-player` (ADR 0007); the
+        // other targets have none either.
+        Err(AppError::new("Android player not written yet"))
     }
 }
 

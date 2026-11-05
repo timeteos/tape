@@ -26,7 +26,6 @@ tape-core = { path = "crates/core" }
 tape-downloader = { path = "crates/net/downloader" }
 tape-import = { path = "crates/media/import" }
 tape-network = { path = "crates/net/network" }
-tape-playback = { path = "crates/media/playback" }
 tape-player = { path = "crates/media/player" }
 tape-replication = { path = "crates/net/replication" }
 tape-storage = { path = "crates/data/storage" }
@@ -57,7 +56,6 @@ libsql = { version = "0.10.0", features = ["core", "sync", "serde"], default-fea
 lofty = "0.25.5"
 mdns-sd = "0.21.6"
 rand = "0.10.3"
-rodio = "0.23.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tempfile = "3.27.0"

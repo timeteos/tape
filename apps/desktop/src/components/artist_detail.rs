@@ -143,6 +143,8 @@ impl TapeRoot {
                 let tag_menu_track_title = track.title.clone();
                 let tag_menu_tag_ids = track.tag_ids.clone();
                 let availability = track.availability.clone();
+                // Only a track whose file is on this device can be played.
+                let playable = matches!(availability, tape_app::TrackAvailability::Local(_));
                 let tag_button_active = !track.tag_ids.is_empty()
                     || self
                         .track_tag_menu
@@ -194,7 +196,9 @@ impl TapeRoot {
                             .child(duration),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.activate_track_from_view(track_id.clone());
+                        if playable {
+                            this.activate_track_from_view(track_id.clone());
+                        }
                         cx.notify();
                     }))
             }))

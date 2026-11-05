@@ -2,8 +2,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
-use tape_app::{AppError, AudioBackendFactory, TapeApp, TapeAppConfig, TapeAppServices};
-use tape_playback::{AudioBackend, RodioAudioBackend};
+use tape_app::{AppError, PlayerFactory, TapeApp, TapeAppConfig, TapeAppServices};
+use tape_player::{DesktopPlayer, Player, PlayerEvent};
+use tokio::sync::mpsc;
 
 mod importer;
 mod library_storage;
@@ -58,7 +59,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             library_storage: Arc::new(library_storage::DesktopLibraryStorageService::new(
                 files_path,
             )),
-            audio_backend: Arc::new(DesktopAudioBackendFactory),
+            player: Arc::new(DesktopPlayerFactory),
             importer: Some(Arc::new(importer::DesktopImporter)),
         },
     )?;
@@ -121,13 +122,14 @@ fn os_machine_id() -> Option<String> {
     None
 }
 
-struct DesktopAudioBackendFactory;
+struct DesktopPlayerFactory;
 
-impl AudioBackendFactory for DesktopAudioBackendFactory {
-    fn create(&self) -> Result<Box<dyn AudioBackend>, AppError> {
-        RodioAudioBackend::new()
-            .map(|backend| Box::new(backend) as Box<dyn AudioBackend>)
-            .map_err(|error| AppError::new(format!("audio output error: {error}")))
+impl PlayerFactory for DesktopPlayerFactory {
+    fn create(&self) -> Result<(Box<dyn Player>, mpsc::UnboundedReceiver<PlayerEvent>), AppError> {
+        let (events, receiver) = mpsc::unbounded_channel();
+        let player = DesktopPlayer::new(events)
+            .map_err(|error| AppError::new(format!("audio output error: {error}")))?;
+        Ok((Box::new(player), receiver))
     }
 }
 

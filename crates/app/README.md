@@ -100,7 +100,7 @@ App-mode handling is split by domain:
 controllers/app/
   mod.rs
   catalog.rs
-  playback.rs
+  playback.rs   (commands to tape-player's Playback, player and tracklist views)
   search.rs
   tags.rs
   tracklist.rs

@@ -208,6 +208,12 @@ impl Playback {
         self.inner.core.lock().await.player.position_ms()
     }
 
+    /// The player died (its event channel closed): nothing plays any more
+    /// and commands are ignored. The app makes a new `Playback`.
+    pub async fn is_dead(&self) -> bool {
+        self.inner.core.lock().await.dead
+    }
+
     /// How many windows are retained, and how many entries in them
     /// (tests: it stays small).
     #[doc(hidden)]
@@ -574,9 +580,18 @@ impl Inner {
             if core.playing == before {
                 // The same entry (a jump to the head): start it over.
                 core.player.seek(0);
+                self.emit_restart(core);
             }
             core.player.play();
             core.status = PlayerState::Playing;
+        }
+    }
+
+    /// The current track starts over (the player says nothing of it): it is
+    /// a new play for the app.
+    fn emit_restart(&self, core: &Core) {
+        if let Some(current) = core.tracklist.current() {
+            self.emit(PlaybackEvent::Started(current.track));
         }
     }
 
@@ -639,10 +654,12 @@ impl Inner {
             Command::Previous => {
                 if core.player.position_ms() > RESTART_AFTER_MS {
                     core.player.seek(0);
+                    self.emit_restart(core);
                 } else if core.tracklist.previous().is_some() {
                     self.start(core, false).await;
                 } else {
                     core.player.seek(0);
+                    self.emit_restart(core);
                 }
             }
             Command::PlayNext(tracks) => {

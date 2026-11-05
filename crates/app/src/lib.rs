@@ -5,9 +5,11 @@ mod error;
 mod importer;
 mod imports;
 mod library_storage;
+mod listens;
 mod managers;
 mod modes;
 mod playback_source;
+mod player;
 mod replication;
 mod runtime;
 mod sync;
@@ -28,6 +30,6 @@ pub use modes::setup::SetupView;
 pub use replication::CatalogLog;
 pub use runtime::{CommandSender, CommandView, ViewNode};
 pub use tape::{
-    AudioBackendFactory, Session, StateView, TapeApp, TapeAppConfig, TapeAppServices, TapeMode,
+    PlayerFactory, Session, StateView, TapeApp, TapeAppConfig, TapeAppServices, TapeMode,
 };
 pub use view_models::*;

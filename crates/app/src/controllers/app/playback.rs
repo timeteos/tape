@@ -1,142 +1,181 @@
-use tape_core::TrackId;
-use tape_playback::{PlaybackError, PlaybackSnapshot, PlaybackStatus};
+//! The app's playback commands, as commands to `tape_player::Playback`
+//! (ADR 0007), and the views made from its state.
+//!
+//! The hard rule: a track whose file is not on this device is never played
+//! nor queued. Lists are filtered to the tracks that are here before they
+//! reach `Playback`, and a single track is checked.
+
+use tape_core::{TrackId, ops};
+use tape_player::{Command, Playback, PlaybackState};
 
 use crate::modes::app::AppState;
-use crate::{AppError, CatalogViewModel, PlayerViewModel, TrackRowViewModel, TracklistViewModel};
+use crate::playback_source::LibraryTracks;
+use crate::{
+    AppError, CatalogViewModel, PlayerViewModel, TrackAvailability, TrackRowViewModel,
+    TracklistViewModel,
+};
 
 const PLAYER_ARTWORK_EDGE_PX: u32 = 256;
+/// How many entries of the tape the tracklist view holds.
+const TRACKLIST_ROWS: usize = 500;
 
 pub(crate) async fn play_track(state: &AppState, track_id: TrackId) -> Result<(), AppError> {
-    eprintln!("[tape-app] playback play track id={}", track_id.0);
-    let result = match queue_from_current_catalog(state, &track_id) {
-        Some((queue, start_at)) => {
-            (async {
-                state.playback.replace_queue(queue, Some(start_at)).await?;
-                state.playback.play().await
-            })
-            .await
+    play_from_view(state, track_id, None).await
+}
+
+pub(crate) async fn play_track_shuffled(
+    state: &AppState,
+    track_id: TrackId,
+) -> Result<(), AppError> {
+    play_from_view(state, track_id, Some(rand::random())).await
+}
+
+/// Plays the view the track is in (the tracks of it that are here), from
+/// that track; a track outside the view plays alone.
+async fn play_from_view(
+    state: &AppState,
+    track_id: TrackId,
+    shuffle: Option<u64>,
+) -> Result<(), AppError> {
+    let track = op_id(&track_id)?;
+    let tracks = tracks_here_in_view(state);
+    let command = match tracks.iter().position(|candidate| *candidate == track) {
+        Some(start) => Command::PlayList {
+            tracks,
+            start,
+            shuffle,
+        },
+        None => {
+            ensure_here(state, track).await?;
+            Command::PlayTrack(track)
         }
-        None => state.playback.play_track(track_id).await,
     };
-    publish_result(state, result).await
+    send(state, command).await
+}
+
+pub(crate) async fn play_next(state: &AppState, track_id: TrackId) -> Result<(), AppError> {
+    let track = op_id(&track_id)?;
+    ensure_here(state, track).await?;
+    send(state, Command::PlayNext(vec![track])).await
+}
+
+pub(crate) async fn add_to_queue(state: &AppState, track_id: TrackId) -> Result<(), AppError> {
+    let track = op_id(&track_id)?;
+    ensure_here(state, track).await?;
+    send(state, Command::AddToQueue(vec![track])).await
 }
 
 pub(crate) async fn toggle(state: &AppState) -> Result<(), AppError> {
-    let snapshot = state.playback.snapshot().await;
-    let result = match snapshot {
-        Ok(snapshot) if snapshot.status == PlaybackStatus::Playing => {
-            eprintln!("[tape-app] playback pause");
-            state.playback.pause().await
-        }
-        Ok(_) => {
-            eprintln!("[tape-app] playback play");
-            state.playback.play().await
-        }
-        Err(error) => Err(error),
-    };
-    publish_result(state, result).await
+    transport(state, Command::Toggle).await
 }
 
 pub(crate) async fn seek(state: &AppState, position_ms: u64) -> Result<(), AppError> {
-    eprintln!("[tape-app] playback seek position_ms={position_ms}");
-    let result = state.playback.seek(position_ms).await;
-    publish_result(state, result).await
+    transport(state, Command::Seek(position_ms)).await
 }
 
 pub(crate) async fn previous(state: &AppState) -> Result<(), AppError> {
-    eprintln!("[tape-app] playback previous");
-    let result = state.playback.previous().await;
-    publish_result(state, result).await
+    transport(state, Command::Previous).await
 }
 
 pub(crate) async fn skip(state: &AppState) -> Result<(), AppError> {
-    eprintln!("[tape-app] playback skip");
-    let result = state.playback.skip().await;
-    publish_result(state, result).await
+    transport(state, Command::Next).await
 }
 
+/// Shows the position again (the ticker asks for it while playing).
 pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
-    let result = state.playback.snapshot().await;
     state.playback_refreshed();
-    publish_result(state, result).await
+    publish(state).await
 }
 
-async fn publish_result(
-    state: &AppState,
-    result: Result<PlaybackSnapshot, PlaybackError>,
-) -> Result<(), AppError> {
-    match result {
-        Ok(snapshot) => {
-            let view = player_view_model(state, &snapshot).await?;
-            state.publish_player(view);
-            publish_tracklist_if_queue_changed(state, &snapshot).await?;
-        }
-        Err(error) => {
-            eprintln!("[tape-app] playback error: {error}");
-            state.publish_last_error(error.to_string());
-        }
+/// A command for what is playing: nothing happens if nothing is.
+pub(crate) async fn transport(state: &AppState, command: Command) -> Result<(), AppError> {
+    if let Some(playback) = state.audio.live().await {
+        playback.command(command).await;
+        publish(state).await?;
     }
-
     Ok(())
 }
 
-async fn publish_tracklist_if_queue_changed(
-    state: &AppState,
-    snapshot: &PlaybackSnapshot,
-) -> Result<(), AppError> {
-    let current = state.current_tracklist();
-    let current_queue_matches = current.total_count == snapshot.queue.len()
-        && current.rows.len() == snapshot.queue.len()
-        && current
-            .rows
-            .iter()
-            .map(|row| &row.id)
-            .eq(snapshot.queue.iter());
-
-    if current_queue_matches {
-        return Ok(());
-    }
-
-    let tracklist = tracklist_view_model(state, snapshot).await?;
-    state.publish_tracklist(tracklist);
-    Ok(())
+/// A command that starts or queues tracks: makes the player if there is no
+/// live one (the first play, or after the player died).
+async fn send(state: &AppState, command: Command) -> Result<(), AppError> {
+    let playback = state.audio.get_or_create(state).await?;
+    playback.command(command).await;
+    publish(state).await
 }
 
-fn queue_from_current_catalog(
-    state: &AppState,
-    track_id: &TrackId,
-) -> Option<(Vec<TrackId>, usize)> {
-    let queue = match state.current_catalog() {
-        CatalogViewModel::Tracks(view) => view.rows.into_iter().map(|row| row.id).collect(),
-        CatalogViewModel::Album(view) => view.tracks.into_iter().map(|row| row.id).collect(),
+fn op_id(track_id: &TrackId) -> Result<ops::TrackId, AppError> {
+    ops::TrackId::try_from(track_id).map_err(|_| AppError::new("invalid track id"))
+}
+
+async fn ensure_here(state: &AppState, track: ops::TrackId) -> Result<(), AppError> {
+    let tracks = LibraryTracks {
+        library: state.library.clone(),
+    };
+    match tracks.item(track).await {
+        Some(_) => Ok(()),
+        None => Err(AppError::new("this track is not on this device")),
+    }
+}
+
+/// The tracks of the catalog view that are on this device.
+fn tracks_here_in_view(state: &AppState) -> Vec<ops::TrackId> {
+    let rows: Vec<TrackRowViewModel> = match state.current_catalog() {
+        CatalogViewModel::Tracks(view) => view.rows,
+        CatalogViewModel::Album(view) => view.tracks,
         CatalogViewModel::Artist(view) => view
             .albums
             .into_iter()
-            .flat_map(|album| album.tracks.into_iter().map(|row| row.id))
+            .flat_map(|album| album.tracks)
             .collect(),
         CatalogViewModel::Albums(_) | CatalogViewModel::Artists(_) => Vec::new(),
     };
+    rows.into_iter()
+        .filter(|row| matches!(row.availability, TrackAvailability::Local(_)))
+        .filter_map(|row| op_id(&row.id).ok())
+        .collect()
+}
 
-    let start_at = queue.iter().position(|candidate| candidate == track_id)?;
-    Some((queue, start_at))
+/// Publishes the player and, if it changed, the tracklist, from what
+/// `Playback` says now. The position is read from the player here, when it
+/// is shown.
+pub(crate) async fn publish(state: &AppState) -> Result<(), AppError> {
+    let mut version = state.audio.publishing.lock().await;
+    let Some(playback) = state.audio.current() else {
+        return Ok(());
+    };
+    let snapshot = playback.state().borrow().clone();
+    let position_ms = playback.position_ms().await;
+    let player = player_view_model(state, &snapshot, position_ms).await?;
+    state.publish_player(player);
+    if *version != snapshot.version {
+        let tracklist = tracklist_view_model(state, &playback).await?;
+        state.publish_tracklist(tracklist);
+        *version = snapshot.version;
+    }
+    Ok(())
 }
 
 async fn player_view_model(
     state: &AppState,
-    snapshot: &PlaybackSnapshot,
+    snapshot: &PlaybackState,
+    position_ms: u64,
 ) -> Result<Option<PlayerViewModel>, AppError> {
-    let Some(resolved_track) = snapshot.current_track.clone() else {
+    let Some(current) = snapshot.current else {
+        return Ok(None);
+    };
+    let track_id = TrackId::from(current);
+    let Some(track) = state
+        .library
+        .catalog
+        .track(&track_id)
+        .await
+        .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?
+    else {
         return Ok(None);
     };
 
-    let track = state
-        .library
-        .catalog
-        .track(&resolved_track.track_id)
-        .await
-        .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
-
-    let artwork_path = match track.as_ref().and_then(|track| track.cover_art.as_ref()) {
+    let artwork_path = match track.cover_art.as_ref() {
         Some(blob_id) => {
             let original_path = state
                 .library
@@ -152,49 +191,47 @@ async fn player_view_model(
         None => None,
     };
 
-    let title = track
-        .as_ref()
-        .map(|track| track.title.clone())
-        .unwrap_or_else(|| resolved_track.title.clone());
-    let artist = track
-        .as_ref()
-        .map(|track| track.artist.clone())
-        .unwrap_or_else(|| resolved_track.artist_name.clone());
-    let album = track.as_ref().and_then(|track| track.album.clone());
-    let duration_ms = track
-        .as_ref()
-        .and_then(|track| track.duration_seconds)
-        .map(u64::from)
-        .map(|seconds| seconds * 1_000)
-        .or(resolved_track.duration_ms);
-
     Ok(Some(PlayerViewModel {
-        track_id: Some(resolved_track.track_id),
-        title,
-        artist,
-        album,
+        track_id: Some(track_id),
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
         state: playback_state(snapshot.status),
-        position_ms: snapshot.position_ms,
-        duration_ms,
+        position_ms,
+        duration_ms: track
+            .duration_seconds
+            .map(u64::from)
+            .map(|seconds| seconds * 1_000),
         artwork_path,
     }))
 }
 
-fn playback_state(status: PlaybackStatus) -> crate::PlaybackState {
+fn playback_state(status: tape_player::PlayerState) -> crate::PlaybackState {
     match status {
-        PlaybackStatus::Stopped => crate::PlaybackState::Stopped,
-        PlaybackStatus::Playing => crate::PlaybackState::Playing,
-        PlaybackStatus::Paused => crate::PlaybackState::Paused,
+        tape_player::PlayerState::Stopped => crate::PlaybackState::Stopped,
+        tape_player::PlayerState::Playing => crate::PlaybackState::Playing,
+        tape_player::PlayerState::Paused => crate::PlaybackState::Paused,
     }
 }
 
 async fn tracklist_view_model(
     state: &AppState,
-    snapshot: &PlaybackSnapshot,
+    playback: &Playback,
 ) -> Result<TracklistViewModel, AppError> {
-    let rows = track_rows_for_queue(state, &snapshot.queue).await?;
+    let (total_count, ids) = playback
+        .tracklist(|tracklist| {
+            let end = tracklist.len().min(TRACKLIST_ROWS);
+            let ids: Vec<TrackId> = tracklist
+                .entries(0..end)
+                .into_iter()
+                .map(|entry| TrackId::from(entry.track))
+                .collect();
+            (tracklist.len(), ids)
+        })
+        .await;
+    let rows = track_rows_for_queue(state, &ids).await?;
     Ok(TracklistViewModel {
-        total_count: snapshot.queue.len(),
+        total_count,
         visible_range: 0..rows.len(),
         rows,
     })

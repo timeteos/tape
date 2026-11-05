@@ -22,6 +22,6 @@ tape-app.workspace = true
 tape-core.workspace = true
 tape-import.workspace = true
 tape-network.workspace = true
-tape-playback.workspace = true
+tape-player = { workspace = true, features = ["desktop"] }
 tokio.workspace = true
 turso = "0.8.3"

@@ -10,7 +10,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tape_playback::PlaybackService;
 use tokio::runtime::Handle;
 
 #[derive(Clone)]
@@ -27,7 +26,7 @@ pub struct AppView {
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) library: Library,
-    pub(crate) playback: Arc<dyn PlaybackService>,
+    pub(crate) audio: Arc<crate::player::AppPlayer>,
     /// What the catalog should show. Source of truth for the catalog query
     /// and the tag selection; never exposed directly to frontends.
     catalog_state: RuntimeNode<CatalogState>,
@@ -53,7 +52,7 @@ const PLAYBACK_TICK: Duration = Duration::from_millis(500);
 impl AppState {
     pub(crate) fn new_with_catalog(
         active_library: Library,
-        playback: Arc<dyn PlaybackService>,
+        audio: Arc<crate::player::AppPlayer>,
         initial_catalog: CatalogViewModel,
         initial_tags: TagsViewModel,
         network: Arc<AppNetwork>,
@@ -68,7 +67,7 @@ impl AppState {
 
         Self {
             library: active_library,
-            playback,
+            audio,
             catalog_state: RuntimeNode::named("app.catalog_state", CatalogState::default()),
             player: RuntimeNode::named("app.player", None),
             catalog: RuntimeNode::named("app.catalog", initial_catalog),
@@ -84,12 +83,13 @@ impl AppState {
         }
     }
 
-    /// Keep the player view (position, auto-advance to the next track) up to
-    /// date while playing, independently of any frontend.
+    /// Keep the position in the player view up to date while playing,
+    /// independently of any frontend. Nothing else needs it: the player
+    /// tells when tracks change (ADR 0007), and the position is read from
+    /// it only to be shown.
     ///
     /// The tick goes through the controller queue as `RefreshPlayback`, so it
-    /// is serialized with play/pause/seek commands and can never publish a
-    /// snapshot taken before a command over that command's result.
+    /// is serialized with play/pause/seek commands.
     pub(crate) fn start_playback_ticker(
         &self,
         runtime: &Handle,
@@ -250,10 +250,6 @@ impl AppState {
 
     pub(crate) fn publish_tracklist(&self, tracklist: TracklistViewModel) {
         self.tracklist.publish(tracklist);
-    }
-
-    pub(crate) fn current_tracklist(&self) -> TracklistViewModel {
-        self.tracklist.current()
     }
 
     pub(crate) fn current_catalog(&self) -> CatalogViewModel {

@@ -65,7 +65,8 @@ tape/
       catalog/       tape-catalog
     media/
       import/        tape-import
-      playback/      tape-playback
+      player/        tape-player
+      tracklist/     tape-tracklist
     net/
       network/       tape-network
       replication/   tape-replication
@@ -151,57 +152,17 @@ Elle :
 
 Cette séparation est volontaire : le catalogue reste le moteur métier répliqué, alors que l'import reste un adaptateur local vers le filesystem. Le repo `inspiration/hummingbird` confirme que cette frontière est saine : sa couche `library::scan` est déjà dissociée de la lecture temps réel et de la UI.
 
-### `tape-playback`
+### `tape-tracklist` et `tape-player`
 
-Le player ne doit pas recevoir un morceau comme un gros bloc de bytes en mémoire. Il consomme une source audio résolue par le catalogue et le stockage.
-
-Forme actuelle du modèle métier résolu par le catalogue :
-
-```rust
-pub struct Track {
-    pub id: TrackId,
-    pub blob_id: BlobId,
-    pub title: String,
-    pub album_id: Option<AlbumId>,
-    pub album_title: Option<String>,
-    pub artist_id: ArtistId,
-    pub artist_name: String,
-    pub track_number: Option<u32>,
-    pub disc_number: Option<u32>,
-    pub release_year: Option<i32>,
-    pub duration_seconds: Option<u32>,
-    pub tags: Vec<TagId>,
-    pub source: TrackSource,
-    pub cover_art: Option<BlobId>,
-    pub listen_count: u64,
-    pub listening_seconds: u64,
-}
-
-pub enum TrackSource {
-    LocalFile { path: PathBuf },
-    CachedBlob { blob_id: BlobId },
-    RemoteBlob { blob_id: BlobId, node: NodeId },
-    Missing,
-}
-```
-
-Le repo d'inspiration montre aussi qu'il faut séparer nettement :
-- le décodage média ;
-- le pipeline audio/ring buffers ;
-- les devices de sortie ;
-- les contrôleurs système ;
-- la session de playback et la queue.
-
-Pour Tape, cela veut dire que `tape-playback` devra probablement être découpé en sous-modules `session`, `queue`, `engine`, `devices`, `controllers`, et `events`, au lieu d'un gros bloc monolithique.
+La lecture ([ADR 0007](docs/decisions/0007-playback.md)) :
+- `tape-tracklist` est la file de lecture : ce qui joue, ce qui a joué, ce qui vient, en ordre ou mélangé ;
+- `tape-player` pilote le lecteur de la plateforme à partir de cette file (`Playback`). Il ne donne au lecteur qu'une courte fenêtre de fichiers locaux, pour enchaîner les morceaux sans trou.
 
 État actuel :
-- une première session de playback existe ;
-- elle gère queue, `play`, `pause`, `seek`, `skip`, `stop` ;
-- elle publie des événements et un snapshot ;
-- elle enregistre les opérations d'écoute dans le catalogue ;
-- un backend audio natif minimal existe déjà via `rodio` ;
-- un backend `dummy` existe aussi pour les tests et les environnements sans sortie audio ;
-- l'étape suivante consistera à raffiner le moteur audio sans casser cette frontière.
+- le lecteur desktop (`symphonia` et `cpal`) et un lecteur simulé pour les tests existent ;
+- `tape-app` donne à `Playback` les fichiers présents sur l'appareil : un morceau dont le fichier n'a pas été téléchargé n'est jamais joué ni mis en file ;
+- `tape-app` enregistre les écoutes dans le catalogue ([opérations](docs/operations.md), `RecordListen`) ;
+- le lecteur Android (Media3) et le lecteur iOS ne sont pas écrits.
 
 ### UI desktop
 
@@ -228,12 +189,9 @@ Avec la feature `lan`, `tape-network` fournit aussi le vrai réseau : TLS 1.3 su
 - Enrichir la référence de vue envoyée à `tape-app` quand les vrais filtres tags arriveront, pour que la dérivation de tracklist reste correcte même avec chargement partiel.
 - Déclencher la synchronisation par un mécanisme de réveil entre appareils (`notify/wakeup + pull`) au-dessus de `tape-replication`, plutôt que par polling.
 - Ajouter une vraie file de transferts de blobs : priorités, reprise après interruption, limite de bande passante, état détaillé par téléchargement.
-- Découper davantage le player actuel en couches plus nettes : décodage média, pipeline audio, devices de sortie, contrôleurs système, queue et session.
+- Écrire les lecteurs Android et iOS ([ADR 0007](docs/decisions/0007-playback.md)).
 - Implémenter l'interaction tags dans `tape-app` et la UI desktop : liste des tags, sélection de filtres, création/renommage, ajout/retrait sur piste, puis intégration à la dérivation de tracklist.
 - Évaluer explicitement les crates externes suivantes pour les prochaines phases :
-  - décodage audio et backend plus fin : `symphonia`
-  - sortie audio bas niveau si `rodio` devient trop limitant : `cpal`
-  - resampling : `rubato`
   - surveillance filesystem : `notify`
   - checkpoints binaires légers hors base si nécessaire : `postcard`
 

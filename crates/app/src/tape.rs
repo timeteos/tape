@@ -13,13 +13,13 @@ use crate::managers::ConfigStore;
 use crate::modes::app::AppState;
 use crate::modes::catalog_state::CatalogState;
 use crate::modes::setup::SetupState;
+pub use crate::player::PlayerFactory;
 use crate::runtime::RuntimeNode;
 use crate::sync::{AppNetwork, refresh_members, start_library_sync};
 use crate::{
     AppCommand, AppError, AppView, CommandSender, CommandView, Library, SetupCommand, SetupView,
 };
 use tape_core::ops::DeviceId;
-use tape_playback::{AudioBackend, DummyAudioBackend, PlaybackEngine};
 
 /// How the UI shows a device id: 16 hex digits, as in track ids.
 pub(crate) fn device_text(id: DeviceId) -> String {
@@ -48,7 +48,9 @@ pub struct TapeAppConfig {
 #[derive(Clone)]
 pub struct TapeAppServices {
     pub library_storage: Arc<dyn LibraryStorageService>,
-    pub audio_backend: Arc<dyn AudioBackendFactory>,
+    /// Makes the platform's player (ADR 0007). The default is the simulated
+    /// one, which plays nothing.
+    pub player: Arc<dyn PlayerFactory>,
     /// The device's importer, if it can import (ADR 0006): the desktop app
     /// gives one, mobile none.
     pub importer: Option<Arc<dyn Importer>>,
@@ -58,7 +60,7 @@ impl Default for TapeAppServices {
     fn default() -> Self {
         Self {
             library_storage: Arc::new(UnavailableLibraryStorageService),
-            audio_backend: Arc::new(DummyAudioBackendFactory),
+            player: Arc::new(crate::player::SimPlayerFactory),
             importer: None,
         }
     }
@@ -70,10 +72,6 @@ impl TapeAppConfig {
     pub(crate) fn import_scratch(&self) -> PathBuf {
         self.files_path.join("import")
     }
-}
-
-pub trait AudioBackendFactory: Send + Sync {
-    fn create(&self) -> Result<Box<dyn AudioBackend>, AppError>;
 }
 
 impl TapeAppConfig {
@@ -129,6 +127,7 @@ pub struct Session {
 }
 
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum StateView {
     Loading(String),
     Error(String),
@@ -171,6 +170,7 @@ impl Drop for TapeAppInner {
 }
 
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum TapeState {
     Loading(String),
     Error(String),
@@ -336,10 +336,10 @@ impl TapeApp {
             library.info.name,
             library.info.db_path.display()
         );
-        let playback =
-            create_playback_service(&self.inner.services, &library).map_err(|error| {
-                AppError::new(format!("failed to create playback: {}", error.message))
-            })?;
+        // The player is made when something is first played.
+        let audio = Arc::new(crate::player::AppPlayer::new(
+            self.inner.services.player.clone(),
+        ));
         let initial_catalog = catalog::catalog_view(&library, &CatalogState::default())
             .await
             .map_err(|error| {
@@ -353,7 +353,7 @@ impl TapeApp {
         })?;
         let state = AppState::new_with_catalog(
             library,
-            playback,
+            audio,
             initial_catalog,
             initial_tags,
             self.inner.network.clone(),
@@ -463,28 +463,6 @@ impl TapeApp {
             map,
         )
     }
-}
-
-struct DummyAudioBackendFactory;
-
-impl AudioBackendFactory for DummyAudioBackendFactory {
-    fn create(&self) -> Result<Box<dyn AudioBackend>, AppError> {
-        Ok(Box::new(DummyAudioBackend::default()))
-    }
-}
-
-fn create_playback_service(
-    services: &TapeAppServices,
-    library: &Library,
-) -> Result<Arc<dyn tape_playback::PlaybackService>, AppError> {
-    let backend = services.audio_backend.create()?;
-    Ok(Arc::new(PlaybackEngine::with_boxed_backend(
-        Arc::new(crate::playback_source::LibraryPlayback {
-            catalog: library.catalog.clone(),
-            files: library.files.clone(),
-        }),
-        backend,
-    )))
 }
 
 struct UnavailableLibraryStorageService;

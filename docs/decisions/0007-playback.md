@@ -1,23 +1,25 @@
 # 0007. Playback
 
-- Status: Accepted; the tracklist and the common part (`tape-tracklist`,
-  `tape-player` with a simulated player) are written, the platforms'
-  players and the app's use of them are not
+- Status: Accepted; written: the tracklist (`tape-tracklist`), the common
+  part (`tape-player` with a simulated player), the desktop player, and the
+  app's use of them on desktop. Not written: the Android and iOS players
+  (the app has no player there: playing reports an error)
 - Date: 2026-11-04
 
 ## Context
 
 Playing music is a queue (what plays, what comes next) and a player (what
-turns a file into sound). Today both are in `tape-playback`:
+turns a file into sound). Before this decision both were in `tape-playback`
+(now deleted):
 
-- `PlaybackEngine` holds a flat list of track ids and an index, resolves
-  each track to its file through the catalog, and hands the platform's
+- `PlaybackEngine` held a flat list of track ids and an index, resolves
+  each track to its file through the catalog, and handed the platform's
   `AudioBackend` **one track at a time** (`load`, `play`, `seek`...).
-- `AudioBackend` has three implementations: rodio on desktop, Media3
+- `AudioBackend` had three implementations: rodio on desktop, Media3
   (ExoPlayer) on Android through JNI, nothing real on iOS.
-- The app learns that a track ended by asking the backend every 500 ms.
-- A richer queue exists in `tape-core::tracklist` (history, tracks added
-  to play next, the rest in order or shuffled) but nothing uses it.
+- The app learned that a track ended by asking the backend every 500 ms.
+- A richer queue existed in `tape-core::tracklist` (history, tracks added
+  to play next, the rest in order or shuffled) but nothing used it.
 
 One track at a time means no player can prepare the next one: skipping
 waits for a file to be opened and a decoder set up, there are gaps between
@@ -237,8 +239,9 @@ pub trait Tracks: Send + Sync {
 
 The app implements it with the catalog (title, artist, cover) and the
 device storage (`Storage::locate`: present and there). It also listens to
-`Playback`'s events to record listens as today: a listen when a track
-starts, listening time as it plays.
+`Playback`'s events and state to record listens; what counts as a listen
+is specified with the operations that record it
+([operations](../operations.md), `RecordListen`).
 
 ### 5. The players
 
@@ -254,24 +257,24 @@ The desktop player plays FLAC, MP3, AAC and ALAC (in MP4) and WAV. Ogg
 either.
 
 Like the downloaders, the mobile players are written after the desktop
-one; until then the desktop player is used on every platform, in the
-foreground.
+one; until then mobile has no player: its `PlayerFactory` returns an error
+and playing reports it.
 
 ## Alternatives considered
 
 - **The whole queue to the native player.** No `Playback` to write, but a
   shuffled library is too large for it, each platform would shuffle, add
   and remove its own way, and the queue would be written four times.
-- **One track at a time** (today). Simple, but no preparation of the next
+- **One track at a time** (the old engine). Simple, but no preparation of the next
   track, gaps, and nothing to play when a mobile app is suspended.
 - **Our own player everywhere**, mobile included. One player to write, the
   same formats everywhere; but no hardware decoding (battery), and the
   system integration, the hardest part on mobile, is to be written anyway.
-- **A cross-platform library** (rodio, which the desktop uses today). It
+- **A cross-platform library** (rodio, which the desktop used). It
   plays one source after another but gives no control over preparing the
   next one, and its seeking and position are approximate. symphonia and
   cpal, which it is built on, are kept; rodio goes.
-- **Polling the player** (today, every 500 ms). Events say when a track
+- **Polling the player** (the old engine, every 500 ms). Events say when a track
   starts or ends; only the position is read, when shown.
 
 ## Open questions
@@ -287,15 +290,16 @@ foreground.
 ## Consequences
 
 - `tape-playback` is replaced by `tape-player`; `tape-core::tracklist`
-  became `tape-tracklist`. rodio leaves the workspace; symphonia and cpal
+  became `tape-tracklist`. rodio and `tape-playback` left the workspace; symphonia and cpal
   come in.
 - The app's controllers send commands and read `Playback`'s state; they
-  no longer resolve tracks or poll the player. The play buttons are only
+  no longer resolve tracks or poll the player for track changes (the
+  position is read from it, to be shown). The play buttons are only
   offered on tracks whose file is here.
 - The Android code in `tape-mobile-bridge` (one track at a time over JNI)
-  is replaced by a window over JNI and a `MediaSessionService`, in
+  is deleted. A window over JNI and a `MediaSessionService` replace it, in
   `crates/media/player/` (Kotlin in `android/`, its JNI side in
-  `src/android.rs`).
+  `src/android.rs`), when the Android player is written.
 - Tests: `Playback` against the simulated player (a queue played to its
   end, `Next` pressed faster than tracks start, the system's commands,
   a file gone missing, events caught up after a suspension, shuffle);
