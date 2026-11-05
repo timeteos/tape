@@ -119,6 +119,8 @@ struct FakeDownloader {
     /// A cancelled job takes this long to end (a real one finishes its file
     /// operation first).
     cancel_delay: Duration,
+    /// `active()` reports unknown, as a platform that cannot be asked.
+    active_unknown: bool,
 }
 
 impl Downloader for FakeDownloader {
@@ -194,8 +196,11 @@ impl Downloader for FakeDownloader {
         }
     }
 
-    fn active(&self) -> Vec<BlobId> {
-        self.active.lock().unwrap().keys().copied().collect()
+    fn active(&self) -> Option<Vec<BlobId>> {
+        if self.active_unknown {
+            return None;
+        }
+        Some(self.active.lock().unwrap().keys().copied().collect())
     }
 }
 
@@ -339,6 +344,7 @@ struct Setup<'a> {
     /// Jobs the downloader still runs from before the start.
     active: Vec<(BlobId, PathBuf)>,
     cancel_delay: Duration,
+    active_unknown: bool,
 }
 
 fn address(n: usize) -> SocketAddr {
@@ -381,6 +387,7 @@ impl Setup<'_> {
             active: Arc::new(Mutex::new(self.active.into_iter().collect())),
             submitted: Mutex::default(),
             cancel_delay: self.cancel_delay,
+            active_unknown: self.active_unknown,
         });
         let store = Arc::new(MemoryStore {
             dir: dir.path().to_owned(),
@@ -417,6 +424,7 @@ fn setup<'a>(network: &'a SimNetwork, members: Vec<(&'a str, &'a Server)>) -> Se
         events: Vec::new(),
         active: Vec::new(),
         cancel_delay: Duration::ZERO,
+        active_unknown: false,
     }
 }
 
@@ -583,7 +591,7 @@ async fn cancelling_deletes_what_was_started_and_a_new_batch_counts_anew() {
     state.wait_for(|state| state.running == 2).await.unwrap();
     phone.downloads.cancel();
     state.wait_for(|state| state.is_idle()).await.unwrap();
-    assert!(phone.downloader.active().is_empty());
+    assert_eq!(phone.downloader.active(), Some(vec![]));
     // The rows go once the cancelled jobs have ended.
     let started = std::time::Instant::now();
     while phone.store.row(blob_of(&one)).is_some() || phone.store.row(blob_of(&two)).is_some() {
@@ -643,6 +651,25 @@ async fn leftovers_are_settled_by_their_content_at_start() {
     assert!(!wrong_path.exists());
     assert_eq!(phone.store.row(blob_of(&gone)), None);
     assert!(right_path.exists());
+}
+
+#[tokio::test]
+async fn leftovers_are_not_settled_when_the_downloader_state_is_unknown() {
+    // active() could not be asked: settling would delete live downloads,
+    // so every row and file is left exactly as it was.
+    let network = network();
+    let dir = tempfile::tempdir().unwrap();
+    let cut = song(2);
+    let path = dir.path().join("cut.flac");
+    std::fs::write(&path, b"half of it").unwrap();
+    let mut phone = setup(&network, vec![]);
+    phone.active_unknown = true;
+    phone.rows = vec![(blob_of(&cut), Row::Downloading, path.clone(), cut.len() as u64)];
+    let phone = phone.start(dir);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(phone.store.row(blob_of(&cut)), Some(Row::Downloading));
+    assert_eq!(phone.store.in_progress().await.len(), 1);
+    assert!(path.exists());
 }
 
 #[tokio::test]

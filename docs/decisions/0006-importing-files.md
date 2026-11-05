@@ -105,7 +105,7 @@ pub struct TapeAppServices {
 ```
 
 - `apps/desktop` gives one, built on `tape-import`.
-- `tape-mobile-bridge` gives `None`. `tape-app` does not depend on
+- `tape-mobile` gives `None`. `tape-app` does not depend on
   `tape-import` or `lofty`, so they are not compiled for mobile.
 - The views say whether this device can import (`can_import`), and the
   UI shows the import button only then. Without an importer, the import
@@ -285,8 +285,8 @@ is removed.
   track (a new field in the protocol), or computed by the app.
 - **More formats**: AIFF, WavPack, Monkey's Audio... Refused for now.
 - **Lyrics**, removed with the rest: a field of the track later, maybe.
-- **Playing every copy everywhere**: the desktop player (rodio, symphonia)
-  decodes neither Opus nor ALAC yet; Apple's players do not read Ogg.
+- **Playing every copy everywhere**: the desktop player (symphonia)
+  does not decode Opus; Apple's players do not read Ogg.
 - **Several covers per album**: only one is kept per track.
 
 Checking what was imported (albums without a cover, a title holding the

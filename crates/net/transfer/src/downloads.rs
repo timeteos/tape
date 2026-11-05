@@ -227,7 +227,14 @@ impl<N: Network> Engine<N> {
     /// like the batch's; the others (the app stopped, or the system
     /// finished them while it was away) are settled by their content.
     async fn settle_leftovers(&mut self) {
-        let active: HashSet<BlobId> = self.downloader.active().into_iter().collect();
+        // Unknown is not "nothing running": settling from it could delete
+        // live downloads. The rows stay `downloading` and are settled at
+        // the next start, or by the event of each when it arrives.
+        let Some(active) = self.downloader.active() else {
+            eprintln!("[tape-transfer] downloader state unknown; not settling downloads");
+            return;
+        };
+        let active: HashSet<BlobId> = active.into_iter().collect();
         for row in self.store.in_progress().await {
             if active.contains(&row.blob) {
                 self.adopt(row);

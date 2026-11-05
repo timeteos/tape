@@ -1,7 +1,8 @@
 use std::future::Future;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Once};
 
-use tokio::runtime::Handle;
+use std::time::{Duration, Instant};
+use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 
@@ -85,6 +86,73 @@ impl<V: Clone + PartialEq> RuntimeNode<V> {
     }
 }
 
+pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+
+pub(crate) fn close_deadline() -> Instant {
+    Instant::now() + CLOSE_TIMEOUT
+}
+
+/// Keep a synchronous close from blocking a worker needed by commands or
+/// accounting. All waits use the same absolute close deadline.
+fn blocking<T>(wait: impl FnOnce() -> T) -> T {
+    if Handle::try_current()
+        .is_ok_and(|handle| handle.runtime_flavor() == RuntimeFlavor::MultiThread)
+    {
+        tokio::task::block_in_place(wait)
+    } else {
+        wait()
+    }
+}
+
+pub(crate) async fn bounded_drain(deadline: Instant, drain: impl Future<Output = bool>) -> bool {
+    match tokio::time::timeout_at(deadline.into(), drain).await {
+        Ok(successful) => successful,
+        Err(_) => {
+            eprintln!("[tape-app] close deadline reached while draining playback accounting");
+            false
+        }
+    }
+}
+
+pub(crate) fn run_on_runtime(
+    runtime: &Handle,
+    deadline: Instant,
+    future: impl Future<Output = bool> + Send + 'static,
+) -> bool {
+    let (done, finished) = std::sync::mpsc::channel();
+    runtime.spawn(async move {
+        let _ = done.send(future.await);
+    });
+    blocking(
+        || match finished.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(successful) => successful,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                eprintln!("[tape-app] overall close deadline reached before shutdown completed");
+                false
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                eprintln!("[tape-app] shutdown task was cancelled before completion");
+                false
+            }
+        },
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn drain_before_abort(
+    runtime: &Handle,
+    drain: impl Future<Output = ()> + Send + 'static,
+) -> bool {
+    let deadline = close_deadline();
+    run_on_runtime(runtime, deadline, async move {
+        bounded_drain(deadline, async move {
+            drain.await;
+            true
+        })
+        .await
+    })
+}
+
 /// Long-lived background tasks that belong to one app session (e.g. the
 /// playback ticker of an open library). They are aborted when the session ends
 /// so they cannot keep publishing into a state that is no longer displayed.
@@ -92,9 +160,20 @@ impl<V: Clone + PartialEq> RuntimeNode<V> {
 /// One-shot jobs that should run to completion even after a transition
 /// (imports, creating a library, which performs the transition itself)
 /// are deliberately *not* registered here.
-#[derive(Default)]
 pub(crate) struct SessionTasks {
     inner: Mutex<SessionTasksInner>,
+    shutdown: Once,
+    finished: watch::Sender<bool>,
+}
+
+impl Default for SessionTasks {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::new(SessionTasksInner::default()),
+            shutdown: Once::new(),
+            finished: watch::channel(false).0,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -118,13 +197,58 @@ impl SessionTasks {
         }
     }
 
-    pub(crate) fn abort_all(&self) {
+    /// The drain runs independently of callers waiting for it. A caller's
+    /// deadline never cancels another caller's healthy drain.
+    pub(crate) fn start_shutdown(
+        self: &Arc<Self>,
+        runtime: &Handle,
+        drain: impl Future<Output = bool> + Send + 'static,
+    ) -> watch::Receiver<bool> {
+        self.shutdown.call_once(|| {
+            let tasks = self.clone();
+            runtime.spawn(async move {
+                let _ = drain.await;
+                tasks.abort_all();
+                tasks.finished.send_replace(true);
+            });
+        });
+        self.finished.subscribe()
+    }
+
+    pub(crate) fn is_finished(&self) -> bool {
+        *self.finished.borrow()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shutdown(
+        self: &Arc<Self>,
+        runtime: &Handle,
+        deadline: Instant,
+        drain: impl Future<Output = bool> + Send + 'static,
+    ) {
+        let finished = self.start_shutdown(runtime, drain);
+        run_on_runtime(runtime, deadline, wait_for_shutdown(vec![finished]));
+    }
+
+    /// Call only after graceful accounting has drained (or timed out).
+    fn abort_all(&self) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.closed = true;
         for handle in inner.handles.drain(..) {
             handle.abort();
         }
     }
+}
+
+pub(crate) async fn wait_for_shutdown(completions: Vec<watch::Receiver<bool>>) -> bool {
+    let mut successful = true;
+    for mut finished in completions {
+        if finished.wait_for(|done| *done).await.is_err() {
+            eprintln!("[tape-app] session shutdown was cancelled before completion");
+            successful = false;
+        }
+    }
+    successful
 }
 
 #[derive(Clone)]

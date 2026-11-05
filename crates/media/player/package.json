@@ -1,0 +1,11 @@
+{
+  "name": "tape-player",
+  "version": "0.1.0",
+  "private": true,
+  "files": [
+    "android/build.gradle",
+    "android/src",
+    "expo-module.config.json",
+    "android/consumer-rules.pro"
+  ]
+}

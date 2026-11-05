@@ -1,0 +1,29 @@
+apply plugin: 'com.android.library'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+group = 'expo.modules.tapeplayer'
+version = '0.1.0'
+
+android {
+  namespace 'expo.modules.tapeplayer'
+  compileSdkVersion rootProject.ext.compileSdkVersion
+  defaultConfig {
+    consumerProguardFiles "consumer-rules.pro"
+    minSdkVersion 24
+    targetSdkVersion rootProject.ext.targetSdkVersion
+    testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+  }
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+  kotlinOptions { jvmTarget = '17' }
+}
+
+dependencies {
+  implementation 'androidx.media3:media3-exoplayer:1.11.1'
+  implementation 'androidx.media3:media3-session:1.11.1'
+  testImplementation 'junit:junit:4.13.2'
+  androidTestImplementation 'androidx.test:runner:1.6.2'
+  androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+}

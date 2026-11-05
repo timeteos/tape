@@ -1,23 +1,25 @@
 # 0007. Playback
 
-- Status: Accepted; the tracklist and the common part (`tape-tracklist`,
-  `tape-player` with a simulated player) are written, the platforms'
-  players and the app's use of them are not
+- Status: Accepted; written: the tracklist (`tape-tracklist`), the common
+  part (`tape-player` with a simulated player), the desktop and Android
+  players, and the app's use of them. Not written: the iOS player
+  (playing there reports an error)
 - Date: 2026-11-04
 
 ## Context
 
 Playing music is a queue (what plays, what comes next) and a player (what
-turns a file into sound). Today both are in `tape-playback`:
+turns a file into sound). Before this decision both were in `tape-playback`
+(now deleted):
 
-- `PlaybackEngine` holds a flat list of track ids and an index, resolves
-  each track to its file through the catalog, and hands the platform's
+- `PlaybackEngine` held a flat list of track ids and an index, resolves
+  each track to its file through the catalog, and handed the platform's
   `AudioBackend` **one track at a time** (`load`, `play`, `seek`...).
-- `AudioBackend` has three implementations: rodio on desktop, Media3
+- `AudioBackend` had three implementations: rodio on desktop, Media3
   (ExoPlayer) on Android through JNI, nothing real on iOS.
-- The app learns that a track ended by asking the backend every 500 ms.
-- A richer queue exists in `tape-core::tracklist` (history, tracks added
-  to play next, the rest in order or shuffled) but nothing uses it.
+- The app learned that a track ended by asking the backend every 500 ms.
+- A richer queue existed in `tape-core::tracklist` (history, tracks added
+  to play next, the rest in order or shuffled) but nothing used it.
 
 One track at a time means no player can prepare the next one: skipping
 waits for a file to be opened and a decoder set up, there are gaps between
@@ -152,8 +154,8 @@ pub enum PlayerEvent {
     Ended { id: u64, generation: u64 },     // nothing after it: stopped
     Window { seq: u64, applied: bool },     // a window handled: applied,
                                             // or a refill dropped
-    Command(Command),                 // the system's controls, and the
-                                      // pauses it imposes (audio focus)
+    Command(Command),                 // system controls and permanent pauses
+    Interrupted(bool),                // temporary system silence; intent unchanged
 }
 ```
 
@@ -206,6 +208,65 @@ step:
   comes from before a move the user made since ("next" pressed several
   times): it moves nothing.
 
+`PlaybackState.interrupted` reports temporary system silence separately from
+`status`, which remains the user's playing/paused/stopped intent. The player
+sends `Interrupted(true)` on transient audio focus loss and `Interrupted(false)`
+when it ends. These are engine-wide events, independent of window generations.
+Android keeps `playWhenReady` unchanged so ExoPlayer resumes when focus returns.
+A user Pause during the interruption clears it and prevents that resumption.
+Permanent focus loss and becoming noisy still send `Command(Pause)`. Stop
+clears `interrupted` in Playback and resets Android's interruption bookkeeping.
+A stopped session does not leave the UI marked interrupted.
+
+Accounting uses one ordered `Playback::events()` broadcast stream:
+
+```rust
+pub enum PlaybackEvent {
+    Started { track: TrackId, duration_ms: Option<u64> },
+    Status(PlayerState),
+    Interrupted(bool),
+    Missing(TrackId),
+    Failed { track: TrackId, reason: String },
+}
+```
+
+`Status` and `Interrupted` are emitted on each change, in the same stream as
+`Started`. The duration comes from the window's Item, including explicit
+restarts, so the app needs no catalog query to begin accounting. The watch
+state remains for the UI; its coalescing cannot hide accounting transitions.
+The app stamps each received event immediately, with no intervening await,
+and updates heard time without catalog I/O. Writes and error-title queries
+go through an mpsc queue to a separate writer task. A blocked catalog writer
+therefore cannot hide a complete interruption or delay a start's timestamp.
+Interrupted time is excluded and the current play survives the interruption.
+On broadcast lag, the reader ends the old play at the timestamp of its last
+read event and flushes that known heard time. It ignores all subsequent events
+until Started; Pause/Play cannot revive the old track after a lost start.
+At that Started only, it reads `states.borrow()` to resynchronize both intent
+and interruption before beginning the new play. Later Status/Interrupted
+messages apply idempotently as usual. Outside recovery, Started never implies
+Playing: accounting uses the last Status it read.
+
+A normal library close or app quit ends the current play like Stop and drains
+accounting's queued writes while the catalog is open, before session tasks
+are aborted or the runtime is shut down. The desktop quit hook calls this
+explicitly; dropping the app also performs it. Each session runs shutdown
+once: concurrent callers wait for that same drain-then-abort completion.
+Commands hold a shared guard for their full execution (including catalog
+awaits); shutdown waits for the exclusive guard, marks closing, and rejects
+later commands before they can obtain or create Playback. It permanently
+closes Playback so a retained clone or late system control cannot resume it.
+One close deadline (3 s) covers both the wait for in-flight commands and the
+drain. A command stuck past it (in catalog I/O) does not hold close: shutdown
+marks closing anyway and closes `Playback`, which cancels a catalog lookup it
+was waiting on and rejects every later command, so the stuck command plays
+nothing when it resumes. This relies on `Player` methods never blocking (they
+post and return). Quitting while a replaced library is still draining waits
+for it too, within the same deadline, and no library is opened after quit
+begins. A timeout is logged before the remaining tasks are aborted. A cancelled writer receiver is
+logged as failure, and the other writers are still awaited. A process kill still loses heard time
+not written yet ([operations](../operations.md)).
+
 The player reports what happens to the items and nothing of what it was
 told: whether it plays or is paused is what the app and the system asked
 for, so a late report never overwrites a newer command. When the window
@@ -237,8 +298,9 @@ pub trait Tracks: Send + Sync {
 
 The app implements it with the catalog (title, artist, cover) and the
 device storage (`Storage::locate`: present and there). It also listens to
-`Playback`'s events to record listens as today: a listen when a track
-starts, listening time as it plays.
+`Playback`'s ordered events to record listens; what counts as a listen
+is specified with the operations that record it
+([operations](../operations.md), `RecordListen`).
 
 ### 5. The players
 
@@ -253,25 +315,70 @@ The desktop player plays FLAC, MP3, AAC and ALAC (in MP4) and WAV. Ogg
 (Vorbis, Opus) is not a goal on desktop; Apple's players do not read it
 either.
 
-Like the downloaders, the mobile players are written after the desktop
-one; until then the desktop player is used on every platform, in the
-foreground.
+The Android player is implemented in `crates/media/player/android/` and
+`src/android.rs`. Its Expo module is autolinked by the mobile app. The bridge
+installs the application context before opening Rust; its `PlayerFactory`
+creates an `AndroidPlayer`. All JNI exports are in `libtape_mobile.so`.
+iOS still has no player and its factory reports an error.
+
+Rust posts window JSON and transport operations to the application looper
+without waiting. Occurrence ids, window sequence numbers and generations
+cross JSON as strings. A pure playlist diff inserts, removes and moves media
+items without removing retained occurrences. Conditional windows are checked
+on that looper and acknowledged before playlist listeners can report events.
+Window application is a transaction: item events are suppressed throughout
+incremental edits and reconciled only after the final selection is installed.
+Removing the old last item cannot produce an intermediate `Ended`. Windows
+never change `playWhenReady` or call pause/play. On replacement, the final
+occurrence is inserted if needed and selected by seek before the old one is
+removed; retained occurrences then stay in the incremental playlist diff.
+This preserves transient focus suppression. Only a Play command from Playback
+may make a fresh play/focus request; refills and replacements wait for the
+other focus owner to release focus. A preparation failure while paused stays attached to that occurrence without moving the
+tracklist. On Play it reports `Failed` with the latest applied generation and
+moves on, or ends the window. Replacing the occurrence drops its pending failure.
+
+`Started` follows Media3's playing state and media-item transitions; `Ended`
+marks the end of the window. A failed item is reported and the next item is
+prepared, or the window ends. Repeat and shuffle are disabled. The media
+source uses `FileDataSource`, so even a malformed window cannot stream.
+
+A `ForwardingSimpleBasePlayer` exposes an explicit, consistent command list
+and converts session transport operations into Rust commands; the tracklist owns
+moves and seeks. Next and Previous are always advertised. Controllers cannot
+prepare, edit playlists, set repeat/shuffle, or seek to an indexed media item.
+Seeks within the current item normalize negative and unset positions to zero
+before JNI. Permanent audio focus loss and becoming noisy report Pause commands;
+transient focus suppression reports `Interrupted` on and off. Item metadata
+includes title, artist, album, artwork URI and
+duration. A main-looper timer publishes an immutable position snapshot every
+100 ms and on playback changes. JNI reads and extrapolates that snapshot
+without posting to the main thread.
+
+The process owns the engine (ExoPlayer and its MediaSession). Destroying the
+hosting service detaches the session without releasing the engine or closing
+its event channel, so the tracklist survives a task swipe while paused. Play
+starts the service again and re-adds the same session if hosting stopped. This
+uses `startService` for user-initiated playback with the app in the foreground;
+background starts are not handled. An exception or explicit release from Rust
+releases the engine and closes its event channel; the app can create a new
+player after an exception. Kotlin callbacks only send channel events.
 
 ## Alternatives considered
 
 - **The whole queue to the native player.** No `Playback` to write, but a
   shuffled library is too large for it, each platform would shuffle, add
   and remove its own way, and the queue would be written four times.
-- **One track at a time** (today). Simple, but no preparation of the next
+- **One track at a time** (the old engine). Simple, but no preparation of the next
   track, gaps, and nothing to play when a mobile app is suspended.
 - **Our own player everywhere**, mobile included. One player to write, the
   same formats everywhere; but no hardware decoding (battery), and the
   system integration, the hardest part on mobile, is to be written anyway.
-- **A cross-platform library** (rodio, which the desktop uses today). It
+- **A cross-platform library** (rodio, which the desktop used). It
   plays one source after another but gives no control over preparing the
   next one, and its seeking and position are approximate. symphonia and
   cpal, which it is built on, are kept; rodio goes.
-- **Polling the player** (today, every 500 ms). Events say when a track
+- **Polling the player** (the old engine, every 500 ms). Events say when a track
   starts or ends; only the position is read, when shown.
 
 ## Open questions
@@ -279,7 +386,9 @@ foreground.
 - **Ogg at import**: the desktop and Apple players do not play it; only
   Android does. Import keeps accepting it, or refuses it?
 - **Repeat** (the queue again, one track again): not in this decision.
-- **The tracklist across restarts**: lost when the app stops, for now.
+- **The tracklist across process restarts**: lost when the process dies, for now.
+  Media-button receivers and `onPlaybackResumption` are out of scope: resuming
+  after process death requires persisting and restoring the tracklist first.
 - **The window's size**: 1 previous and 2 next to start with; to be
   measured.
 - **Crossfade**: possible in the desktop player, not planned.
@@ -287,13 +396,14 @@ foreground.
 ## Consequences
 
 - `tape-playback` is replaced by `tape-player`; `tape-core::tracklist`
-  became `tape-tracklist`. rodio leaves the workspace; symphonia and cpal
+  became `tape-tracklist`. rodio and `tape-playback` left the workspace; symphonia and cpal
   come in.
 - The app's controllers send commands and read `Playback`'s state; they
-  no longer resolve tracks or poll the player. The play buttons are only
+  no longer resolve tracks or poll the player for track changes (the
+  position is read from it, to be shown). The play buttons are only
   offered on tracks whose file is here.
-- The Android code in `tape-mobile-bridge` (one track at a time over JNI)
-  is replaced by a window over JNI and a `MediaSessionService`, in
+- The former Android code in the mobile bridge (one track at a time over JNI)
+  is deleted. A window over JNI and a `MediaSessionService` replace it, in
   `crates/media/player/` (Kotlin in `android/`, its JNI side in
   `src/android.rs`).
 - Tests: `Playback` against the simulated player (a queue played to its

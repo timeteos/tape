@@ -110,10 +110,15 @@ impl Rig {
         self.settle().await;
     }
 
-    fn drain(&mut self) -> Vec<PlaybackEvent> {
+    fn track_events(&mut self) -> Vec<PlaybackEvent> {
         let mut all = Vec::new();
         while let Ok(event) = self.events.try_recv() {
-            all.push(event);
+            if !matches!(
+                event,
+                PlaybackEvent::Status(_) | PlaybackEvent::Interrupted(_)
+            ) {
+                all.push(event);
+            }
         }
         all
     }
@@ -147,7 +152,10 @@ async fn play_list_gives_the_player_a_window_and_plays() {
     assert_eq!(rig.last_window(), (ts(1..=3), 0));
     assert_eq!(rig.sim.state(), PlayerState::Playing);
     assert_eq!(rig.sim.current(), Some(t(1)));
-    assert!(rig.drain().contains(&PlaybackEvent::Started(t(1))));
+    assert!(rig.track_events().contains(&PlaybackEvent::Started {
+        track: t(1),
+        duration_ms: Some(1000)
+    }));
     let state = rig.playback.state().borrow().clone();
     assert_eq!(state.status, PlayerState::Playing);
     assert_eq!(state.current, Some(t(1)));
@@ -162,7 +170,7 @@ async fn play_list_gives_the_player_a_window_and_plays() {
 async fn time_passing_plays_the_list_to_its_end() {
     let mut rig = rig();
     rig.play_list(ts(1..=6), 0).await;
-    rig.drain();
+    rig.track_events();
 
     // Part of the way into track 2: the refill must not restart it.
     rig.advance(1200).await;
@@ -184,14 +192,17 @@ async fn time_passing_plays_the_list_to_its_end() {
     assert_eq!(rig.playback.state().borrow().status, PlayerState::Stopped);
     assert_eq!(rig.current().await, Some(t(6)));
     let started: Vec<_> = rig
-        .drain()
+        .track_events()
         .into_iter()
-        .filter(|event| matches!(event, PlaybackEvent::Started(_)))
+        .filter(|event| matches!(event, PlaybackEvent::Started { .. }))
         .collect();
     assert_eq!(
         started,
         (2..=6)
-            .map(|n| PlaybackEvent::Started(t(n)))
+            .map(|n| PlaybackEvent::Started {
+                track: t(n),
+                duration_ms: Some(1000)
+            })
             .collect::<Vec<_>>()
     );
 }
@@ -200,7 +211,7 @@ async fn time_passing_plays_the_list_to_its_end() {
 async fn next_pressed_quickly_and_previous() {
     let mut rig = rig();
     rig.play_list(ts(1..=10), 0).await;
-    rig.drain();
+    rig.track_events();
     for _ in 0..5 {
         rig.playback.command(Command::Next).await;
     }
@@ -212,11 +223,17 @@ async fn next_pressed_quickly_and_previous() {
     assert_eq!(rig.sim.current(), Some(t(6)));
     assert_eq!(rig.playback.state().borrow().current, Some(t(6)));
     let started: Vec<_> = rig
-        .drain()
+        .track_events()
         .into_iter()
-        .filter(|event| matches!(event, PlaybackEvent::Started(_)))
+        .filter(|event| matches!(event, PlaybackEvent::Started { .. }))
         .collect();
-    assert_eq!(started, vec![PlaybackEvent::Started(t(6))]);
+    assert_eq!(
+        started,
+        vec![PlaybackEvent::Started {
+            track: t(6),
+            duration_ms: Some(1000)
+        }]
+    );
 
     // Within 3 s: back to the previous track.
     rig.advance(1000).await; // now in track 7
@@ -292,7 +309,7 @@ async fn a_track_whose_file_is_gone_is_skipped() {
     rig.play_list(ts(1..=5), 0).await;
 
     assert_eq!(rig.last_window(), (vec![t(1), t(3), t(4)], 0));
-    assert!(rig.drain().contains(&PlaybackEvent::Missing(t(2))));
+    assert!(rig.track_events().contains(&PlaybackEvent::Missing(t(2))));
     let entries = rig
         .playback
         .tracklist(|l| tracks_of(l.entries(0..l.len())))
@@ -304,7 +321,7 @@ async fn a_track_whose_file_is_gone_is_skipped() {
     rig.play_list(ts(10..=13), 0).await;
     assert_eq!(rig.current().await, Some(t(11)));
     assert_eq!(rig.sim.current(), Some(t(11)));
-    assert!(rig.drain().contains(&PlaybackEvent::Missing(t(10))));
+    assert!(rig.track_events().contains(&PlaybackEvent::Missing(t(10))));
     for (window, _) in rig.sim.windows() {
         assert!(!window.contains(&t(2)) && !window.contains(&t(10)));
     }
@@ -312,10 +329,10 @@ async fn a_track_whose_file_is_gone_is_skipped() {
     // A file that vanishes after it was queued is found when it enters the
     // window.
     rig.play_list(ts(20..=25), 0).await;
-    rig.drain();
+    rig.track_events();
     rig.files.remove(23);
     rig.advance(1000).await;
-    assert!(rig.drain().contains(&PlaybackEvent::Missing(t(23))));
+    assert!(rig.track_events().contains(&PlaybackEvent::Missing(t(23))));
     assert_eq!(rig.last_window(), (vec![t(20), t(21), t(22), t(24)], 1));
 }
 
@@ -324,15 +341,18 @@ async fn a_broken_file_fails_and_the_next_plays() {
     let mut rig = rig();
     rig.files.add(2, "broken.mp3");
     rig.play_list(ts(1..=5), 0).await;
-    rig.drain();
+    rig.track_events();
 
     rig.advance(1000).await;
-    let events = rig.drain();
+    let events = rig.track_events();
     assert!(events.contains(&PlaybackEvent::Failed {
         track: t(2),
         reason: "simulated: broken file".to_string()
     }));
-    assert!(events.contains(&PlaybackEvent::Started(t(3))));
+    assert!(events.contains(&PlaybackEvent::Started {
+        track: t(3),
+        duration_ms: Some(1000)
+    }));
     assert_eq!(rig.sim.current(), Some(t(3)));
     assert_eq!(rig.current().await, Some(t(3)));
     assert_eq!(rig.last_window(), (ts(2..=5), 1));
@@ -367,15 +387,21 @@ async fn repeat_one_and_repeat_all() {
     rig.play_list(ts(1..=3), 0).await;
     rig.command(Command::SetRepeat(Repeat::One)).await;
     assert_eq!(rig.last_window(), (vec![t(1), t(1), t(1)], 0));
-    rig.drain();
+    rig.track_events();
 
     for _ in 0..4 {
         rig.advance(1000).await;
     }
     let again = rig
-        .drain()
+        .track_events()
         .into_iter()
-        .filter(|event| *event == PlaybackEvent::Started(t(1)))
+        .filter(|event| {
+            *event
+                == PlaybackEvent::Started {
+                    track: t(1),
+                    duration_ms: Some(1000),
+                }
+        })
         .count();
     assert_eq!(again, 4);
     assert_eq!(rig.current().await, Some(t(1)));
@@ -387,14 +413,17 @@ async fn repeat_one_and_repeat_all() {
     assert_eq!(rig.last_window(), (vec![t(1), t(2), t(2), t(2)], 1));
 
     rig.command(Command::SetRepeat(Repeat::All)).await;
-    rig.drain();
+    rig.track_events();
     for _ in 0..2 {
         rig.advance(1000).await;
     }
     // 2 -> 3 -> back to the start of the list.
     assert_eq!(rig.current().await, Some(t(1)));
     assert_eq!(rig.sim.state(), PlayerState::Playing);
-    assert!(rig.drain().contains(&PlaybackEvent::Started(t(1))));
+    assert!(rig.track_events().contains(&PlaybackEvent::Started {
+        track: t(1),
+        duration_ms: Some(1000)
+    }));
 }
 
 #[tokio::test]
@@ -402,7 +431,7 @@ async fn edits_ahead_do_not_interrupt_the_current_track() {
     let mut rig = rig();
     rig.play_list(ts(1..=10), 0).await;
     rig.advance(500).await;
-    rig.drain();
+    rig.track_events();
 
     rig.command(Command::Swap(1, 2)).await;
     assert_eq!(rig.last_window(), (vec![t(1), t(3), t(2)], 0));
@@ -423,7 +452,7 @@ async fn edits_ahead_do_not_interrupt_the_current_track() {
     assert_eq!(rig.sim.current(), Some(t(1)));
     assert_eq!(rig.sim.position_ms(), 500);
     assert_eq!(rig.sim.state(), PlayerState::Playing);
-    assert!(rig.drain().is_empty());
+    assert!(rig.track_events().is_empty());
 }
 
 #[tokio::test]
@@ -505,7 +534,7 @@ async fn a_started_event_of_a_stopped_window_does_not_stay_expected() {
     rig.settle().await;
     rig.command(Command::Play).await;
     assert_eq!(rig.current().await, Some(t(2)));
-    rig.drain();
+    rig.track_events();
 
     // 2 -> 2 -> 3 -> 1 -> 2, all by itself: the tracklist follows.
     for _ in 0..4 {
@@ -513,9 +542,15 @@ async fn a_started_event_of_a_stopped_window_does_not_stay_expected() {
     }
     assert_eq!(rig.sim.current(), Some(t(2)));
     assert_eq!(rig.current().await, Some(t(2)));
-    let started = rig.drain();
-    assert!(started.contains(&PlaybackEvent::Started(t(1))));
-    assert!(started.contains(&PlaybackEvent::Started(t(2))));
+    let started = rig.track_events();
+    assert!(started.contains(&PlaybackEvent::Started {
+        track: t(1),
+        duration_ms: Some(1000)
+    }));
+    assert!(started.contains(&PlaybackEvent::Started {
+        track: t(2),
+        duration_ms: Some(1000)
+    }));
 }
 
 #[tokio::test]
@@ -555,7 +590,7 @@ async fn started(n: u32) -> Rig {
 #[tokio::test]
 async fn a_slow_refill_does_not_rewind_the_player() {
     let mut rig = started(8).await;
-    rig.drain();
+    rig.track_events();
 
     // Track 2 starts; the refill waits for the files...
     rig.files.gate.send_replace(false);
@@ -573,10 +608,19 @@ async fn a_slow_refill_does_not_rewind_the_player() {
     assert_eq!(rig.last_window(), (ts(2..=5), 1));
     rig.advance(300).await;
     assert_eq!(rig.sim.position_ms(), 300);
-    let events = rig.drain();
+    let events = rig.track_events();
     assert_eq!(
         events,
-        vec![PlaybackEvent::Started(t(2)), PlaybackEvent::Started(t(3))]
+        vec![
+            PlaybackEvent::Started {
+                track: t(2),
+                duration_ms: Some(1000)
+            },
+            PlaybackEvent::Started {
+                track: t(3),
+                duration_ms: Some(1000)
+            }
+        ]
     );
 }
 
@@ -605,7 +649,7 @@ async fn an_edit_racing_with_the_player_loses() {
 async fn a_track_twice_in_a_list_plays_twice() {
     let mut rig = rig();
     rig.play_list(vec![t(1), t(1), t(2)], 0).await;
-    rig.drain();
+    rig.track_events();
     rig.advance(1000).await;
     assert_eq!(rig.current().await, Some(t(1)));
     assert_eq!(rig.playback.tracklist(|l| l.head()).await, Some(1));
@@ -613,10 +657,19 @@ async fn a_track_twice_in_a_list_plays_twice() {
     assert_eq!(rig.current().await, Some(t(2)));
     rig.advance(1000).await;
     assert_eq!(rig.playback.state().borrow().status, PlayerState::Stopped);
-    let started = rig.drain();
+    let started = rig.track_events();
     assert_eq!(
         started,
-        vec![PlaybackEvent::Started(t(1)), PlaybackEvent::Started(t(2))]
+        vec![
+            PlaybackEvent::Started {
+                track: t(1),
+                duration_ms: Some(1000)
+            },
+            PlaybackEvent::Started {
+                track: t(2),
+                duration_ms: Some(1000)
+            }
+        ]
     );
 
     // The playing track queued to play next: it plays again after itself.
@@ -635,10 +688,10 @@ async fn consecutive_failures_do_not_use_up_the_window() {
     rig.files.add(2, "broken2.mp3");
     rig.files.add(3, "broken3.mp3");
     rig.play_list(ts(1..=5), 0).await;
-    rig.drain();
+    rig.track_events();
     rig.advance(1000).await;
 
-    let events = rig.drain();
+    let events = rig.track_events();
     let failed: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
@@ -650,7 +703,10 @@ async fn consecutive_failures_do_not_use_up_the_window() {
     assert_eq!(rig.current().await, Some(t(4)));
     assert_eq!(rig.sim.current(), Some(t(4)));
     assert_eq!(rig.sim.state(), PlayerState::Playing);
-    assert!(events.contains(&PlaybackEvent::Started(t(4))));
+    assert!(events.contains(&PlaybackEvent::Started {
+        track: t(4),
+        duration_ms: Some(1000)
+    }));
 }
 
 #[tokio::test]
@@ -672,14 +728,23 @@ async fn a_list_of_broken_files_stops() {
 async fn repeat_one_plays_the_same_track_again() {
     let mut rig = started(3).await;
     rig.command(Command::SetRepeat(Repeat::One)).await;
-    rig.drain();
+    rig.track_events();
     let head = rig.playback.tracklist(|l| l.head()).await;
     for _ in 0..3 {
         rig.advance(1000).await;
     }
     assert_eq!(rig.playback.tracklist(|l| l.head()).await, head);
     assert_eq!(rig.current().await, Some(t(1)));
-    assert_eq!(rig.drain(), vec![PlaybackEvent::Started(t(1)); 3]);
+    assert_eq!(
+        rig.track_events(),
+        vec![
+            PlaybackEvent::Started {
+                track: t(1),
+                duration_ms: Some(1000)
+            };
+            3
+        ]
+    );
     rig.command(Command::Next).await;
     assert_eq!(rig.current().await, Some(t(2)));
 }
@@ -701,7 +766,7 @@ async fn commands_are_followed_in_order_not_overwritten_by_late_news() {
 #[tokio::test]
 async fn next_then_previous_before_the_player_is_heard_does_not_confuse_the_tracklist() {
     let mut rig = started(6).await;
-    rig.drain();
+    rig.track_events();
 
     // Both moves are made before the task sees the player's news.
     rig.playback.command(Command::Next).await;
@@ -709,13 +774,25 @@ async fn next_then_previous_before_the_player_is_heard_does_not_confuse_the_trac
     rig.settle().await;
     assert_eq!(rig.current().await, Some(t(1)));
     assert_eq!(rig.sim.current(), Some(t(1)));
-    assert_eq!(rig.drain(), vec![PlaybackEvent::Started(t(1))]);
+    assert_eq!(
+        rig.track_events(),
+        vec![PlaybackEvent::Started {
+            track: t(1),
+            duration_ms: Some(1000)
+        }]
+    );
 
     // The player reaches track 2 by itself: the tracklist follows.
     rig.advance(1000).await;
     assert_eq!(rig.sim.current(), Some(t(2)));
     assert_eq!(rig.current().await, Some(t(2)));
-    assert_eq!(rig.drain(), vec![PlaybackEvent::Started(t(2))]);
+    assert_eq!(
+        rig.track_events(),
+        vec![PlaybackEvent::Started {
+            track: t(2),
+            duration_ms: Some(1000)
+        }]
+    );
     rig.advance(1000).await;
     assert_eq!(rig.current().await, Some(t(3)));
 }
@@ -780,7 +857,7 @@ async fn repeat_one_with_a_broken_file_fails_once_and_stops() {
     rig.settle().await;
     let windows = rig.sim.windows().len();
     let failed = rig
-        .drain()
+        .track_events()
         .into_iter()
         .filter(|event| matches!(event, PlaybackEvent::Failed { .. }))
         .count();
@@ -834,14 +911,20 @@ async fn a_pause_before_the_end_is_noticed_does_not_lose_it() {
 async fn repeating_one_track_does_not_grow_what_is_remembered() {
     let mut rig = started(3).await;
     rig.command(Command::SetRepeat(Repeat::One)).await;
-    rig.drain();
+    rig.track_events();
     for _ in 0..50 {
         rig.advance(1000).await;
     }
     let started = rig
-        .drain()
+        .track_events()
         .into_iter()
-        .filter(|event| *event == PlaybackEvent::Started(t(1)))
+        .filter(|event| {
+            *event
+                == PlaybackEvent::Started {
+                    track: t(1),
+                    duration_ms: Some(1000),
+                }
+        })
         .count();
     assert_eq!(started, 50);
     assert_eq!(rig.current().await, Some(t(1)));
@@ -1075,4 +1158,166 @@ async fn commands_reach_a_queueing_player_in_order() {
     rig.settle().await;
     assert_eq!(rig.sim.current(), Some(t(2)));
     assert_eq!(rig.sim.position_ms(), 700);
+}
+
+/// A restart of the playing track is a new play for the app: `Started`
+/// again, whichever way it was asked for.
+#[tokio::test]
+async fn starting_the_playing_track_over_says_started_again() {
+    let mut rig = rig();
+    rig.files
+        .items
+        .lock()
+        .unwrap()
+        .get_mut(&t(2))
+        .unwrap()
+        .duration_ms = Some(10_000);
+    rig.play_list(ts(1..=4), 1).await;
+    assert_eq!(
+        rig.track_events(),
+        vec![PlaybackEvent::Started {
+            track: t(2),
+            duration_ms: Some(10_000)
+        }]
+    );
+
+    // "Previous" after more than 3 s.
+    rig.advance(3500).await;
+    rig.command(Command::Previous).await;
+    assert_eq!(
+        rig.track_events(),
+        vec![PlaybackEvent::Started {
+            track: t(2),
+            duration_ms: Some(10_000)
+        }]
+    );
+
+    // A jump to the head (a click on the entry playing).
+    let head = rig.playback.tracklist(|l| l.head().unwrap()).await;
+    rig.command(Command::Jump(head)).await;
+    assert_eq!(
+        rig.track_events(),
+        vec![PlaybackEvent::Started {
+            track: t(2),
+            duration_ms: Some(10_000)
+        }]
+    );
+
+    // A seek stays within the play.
+    rig.command(Command::Seek(5000)).await;
+    assert!(rig.track_events().is_empty());
+}
+
+#[tokio::test]
+async fn previous_at_the_start_of_the_tape_says_started_again() {
+    let mut rig = rig();
+    rig.play_list(ts(1..=4), 0).await;
+    rig.track_events();
+    rig.advance(100).await;
+    rig.command(Command::Previous).await;
+    assert_eq!(
+        rig.track_events(),
+        vec![PlaybackEvent::Started {
+            track: t(1),
+            duration_ms: Some(1000)
+        }]
+    );
+}
+
+#[tokio::test]
+async fn interruptions_keep_intent_and_pause_during_one_prevents_resume() {
+    let rig = rig();
+    rig.play_list(ts(1..=3), 0).await;
+    rig.advance(100).await;
+    rig.sim.set_interrupted(true);
+    rig.settle().await;
+    assert!(rig.playback.state().borrow().interrupted);
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Playing);
+    rig.advance(5000).await;
+    assert_eq!(rig.current().await, Some(t(1)));
+    rig.sim.set_interrupted(false);
+    rig.settle().await;
+    assert!(!rig.playback.state().borrow().interrupted);
+    rig.advance(900).await;
+    assert_eq!(rig.current().await, Some(t(2)));
+    rig.sim.set_interrupted(true);
+    rig.settle().await;
+    rig.command(Command::Pause).await;
+    rig.sim.set_interrupted(false);
+    rig.settle().await;
+    rig.advance(5000).await;
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Paused);
+    assert_eq!(rig.current().await, Some(t(2)));
+}
+
+#[tokio::test]
+async fn accounting_stream_orders_intent_starts_interruptions_and_stop() {
+    let mut rig = rig();
+    rig.files
+        .items
+        .lock()
+        .unwrap()
+        .get_mut(&t(1))
+        .unwrap()
+        .duration_ms = Some(1234);
+    rig.play_list(ts(1..=2), 0).await;
+    let mut events = Vec::new();
+    while let Ok(event) = rig.events.try_recv() {
+        events.push(event);
+    }
+    assert_eq!(
+        events,
+        vec![
+            PlaybackEvent::Status(PlayerState::Playing),
+            PlaybackEvent::Started {
+                track: t(1),
+                duration_ms: Some(1234)
+            }
+        ]
+    );
+    rig.command(Command::Pause).await;
+    rig.command(Command::Play).await;
+    rig.sim.set_interrupted(true);
+    rig.settle().await;
+    rig.sim.set_interrupted(false);
+    rig.settle().await;
+    rig.sim.set_interrupted(true);
+    rig.settle().await;
+    rig.command(Command::Stop).await;
+    while let Ok(event) = rig.events.try_recv() {
+        events.push(event);
+    }
+    assert_eq!(
+        &events[2..],
+        &[
+            PlaybackEvent::Status(PlayerState::Paused),
+            PlaybackEvent::Status(PlayerState::Playing),
+            PlaybackEvent::Interrupted(true),
+            PlaybackEvent::Interrupted(false),
+            PlaybackEvent::Interrupted(true),
+            PlaybackEvent::Status(PlayerState::Stopped),
+            PlaybackEvent::Interrupted(false),
+        ]
+    );
+    assert!(!rig.playback.state().borrow().interrupted);
+    rig.command(Command::Play).await;
+    assert!(!rig.playback.state().borrow().interrupted);
+    rig.advance(1234).await;
+    assert_eq!(rig.current().await, Some(t(2)));
+}
+
+#[tokio::test]
+async fn closing_a_session_rejects_commands_from_clones_and_system_controls() {
+    let rig = rig();
+    rig.play_list(ts(1..=3), 0).await;
+    let clone = rig.playback.clone();
+    rig.playback.close().await;
+    clone.command(Command::Play).await;
+    rig.sim.press(Command::Play);
+    rig.sim.set_interrupted(true);
+    rig.settle().await;
+    assert!(clone.is_dead().await);
+    assert_eq!(clone.state().borrow().status, PlayerState::Stopped);
+    assert!(!clone.state().borrow().interrupted);
+    assert_eq!(rig.sim.state(), PlayerState::Stopped);
 }

@@ -285,6 +285,20 @@ fn import(
     .unwrap()
 }
 
+/// What `Playback` reads the library of `app` through.
+fn library_tracks(app: &TapeApp) -> crate::playback_source::LibraryTracks {
+    let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
+        panic!("expected the app");
+    };
+    crate::playback_source::LibraryTracks {
+        library: state.library.clone(),
+    }
+}
+
+fn track_id(id: &tape_core::TrackId) -> tape_core::ops::TrackId {
+    tape_core::ops::TrackId::try_from(id).unwrap()
+}
+
 fn track_rows(catalog: &crate::CatalogViewModel) -> Vec<crate::TrackRowViewModel> {
     match catalog {
         crate::CatalogViewModel::Tracks(view) => view.rows.clone(),
@@ -313,21 +327,12 @@ fn a_file_that_disappears_is_missing_until_it_comes_back_unchanged() {
         panic!("an imported track is local: {:?}", row.availability);
     };
     let bytes = std::fs::read(&path).unwrap();
-    let source = {
-        let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
-            panic!("expected the app");
-        };
-        crate::playback_source::LibraryPlayback {
-            catalog: state.library.catalog.clone(),
-            files: state.library.files.clone(),
-        }
-    };
+    let source = library_tracks(&app);
     let playable = || {
-        use tape_playback::PlaybackCatalog;
         app.inner
             .runtime
-            .block_on(source.resolve_track_for_playback(&row.id))
-            .is_ok()
+            .block_on(source.item(track_id(&row.id)))
+            .is_some()
     };
     let shown = |expected: fn(&crate::TrackAvailability) -> bool| {
         view.commands
@@ -797,22 +802,12 @@ fn a_joined_device_downloads_the_library_on_demand() {
         assert!(started.elapsed() < Duration::from_secs(40), "no sync");
         std::thread::sleep(Duration::from_millis(100));
     }
-    let source = {
-        let (_, crate::tape::TapeState::App(state)) = phone.current_session_state() else {
-            panic!("expected the app");
-        };
-        crate::playback_source::LibraryPlayback {
-            catalog: state.library.catalog.clone(),
-            files: state.library.files.clone(),
-        }
-    };
+    let source = library_tracks(&phone);
     let playable = |track: &tape_catalog::Track| {
-        use tape_playback::PlaybackCatalog;
         phone
             .inner
             .runtime
-            .block_on(source.resolve_track_for_playback(&track.id))
-            .ok()
+            .block_on(source.item(track_id(&track.id)))
     };
     assert!(tracks().iter().all(|track| playable(track).is_none()));
 
@@ -828,11 +823,10 @@ fn a_joined_device_downloads_the_library_on_demand() {
 
     // Every track plays from a file identical to the laptop's.
     for track in tracks() {
-        let Some(resolved) = playable(&track) else {
+        let Some(item) = playable(&track) else {
             panic!("{} was not downloaded", track.title);
         };
-        let tape_playback::ResolvedPlaybackSource::LocalPath(path) = resolved.source;
-        let bytes = std::fs::read(&path).unwrap();
+        let bytes = std::fs::read(&item.path).unwrap();
         assert_eq!(
             tape_core::ops::BlobId(*blake3::hash(&bytes).as_bytes()),
             tape_core::ops::BlobId::try_from(&track.blob_id).unwrap()
@@ -852,7 +846,7 @@ fn a_joined_device_downloads_the_library_on_demand() {
     // and asking for the library again does not download it: the user is
     // told, nothing is done by itself.
     let lost = tracks().remove(0);
-    let tape_playback::ResolvedPlaybackSource::LocalPath(path) = playable(&lost).unwrap().source;
+    let path = playable(&lost).unwrap().path;
     std::fs::remove_file(&path).unwrap();
     phone_view
         .commands
@@ -1065,4 +1059,404 @@ fn files_left_being_written_are_settled_at_start_without_network() {
         assert!(!corrupt.path.exists(), "the file cut short was kept");
         assert_eq!(files.get(ghost.blob).await.unwrap(), None);
     });
+}
+
+// Playing, against the simulated player (ADR 0007).
+
+/// Makes simulated players and keeps their handles, in the order made.
+#[derive(Default)]
+struct SimPlayers {
+    handles: std::sync::Mutex<Vec<tape_player::SimHandle>>,
+}
+
+impl crate::PlayerFactory for SimPlayers {
+    fn create(
+        &self,
+    ) -> Result<
+        (
+            Box<dyn tape_player::Player>,
+            tokio::sync::mpsc::UnboundedReceiver<tape_player::PlayerEvent>,
+        ),
+        crate::AppError,
+    > {
+        let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let (player, handle) = tape_player::SimPlayer::new(events);
+        self.handles.lock().unwrap().push(handle);
+        Ok((Box::new(player), receiver))
+    }
+}
+
+impl SimPlayers {
+    fn made(&self) -> usize {
+        self.handles.lock().unwrap().len()
+    }
+
+    fn handle(&self, index: usize) -> tape_player::SimHandle {
+        self.handles.lock().unwrap()[index].clone()
+    }
+}
+
+/// Waits (a few seconds at most) for `condition`.
+fn until(what: &str, mut condition: impl FnMut() -> bool) {
+    let started = std::time::Instant::now();
+    while !condition() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// An app with the library of the three files, played by simulated players.
+fn app_with_players(dir: &Path) -> (TapeApp, AppCommandView, Arc<SimPlayers>) {
+    let players = Arc::new(SimPlayers::default());
+    let app = TapeApp::open_with_services(
+        TapeAppConfig::new("test-device", dir.join("tape.db")),
+        TapeAppServices {
+            player: players.clone(),
+            ..storage_services(dir, Some(Arc::default()))
+        },
+    )
+    .unwrap();
+    let view = app_with_library(&app);
+    let music = music(dir, &["sine.flac", "sine.mp3", "sine.wav"]);
+    import(&view, &music, |import| import.imported == 3);
+    view.commands
+        .dispatch(crate::AppCommand::RefreshLibrary)
+        .unwrap();
+    wait_for(view.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog).len() == 3
+    });
+    (app, view, players)
+}
+
+fn rows(view: &AppCommandView) -> Vec<crate::TrackRowViewModel> {
+    track_rows(&view.views.catalog.updates.borrow())
+}
+
+fn play(view: &AppCommandView, row: &crate::TrackRowViewModel) {
+    view.commands
+        .dispatch(crate::AppCommand::PlayTrack(row.id.clone()))
+        .unwrap();
+}
+
+fn last_error(view: &AppCommandView) -> Option<String> {
+    view.views.status.updates.borrow().last_error.clone()
+}
+
+#[test]
+fn a_list_is_played_with_the_tracks_that_are_here_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, view, players) = app_with_players(dir.path());
+    let all = rows(&view);
+
+    // One file disappears behind the app's back.
+    let crate::TrackAvailability::Local(path) = all[1].availability.clone() else {
+        panic!("an imported track is local");
+    };
+    std::fs::remove_file(path).unwrap();
+    view.commands
+        .dispatch(crate::AppCommand::RefreshLibrary)
+        .unwrap();
+    wait_for(view.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog)[1].availability == crate::TrackAvailability::Missing
+    });
+
+    play(&view, &all[0]);
+    until("the player to be given a window", || {
+        players.made() == 1 && !players.handle(0).windows().is_empty()
+    });
+    let given: Vec<_> = players
+        .handle(0)
+        .items_given()
+        .into_iter()
+        .map(|item| tape_core::TrackId::from(item.track))
+        .collect();
+    assert!(given.contains(&all[0].id));
+    assert!(given.contains(&all[2].id));
+    assert!(!given.contains(&all[1].id));
+    // The tracklist holds the two that are here.
+    let tracklist = wait_for(view.views.tracklist.updates.clone(), |tracklist| {
+        tracklist.total_count > 0
+    });
+    assert_eq!(tracklist.total_count, 2);
+}
+
+#[test]
+fn a_track_that_is_not_here_is_neither_played_nor_queued() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, view, players) = app_with_players(dir.path());
+    let all = rows(&view);
+    let crate::TrackAvailability::Local(path) = all[1].availability.clone() else {
+        panic!("an imported track is local");
+    };
+    std::fs::remove_file(path).unwrap();
+    view.commands
+        .dispatch(crate::AppCommand::RefreshLibrary)
+        .unwrap();
+    wait_for(view.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog)[1].availability == crate::TrackAvailability::Missing
+    });
+
+    let gone = all[1].id.clone();
+    view.commands
+        .dispatch(crate::AppCommand::PlayTrack(gone.clone()))
+        .unwrap();
+    until("the refusal", || {
+        last_error(&view).is_some_and(|error| error.contains("not on this device"))
+    });
+    // The other ways to play or queue it are refused the same way.
+    for command in [
+        crate::AppCommand::PlayTrackShuffled(gone.clone()),
+        crate::AppCommand::PlayNext(gone.clone()),
+        crate::AppCommand::AddToQueue(gone),
+    ] {
+        view.commands.dispatch(command).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    // No player was even made.
+    assert_eq!(players.made(), 0);
+}
+
+#[test]
+fn a_listen_is_recorded_when_a_track_has_been_heard() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, view, players) = app_with_players(dir.path());
+    let catalog = open_catalog(&app);
+    let all = rows(&view);
+
+    play(&view, &all[0]);
+    until("the player", || players.made() == 1);
+    let id = all[0].id.clone();
+    let listens = || {
+        app.inner
+            .runtime
+            .block_on(catalog.track(&id))
+            .unwrap()
+            .unwrap()
+            .listen_count
+    };
+    // Starting is not a listen, and nothing is written while playing.
+    until("the player to play", || {
+        players.handle(0).state() == tape_player::PlayerState::Playing
+    });
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(listens(), 0);
+
+    // The fixture lasts one second: half of it was heard. Pausing writes.
+    view.commands
+        .dispatch(crate::AppCommand::TogglePlayback)
+        .unwrap();
+    until("the listen", || listens() == 1);
+
+    // Playing on and stopping does not count it twice.
+    view.commands
+        .dispatch(crate::AppCommand::ClearTracklist)
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(listens(), 1);
+}
+
+#[test]
+fn next_previous_and_seek_go_through() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, view, players) = app_with_players(dir.path());
+    let all = rows(&view);
+    let op = |row: &crate::TrackRowViewModel| tape_core::ops::TrackId::try_from(&row.id).unwrap();
+
+    play(&view, &all[0]);
+    until("the player", || players.made() == 1);
+    let sim = players.handle(0);
+    until("the first track", || sim.current() == Some(op(&all[0])));
+
+    view.commands.dispatch(crate::AppCommand::Skip).unwrap();
+    until("the next track", || sim.current() == Some(op(&all[1])));
+
+    view.commands
+        .dispatch(crate::AppCommand::Seek(300))
+        .unwrap();
+    until("the seek", || sim.position_ms() == 300);
+
+    view.commands.dispatch(crate::AppCommand::Previous).unwrap();
+    until("the previous track", || sim.current() == Some(op(&all[0])));
+
+    // The tracklist: a click on the second entry plays it.
+    view.commands
+        .dispatch(crate::AppCommand::ActivateTracklistEntry(1))
+        .unwrap();
+    until("the entry", || sim.current() == Some(op(&all[1])));
+}
+
+#[test]
+fn a_dead_player_is_replaced_on_the_next_play() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, view, players) = app_with_players(dir.path());
+    let all = rows(&view);
+    let op = |row: &crate::TrackRowViewModel| tape_core::ops::TrackId::try_from(&row.id).unwrap();
+
+    play(&view, &all[0]);
+    until("the player", || players.made() == 1);
+    until("the first track", || {
+        players.handle(0).current() == Some(op(&all[0]))
+    });
+
+    players.handle(0).close_events();
+    let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
+        panic!("expected the app");
+    };
+    until("the player to be found dead", || {
+        app.inner
+            .runtime
+            .block_on(async { state.audio.command_guard().await.unwrap().live().await })
+            .is_none()
+    });
+    // The view shows nothing playing.
+    wait_for(view.views.player.updates.clone(), |player| {
+        player
+            .as_ref()
+            .is_none_or(|player| player.state == crate::PlaybackState::Stopped)
+    });
+
+    play(&view, &all[2]);
+    until("a new player", || players.made() == 2);
+    until("the track to play", || {
+        players.handle(1).current() == Some(op(&all[2]))
+    });
+}
+
+#[test]
+fn closing_a_library_flushes_the_current_listen_before_aborting_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, view, players) = app_with_players(dir.path());
+    let catalog = open_catalog(&app);
+    let all = rows(&view);
+    play(&view, &all[0]);
+    until("playing", || {
+        players.made() == 1 && players.handle(0).state() == tape_player::PlayerState::Playing
+    });
+    std::thread::sleep(Duration::from_millis(700));
+    app.enter_setup();
+    let track = app
+        .inner
+        .runtime
+        .block_on(catalog.track(&all[0].id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(track.listen_count, 1);
+    assert_eq!(players.handle(0).state(), tape_player::PlayerState::Stopped);
+}
+
+#[test]
+fn normal_quit_flushes_the_current_listen_while_the_catalog_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, view, players) = app_with_players(dir.path());
+    let catalog = open_catalog(&app);
+    let all = rows(&view);
+    play(&view, &all[0]);
+    until("playing", || {
+        players.made() == 1 && players.handle(0).state() == tape_player::PlayerState::Playing
+    });
+    std::thread::sleep(Duration::from_millis(700));
+    app.shutdown();
+    let track = app
+        .inner
+        .runtime
+        .block_on(catalog.track(&all[0].id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(track.listen_count, 1);
+    app.shutdown();
+    drop(app);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    assert_eq!(
+        runtime
+            .block_on(catalog.track(&all[0].id))
+            .unwrap()
+            .unwrap()
+            .listen_count,
+        1
+    );
+}
+
+#[test]
+fn quit_during_a_library_transition_waits_for_the_old_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, view, players) = app_with_players(dir.path());
+    let catalog = open_catalog(&app);
+    let all = rows(&view);
+    play(&view, &all[0]);
+    until("playing", || {
+        players.made() == 1 && players.handle(0).state() == tape_player::PlayerState::Playing
+    });
+    std::thread::sleep(Duration::from_millis(700));
+    let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
+        panic!("expected the app");
+    };
+    // A command in flight holds the old library's drain back.
+    let (held, hold) = std::sync::mpsc::channel::<()>();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let command_state = state.clone();
+    app.inner.runtime.spawn(async move {
+        let _guard = command_state.audio.command_guard().await.unwrap();
+        held.send(()).unwrap();
+        let _ = released.await;
+    });
+    hold.recv().unwrap();
+
+    let transition_app = app.clone();
+    let transition = std::thread::spawn(move || transition_app.enter_setup());
+    until("the setup state", || {
+        matches!(
+            app.current_session_state().1,
+            crate::tape::TapeState::Setup(_)
+        )
+    });
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = release.send(());
+    });
+    let before = std::time::Instant::now();
+    app.shutdown();
+    assert!(before.elapsed() >= Duration::from_millis(250));
+    releaser.join().unwrap();
+    transition.join().unwrap();
+    let track = app
+        .inner
+        .runtime
+        .block_on(catalog.track(&all[0].id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(track.listen_count, 1);
+
+    // Once quitting, no session is installed any more.
+    let (session, _) = app.current_session_state();
+    app.enter_setup();
+    assert_eq!(app.current_session_state().0, session);
+}
+
+#[test]
+fn dropping_the_app_flushes_before_shutting_down_its_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, view, players) = app_with_players(dir.path());
+    let catalog = open_catalog(&app);
+    let all = rows(&view);
+    play(&view, &all[0]);
+    until("playing", || {
+        players.made() == 1 && players.handle(0).state() == tape_player::PlayerState::Playing
+    });
+    std::thread::sleep(Duration::from_millis(700));
+    drop(app);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let track = runtime
+        .block_on(catalog.track(&all[0].id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(track.listen_count, 1);
 }

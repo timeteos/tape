@@ -10,10 +10,13 @@ tracklist and a player per platform. Two parts, as for the downloads.
   list. When the player reports a track started by itself, `Playback`
   moves the tracklist there and sets the window again, one item further.
   It publishes a `PlaybackState` on a `watch` channel and the listens and
-  problems (`Started`, `Missing`, `Failed`) on a `broadcast` channel.
+  problems on one ordered `broadcast` channel: `Started { track, duration_ms }`,
+  `Status(PlayerState)`, `Interrupted(bool)`, `Missing` and `Failed`. Status and
+  interruption events are emitted on each change; the watch is only for UI
+  snapshots. Start durations come from the window's Item, including restarts.
 - **`Player`**, a trait: plays the window, goes from one item to the next
   by itself, reports through `PlayerEvent`s on a channel given when it is
-  made. One implementation per platform (later steps).
+  made. Desktop and Android are implemented; iOS is pending.
 
 The app gives `Playback` the files through the `Tracks` trait. A track
 with no file on the device is forgotten from the tracklist and reported:
@@ -113,3 +116,77 @@ To hear a short window on the default
 output, run `cargo test -p tape-player --features desktop --test desktop
 real_output -- --ignored`. Device buffering adds latency beyond the ring;
 Started means consumed by the callback, before the hardware plays it.
+
+## Android player
+
+`android/` is an Expo module beside this crate. It owns Media3 1.11.1 ExoPlayer,
+`TapePlaybackService` and the session controls. `src/android.rs` implements
+`Player` through JNI; the mobile entry point (`apps/mobile/native`) links its exports into the single
+`libtape_mobile.so` and installs the Kotlin host before opening the app.
+Only file data sources are allowed.
+
+Commands post to the application looper and return. Window acknowledgements
+precede their events. The pure `WindowEdits` diff keeps retained occurrences
+in ExoPlayer, preserving the current position across refills. Media ids are
+occurrence ids. System controls send Rust commands rather than modifying
+ExoPlayer directly. Position reads extrapolate a volatile immutable snapshot,
+updated on the main looper every 100 ms and on player changes.
+
+The process owns the engine;
+service destruction only detaches the session. A later user Play from the
+foreground starts the service again and hosts the same session. Background
+starts and resumption after process death are not handled (the tracklist is
+not persisted). Only an exception or explicit Rust release closes the channel.
+
+Window edits suppress item events until the final selection is installed.
+They never change `playWhenReady` or call pause/play. A replacement inserts
+its target if needed and seeks to it before removing the old current item,
+so Media3 retains transient focus suppression throughout the edit. Only an
+explicit Play may request focus; window updates cannot resume an interruption.
+Paused preparation failures wait for Play before reporting Failed and moving
+on; replacing that occurrence drops the failure. Session controls use
+`ForwardingSimpleBasePlayer` with one command list: Next/Previous always
+available, current-item seeks only, no prepare, playlist edits or repeat/shuffle.
+Negative/unset seek positions become zero before JNI. Named protocol constants
+in `src/android.rs` and `TapePlayerHost.kt` document their mapping.
+
+`PlayerEvent::Interrupted(bool)` publishes temporary system silence through
+`PlaybackState.interrupted` while preserving the user's status. Transient focus
+loss resumes automatically unless the user paused meanwhile. Permanent focus
+loss and becoming noisy send Pause commands. The simulator's `set_interrupted`
+exercises the same contract. Stop clears interruption state in Playback,
+Android and the simulator. The app uses the ordered event stream for heard
+time, stamping events immediately without awaiting catalog work. A separate
+writer consumes an mpsc queue, so blocked writes cannot lose interruption
+edges or delay starts. If events are lost, the app ends the old play at the
+last read event and ignores everything until Started. At that Started it
+recovers intent and interruption from the watch snapshot; normal starts use
+the last Status event. Normal close/quit flushes the play and drains writes
+before task cancellation, with a logged two-second timeout for a stuck writer.
+An abrupt process kill still loses unwritten time.
+
+From `apps/mobile/android`, with the Android SDK and JDK 21 configured:
+
+```sh
+./gradlew :tape-player:testDebugUnitTest :tape-player:connectedDebugAndroidTest -PreactNativeArchitectures=arm64-v8a
+```
+
+JVM tests cover incremental edits and position snapshots. Instrumentation
+uses generated local WAVs and a broken file to check acknowledgements,
+natural transitions, refills preserving position, rejected stale refills,
+failure recovery and final failure, explicit moves and generations, system
+commands and their availability, paused failures, stop and release. Tests also
+replace the last item while playing/paused, exercise real transient audio
+focus loss and return (including Pause, Stop, refills and replacements during
+the interruption), and destroy
+and restart the service while keeping its engine and channel alive. Host Rust
+tests cover the exact window encoding, including full-width occurrence ids
+and escaped paths. The instrumentation uses the same Kotlin engine as the
+service, without requiring React Native or a catalog.
+
+`Playback::close()` ends a session permanently, including through retained
+clones and system controls. The app serializes shutdown against complete
+playback commands, then shares one drain-then-abort completion among all close
+callers. A normal user Stop remains resumable. The writer's two-second timeout
+starts after in-flight commands complete; cancellation of a writer is logged
+as failure rather than treated as a successful drain.

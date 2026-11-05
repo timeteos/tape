@@ -1,6 +1,6 @@
 pub(crate) mod catalog;
 mod devices;
-mod playback;
+pub(crate) mod playback;
 mod search;
 pub(crate) mod tags;
 mod tracklist;
@@ -18,6 +18,11 @@ pub(crate) async fn handle(state: AppState, command: AppCommand) -> Result<(), A
         AppCommand::CancelImports => crate::imports::cancel(&state),
 
         AppCommand::PlayTrack(track_id) => playback::play_track(&state, track_id).await,
+        AppCommand::PlayTrackShuffled(track_id) => {
+            playback::play_track_shuffled(&state, track_id).await
+        }
+        AppCommand::PlayNext(track_id) => playback::play_next(&state, track_id).await,
+        AppCommand::AddToQueue(track_id) => playback::add_to_queue(&state, track_id).await,
         AppCommand::TogglePlayback => playback::toggle(&state).await,
         AppCommand::Seek(position) => playback::seek(&state, position).await,
         AppCommand::Previous => playback::previous(&state).await,

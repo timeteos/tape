@@ -34,7 +34,16 @@ pub enum AppCommand {
     CancelImports,
 
     // music control
+    /// Play the track, and after it the rest of the view it is in (the
+    /// tracks that are on this device). A track not on this device is
+    /// refused.
     PlayTrack(TrackId),
+    /// The same, the view shuffled, the track first.
+    PlayTrackShuffled(TrackId),
+    /// Play the track right after the current one.
+    PlayNext(TrackId),
+    /// Play the track after those already queued.
+    AddToQueue(TrackId),
     TogglePlayback,
     Seek(u64),
     Previous,

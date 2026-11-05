@@ -41,6 +41,8 @@ pub struct Occurrence {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PlaybackState {
     pub status: PlayerState,
+    /// Temporarily silenced by the system, independently of user intent.
+    pub interrupted: bool,
     pub current: Option<TrackId>,
     /// The tracklist's version: the UI reads the part it shows when it
     /// changes.
@@ -53,7 +55,14 @@ pub struct PlaybackState {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlaybackEvent {
     /// `track` is now playing (and is the tracklist's current track).
-    Started(TrackId),
+    Started {
+        track: TrackId,
+        duration_ms: Option<u64>,
+    },
+    /// User intent changed. Ordered with Started and Interrupted.
+    Status(PlayerState),
+    /// Temporary system silence changed, independently of user intent.
+    Interrupted(bool),
     /// The file of `track` is not here: it was forgotten from the tracklist.
     Missing(TrackId),
     /// The player could not play `track` and went on.
@@ -70,6 +79,7 @@ struct Entry {
     /// A copy of the current track under `Repeat::One`: the tracklist
     /// stays where it is when the player gets to it.
     copy: bool,
+    duration_ms: Option<u64>,
 }
 
 struct Core {
@@ -98,10 +108,10 @@ struct Core {
     generation: u64,
     /// Failures since the last start.
     fails: usize,
-    /// The player died (its event channel closed). Nothing plays any more:
-    /// commands are ignored, so that nothing claims to play. The app makes
-    /// a new `Playback` with a new player.
+    /// The player died or this session was explicitly closed. Nothing
+    /// plays and later commands are ignored, including system controls.
     dead: bool,
+    interrupted: bool,
 }
 
 impl Core {
@@ -140,6 +150,7 @@ struct Inner {
     state: watch::Sender<PlaybackState>,
     events: broadcast::Sender<PlaybackEvent>,
     tracks: Arc<dyn Tracks>,
+    closing: watch::Sender<bool>,
 }
 
 /// The common part of playing: cheap to clone.
@@ -171,10 +182,12 @@ impl Playback {
                 generation: 0,
                 fails: 0,
                 dead: false,
+                interrupted: false,
             }),
             state: watch::channel(PlaybackState::default()).0,
             events: broadcast::channel(64).0,
             tracks,
+            closing: watch::channel(false).0,
         });
         tokio::spawn(follow(Arc::downgrade(&inner), events));
         Playback { inner }
@@ -182,7 +195,26 @@ impl Playback {
 
     pub async fn command(&self, command: Command) {
         let mut core = self.inner.core.lock().await;
-        self.inner.run(&mut core, command).await;
+        let mut closing = self.inner.closing.subscribe();
+        tokio::select! {
+            biased;
+            _ = closing.wait_for(|closed| *closed) => {},
+            _ = self.inner.run(&mut core, command) => {},
+        }
+        if *closing.borrow() {
+            self.inner.close_core(&mut core);
+        }
+        self.inner.publish(&core);
+    }
+
+    /// Permanently stop this playback session. Unlike a user Stop, later
+    /// commands (including system controls) cannot resume it through a clone.
+    pub async fn close(&self) {
+        // A command may hold core while awaiting Tracks. Cancel that lookup
+        // before waiting for the lock; platform Player calls never block.
+        self.inner.closing.send_replace(true);
+        let mut core = self.inner.core.lock().await;
+        self.inner.close_core(&mut core);
         self.inner.publish(&core);
     }
 
@@ -208,6 +240,12 @@ impl Playback {
         self.inner.core.lock().await.player.position_ms()
     }
 
+    /// The player died (its event channel closed), or this session was
+    /// explicitly closed. Commands are ignored; resumption needs a new Playback.
+    pub async fn is_dead(&self) -> bool {
+        self.inner.core.lock().await.dead
+    }
+
     /// How many windows are retained, and how many entries in them
     /// (tests: it stays small).
     #[doc(hidden)]
@@ -226,28 +264,49 @@ async fn follow(inner: Weak<Inner>, mut events: mpsc::UnboundedReceiver<PlayerEv
     while let Some(event) = events.recv().await {
         let Some(inner) = inner.upgrade() else { return };
         let mut core = inner.core.lock().await;
-        let mut moved = inner.on_event(&mut core, event).await;
-        while let Ok(event) = events.try_recv() {
-            moved |= inner.on_event(&mut core, event).await;
+        let mut closing = inner.closing.subscribe();
+        tokio::select! {
+            biased;
+            _ = closing.wait_for(|closed| *closed) => {},
+            _ = async {
+                let mut moved = inner.on_event(&mut core, event).await;
+                while let Ok(event) = events.try_recv() {
+                    moved |= inner.on_event(&mut core, event).await;
+                }
+                if moved {
+                    inner.refill(&mut core).await;
+                }
+            } => {},
         }
-        if moved {
-            inner.refill(&mut core).await;
+        if *closing.borrow() {
+            inner.close_core(&mut core);
+            inner.publish(&core);
+            return;
         }
         inner.publish(&core);
     }
     // The channel closed: the player is gone.
     if let Some(inner) = inner.upgrade() {
         let mut core = inner.core.lock().await;
-        Inner::forget_player(&mut core);
+        inner.forget_player(&mut core);
         core.dead = true;
+        inner.set_interrupted(&mut core, false);
         inner.publish(&core);
     }
 }
 
 impl Inner {
+    fn close_core(&self, core: &mut Core) {
+        if !core.dead {
+            self.stop_player(core);
+            core.dead = true;
+        }
+    }
+
     fn publish(&self, core: &Core) {
         let new = PlaybackState {
             status: core.status,
+            interrupted: core.interrupted,
             current: core.tracklist.current().map(|o| o.track),
             version: core.tracklist.version(),
             shuffled: core.tracklist.shuffled(),
@@ -260,6 +319,20 @@ impl Inner {
             }
             changed
         });
+    }
+
+    fn set_status(&self, core: &mut Core, status: PlayerState) {
+        if core.status != status {
+            core.status = status;
+            self.emit(PlaybackEvent::Status(status));
+        }
+    }
+
+    fn set_interrupted(&self, core: &mut Core, interrupted: bool) {
+        if core.interrupted != interrupted {
+            core.interrupted = interrupted;
+            self.emit(PlaybackEvent::Interrupted(interrupted));
+        }
     }
 
     fn emit(&self, event: PlaybackEvent) {
@@ -281,6 +354,9 @@ impl Inner {
     /// True if the tracklist followed the player: the window must be
     /// refilled.
     async fn on_event(&self, core: &mut Core, event: PlayerEvent) -> bool {
+        if core.dead {
+            return false;
+        }
         match event {
             PlayerEvent::Started { id, generation } if generation == core.generation => {
                 self.on_started(core, id)
@@ -309,6 +385,10 @@ impl Inner {
             PlayerEvent::Started { .. }
             | PlayerEvent::Failed { .. }
             | PlayerEvent::Ended { .. } => false,
+            PlayerEvent::Interrupted(interrupted) => {
+                self.set_interrupted(core, interrupted);
+                false
+            }
             PlayerEvent::Command(command) => {
                 self.run(core, command).await;
                 false
@@ -324,12 +404,18 @@ impl Inner {
         if core.playing == Some(id) {
             // The explicit move's own start: the tracklist is there already.
             if core.tracklist.current() == Some(entry.occurrence) {
-                self.emit(PlaybackEvent::Started(entry.occurrence.track));
+                self.emit(PlaybackEvent::Started {
+                    track: entry.occurrence.track,
+                    duration_ms: entry.duration_ms,
+                });
             }
             return false;
         }
         Self::follow_to(core, &entry);
-        self.emit(PlaybackEvent::Started(entry.occurrence.track));
+        self.emit(PlaybackEvent::Started {
+            track: entry.occurrence.track,
+            duration_ms: entry.duration_ms,
+        });
         true
     }
 
@@ -348,7 +434,7 @@ impl Inner {
         }
         if core.fails >= core.budget() {
             // Nothing plays: do not go round again.
-            Self::stop_player(core);
+            self.stop_player(core);
             return false;
         }
         moved
@@ -363,7 +449,7 @@ impl Inner {
             Self::follow_to(core, &entry);
         }
         if core.fails >= core.budget() {
-            core.status = PlayerState::Stopped;
+            self.set_status(core, PlayerState::Stopped);
             return;
         }
         let intent = core.status;
@@ -371,7 +457,7 @@ impl Inner {
         if core.tracklist.repeat() == Repeat::One || core.tracklist.next().is_some() {
             self.window(core, false).await;
         } else {
-            core.status = PlayerState::Stopped;
+            self.set_status(core, PlayerState::Stopped);
             return;
         }
         // A paused player keeps its new window ready for `Play`.
@@ -415,19 +501,20 @@ impl Inner {
         core.playing = Some(entry.id);
     }
 
-    fn stop_player(core: &mut Core) {
+    fn stop_player(&self, core: &mut Core) {
         core.player.stop();
-        Self::forget_player(core);
+        self.forget_player(core);
     }
 
     /// Nothing plays, and nothing the player said is of use.
-    fn forget_player(core: &mut Core) {
+    fn forget_player(&self, core: &mut Core) {
         core.playing = None;
         core.windows.clear();
         core.refill_in_flight = None;
         core.refill_wanted = false;
         core.fails = 0;
-        core.status = PlayerState::Stopped;
+        self.set_status(core, PlayerState::Stopped);
+        self.set_interrupted(core, false);
     }
 
     fn fresh_id(core: &mut Core) -> u64 {
@@ -444,7 +531,7 @@ impl Inner {
     async fn window(&self, core: &mut Core, mut refill: bool) {
         loop {
             let Some(current) = core.tracklist.current() else {
-                Self::stop_player(core);
+                self.stop_player(core);
                 return;
             };
             if refill {
@@ -531,6 +618,7 @@ impl Inner {
                 entries.push(Entry {
                     id,
                     occurrence: *occurrence,
+                    duration_ms: items[position].duration_ms,
                     copy: *copy || (position == index && refill && current_id != current.id),
                 });
             }
@@ -574,9 +662,24 @@ impl Inner {
             if core.playing == before {
                 // The same entry (a jump to the head): start it over.
                 core.player.seek(0);
+                self.emit_restart(core);
             }
             core.player.play();
-            core.status = PlayerState::Playing;
+            self.set_status(core, PlayerState::Playing);
+        }
+    }
+
+    /// The current track starts over (the player says nothing of it): it is
+    /// a new play for the app.
+    fn emit_restart(&self, core: &Core) {
+        if let Some(current) = core.tracklist.current() {
+            self.emit(PlaybackEvent::Started {
+                track: current.track,
+                duration_ms: core
+                    .playing
+                    .and_then(|id| core.find(id))
+                    .and_then(|entry| entry.duration_ms),
+            });
         }
     }
 
@@ -633,16 +736,18 @@ impl Inner {
                 if core.tracklist.next().is_some() {
                     self.start(core, false).await;
                 } else {
-                    Self::stop_player(core);
+                    self.stop_player(core);
                 }
             }
             Command::Previous => {
                 if core.player.position_ms() > RESTART_AFTER_MS {
                     core.player.seek(0);
+                    self.emit_restart(core);
                 } else if core.tracklist.previous().is_some() {
                     self.start(core, false).await;
                 } else {
                     core.player.seek(0);
+                    self.emit_restart(core);
                 }
             }
             Command::PlayNext(tracks) => {
@@ -689,12 +794,12 @@ impl Inner {
             }
             Command::Clear => {
                 core.tracklist.clear();
-                Self::stop_player(core);
+                self.stop_player(core);
             }
             Command::Play => {
                 if core.playing.is_some() && core.status != PlayerState::Stopped {
                     core.player.play();
-                    core.status = PlayerState::Playing;
+                    self.set_status(core, PlayerState::Playing);
                 } else if core.tracklist.current().is_some() {
                     self.start(core, true).await;
                 }
@@ -702,7 +807,7 @@ impl Inner {
             Command::Pause => {
                 core.player.pause();
                 if core.status == PlayerState::Playing {
-                    core.status = PlayerState::Paused;
+                    self.set_status(core, PlayerState::Paused);
                 }
             }
             Command::Toggle => {
@@ -714,7 +819,7 @@ impl Inner {
                 Box::pin(self.run(core, next)).await;
             }
             Command::Seek(position_ms) => core.player.seek(position_ms),
-            Command::Stop => Self::stop_player(core),
+            Command::Stop => self.stop_player(core),
         }
     }
 }

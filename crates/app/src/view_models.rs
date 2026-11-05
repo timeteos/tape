@@ -152,7 +152,7 @@ pub struct ArtistViewModel {
     pub albums: Vec<AlbumViewModel>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum TrackAvailability {
     /// The audio file is on this device.
     Local(PathBuf),
@@ -161,13 +161,8 @@ pub enum TrackAvailability {
     Remote,
     /// Its audio file was on this device and is not any more (deleted,
     /// moved, a disk unplugged): a problem to show.
+    #[default]
     Missing,
-}
-
-impl Default for TrackAvailability {
-    fn default() -> Self {
-        Self::Missing
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,7 +1,7 @@
 # 0004: Network and pairing
 
 Status: accepted, implemented except: the exchange of addresses between
-peers, the platform part of discovery on mobile, and the mobile
+peers, the iOS platform part of discovery, and the mobile
 downloaders of section 4 ([0005](0005-downloads.md)).
 
 ## Context
@@ -317,7 +317,8 @@ permissions.
 - **mDNS discovery for pairing** (devices announce themselves, the joining
   device picks the inviter from a list). More moving parts, multicast is
   filtered by many Wi-Fi networks, and it differs per platform: Android
-  needs a multicast lock, iOS an entitlement Apple must grant (or its
+  needs a multicast lock (held for the process by
+  `crates/net/network/android/`, acquired by the mobile bridge), iOS an entitlement Apple must grant (or its
   Bonjour API). The code carries the address instead. mDNS is used only to
   find members again, as a fallback after remembered addresses.
 - **Announcing the device id in clear** (or the key) to find members again:

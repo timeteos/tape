@@ -5896,16 +5896,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
-name = "rand_distr"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4d431c2703ccf129de4d45253c03f49ebb22b97d6ad79ee3ecfc7e3f4862c1d8"
-dependencies = [
- "num-traits",
- "rand 0.10.3",
-]
-
-[[package]]
 name = "rand_pcg"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6213,22 +6203,6 @@ checksum = "18bd8a37d17a58532776dcdf6041ce64929adca78e8489d5cacbafe99229d3e1"
 dependencies = [
  "bytemuck",
  "byteorder",
-]
-
-[[package]]
-name = "rodio"
-version = "0.23.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36e3ee0a5ca418bac59a15d5506e498ab138359edbb67257a6b8a3b93d411f39"
-dependencies = [
- "cpal",
- "dasp_sample",
- "num-rational",
- "rand 0.10.3",
- "rand_distr",
- "rtrb",
- "symphonia",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -7461,7 +7435,7 @@ dependencies = [
  "tape-core",
  "tape-import",
  "tape-network",
- "tape-playback",
+ "tape-player",
  "tokio",
  "turso",
 ]
@@ -7479,7 +7453,7 @@ dependencies = [
  "tape-downloader",
  "tape-import",
  "tape-network",
- "tape-playback",
+ "tape-player",
  "tape-replication",
  "tape-storage",
  "tape-transfer",
@@ -7524,7 +7498,9 @@ dependencies = [
  "http-body-util",
  "hyper 1.12.0",
  "hyper-util",
+ "jni 0.21.1",
  "rustls",
+ "serde_json",
  "tape-core",
  "tape-network",
  "tempfile",
@@ -7545,7 +7521,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tape-mobile-bridge"
+name = "tape-mobile"
 version = "0.1.0"
 dependencies = [
  "jni 0.21.1",
@@ -7554,7 +7530,8 @@ dependencies = [
  "tape-app",
  "tape-core",
  "tape-network",
- "tape-playback",
+ "tape-player",
+ "tempfile",
  "tokio",
 ]
 
@@ -7582,21 +7559,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "tape-playback"
-version = "0.1.0"
-dependencies = [
- "rodio",
- "tape-core",
- "tokio",
-]
-
-[[package]]
 name = "tape-player"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "jni 0.21.1",
  "rtrb",
  "rubato",
+ "serde_json",
  "symphonia",
  "tape-core",
  "tape-tracklist",

@@ -13,13 +13,13 @@ use crate::managers::ConfigStore;
 use crate::modes::app::AppState;
 use crate::modes::catalog_state::CatalogState;
 use crate::modes::setup::SetupState;
-use crate::runtime::RuntimeNode;
+pub use crate::player::PlayerFactory;
+use crate::runtime::{RuntimeNode, close_deadline, run_on_runtime, wait_for_shutdown};
 use crate::sync::{AppNetwork, refresh_members, start_library_sync};
 use crate::{
     AppCommand, AppError, AppView, CommandSender, CommandView, Library, SetupCommand, SetupView,
 };
 use tape_core::ops::DeviceId;
-use tape_playback::{AudioBackend, DummyAudioBackend, PlaybackEngine};
 
 /// How the UI shows a device id: 16 hex digits, as in track ids.
 pub(crate) fn device_text(id: DeviceId) -> String {
@@ -48,7 +48,9 @@ pub struct TapeAppConfig {
 #[derive(Clone)]
 pub struct TapeAppServices {
     pub library_storage: Arc<dyn LibraryStorageService>,
-    pub audio_backend: Arc<dyn AudioBackendFactory>,
+    /// Makes the platform's player (ADR 0007). The default is the simulated
+    /// one, which plays nothing.
+    pub player: Arc<dyn PlayerFactory>,
     /// The device's importer, if it can import (ADR 0006): the desktop app
     /// gives one, mobile none.
     pub importer: Option<Arc<dyn Importer>>,
@@ -58,7 +60,7 @@ impl Default for TapeAppServices {
     fn default() -> Self {
         Self {
             library_storage: Arc::new(UnavailableLibraryStorageService),
-            audio_backend: Arc::new(DummyAudioBackendFactory),
+            player: Arc::new(crate::player::SimPlayerFactory),
             importer: None,
         }
     }
@@ -70,10 +72,6 @@ impl TapeAppConfig {
     pub(crate) fn import_scratch(&self) -> PathBuf {
         self.files_path.join("import")
     }
-}
-
-pub trait AudioBackendFactory: Send + Sync {
-    fn create(&self) -> Result<Box<dyn AudioBackend>, AppError>;
 }
 
 impl TapeAppConfig {
@@ -129,6 +127,7 @@ pub struct Session {
 }
 
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum StateView {
     Loading(String),
     Error(String),
@@ -152,15 +151,51 @@ pub(crate) struct TapeAppInner {
     /// Published after `state` on every transition; see [`Session`].
     session: watch::Sender<Session>,
     /// Serializes transitions so `state` and `session` always move together.
-    transition: Mutex<()>,
+    transition: Mutex<Transitions>,
     /// Handle to the app runtime, for spawning background work from any thread.
     pub(crate) runtime: Handle,
     /// The runtime itself; only taken out in `Drop`.
     owned_runtime: Option<Runtime>,
 }
 
+#[derive(Default)]
+struct Transitions {
+    quitting: bool,
+    closing: Vec<(u64, AppState)>,
+}
+
+impl TapeAppInner {
+    fn shutdown(&self) {
+        let deadline = close_deadline();
+        let states = {
+            let mut transitions = self.transition.lock().unwrap_or_else(|e| e.into_inner());
+            transitions.quitting = true;
+            transitions
+                .closing
+                .retain(|(_, state)| !state.shutdown_finished());
+            let mut states: Vec<_> = transitions
+                .closing
+                .iter()
+                .map(|(_, state)| state.clone())
+                .collect();
+            if let TapeState::App(state) = self.state.current() {
+                states.push(state);
+            }
+            states
+        };
+        // Start all drains before waiting: the current and replaced libraries
+        // share the same overall deadline, rather than each getting three seconds.
+        let completions = states
+            .iter()
+            .map(|state| state.start_shutdown(&self.runtime, deadline))
+            .collect();
+        run_on_runtime(&self.runtime, deadline, wait_for_shutdown(completions));
+    }
+}
+
 impl Drop for TapeAppInner {
     fn drop(&mut self) {
+        self.shutdown();
         // The last `TapeApp` may be released on one of the runtime's own worker
         // threads (e.g. by the controller task). A plain `Runtime` drop blocks
         // and panics in that context; `shutdown_background` does neither.
@@ -171,6 +206,7 @@ impl Drop for TapeAppInner {
 }
 
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum TapeState {
     Loading(String),
     Error(String),
@@ -326,7 +362,7 @@ impl TapeApp {
     }
 
     pub fn show_error(&self, message: impl Into<String>) {
-        self.set_state(TapeState::Error(message.into()));
+        let _ = self.set_state(TapeState::Error(message.into()));
     }
 
     pub(crate) async fn enter_app_async(&self, library: Library) -> Result<(), AppError> {
@@ -336,10 +372,10 @@ impl TapeApp {
             library.info.name,
             library.info.db_path.display()
         );
-        let playback =
-            create_playback_service(&self.inner.services, &library).map_err(|error| {
-                AppError::new(format!("failed to create playback: {}", error.message))
-            })?;
+        // The player is made when something is first played.
+        let audio = Arc::new(crate::player::AppPlayer::new(
+            self.inner.services.player.clone(),
+        ));
         let initial_catalog = catalog::catalog_view(&library, &CatalogState::default())
             .await
             .map_err(|error| {
@@ -353,14 +389,16 @@ impl TapeApp {
         })?;
         let state = AppState::new_with_catalog(
             library,
-            playback,
+            audio,
             initial_catalog,
             initial_tags,
             self.inner.network.clone(),
         );
         // The member list is part of the first view.
         refresh_members(&state, &state.library, &self.inner.network).await;
-        let session = self.set_state(TapeState::App(state.clone()));
+        let session = self
+            .set_state(TapeState::App(state.clone()))
+            .ok_or_else(|| AppError::new("application is quitting"))?;
         state.start_playback_ticker(
             &self.inner.runtime,
             self.command_sender(session, RuntimeCommand::App),
@@ -391,33 +429,72 @@ impl TapeApp {
         Ok(())
     }
 
+    /// End playback and drain its catalog writes before quitting. Repeated
+    /// calls are harmless. Commands and all library drains share one three-second
+    /// deadline; no new library session can be installed after quitting begins.
+    pub fn shutdown(&self) {
+        self.inner.shutdown();
+    }
+
     pub fn enter_setup(&self) {
         eprintln!("[tape-app] entering setup mode");
-        self.set_state(TapeState::Setup(SetupState::new(
+        let _ = self.set_state(TapeState::Setup(SetupState::new(
             self.inner.config.device_name.clone(),
             self.inner.network.identity.peer_id().0,
         )));
     }
 
-    fn set_state(&self, state: TapeState) -> Session {
-        let _transition = self
-            .inner
-            .transition
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let session = Session {
-            generation: self.inner.session.borrow().generation + 1,
-            mode: state.mode(),
+    fn set_state(&self, state: TapeState) -> Option<Session> {
+        let deadline = close_deadline();
+        let (session, previous) = {
+            let mut transitions = self
+                .inner
+                .transition
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if transitions.quitting {
+                return None;
+            }
+            transitions
+                .closing
+                .retain(|(_, state)| !state.shutdown_finished());
+            let previous_session = *self.inner.session.borrow();
+            let session = Session {
+                generation: previous_session.generation + 1,
+                mode: state.mode(),
+            };
+            let previous = match self.inner.state.current() {
+                TapeState::App(previous) => {
+                    transitions
+                        .closing
+                        .push((previous_session.generation, previous.clone()));
+                    Some(previous)
+                }
+                _ => None,
+            };
+            eprintln!(
+                "[tape-app] publishing app state mode={:?} generation={}",
+                session.mode, session.generation
+            );
+            self.inner.state.replace(state);
+            self.inner.session.send_replace(session);
+            (session, previous)
         };
-        eprintln!(
-            "[tape-app] publishing app state mode={:?} generation={}",
-            session.mode, session.generation
-        );
-        let previous = self.inner.state.current();
-        self.inner.state.replace(state);
-        self.inner.session.send_replace(session);
-        previous.shutdown();
-        session
+        if let Some(previous) = previous {
+            let finished = previous.start_shutdown(&self.inner.runtime, deadline);
+            run_on_runtime(
+                &self.inner.runtime,
+                deadline,
+                wait_for_shutdown(vec![finished]),
+            );
+            self.inner
+                .transition
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .closing
+                .retain(|(_, state)| !state.shutdown_finished());
+        }
+        Some(session)
     }
 
     fn with_state(
@@ -442,7 +519,7 @@ impl TapeApp {
             commands,
             state: RuntimeNode::named("tape.state", state),
             session,
-            transition: Mutex::new(()),
+            transition: Mutex::new(Transitions::default()),
             runtime: handle.clone(),
             owned_runtime: Some(runtime),
         });
@@ -463,28 +540,6 @@ impl TapeApp {
             map,
         )
     }
-}
-
-struct DummyAudioBackendFactory;
-
-impl AudioBackendFactory for DummyAudioBackendFactory {
-    fn create(&self) -> Result<Box<dyn AudioBackend>, AppError> {
-        Ok(Box::new(DummyAudioBackend::default()))
-    }
-}
-
-fn create_playback_service(
-    services: &TapeAppServices,
-    library: &Library,
-) -> Result<Arc<dyn tape_playback::PlaybackService>, AppError> {
-    let backend = services.audio_backend.create()?;
-    Ok(Arc::new(PlaybackEngine::with_boxed_backend(
-        Arc::new(crate::playback_source::LibraryPlayback {
-            catalog: library.catalog.clone(),
-            files: library.files.clone(),
-        }),
-        backend,
-    )))
 }
 
 struct UnavailableLibraryStorageService;
@@ -530,13 +585,6 @@ impl TapeState {
             Self::App(state) => state.publish_last_error(message),
             Self::Setup(state) => state.publish_last_error(message),
             Self::Loading(_) | Self::Error(_) => {}
-        }
-    }
-
-    fn shutdown(&self) {
-        match self {
-            Self::App(state) => state.shutdown(),
-            Self::Setup(_) | Self::Loading(_) | Self::Error(_) => {}
         }
     }
 

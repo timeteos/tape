@@ -18,6 +18,11 @@ pub mod desktop;
 #[cfg(feature = "desktop")]
 pub use desktop::DesktopPlayer;
 
+#[cfg(target_os = "android")]
+pub mod android;
+#[cfg(any(target_os = "android", test))]
+mod android_wire;
+
 mod playback;
 pub mod sim;
 
@@ -88,6 +93,8 @@ pub enum PlayerEvent {
     /// and the pauses the system imposes (audio focus lost is
     /// `Command(Pause)`). [`Playback`] treats it as the app's own.
     Command(Command),
+    /// The system temporarily silences playback. User intent is unchanged.
+    Interrupted(bool),
 }
 
 /// Where a [`Player`] sends what it does.
@@ -156,6 +163,11 @@ pub struct Window {
 /// [`PlayerEvents`] given when it is made, and says nothing of what it
 /// was told to do (play, pause: [`Playback`] knows). It is never given the
 /// whole tracklist.
+///
+/// Every method must return promptly: post work to the player's thread and
+/// return, never wait for IO, decoding or another thread. `position_ms` reads a
+/// snapshot. This lets [`Playback::close`] stop a session within the app's close
+/// deadline. Desktop, Android and the simulated player follow this rule.
 ///
 /// Its methods must not call into [`Playback`]: the lock of `Playback` is
 /// held while it calls them, and it would deadlock.

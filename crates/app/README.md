@@ -100,7 +100,7 @@ App-mode handling is split by domain:
 controllers/app/
   mod.rs
   catalog.rs
-  playback.rs
+  playback.rs   (commands to tape-player's Playback, player and tracklist views)
   search.rs
   tags.rs
   tracklist.rs
@@ -167,3 +167,37 @@ The current public surface centers on:
   addresses;
 - the downloader is the platform's (`tape_downloader::platform`), compiled
   per platform: the app does not choose it.
+
+## Playback interruptions
+
+`PlaybackState.status` is the user's intent. Temporary system silence is
+reported separately as `interrupted`; it does not turn Playing into Paused.
+Listen accounting treats that silence like a pause in heard time, without
+ending the play. When an interruption ends, heard time resumes only if the
+user still intends to play. A user Pause during an interruption stays paused.
+
+Listen accounting consumes `Playback::events()` in order: Status, Interrupted
+and Started (with the Item's duration). It stamps events immediately and
+updates accounting without awaiting catalog I/O. A separate writer task
+receives writes over mpsc. The UI watch state does not drive heard time.
+If the broadcast reader lags, it ends the old play at the last event's time,
+flushes known heard time, and ignores events until Started. At that Started,
+intent and interruption are recovered from the watch snapshot; elsewhere a
+start does not imply Playing. This prevents a lost start or interruption from
+charging another track's time to the old play.
+
+Normal library close and app quit flush the play and drain queued writes while
+the catalog is open, before aborting session tasks. The wait is bounded to two
+seconds and logs if the writer is stuck. The desktop quit hook and app-drop
+fallback both use this shutdown path; a process kill still loses unwritten
+time. Tests cover lost starts/interruptions, a blocked writer, graceful drains,
+close while playing, real catalog writes on close/quit, and the timeout.
+
+Shutdown runs once per session. Every concurrent close waits for that same
+drain-then-abort operation. Playback commands hold a shared guard throughout
+execution; shutdown acquires the exclusive guard before marking closing and
+stopping playback. Later commands are rejected before looking up or creating
+a player. Playback is closed permanently, so stale clones and late system
+controls cannot restart it. The two-second writer bound starts after commands
+finish. Cancelled writer completions are logged as failures while healthy
+writers are still drained.

@@ -101,7 +101,7 @@ async fn a_file_is_downloaded_with_a_ticket() {
     downloader.submit(vec![job.clone()]);
     assert_eq!(next(&mut events).await, Event::Finished(server.blob));
     assert_eq!(std::fs::read(&job.destination).unwrap(), server.bytes);
-    assert!(downloader.active().is_empty());
+    assert_eq!(downloader.active(), Some(vec![]));
 }
 
 #[tokio::test]
@@ -154,7 +154,7 @@ async fn a_cancelled_job_ends_once_and_leaves_no_file() {
     let job = server.job("good", "song.flac");
     // Submitted twice: one job.
     downloader.submit(vec![job.clone(), job.clone()]);
-    assert_eq!(downloader.active(), vec![server.blob]);
+    assert_eq!(downloader.active(), Some(vec![server.blob]));
     downloader.cancel(&[server.blob]);
     assert_eq!(
         next(&mut events).await,
@@ -163,7 +163,7 @@ async fn a_cancelled_job_ends_once_and_leaves_no_file() {
             reason: "cancelled".to_owned()
         }
     );
-    assert!(downloader.active().is_empty());
+    assert_eq!(downloader.active(), Some(vec![]));
     // Nothing more comes for it.
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(events.try_recv().is_err());

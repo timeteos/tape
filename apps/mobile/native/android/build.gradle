@@ -1,0 +1,149 @@
+apply plugin: 'com.android.library'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+group = 'expo.modules.tapemobilebridge'
+version = '0.1.0'
+
+def repoRoot = file("${projectDir}/../../../..")
+def nativeRoot = file("${projectDir}/..")
+def generatedJniLibsDir = file("${buildDir}/generated/rustJniLibs")
+def cargoTargetDir = file("${buildDir}/cargo-target")
+
+android {
+  namespace "expo.modules.tapemobilebridge"
+  compileSdkVersion safeExtGet("compileSdkVersion", 35)
+  ndkVersion safeExtGet("ndkVersion", "27.1.12297006")
+
+  defaultConfig {
+    consumerProguardFiles "consumer-rules.pro"
+    minSdkVersion safeExtGet("minSdkVersion", 24)
+    targetSdkVersion safeExtGet("targetSdkVersion", 35)
+  }
+
+  sourceSets {
+    main {
+      jniLibs.srcDirs += generatedJniLibsDir
+    }
+  }
+
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+
+  kotlinOptions {
+    jvmTarget = "17"
+  }
+}
+
+dependencies {
+  implementation project(':expo-modules-core')
+  implementation project(':tape-player')
+  implementation project(':tape-downloader')
+  implementation project(':tape-discovery')
+}
+
+def safeExtGet(prop, fallback) {
+  rootProject.ext.has(prop) ? rootProject.ext.get(prop) : fallback
+}
+
+def rustApiLevel = Math.max(26, android.defaultConfig.minSdkVersion.apiLevel)
+def androidTargets = [
+  [abi: "arm64-v8a", triple: "aarch64-linux-android", linker: "aarch64-linux-android${rustApiLevel}-clang"],
+  [abi: "armeabi-v7a", triple: "armv7-linux-androideabi", linker: "armv7a-linux-androideabi${rustApiLevel}-clang"],
+  [abi: "x86", triple: "i686-linux-android", linker: "i686-linux-android${rustApiLevel}-clang"],
+  [abi: "x86_64", triple: "x86_64-linux-android", linker: "x86_64-linux-android${rustApiLevel}-clang"],
+]
+
+def requestedAbis = providers.gradleProperty("reactNativeArchitectures").orNull
+if (requestedAbis) {
+  def abis = requestedAbis.split(",").collect { it.trim() }
+  if (abis.any { abi -> !androidTargets.any { it.abi == abi } }) {
+    throw new GradleException("Unsupported reactNativeArchitectures: ${requestedAbis}")
+  }
+  androidTargets = androidTargets.findAll { it.abi in abis }
+}
+
+tasks.register("buildRustBridge") {
+  inputs.property("abis", androidTargets.collect { it.abi })
+  inputs.files(fileTree("${repoRoot}/crates") {
+    exclude "**/android/build/**", "**/android/.gradle/**", "**/__pycache__/**"
+  })
+  inputs.files(fileTree(nativeRoot) {
+    exclude "android/build/**", "android/.gradle/**", "**/__pycache__/**"
+  })
+  inputs.file(file("${repoRoot}/Cargo.toml"))
+  inputs.file(file("${repoRoot}/Cargo.lock"))
+  outputs.dir(generatedJniLibsDir)
+  outputs.dir(cargoTargetDir)
+
+  doLast {
+    def hostTag = org.gradle.internal.os.OperatingSystem.current().isMacOsX()
+      ? "darwin-x86_64"
+      : "linux-x86_64"
+    def ndkRoot = android.ndkDirectory
+    def toolchainBin = file("${ndkRoot}/toolchains/llvm/prebuilt/${hostTag}/bin")
+    def llvmAr = file("${toolchainBin}/llvm-ar")
+
+    delete(generatedJniLibsDir)
+    androidTargets.each { target ->
+      def linker = file("${toolchainBin}/${target.linker}")
+      if (!linker.exists()) {
+        throw new GradleException("Android NDK linker not found: ${linker}")
+      }
+
+      def processBuilder = new ProcessBuilder(
+        "cargo", "build", "--locked", "-p", "tape-mobile", "--target", target.triple
+      )
+      processBuilder.directory(repoRoot)
+      processBuilder.inheritIO()
+      def rustFlags = processBuilder.environment().get("RUSTFLAGS")
+      def reproducibleRustFlags = [
+        "--remap-path-prefix=${repoRoot.absolutePath}=.",
+        "--remap-path-prefix=${cargoTargetDir.absolutePath}=target",
+      ].join(" ")
+      processBuilder.environment().put("RUSTFLAGS", rustFlags ? "${rustFlags} ${reproducibleRustFlags}" : reproducibleRustFlags)
+      processBuilder.environment().put("CARGO_TARGET_DIR", cargoTargetDir.absolutePath)
+      processBuilder.environment().put("CARGO_TARGET_${target.triple.toUpperCase().replace('-', '_')}_LINKER".toString(), linker.absolutePath)
+      processBuilder.environment().put("CARGO_TARGET_${target.triple.toUpperCase().replace('-', '_')}_AR".toString(), llvmAr.absolutePath)
+      processBuilder.environment().put("CC_${target.triple.replace('-', '_')}".toString(), linker.absolutePath)
+      processBuilder.environment().put("AR_${target.triple.replace('-', '_')}".toString(), llvmAr.absolutePath)
+
+      def exitCode = processBuilder.start().waitFor()
+      if (exitCode != 0) {
+        throw new GradleException("cargo build failed for ${target.triple} with exit code ${exitCode}")
+      }
+
+      def outputDir = file("${generatedJniLibsDir}/${target.abi}")
+      outputDir.mkdirs()
+      java.nio.file.Files.copy(
+        file("${cargoTargetDir}/${target.triple}/debug/libtape_mobile.so").toPath(),
+        file("${outputDir}/libtape_mobile.so").toPath(),
+        java.nio.file.StandardCopyOption.REPLACE_EXISTING
+      )
+    }
+  }
+}
+
+tasks.register("checkJniExports") {
+  dependsOn("buildRustBridge")
+  [file("${repoRoot}/crates"), nativeRoot].each { sourceRoot ->
+    inputs.files(fileTree(sourceRoot) { include "**/src/main/**/*.kt"; exclude "**/build/**" })
+  }
+  inputs.file(file("${projectDir}/tools/check-jni.py"))
+  inputs.dir(generatedJniLibsDir)
+  doLast {
+    def hostTag = org.gradle.internal.os.OperatingSystem.current().isMacOsX() ? "darwin-x86_64" : "linux-x86_64"
+    def nm = file("${android.ndkDirectory}/toolchains/llvm/prebuilt/${hostTag}/bin/llvm-nm")
+    def libraries = androidTargets.collect { file("${generatedJniLibsDir}/${it.abi}/libtape_mobile.so").absolutePath }
+    def command = ["python3", file("${projectDir}/tools/check-jni.py").absolutePath,
+      "--sources", file("${repoRoot}/crates").absolutePath,
+      "--sources", nativeRoot.absolutePath, "--nm", nm.absolutePath] + libraries
+    def process = new ProcessBuilder(command).inheritIO().start()
+    if (process.waitFor() != 0) throw new GradleException("Kotlin/Rust JNI export check failed")
+  }
+}
+
+tasks.matching { it.name == "preBuild" }.configureEach {
+  dependsOn("checkJniExports")
+}

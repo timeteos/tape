@@ -1,8 +1,9 @@
 import { Tabs } from "expo-router";
+import type { ColorValue } from "react-native";
 import Svg, { Circle, Path } from "react-native-svg";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-function HomeIcon({ color, size }: { color: string; size: number }) {
+function HomeIcon({ color, size }: { color: ColorValue; size: number }) {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
       <Path
@@ -15,7 +16,7 @@ function HomeIcon({ color, size }: { color: string; size: number }) {
   );
 }
 
-function LibraryIcon({ color, size }: { color: string; size: number }) {
+function LibraryIcon({ color, size }: { color: ColorValue; size: number }) {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
       <Path
@@ -28,7 +29,7 @@ function LibraryIcon({ color, size }: { color: string; size: number }) {
   );
 }
 
-function SearchIcon({ color, size }: { color: string; size: number }) {
+function SearchIcon({ color, size }: { color: ColorValue; size: number }) {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
       <Circle cx={11} cy={11} r={7} stroke={color} strokeWidth={2} />
@@ -42,11 +43,12 @@ function SearchIcon({ color, size }: { color: string; size: number }) {
   );
 }
 
+export const unstable_settings = { initialRouteName: "index" };
+
 export default function TabLayout() {
   const insets = useSafeAreaInsets();
   return (
     <Tabs
-      initialRouteName="index"
       screenOptions={{
         headerShown: false,
         tabBarStyle: {

@@ -152,10 +152,12 @@ export type LibraryInfoDto = {
   deviceName: string;
   deviceId: string;
   libraryName: string;
-  isMainNode: boolean;
-  localStorageBytes: number;
   databasePath: string;
   filesPath: string;
+  devices: { id: string; name: string; thisDevice: boolean; sync: unknown }[];
+  invitationCode: string | null;
+  devicesMessage: string | null;
+  downloads: { waiting: number; running: number; done: number; failed: number; message: string | null; lastError: string | null };
 };
 
 export type TracklistEntryKindDto =
@@ -185,94 +187,6 @@ export type TracklistDto = {
   rows: TracklistEntryDto[];
 };
 
-export type ConnectLibraryPhaseDto =
-  | "idle"
-  | "scanning"
-  | "peerFound"
-  | "pairing"
-  | "syncing"
-  | "connected"
-  | "failed";
-
-export type DiscoveredPeerDto = {
-  nodeId: string;
-  deviceName: string;
-  address: string;
-};
-
-export type ConnectLibraryDto = {
-  phase: ConnectLibraryPhaseDto;
-  peer: DiscoveredPeerDto | null;
-  codeLen: number;
-  message: string | null;
-};
-
-export type AllowConnectPhaseDto =
-  | "idle"
-  | "advertising"
-  | "awaitingCode"
-  | "connecting"
-  | "connected"
-  | "expired"
-  | "failed";
-
-export type PeerStatusDto =
-  | "available"
-  | "offline"
-  | "pairing"
-  | "syncing"
-  | "error";
-
-export type PeerDto = {
-  peerId: string;
-  nodeId: string;
-  deviceName: string;
-  status: PeerStatusDto;
-  lastSeenUnixMs: number | null;
-  lastSyncStartedAtUnixMs: number | null;
-  lastSyncFinishedAtUnixMs: number | null;
-  lastError: string | null;
-};
-
-export type AllowConnectDto = {
-  phase: AllowConnectPhaseDto;
-  code: string | null;
-  expiresAtUnixMs: number | null;
-  connectedPeer: PeerDto | null;
-  message: string | null;
-};
-
-export type ReplicationTaskKindDto =
-  | "discover"
-  | "pair"
-  | "syncMetadata"
-  | "downloadTracks"
-  | "probeStatus";
-
-export type ReplicationTaskStateDto = "running" | "completed" | "failed";
-
-export type ReplicationProgressDto = {
-  completed: number;
-  total: number | null;
-};
-
-export type ReplicationTaskDto = {
-  id: string;
-  kind: ReplicationTaskKindDto;
-  state: ReplicationTaskStateDto;
-  peerId: string | null;
-  progress: ReplicationProgressDto | null;
-  message: string | null;
-};
-
-export type ReplicationViewDto = {
-  connect: ConnectLibraryDto;
-  allowConnect: AllowConnectDto;
-  peers: PeerDto[];
-  activeTasks: ReplicationTaskDto[];
-  lastError: string | null;
-};
-
 export type TagDto = {
   id: string;
   name: string;
@@ -293,12 +207,13 @@ export type AppDto = {
   search: SearchBarDto;
   tags: TagsDto;
   libraryInfo: LibraryInfoDto;
+  status: StatusDto;
 };
 
 export type SetupDto = {
   deviceName: string;
   deviceId: string;
-  replication: ReplicationViewDto;
+  status: StatusDto;
 };
 
 export type AppStateDto =

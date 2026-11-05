@@ -2,12 +2,6 @@
 
 Cross-platform mobile app (Android & iOS) for [Tape](../../README.md), a personal music player with local library sync between devices.
 
-> **Out of date with the Rust core.** Networking (pairing, joining a library,
-> downloads) was removed from the core and the mobile bridge to be rebuilt
-> on `tape-network` (see [ADR 0002](../../docs/decisions/0002-crate-layout.md)).
-> The bridge no longer exports the pairing and download entry points, and the
-> mobile app has not been updated: it does not build against the bridge as is.
-
 ## Quick Start
 
 ```bash
@@ -43,45 +37,40 @@ apps/mobile/
   app/                    # File-based routing (Expo Router)
     index.tsx             # Tape mobile screen
     _layout.tsx           # Root layout
-  modules/                # Local Expo native modules
-    tape-discovery/       # mDNS/NSD discovery module
-    tape-mobile-bridge/   # Rust-backed app shell bridge
   assets/                 # Images, fonts
+  native/                 # tape-mobile: Rust entry point and Expo bindings
 ```
 
 ### Native Modules
 
-Native modules live in `modules/` and are linked as local dependencies in `package.json` (e.g. `"tape-discovery": "./modules/tape-discovery"`).
+Feature modules live beside their Rust features in `crates/`, linked as Bun links.
+The app's Rust entry point and Expo bindings live in `native/`, linked as
+`tape-mobile-bridge`. Expo autolinking finds it through that dependency and
+searches the feature folders; Metro watches `crates/` and the app root.
 
 After creating or modifying a native module:
-1. Run `bun install --frozen-lockfile` (creates symlink in node_modules)
+1. Run `bun install --frozen-lockfile` (installs the local packages)
 2. Run `npx expo prebuild --platform android --clean` (regenerates native project)
 3. Rebuild with `npx expo run:android`
 
 Metro cache may need clearing after module changes: `npx expo start --dev-client --clear`
 
-### `modules/tape-discovery/`
+### `../../crates/net/network/`
 
-Uses Android's **NsdManager** to browse for `_tape._tcp.` services on the local network. This matches the mDNS service type advertised by the desktop app's `tape-replication` crate.
+Android holds a process-wide Wi-Fi multicast lock for Rust's private mDNS
+member discovery, with the permissions declared by this feature's manifest.
+The bridge acquires it before starting Rust networking. Joining does not
+scan for libraries: the desktop's invitation code carries its address.
+The legacy NSD experiment is not used by the join flow.
 
-**API:**
-- `startDiscovery()` / `stopDiscovery()` — start/stop NSD browsing
-- `addPeerFoundListener(cb)` — fires with `{ nodeId, deviceName, address, port }`
-- `addPeerLostListener(cb)` — fires with `{ nodeId }`
+### `native/`
 
-**TXT record keys** (must match desktop `tape-replication` crate):
-- `node_id` — unique node identifier
-- `device_id` — device identifier
-- `device_name` — human-readable name
-
-iOS implementation is stubbed (Network.framework `NWBrowser`).
-
-### `modules/tape-mobile-bridge/`
-
-Thin Expo module around `crates/mobile-bridge`.
+The `tape-mobile` Rust package assembles the phone app, alongside its Expo
+bindings. The JS package remains `tape-mobile-bridge` and the Expo module remains
+`TapeMobileBridge`. Feature implementations stay in `crates/`.
 
 On Android it:
-- compiles the Rust crate as `libtape_mobile_bridge.so` for Android ABIs;
+- compiles the Rust crate as `libtape_mobile.so` for Android ABIs;
 - loads the shared library from Kotlin;
 - opens the `tape-app` `TapeApp` with Android-provided services and app-private storage paths;
 - exposes snapshot and command methods to React Native.
@@ -103,14 +92,15 @@ Native filesystem APIs:
    - artwork/cache root: `<context.cacheDir>/tape`
    - database import staging: `<context.filesDir>/tape/database-imports`
 4. Kotlin calls JNI `nativeOpen(deviceId, dbPath, filesPath, cachePath)`.
-5. `crates/mobile-bridge` configures `TapeAppConfig` with the Android app-private files/cache
-   paths and passes the Android audio backend to `TapeApp`.
-6. The bridge calls `tape_app::TapeApp::open_with_audio_backend(config, backend)` and stores the resulting
-   `MobileBridge` in a process-global slot.
+5. `tape-mobile` in `native/` opens `TapeApp` with `TapeAppServices`, including the
+   mobile storage service and player factory, and stores the bridge in a process slot.
 
-The important boundary is that subsystem traits live in their own crates, while `tape-app/src/app.rs`
-assembles the concrete app services. Android-specific code stays in the Android Expo module/JNI
-bridge, and desktop-specific code stays in the desktop binary entrypoint.
+Platform code lives with its feature, beside the Rust crate (ADR 0002, rule 9).
+The bridge Gradle task builds Rust into one shared library. Set
+`-PreactNativeArchitectures=arm64-v8a` to build only the connected phone's ABI.
+React Native 0.88 includes foojay 1.0.0, so no Bun patch is needed.
+Prebuild selects Gradle 9.4.1; there is no custom wrapper override.
+Use JDK 21 and the installed Android NDK when building.
 
 #### Lesson kept from the removed database bootstrap
 
@@ -130,22 +120,22 @@ The mobile app bridges into these Rust crates from the workspace:
 
 | Crate | Role | Status |
 |-------|------|--------|
-| `tape-mobile-bridge` | Mobile DTO facade and Android JNI exports | Linked on Android |
+| `tape-mobile` | Mobile Rust entry point, assembly, DTOs and Android JNI exports | Linked on Android |
 | `tape-app` | TapeApp, commands, subscriptions, view models | Linked on Android |
 | `tape-core` | Shared types (NodeId, DeviceId, TrackId, etc.) | Linked through Rust bridge |
 | `tape-catalog` | Business logic, operations journal, materialized state | Linked through Rust bridge |
 
-`crates/mobile-bridge` is compiled as both an `rlib` and an Android `cdylib`. The Expo module Kotlin code calls it through JNI.
+`native/` is compiled as both an `rlib` and an Android `cdylib` (`libtape_mobile.so`). The Expo module Kotlin code calls it through JNI.
 
-The standalone `tape-discovery` module remains available for platform-native discovery experiments, but the main mobile app UI talks to the Rust-backed app bridge.
+The main mobile app UI talks to the Rust-backed app bridge; the network module supplies the multicast lock independently of JavaScript listeners.
 
 ---
 
 ## Development Notes
 
-- **Java 17 required** for Android builds (Java 25 is too new for Gradle)
-- **Expo SDK 55** / React Native 0.83.10
-- **New Architecture enabled** (`newArchEnabled: true` in app.json)
+- **Java 21 required** for Android builds (Java 25 is too new for Gradle)
+- **Expo SDK 58** / React Native 0.88.1 / React 19.3.0
+- **New Architecture enabled** by the SDK default
 - **Cannot use Expo Go** once native modules are added — must use dev client (`npx expo run:android`)
 - Build artifacts: `android/app/build/outputs/apk/debug/app-debug.apk`
 
@@ -155,3 +145,65 @@ See `.agents/skills/` for detailed guides on:
 - `building-native-ui/` — animations, tabs, headers, visual effects, etc.
 - `expo-dev-client/` — building and distributing dev clients
 - `expo-module/` — creating Expo native modules (the pattern used for tape-discovery)
+
+### SDK 58 upgrade
+
+Dependencies follow `expo install --fix`, including TypeScript 6 and the SDK 58
+native packages. Themes come from `expo-router`; the tabs' initial route is
+in `unstable_settings`. The native modules are Bun links, so Expo autolinking
+and JavaScript resolve the same crate folders. TypeScript preserves those
+links when resolving the modules' Expo imports. Metro watches `crates/`.
+
+The Swift modules target iOS 16.4 or later. iOS builds need Xcode on macOS
+and are not checked by the Android build. Prebuild generates the SDK's scene
+lifecycle when an iOS project is generated; no custom AppDelegate is kept here.
+Consumer ProGuard rules preserve the Kotlin entry points called by Rust when
+SDK 58's default release shrinking is enabled.
+
+Upgrade references: [Expo's upgrade skill](https://raw.githubusercontent.com/expo/skills/main/plugins/expo/skills/expo-upgrade/SKILL.md),
+[module skill](https://raw.githubusercontent.com/expo/skills/main/plugins/expo/skills/expo-module/SKILL.md),
+and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/).
+
+### Join, download and play on Android
+
+1. On the desktop, open the library, open its library information, and choose
+   **Add a device**. Keep that invitation open and both devices on the same
+   LAN/Wi-Fi (not an isolated guest network).
+2. On the phone's setup screen, type that code and tap **Join library**.
+   Joining dispatches `SetupCommand::JoinLibrary { code }`. Errors come from
+   `setup.status.lastError`; the phone enters the library after joining.
+3. In **Library → Titles**, tap a track's download icon and confirm. The
+   header's save icon can download the whole library. Android hands each blob
+   to WorkManager, which can continue after the app closes, with a foreground
+   progress notification. Reopen the app to settle completed files and refresh
+   the library. OS scheduling limits and user force-stop still apply.
+4. Once a track is local (the check mark), tap it to play. Remote/missing
+   rows have no play/queue action. Playback never streams or downloads.
+   The bottom bar shows the track, play/pause, Previous and Next.
+
+The setup and home DTOs include app status; library information includes
+batch download counts and the latest failure so errors are visible.
+
+### Standalone release and JNI check
+
+Use system JDK 21 (`JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64`) and the
+Android SDK, then run from `apps/mobile/android`:
+
+```sh
+./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --max-workers=2 \
+  '-Dorg.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=1024m'
+./gradlew --stop
+```
+
+The metaspace limit avoids release R8 exhausting the SDK template's 512 MiB
+limit while keeping the heap bounded. The template signs this test release
+with the debug key. Its embedded JS
+bundle needs no Metro server. Output: `app/build/outputs/apk/release/app-release.apk`.
+If USB and Wi-Fi adb both list the S9, set `ANDROID_SERIAL` explicitly before
+installing or testing.
+
+Every bridge build runs `:tape-mobile-bridge:checkJniExports` after Rust builds.
+It uses Python 3 and the NDK's `llvm-nm -D` to compare Kotlin `external fun`
+declarations in both `native/` and the feature crates with each ABI's
+`libtape_mobile.so`, failing on missing exports. Its source is in
+`native/android/tools/`.

@@ -1,79 +1,62 @@
-//! What the playback engine reads a library through: the catalog for the
-//! tracks and their listens, the device storage for their files.
+//! What `Playback` reads a library through: the catalog for the tracks,
+//! the device storage for their files (ADR 0007, section 4).
 
-use tape_catalog::{Catalog, CatalogError};
-use tape_core::TrackId;
-use tape_playback::{
-    PlaybackCatalog, PlaybackError, PlaybackErrorKind, ResolvedPlaybackSource, ResolvedTrack,
-};
-use tape_storage::Storage;
+use std::future::Future;
+use std::pin::Pin;
 
-pub(crate) struct LibraryPlayback {
-    pub(crate) catalog: Catalog,
-    pub(crate) files: Storage,
+use tape_core::ops::{self, BlobId};
+use tape_player::{Item, Tracks};
+
+use crate::Library;
+
+const COVER_EDGE_PX: u32 = 256;
+
+pub(crate) struct LibraryTracks {
+    pub(crate) library: Library,
 }
 
-impl PlaybackCatalog for LibraryPlayback {
-    async fn resolve_track_for_playback(
-        &self,
-        track_id: &TrackId,
-    ) -> Result<ResolvedTrack, PlaybackError> {
-        let track = self
-            .catalog
-            .track(track_id)
-            .await
-            .map_err(catalog_error)?
-            .ok_or_else(|| PlaybackError::track_not_playable(track_id, "unknown track"))?;
-        let blob = tape_core::ops::BlobId::try_from(&track.blob_id)
-            .map_err(|_| PlaybackError::track_not_playable(track_id, "bad blob id"))?;
-        // Looking it up keeps the storage true: a file gone is marked
+impl LibraryTracks {
+    /// The item of `track`, if its audio file is here. Nothing else is
+    /// ever played: a track not downloaded has no item.
+    pub(crate) async fn item(&self, track: ops::TrackId) -> Option<Item> {
+        let row = self.library.catalog.track(&track.into()).await.ok()??;
+        let blob = BlobId::try_from(&row.blob_id).ok()?;
+        // Locating it keeps the storage true: a file gone is marked
         // missing (ADR 0005, section 3).
-        let path = self
-            .files
-            .locate(blob)
-            .await
-            .map_err(|error| PlaybackError::new(PlaybackErrorKind::Catalog, error.to_string()))?
-            .ok_or_else(|| PlaybackError::track_not_playable(track_id, "not on this device"))?;
-        Ok(ResolvedTrack {
-            track_id: track.id.clone(),
-            title: track.title.clone(),
-            artist_name: track.artist.clone(),
-            duration_ms: track
+        let path = self.library.files.locate(blob).await.ok()??;
+        let cover = match &row.cover_art {
+            Some(cover) => {
+                let original = self
+                    .library
+                    .local_files([cover])
+                    .await
+                    .ok()?
+                    .path(Some(cover));
+                self.library
+                    .artwork_path_for_view(Some(cover), original, COVER_EDGE_PX)
+            }
+            None => None,
+        };
+        Some(Item {
+            id: 0,
+            track,
+            path,
+            title: row.title,
+            artist: row.artist,
+            album: row.album,
+            cover,
+            duration_ms: row
                 .duration_seconds
-                .map(u64::from)
-                .map(|seconds| seconds * 1_000),
-            source: ResolvedPlaybackSource::LocalPath(path),
+                .map(|seconds| u64::from(seconds) * 1_000),
         })
     }
-
-    async fn record_listen_for_playback(
-        &self,
-        track_id: &TrackId,
-        count: u64,
-    ) -> Result<(), PlaybackError> {
-        self.catalog
-            .record_listen(track_id, u32::try_from(count).unwrap_or(u32::MAX))
-            .await
-            .map_err(catalog_error)?;
-        Ok(())
-    }
-
-    async fn record_listening_time_for_playback(
-        &self,
-        track_id: &TrackId,
-        seconds: u64,
-    ) -> Result<(), PlaybackError> {
-        self.catalog
-            .record_listening_time(track_id, u32::try_from(seconds).unwrap_or(u32::MAX))
-            .await
-            .map_err(catalog_error)?;
-        Ok(())
-    }
 }
 
-fn catalog_error(error: CatalogError) -> PlaybackError {
-    PlaybackError::new(
-        PlaybackErrorKind::Catalog,
-        format!("catalog error: {error}"),
-    )
+impl Tracks for LibraryTracks {
+    fn item<'a>(
+        &'a self,
+        track: ops::TrackId,
+    ) -> Pin<Box<dyn Future<Output = Option<Item>> + Send + 'a>> {
+        Box::pin(LibraryTracks::item(self, track))
+    }
 }

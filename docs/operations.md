@@ -248,10 +248,47 @@ Fields: track id.
 
 ### `RecordListen` / `RecordListeningTime`: a track was played
 
-Emitted by playback. Fields: track id, a count or a number of seconds.
+Emitted by the app from what the player reports. Fields: track id, a count
+or a number of seconds.
 
-- `UPDATE tracks SET listen_count = listen_count + ?`. Order does not matter
-  for additions, and each operation is applied once per device.
+**What counts as a listen.** The unit is a *play*: one occurrence of a
+track that started playing (the player's `Started`) until another track
+starts or playback stops. A track skipped through without starting is not
+a play. Starting the track playing over (a click on it, "previous" after
+3 seconds, `Repeat::One` looping) ends its play and begins a new one, so
+the same track heard twice in a row is two plays; any other seek stays
+within the play.
+
+- **Heard time** of a play: the time it actually played, paused time
+  excluded. A seek does not count as heard: jumping to the end of a track
+  hears nothing.
+- **A play is a listen** once its heard time reaches half the track's
+  duration or 4 minutes, whichever is shorter (the rule Last.fm uses,
+  without its 30-second minimum: a 20-second interlude counts after 10
+  seconds). A track whose duration is unknown counts after 4 minutes. A
+  play counts at most one listen.
+- **Listening time** is the heard time of every play, listens or not.
+
+**When they are written.** Not while playing: each one is an operation sent
+to every device. When a play ends, the app writes one `RecordListen`
+(count 1) if it was a listen and one `RecordListeningTime` with its heard
+time in whole seconds, if any. It writes them early when playback pauses,
+so a listen is not lost if the app is killed while paused; the play then
+goes on counting from there, and still counts at most one listen. What is
+heard when the app is killed while playing is lost. A normal library close
+or app quit instead ends the current play like Stop and flushes it. The app
+drains queued catalog writes while the library is still open, before aborting
+session tasks. Concurrent close callers share one drain-then-abort operation.
+Waiting for in-flight playback commands and draining the writer share one
+three-second deadline (a library being replaced when the app quits shares it
+too); what is stuck past it is logged and shutdown continues, so writes still
+pending then may be lost.
+
+**What they do to the tables.**
+
+- `UPDATE tracks SET listen_count = listen_count + ?` (or
+  `listening_seconds`). Order does not matter for additions, and each
+  operation is applied once per device.
 - Ignored if the track was deleted.
 
 ### `RegisterTag`: the user created a tag

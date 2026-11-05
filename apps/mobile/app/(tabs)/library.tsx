@@ -5,7 +5,6 @@ import {
   ActivityIndicator,
   Alert,
   Image,
-  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -25,7 +24,6 @@ import type {
   AlbumDataDto,
   AlbumRowDto,
   AppDto,
-  ConnectLibraryDto,
   LibraryDataDto,
   LibraryGroupByDto,
   PlayerDto,
@@ -47,7 +45,6 @@ export default function TapeMobileScreen() {
   const [snapshot, setSnapshot] = useState<AppDto | null>(null);
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const [bridgeError, setBridgeError] = useState<string | null>(null);
-  const [pairingCode, setPairingCode] = useState("");
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const lastRequestedRange = useRef<{ start: number; end: number } | null>(
     null,
@@ -71,7 +68,7 @@ export default function TapeMobileScreen() {
         console.log(`[Perf] getSnapshot took ${dt}ms${trackInfo}`);
       }
       setSnapshot(nextSnapshot);
-      setBridgeError(null);
+      setBridgeError(nextSnapshot.status.lastError ?? nextSnapshot.libraryInfo.downloads.lastError);
     } catch (error) {
       setBridgeError(errorMessage(error));
     } finally {
@@ -98,8 +95,6 @@ export default function TapeMobileScreen() {
   }, [refreshSnapshot]);
 
   const data = snapshot?.library.data;
-  const isConnected =
-    data != null && data.kind !== "empty" && data.kind !== "error";
   const trackData = data?.kind === "track" ? data : null;
   const player = snapshot?.player ?? null;
   const albumData = data?.kind === "album" ? data : null;
@@ -116,6 +111,7 @@ export default function TapeMobileScreen() {
     return "track";
   }, [snapshot?.library.header.groups]);
   const hasActiveTrackDownload =
+    (snapshot?.libraryInfo.downloads.running ?? 0) + (snapshot?.libraryInfo.downloads.waiting ?? 0) > 0 ||
     pendingAction?.startsWith("download:") === true ||
     trackData?.rows.some((track) => track.availability === "downloading") ===
       true;
@@ -166,19 +162,6 @@ export default function TapeMobileScreen() {
     [refreshSnapshot],
   );
 
-  const startDiscovery = useCallback(() => {
-    runAction("discovery", () => tapeMobileClient.startLibraryDiscovery());
-  }, [runAction]);
-
-  const submitPairingCode = useCallback(() => {
-    const code = pairingCode.trim();
-    if (code.length === 0) {
-      return;
-    }
-
-    runAction("pairing", () => tapeMobileClient.submitPairingCode(code));
-  }, [pairingCode, runAction]);
-
   const downloadTrack = useCallback(
     (trackId: string) => {
       runAction(`download:${trackId}`, async () => {
@@ -189,17 +172,10 @@ export default function TapeMobileScreen() {
     [runAction],
   );
 
-  const confirmDownloadTrack = useCallback(
-    (track: TrackRowDto) => {
-      Alert.alert(
-        "Download track?",
-        `"${track.title}" is not downloaded locally. Download it from the main node?`,
-        [
-          { text: "Cancel", style: "cancel" },
-          { text: "Download", onPress: () => downloadTrack(track.id) },
-        ],
-      );
-    },
+  // One track is a small, explicit request: no confirmation. The whole
+  // library still asks first.
+  const downloadTrackRow = useCallback(
+    (track: TrackRowDto) => downloadTrack(track.id),
     [downloadTrack],
   );
 
@@ -212,17 +188,10 @@ export default function TapeMobileScreen() {
         return;
       }
 
-      if (
-        track.availability === "remoteOnly" ||
-        track.availability === "missing"
-      ) {
-        confirmDownloadTrack(track);
-        return;
-      }
-
-      setBridgeError(`"${track.title}" is not available on this device.`);
+      // Remote rows have only a download action; playing never downloads.
+      setBridgeError(`Download "${track.title}" before playing it.`);
     },
-    [confirmDownloadTrack, runAction],
+    [runAction],
   );
 
   const selectTrack = useCallback(
@@ -354,26 +323,6 @@ export default function TapeMobileScreen() {
     );
   }
 
-  if (!isConnected) {
-    return (
-      <KeyboardAvoidingView
-        behavior={Platform.select({ ios: "padding", default: undefined })}
-        style={styles.screen}
-      >
-        <View style={styles.screen}>
-          <DisconnectedLibrary
-            bridgeError={bridgeError}
-            connect={null}
-            pairingCode={pairingCode}
-            pendingAction={pendingAction}
-            onPairingCodeChange={setPairingCode}
-            onStartDiscovery={startDiscovery}
-            onSubmitPairingCode={submitPairingCode}
-          />
-        </View>
-      </KeyboardAvoidingView>
-    );
-  }
 
   return (
     <View style={styles.screen}>
@@ -391,7 +340,11 @@ export default function TapeMobileScreen() {
             onPress={() => setViewSelectorVisible(true)}
           />
           <Pressable
-            accessibilityLabel={downloadStatus.label}
+            onPress={() => Alert.alert("Download library?", "Download the library's tracks to this phone?", [
+              { text: "Cancel", style: "cancel" },
+              { text: "Download", onPress: () => runAction("download-library", () => tapeMobileClient.downloadLibrary()) },
+            ])}
+            accessibilityLabel="Download library"
             style={styles.downloadDot}
           >
             <IconSave
@@ -402,7 +355,7 @@ export default function TapeMobileScreen() {
         </View>
         <View style={styles.playControlRow}>
           <Pressable
-            disabled={pendingAction === "play-view"}
+            disabled={pendingAction === "play-view" || firstPlayableTrackId(trackData, albumData) == null}
             onPress={() => playFirstVisibleTrack(false)}
             style={({ pressed }) => [
               styles.playButton,
@@ -414,7 +367,7 @@ export default function TapeMobileScreen() {
             <Text style={styles.playButtonText}>Play</Text>
           </Pressable>
           <Pressable
-            disabled={pendingAction === "random"}
+            disabled={pendingAction === "random" || firstPlayableTrackId(trackData, albumData) == null}
             onPress={() => playFirstVisibleTrack(true)}
             style={({ pressed }) => [
               styles.playButton,
@@ -433,6 +386,8 @@ export default function TapeMobileScreen() {
           {trackCountLabel ? (
             <Text style={styles.mutedText}>{trackCountLabel}</Text>
           ) : null}
+          {hasActiveTrackDownload && <Text style={styles.mutedText}>Downloading… {snapshot?.libraryInfo.downloads.done ?? 0} files ready</Text>}
+          {!hasActiveTrackDownload && snapshot?.libraryInfo.downloads.message && <Text style={styles.mutedText}>{snapshot.libraryInfo.downloads.message}</Text>}
         </View>
       </View>
 
@@ -441,7 +396,7 @@ export default function TapeMobileScreen() {
           trackData={trackData}
           pendingAction={pendingAction}
           onPlay={playTrack}
-          onDownload={confirmDownloadTrack}
+          onDownload={downloadTrackRow}
           onSelect={selectTrack}
           onVisibleRangeChange={handleVisibleRangeChange}
         />
@@ -449,13 +404,15 @@ export default function TapeMobileScreen() {
         <AlbumList albumData={albumData} />
       ) : (
         <View style={styles.centered}>
-          <ActivityIndicator color="#F4F7F5" />
-          <Text style={styles.mutedText}>Loading library</Text>
+          {data?.kind !== "empty" && <ActivityIndicator color="#F4F7F5" />}
+          <Text style={styles.mutedText}>{data?.kind === "empty" ? "No tracks yet. Import music on your desktop and let the library sync." : "Loading library"}</Text>
         </View>
       )}
 
       <PlayerBar
-        pending={pendingAction === "toggle-playback"}
+        pending={pendingAction != null}
+        onNext={() => runAction("next", () => tapeMobileClient.nextTrack())}
+        onPrevious={() => runAction("previous", () => tapeMobileClient.previousTrack())}
         player={player}
         onTogglePlayback={togglePlayback}
       />
@@ -480,16 +437,6 @@ export default function TapeMobileScreen() {
     </View>
   );
 }
-
-type DisconnectedLibraryProps = {
-  bridgeError: string | null;
-  connect: ConnectLibraryDto | null;
-  pairingCode: string;
-  pendingAction: string | null;
-  onPairingCodeChange: (code: string) => void;
-  onStartDiscovery: () => void;
-  onSubmitPairingCode: () => void;
-};
 
 function IconTag({ size = 20, color = "#F4F7F5" }) {
   return (
@@ -780,102 +727,15 @@ function AlbumRow({ album }: { album: AlbumRowDto }) {
   );
 }
 
-function DisconnectedLibrary({
-  bridgeError,
-  connect,
-  pairingCode,
-  pendingAction,
-  onPairingCodeChange,
-  onStartDiscovery,
-  onSubmitPairingCode,
-}: DisconnectedLibraryProps) {
-  const phase = connect?.phase ?? "idle";
-  const peer = connect?.peer ?? null;
-  const codeLen = connect?.codeLen ?? 6;
-  const isBusy =
-    pendingAction === "discovery" ||
-    pendingAction === "pairing" ||
-    phase === "scanning" ||
-    phase === "pairing" ||
-    phase === "syncing";
-
-  return (
-    <View style={styles.disconnected}>
-      <Text style={styles.title}>Not connected to any library</Text>
-      <PrimaryButton
-        disabled={isBusy}
-        label={
-          phase === "scanning" ? "Searching" : "Connect to existing library"
-        }
-        onPress={onStartDiscovery}
-      />
-
-      <ConnectionStatus connect={connect} />
-
-      {peer ? (
-        <View style={styles.peerPanel}>
-          <Text style={styles.peerName}>{peer.deviceName}</Text>
-          <Text style={styles.mutedText}>{peer.address}</Text>
-          <View style={styles.pairingRow}>
-            <TextInput
-              autoCapitalize="characters"
-              autoCorrect={false}
-              keyboardType="visible-password"
-              maxLength={codeLen}
-              onChangeText={(value) => onPairingCodeChange(value.toUpperCase())}
-              onSubmitEditing={onSubmitPairingCode}
-              placeholder="Pairing code"
-              placeholderTextColor="#7E8895"
-              returnKeyType="done"
-              style={styles.pairingInput}
-              value={pairingCode}
-            />
-            <Pressable
-              disabled={pairingCode.length === 0 || pendingAction === "pairing"}
-              onPress={onSubmitPairingCode}
-              style={({ pressed }) => [
-                styles.secondaryButton,
-                pressed ? styles.pressed : null,
-                pairingCode.length === 0 || pendingAction === "pairing"
-                  ? styles.disabled
-                  : null,
-              ]}
-            >
-              <Text style={styles.secondaryButtonText}>Pair</Text>
-            </Pressable>
-          </View>
-        </View>
-      ) : null}
-
-      {bridgeError ? (
-        <Text style={styles.bridgeError}>{bridgeError}</Text>
-      ) : null}
-    </View>
-  );
-}
-
-function ConnectionStatus({ connect }: { connect: ConnectLibraryDto | null }) {
-  if (connect == null || connect.phase === "idle") {
-    return null;
-  }
-
-  const message = connect.message ?? connectionPhaseLabel(connect.phase);
-
-  return (
-    <View style={styles.statusLine}>
-      {connect.phase === "scanning" || connect.phase === "syncing" ? (
-        <ActivityIndicator color="#F4F7F5" size="small" />
-      ) : null}
-      <Text style={styles.statusText}>{message}</Text>
-    </View>
-  );
-}
-
 function PlayerBar({
   pending,
   player,
   onTogglePlayback,
+  onNext,
+  onPrevious,
 }: {
+  onNext: () => void;
+  onPrevious: () => void;
   pending: boolean;
   player: PlayerDto | null;
   onTogglePlayback: () => void;
@@ -912,6 +772,9 @@ function PlayerBar({
           />
         </View>
       </View>
+      <Pressable accessibilityLabel="Previous track" disabled={pending} onPress={onPrevious} style={styles.playerButton}>
+        <Text style={styles.playerButtonText}>Prev</Text>
+      </Pressable>
       <Pressable
         disabled={pending}
         onPress={onTogglePlayback}
@@ -921,52 +784,11 @@ function PlayerBar({
           {player.status === "playing" ? "Pause" : "Play"}
         </Text>
       </Pressable>
+      <Pressable accessibilityLabel="Next track" disabled={pending} onPress={onNext} style={styles.playerButton}>
+        <Text style={styles.playerButtonText}>Next</Text>
+      </Pressable>
     </View>
   );
-}
-
-function PrimaryButton({
-  disabled,
-  label,
-  onPress,
-}: {
-  disabled?: boolean;
-  label: string;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.primaryButton,
-        pressed ? styles.pressed : null,
-        disabled ? styles.disabled : null,
-      ]}
-    >
-      <Text style={styles.primaryButtonText}>{label}</Text>
-    </Pressable>
-  );
-}
-
-function connectionPhaseLabel(phase: ConnectLibraryDto["phase"]) {
-  switch (phase) {
-    case "scanning":
-      return "Searching for a Tape library";
-    case "peerFound":
-      return "Library found";
-    case "pairing":
-      return "Pairing";
-    case "syncing":
-      return "Cloning library";
-    case "connected":
-      return "Connected";
-    case "failed":
-      return "Connection failed";
-    case "idle":
-    default:
-      return "";
-  }
 }
 
 function progressRatio(player: PlayerDto) {
@@ -990,11 +812,11 @@ function firstPlayableTrackId(
   albumData: AlbumDataDto | null,
 ) {
   if (trackData != null) {
-    return trackData.rows[0]?.id ?? null;
+    return trackData.rows.find((track) => track.availability === "readyLocal")?.id ?? null;
   }
 
   return (
-    albumData?.rows.find((album) => album.trackIds.length > 0)?.trackIds[0] ??
+    albumData?.rows.find((album) => album.downloadStatus === "downloaded" && album.trackIds.length > 0)?.trackIds[0] ??
     null
   );
 }

@@ -1,160 +1,68 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { useCallback, useEffect, useState } from "react";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput } from "react-native";
 import { useRouter } from "expo-router";
-
 import { tapeMobileClient } from "@/src/tape/client";
-import type { ConnectLibraryPhaseDto, SetupDto } from "@/src/tape/types";
 
 export default function SetupScreen() {
   const router = useRouter();
-  const [phase, setPhase] = useState<ConnectLibraryPhaseDto | null>(null);
-  const [deviceName, setDeviceName] = useState("");
-  const [deviceId, setDeviceId] = useState("");
-  const [pairingCode, setPairingCode] = useState("");
-  const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [code, setCode] = useState("");
+  const [joining, setJoining] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const stopPolling = useCallback(() => {
-    if (pollingRef.current) {
-      clearInterval(pollingRef.current);
-      pollingRef.current = null;
+  const refresh = useCallback(async () => {
+    try {
+      const snapshot = await tapeMobileClient.getSnapshot();
+      if (snapshot.state === "home") { router.replace("/(tabs)/library"); return; }
+      const message = snapshot.state === "setup" ? snapshot.app.status.lastError : snapshot.app.lastError;
+      if (message) { setError(message); setJoining(false); }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+      setJoining(false);
     }
-  }, []);
-
-  const startPolling = useCallback(() => {
-    if (pollingRef.current) return;
-    pollingRef.current = setInterval(async () => {
-      try {
-        const result = await tapeMobileClient.getSnapshot();
-        if (result.state === "home") {
-          stopPolling();
-          router.replace("/(tabs)");
-          return;
-        }
-        if (result.state === "setup") {
-          const setup = result.app as SetupDto;
-          setPhase(setup.replication.connect.phase);
-          if (setup.deviceName) setDeviceName(setup.deviceName);
-          if (setup.deviceId) setDeviceId(setup.deviceId);
-        }
-      } catch {
-        // ignore
-      }
-    }, 700);
-  }, [router, stopPolling]);
+  }, [router]);
 
   useEffect(() => {
-    (async () => {
-      try {
-        const result = await tapeMobileClient.getSnapshot();
-        if (result.state === "setup") {
-          const setup = result.app as SetupDto;
-          if (setup.deviceName) setDeviceName(setup.deviceName);
-          if (setup.deviceId) setDeviceId(setup.deviceId);
-        }
-      } catch {
-        // ignore
-      }
-    })();
-    return () => stopPolling();
-  }, [stopPolling]);
+    refresh();
+    // Joining finishes asynchronously in tape-app; this also observes errors
+    // before a native event subscription is created on the library screen.
+    const timer = setInterval(refresh, 700);
+    return () => clearInterval(timer);
+  }, [refresh]);
 
-  const handleConnect = useCallback(async () => {
-    await tapeMobileClient.startLibraryDiscovery();
-    startPolling();
-  }, [startPolling]);
-
-  const handleSubmitCode = useCallback(async () => {
-    if (pairingCode.trim()) {
-      await tapeMobileClient.submitPairingCode(pairingCode.trim());
+  const join = async () => {
+    if (!code.trim() || joining) return;
+    setError(null); setJoining(true);
+    try { await tapeMobileClient.joinLibrary(code.trim()); }
+    catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+      setJoining(false);
     }
-  }, [pairingCode]);
+  };
 
   return (
-    <View style={styles.container}>
-      <View style={styles.content}>
-        <Text style={styles.title}>Welcome to Tape</Text>
-        <Text style={styles.subtitle}>Connect to a library to get started</Text>
-
-        <Pressable style={styles.button} onPress={handleConnect}>
-          <Text style={styles.buttonText}>Connect Library</Text>
-        </Pressable>
-
-        {phase && <Text style={styles.status}>{phase}</Text>}
-
-        {phase === "peerFound" && (
-          <View style={styles.pairingRow}>
-            <TextInput
-              style={styles.pairingInput}
-              value={pairingCode}
-              onChangeText={setPairingCode}
-              placeholder="Pairing code"
-              placeholderTextColor="#666"
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-            <Pressable style={styles.button} onPress={handleSubmitCode}>
-              <Text style={styles.buttonText}>Submit</Text>
-            </Pressable>
-          </View>
-        )}
-      </View>
-    </View>
+    <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" style={styles.screen}>
+      <Text style={styles.title}>Welcome to Tape</Text>
+      <Text style={styles.help}>On your desktop, open the library and choose Add a device. Enter the code shown there. Keep both devices on the same Wi-Fi network.</Text>
+      <TextInput accessibilityLabel="Library code" placeholder="Code from your desktop" placeholderTextColor="#7E8895"
+        autoCapitalize="none" autoCorrect={false} value={code} onChangeText={setCode}
+        onSubmitEditing={join} editable={!joining} style={styles.input} />
+      <Pressable accessibilityRole="button" accessibilityLabel="Join library" onPress={join} disabled={joining || !code.trim()}
+        style={[styles.button, (joining || !code.trim()) && styles.disabled]}>
+        <Text style={styles.buttonText}>{joining ? "Joining…" : "Join library"}</Text>
+      </Pressable>
+      {joining && <ActivityIndicator color="#F4F7F5" />}
+      {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+    </ScrollView>
   );
 }
-
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#101214",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  content: {
-    alignItems: "center",
-    gap: 16,
-    padding: 32,
-  },
-  title: {
-    color: "#ffffff",
-    fontSize: 28,
-    fontWeight: "700",
-  },
-  subtitle: {
-    color: "#888",
-    fontSize: 16,
-  },
-  button: {
-    backgroundColor: "#2a6ef5",
-    borderRadius: 8,
-    paddingHorizontal: 24,
-    paddingVertical: 14,
-    marginTop: 16,
-  },
-  buttonText: {
-    color: "#ffffff",
-    fontSize: 16,
-    fontWeight: "600",
-  },
-  status: {
-    color: "#aaa",
-    fontSize: 14,
-    marginTop: 8,
-  },
-  pairingRow: {
-    flexDirection: "row",
-    gap: 12,
-    alignItems: "center",
-    marginTop: 12,
-  },
-  pairingInput: {
-    backgroundColor: "#1a1c1e",
-    borderColor: "#333",
-    borderRadius: 8,
-    borderWidth: 1,
-    color: "#fff",
-    fontSize: 16,
-    minHeight: 44,
-    paddingHorizontal: 12,
-    minWidth: 160,
-  },
+  screen: { flex: 1, backgroundColor: "#101214" },
+  content: { flexGrow: 1, justifyContent: "center", gap: 20, padding: 28 },
+  title: { color: "#F4F7F5", fontSize: 28, fontWeight: "700" },
+  help: { color: "#A8B0BA", fontSize: 16, lineHeight: 24 },
+  input: { color: "#F4F7F5", borderWidth: 1, borderColor: "#7E8895", borderRadius: 8, padding: 14, fontSize: 18 },
+  button: { backgroundColor: "#2A6EF5", padding: 16, borderRadius: 8, alignItems: "center" },
+  disabled: { opacity: 0.5 },
+  buttonText: { color: "#FFF", fontSize: 17, fontWeight: "600" },
+  error: { color: "#FF9A9A", fontSize: 16 },
 });

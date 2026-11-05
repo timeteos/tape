@@ -1,8 +1,7 @@
 # 0002. Crate layout and dependency rules
 
 - Status: Accepted; not fully implemented (`data/libraries` does not exist
-  yet; the Kotlin and Swift code still sits in `apps/mobile/modules`, see
-  rule 9)
+  yet)
 - Date: 2026-10-31
 
 ## Context
@@ -14,7 +13,8 @@ their responsibilities:
   database transfer, and two copies of the metadata sync logic, all wired
   directly to SQLite (`tape-catalog`). None of it can be tested without real
   sockets and real databases.
-- `tape-catalog` depends on `tape-playback` (backwards), and
+- `tape-catalog` depended on the audio crate (backwards; it is now
+  `tape-player`, which knows nothing of the catalog), and
   `tape-replication` extracts artwork with `lofty`, which is import's job.
 - `tape-storage` (a library registry) was no longer used by any crate: the
   registry lives in `tape-app`'s config store (`config.db`). It was deleted.
@@ -30,24 +30,23 @@ storage, deterministically.
 ### Layout
 
 Crates are grouped in plain folders (folders without a `Cargo.toml`, not
-crates nested inside crates). A crate's folder name is its package name
+crates nested inside crates). A feature crate's folder name is its package name
 without the `tape-` prefix.
 
 ```text
 apps/
   desktop/              tape (GPUI binary)
-  mobile/               Expo app
+  mobile/               Expo app: screens, navigation, app configuration
+    native/             tape-mobile        Rust entry point, app assembly and Expo bindings
 crates/
   core/                 tape-core          ids, operations, clocks, wire encoding
   app/                  tape-app           commands -> views, wires the crates together
-  mobile-bridge/        tape-mobile-bridge FFI for the mobile app
   data/
     catalog/            tape-catalog       per-library SQLite: operation log + read model (0001)
     catalog-model/      tape-catalog-model reference merge model, test-only (0001)
     storage/            tape-storage       which files this device has, for all its libraries (0003)
   media/
     import/             tape-import        normalized copies of audio files, desktop only (0006)
-    playback/           tape-playback      audio engine (replaced by tape-player, 0007)
     tracklist/          tape-tracklist     what plays, what played, what comes next (0007)
     player/             tape-player        the tracklist driving the platform's player (0007)
   net/
@@ -71,11 +70,12 @@ pairing and finding members again (mDNS) live in `tape-network` itself
 ```mermaid
 flowchart TD
     desktop[apps/desktop]
-    bridge[mobile-bridge]
+    mobile[apps/mobile/native<br/>tape-mobile]
     app[tape-app]
     libraries[libraries<br/>registry, device db]
     import[import]
-    playback[playback]
+    player[player<br/>Playback, per-platform players]
+    tracklist[tracklist]
     transfer[transfer<br/>downloading files]
     downloader[downloader<br/>compiled per platform]
     replication[replication<br/>op-log sync protocol]
@@ -85,15 +85,15 @@ flowchart TD
 
     desktop --> app
     desktop --> import
-    bridge --> app
+    mobile --> app
     app --> libraries
-    app --> playback
+    app --> player
     app --> transfer
     app --> downloader
     app --> replication
     app --> catalog
     app --> storage
-    playback --> storage
+    player --> tracklist
     transfer --> network
     transfer --> downloader
     replication --> network
@@ -138,7 +138,7 @@ Every crate may depend on `tape-core`; it is omitted from the graph.
 9. **Platform code lives with its feature, not with its platform.** The
    Kotlin and Swift of a feature sit in its crate's folder, next to its
    Rust; `apps/mobile` holds the app itself (screens, navigation, app
-   configuration) and no feature code:
+   configuration and its Rust entry point) and no feature code:
 
    ```text
    crates/media/player/
@@ -154,11 +154,14 @@ Every crate may depend on `tape-core`; it is omitted from the graph.
    files. Each such folder is an Expo module of its own, found by the
    app through Expo autolinking's search paths; its Kotlin and Swift are
    built by the app's Gradle and Xcode builds as usual. All the Rust still
-   ends up in one native library, `tape-mobile-bridge`'s: it depends on
-   the feature crates, and their JNI functions are compiled into it.
-   `tape-mobile-bridge` is itself a feature (the app's commands and
-   views, seen from the mobile app) and follows the rule: its Kotlin and
-   Swift go to `crates/mobile-bridge/`.
+   ends up in one native library, `libtape_mobile.so`, built by `tape-mobile`
+   in `apps/mobile/native/`. This is the mobile app's Rust entry point,
+   the counterpart of `apps/desktop`, and lives with the app. It holds only
+   assembly: opening `TapeApp` with the phone's services, mapping JS commands
+   to `AppCommand`, and views to DTOs. Its Expo bindings live there too;
+   `TapeMobileBridge` remains their module name. It contains no feature code:
+   players, downloads and networking stay in their feature crates, whose
+   JNI exports are linked into the app's single cdylib.
 
    Why: a feature is read, changed and reviewed as a whole. The JNI
    contract of the player is a Rust file and a Kotlin file in the same
@@ -183,9 +186,13 @@ Every crate may depend on `tape-core`; it is omitted from the graph.
   kept until replaced: code meant to be thrown away makes it impossible to
   tell the design from what is being removed. Those features come back on
   top of `tape-network`.
-- Build scripts that list crate paths (the Android Gradle build) watch the
-  whole `crates/` folder instead of individual crates.
-- The existing Kotlin and Swift move out of `apps/mobile/modules`:
+- The Android Gradle build watches `crates/` and `apps/mobile/native/` for
+  Rust inputs, and checks JNI declarations in both folders.
+- The existing Kotlin and Swift moved out of `apps/mobile/modules`:
   `tape-discovery` (the Wi-Fi multicast lock) to `crates/net/network/`,
-  the player to `crates/media/player/` when the Android player is written,
-  the rest of `tape-mobile-bridge` to `crates/mobile-bridge/`.
+  the Android player to `crates/media/player/`,
+  the mobile entry point and its Expo bindings to `apps/mobile/native/`
+  (Rust package `tape-mobile`, JS package `tape-mobile-bridge`).
+- The Android WorkManager downloader lives in `crates/net/downloader/android/`,
+  with its Expo package metadata beside `Cargo.toml`. The bridge only installs
+  its host; downloading stays with the feature.
