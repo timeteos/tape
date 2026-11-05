@@ -244,7 +244,7 @@ starts, listening time as it plays.
 
 | Platform | Player | System integration |
 |---|---|---|
-| Android | Media3 ExoPlayer in a `MediaSessionService`, the window as its media items; reached through JNI, its Kotlin side in the Expo module | the media session: notification, lock screen, headset and Bluetooth buttons, audio focus, background playback |
+| Android | Media3 ExoPlayer in a `MediaSessionService`, the window as its media items; reached through JNI, its Kotlin side in `crates/media/player/android/` ([0002](0002-crate-layout.md), rule 9) | the media session: notification, lock screen, headset and Bluetooth buttons, audio focus, background playback |
 | iOS | `AVQueuePlayer`, the window as its items | `AVAudioSession` (playback category, background audio), Now Playing and remote commands |
 | Linux, Windows, macOS | ours: symphonia decodes, cpal plays; one thread decodes ahead into a ring buffer, the next item is opened and its decoder ready before the current one ends, so tracks follow without a gap | later: MPRIS on Linux, the system media controls on Windows and macOS |
 | Tests | simulated: items "play" in a virtual time the test advances, events in order, deterministic | |
@@ -293,7 +293,9 @@ foreground.
   no longer resolve tracks or poll the player. The play buttons are only
   offered on tracks whose file is here.
 - The Android code in `tape-mobile-bridge` (one track at a time over JNI)
-  is replaced by a window over JNI and a `MediaSessionService`.
+  is replaced by a window over JNI and a `MediaSessionService`, in
+  `crates/media/player/` (Kotlin in `android/`, its JNI side in
+  `src/android.rs`).
 - Tests: `Playback` against the simulated player (a queue played to its
   end, `Next` pressed faster than tracks start, the system's commands,
   a file gone missing, events caught up after a suspension, shuffle);
