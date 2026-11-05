@@ -1,4 +1,4 @@
-//! Typed mobile transport. WorkManager owns persisted jobs and outcomes.
+//! Typed mobile transport. WorkManager or URLSession owns persisted jobs and outcomes.
 use crate::{Downloader, Event, EventSender, Job};
 use std::{
     collections::HashMap,

@@ -77,7 +77,41 @@ On Android it:
 
 The React Native UI calls this through `src/tape/client.ts`.
 
-iOS is currently an explicit stub and still needs a native Rust build/link path.
+iOS uses generated UniFFI Swift bindings and a Rust static XCFramework. The
+app bridge and background URLSession downloader work through native modules;
+the iOS player host remains pending, so playback reports an error.
+
+#### iOS build (Apple Silicon Mac)
+
+Install Xcode, CocoaPods, Bun and Rust, then:
+
+```sh
+export PATH=/opt/homebrew/bin:$HOME/.cargo/bin:$PATH
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+# From apps/mobile:
+bun install
+npx expo prebuild --platform ios --no-install
+(cd ios && pod install)
+npx expo run:ios --configuration Release --device "iPhone 17" --no-bundler
+# If Expo's final Simulator opening fails due to macOS automation permissions:
+xcrun simctl launch booted com.timo-obrecht.tape
+```
+
+Pod installation builds both Rust release slices and generates Swift with the
+workspace's version-pinned bindgen. Xcode refreshes these before compilation.
+Outputs live in ignored `native/ios/build`; do not commit them. Changes to Rust
+or its interface are picked up by the next build. Only arm64 simulators and
+arm64 devices are included. First builds compile all Rust dependencies.
+
+The generated Info.plist declares local network access and `_tape._tcp` Bonjour
+services. Rust uses its own UDP multicast mDNS implementation: on real iOS
+devices this additionally needs Apple's restricted
+`com.apple.developer.networking.multicast` entitlement. It has not been requested
+or added; simulator discovery does not establish device entitlement readiness.
+See [Apple's local network privacy note](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy).
+Downloads live under Application Support with backup exclusion on the files
+directory. The downloader requests optional completion notifications; Live
+Activity progress is pending.
 
 #### Android startup path
 
@@ -120,12 +154,13 @@ The mobile app bridges into these Rust crates from the workspace:
 
 | Crate | Role | Status |
 |-------|------|--------|
-| `tape-mobile` | Mobile Rust entry point, assembly, DTOs and Android UniFFI exports | Linked on Android |
-| `tape-app` | TapeApp, commands, subscriptions, view models | Linked on Android |
+| `tape-mobile` | Mobile Rust entry point, assembly, DTOs and UniFFI exports | Linked on Android and iOS |
+| `tape-app` | TapeApp, commands, subscriptions, view models | Linked on Android and iOS |
 | `tape-core` | Shared types (NodeId, DeviceId, TrackId, etc.) | Linked through Rust bridge |
 | `tape-catalog` | Business logic, operations journal, materialized state | Linked through Rust bridge |
 
-`native/` is compiled as both an `rlib` and an Android `cdylib` (`libtape_mobile.so`). The Expo module Kotlin code calls it through UniFFI.
+`native/` produces an `rlib`, an Android `cdylib` (`libtape_mobile.so`) and an
+iOS `staticlib`. Kotlin and Swift call it through generated UniFFI bindings.
 
 The main mobile app UI talks to the Rust-backed app bridge; the network module supplies the multicast lock independently of JavaScript listeners.
 

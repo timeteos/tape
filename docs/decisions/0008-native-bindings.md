@@ -1,6 +1,7 @@
 # 0008. Native bindings: UniFFI between Rust and Kotlin or Swift
 
-- Status: Accepted; Android implemented, iOS not implemented
+- Status: Accepted; Android implemented; iOS app bridge and background downloader
+  implemented, iOS player host pending
 - Date: 2026-11-05
 
 ## Context
@@ -17,12 +18,13 @@ Three boundaries join Rust to the platform's code on mobile:
 
 All three use UniFFI procedural macros. Each feature owns its typed interface
 and Kotlin host. The app links their scaffolding into one library; generated
-Kotlin bindings check API checksums when loaded. iOS implementations remain pending.
+Kotlin and Swift bindings check API checksums when loaded. The iOS app bridge
+and URLSession downloader are implemented; the iOS player host remains pending.
 
 ## Decision
 
 1. **UniFFI** (0.32, procedural macros, no UDL file) generates every
-   binding between Rust and Kotlin, and later Swift. No hand-written JNI,
+   binding between Rust and Kotlin or Swift. No hand-written JNI,
    no hand-written C ABI.
 2. **One native library per app**, `tape-mobile`, which links the crates.
    Each crate declares its own interface (`uniffi::setup_scaffolding!()`)
@@ -34,7 +36,8 @@ Kotlin bindings check API checksums when loaded. iOS implementations remain pend
    `android/` and `ios/` folders.
 4. **Calls into the platform go through a foreign trait**
    (`#[uniffi::export(with_foreign)]`): `PlayerHost`, `DownloaderHost`.
-   Kotlin implements it (Swift later) and installs it once at startup. The
+   Kotlin implements both; Swift implements the downloader. Hosts are installed
+   once at startup. The
    Rust side (`NativePlayer`, `NativeDownloader`) is the same for both
    platforms.
 5. **Calls from the platform are exported functions** taking typed records
@@ -43,7 +46,7 @@ Kotlin bindings check API checksums when loaded. iOS implementations remain pend
    bindings match the library (API checksums) and fails loudly if not.
 6. **Bindings are generated, never committed**: at build time, from the
    built library ("library mode"), into the build directory. Each crate
-   names its Kotlin package in its `uniffi.toml`. The generator is a
+   names its Kotlin package and Swift modules in its `uniffi.toml`. The generator is a
    binary of the workspace, so its version is the library's.
 7. **Only the transport changes.** What each boundary means stays as
    decided in 0005 and 0007: `Player` methods do not block, events keep
@@ -83,6 +86,12 @@ Kotlin bindings check API checksums when loaded. iOS implementations remain pend
 - Every foreign method returns a result. Each error type converts
   `UnexpectedUniFFICallbackError`, so unexpected Kotlin exceptions follow
   the same host-failure path as declared errors.
+- On iOS, pod installation generates Swift and a device/Apple Silicon simulator
+  XCFramework from release static libraries. An Xcode phase refreshes them before
+  compilation; Cargo reuses unchanged outputs. Generated files stay under the
+  ignored bridge `ios/build` directory, with a generated copy in the downloader's
+  `ios/build/generated`. The downloader compiles its own Swift
+  package in its feature pod; the bridge owns the single Rust archive.
 - No workspace crate directly depends on `jni`. Cargo.lock still includes it
   for CPAL's optional Android backend; the mobile app does not link that backend.
 - Tests cover record conversions, existing playback and download behavior,

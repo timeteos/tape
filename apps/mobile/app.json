@@ -9,7 +9,11 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.timo-obrecht.tape"
+      "bundleIdentifier": "com.timo-obrecht.tape",
+      "infoPlist": {
+        "NSLocalNetworkUsageDescription": "Tape connects to your other devices to sync libraries and download music on your local network.",
+        "NSBonjourServices": ["_tape._tcp"]
+      }
     },
     "android": {
       "adaptiveIcon": {

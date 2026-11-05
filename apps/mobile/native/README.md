@@ -5,12 +5,26 @@ The mobile app's Rust entry point, alongside its Expo bindings. Like
 commands to app commands and app views to DTOs; feature code belongs in the
 feature crates ([ADR 0002](../../../docs/decisions/0002-crate-layout.md), rule 9).
 
-Cargo builds `tape-mobile` as an rlib and a single cdylib, `libtape_mobile.so` on
-Android. The JS package stays `tape-mobile-bridge`, the Expo module stays
+Cargo builds `tape-mobile` as an rlib, a cdylib (`libtape_mobile.so` on Android),
+and an iOS static library. The JS package stays `tape-mobile-bridge`, the Expo module stays
 `TapeMobileBridge`, and the Kotlin/Swift class names stay stable. The mobile app
 links this package with `link:./native`; no package under `crates/` depends on it.
 
-iOS is an explicit stub; building and linking the Rust entry point there is pending.
+iOS uses `ios/build-rust.sh`, run during pod installation (before CocoaPods
+enumerates generated sources) and again before Xcode compilation. It builds
+release static libraries for `aarch64-apple-ios` and `aarch64-apple-ios-sim`,
+generates Swift in library mode from that archive with the workspace generator,
+and packages the slices as `ios/build/TapeRust.xcframework`. Cargo caches builds;
+Swift and archives are always regenerated together, avoiding checksum drift.
+All generated output is ignored; downloader bindings are copied into that
+feature's `ios/build/generated` for CocoaPods source discovery. Intel simulators
+are not supported by this script.
+
+The Swift module lazily opens Rust using Application Support for the database
+and files and Caches for artwork. Downloaded files are excluded from iCloud
+backup. Snapshot events use the generated foreign observer, and Rust failure
+reasons become Expo exceptions. The downloader feature pod installs a background
+URLSession host; playback still reports `No player on this platform yet`.
 
 The Android Gradle task resolves the workspace four levels above `android/`,
 tracks Rust inputs in this folder and `crates/`, and builds the ABIs selected by
@@ -37,4 +51,4 @@ cargo test -p tape-mobile -p tape-player -p tape-downloader --features tape-mobi
 
 See [the mobile README](../README.md) for prebuild, Android builds and device setup.
 
-Android bindings use opt-in UniFFI 0.32 procedural macros; iOS bindings are not implemented.
+Android and iOS bindings use opt-in UniFFI 0.32 procedural macros.

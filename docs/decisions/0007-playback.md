@@ -1,6 +1,7 @@
 # 0007. Playback
 
-- Status: Accepted; Android bindings implemented, iOS not implemented.
+- Status: Accepted; Android player implemented; iOS app bridge implemented,
+  iOS player host not implemented.
   Written: the tracklist (`tape-tracklist`), the common
   part (`tape-player` with a simulated player), the desktop and Android
   players, and the app's use of them. Not written: the iOS player

@@ -1,7 +1,7 @@
 # 0005: Downloading files from other devices
 
 - Status: Accepted; desktop and Android implemented (Android uses UniFFI).
-  iOS bindings not implemented; it still uses the foreground desktop fallback
+  iOS uses a background URLSession host through UniFFI; live progress UI pending
 - Date: 2026-11-04
 
 ## Context
@@ -69,10 +69,10 @@ the catalog and the storage through traits the app implements
 ```text
 crates/net/downloader/          tape-downloader
   src/lib.rs                      the trait Downloader; Job, Event, Progress
-  src/desktop.rs                  HTTPS client; selected on desktop and, for now, iOS
+  src/desktop.rs                  HTTPS client; desktop and Android missing-host fallback
   src/mobile.rs                   opt-in UniFFI: DownloaderHost, NativeDownloader, jobs and outcomes
   android/                        Kotlin worker, persisted jobs and outcomes; Expo package
-  src/ios.rs                      #[cfg(target_os = "ios")]: background URLSession
+  ios/                            Swift background URLSession host and Expo subscriber
 ```
 
 `tape_downloader::platform(events)` returns the implementation of the platform
@@ -81,8 +81,18 @@ exists for that and for tests (a fake downloader). The Kotlin worker and
 the Swift session delegate live in the crate's folder too, in `android/`
 and `ios/`, next to their Rust side ([0002](0002-crate-layout.md),
 rule 9). Android selects `NativeDownloader`; the bridge installs its Kotlin
-host before opening the Rust app. iOS still selects the desktop implementation
-while its background `URLSession` is not written.
+host before opening the Rust app. iOS installs its Swift host before opening
+Rust too. Its persistent background URLSession continues transfers outside the
+foreground and reconnects through an Expo AppDelegate subscriber. A JSON journal
+keeps jobs and outcomes until Rust accepts them. Completed files are checked for
+HTTP status and size before moving from the system temporary location; transfer
+still verifies their hashes. Failed/cancelled files are removed. Optional local
+completion notifications request permission on the first download; a Live Activity
+extension for continuous progress is not yet provided. Force-quitting the app
+cancels background transfers under iOS policy; device scheduling and LAN access
+remain system controlled.
+If the iOS host cannot attach, downloads report an unavailable-host failure;
+there is no silent foreground fallback on iOS.
 
 Android uses WorkManager 2.12.0 with one unique work per blob id and `KEEP`:
 submitting an active blob again does not replace its job or destination.
