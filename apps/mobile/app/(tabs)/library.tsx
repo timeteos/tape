@@ -172,17 +172,10 @@ export default function TapeMobileScreen() {
     [runAction],
   );
 
-  const confirmDownloadTrack = useCallback(
-    (track: TrackRowDto) => {
-      Alert.alert(
-        "Download track?",
-        `"${track.title}" is not downloaded locally. Download it from an available device?`,
-        [
-          { text: "Cancel", style: "cancel" },
-          { text: "Download", onPress: () => downloadTrack(track.id) },
-        ],
-      );
-    },
+  // One track is a small, explicit request: no confirmation. The whole
+  // library still asks first.
+  const downloadTrackRow = useCallback(
+    (track: TrackRowDto) => downloadTrack(track.id),
     [downloadTrack],
   );
 
@@ -403,7 +396,7 @@ export default function TapeMobileScreen() {
           trackData={trackData}
           pendingAction={pendingAction}
           onPlay={playTrack}
-          onDownload={confirmDownloadTrack}
+          onDownload={downloadTrackRow}
           onSelect={selectTrack}
           onVisibleRangeChange={handleVisibleRangeChange}
         />

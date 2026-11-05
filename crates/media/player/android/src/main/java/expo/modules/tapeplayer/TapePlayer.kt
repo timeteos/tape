@@ -1,5 +1,6 @@
 package expo.modules.tapeplayer
 
+import android.app.PendingIntent
 import android.content.Context
 import android.net.Uri
 import android.os.Handler
@@ -40,7 +41,13 @@ class TapePlayer(
     val controls = SessionControls(player) { command, position ->
         emit(TapeEvent(JniProtocol.COMMAND, position.coerceAtLeast(0), value = command))
     }
-    val session: MediaSession = MediaSession.Builder(context, controls).build()
+    val session: MediaSession = MediaSession.Builder(context, controls).apply {
+        // Tapping the notification brings the app forward, like its launcher icon.
+        context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { launch ->
+            setSessionActivity(PendingIntent.getActivity(context, 0, launch,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+        }
+    }.build()
     private val handler = Handler(player.applicationLooper)
     private var generation = 0L
     private var announced: String? = null

@@ -1,6 +1,7 @@
 package expo.modules.tapedownloader
 
 import android.app.NotificationChannel
+import android.app.PendingIntent
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
@@ -101,6 +102,13 @@ class DownloadWorker(context: Context, parameters: WorkerParameters) : Coroutine
             .setContentText(progressText(bytes, size))
             .setOngoing(true)
             .setProgress(100, percentDone(bytes, size), size == 0L)
+            .apply {
+                // Tapping the notification brings the app forward, like its launcher icon.
+                applicationContext.packageManager.getLaunchIntentForPackage(applicationContext.packageName)?.let {
+                    setContentIntent(PendingIntent.getActivity(applicationContext, 0, it,
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                }
+            }
             .build()
         // One shared notification slot for all downloads: work UUIDs hashed
         // into an int could collide and clobber another download's notice.
