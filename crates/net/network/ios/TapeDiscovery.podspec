@@ -9,7 +9,7 @@ Pod::Spec.new do |s|
   s.description    = package['description']
   s.author         = package['author']
   s.homepage       = 'https://github.com/user/tape'
-  s.platforms      = { :ios => '15.1', :tvos => '15.1' }
+  s.platforms      = { :ios => '16.4', :tvos => '16.4' }
   s.source         = { git: '' }
   s.static_framework = true
 

@@ -8,6 +8,7 @@ android {
   namespace 'expo.modules.tapeplayer'
   compileSdkVersion rootProject.ext.compileSdkVersion
   defaultConfig {
+    consumerProguardFiles "consumer-rules.pro"
     minSdkVersion 24
     targetSdkVersion rootProject.ext.targetSdkVersion
     testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'

@@ -5,6 +5,7 @@
   "files": [
     "android/build.gradle",
     "android/src",
-    "expo-module.config.json"
+    "expo-module.config.json",
+    "android/consumer-rules.pro"
   ]
 }

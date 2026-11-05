@@ -1,3 +1,4 @@
+import Network
 import ExpoModulesCore
 
 public class TapeDiscoveryModule: Module {

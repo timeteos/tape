@@ -42,7 +42,7 @@ apps/mobile/
 
 ### Native Modules
 
-Native modules live beside their Rust features in `crates/`, linked as file dependencies.
+Native modules live beside their Rust features in `crates/`, linked as Bun links.
 Expo autolinking searches those crate folders, and Metro watches `crates/`.
 
 After creating or modifying a native module:
@@ -101,7 +101,8 @@ Native filesystem APIs:
 Platform code lives with its feature, beside the Rust crate (ADR 0002, rule 9).
 The bridge Gradle task builds Rust into one shared library. Set
 `-PreactNativeArchitectures=arm64-v8a` to build only the connected phone's ABI.
-The committed Bun patch updates React Native's foojay resolver for Gradle 9.
+React Native 0.88 includes foojay 1.0.0, so no Bun patch is needed.
+Prebuild selects Gradle 9.4.1; there is no custom wrapper override.
 Use JDK 21 and the installed Android NDK when building.
 
 #### Lesson kept from the removed database bootstrap
@@ -136,8 +137,8 @@ The standalone `tape-discovery` module remains available for platform-native dis
 ## Development Notes
 
 - **Java 21 required** for Android builds (Java 25 is too new for Gradle)
-- **Expo SDK 55** / React Native 0.83.10
-- **New Architecture enabled** (`newArchEnabled: true` in app.json)
+- **Expo SDK 58** / React Native 0.88.1 / React 19.3.0
+- **New Architecture enabled** by the SDK default
 - **Cannot use Expo Go** once native modules are added — must use dev client (`npx expo run:android`)
 - Build artifacts: `android/app/build/outputs/apk/debug/app-debug.apk`
 
@@ -147,3 +148,21 @@ See `.agents/skills/` for detailed guides on:
 - `building-native-ui/` — animations, tabs, headers, visual effects, etc.
 - `expo-dev-client/` — building and distributing dev clients
 - `expo-module/` — creating Expo native modules (the pattern used for tape-discovery)
+
+### SDK 58 upgrade
+
+Dependencies follow `expo install --fix`, including TypeScript 6 and the SDK 58
+native packages. Themes come from `expo-router`; the tabs' initial route is
+in `unstable_settings`. The native modules are Bun links, so Expo autolinking
+and JavaScript resolve the same crate folders. TypeScript preserves those
+links when resolving the modules' Expo imports. Metro watches `crates/`.
+
+The Swift modules target iOS 16.4 or later. iOS builds need Xcode on macOS
+and are not checked by the Android build. Prebuild generates the SDK's scene
+lifecycle when an iOS project is generated; no custom AppDelegate is kept here.
+Consumer ProGuard rules preserve the Kotlin entry points called by Rust when
+SDK 58's default release shrinking is enabled.
+
+Upgrade references: [Expo's upgrade skill](https://raw.githubusercontent.com/expo/skills/main/plugins/expo/skills/expo-upgrade/SKILL.md),
+[module skill](https://raw.githubusercontent.com/expo/skills/main/plugins/expo/skills/expo-module/SKILL.md),
+and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/).

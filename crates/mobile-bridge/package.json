@@ -9,6 +9,7 @@
     "android/src",
     "ios",
     "src/index.ts",
-    "expo-module.config.json"
+    "expo-module.config.json",
+    "android/consumer-rules.pro"
   ]
 }
