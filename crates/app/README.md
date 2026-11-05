@@ -180,6 +180,15 @@ Listen accounting consumes `Playback::events()` in order: Status, Interrupted
 and Started (with the Item's duration). It stamps events immediately and
 updates accounting without awaiting catalog I/O. A separate writer task
 receives writes over mpsc. The UI watch state does not drive heard time.
-If the broadcast reader lags, it drops the uncertain open interval and waits
-for another Status or Started before counting again. Tests block the writer
-while a complete interruption and a start during interruption pass through.
+If the broadcast reader lags, it ends the old play at the last event's time,
+flushes known heard time, and ignores events until Started. At that Started,
+intent and interruption are recovered from the watch snapshot; elsewhere a
+start does not imply Playing. This prevents a lost start or interruption from
+charging another track's time to the old play.
+
+Normal library close and app quit flush the play and drain queued writes while
+the catalog is open, before aborting session tasks. The wait is bounded to two
+seconds and logs if the writer is stuck. The desktop quit hook and app-drop
+fallback both use this shutdown path; a process kill still loses unwritten
+time. Tests cover lost starts/interruptions, a blocked writer, graceful drains,
+close while playing, real catalog writes on close/quit, and the timeout.

@@ -1321,3 +1321,70 @@ fn a_dead_player_is_replaced_on_the_next_play() {
         players.handle(1).current() == Some(op(&all[2]))
     });
 }
+
+#[test]
+fn closing_a_library_flushes_the_current_listen_before_aborting_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, view, players) = app_with_players(dir.path());
+    let catalog = open_catalog(&app);
+    let all = rows(&view);
+    play(&view, &all[0]);
+    until("playing", || {
+        players.made() == 1 && players.handle(0).state() == tape_player::PlayerState::Playing
+    });
+    std::thread::sleep(Duration::from_millis(700));
+    app.enter_setup();
+    let track = app
+        .inner
+        .runtime
+        .block_on(catalog.track(&all[0].id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(track.listen_count, 1);
+    assert_eq!(players.handle(0).state(), tape_player::PlayerState::Stopped);
+}
+
+#[test]
+fn normal_quit_flushes_the_current_listen_while_the_catalog_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, view, players) = app_with_players(dir.path());
+    let catalog = open_catalog(&app);
+    let all = rows(&view);
+    play(&view, &all[0]);
+    until("playing", || {
+        players.made() == 1 && players.handle(0).state() == tape_player::PlayerState::Playing
+    });
+    std::thread::sleep(Duration::from_millis(700));
+    app.shutdown();
+    let track = app
+        .inner
+        .runtime
+        .block_on(catalog.track(&all[0].id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(track.listen_count, 1);
+    app.shutdown();
+}
+
+#[test]
+fn dropping_the_app_flushes_before_shutting_down_its_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, view, players) = app_with_players(dir.path());
+    let catalog = open_catalog(&app);
+    let all = rows(&view);
+    play(&view, &all[0]);
+    until("playing", || {
+        players.made() == 1 && players.handle(0).state() == tape_player::PlayerState::Playing
+    });
+    std::thread::sleep(Duration::from_millis(700));
+    drop(app);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let track = runtime
+        .block_on(catalog.track(&all[0].id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(track.listen_count, 1);
+}

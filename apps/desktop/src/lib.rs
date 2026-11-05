@@ -57,6 +57,12 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
     gpui_platform::application()
         .with_assets(UiAssets::new())
         .run(move |cx: &mut App| {
+            let closing = app_shell.clone();
+            cx.on_app_quit(move |_| {
+                closing.shutdown();
+                std::future::ready(())
+            })
+            .detach();
             cx.bind_keys([
                 KeyBinding::new("ctrl-b", ToggleFilters, Some("Tape")),
                 KeyBinding::new("ctrl-alt-b", ToggleTracklist, Some("Tape")),

@@ -275,7 +275,11 @@ to every device. When a play ends, the app writes one `RecordListen`
 time in whole seconds, if any. It writes them early when playback pauses,
 so a listen is not lost if the app is killed while paused; the play then
 goes on counting from there, and still counts at most one listen. What is
-heard when the app is killed while playing is lost.
+heard when the app is killed while playing is lost. A normal library close
+or app quit instead ends the current play like Stop and flushes it. The app
+drains queued catalog writes while the library is still open, before aborting
+session tasks. This waits at most two seconds; a stuck writer is logged and
+shutdown continues, so writes still pending at that timeout may be lost.
 
 **What they do to the tables.**
 

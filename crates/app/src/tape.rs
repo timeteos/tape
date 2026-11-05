@@ -160,6 +160,7 @@ pub(crate) struct TapeAppInner {
 
 impl Drop for TapeAppInner {
     fn drop(&mut self) {
+        self.state.current().shutdown(&self.runtime);
         // The last `TapeApp` may be released on one of the runtime's own worker
         // threads (e.g. by the controller task). A plain `Runtime` drop blocks
         // and panics in that context; `shutdown_background` does neither.
@@ -391,6 +392,12 @@ impl TapeApp {
         Ok(())
     }
 
+    /// End playback and drain its catalog writes before quitting. Repeated
+    /// calls are harmless; a stuck writer is bounded to two seconds.
+    pub fn shutdown(&self) {
+        self.inner.state.current().shutdown(&self.inner.runtime);
+    }
+
     pub fn enter_setup(&self) {
         eprintln!("[tape-app] entering setup mode");
         self.set_state(TapeState::Setup(SetupState::new(
@@ -416,7 +423,7 @@ impl TapeApp {
         let previous = self.inner.state.current();
         self.inner.state.replace(state);
         self.inner.session.send_replace(session);
-        previous.shutdown();
+        previous.shutdown(&self.inner.runtime);
         session
     }
 
@@ -511,9 +518,9 @@ impl TapeState {
         }
     }
 
-    fn shutdown(&self) {
+    fn shutdown(&self, runtime: &Handle) {
         match self {
-            Self::App(state) => state.shutdown(),
+            Self::App(state) => state.shutdown(runtime),
             Self::Setup(_) | Self::Loading(_) | Self::Error(_) => {}
         }
     }

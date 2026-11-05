@@ -114,7 +114,8 @@ impl AppState {
 
     /// Stop the long-lived tasks owned by this session. Called when the app
     /// transitions away from this state.
-    pub(crate) fn shutdown(&self) {
+    pub(crate) fn shutdown(&self, runtime: &Handle) {
+        self.audio.shutdown(runtime);
         self.session_tasks.abort_all();
     }
 

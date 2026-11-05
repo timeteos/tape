@@ -239,10 +239,21 @@ and updates heard time without catalog I/O. Writes and error-title queries
 go through an mpsc queue to a separate writer task. A blocked catalog writer
 therefore cannot hide a complete interruption or delay a start's timestamp.
 Interrupted time is excluded and the current play survives the interruption.
-On broadcast lag, the reader drops its uncertain open hearing interval and
-counts nothing further until a new Status or Started; already accounted
-heard time remains. A new Started during a known interruption stays silent
-for accounting until that interruption ends.
+On broadcast lag, the reader ends the old play at the timestamp of its last
+read event and flushes that known heard time. It ignores all subsequent events
+until Started; Pause/Play cannot revive the old track after a lost start.
+At that Started only, it reads `states.borrow()` to resynchronize both intent
+and interruption before beginning the new play. Later Status/Interrupted
+messages apply idempotently as usual. Outside recovery, Started never implies
+Playing: accounting uses the last Status it read.
+
+A normal library close or app quit ends the current play like Stop and drains
+accounting's queued writes while the catalog is open, before session tasks
+are aborted or the runtime is shut down. The desktop quit hook calls this
+explicitly; dropping the app also performs it. The drain is bounded to two
+seconds and logs a timeout, then aborts remaining tasks so a stuck catalog
+cannot hold shutdown indefinitely. A process kill still loses heard time
+not written yet ([operations](../operations.md)).
 
 The player reports what happens to the items and nothing of what it was
 told: whether it plays or is paused is what the app and the system asked

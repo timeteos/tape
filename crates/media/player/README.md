@@ -158,9 +158,12 @@ exercises the same contract. Stop clears interruption state in Playback,
 Android and the simulator. The app uses the ordered event stream for heard
 time, stamping events immediately without awaiting catalog work. A separate
 writer consumes an mpsc queue, so blocked writes cannot lose interruption
-edges or delay starts. If broadcast events are lost, uncertain hearing time
-is discarded and counting pauses until the next Status or Started. The watch
-state is never used for listen accounting.
+edges or delay starts. If events are lost, the app ends the old play at the
+last read event and ignores everything until Started. At that Started it
+recovers intent and interruption from the watch snapshot; normal starts use
+the last Status event. Normal close/quit flushes the play and drains writes
+before task cancellation, with a logged two-second timeout for a stuck writer.
+An abrupt process kill still loses unwritten time.
 
 From `apps/mobile/android`, with the Android SDK and JDK 21 configured:
 

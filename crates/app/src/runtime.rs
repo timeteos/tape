@@ -1,7 +1,8 @@
 use std::future::Future;
 use std::sync::Mutex;
 
-use tokio::runtime::Handle;
+use std::time::Duration;
+use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 
@@ -85,6 +86,34 @@ impl<V: Clone + PartialEq> RuntimeNode<V> {
     }
 }
 
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Run the drain on the owning runtime. Blocking callers on that runtime
+/// release their worker so the reader and catalog writer can finish.
+pub(crate) fn drain_before_abort(
+    runtime: &Handle,
+    drain: impl Future<Output = ()> + Send + 'static,
+) -> bool {
+    let (done, finished) = std::sync::mpsc::channel();
+    let task = runtime.spawn(async move {
+        drain.await;
+        let _ = done.send(());
+    });
+    let wait = || finished.recv_timeout(CLOSE_TIMEOUT).is_ok();
+    let drained = if Handle::try_current()
+        .is_ok_and(|handle| handle.runtime_flavor() == RuntimeFlavor::MultiThread)
+    {
+        tokio::task::block_in_place(wait)
+    } else {
+        wait()
+    };
+    if !drained {
+        eprintln!("[tape-app] timed out draining playback accounting after 2 seconds");
+        task.abort();
+    }
+    drained
+}
+
 /// Long-lived background tasks that belong to one app session (e.g. the
 /// playback ticker of an open library). They are aborted when the session ends
 /// so they cannot keep publishing into a state that is no longer displayed.
@@ -118,6 +147,7 @@ impl SessionTasks {
         }
     }
 
+    /// Call only after graceful accounting has drained (or timed out).
     pub(crate) fn abort_all(&self) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.closed = true;
