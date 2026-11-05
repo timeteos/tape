@@ -46,6 +46,7 @@ struct State {
     queued: Vec<Op>,
     /// The generation of the last window applied, put in the events.
     generation: u64,
+    interrupted: bool,
     given: Vec<Item>,
 }
 
@@ -81,7 +82,7 @@ impl State {
         self.current = Some(index);
         self.position_ms = 0;
         self.unannounced = true;
-        if self.state == PlayerState::Playing {
+        if self.state == PlayerState::Playing && !self.interrupted {
             self.announce();
         }
     }
@@ -126,7 +127,7 @@ impl State {
             Op::Play => {
                 if self.current.is_some() {
                     self.state = PlayerState::Playing;
-                    if self.unannounced {
+                    if self.unannounced && !self.interrupted {
                         self.announce();
                     }
                 }
@@ -189,7 +190,7 @@ impl State {
     }
 
     fn advance(&mut self, mut ms: u64) {
-        while self.state == PlayerState::Playing {
+        while self.state == PlayerState::Playing && !self.interrupted {
             let Some(index) = self.current else { return };
             let left = self.duration(index).saturating_sub(self.position_ms);
             if ms < left {
@@ -232,6 +233,7 @@ impl SimPlayer {
             queueing: false,
             queued: Vec::new(),
             generation: 0,
+            interrupted: false,
             given: Vec::new(),
         }));
         (
@@ -311,6 +313,19 @@ impl SimHandle {
         let queued = std::mem::take(&mut sim.queued);
         for op in queued {
             sim.run(op);
+        }
+    }
+
+    /// Temporarily silences playback without changing the user's intent.
+    pub fn set_interrupted(&self, interrupted: bool) {
+        let mut state = self.lock();
+        if state.interrupted == interrupted {
+            return;
+        }
+        state.interrupted = interrupted;
+        state.send(PlayerEvent::Interrupted(interrupted));
+        if !interrupted && state.state == PlayerState::Playing && state.unannounced {
+            state.announce();
         }
     }
 

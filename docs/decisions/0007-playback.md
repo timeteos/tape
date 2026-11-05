@@ -154,8 +154,8 @@ pub enum PlayerEvent {
     Ended { id: u64, generation: u64 },     // nothing after it: stopped
     Window { seq: u64, applied: bool },     // a window handled: applied,
                                             // or a refill dropped
-    Command(Command),                 // the system's controls, and the
-                                      // pauses it imposes (audio focus)
+    Command(Command),                 // system controls and permanent pauses
+    Interrupted(bool),                // temporary system silence; intent unchanged
 }
 ```
 
@@ -207,6 +207,16 @@ step:
   number of the latest window it applied. An event of an older number
   comes from before a move the user made since ("next" pressed several
   times): it moves nothing.
+
+`PlaybackState.interrupted` reports temporary system silence separately from
+`status`, which remains the user's playing/paused/stopped intent. The player
+sends `Interrupted(true)` on transient audio focus loss and `Interrupted(false)`
+when it ends. These are engine-wide events, independent of window generations.
+Android keeps `playWhenReady` unchanged so ExoPlayer resumes when focus returns.
+A user Pause during the interruption clears it and prevents that resumption.
+Permanent focus loss and becoming noisy still send `Command(Pause)`. The app
+excludes interrupted time from heard time and flushes the listen's heard time
+as it does on pause, without ending the play.
 
 The player reports what happens to the items and nothing of what it was
 told: whether it plays or is paused is what the app and the system asked
@@ -267,19 +277,38 @@ without waiting. Occurrence ids, window sequence numbers and generations
 cross JSON as strings. A pure playlist diff inserts, removes and moves media
 items without removing retained occurrences. Conditional windows are checked
 on that looper and acknowledged before playlist listeners can report events.
+Window application is a transaction: item events are suppressed throughout
+incremental edits and reconciled only after the final selection is installed.
+Removing the old last item cannot produce an intermediate `Ended`. A preparation
+failure while paused stays attached to that occurrence without moving the
+tracklist. On Play it reports `Failed` with the latest applied generation and
+moves on, or ends the window. Replacing the occurrence drops its pending failure.
+
 `Started` follows Media3's playing state and media-item transitions; `Ended`
 marks the end of the window. A failed item is reported and the next item is
 prepared, or the window ends. Repeat and shuffle are disabled. The media
 source uses `FileDataSource`, so even a malformed window cannot stream.
 
-A `ForwardingPlayer` converts session transport operations into Rust commands;
-the tracklist owns moves and seeks. Audio focus loss and becoming noisy report
-Pause commands. Item metadata includes title, artist, album, artwork URI and
+A `ForwardingSimpleBasePlayer` exposes an explicit, consistent command list
+and converts session transport operations into Rust commands; the tracklist owns
+moves and seeks. Next and Previous are always advertised. Controllers cannot
+prepare, edit playlists, set repeat/shuffle, or seek to an indexed media item.
+Seeks within the current item normalize negative and unset positions to zero
+before JNI. Permanent audio focus loss and becoming noisy report Pause commands;
+transient focus suppression reports `Interrupted` on and off. Item metadata
+includes title, artist, album, artwork URI and
 duration. A main-looper timer publishes an immutable position snapshot every
 100 ms and on playback changes. JNI reads and extrapolates that snapshot
-without posting to the main thread. The service releases its session and
-player on destruction, which drops the Rust event sender; the app creates a
-new player on the next play. Kotlin callbacks only send channel events.
+without posting to the main thread.
+
+The process owns the engine (ExoPlayer and its MediaSession). Destroying the
+hosting service detaches the session without releasing the engine or closing
+its event channel, so the tracklist survives a task swipe while paused. Play
+starts the service again and re-adds the same session if hosting stopped. This
+uses `startService` for user-initiated playback with the app in the foreground;
+background starts are not handled. An exception or explicit release from Rust
+releases the engine and closes its event channel; the app can create a new
+player after an exception. Kotlin callbacks only send channel events.
 
 ## Alternatives considered
 
@@ -303,7 +332,9 @@ new player on the next play. Kotlin callbacks only send channel events.
 - **Ogg at import**: the desktop and Apple players do not play it; only
   Android does. Import keeps accepting it, or refuses it?
 - **Repeat** (the queue again, one track again): not in this decision.
-- **The tracklist across restarts**: lost when the app stops, for now.
+- **The tracklist across process restarts**: lost when the process dies, for now.
+  Media-button receivers and `onPlaybackResumption` are out of scope: resuming
+  after process death requires persisting and restoring the tracklist first.
 - **The window's size**: 1 previous and 2 next to start with; to be
   measured.
 - **Crossfade**: possible in the desktop player, not planned.

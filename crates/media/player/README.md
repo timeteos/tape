@@ -127,8 +127,27 @@ precede their events. The pure `WindowEdits` diff keeps retained occurrences
 in ExoPlayer, preserving the current position across refills. Media ids are
 occurrence ids. System controls send Rust commands rather than modifying
 ExoPlayer directly. Position reads extrapolate a volatile immutable snapshot,
-updated on the main looper every 100 ms and on player changes. Releasing the
-engine or destroying its service closes the Rust event channel.
+updated on the main looper every 100 ms and on player changes.
+
+The process owns the engine;
+service destruction only detaches the session. A later user Play from the
+foreground starts the service again and hosts the same session. Background
+starts and resumption after process death are not handled (the tracklist is
+not persisted). Only an exception or explicit Rust release closes the channel.
+
+Window edits suppress item events until the final selection is installed.
+Paused preparation failures wait for Play before reporting Failed and moving
+on; replacing that occurrence drops the failure. Session controls use
+`ForwardingSimpleBasePlayer` with one command list: Next/Previous always
+available, current-item seeks only, no prepare, playlist edits or repeat/shuffle.
+Negative/unset seek positions become zero before JNI. Named protocol constants
+in `src/android.rs` and `TapePlayerHost.kt` document their mapping.
+
+`PlayerEvent::Interrupted(bool)` publishes temporary system silence through
+`PlaybackState.interrupted` while preserving the user's status. Transient focus
+loss resumes automatically unless the user paused meanwhile. Permanent focus
+loss and becoming noisy send Pause commands. The simulator's `set_interrupted`
+exercises the same contract, and the app excludes interruptions from heard time.
 
 From `apps/mobile/android`, with the Android SDK and JDK 21 configured:
 
@@ -140,7 +159,10 @@ JVM tests cover incremental edits and position snapshots. Instrumentation
 uses generated local WAVs and a broken file to check acknowledgements,
 natural transitions, refills preserving position, rejected stale refills,
 failure recovery and final failure, explicit moves and generations, system
-commands, paused selection, stop and release. Host Rust
+commands and their availability, paused failures, stop and release. Tests also
+replace the last item while playing/paused, exercise real transient audio
+focus loss and return (including Pause during the interruption), and destroy
+and restart the service while keeping its engine and channel alive. Host Rust
 tests cover the exact window encoding, including full-width occurrence ids
 and escaped paths. The instrumentation uses the same Kotlin engine as the
 service, without requiring React Native or a catalog.

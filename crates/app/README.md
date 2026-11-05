@@ -167,3 +167,11 @@ The current public surface centers on:
   addresses;
 - the downloader is the platform's (`tape_downloader::platform`), compiled
   per platform: the app does not choose it.
+
+## Playback interruptions
+
+`PlaybackState.status` is the user's intent. Temporary system silence is
+reported separately as `interrupted`; it does not turn Playing into Paused.
+Listen accounting treats that silence like a pause in heard time, without
+ending the play. When an interruption ends, heard time resumes only if the
+user still intends to play. A user Pause during an interruption stays paused.

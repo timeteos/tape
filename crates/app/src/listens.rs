@@ -40,6 +40,7 @@ pub(crate) struct Listens {
     play: Option<Play>,
     /// What the app asked for: playing, or paused or stopped.
     playing: bool,
+    interrupted: bool,
 }
 
 impl Listens {
@@ -61,7 +62,7 @@ impl Listens {
             heard: Duration::ZERO,
             written: Duration::ZERO,
             listened: false,
-            since: self.playing.then_some(now),
+            since: (self.playing && !self.interrupted).then_some(now),
         });
         writes
     }
@@ -69,7 +70,9 @@ impl Listens {
     /// Playback plays (or goes on after a pause).
     pub(crate) fn playing(&mut self, now: Instant) {
         self.playing = true;
-        if let Some(play) = &mut self.play {
+        if let Some(play) = &mut self.play
+            && !self.interrupted
+        {
             play.since.get_or_insert(now);
         }
     }
@@ -84,6 +87,27 @@ impl Listens {
                 writes
             }
             None => Vec::new(),
+        }
+    }
+
+    /// A temporary interruption stops heard time without changing user intent.
+    pub(crate) fn interrupted(&mut self, interrupted: bool, now: Instant) -> Vec<Write> {
+        if self.interrupted == interrupted {
+            return Vec::new();
+        }
+        self.interrupted = interrupted;
+        let Some(play) = &mut self.play else {
+            return Vec::new();
+        };
+        if interrupted {
+            let writes = play.flush(now);
+            play.since = None;
+            writes
+        } else {
+            if self.playing {
+                play.since = Some(now);
+            }
+            Vec::new()
         }
     }
 
@@ -269,6 +293,53 @@ mod tests {
         assert_eq!(
             listens.stopped(clock.at(103)),
             vec![Write::ListeningTime(track(1), 3)]
+        );
+    }
+    #[test]
+    fn interrupted_time_is_not_heard_and_resumption_keeps_one_play() {
+        let mut clock = clock();
+        let mut listens = Listens::default();
+        listens.playing(clock.at(0));
+        listens.started(track(1), Some(20_000), clock.at(0));
+        assert_eq!(
+            listens.interrupted(true, clock.at(6)),
+            vec![Write::ListeningTime(track(1), 6)]
+        );
+        assert!(listens.interrupted(true, clock.at(20)).is_empty());
+        assert!(listens.interrupted(false, clock.at(100)).is_empty());
+        assert_eq!(
+            listens.stopped(clock.at(104)),
+            vec![Write::Listen(track(1)), Write::ListeningTime(track(1), 4)]
+        );
+    }
+
+    #[test]
+    fn pause_during_interruption_prevents_heard_time_resuming() {
+        let mut clock = clock();
+        let mut listens = Listens::default();
+        listens.playing(clock.at(0));
+        listens.started(track(1), Some(20_000), clock.at(0));
+        assert_eq!(
+            listens.interrupted(true, clock.at(3)),
+            vec![Write::ListeningTime(track(1), 3)]
+        );
+        assert!(listens.paused(clock.at(30)).is_empty());
+        assert!(listens.interrupted(false, clock.at(40)).is_empty());
+        assert!(listens.stopped(clock.at(100)).is_empty());
+    }
+
+    #[test]
+    fn start_during_interruption_is_not_heard_until_it_ends() {
+        let mut clock = clock();
+        let mut listens = Listens::default();
+        listens.playing(clock.at(0));
+        listens.interrupted(true, clock.at(0));
+        listens.started(track(1), None, clock.at(10));
+        listens.playing(clock.at(20));
+        assert!(listens.interrupted(false, clock.at(100)).is_empty());
+        assert_eq!(
+            listens.stopped(clock.at(102)),
+            vec![Write::ListeningTime(track(1), 2)]
         );
     }
 }

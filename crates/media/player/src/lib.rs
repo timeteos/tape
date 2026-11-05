@@ -93,6 +93,8 @@ pub enum PlayerEvent {
     /// and the pauses the system imposes (audio focus lost is
     /// `Command(Pause)`). [`Playback`] treats it as the app's own.
     Command(Command),
+    /// The system temporarily silences playback. User intent is unchanged.
+    Interrupted(bool),
 }
 
 /// Where a [`Player`] sends what it does.

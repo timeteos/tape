@@ -1,5 +1,5 @@
 //! Asynchronous JNI handle. Only the event registry owns senders: service
-//! death removes them even while Playback still holds an AndroidPlayer.
+//! release removes them even while Playback still holds an AndroidPlayer.
 use crate::{Command, Player, PlayerEvent, PlayerEvents, Window};
 use jni::{
     JNIEnv, JavaVM,
@@ -13,6 +13,34 @@ use std::{
         atomic::{AtomicI64, Ordering},
     },
 };
+
+// JNI mapping is mirrored and documented in TapePlayerHost.kt (JniProtocol).
+mod event {
+    pub const WINDOW: i32 = 0;
+    pub const STARTED: i32 = 1;
+    pub const ENDED: i32 = 2;
+    pub const FAILED: i32 = 3;
+    pub const COMMAND: i32 = 4;
+    pub const INTERRUPTED: i32 = 5;
+    pub const CLOSED: i32 = 9;
+}
+mod operation {
+    pub const CREATE: i32 = 0;
+    pub const WINDOW: i32 = 1;
+    pub const PLAY: i32 = 2;
+    pub const PAUSE: i32 = 3;
+    pub const SEEK: i32 = 4;
+    pub const STOP: i32 = 5;
+    pub const RELEASE: i32 = 6;
+}
+mod transport {
+    pub const PLAY: i64 = 0;
+    pub const PAUSE: i64 = 1;
+    pub const NEXT: i64 = 2;
+    pub const PREVIOUS: i64 = 3;
+    pub const SEEK: i64 = 4;
+    pub const STOP: i64 = 5;
+}
 
 struct Host {
     vm: JavaVM,
@@ -46,7 +74,7 @@ impl AndroidPlayer {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(player.token, sender);
-        player.call(0, "", 0)?;
+        player.call(operation::CREATE, "", 0)?;
         Ok(player)
     }
     fn call(&self, operation: i32, data: &str, value: u64) -> Result<(), String> {
@@ -74,19 +102,19 @@ impl AndroidPlayer {
 }
 impl Player for AndroidPlayer {
     fn set_window(&mut self, window: Window) {
-        let _ = self.call(1, &crate::android_wire::encode(&window), 0);
+        let _ = self.call(operation::WINDOW, &crate::android_wire::encode(&window), 0);
     }
     fn play(&mut self) {
-        let _ = self.call(2, "", 0);
+        let _ = self.call(operation::PLAY, "", 0);
     }
     fn pause(&mut self) {
-        let _ = self.call(3, "", 0);
+        let _ = self.call(operation::PAUSE, "", 0);
     }
     fn seek(&mut self, ms: u64) {
-        let _ = self.call(4, "", ms);
+        let _ = self.call(operation::SEEK, "", ms);
     }
     fn stop(&mut self) {
-        let _ = self.call(5, "", 0);
+        let _ = self.call(operation::STOP, "", 0);
     }
     fn position_ms(&self) -> u64 {
         let Some(host) = HOST.get() else { return 0 };
@@ -111,7 +139,7 @@ impl Player for AndroidPlayer {
 impl Drop for AndroidPlayer {
     fn drop(&mut self) {
         close(self.token);
-        let _ = self.call(6, "", 0);
+        let _ = self.call(operation::RELEASE, "", 0);
     }
 }
 
@@ -136,20 +164,20 @@ pub extern "system" fn Java_expo_modules_tapeplayer_TapePlayerHost_nativeEvent(
     value: jlong,
     reason: JString,
 ) {
-    if kind == 9 {
+    if kind == event::CLOSED {
         close(token);
         return;
     }
     let id = id as u64;
     let generation = generation as u64;
     let event = match kind {
-        0 => PlayerEvent::Window {
+        event::WINDOW => PlayerEvent::Window {
             seq: id,
             applied: value != 0,
         },
-        1 => PlayerEvent::Started { id, generation },
-        2 => PlayerEvent::Ended { id, generation },
-        3 => PlayerEvent::Failed {
+        event::STARTED => PlayerEvent::Started { id, generation },
+        event::ENDED => PlayerEvent::Ended { id, generation },
+        event::FAILED => PlayerEvent::Failed {
             id,
             generation,
             reason: env
@@ -157,15 +185,16 @@ pub extern "system" fn Java_expo_modules_tapeplayer_TapePlayerHost_nativeEvent(
                 .map(|s| s.into())
                 .unwrap_or_default(),
         },
-        4 => PlayerEvent::Command(match value {
-            0 => Command::Play,
-            1 => Command::Pause,
-            2 => Command::Next,
-            3 => Command::Previous,
-            4 => Command::Seek(id),
-            5 => Command::Stop,
+        event::COMMAND => PlayerEvent::Command(match value {
+            transport::PLAY => Command::Play,
+            transport::PAUSE => Command::Pause,
+            transport::NEXT => Command::Next,
+            transport::PREVIOUS => Command::Previous,
+            transport::SEEK => Command::Seek((id as i64).max(0) as u64),
+            transport::STOP => Command::Stop,
             _ => return,
         }),
+        event::INTERRUPTED => PlayerEvent::Interrupted(value != 0),
         _ => return,
     };
     if let Some(sender) = events()

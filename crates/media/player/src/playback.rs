@@ -41,6 +41,8 @@ pub struct Occurrence {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PlaybackState {
     pub status: PlayerState,
+    /// Temporarily silenced by the system, independently of user intent.
+    pub interrupted: bool,
     pub current: Option<TrackId>,
     /// The tracklist's version: the UI reads the part it shows when it
     /// changes.
@@ -102,6 +104,7 @@ struct Core {
     /// commands are ignored, so that nothing claims to play. The app makes
     /// a new `Playback` with a new player.
     dead: bool,
+    interrupted: bool,
 }
 
 impl Core {
@@ -171,6 +174,7 @@ impl Playback {
                 generation: 0,
                 fails: 0,
                 dead: false,
+                interrupted: false,
             }),
             state: watch::channel(PlaybackState::default()).0,
             events: broadcast::channel(64).0,
@@ -246,6 +250,7 @@ async fn follow(inner: Weak<Inner>, mut events: mpsc::UnboundedReceiver<PlayerEv
         let mut core = inner.core.lock().await;
         Inner::forget_player(&mut core);
         core.dead = true;
+        core.interrupted = false;
         inner.publish(&core);
     }
 }
@@ -254,6 +259,7 @@ impl Inner {
     fn publish(&self, core: &Core) {
         let new = PlaybackState {
             status: core.status,
+            interrupted: core.interrupted,
             current: core.tracklist.current().map(|o| o.track),
             version: core.tracklist.version(),
             shuffled: core.tracklist.shuffled(),
@@ -315,6 +321,10 @@ impl Inner {
             PlayerEvent::Started { .. }
             | PlayerEvent::Failed { .. }
             | PlayerEvent::Ended { .. } => false,
+            PlayerEvent::Interrupted(interrupted) => {
+                core.interrupted = interrupted;
+                false
+            }
             PlayerEvent::Command(command) => {
                 self.run(core, command).await;
                 false

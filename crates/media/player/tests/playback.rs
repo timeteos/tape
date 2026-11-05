@@ -1116,3 +1116,29 @@ async fn previous_at_the_start_of_the_tape_says_started_again() {
     rig.command(Command::Previous).await;
     assert_eq!(rig.drain(), vec![PlaybackEvent::Started(t(1))]);
 }
+
+#[tokio::test]
+async fn interruptions_keep_intent_and_pause_during_one_prevents_resume() {
+    let rig = rig();
+    rig.play_list(ts(1..=3), 0).await;
+    rig.advance(100).await;
+    rig.sim.set_interrupted(true);
+    rig.settle().await;
+    assert!(rig.playback.state().borrow().interrupted);
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Playing);
+    rig.advance(5000).await;
+    assert_eq!(rig.current().await, Some(t(1)));
+    rig.sim.set_interrupted(false);
+    rig.settle().await;
+    assert!(!rig.playback.state().borrow().interrupted);
+    rig.advance(900).await;
+    assert_eq!(rig.current().await, Some(t(2)));
+    rig.sim.set_interrupted(true);
+    rig.settle().await;
+    rig.command(Command::Pause).await;
+    rig.sim.set_interrupted(false);
+    rig.settle().await;
+    rig.advance(5000).await;
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Paused);
+    assert_eq!(rig.current().await, Some(t(2)));
+}

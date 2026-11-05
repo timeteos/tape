@@ -123,16 +123,20 @@ async fn follow(
                 if changed.is_err() {
                     break;
                 }
-                let status = states.borrow_and_update().status;
+                let (status, interrupted) = {
+                    let state = states.borrow_and_update();
+                    (state.status, state.interrupted)
+                };
                 let now = Instant::now();
-                let writes = match status {
+                let mut writes = listens.interrupted(interrupted, now);
+                writes.extend(match status {
                     PlayerState::Playing => {
                         listens.playing(now);
                         Vec::new()
                     }
                     PlayerState::Paused => listens.paused(now),
                     PlayerState::Stopped => listens.stopped(now),
-                };
+                });
                 write(&state, writes).await;
                 if let Err(error) = crate::controllers::app::playback::publish(&state).await {
                     state.publish_last_error(error.message);
