@@ -13,7 +13,7 @@ use crate::{
 pub enum AppStateDto {
     Error(StatusDto),
     Setup(SetupDto),
-    Home(AppDto),
+    Home(Box<AppDto>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,7 +49,7 @@ impl TryFrom<StateView> for AppStateDto {
                 device_name: setup.views.device_name,
                 device_id: setup.views.device_id,
             })),
-            StateView::App(app) => Ok(Self::Home(app.views.try_into()?)),
+            StateView::App(app) => Ok(Self::Home(Box::new(app.views.try_into()?))),
         }
     }
 }
