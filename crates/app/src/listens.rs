@@ -111,6 +111,16 @@ impl Listens {
         }
     }
 
+    /// Events were lost: discard the uncertain open interval and wait for
+    /// a new status or start before counting again. Known heard time stays.
+    pub(crate) fn lagged(&mut self) {
+        self.playing = false;
+        self.interrupted = false;
+        if let Some(play) = &mut self.play {
+            play.since = None;
+        }
+    }
+
     /// Playback stopped: the play ends.
     pub(crate) fn stopped(&mut self, now: Instant) -> Vec<Write> {
         self.playing = false;
@@ -340,6 +350,24 @@ mod tests {
         assert_eq!(
             listens.stopped(clock.at(102)),
             vec![Write::ListeningTime(track(1), 2)]
+        );
+    }
+    #[test]
+    fn lost_events_discard_uncertain_time_without_losing_known_time() {
+        let mut clock = clock();
+        let mut listens = Listens::default();
+        listens.playing(clock.at(0));
+        listens.started(track(1), Some(20_000), clock.at(0));
+        assert_eq!(
+            listens.paused(clock.at(5)),
+            vec![Write::ListeningTime(track(1), 5)]
+        );
+        listens.playing(clock.at(5));
+        listens.lagged();
+        listens.playing(clock.at(200));
+        assert_eq!(
+            listens.stopped(clock.at(203)),
+            vec![Write::ListeningTime(track(1), 3)]
         );
     }
 }

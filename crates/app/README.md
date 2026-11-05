@@ -175,3 +175,11 @@ reported separately as `interrupted`; it does not turn Playing into Paused.
 Listen accounting treats that silence like a pause in heard time, without
 ending the play. When an interruption ends, heard time resumes only if the
 user still intends to play. A user Pause during an interruption stays paused.
+
+Listen accounting consumes `Playback::events()` in order: Status, Interrupted
+and Started (with the Item's duration). It stamps events immediately and
+updates accounting without awaiting catalog I/O. A separate writer task
+receives writes over mpsc. The UI watch state does not drive heard time.
+If the broadcast reader lags, it drops the uncertain open interval and waits
+for another Status or Started before counting again. Tests block the writer
+while a complete interruption and a start during interruption pass through.

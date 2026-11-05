@@ -147,12 +147,23 @@ class TapePlayer(
         val next = (0 until items.length()).map { mediaItem(items.getJSONObject(it)) }
         val selected = window.getInt("current")
         val same = currentId != null && currentId == next.getOrNull(selected)?.mediaId
-        val wantedPlay = player.playWhenReady
         editing = true
         try {
-            // When replacing the current item, prevent an intermediate playlist item
-            // from sounding while the incremental edits are being applied.
-            if (!same) { player.pause(); announced = null; ended = false; failure = null }
+            if (!same) {
+                announced = null; ended = false; failure = null
+                // Select the final occurrence before removing the old one. Seek
+                // preserves Media3's focus suppression; pause/play would not.
+                next.getOrNull(selected)?.let { target ->
+                    var index = (0 until player.mediaItemCount).firstOrNull {
+                        player.getMediaItemAt(it).mediaId == target.mediaId
+                    }
+                    if (index == null) {
+                        index = player.mediaItemCount
+                        player.addMediaItem(target)
+                    }
+                    player.seekTo(index, 0)
+                }
+            }
             val old = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
             for (edit in windowEdits(old, next.map { it.mediaId })) {
                 when (edit) {
@@ -162,10 +173,8 @@ class TapePlayer(
                 }
             }
             if (selected in next.indices) {
-                if (!same) player.seekTo(selected, 0)
                 if (player.playbackState == Player.STATE_IDLE) player.prepare()
             }
-            player.playWhenReady = wantedPlay
         } finally {
             editing = false
         }
@@ -175,7 +184,17 @@ class TapePlayer(
     fun play() { player.play(); reconcile(); publishPosition() }
     fun pause() { player.pause(); publishPosition() }
     fun seek(ms: Long) { player.seekTo(ms.coerceAtLeast(0)); publishPosition() }
-    fun stop() { player.stop(); player.clearMediaItems(); announced = null; ended = false; failure = null; publishPosition() }
+    fun stop() {
+        player.pause()
+        player.stop()
+        player.clearMediaItems()
+        announced = null; ended = false; failure = null
+        if (interrupted) {
+            interrupted = false
+            emit(TapeEvent(JniProtocol.INTERRUPTED, value = 0))
+        }
+        publishPosition()
+    }
     fun release() {
         if (released) return
         released = true

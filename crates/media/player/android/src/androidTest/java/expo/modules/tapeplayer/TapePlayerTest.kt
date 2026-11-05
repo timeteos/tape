@@ -299,4 +299,61 @@ class TapePlayerTest {
         } finally { main { audio.abandonAudioFocusRequest(request) } }
     }
 
+    private fun windowDuringFocusLoss(replacement: Boolean) {
+        val a = wav("held-focus-a", 12000); val b = wav("held-focus-b", 12000)
+        create()
+        val audio = context.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+        val request = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION).build())
+            .setOnAudioFocusChangeListener({ }, android.os.Handler(android.os.Looper.getMainLooper())).build()
+        try {
+            main { engine.setWindow(window(1, listOf(1 to a, 2 to b))); engine.play() }
+            await(JniProtocol.WINDOW, 1); await(JniProtocol.STARTED, 1)
+            main { assertEquals(android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED, audio.requestAudioFocus(request)) }
+            assertEquals(1L, await(JniProtocol.INTERRUPTED, 0).value)
+            main {
+                engine.setWindow(window(2, listOf(1 to a, 2 to b), current = if (replacement) 1 else 0,
+                    condition = if (replacement) null else 1))
+            }
+            await(JniProtocol.WINDOW, 2)
+            // Let preparation, rendering and focus callbacks settle while the
+            // other focus owner deliberately keeps the transient request.
+            Thread.sleep(400)
+            main {
+                assertTrue(engine.player.playWhenReady)
+                assertFalse(engine.player.isPlaying)
+                assertEquals(androidx.media3.common.Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS,
+                    engine.player.playbackSuppressionReason)
+            }
+            assertTrue("Unexpected events while focus held: $events", events.isEmpty())
+            main { audio.abandonAudioFocusRequest(request) }
+            assertEquals(0L, await(JniProtocol.INTERRUPTED, 0).value)
+            if (replacement) await(JniProtocol.STARTED, 2)
+            until { engine.player.isPlaying }
+        } finally { main { audio.abandonAudioFocusRequest(request) } }
+    }
+    @Test fun refillDuringTransientFocusLossKeepsSuppression() = windowDuringFocusLoss(false)
+    @Test fun replacementDuringTransientFocusLossKeepsSuppression() = windowDuringFocusLoss(true)
+
+    @Test fun stopClearsInterruptionBookkeeping() {
+        val a = wav("stop-focus", 12000)
+        create()
+        val audio = context.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+        val request = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION).build())
+            .setOnAudioFocusChangeListener({ }, android.os.Handler(android.os.Looper.getMainLooper())).build()
+        try {
+            main { engine.setWindow(window(1, listOf(1 to a))); engine.play() }
+            await(JniProtocol.WINDOW, 1); await(JniProtocol.STARTED, 1)
+            main { audio.requestAudioFocus(request) }
+            assertEquals(1L, await(JniProtocol.INTERRUPTED, 0).value)
+            main { engine.stop() }
+            assertEquals(0L, await(JniProtocol.INTERRUPTED, 0).value)
+            main { audio.abandonAudioFocusRequest(request); engine.setWindow(window(2, listOf(2 to a))); engine.play() }
+            await(JniProtocol.WINDOW, 2); await(JniProtocol.STARTED, 2)
+            main { audio.requestAudioFocus(request) }
+            assertEquals(1L, await(JniProtocol.INTERRUPTED, 0).value)
+        } finally { main { audio.abandonAudioFocusRequest(request) } }
+    }
+
 }

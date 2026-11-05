@@ -214,9 +214,35 @@ sends `Interrupted(true)` on transient audio focus loss and `Interrupted(false)`
 when it ends. These are engine-wide events, independent of window generations.
 Android keeps `playWhenReady` unchanged so ExoPlayer resumes when focus returns.
 A user Pause during the interruption clears it and prevents that resumption.
-Permanent focus loss and becoming noisy still send `Command(Pause)`. The app
-excludes interrupted time from heard time and flushes the listen's heard time
-as it does on pause, without ending the play.
+Permanent focus loss and becoming noisy still send `Command(Pause)`. Stop
+clears `interrupted` in Playback and resets Android's interruption bookkeeping.
+A stopped session does not leave the UI marked interrupted.
+
+Accounting uses one ordered `Playback::events()` broadcast stream:
+
+```rust
+pub enum PlaybackEvent {
+    Started { track: TrackId, duration_ms: Option<u64> },
+    Status(PlayerState),
+    Interrupted(bool),
+    Missing(TrackId),
+    Failed { track: TrackId, reason: String },
+}
+```
+
+`Status` and `Interrupted` are emitted on each change, in the same stream as
+`Started`. The duration comes from the window's Item, including explicit
+restarts, so the app needs no catalog query to begin accounting. The watch
+state remains for the UI; its coalescing cannot hide accounting transitions.
+The app stamps each received event immediately, with no intervening await,
+and updates heard time without catalog I/O. Writes and error-title queries
+go through an mpsc queue to a separate writer task. A blocked catalog writer
+therefore cannot hide a complete interruption or delay a start's timestamp.
+Interrupted time is excluded and the current play survives the interruption.
+On broadcast lag, the reader drops its uncertain open hearing interval and
+counts nothing further until a new Status or Started; already accounted
+heard time remains. A new Started during a known interruption stays silent
+for accounting until that interruption ends.
 
 The player reports what happens to the items and nothing of what it was
 told: whether it plays or is paused is what the app and the system asked
@@ -249,7 +275,7 @@ pub trait Tracks: Send + Sync {
 
 The app implements it with the catalog (title, artist, cover) and the
 device storage (`Storage::locate`: present and there). It also listens to
-`Playback`'s events and state to record listens; what counts as a listen
+`Playback`'s ordered events to record listens; what counts as a listen
 is specified with the operations that record it
 ([operations](../operations.md), `RecordListen`).
 
@@ -279,8 +305,13 @@ items without removing retained occurrences. Conditional windows are checked
 on that looper and acknowledged before playlist listeners can report events.
 Window application is a transaction: item events are suppressed throughout
 incremental edits and reconciled only after the final selection is installed.
-Removing the old last item cannot produce an intermediate `Ended`. A preparation
-failure while paused stays attached to that occurrence without moving the
+Removing the old last item cannot produce an intermediate `Ended`. Windows
+never change `playWhenReady` or call pause/play. On replacement, the final
+occurrence is inserted if needed and selected by seek before the old one is
+removed; retained occurrences then stay in the incremental playlist diff.
+This preserves transient focus suppression. Only a Play command from Playback
+may make a fresh play/focus request; refills and replacements wait for the
+other focus owner to release focus. A preparation failure while paused stays attached to that occurrence without moving the
 tracklist. On Play it reports `Failed` with the latest applied generation and
 moves on, or ends the window. Replacing the occurrence drops its pending failure.
 

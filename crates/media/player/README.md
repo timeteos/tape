@@ -10,7 +10,10 @@ tracklist and a player per platform. Two parts, as for the downloads.
   list. When the player reports a track started by itself, `Playback`
   moves the tracklist there and sets the window again, one item further.
   It publishes a `PlaybackState` on a `watch` channel and the listens and
-  problems (`Started`, `Missing`, `Failed`) on a `broadcast` channel.
+  problems on one ordered `broadcast` channel: `Started { track, duration_ms }`,
+  `Status(PlayerState)`, `Interrupted(bool)`, `Missing` and `Failed`. Status and
+  interruption events are emitted on each change; the watch is only for UI
+  snapshots. Start durations come from the window's Item, including restarts.
 - **`Player`**, a trait: plays the window, goes from one item to the next
   by itself, reports through `PlayerEvent`s on a channel given when it is
   made. Desktop and Android are implemented; iOS is pending.
@@ -136,6 +139,10 @@ starts and resumption after process death are not handled (the tracklist is
 not persisted). Only an exception or explicit Rust release closes the channel.
 
 Window edits suppress item events until the final selection is installed.
+They never change `playWhenReady` or call pause/play. A replacement inserts
+its target if needed and seeks to it before removing the old current item,
+so Media3 retains transient focus suppression throughout the edit. Only an
+explicit Play may request focus; window updates cannot resume an interruption.
 Paused preparation failures wait for Play before reporting Failed and moving
 on; replacing that occurrence drops the failure. Session controls use
 `ForwardingSimpleBasePlayer` with one command list: Next/Previous always
@@ -147,7 +154,13 @@ in `src/android.rs` and `TapePlayerHost.kt` document their mapping.
 `PlaybackState.interrupted` while preserving the user's status. Transient focus
 loss resumes automatically unless the user paused meanwhile. Permanent focus
 loss and becoming noisy send Pause commands. The simulator's `set_interrupted`
-exercises the same contract, and the app excludes interruptions from heard time.
+exercises the same contract. Stop clears interruption state in Playback,
+Android and the simulator. The app uses the ordered event stream for heard
+time, stamping events immediately without awaiting catalog work. A separate
+writer consumes an mpsc queue, so blocked writes cannot lose interruption
+edges or delay starts. If broadcast events are lost, uncertain hearing time
+is discarded and counting pauses until the next Status or Started. The watch
+state is never used for listen accounting.
 
 From `apps/mobile/android`, with the Android SDK and JDK 21 configured:
 
@@ -161,7 +174,8 @@ natural transitions, refills preserving position, rejected stale refills,
 failure recovery and final failure, explicit moves and generations, system
 commands and their availability, paused failures, stop and release. Tests also
 replace the last item while playing/paused, exercise real transient audio
-focus loss and return (including Pause during the interruption), and destroy
+focus loss and return (including Pause, Stop, refills and replacements during
+the interruption), and destroy
 and restart the service while keeping its engine and channel alive. Host Rust
 tests cover the exact window encoding, including full-width occurrence ids
 and escaped paths. The instrumentation uses the same Kotlin engine as the

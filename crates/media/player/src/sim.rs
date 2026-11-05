@@ -143,6 +143,10 @@ impl State {
                 }
             }
             Op::Stop => {
+                if self.interrupted {
+                    self.interrupted = false;
+                    self.send(PlayerEvent::Interrupted(false));
+                }
                 self.items.clear();
                 self.current = None;
                 self.position_ms = 0;
