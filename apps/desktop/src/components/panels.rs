@@ -198,7 +198,6 @@ impl TapeRoot {
                         .overflow_y_scroll()
                         .child(div().flex().flex_col().gap_1().children(
                             entries.into_iter().enumerate().map(|(index, entry)| {
-                                let track_id = entry.id.clone();
                                 let tag_menu_track_id = entry.id.clone();
                                 let tag_menu_track_title = entry.title.clone();
                                 let tag_menu_tag_ids = entry.tag_ids.clone();
@@ -252,7 +251,7 @@ impl TapeRoot {
                                             .child(entry.artist),
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.dispatch(AppCommand::PlayTrack(track_id.clone()));
+                                        this.dispatch(AppCommand::ActivateTracklistEntry(index));
                                         cx.notify();
                                     }))
                             }),

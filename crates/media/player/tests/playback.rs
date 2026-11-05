@@ -1076,3 +1076,43 @@ async fn commands_reach_a_queueing_player_in_order() {
     assert_eq!(rig.sim.current(), Some(t(2)));
     assert_eq!(rig.sim.position_ms(), 700);
 }
+
+/// A restart of the playing track is a new play for the app: `Started`
+/// again, whichever way it was asked for.
+#[tokio::test]
+async fn starting_the_playing_track_over_says_started_again() {
+    let mut rig = rig();
+    rig.files
+        .items
+        .lock()
+        .unwrap()
+        .get_mut(&t(2))
+        .unwrap()
+        .duration_ms = Some(10_000);
+    rig.play_list(ts(1..=4), 1).await;
+    assert_eq!(rig.drain(), vec![PlaybackEvent::Started(t(2))]);
+
+    // "Previous" after more than 3 s.
+    rig.advance(3500).await;
+    rig.command(Command::Previous).await;
+    assert_eq!(rig.drain(), vec![PlaybackEvent::Started(t(2))]);
+
+    // A jump to the head (a click on the entry playing).
+    let head = rig.playback.tracklist(|l| l.head().unwrap()).await;
+    rig.command(Command::Jump(head)).await;
+    assert_eq!(rig.drain(), vec![PlaybackEvent::Started(t(2))]);
+
+    // A seek stays within the play.
+    rig.command(Command::Seek(5000)).await;
+    assert!(rig.drain().is_empty());
+}
+
+#[tokio::test]
+async fn previous_at_the_start_of_the_tape_says_started_again() {
+    let mut rig = rig();
+    rig.play_list(ts(1..=4), 0).await;
+    rig.drain();
+    rig.advance(100).await;
+    rig.command(Command::Previous).await;
+    assert_eq!(rig.drain(), vec![PlaybackEvent::Started(t(1))]);
+}

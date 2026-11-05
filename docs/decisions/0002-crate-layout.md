@@ -14,7 +14,8 @@ their responsibilities:
   database transfer, and two copies of the metadata sync logic, all wired
   directly to SQLite (`tape-catalog`). None of it can be tested without real
   sockets and real databases.
-- `tape-catalog` depends on `tape-playback` (backwards), and
+- `tape-catalog` depended on the audio crate (backwards; it is now
+  `tape-player`, which knows nothing of the catalog), and
   `tape-replication` extracts artwork with `lofty`, which is import's job.
 - `tape-storage` (a library registry) was no longer used by any crate: the
   registry lives in `tape-app`'s config store (`config.db`). It was deleted.
@@ -47,7 +48,6 @@ crates/
     storage/            tape-storage       which files this device has, for all its libraries (0003)
   media/
     import/             tape-import        normalized copies of audio files, desktop only (0006)
-    playback/           tape-playback      audio engine (replaced by tape-player, 0007)
     tracklist/          tape-tracklist     what plays, what played, what comes next (0007)
     player/             tape-player        the tracklist driving the platform's player (0007)
   net/
@@ -75,7 +75,8 @@ flowchart TD
     app[tape-app]
     libraries[libraries<br/>registry, device db]
     import[import]
-    playback[playback]
+    player[player<br/>Playback, per-platform players]
+    tracklist[tracklist]
     transfer[transfer<br/>downloading files]
     downloader[downloader<br/>compiled per platform]
     replication[replication<br/>op-log sync protocol]
@@ -87,13 +88,13 @@ flowchart TD
     desktop --> import
     bridge --> app
     app --> libraries
-    app --> playback
+    app --> player
     app --> transfer
     app --> downloader
     app --> replication
     app --> catalog
     app --> storage
-    playback --> storage
+    player --> tracklist
     transfer --> network
     transfer --> downloader
     replication --> network

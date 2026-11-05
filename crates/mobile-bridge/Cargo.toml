@@ -13,7 +13,7 @@ serde.workspace = true
 tape-app.workspace = true
 tape-core.workspace = true
 tape-network.workspace = true
-tape-playback.workspace = true
+tape-player.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "macros", "time"] }
 
 [target.'cfg(target_os = "android")'.dependencies]

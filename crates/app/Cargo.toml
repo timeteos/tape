@@ -13,7 +13,7 @@ tape-catalog.workspace = true
 tape-storage.workspace = true
 tape-core.workspace = true
 tape-network = { workspace = true, features = ["lan"] }
-tape-playback.workspace = true
+tape-player.workspace = true
 tape-replication.workspace = true
 tape-transfer = { workspace = true, features = ["lan"] }
 tape-downloader.workspace = true
