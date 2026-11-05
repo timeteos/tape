@@ -63,10 +63,9 @@ export async function downloadTrack(trackId: string): Promise<void> {
   await TapeMobileBridgeModule.downloadTrack(trackId);
 }
 
-export async function startLibraryDiscovery(): Promise<void> {
-  await TapeMobileBridgeModule.startLibraryDiscovery();
+export async function joinLibrary(code: string): Promise<void> {
+  await TapeMobileBridgeModule.joinLibrary(code);
 }
-
-export async function submitPairingCode(code: string): Promise<void> {
-  await TapeMobileBridgeModule.submitPairingCode(code);
-}
+export async function downloadLibrary(): Promise<void> { await TapeMobileBridgeModule.downloadLibrary(); }
+export async function nextTrack(): Promise<void> { await TapeMobileBridgeModule.nextTrack(); }
+export async function previousTrack(): Promise<void> { await TapeMobileBridgeModule.previousTrack(); }

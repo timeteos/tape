@@ -125,9 +125,31 @@ impl MobileBridge {
     pub fn activate_track_from_view(
         &self,
         track_id: impl Into<String>,
-        _shuffling: bool,
+        shuffling: bool,
     ) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::PlayTrack(track_id.into().into()))
+        let track = track_id.into().into();
+        self.dispatch_app(if shuffling {
+            AppCommand::PlayTrackShuffled(track)
+        } else {
+            AppCommand::PlayTrack(track)
+        })
+    }
+
+    pub fn download_track(&self, track_id: impl Into<String>) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Download(tape_app::DownloadScope::Track(
+            track_id.into().into(),
+        )))
+    }
+
+    pub fn download_library(&self) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Download(tape_app::DownloadScope::Library))
+    }
+
+    pub fn next_track(&self) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Skip)
+    }
+    pub fn previous_track(&self) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Previous)
     }
 
     pub fn toggle_playback(&self) -> MobileBridgeResult<()> {
@@ -324,4 +346,47 @@ fn tag_filter(tags: &TagsViewModel) -> CatalogFilter {
             .as_ref()
             .map(|tags| tags.iter().cloned().collect::<HashSet<_>>()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dto::AppStateDto;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn joining_with_an_invalid_code_exposes_the_app_error_in_the_setup_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = TapeApp::open(tape_app::TapeAppConfig::new(
+            "bridge-test",
+            dir.path().join("app.db"),
+        ))
+        .unwrap();
+        let bridge = MobileBridge::new(shell);
+        bridge.join_library("bogus").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let snapshot = bridge.snapshot().unwrap();
+            let AppStateDto::Setup(setup) = &snapshot else {
+                panic!("join failure left setup");
+            };
+            if let Some(error) = &setup.status.last_error {
+                assert!(!error.is_empty());
+                let json = serde_json::to_value(&snapshot).unwrap();
+                assert_eq!(json["app"]["status"]["lastError"], *error);
+                assert!(json["app"].get("replication").is_none());
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "join error never reached snapshot"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(bridge.download_track("1:1").is_err());
+        assert!(bridge.download_library().is_err());
+        assert!(bridge.play_track("1:1").is_err());
+        assert!(bridge.next_track().is_err());
+        assert!(bridge.previous_track().is_err());
+    }
 }

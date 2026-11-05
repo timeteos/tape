@@ -63,7 +63,7 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto }>(
     const ctx = useContext(TrackListContext)!;
     const isCurrent = track.isCurrent;
     const isSelected = track.isSelected;
-    const isPending = ctx.pendingActionRef.current === track.id;
+    const isPending = ctx.pendingActionRef.current === `download:${track.id}` || track.availability === "downloading";
 
     const rowStyle = [
       styles.trackRow,
@@ -74,11 +74,11 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto }>(
     return (
       <Pressable
         style={rowStyle}
-        onPress={() => ctx.onPlayRef.current(track)}
-        onLongPress={() => ctx.onSelectRef.current(track.id)}
+        onPress={track.availability === "readyLocal" ? () => ctx.onPlayRef.current(track) : undefined}
+        onLongPress={track.availability === "readyLocal" ? () => ctx.onSelectRef.current(track.id) : undefined}
       >
         <View style={styles.playButton}>
-          {isCurrent ? (
+          {track.availability !== "readyLocal" ? null : isCurrent ? (
             <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
               <Path d="M6 4h4v16H6zM14 4h4v16h-4z" fill="#4ADE80" />
             </Svg>
@@ -115,8 +115,9 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto }>(
             </Svg>
           ) : (
             <Pressable
+              accessibilityLabel={`Download ${track.title}`}
               style={styles.downloadButton}
-              onPress={() => ctx.onDownloadRef.current(track)}
+              onPress={(event) => { event.stopPropagation(); ctx.onDownloadRef.current(track); }}
             >
               <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
                 <Path

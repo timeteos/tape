@@ -285,6 +285,52 @@ pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule
     throw_if_err(&mut env, result);
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativeDownloadTrack(
+    mut env: JNIEnv,
+    _class: JClass,
+    track_id: JString,
+) {
+    let result = run_catching("nativeDownloadTrack", || {
+        let track_id = java_string(&mut env, &track_id)?;
+        with_bridge(|bridge| bridge.download_track(track_id))
+    });
+    throw_if_err(&mut env, result);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativeDownloadLibrary(
+    mut env: JNIEnv,
+    _class: JClass,
+) {
+    let result = run_catching("nativeDownloadLibrary", || {
+        with_bridge(|bridge| bridge.download_library())
+    });
+    throw_if_err(&mut env, result);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativeNextTrack(
+    mut env: JNIEnv,
+    _class: JClass,
+) {
+    let result = run_catching("nativeNextTrack", || {
+        with_bridge(|bridge| bridge.next_track())
+    });
+    throw_if_err(&mut env, result);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_expo_modules_tapemobilebridge_TapeMobileBridgeModule_nativePreviousTrack(
+    mut env: JNIEnv,
+    _class: JClass,
+) {
+    let result = run_catching("nativePreviousTrack", || {
+        with_bridge(|bridge| bridge.previous_track())
+    });
+    throw_if_err(&mut env, result);
+}
+
 static OBSERVER_JNI: OnceLock<ObserverJniHandle> = OnceLock::new();
 
 struct ObserverJniHandle {

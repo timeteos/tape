@@ -38,6 +38,7 @@ android {
 dependencies {
   implementation project(':expo-modules-core')
   implementation project(':tape-player')
+  implementation project(':tape-discovery')
 }
 
 def safeExtGet(prop, fallback) {
@@ -64,7 +65,7 @@ if (requestedAbis) {
 tasks.register("buildRustBridge") {
   inputs.property("abis", androidTargets.collect { it.abi })
   inputs.files(fileTree("${repoRoot}/crates") {
-    exclude "**/android/build/**", "**/android/.gradle/**"
+    exclude "**/android/build/**", "**/android/.gradle/**", "**/__pycache__/**"
   })
   inputs.file(file("${repoRoot}/Cargo.toml"))
   inputs.file(file("${repoRoot}/Cargo.lock"))
@@ -119,6 +120,22 @@ tasks.register("buildRustBridge") {
   }
 }
 
-tasks.matching { it.name == "preBuild" }.configureEach {
+tasks.register("checkJniExports") {
   dependsOn("buildRustBridge")
+  inputs.files(fileTree("${repoRoot}/crates") { include "**/src/main/**/*.kt"; exclude "**/build/**" })
+  inputs.file(file("${projectDir}/tools/check-jni.py"))
+  inputs.dir(generatedJniLibsDir)
+  doLast {
+    def hostTag = org.gradle.internal.os.OperatingSystem.current().isMacOsX() ? "darwin-x86_64" : "linux-x86_64"
+    def nm = file("${android.ndkDirectory}/toolchains/llvm/prebuilt/${hostTag}/bin/llvm-nm")
+    def libraries = androidTargets.collect { file("${generatedJniLibsDir}/${it.abi}/libtape_mobile_bridge.so").absolutePath }
+    def command = ["python3", file("${projectDir}/tools/check-jni.py").absolutePath,
+      "--sources", file("${repoRoot}/crates").absolutePath, "--nm", nm.absolutePath] + libraries
+    def process = new ProcessBuilder(command).inheritIO().start()
+    if (process.waitFor() != 0) throw new GradleException("Kotlin/Rust JNI export check failed")
+  }
+}
+
+tasks.matching { it.name == "preBuild" }.configureEach {
+  dependsOn("checkJniExports")
 }

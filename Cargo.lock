@@ -7529,6 +7529,7 @@ dependencies = [
  "tape-core",
  "tape-network",
  "tape-player",
+ "tempfile",
  "tokio",
 ]
 

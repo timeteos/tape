@@ -81,15 +81,14 @@ class TapeMobileBridgeModule : Module() {
             nativeDownloadTrack(trackId)
         }
 
-        AsyncFunction("startLibraryDiscovery") {
+        AsyncFunction("joinLibrary") { code: String ->
             ensureOpen()
-            nativeStartLibraryDiscovery()
+            nativeJoinLibrary(code)
         }
+        AsyncFunction("downloadLibrary") { ensureOpen(); nativeDownloadLibrary() }
+        AsyncFunction("nextTrack") { ensureOpen(); nativeNextTrack() }
+        AsyncFunction("previousTrack") { ensureOpen(); nativePreviousTrack() }
 
-        AsyncFunction("submitPairingCode") { code: String ->
-            ensureOpen()
-            nativeSubmitPairingCode(code)
-        }
     }
 
     @Synchronized
@@ -117,6 +116,7 @@ class TapeMobileBridgeModule : Module() {
             ?: "Android"
         val dbPath = File(baseDir, "tape.db").absolutePath
 
+        expo.modules.tapediscovery.TapeMulticastLock.acquire(context)
         expo.modules.tapeplayer.TapePlayerHost.install(context)
         nativeOpen(deviceId, deviceName, dbPath, filesDir.absolutePath, cacheDir.absolutePath)
         isOpen = true
@@ -139,8 +139,10 @@ class TapeMobileBridgeModule : Module() {
     private external fun nativeTogglePlayback()
     private external fun nativeSeekPlayback(positionMs: Double)
     private external fun nativeDownloadTrack(trackId: String)
-    private external fun nativeStartLibraryDiscovery()
-    private external fun nativeSubmitPairingCode(code: String)
+    private external fun nativeJoinLibrary(code: String)
+    private external fun nativeDownloadLibrary()
+    private external fun nativeNextTrack()
+    private external fun nativePreviousTrack()
     private external fun nativeStartObserving()
     private external fun nativeStopObserving()
 

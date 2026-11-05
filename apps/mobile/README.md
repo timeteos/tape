@@ -54,19 +54,11 @@ Metro cache may need clearing after module changes: `npx expo start --dev-client
 
 ### `../../crates/net/network/`
 
-Uses Android's **NsdManager** to browse for `_tape._tcp.` services on the local network. This matches the mDNS service type advertised by the desktop app's `tape-replication` crate.
-
-**API:**
-- `startDiscovery()` / `stopDiscovery()` — start/stop NSD browsing
-- `addPeerFoundListener(cb)` — fires with `{ nodeId, deviceName, address, port }`
-- `addPeerLostListener(cb)` — fires with `{ nodeId }`
-
-**TXT record keys** (must match desktop `tape-replication` crate):
-- `node_id` — unique node identifier
-- `device_id` — device identifier
-- `device_name` — human-readable name
-
-iOS implementation is stubbed (Network.framework `NWBrowser`).
+Android holds a process-wide Wi-Fi multicast lock for Rust's private mDNS
+member discovery, with the permissions declared by this feature's manifest.
+The bridge acquires it before starting Rust networking. Joining does not
+scan for libraries: the desktop's invitation code carries its address.
+The legacy NSD experiment is not used by the join flow.
 
 ### `../../crates/mobile-bridge/`
 
@@ -130,7 +122,7 @@ The mobile app bridges into these Rust crates from the workspace:
 
 `crates/mobile-bridge` is compiled as both an `rlib` and an Android `cdylib`. The Expo module Kotlin code calls it through JNI.
 
-The standalone `tape-discovery` module remains available for platform-native discovery experiments, but the main mobile app UI talks to the Rust-backed app bridge.
+The main mobile app UI talks to the Rust-backed app bridge; the network module supplies the multicast lock independently of JavaScript listeners.
 
 ---
 
@@ -166,3 +158,45 @@ SDK 58's default release shrinking is enabled.
 Upgrade references: [Expo's upgrade skill](https://raw.githubusercontent.com/expo/skills/main/plugins/expo/skills/expo-upgrade/SKILL.md),
 [module skill](https://raw.githubusercontent.com/expo/skills/main/plugins/expo/skills/expo-module/SKILL.md),
 and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/).
+
+### Join, download and play on Android
+
+1. On the desktop, open the library, open its library information, and choose
+   **Add a device**. Keep that invitation open and both devices on the same
+   LAN/Wi-Fi (not an isolated guest network).
+2. On the phone's setup screen, type that code and tap **Join library**.
+   Joining dispatches `SetupCommand::JoinLibrary { code }`. Errors come from
+   `setup.status.lastError`; the phone enters the library after joining.
+3. In **Library → Titles**, tap a track's download icon and confirm. The
+   header's save icon can download the whole library. Leave the app open
+   while downloading: the current Android downloader runs in the process,
+   and background download persistence is not implemented yet.
+4. Once a track is local (the check mark), tap it to play. Remote/missing
+   rows have no play/queue action. Playback never streams or downloads.
+   The bottom bar shows the track, play/pause, Previous and Next.
+
+The setup and home DTOs include app status; library information includes
+batch download counts and the latest failure so errors are visible.
+
+### Standalone release and JNI check
+
+Use system JDK 21 (`JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64`) and the
+Android SDK, then run from `apps/mobile/android`:
+
+```sh
+./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --max-workers=2 \
+  '-Dorg.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=1024m'
+./gradlew --stop
+```
+
+The metaspace limit avoids release R8 exhausting the SDK template's 512 MiB
+limit while keeping the heap bounded. The template signs this test release
+with the debug key. Its embedded JS
+bundle needs no Metro server. Output: `app/build/outputs/apk/release/app-release.apk`.
+If USB and Wi-Fi adb both list the S9, set `ANDROID_SERIAL` explicitly before
+installing or testing.
+
+Every bridge build runs `:tape-mobile-bridge:checkJniExports` after Rust builds.
+It uses Python 3 and the NDK's `llvm-nm -D` to compare all crate Kotlin
+`external fun` declarations with each ABI's `libtape_mobile_bridge.so`, failing
+on missing exports. Its source is in the bridge's `android/tools/` folder.

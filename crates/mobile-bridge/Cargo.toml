@@ -20,4 +20,5 @@ tokio = { workspace = true, features = ["rt", "sync", "macros", "time"] }
 jni = "0.21"
 
 [dev-dependencies]
+tempfile.workspace = true
 tokio.workspace = true

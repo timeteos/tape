@@ -21,6 +21,7 @@ pub enum AppStateDto {
 pub struct SetupDto {
     pub device_name: String,
     pub device_id: String,
+    pub status: StatusDto,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +33,7 @@ pub struct AppDto {
     pub search: SearchBarDto,
     pub tags: TagsDto,
     pub library_info: LibraryInfoDto,
+    pub status: StatusDto,
 }
 
 impl TryFrom<StateView> for AppStateDto {
@@ -48,6 +50,7 @@ impl TryFrom<StateView> for AppStateDto {
             StateView::Setup(setup) => Ok(Self::Setup(SetupDto {
                 device_name: setup.views.device_name,
                 device_id: setup.views.device_id,
+                status: setup.views.status.view.into(),
             })),
             StateView::App(app) => Ok(Self::Home(Box::new(app.views.try_into()?))),
         }
@@ -65,6 +68,52 @@ impl TryFrom<AppView> for AppDto {
             search: value.search.view.into(),
             tags: value.tags.view.into(),
             library_info: value.library_info.view.try_into()?,
+            status: value.status.view.into(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_info_exposes_download_progress_and_failure() {
+        let info = tape_app::LibraryInfoViewModel {
+            downloads: tape_app::DownloadsViewModel {
+                waiting: 2,
+                running: 1,
+                done: 4,
+                failed: 1,
+                failures: vec!["peer unavailable".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let json = serde_json::to_value(LibraryInfoDto::try_from(info).unwrap()).unwrap();
+        assert_eq!(json["downloads"]["waiting"], 2);
+        assert_eq!(json["downloads"]["running"], 1);
+        assert_eq!(json["downloads"]["done"], 4);
+        assert_eq!(json["downloads"]["lastError"], "peer unavailable");
+    }
+
+    #[test]
+    fn downloaded_files_have_the_mobile_playable_availability() {
+        use crate::dto::TrackAvailabilityDto;
+        assert_eq!(
+            serde_json::to_value(TrackAvailabilityDto::from(
+                tape_app::TrackAvailability::Local("/files/a.wav".into())
+            ))
+            .unwrap(),
+            "readyLocal"
+        );
+        assert_ne!(
+            TrackAvailabilityDto::from(tape_app::TrackAvailability::Remote),
+            TrackAvailabilityDto::ReadyLocal
+        );
+        assert_ne!(
+            TrackAvailabilityDto::from(tape_app::TrackAvailability::Missing),
+            TrackAvailabilityDto::ReadyLocal
+        );
     }
 }

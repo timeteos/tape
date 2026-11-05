@@ -194,6 +194,18 @@ pub struct LibraryInfoDto {
     /// The pairing code to show while an invitation is open.
     pub invitation_code: Option<String>,
     pub devices_message: Option<String>,
+    pub downloads: DownloadsDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadsDto {
+    pub waiting: usize,
+    pub running: usize,
+    pub done: usize,
+    pub failed: usize,
+    pub message: Option<String>,
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -583,6 +595,14 @@ impl TryFrom<LibraryInfoViewModel> for LibraryInfoDto {
                 .collect(),
             invitation_code: value.invitation_code,
             devices_message: value.devices_message,
+            downloads: DownloadsDto {
+                waiting: value.downloads.waiting,
+                running: value.downloads.running,
+                done: value.downloads.done,
+                failed: value.downloads.failed,
+                message: value.downloads.message,
+                last_error: value.downloads.failures.last().cloned(),
+            },
         })
     }
 }
