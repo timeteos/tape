@@ -189,3 +189,6 @@ Every crate may depend on `tape-core`; it is omitted from the graph.
   `tape-discovery` (the Wi-Fi multicast lock) to `crates/net/network/`,
   the Android player to `crates/media/player/`,
   `tape-mobile-bridge` to `crates/mobile-bridge/`.
+- The Android WorkManager downloader lives in `crates/net/downloader/android/`,
+  with its Expo package metadata beside `Cargo.toml`. The bridge only installs
+  its host; downloading stays with the feature.

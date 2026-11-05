@@ -118,6 +118,7 @@ class TapeMobileBridgeModule : Module() {
 
         expo.modules.tapediscovery.TapeMulticastLock.acquire(context)
         expo.modules.tapeplayer.TapePlayerHost.install(context)
+        expo.modules.tapedownloader.TapeDownloaderHost.install(context)
         nativeOpen(deviceId, deviceName, dbPath, filesDir.absolutePath, cacheDir.absolutePath)
         isOpen = true
     }

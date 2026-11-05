@@ -38,6 +38,7 @@ android {
 dependencies {
   implementation project(':expo-modules-core')
   implementation project(':tape-player')
+  implementation project(':tape-downloader')
   implementation project(':tape-discovery')
 }
 

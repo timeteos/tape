@@ -1,7 +1,7 @@
 # 0005: Downloading files from other devices
 
-- Status: Accepted; implemented on desktop. Mobile downloaders (Android,
-  iOS) are not written yet: the desktop one is used everywhere
+- Status: Accepted; implemented on desktop and Android. iOS still uses the
+  foreground desktop fallback
 - Date: 2026-11-04
 
 ## Context
@@ -69,8 +69,9 @@ the catalog and the storage through traits the app implements
 ```text
 crates/net/downloader/          tape-downloader
   src/lib.rs                      the trait Downloader; Job, Event, Progress
-  src/desktop.rs                  #[cfg(not(any(target_os = "android", target_os = "ios")))]
+  src/desktop.rs                  HTTPS client; selected on desktop and, for now, iOS
   src/android.rs                  #[cfg(target_os = "android")]: JNI calls to WorkManager
+  android/                        Kotlin worker, persisted jobs and outcomes; Expo package
   src/ios.rs                      #[cfg(target_os = "ios")]: background URLSession
 ```
 
@@ -79,9 +80,34 @@ it is compiled for; the app only holds an `Arc<dyn Downloader>`. The trait
 exists for that and for tests (a fake downloader). The Kotlin worker and
 the Swift session delegate live in the crate's folder too, in `android/`
 and `ios/`, next to their Rust side ([0002](0002-crate-layout.md),
-rule 9). Until they exist, `platform()` returns the desktop
-implementation on mobile too (it works while the app is in the
-foreground): the `cfg` above is the target, not the first step.
+rule 9). Android selects `AndroidDownloader`; the bridge installs its Kotlin
+host before opening the Rust app. iOS still selects the desktop implementation
+while its background `URLSession` is not written.
+
+Android uses WorkManager 2.12.0 with one unique work per blob id and `KEEP`:
+submitting an active blob again does not replace its job or destination.
+Requests require a connected network. A foreground `CoroutineWorker` streams
+over HTTPS/HTTP 1.1 with a per-client certificate and hostname verifier (section
+6); redirects are refused. It reports bytes to WorkManager and a progress
+notification, with the `dataSync` foreground service type and permissions.
+The Rust progress watch is optional and is not supplied on Android.
+
+JNI submit/attach/detach calls post to a control executor and return without
+waiting for the main thread. Submit is durably enqueued on that executor;
+`active()` and `cancel()` wait on their calling background thread. Cancellation
+waits for file IO to stop, deletes the file, and sends `Failed` before returning.
+The worker checks persisted cancellation before opening the destination, so a
+cancelled worker that starts late cannot recreate it. Size underflow or overflow,
+HTTP errors and IO errors fail the work and remove its file.
+
+A tagged WorkManager observer sends terminal outcomes when the Rust receiver is
+attached, including work that ended while the app was absent. Delivered work ids
+are acknowledged on disk before another attempt can be enqueued. Terminal jobs
+are pruned after delivery; pruning waits if another feature has retained terminal
+work, since WorkManager's prune operation is global. A crash between delivery and
+acknowledgement can replay an event: delivery is at least once, and section 4,
+step 6 settles by the file. The observer and workers do not call into the transfer
+engine; native callbacks only push into its event channel.
 
 ```rust
 pub struct Job {
@@ -96,13 +122,13 @@ pub enum Event {
     Failed { id: BlobId, reason: String },
 }
 
-/// Every job ends with exactly one event, sent to the channel given to
-/// `platform(events)`: even if it ended while the app was not running
-/// (delivered at the next start), even if it was cancelled.
+/// Every job has one outcome, sent to the channel given to `platform(events)`:
+/// even after an app restart, even if cancelled. Android may replay an outcome
+/// after a crash during delivery; settlement by file makes duplicates harmless.
 pub trait Downloader: Send + Sync {
-    /// Hand jobs over. Returns once they are accepted (on mobile: recorded
-    /// by the system), not when they are done. A job for a file already
-    /// being downloaded is ignored.
+    /// Hand jobs over, not waiting for completion. Android posts persistence
+    /// to its control executor without blocking the main thread. A job for a
+    /// file already being downloaded is ignored.
     fn submit(&self, jobs: Vec<Job>);
     /// Stop jobs; their files are deleted, and their `Failed` events are
     /// sent before this returns (a job is named by its file: a later job
@@ -287,11 +313,13 @@ challenge.
 - **Hashing files found again**: a disk of 100,000 tracks plugged back
   means hashing them all. Done anyway for now; may be relaxed (size and
   modification time) later.
-- **The UI** only has "Download all files" in the library info; albums and
-  tags are commands without buttons yet.
-- **Mobile implementations**: the Kotlin worker and the Swift delegate,
-  their persisted events, and the permissions (local network on iOS and
-  recent Android).
+- **The UI** has track and whole-library download actions on mobile; albums
+  and tags are commands without buttons yet.
+- **iOS implementation**: the Swift background session delegate, persisted
+  outcomes and local-network permission. Android's WorkManager path is implemented.
+- **Android scheduling limits**: foreground workers remain subject to the OS's
+  quotas, data-sync time limits and user force-stop policy; no download resuming
+  is implemented. Certificate pinning remains a later change (section 6).
 
 ## Consequences
 

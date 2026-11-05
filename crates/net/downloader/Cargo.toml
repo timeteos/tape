@@ -15,7 +15,12 @@ tape-core.workspace = true
 tokio = { workspace = true, features = ["fs"] }
 tokio-rustls.workspace = true
 
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+serde_json.workspace = true
+
 [dev-dependencies]
+serde_json.workspace = true
 blake3.workspace = true
 tape-network = { workspace = true, features = ["lan"] }
 tempfile.workspace = true

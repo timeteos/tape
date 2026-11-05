@@ -168,9 +168,10 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    Joining dispatches `SetupCommand::JoinLibrary { code }`. Errors come from
    `setup.status.lastError`; the phone enters the library after joining.
 3. In **Library → Titles**, tap a track's download icon and confirm. The
-   header's save icon can download the whole library. Leave the app open
-   while downloading: the current Android downloader runs in the process,
-   and background download persistence is not implemented yet.
+   header's save icon can download the whole library. Android hands each blob
+   to WorkManager, which can continue after the app closes, with a foreground
+   progress notification. Reopen the app to settle completed files and refresh
+   the library. OS scheduling limits and user force-stop still apply.
 4. Once a track is local (the check mark), tap it to play. Remote/missing
    rows have no play/queue action. Playback never streams or downloads.
    The bottom bar shows the track, play/pause, Previous and Next.

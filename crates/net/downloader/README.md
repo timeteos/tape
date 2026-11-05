@@ -1,31 +1,52 @@
 # tape-downloader
 
-The platform's downloader: the one part of downloading that differs per
-platform, behind one trait. See [ADR 0005](../../../docs/decisions/0005-downloads.md),
-section 2.
+The platform's downloader, behind one trait. See [ADR 0005](../../../docs/decisions/0005-downloads.md), section 2.
 
-## Owns
+`Downloader` hands over ticket URLs, destinations and expected sizes; `Finished`
+or `Failed` goes to its event channel. It does not pick peers, retry, or check
+hashes: `tape-transfer` does. Only files settled as present may be played.
 
-- `Downloader`: `submit(jobs)` (a ticket URL, a destination, a size),
-  `cancel`, `active`, and optionally `progress`. Every job ends with exactly
-  one `Event` (`Finished` or `Failed`), sent to the channel given when the
-  downloader is made, even when cancelled (before `cancel` returns) or when
-  it ended while the app was not running (at the next start).
-- `desktop::DesktopDownloader`: an HTTPS client (HTTP/1.1, TLS 1.3, any
-  server certificate: the file is checked by its hash afterwards), three
-  files at a time, run by the app and gone with it. It stops a file larger
-  than expected and deletes what a failed or cancelled job wrote.
-- `platform()`: the downloader of the platform it is compiled for. Until the
-  Android (WorkManager) and iOS (background `URLSession`) ones exist, the
-  desktop one everywhere.
+`platform()` selects `android::AndroidDownloader` on Android and the Rust HTTPS
+client on desktop (also the temporary foreground fallback on iOS). The desktop
+client runs three files at a time and dies with the process.
 
-## Tests
+The Android Expo package and Kotlin code live alongside the Rust crate.
+`TapeDownloaderHost.install(context)` runs before the bridge opens the Rust app.
+WorkManager keeps one connected-network job per blob (`KEEP`), including across
+process restarts. Each foreground worker uses HTTPS/HTTP 1.1, accepts self-signed
+certificates for its own client only, refuses redirects, streams directly to the
+destination and deletes failed files. It never writes beyond the expected size.
+A `dataSync` foreground service and progress notification cover long batches;
+bytes go to WorkManager, and Rust `progress()` returns `None`. The manifest carries
+foreground service, data sync and notification permissions.
 
-- `tests/desktop.rs`, against the real ticket route of `tape-network` on
-  localhost: a download, a bad ticket, a file larger than expected, an
-  unreachable device, a cancelled job (one event, no file), and a ticket
-  connection that reaches nothing but `/t/`.
+JNI submissions post to a control executor; they do not wait on the main thread.
+`active()` and `cancel()` must run off the main thread. Cancellation waits for IO
+to stop and for the file to be removed, and sends `Failed` before returning.
+Terminal WorkManager outcomes are replayed when Rust attaches and acknowledged
+on disk by work UUID before a new attempt can start. A crash during delivery can
+repeat an outcome; transfer settlement uses the file as its truth. Completed work
+is pruned when no other feature has retained terminal outcomes. Dropping the Rust
+adapter detaches events without cancelling persisted jobs.
 
-## Does not
+Android remains subject to OS job quotas, foreground data-sync limits and force
+stop. Downloads restart from scratch after a failure; certificate pinning and the
+iOS background implementation are still pending.
 
-- check files, choose devices or retry: `tape-transfer` does.
+Tests:
+
+- `tests/desktop.rs`: real ticket routes, download, oversized file, bad ticket,
+  unreachable peer and cancellation.
+- `src/android_wire.rs`: JSON jobs/ids, escaped paths, large sizes, invalid ids.
+- `android/src/test`: exact-size copy, bounds, cancellation and progress.
+- `android/src/androidTest`: real WorkManager with a self-signed HTTPS server,
+  size errors, cancellation before and during IO, duplicate submit, active jobs,
+  retry of a cancelled blob, and success/failure replay after host recreation.
+- The bridge's `checkJniExports` Gradle task scans this module's Kotlin externals
+  as well as the player and bridge, checking the sole `libtape_mobile_bridge.so`.
+
+From `apps/mobile/android` (set the installed JDK 21, SDK and phone serial):
+
+```sh
+./gradlew :tape-downloader:testDebugUnitTest :tape-downloader:connectedDebugAndroidTest -PreactNativeArchitectures=arm64-v8a
+```

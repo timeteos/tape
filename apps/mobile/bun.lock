@@ -30,6 +30,7 @@
         "react-native-web": "~0.21.0",
         "react-native-worklets": "0.13.0",
         "tape-discovery": "link:../../crates/net/network",
+        "tape-downloader": "link:../../crates/net/downloader",
         "tape-mobile-bridge": "link:../../crates/mobile-bridge",
         "tape-player": "link:../../crates/media/player",
       },
@@ -1401,6 +1402,8 @@
     "supports-preserve-symlinks-flag": ["supports-preserve-symlinks-flag@1.0.0", "", {}, "sha512-ot0WnXS9fgdkgIcePe6RHNk1WA8+muPa6cSjeR3V8K27q9BB1rTE3R1p7Hv0z1ZyAc8s6Vvv8DIyWf681MAt0w=="],
 
     "tape-discovery": ["tape-discovery@link:../../crates/net/network", {}],
+
+    "tape-downloader": ["tape-downloader@link:../../crates/net/downloader", {}],
 
     "tape-mobile-bridge": ["tape-mobile-bridge@link:../../crates/mobile-bridge", {}],
 

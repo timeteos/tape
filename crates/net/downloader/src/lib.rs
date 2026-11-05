@@ -9,10 +9,9 @@
 //!
 //! - desktop: [`desktop::DesktopDownloader`], a plain HTTPS client run by
 //!   the app, which dies with the process;
-//! - Android and iOS, later: WorkManager and a background `URLSession`,
-//!   reached through their Rust side here. Until they exist, [`platform`]
-//!   gives the desktop one on every platform (it works while the app is in
-//!   the foreground).
+//! - Android: WorkManager jobs reached over JNI, persisted across restarts;
+//! - iOS, later: a background `URLSession`; the desktop fallback currently
+//!   works while the app is in the foreground.
 //!
 //! A downloader carries bytes and nothing else: it does not check files,
 //! pick peers or retry (`tape-transfer` does). A failed or cancelled job
@@ -25,6 +24,10 @@ use std::sync::Arc;
 use tape_core::ops::BlobId;
 use tokio::sync::{mpsc, watch};
 
+#[cfg(target_os = "android")]
+pub mod android;
+#[cfg(any(target_os = "android", test))]
+mod android_wire;
 pub mod desktop;
 
 /// A file to download.
@@ -41,10 +44,10 @@ pub struct Job {
     pub size: u64,
 }
 
-/// How a job ended. Every job submitted ends with exactly one event, even
-/// when it ended while the app was not running (delivered at its next
-/// start), and even when it was cancelled. It is sent once the job has
-/// stopped touching its file.
+/// How a job ended. Each accepted job has one outcome, even when cancelled
+/// or completed while the app was absent (delivered on the next start).
+/// Android can replay an outcome after a crash during delivery; the app
+/// settles by the file. Events are sent only after file IO has stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Finished(BlobId),
@@ -58,14 +61,14 @@ pub type Progress = HashMap<BlobId, u64>;
 pub type EventSender = mpsc::UnboundedSender<Event>;
 
 pub trait Downloader: Send + Sync {
-    /// Hand jobs over. Returns once they are accepted (on mobile: recorded
-    /// by the system), not when they are done. A job for a file already
-    /// being downloaded is ignored: the caller submits a file again only
+    /// Hand jobs over without waiting for completion. Android posts durable
+    /// enqueueing to its control executor without blocking the main thread.
+    /// A job for a file already being downloaded is ignored: submit again only
     /// after the event of its previous job.
     fn submit(&self, jobs: Vec<Job>);
 
     /// Stop these jobs. Each deletes its file and ends with a `Failed`
-    /// event, maybe after this returns.
+    /// event (on Android, before this returns and after file IO has stopped).
     fn cancel(&self, ids: &[BlobId]);
 
     /// The jobs this downloader still runs or will run (after a restart on
@@ -81,5 +84,12 @@ pub trait Downloader: Send + Sync {
 
 /// The downloader of the platform this is compiled for.
 pub fn platform(events: EventSender) -> Arc<dyn Downloader> {
-    Arc::new(desktop::DesktopDownloader::new(events))
+    #[cfg(target_os = "android")]
+    {
+        Arc::new(android::AndroidDownloader::new(events))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Arc::new(desktop::DesktopDownloader::new(events))
+    }
 }

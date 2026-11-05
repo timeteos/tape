@@ -37,7 +37,8 @@
     "react-native-worklets": "0.13.0",
     "tape-discovery": "link:../../crates/net/network",
     "tape-mobile-bridge": "link:../../crates/mobile-bridge",
-    "tape-player": "link:../../crates/media/player"
+    "tape-player": "link:../../crates/media/player",
+    "tape-downloader": "link:../../crates/net/downloader"
   },
   "devDependencies": {
     "@types/react": "~19.3.0",
