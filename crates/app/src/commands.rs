@@ -2,7 +2,6 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
 
-use tape_core::tracklist::TrackListPosition;
 use tape_core::{AlbumId, ArtistId, TagId, TrackId};
 
 use crate::CatalogGroupSort;
@@ -43,7 +42,8 @@ pub enum AppCommand {
     RefreshPlayback,
 
     // tracklist
-    ActivateTracklistEntry(TrackListPosition),
+    /// Play the track at this position of the tracklist's tape.
+    ActivateTracklistEntry(usize),
     ClearTracklist,
     RestartCurrentTrack,
 

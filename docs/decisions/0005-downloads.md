@@ -77,8 +77,9 @@ crates/net/downloader/          tape-downloader
 `tape_downloader::platform(events)` returns the implementation of the platform
 it is compiled for; the app only holds an `Arc<dyn Downloader>`. The trait
 exists for that and for tests (a fake downloader). The Kotlin worker and
-the Swift session delegate live in the mobile apps; the crate holds their
-Rust side. Until they exist, `platform()` returns the desktop
+the Swift session delegate live in the crate's folder too, in `android/`
+and `ios/`, next to their Rust side ([0002](0002-crate-layout.md),
+rule 9). Until they exist, `platform()` returns the desktop
 implementation on mobile too (it works while the app is in the
 foreground): the `cfg` above is the target, not the first step.
 

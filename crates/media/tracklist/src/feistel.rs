@@ -1,5 +1,9 @@
+//! A permutation of `0..len` computed index by index (a Feistel network,
+//! with cycle-walking to stay below `len`): shuffling a list without
+//! writing the shuffled list.
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FeistelPermutation {
+pub(crate) struct FeistelPermutation {
     len: usize,
     seed: u64,
     bits: u32,
@@ -11,6 +15,7 @@ impl FeistelPermutation {
         Self { len, seed, bits }
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.len
     }

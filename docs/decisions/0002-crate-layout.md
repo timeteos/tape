@@ -1,7 +1,8 @@
 # 0002. Crate layout and dependency rules
 
 - Status: Accepted; not fully implemented (`data/libraries` does not exist
-  yet)
+  yet; the Kotlin and Swift code still sits in `apps/mobile/modules`, see
+  rule 9)
 - Date: 2026-10-31
 
 ## Context
@@ -46,7 +47,9 @@ crates/
     storage/            tape-storage       which files this device has, for all its libraries (0003)
   media/
     import/             tape-import        normalized copies of audio files, desktop only (0006)
-    playback/           tape-playback      audio engine
+    playback/           tape-playback      audio engine (replaced by tape-player, 0007)
+    tracklist/          tape-tracklist     what plays, what played, what comes next (0007)
+    player/             tape-player        the tracklist driving the platform's player (0007)
   net/
     network/            tape-network       the Network trait, the simulated and the real network (0004)
     replication/        tape-replication   operation-log sync protocol
@@ -132,6 +135,34 @@ Every crate may depend on `tape-core`; it is omitted from the graph.
    can be replayed exactly from a seed.
 8. **Messages carry the library id.** One device can host several libraries;
    requests for a library a peer is not trusted for are rejected.
+9. **Platform code lives with its feature, not with its platform.** The
+   Kotlin and Swift of a feature sit in its crate's folder, next to its
+   Rust; `apps/mobile` holds the app itself (screens, navigation, app
+   configuration) and no feature code:
+
+   ```text
+   crates/media/player/
+     Cargo.toml, src/            Rust: Playback, the desktop player
+     src/android.rs              #[cfg(target_os = "android")]: the Rust side of the JNI calls
+     android/                    Kotlin: ExoPlayer in its MediaSessionService
+     ios/                        Swift: AVQueuePlayer
+     package.json                the two small files that make the folder an Expo module
+     expo-module.config.json
+   ```
+
+   Only a crate with platform code has `android/`, `ios/` and the two Expo
+   files. Each such folder is an Expo module of its own, found by the
+   app through Expo autolinking's search paths; its Kotlin and Swift are
+   built by the app's Gradle and Xcode builds as usual. All the Rust still
+   ends up in one native library, `tape-mobile-bridge`'s: it depends on
+   the feature crates, and their JNI functions are compiled into it.
+   `tape-mobile-bridge` is itself a feature (the app's commands and
+   views, seen from the mobile app) and follows the rule: its Kotlin and
+   Swift go to `crates/mobile-bridge/`.
+
+   Why: a feature is read, changed and reviewed as a whole. The JNI
+   contract of the player is a Rust file and a Kotlin file in the same
+   folder, not one in `crates/` and one four levels down in `apps/`.
 
 ## Alternatives considered
 
@@ -154,3 +185,7 @@ Every crate may depend on `tape-core`; it is omitted from the graph.
   top of `tape-network`.
 - Build scripts that list crate paths (the Android Gradle build) watch the
   whole `crates/` folder instead of individual crates.
+- The existing Kotlin and Swift move out of `apps/mobile/modules`:
+  `tape-discovery` (the Wi-Fi multicast lock) to `crates/net/network/`,
+  the player to `crates/media/player/` when the Android player is written,
+  the rest of `tape-mobile-bridge` to `crates/mobile-bridge/`.

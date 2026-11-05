@@ -27,9 +27,11 @@ tape-downloader = { path = "crates/net/downloader" }
 tape-import = { path = "crates/media/import" }
 tape-network = { path = "crates/net/network" }
 tape-playback = { path = "crates/media/playback" }
+tape-player = { path = "crates/media/player" }
 tape-replication = { path = "crates/net/replication" }
 tape-storage = { path = "crates/data/storage" }
 tape-transfer = { path = "crates/net/transfer" }
+tape-tracklist = { path = "crates/media/tracklist" }
 
 # External crates.
 bytes = "1"

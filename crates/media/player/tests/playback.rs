@@ -1,0 +1,1078 @@
+//! `Playback` against the simulated player, in virtual time.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+
+use tape_core::ops::{DeviceId, OpId, TrackId};
+use tape_player::{
+    Command, Item, Occurrence, Playback, PlaybackEvent, PlayerState, Repeat, SimHandle, SimPlayer,
+    Tracks,
+};
+use tokio::sync::{broadcast, mpsc, watch};
+
+fn t(n: u32) -> TrackId {
+    TrackId(OpId::new(DeviceId(1), n))
+}
+
+fn tracks_of(occurrences: Vec<Occurrence>) -> Vec<TrackId> {
+    occurrences.into_iter().map(|o| o.track).collect()
+}
+
+fn ts(range: std::ops::RangeInclusive<u32>) -> Vec<TrackId> {
+    range.map(t).collect()
+}
+
+/// The files of this device: tests remove entries to make a file vanish.
+struct Files {
+    items: Mutex<HashMap<TrackId, Item>>,
+    /// While closed, `item` waits: the test decides when a refill goes on.
+    gate: watch::Sender<bool>,
+}
+
+impl Files {
+    fn add(&self, n: u32, file: &str) {
+        let item = Item {
+            id: 0,
+            track: t(n),
+            path: PathBuf::from(format!("/music/{file}")),
+            title: format!("Track {n}"),
+            artist: "Artist".to_string(),
+            album: None,
+            cover: None,
+            duration_ms: Some(1000),
+        };
+        self.items.lock().unwrap().insert(t(n), item);
+    }
+
+    fn remove(&self, n: u32) {
+        self.items.lock().unwrap().remove(&t(n));
+    }
+}
+
+impl Tracks for Files {
+    fn item<'a>(
+        &'a self,
+        track: TrackId,
+    ) -> Pin<Box<dyn std::future::Future<Output = Option<Item>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut open = self.gate.subscribe();
+            let _ = open.wait_for(|open| *open).await;
+            self.items.lock().unwrap().get(&track).cloned()
+        })
+    }
+}
+
+struct Rig {
+    playback: Playback,
+    sim: SimHandle,
+    files: Arc<Files>,
+    events: broadcast::Receiver<PlaybackEvent>,
+}
+
+/// Tracks 1 to 30, 1 s each; tracks 21 and up are for the queue.
+fn rig() -> Rig {
+    let files = Arc::new(Files {
+        items: Mutex::default(),
+        gate: watch::channel(true).0,
+    });
+    for n in 1..=30 {
+        files.add(n, &format!("{n}.mp3"));
+    }
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let (player, sim) = SimPlayer::new(sender);
+    let playback = Playback::start(Box::new(player), receiver, files.clone());
+    let events = playback.events();
+    Rig {
+        playback,
+        sim,
+        files,
+        events,
+    }
+}
+
+impl Rig {
+    /// Lets the event task run until it has nothing left to do.
+    async fn settle(&self) {
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn command(&self, command: Command) {
+        self.playback.command(command).await;
+        self.settle().await;
+    }
+
+    async fn advance(&self, ms: u64) {
+        self.sim.advance(ms);
+        self.settle().await;
+    }
+
+    fn drain(&mut self) -> Vec<PlaybackEvent> {
+        let mut all = Vec::new();
+        while let Ok(event) = self.events.try_recv() {
+            all.push(event);
+        }
+        all
+    }
+
+    async fn current(&self) -> Option<TrackId> {
+        self.playback
+            .tracklist(|tracklist| tracklist.current().map(|o| o.track))
+            .await
+    }
+
+    fn last_window(&self) -> (Vec<TrackId>, usize) {
+        self.sim.windows().last().cloned().expect("a window")
+    }
+
+    async fn play_list(&self, tracks: Vec<TrackId>, start: usize) {
+        self.command(Command::PlayList {
+            tracks,
+            start,
+            shuffle: None,
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn play_list_gives_the_player_a_window_and_plays() {
+    let mut rig = rig();
+    rig.play_list(ts(1..=6), 0).await;
+
+    // No previous at the start of the tape.
+    assert_eq!(rig.last_window(), (ts(1..=3), 0));
+    assert_eq!(rig.sim.state(), PlayerState::Playing);
+    assert_eq!(rig.sim.current(), Some(t(1)));
+    assert!(rig.drain().contains(&PlaybackEvent::Started(t(1))));
+    let state = rig.playback.state().borrow().clone();
+    assert_eq!(state.status, PlayerState::Playing);
+    assert_eq!(state.current, Some(t(1)));
+
+    // Clicking the third track of the list: the ones before are history.
+    rig.play_list(ts(1..=6), 2).await;
+    assert_eq!(rig.last_window(), (ts(2..=5), 1));
+    assert_eq!(rig.playback.state().borrow().current, Some(t(3)));
+}
+
+#[tokio::test]
+async fn time_passing_plays_the_list_to_its_end() {
+    let mut rig = rig();
+    rig.play_list(ts(1..=6), 0).await;
+    rig.drain();
+
+    // Part of the way into track 2: the refill must not restart it.
+    rig.advance(1200).await;
+    assert_eq!(rig.current().await, Some(t(2)));
+    assert_eq!(rig.last_window(), (ts(1..=4), 1));
+    assert_eq!(rig.sim.position_ms(), 200);
+
+    rig.advance(800).await;
+    assert_eq!(rig.last_window(), (ts(2..=5), 1));
+    rig.advance(1000).await;
+    assert_eq!(rig.last_window(), (ts(3..=6), 1));
+    rig.advance(1000).await;
+    assert_eq!(rig.last_window(), (ts(4..=6), 1));
+    rig.advance(1000).await;
+    assert_eq!(rig.last_window(), (ts(5..=6), 1));
+    assert_eq!(rig.current().await, Some(t(6)));
+
+    rig.advance(1000).await;
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Stopped);
+    assert_eq!(rig.current().await, Some(t(6)));
+    let started: Vec<_> = rig
+        .drain()
+        .into_iter()
+        .filter(|event| matches!(event, PlaybackEvent::Started(_)))
+        .collect();
+    assert_eq!(
+        started,
+        (2..=6)
+            .map(|n| PlaybackEvent::Started(t(n)))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn next_pressed_quickly_and_previous() {
+    let mut rig = rig();
+    rig.play_list(ts(1..=10), 0).await;
+    rig.drain();
+    for _ in 0..5 {
+        rig.playback.command(Command::Next).await;
+    }
+    rig.settle().await;
+
+    // The tracklist moved 5, and the late events did not move it back.
+    assert_eq!(rig.current().await, Some(t(6)));
+    assert_eq!(rig.last_window(), (ts(5..=8), 1));
+    assert_eq!(rig.sim.current(), Some(t(6)));
+    assert_eq!(rig.playback.state().borrow().current, Some(t(6)));
+    let started: Vec<_> = rig
+        .drain()
+        .into_iter()
+        .filter(|event| matches!(event, PlaybackEvent::Started(_)))
+        .collect();
+    assert_eq!(started, vec![PlaybackEvent::Started(t(6))]);
+
+    // Within 3 s: back to the previous track.
+    rig.advance(1000).await; // now in track 7
+    assert_eq!(rig.current().await, Some(t(7)));
+    rig.advance(200).await;
+    rig.command(Command::Previous).await;
+    assert_eq!(rig.current().await, Some(t(6)));
+    assert_eq!(rig.sim.current(), Some(t(6)));
+
+    // At the start of the tape: the track restarts.
+    rig.command(Command::Clear).await;
+    rig.play_list(ts(1..=3), 0).await;
+    rig.advance(500).await;
+    rig.command(Command::Previous).await;
+    assert_eq!(rig.current().await, Some(t(1)));
+    assert_eq!(rig.sim.position_ms(), 0);
+}
+
+#[tokio::test]
+async fn previous_after_3_seconds_restarts_the_track() {
+    let rig = rig();
+    rig.files
+        .items
+        .lock()
+        .unwrap()
+        .get_mut(&t(2))
+        .unwrap()
+        .duration_ms = Some(10_000);
+    rig.play_list(ts(1..=4), 1).await;
+    rig.advance(3000).await;
+    rig.command(Command::Previous).await;
+    // Exactly 3 s is not "more than": back to the previous track.
+    assert_eq!(rig.current().await, Some(t(1)));
+
+    rig.play_list(ts(1..=4), 1).await;
+    rig.advance(3500).await;
+    assert_eq!(rig.sim.position_ms(), 3500);
+    rig.command(Command::Previous).await;
+    assert_eq!(rig.current().await, Some(t(2)));
+    assert_eq!(rig.sim.current(), Some(t(2)));
+    assert_eq!(rig.sim.position_ms(), 0);
+    assert_eq!(rig.sim.state(), PlayerState::Playing);
+}
+
+#[tokio::test]
+async fn the_systems_commands_act_like_the_apps() {
+    let rig = rig();
+    rig.play_list(ts(1..=5), 0).await;
+
+    rig.sim.press(Command::Next);
+    rig.settle().await;
+    assert_eq!(rig.current().await, Some(t(2)));
+    assert_eq!(rig.sim.current(), Some(t(2)));
+
+    rig.sim.press(Command::Toggle);
+    rig.settle().await;
+    assert_eq!(rig.sim.state(), PlayerState::Paused);
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Paused);
+
+    rig.sim.press(Command::Toggle);
+    rig.settle().await;
+    assert_eq!(rig.sim.state(), PlayerState::Playing);
+
+    rig.sim.press(Command::Previous);
+    rig.settle().await;
+    assert_eq!(rig.current().await, Some(t(1)));
+}
+
+#[tokio::test]
+async fn a_track_whose_file_is_gone_is_skipped() {
+    let mut rig = rig();
+    rig.files.remove(2);
+    rig.play_list(ts(1..=5), 0).await;
+
+    assert_eq!(rig.last_window(), (vec![t(1), t(3), t(4)], 0));
+    assert!(rig.drain().contains(&PlaybackEvent::Missing(t(2))));
+    let entries = rig
+        .playback
+        .tracklist(|l| tracks_of(l.entries(0..l.len())))
+        .await;
+    assert_eq!(entries, vec![t(1), t(3), t(4), t(5)]);
+
+    // The clicked track itself is gone: the next one plays.
+    rig.files.remove(10);
+    rig.play_list(ts(10..=13), 0).await;
+    assert_eq!(rig.current().await, Some(t(11)));
+    assert_eq!(rig.sim.current(), Some(t(11)));
+    assert!(rig.drain().contains(&PlaybackEvent::Missing(t(10))));
+    for (window, _) in rig.sim.windows() {
+        assert!(!window.contains(&t(2)) && !window.contains(&t(10)));
+    }
+
+    // A file that vanishes after it was queued is found when it enters the
+    // window.
+    rig.play_list(ts(20..=25), 0).await;
+    rig.drain();
+    rig.files.remove(23);
+    rig.advance(1000).await;
+    assert!(rig.drain().contains(&PlaybackEvent::Missing(t(23))));
+    assert_eq!(rig.last_window(), (vec![t(20), t(21), t(22), t(24)], 1));
+}
+
+#[tokio::test]
+async fn a_broken_file_fails_and_the_next_plays() {
+    let mut rig = rig();
+    rig.files.add(2, "broken.mp3");
+    rig.play_list(ts(1..=5), 0).await;
+    rig.drain();
+
+    rig.advance(1000).await;
+    let events = rig.drain();
+    assert!(events.contains(&PlaybackEvent::Failed {
+        track: t(2),
+        reason: "simulated: broken file".to_string()
+    }));
+    assert!(events.contains(&PlaybackEvent::Started(t(3))));
+    assert_eq!(rig.sim.current(), Some(t(3)));
+    assert_eq!(rig.current().await, Some(t(3)));
+    assert_eq!(rig.last_window(), (ts(2..=5), 1));
+}
+
+#[tokio::test]
+async fn catching_up_after_several_tracks_ended() {
+    let rig = rig();
+    rig.play_list(ts(1..=10), 0).await;
+
+    // Tracks 2 and 3 start while the task has no time to run.
+    rig.sim.advance(2500);
+    rig.settle().await;
+    assert_eq!(rig.sim.current(), Some(t(3)));
+    assert_eq!(rig.current().await, Some(t(3)));
+    assert_eq!(rig.last_window(), (ts(2..=5), 1));
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Playing);
+
+    // Further than the window goes: the player stops on its last item, the
+    // tracklist follows it there, and plays on from the next track.
+    rig.sim.advance(10_000);
+    rig.settle().await;
+    assert_eq!(rig.current().await, rig.sim.current());
+    assert_eq!(rig.current().await, Some(t(6)));
+    assert_eq!(rig.sim.state(), PlayerState::Playing);
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Playing);
+}
+
+#[tokio::test]
+async fn repeat_one_and_repeat_all() {
+    let mut rig = rig();
+    rig.play_list(ts(1..=3), 0).await;
+    rig.command(Command::SetRepeat(Repeat::One)).await;
+    assert_eq!(rig.last_window(), (vec![t(1), t(1), t(1)], 0));
+    rig.drain();
+
+    for _ in 0..4 {
+        rig.advance(1000).await;
+    }
+    let again = rig
+        .drain()
+        .into_iter()
+        .filter(|event| *event == PlaybackEvent::Started(t(1)))
+        .count();
+    assert_eq!(again, 4);
+    assert_eq!(rig.current().await, Some(t(1)));
+    assert_eq!(rig.sim.state(), PlayerState::Playing);
+
+    // Next still moves on.
+    rig.command(Command::Next).await;
+    assert_eq!(rig.current().await, Some(t(2)));
+    assert_eq!(rig.last_window(), (vec![t(1), t(2), t(2), t(2)], 1));
+
+    rig.command(Command::SetRepeat(Repeat::All)).await;
+    rig.drain();
+    for _ in 0..2 {
+        rig.advance(1000).await;
+    }
+    // 2 -> 3 -> back to the start of the list.
+    assert_eq!(rig.current().await, Some(t(1)));
+    assert_eq!(rig.sim.state(), PlayerState::Playing);
+    assert!(rig.drain().contains(&PlaybackEvent::Started(t(1))));
+}
+
+#[tokio::test]
+async fn edits_ahead_do_not_interrupt_the_current_track() {
+    let mut rig = rig();
+    rig.play_list(ts(1..=10), 0).await;
+    rig.advance(500).await;
+    rig.drain();
+
+    rig.command(Command::Swap(1, 2)).await;
+    assert_eq!(rig.last_window(), (vec![t(1), t(3), t(2)], 0));
+    rig.command(Command::PlayNext(vec![t(21)])).await;
+    assert_eq!(rig.last_window(), (vec![t(1), t(21), t(3)], 0));
+    rig.command(Command::AddToQueue(vec![t(22)])).await;
+    assert_eq!(rig.last_window(), (vec![t(1), t(21), t(22)], 0));
+    rig.command(Command::SwapAdded(0, 1)).await;
+    assert_eq!(rig.last_window(), (vec![t(1), t(22), t(21)], 0));
+    rig.command(Command::RemoveAdded(0)).await;
+    assert_eq!(rig.last_window(), (vec![t(1), t(21), t(3)], 0));
+    rig.command(Command::ClearAdded).await;
+    assert_eq!(rig.last_window(), (vec![t(1), t(3), t(2)], 0));
+    rig.command(Command::SetShuffle(Some(7))).await;
+    let (window, current) = rig.last_window();
+    assert_eq!((window[0], current), (t(1), 0));
+
+    assert_eq!(rig.sim.current(), Some(t(1)));
+    assert_eq!(rig.sim.position_ms(), 500);
+    assert_eq!(rig.sim.state(), PlayerState::Playing);
+    assert!(rig.drain().is_empty());
+}
+
+#[tokio::test]
+async fn stop_then_play_starts_over_and_clear_empties() {
+    let rig = rig();
+    rig.play_list(ts(1..=5), 0).await;
+    rig.advance(1500).await;
+    assert_eq!(rig.current().await, Some(t(2)));
+
+    rig.command(Command::Stop).await;
+    assert_eq!(rig.sim.state(), PlayerState::Stopped);
+    assert_eq!(rig.sim.current(), None);
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Stopped);
+    assert_eq!(rig.current().await, Some(t(2)));
+
+    rig.command(Command::Play).await;
+    assert_eq!(rig.sim.state(), PlayerState::Playing);
+    assert_eq!(rig.sim.current(), Some(t(2)));
+    assert_eq!(rig.sim.position_ms(), 0);
+    assert_eq!(rig.last_window(), (ts(1..=4), 1));
+
+    rig.command(Command::Clear).await;
+    assert_eq!(rig.sim.state(), PlayerState::Stopped);
+    assert_eq!(rig.sim.current(), None);
+    assert!(rig.playback.tracklist(|l| l.is_empty()).await);
+    let state = rig.playback.state().borrow().clone();
+    assert_eq!((state.status, state.current), (PlayerState::Stopped, None));
+
+    // Play with nothing loaded does nothing.
+    rig.command(Command::Play).await;
+    assert_eq!(rig.sim.state(), PlayerState::Stopped);
+}
+
+#[tokio::test]
+async fn next_at_the_end_stops_and_play_replays_the_last() {
+    let rig = rig();
+    rig.play_list(ts(1..=2), 1).await;
+    rig.command(Command::Next).await;
+    assert_eq!(rig.sim.state(), PlayerState::Stopped);
+    assert_eq!(rig.current().await, Some(t(2)));
+    rig.command(Command::Play).await;
+    assert_eq!(rig.sim.current(), Some(t(2)));
+    assert_eq!(rig.sim.state(), PlayerState::Playing);
+}
+
+#[tokio::test]
+async fn only_what_the_app_gave_is_played() {
+    let rig = rig();
+    let before = rig.files.items.lock().unwrap().clone();
+    rig.files.remove(4);
+    rig.files.add(7, "broken.mp3");
+    rig.play_list(ts(1..=10), 0).await;
+    rig.command(Command::AddToQueue(vec![t(22), t(4)])).await;
+    for _ in 0..4 {
+        rig.advance(1000).await;
+    }
+    rig.command(Command::Next).await;
+    rig.command(Command::Previous).await;
+
+    let given = rig.sim.items_given();
+    assert!(!given.is_empty());
+    let now = rig.files.items.lock().unwrap().clone();
+    for item in given {
+        assert!(item.track != t(4), "a missing track reached the player");
+        let known = now.get(&item.track).or(before.get(&item.track));
+        assert_eq!(known, Some(&Item { id: 0, ..item }));
+    }
+}
+
+#[tokio::test]
+async fn a_started_event_of_a_stopped_window_does_not_stay_expected() {
+    let mut rig = rig();
+    rig.play_list(ts(1..=3), 0).await;
+    rig.command(Command::SetRepeat(Repeat::All)).await;
+
+    // The track is played, then stopped, before the task sees anything.
+    rig.playback.command(Command::PlayTrack(t(2))).await;
+    rig.playback.command(Command::Stop).await;
+    rig.settle().await;
+    rig.command(Command::Play).await;
+    assert_eq!(rig.current().await, Some(t(2)));
+    rig.drain();
+
+    // 2 -> 2 -> 3 -> 1 -> 2, all by itself: the tracklist follows.
+    for _ in 0..4 {
+        rig.advance(1000).await;
+    }
+    assert_eq!(rig.sim.current(), Some(t(2)));
+    assert_eq!(rig.current().await, Some(t(2)));
+    let started = rig.drain();
+    assert!(started.contains(&PlaybackEvent::Started(t(1))));
+    assert!(started.contains(&PlaybackEvent::Started(t(2))));
+}
+
+#[tokio::test]
+async fn an_explicit_play_of_the_playing_track_starts_it_over() {
+    let rig = rig();
+    rig.play_list(ts(1..=5), 0).await;
+    rig.advance(1500).await;
+    assert_eq!(rig.sim.position_ms(), 500);
+
+    rig.play_list(ts(1..=5), 1).await;
+    assert_eq!(rig.current().await, Some(t(2)));
+    assert_eq!(rig.sim.position_ms(), 0);
+
+    rig.advance(400).await;
+    rig.command(Command::PlayTrack(t(2))).await;
+    assert_eq!(rig.sim.position_ms(), 0);
+    assert_eq!(rig.sim.state(), PlayerState::Playing);
+
+    rig.advance(400).await;
+    let head = rig.playback.tracklist(|l| l.head().unwrap()).await;
+    rig.command(Command::Jump(head)).await;
+    assert_eq!(rig.sim.position_ms(), 0);
+
+    // Next does not restart: it moves.
+    rig.advance(400).await;
+    rig.command(Command::Next).await;
+    assert_ne!(rig.current().await, Some(t(2)));
+}
+
+/// Starts a list of tracks 1 to `n`, to play through.
+async fn started(n: u32) -> Rig {
+    let rig = rig();
+    rig.play_list(ts(1..=n), 0).await;
+    rig
+}
+
+#[tokio::test]
+async fn a_slow_refill_does_not_rewind_the_player() {
+    let mut rig = started(8).await;
+    rig.drain();
+
+    // Track 2 starts; the refill waits for the files...
+    rig.files.gate.send_replace(false);
+    rig.advance(1000).await;
+    // ...and track 3 starts meanwhile.
+    rig.advance(1000).await;
+    assert_eq!(rig.sim.current(), Some(t(3)));
+    rig.files.gate.send_replace(true);
+    rig.settle().await;
+
+    // The late refill was dropped; the tracklist follows the player.
+    assert_eq!(rig.sim.dropped_windows(), 1);
+    assert_eq!(rig.sim.current(), Some(t(3)));
+    assert_eq!(rig.current().await, Some(t(3)));
+    assert_eq!(rig.last_window(), (ts(2..=5), 1));
+    rig.advance(300).await;
+    assert_eq!(rig.sim.position_ms(), 300);
+    let events = rig.drain();
+    assert_eq!(
+        events,
+        vec![PlaybackEvent::Started(t(2)), PlaybackEvent::Started(t(3))]
+    );
+}
+
+#[tokio::test]
+async fn an_edit_racing_with_the_player_loses() {
+    let rig = started(8).await;
+    rig.files.gate.send_replace(false);
+    let playback = rig.playback.clone();
+    let edit = tokio::spawn(async move { playback.command(Command::Swap(1, 2)).await });
+    rig.settle().await;
+    // The swap is made in the tracklist, its window waits; the player goes
+    // on to track 2 (the old order).
+    rig.sim.advance(1000);
+    rig.files.gate.send_replace(true);
+    rig.settle().await;
+    edit.await.unwrap();
+
+    assert_eq!(rig.sim.current(), Some(t(2)));
+    assert_eq!(rig.current().await, Some(t(2)));
+    assert_eq!(rig.sim.dropped_windows(), 1);
+    // The player's choice is the truth; the swapped track stays ahead.
+    assert_eq!(rig.last_window(), (vec![t(1), t(2), t(3), t(4)], 1));
+}
+
+#[tokio::test]
+async fn a_track_twice_in_a_list_plays_twice() {
+    let mut rig = rig();
+    rig.play_list(vec![t(1), t(1), t(2)], 0).await;
+    rig.drain();
+    rig.advance(1000).await;
+    assert_eq!(rig.current().await, Some(t(1)));
+    assert_eq!(rig.playback.tracklist(|l| l.head()).await, Some(1));
+    rig.advance(1000).await;
+    assert_eq!(rig.current().await, Some(t(2)));
+    rig.advance(1000).await;
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Stopped);
+    let started = rig.drain();
+    assert_eq!(
+        started,
+        vec![PlaybackEvent::Started(t(1)), PlaybackEvent::Started(t(2))]
+    );
+
+    // The playing track queued to play next: it plays again after itself.
+    rig.play_list(ts(1..=3), 0).await;
+    rig.command(Command::PlayNext(vec![t(1)])).await;
+    rig.advance(1000).await;
+    assert_eq!(rig.sim.current(), Some(t(1)));
+    assert_eq!(rig.playback.tracklist(|l| l.added().len()).await, 0);
+    rig.advance(1000).await;
+    assert_eq!(rig.current().await, Some(t(2)));
+}
+
+#[tokio::test]
+async fn consecutive_failures_do_not_use_up_the_window() {
+    let mut rig = rig();
+    rig.files.add(2, "broken2.mp3");
+    rig.files.add(3, "broken3.mp3");
+    rig.play_list(ts(1..=5), 0).await;
+    rig.drain();
+    rig.advance(1000).await;
+
+    let events = rig.drain();
+    let failed: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            PlaybackEvent::Failed { track, .. } => Some(*track),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failed, vec![t(2), t(3)]);
+    assert_eq!(rig.current().await, Some(t(4)));
+    assert_eq!(rig.sim.current(), Some(t(4)));
+    assert_eq!(rig.sim.state(), PlayerState::Playing);
+    assert!(events.contains(&PlaybackEvent::Started(t(4))));
+}
+
+#[tokio::test]
+async fn a_list_of_broken_files_stops() {
+    let rig = rig();
+    for n in 1..=3 {
+        rig.files.add(n, &format!("broken{n}.mp3"));
+    }
+    rig.command(Command::SetRepeat(Repeat::All)).await;
+    rig.play_list(ts(1..=3), 0).await;
+    rig.settle().await;
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Stopped);
+    let windows = rig.sim.windows().len();
+    rig.settle().await;
+    assert_eq!(rig.sim.windows().len(), windows);
+}
+
+#[tokio::test]
+async fn repeat_one_plays_the_same_track_again() {
+    let mut rig = started(3).await;
+    rig.command(Command::SetRepeat(Repeat::One)).await;
+    rig.drain();
+    let head = rig.playback.tracklist(|l| l.head()).await;
+    for _ in 0..3 {
+        rig.advance(1000).await;
+    }
+    assert_eq!(rig.playback.tracklist(|l| l.head()).await, head);
+    assert_eq!(rig.current().await, Some(t(1)));
+    assert_eq!(rig.drain(), vec![PlaybackEvent::Started(t(1)); 3]);
+    rig.command(Command::Next).await;
+    assert_eq!(rig.current().await, Some(t(2)));
+}
+
+#[tokio::test]
+async fn commands_are_followed_in_order_not_overwritten_by_late_news() {
+    let rig = started(4).await;
+    rig.sim.press(Command::Play);
+    rig.playback.command(Command::Pause).await;
+    assert_eq!(rig.sim.state(), PlayerState::Paused);
+    rig.sim.press(Command::Toggle);
+    rig.settle().await;
+    // In the order they were made: the app's Pause now (paused), then the
+    // system's Play (playing), then its Toggle (paused again).
+    assert_eq!(rig.sim.state(), PlayerState::Paused);
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Paused);
+}
+
+#[tokio::test]
+async fn next_then_previous_before_the_player_is_heard_does_not_confuse_the_tracklist() {
+    let mut rig = started(6).await;
+    rig.drain();
+
+    // Both moves are made before the task sees the player's news.
+    rig.playback.command(Command::Next).await;
+    rig.playback.command(Command::Previous).await;
+    rig.settle().await;
+    assert_eq!(rig.current().await, Some(t(1)));
+    assert_eq!(rig.sim.current(), Some(t(1)));
+    assert_eq!(rig.drain(), vec![PlaybackEvent::Started(t(1))]);
+
+    // The player reaches track 2 by itself: the tracklist follows.
+    rig.advance(1000).await;
+    assert_eq!(rig.sim.current(), Some(t(2)));
+    assert_eq!(rig.current().await, Some(t(2)));
+    assert_eq!(rig.drain(), vec![PlaybackEvent::Started(t(2))]);
+    rig.advance(1000).await;
+    assert_eq!(rig.current().await, Some(t(3)));
+}
+
+#[tokio::test]
+async fn a_track_no_longer_ahead_in_the_tracklist_is_followed_all_the_same() {
+    let rig = started(8).await;
+    // The tracklist loses track 3 while the player, undisturbed, goes on
+    // into the window it had: 2, then 3.
+    rig.files.gate.send_replace(false);
+    let playback = rig.playback.clone();
+    let edit = tokio::spawn(async move { playback.command(Command::Remove(2)).await });
+    rig.settle().await;
+    rig.sim.advance(2000);
+    assert_eq!(rig.sim.current(), Some(t(3)));
+    rig.files.gate.send_replace(true);
+    rig.settle().await;
+    edit.await.unwrap();
+
+    // Track 3 is not found ahead: the tracklist goes onto it all the same.
+    assert_eq!(rig.current().await, Some(t(3)));
+    assert_eq!(rig.sim.current(), Some(t(3)));
+    assert_eq!(rig.sim.state(), PlayerState::Playing);
+    assert_eq!(rig.last_window(), (vec![t(2), t(3), t(4), t(5)], 1));
+}
+
+#[tokio::test]
+async fn an_insert_while_a_refill_waits_does_not_confuse_the_tracklist() {
+    let rig = started(8).await;
+    // The refill of PlayNext waits for the files; meanwhile 2 and 3 start.
+    rig.files.gate.send_replace(false);
+    let playback = rig.playback.clone();
+    let edit = tokio::spawn(async move { playback.command(Command::PlayNext(vec![t(21)])).await });
+    rig.settle().await;
+    rig.sim.advance(2000);
+    rig.files.gate.send_replace(true);
+    rig.settle().await;
+    edit.await.unwrap();
+    rig.settle().await;
+
+    assert_eq!(rig.sim.current(), Some(t(3)));
+    assert_eq!(rig.current().await, Some(t(3)));
+    assert_eq!(
+        rig.playback.tracklist(|l| tracks_of(l.upcoming(1))).await,
+        vec![t(21)]
+    );
+    assert_eq!(
+        rig.playback
+            .tracklist(|l| tracks_of(l.added().to_vec()))
+            .await,
+        vec![t(21)]
+    );
+    assert_eq!(rig.last_window(), (vec![t(2), t(3), t(21), t(4)], 1));
+}
+
+#[tokio::test]
+async fn repeat_one_with_a_broken_file_fails_once_and_stops() {
+    let mut rig = rig();
+    rig.files.add(1, "broken.mp3");
+    rig.command(Command::SetRepeat(Repeat::One)).await;
+    rig.play_list(ts(1..=3), 0).await;
+    rig.settle().await;
+    let windows = rig.sim.windows().len();
+    let failed = rig
+        .drain()
+        .into_iter()
+        .filter(|event| matches!(event, PlaybackEvent::Failed { .. }))
+        .count();
+    assert_eq!(failed, 1);
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Stopped);
+    rig.settle().await;
+    rig.advance(5000).await;
+    assert_eq!(rig.sim.windows().len(), windows);
+}
+
+#[tokio::test]
+async fn failures_between_refills_still_reach_the_budget() {
+    let rig = rig();
+    for n in 1..=4 {
+        rig.files.add(n, &format!("broken{n}.mp3"));
+    }
+    rig.command(Command::SetRepeat(Repeat::All)).await;
+    rig.play_list(ts(1..=4), 0).await;
+    // Each step lets the task run: the player's news come one at a time.
+    for _ in 0..10 {
+        rig.advance(1000).await;
+    }
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Stopped);
+    let windows = rig.sim.windows().len();
+    for _ in 0..5 {
+        rig.advance(1000).await;
+    }
+    assert_eq!(rig.sim.windows().len(), windows);
+}
+
+#[tokio::test]
+async fn a_pause_before_the_end_is_noticed_does_not_lose_it() {
+    let rig = started(6).await;
+    // The window (1, 2, 3) runs out; the task has not looked yet.
+    rig.sim.advance(3000);
+    rig.playback.command(Command::Pause).await;
+    rig.settle().await;
+    // The tracklist went on to 4 and stays paused.
+    assert_eq!(rig.current().await, Some(t(4)));
+    assert_eq!(rig.sim.current(), Some(t(4)));
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Paused);
+    assert_ne!(rig.sim.state(), PlayerState::Playing);
+
+    rig.command(Command::Play).await;
+    assert_eq!(rig.sim.state(), PlayerState::Playing);
+    rig.advance(1000).await;
+    assert_eq!(rig.current().await, Some(t(5)));
+}
+
+#[tokio::test]
+async fn repeating_one_track_does_not_grow_what_is_remembered() {
+    let mut rig = started(3).await;
+    rig.command(Command::SetRepeat(Repeat::One)).await;
+    rig.drain();
+    for _ in 0..50 {
+        rig.advance(1000).await;
+    }
+    let started = rig
+        .drain()
+        .into_iter()
+        .filter(|event| *event == PlaybackEvent::Started(t(1)))
+        .count();
+    assert_eq!(started, 50);
+    assert_eq!(rig.current().await, Some(t(1)));
+    let (windows, entries) = rig.playback.retained().await;
+    assert!(
+        windows <= 3 && entries <= 12,
+        "{windows} windows, {entries} entries"
+    );
+}
+
+#[tokio::test]
+async fn refills_an_asynchronous_player_never_applied_do_not_lose_the_entries() {
+    let rig = rig();
+    rig.sim.queue_commands(true);
+    rig.play_list(ts(1..=12), 0).await;
+    rig.sim.apply_queued();
+    rig.settle().await;
+    assert_eq!(rig.sim.current(), Some(t(1)));
+
+    // Ten edits: one refill waits to be applied, one is wanted.
+    for n in 21..=30 {
+        rig.command(Command::AddToQueue(vec![t(n)])).await;
+    }
+    // The player goes on in the window it has: 2, then 3.
+    rig.advance(2000).await;
+    assert_eq!(rig.sim.current(), Some(t(3)));
+    // Now the waiting refills come: all are rejected.
+    rig.sim.apply_queued();
+    rig.settle().await;
+    rig.sim.apply_queued();
+    rig.settle().await;
+    assert!(rig.sim.dropped_windows() >= 1);
+
+    assert_eq!(rig.sim.current(), Some(t(3)));
+    assert_eq!(rig.current().await, Some(t(3)));
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Playing);
+    // The queue the user made is still ahead, in order.
+    let added = rig
+        .playback
+        .tracklist(|l| tracks_of(l.added().to_vec()))
+        .await;
+    assert_eq!(added, ts(21..=30));
+    // And the player goes on into it.
+    rig.advance(1000).await;
+    rig.sim.apply_queued();
+    rig.settle().await;
+    assert_eq!(rig.current().await, Some(t(21)));
+}
+
+#[tokio::test]
+async fn a_list_going_round_with_an_insert_plays_the_insert_then_the_next() {
+    let rig = rig();
+    rig.play_list(ts(1..=2), 1).await;
+    rig.command(Command::SetRepeat(Repeat::All)).await;
+    // The insert waits for the files; the player starts its prepared A, the
+    // wrap of the list.
+    rig.files.gate.send_replace(false);
+    let playback = rig.playback.clone();
+    let edit = tokio::spawn(async move { playback.command(Command::PlayNext(vec![t(21)])).await });
+    rig.settle().await;
+    rig.sim.advance(1000);
+    rig.files.gate.send_replace(true);
+    rig.settle().await;
+    edit.await.unwrap();
+    rig.settle().await;
+
+    assert_eq!(rig.sim.current(), Some(t(1)));
+    assert_eq!(rig.current().await, Some(t(1)));
+    let entries = rig
+        .playback
+        .tracklist(|l| tracks_of(l.entries(0..l.len())))
+        .await;
+    assert_eq!(entries, vec![t(1), t(2)]);
+
+    rig.advance(1000).await;
+    assert_eq!(rig.current().await, Some(t(21)));
+    rig.advance(1000).await;
+    assert_eq!(rig.current().await, Some(t(2)));
+    assert_eq!(rig.sim.current(), Some(t(2)));
+}
+
+#[tokio::test]
+async fn twenty_tracks_inserted_before_the_prepared_one_stay_ahead() {
+    let rig = rig();
+    for n in 31..=50 {
+        rig.files.add(n, &format!("{n}.mp3"));
+    }
+    rig.play_list(ts(1..=6), 0).await;
+    rig.files.gate.send_replace(false);
+    let playback = rig.playback.clone();
+    let edit = tokio::spawn(async move { playback.command(Command::PlayNext(ts(31..=50))).await });
+    rig.settle().await;
+    rig.sim.advance(1000);
+    rig.files.gate.send_replace(true);
+    rig.settle().await;
+    edit.await.unwrap();
+    rig.settle().await;
+
+    assert_eq!(rig.sim.current(), Some(t(2)));
+    assert_eq!(rig.current().await, Some(t(2)));
+    let (twos, added) = rig
+        .playback
+        .tracklist(|l| {
+            let tape = tracks_of(l.entries(0..l.len()));
+            (
+                tape.iter().filter(|track| **track == t(2)).count(),
+                tracks_of(l.added().to_vec()),
+            )
+        })
+        .await;
+    assert_eq!(twos, 1);
+    assert_eq!(added, ts(31..=50));
+}
+
+#[tokio::test]
+async fn twenty_laps_of_a_repeating_list_keep_the_memory_bounded() {
+    let rig = started(4).await;
+    rig.command(Command::SetRepeat(Repeat::All)).await;
+    for _ in 0..80 {
+        rig.advance(1000).await;
+    }
+    assert_eq!(rig.current().await, Some(t(1)));
+    let (windows, entries) = rig.playback.retained().await;
+    assert!(
+        windows <= 3 && entries <= 12,
+        "{windows} windows, {entries} entries"
+    );
+}
+
+#[tokio::test]
+async fn edits_while_paused_keep_the_memory_bounded() {
+    let rig = started(6).await;
+    rig.command(Command::Pause).await;
+    for n in 0..30 {
+        rig.command(Command::AddToQueue(vec![t(21 + n % 5)])).await;
+        rig.command(Command::ClearAdded).await;
+    }
+    let (windows, entries) = rig.playback.retained().await;
+    assert!(
+        windows <= 2 && entries <= 8,
+        "{windows} windows, {entries} entries"
+    );
+}
+
+#[tokio::test]
+async fn one_refill_at_a_time_is_in_flight() {
+    let rig = rig();
+    rig.sim.queue_commands(true);
+    rig.play_list(ts(1..=8), 0).await;
+    rig.sim.apply_queued();
+    rig.settle().await;
+    assert_eq!(rig.playback.retained().await.0, 1);
+
+    // The player does not answer: 100 edits, one refill sent.
+    for n in 0..100 {
+        rig.command(Command::AddToQueue(vec![t(21 + n % 5)])).await;
+        rig.command(Command::ClearAdded).await;
+    }
+    rig.command(Command::AddToQueue(vec![t(25), t(26)])).await;
+    assert_eq!(rig.playback.retained().await.0, 2);
+
+    // It answers: the one refill is applied, and one fresh refill follows,
+    // from the tracklist as it is now.
+    rig.sim.apply_queued();
+    rig.settle().await;
+    assert_eq!(rig.sim.windows().len(), 2);
+    rig.sim.apply_queued();
+    rig.settle().await;
+    assert_eq!(rig.sim.windows().len(), 3);
+    assert_eq!(rig.last_window(), (vec![t(1), t(25), t(26)], 0));
+    assert_eq!(rig.playback.retained().await.0, 1);
+}
+
+#[tokio::test]
+async fn a_dead_player_leaves_nothing_playing() {
+    let rig = started(4).await;
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Playing);
+    rig.sim.close_events();
+    // The player's only sender is gone: the channel closes.
+    rig.settle().await;
+    let state = rig.playback.state().borrow().clone();
+    assert_eq!(state.status, PlayerState::Stopped);
+    assert_eq!(rig.playback.retained().await, (0, 0));
+
+    // Nothing brings it back to playing: no window goes to the dead player.
+    let windows = rig.sim.windows().len();
+    for command in [
+        Command::Play,
+        Command::Toggle,
+        Command::Next,
+        Command::PlayList {
+            tracks: ts(1..=3),
+            start: 0,
+            shuffle: None,
+        },
+    ] {
+        rig.command(command).await;
+        rig.settle().await;
+        assert_eq!(rig.playback.state().borrow().status, PlayerState::Stopped);
+        assert_eq!(rig.playback.retained().await, (0, 0));
+        assert_eq!(rig.sim.windows().len(), windows);
+    }
+}
+
+#[tokio::test]
+async fn turning_the_queue_off_does_what_waited_first() {
+    let rig = rig();
+    rig.sim.queue_commands(true);
+    rig.play_list(ts(1..=4), 0).await;
+    rig.sim.apply_queued();
+    rig.settle().await;
+    rig.command(Command::Next).await;
+    rig.sim.queue_commands(false);
+    rig.command(Command::Seek(700)).await;
+    assert_eq!(rig.sim.current(), Some(t(2)));
+    assert_eq!(rig.sim.position_ms(), 700);
+}
+
+#[tokio::test]
+async fn commands_reach_a_queueing_player_in_order() {
+    let rig = rig();
+    rig.sim.queue_commands(true);
+    rig.play_list(ts(1..=4), 0).await;
+    rig.sim.apply_queued();
+    rig.settle().await;
+
+    // Next, then a seek: the seek is for the new track.
+    rig.command(Command::Next).await;
+    rig.command(Command::Seek(700)).await;
+    rig.sim.apply_queued();
+    rig.settle().await;
+    assert_eq!(rig.sim.current(), Some(t(2)));
+    assert_eq!(rig.sim.position_ms(), 700);
+}

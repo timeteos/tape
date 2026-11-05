@@ -1,10 +1,8 @@
 pub mod album;
 pub mod artist;
-pub mod feistel;
 pub mod import;
 pub mod ops;
 pub mod query;
-pub mod tracklist;
 
 pub use album::{Album, AlbumGroup, AlbumSort};
 pub use artist::{Artist, ArtistSort};

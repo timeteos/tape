@@ -1,0 +1,115 @@
+# `tape-player`
+
+Playing music ([ADR 0007](../../../docs/decisions/0007-playback.md)): a
+tracklist and a player per platform. Two parts, as for the downloads.
+
+- **`Playback`**, common to every platform. It holds the
+  [`tape-tracklist`](../tracklist) `Tracklist`, takes `Command`s, and
+  drives the platform's player. It gives the player a short **window**
+  (the previous track, the current one, the next two), each entry with an id of its own, so a track twice in a list is told apart, never the whole
+  list. When the player reports a track started by itself, `Playback`
+  moves the tracklist there and sets the window again, one item further.
+  It publishes a `PlaybackState` on a `watch` channel and the listens and
+  problems (`Started`, `Missing`, `Failed`) on a `broadcast` channel.
+- **`Player`**, a trait: plays the window, goes from one item to the next
+  by itself, reports through `PlayerEvent`s on a channel given when it is
+  made. One implementation per platform (later steps).
+
+The app gives `Playback` the files through the `Tracks` trait. A track
+with no file on the device is forgotten from the tracklist and reported:
+only what is here plays.
+
+## `SimPlayer`
+
+A simulated player, public for the tests of other crates. Virtual time the
+test moves with `SimHandle::advance`, no timers. Items last their
+`duration_ms` (1 s if unknown); a file named `broken*` fails. The handle
+also presses the system's buttons (`press`) and tells what the player was
+given (`windows`, `items_given`).
+
+## Tests
+
+`tests/playback.rs`: the window, playing to the end, quick skipping and
+"previous", the system's commands, missing and broken files, catching up
+after the app was away, repeat, edits ahead, stop and clear, and that only
+items from `Tracks` reach the player.
+
+## Desktop player
+
+Enable `desktop` and construct `DesktopPlayer::new(events)`. It opens the
+system's default output device, or returns an error. The feature keeps cpal,
+Symphonia, rtrb and rubato out of builds that do not use desktop audio.
+
+The device-free `desktop::Engine` decodes a window to interleaved f32 at the
+requested rate and channel count. It prepares the next item before handing
+out the current one's first frames. Each entry has its own decoder. Only
+unconsumed packets and a resampling block are buffered. Handed-out samples
+are dropped; previous entries keep no decoder or decoded audio. Selecting a
+previous entry opens it again from the beginning.
+
+Seeking uses Symphonia's accurate file seek. It resets the decoder and
+resampler, clears buffered audio, and discards the prefix of the seek packet
+before the requested sample. Seeking runs on the worker, without decoding
+the preceding audio. The position follows the timestamp reached.
+
+Opening, decoding and seeking catch unwinding panics per item. A panicking
+decoder is discarded, the item reports Failed, and the next item plays.
+Only the worker owns the event sender. The player handle and callbacks keep
+none, so an unexpected worker exit closes the event channel even while the
+handle is alive. Commands sent to a dead worker are ignored.
+
+A worker owns the engine and output stream. It fills a lock-free ring of
+about half a second. The callback consumes samples without locks or
+allocations, outputs silence on pause or underrun, and publishes its consumed
+sample counter and position through atomics. The worker delays Started and
+Ended until consumption reaches their boundaries. Events carry the generation
+of the latest applied window when emitted; dropped refills change nothing.
+Prepared items are retained by occurrence id.
+Conditional refills are checked against consumed boundaries while a short
+atomic gate prevents the callback from crossing another boundary. Each handled
+window is acknowledged with its `seq` and whether it was applied. The worker
+sends this acknowledgement before any audio events caused by that window;
+a rejected refill is acknowledged without changing playback. The
+callback emits silence if the gate is held; it never waits. A window edit
+keeps queued audio of the current occurrence and discards replaced upcoming audio.
+Commands use a channel and never wait for decoding. Play, pause and stop
+do not echo state events; playback status belongs to `Playback`.
+
+FLAC, MP3, AAC and ALAC in MP4, and PCM WAV are supported. Ogg and Opus fail
+and are skipped. Symphonia's gapless option is enabled; container and codec
+support determines whether encoder padding is removed (AAC in MP4 can keep
+padding). Rubato's FFT resampler converts each item's rate to the default
+device rate, with its filter delay removed. Mono goes to every output
+channel. Mono output averages all source channels. Stereo output uses the
+source speaker layout: front left/right pass through, centre and left/right
+surrounds contribute at 0.707, and LFE is dropped. A common gain normalizes
+the downmix to avoid clipping. Larger outputs map matching speakers to the
+conventional mono/stereo/quad/5.1/6.1/7.1 order. Unmatched source speakers
+fold into nearby positions: side and rear surrounds are equivalent,
+rear-centre splits to both rear speakers (or both fronts), and height and
+other positions fold to the fronts or centre. LFE is retained or folded for
+outputs larger than stereo. The combined contributions are normalized;
+unused output speakers stay silent. CPAL provides a channel count rather
+than speaker positions.
+
+A terminal stream error closes the stream and pauses on the last consumed
+frame. The next Play opens the default device again. A replacement with a
+different rate or channel count rebuilds decoding and resumes at the saved
+position. Device loss and failed reopening both report a system Pause
+command so Playback reflects the imposed pause. If opening fails, the player
+also logs the error and stays paused until another Play. Route changes and underruns that leave the stream usable do
+not trigger recovery. System media controls are not implemented.
+
+`cargo test -p tape-player --features desktop` tests the engine with the
+import fixtures, without a device. A generated ten-minute WAV checks bounded
+buffers after two minutes of playback and accurate forward and backward
+seeks. Counter WAVs check sample-exact joins and seeks; resampled WAVs check
+rounded frame counts and absence of silence at joins. Synthetic channel
+frames test downmix weights. An injected stream factory tests device loss,
+failed reopening, and resuming with a different output configuration. Tests
+also inject decoder panics and verify channel closure after worker exit or
+panic while the player handle is alive.
+To hear a short window on the default
+output, run `cargo test -p tape-player --features desktop --test desktop
+real_output -- --ignored`. Device buffering adds latency beyond the ring;
+Started means consumed by the callback, before the hardware plays it.

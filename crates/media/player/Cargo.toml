@@ -1,0 +1,21 @@
+[package]
+name = "tape-player"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[features]
+desktop = ["dep:cpal", "dep:symphonia", "dep:rtrb", "dep:rubato"]
+
+[dependencies]
+cpal = { version = "0.18.2", optional = true }
+rtrb = { version = "0.3.6", optional = true }
+rubato = { version = "0.16.2", optional = true }
+symphonia = { version = "0.5.5", default-features = false, features = ["flac", "mp3", "aac", "alac", "isomp4", "wav", "pcm"], optional = true }
+tape-core.workspace = true
+tape-tracklist.workspace = true
+tokio = { workspace = true, features = ["sync", "rt", "time", "macros"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "test-util"] }
