@@ -23,12 +23,22 @@ pub(crate) fn format_total_duration(value_seconds: u64) -> String {
 /// A file size in decimal units, like the macOS Finder: "820 KB", "1.2 GB".
 pub(crate) fn format_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    // One decimal under 100 (but none for bytes), rounded before choosing
+    // the unit so that 999.95 MB reads "1.0 GB", not "1000 MB".
+    let shown = |value: f64, unit: usize| {
+        if unit == 0 || value >= 99.95 {
+            value.round()
+        } else {
+            (value * 10.0).round() / 10.0
+        }
+    };
     let mut value = bytes as f64;
     let mut unit = 0;
-    while value >= 1000.0 && unit < UNITS.len() - 1 {
+    while unit < UNITS.len() - 1 && shown(value, unit) >= 1000.0 {
         value /= 1000.0;
         unit += 1;
     }
+    let value = shown(value, unit);
     if unit == 0 || value >= 100.0 {
         format!("{value:.0} {}", UNITS[unit])
     } else {
@@ -57,5 +67,8 @@ mod tests {
         assert_eq!(format_bytes(820_000), "820 KB");
         assert_eq!(format_bytes(1_234_000_000), "1.2 GB");
         assert_eq!(format_bytes(45_600_000), "45.6 MB");
+        assert_eq!(format_bytes(99_960_000), "100 MB");
+        assert_eq!(format_bytes(999_950_000), "1.0 GB");
+        assert_eq!(format_bytes(999_499), "999 KB");
     }
 }

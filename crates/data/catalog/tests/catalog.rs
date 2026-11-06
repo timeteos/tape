@@ -85,6 +85,14 @@ async fn tracks_and_tags_are_written_and_read_back() {
     assert!(files.iter().all(|file| file.blob_id.is_some()));
     assert_eq!(
         catalog
+            .album_track_files(&TrackFilter::All)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        catalog
             .count_album_groups(&TrackFilter::has_tag(tag.clone()))
             .await
             .unwrap(),

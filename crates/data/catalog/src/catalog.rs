@@ -635,7 +635,24 @@ impl Catalog {
     /// The audio file and length of every track matching `filter`, for
     /// totals over a listing.
     pub async fn track_files(&self, filter: &TrackFilter) -> Result<Vec<TrackFile>, CatalogError> {
-        let query = query_sql::track_files_query(filter)?;
+        self.query_track_files(query_sql::track_files_query(filter, false)?)
+            .await
+    }
+
+    /// The same, for the tracks of the album groups `album_groups` lists
+    /// with this filter: tracks without an album are left out.
+    pub async fn album_track_files(
+        &self,
+        filter: &TrackFilter,
+    ) -> Result<Vec<TrackFile>, CatalogError> {
+        self.query_track_files(query_sql::track_files_query(filter, true)?)
+            .await
+    }
+
+    async fn query_track_files(
+        &self,
+        query: query_sql::SqlQuery,
+    ) -> Result<Vec<TrackFile>, CatalogError> {
         let mut rows = self
             .inner
             .connection
