@@ -14,8 +14,8 @@ use crate::modes::catalog_state::CatalogState;
 use crate::{
     AlbumRowViewModel, AlbumSortAttribute, AlbumViewModel, AlbumsViewModel, AppError, AppResult,
     ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogFilter, CatalogGroupSort,
-    CatalogQuery, CatalogViewModel, SortOrder, TrackRowViewModel, TrackSortAttribute,
-    TrackSortSpec, TracksViewModel,
+    CatalogQuery, CatalogViewModel, ListingTotals, SortOrder, TrackRowViewModel,
+    TrackSortAttribute, TrackSortSpec, TracksViewModel,
 };
 
 const TRACK_ARTWORK_EDGE_PX: u32 = 64;
@@ -90,6 +90,7 @@ async fn track_list_view(
         .count_tracks(track_filter.clone())
         .await
         .map_err(catalog_error)?;
+    let totals = listing_totals(library, &track_filter).await?;
     let rows = library
         .catalog
         .track_view_rows(
@@ -109,6 +110,7 @@ async fn track_list_view(
 
     Ok(CatalogViewModel::Tracks(TracksViewModel {
         total_count,
+        totals,
         sort,
         rows,
         visible_range: requested_range,
@@ -128,6 +130,7 @@ async fn album_list_view(
         .count_album_groups(&album_filter)
         .await
         .map_err(catalog_error)?;
+    let totals = listing_totals(library, &album_filter).await?;
     let groups = library
         .catalog
         .album_groups(
@@ -161,6 +164,7 @@ async fn album_list_view(
 
     Ok(CatalogViewModel::Albums(AlbumsViewModel {
         total_count,
+        totals,
         sort,
         rows,
         visible_range: requested_range,
@@ -176,6 +180,8 @@ async fn artist_list_view(
         .count_artists()
         .await
         .map_err(catalog_error)?;
+    // Every track has an artist: the artists listing covers every track.
+    let totals = listing_totals(library, &TrackFilter::All).await?;
     let artists = library
         .catalog
         .artists(ArtistQuery {
@@ -195,6 +201,7 @@ async fn artist_list_view(
 
     Ok(CatalogViewModel::Artists(ArtistsViewModel {
         total_count,
+        totals,
         rows,
         visible_range: requested_range,
     }))
@@ -395,6 +402,31 @@ fn album_sorts(sort: [AlbumSortAttribute; 2]) -> Vec<AlbumSort> {
 }
 
 /// What this device has of the rows' audio and covers.
+/// The length of the tracks matching `filter`, and the size of those whose
+/// audio file is on this device (`TrackAvailability::Local`).
+async fn listing_totals(library: &Library, filter: &TrackFilter) -> AppResult<ListingTotals> {
+    let files = library
+        .catalog
+        .track_files(filter)
+        .await
+        .map_err(catalog_error)?;
+    let local = library
+        .local_files(files.iter().filter_map(|file| file.blob_id.as_ref()))
+        .await?;
+    Ok(ListingTotals {
+        duration_seconds: files
+            .iter()
+            .filter_map(|file| file.duration_seconds)
+            .map(u64::from)
+            .sum(),
+        downloaded_bytes: files
+            .iter()
+            .filter(|file| local.path(file.blob_id.as_ref()).is_some())
+            .map(|file| file.size_bytes)
+            .sum(),
+    })
+}
+
 async fn local_files(library: &Library, rows: &[CatalogTrackRow]) -> AppResult<LocalFiles> {
     library
         .local_files(

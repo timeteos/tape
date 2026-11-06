@@ -77,6 +77,23 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
     })
 }
 
+/// The audio file and length of every track matching `filter`.
+pub fn track_files_query(filter: &TrackFilter) -> Result<SqlQuery, CatalogError> {
+    let mut builder = SqlBuilder::default();
+    let where_sql = builder.track_filter(filter, "tracks")?;
+    let mut sql = String::from("SELECT blob_id, size, duration_seconds FROM tracks");
+
+    if let Some(where_sql) = where_sql {
+        sql.push_str(" WHERE ");
+        sql.push_str(&where_sql);
+    }
+
+    Ok(SqlQuery {
+        sql,
+        params: builder.params,
+    })
+}
+
 pub fn track_count_query(filter: TrackFilter) -> Result<SqlQuery, CatalogError> {
     let mut builder = SqlBuilder::default();
     let where_sql = builder.track_filter(&filter, "tracks")?;

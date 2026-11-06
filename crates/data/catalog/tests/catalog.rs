@@ -77,6 +77,12 @@ async fn tracks_and_tags_are_written_and_read_back() {
         catalog.count_album_groups(&TrackFilter::All).await.unwrap(),
         2
     );
+    let files = catalog
+        .track_files(&TrackFilter::has_tag(tag.clone()))
+        .await
+        .unwrap();
+    assert_eq!(files.len(), 2);
+    assert!(files.iter().all(|file| file.blob_id.is_some()));
     assert_eq!(
         catalog
             .count_album_groups(&TrackFilter::has_tag(tag.clone()))
