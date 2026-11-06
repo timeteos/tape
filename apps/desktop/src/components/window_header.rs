@@ -1,8 +1,9 @@
 use gpui::prelude::*;
 use gpui::{Context, Decorations, MouseButton, Window, WindowControlArea, div, px};
+use tape_app::TapeMode;
 
 use crate::icons::Icon;
-use crate::root::TapeRoot;
+use crate::root::{LibrarySetupModal, TapeRoot};
 use crate::theme::theme;
 
 /// Corner radius shared with the root element so both halves of the window
@@ -21,27 +22,24 @@ impl TapeRoot {
     ) -> gpui::AnyElement {
         let t = theme();
         let decorations = window.window_decorations();
-        let library_name = self.library_info_view.library_name.clone();
         // macOS draws its window buttons on the left (hidden in full screen),
-        // so the menu button moves to the right end of the header there.
+        // so the header actions sit at the right end there, and at the left
+        // end elsewhere.
         let macos = cfg!(target_os = "macos");
         let traffic_lights = macos && !window.is_fullscreen();
-        let settings_button = |cx: &mut Context<Self>| {
-            Self::ghost_icon_button(
-                "settings-menu-button",
-                Icon::Menu,
-                cx.listener(|this, _, _, cx| {
-                    this.open_settings_modal();
-                    cx.notify();
-                }),
-            )
+        let actions = self.render_header_actions(cx);
+        let (leading_actions, trailing_actions) = if macos {
+            (None, Some(actions))
+        } else {
+            (Some(actions), None)
         };
 
         // The header is the topmost visual band of the window. Because we use
         // client-side decorations, it is responsible for:
         //   1. Rounding its top corners to match the window shape.
         //   2. Providing a drag area so the user can move the window.
-        //   3. Hosting the window control buttons (minimize / maximize / close)
+        //   3. Hosting the app/library actions (render_header_actions).
+        //   4. Hosting the window control buttons (minimize / maximize / close)
         //      on non-macOS platforms, and leaving room for the native ones
         //      on macOS.
         //
@@ -74,7 +72,7 @@ impl TapeRoot {
             })
             .flex()
             .items_center()
-            .when(!macos, |d| d.child(settings_button(cx)))
+            .children(leading_actions)
             .child(
                 div()
                     .id("window-drag-area")
@@ -99,27 +97,7 @@ impl TapeRoot {
                     })
                     .child(div()),
             )
-            .child(
-                div()
-                    .id("library-header-info")
-                    .flex_none()
-                    .h(px(22.))
-                    .px(px(6.))
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .text_size(px(12.))
-                    .text_color(t.text_primary)
-                    .hover(|style| style.bg(theme().ghost_hover))
-                    .active(|style| style.bg(theme().ghost_selected))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_library_info_modal();
-                        cx.notify();
-                    }))
-                    .child(library_name),
-            )
-            .when(macos, |d| d.child(settings_button(cx)))
+            .children(trailing_actions)
             .when(cfg!(not(target_os = "macos")), |this| {
                 let maximize_icon = if window.is_maximized() {
                     Icon::GenericRestore
@@ -154,6 +132,70 @@ impl TapeRoot {
                         )),
                 )
             })
+            .into_any_element()
+    }
+
+    /// App settings, music import and the library: the same order on every
+    /// platform, whichever end of the header they sit at.
+    fn render_header_actions(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = theme();
+        // Only a device with an importer can import, into an open library
+        // (ADR 0006).
+        let can_import = self.app_mode == TapeMode::App && self.status_view.can_import;
+
+        div()
+            .id("header-actions")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(Self::ghost_icon_button(
+                "header-app-settings",
+                Icon::Settings,
+                cx.listener(|this, _, _, cx| {
+                    this.open_settings_modal();
+                    cx.notify();
+                }),
+            ))
+            .when(can_import, |d| {
+                d.child(Self::ghost_icon_button(
+                    "header-import-music",
+                    Icon::Import,
+                    cx.listener(|this, _, _, cx| {
+                        this.open_library_setup_modal(LibrarySetupModal::ImportMusic);
+                        cx.notify();
+                    }),
+                ))
+            })
+            // A bordered pill with a chevron, so the library name reads as a
+            // button that opens the library settings.
+            .child(
+                div()
+                    .id("header-library-settings")
+                    .flex_none()
+                    .h(px(22.))
+                    .pl(px(6.))
+                    .pr(px(4.))
+                    .gap(px(6.))
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(t.border_modal)
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .text_size(px(12.))
+                    .text_color(t.text_primary)
+                    .hover(|style| style.bg(theme().ghost_hover))
+                    .active(|style| style.bg(theme().ghost_selected))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.open_library_info_modal();
+                        cx.notify();
+                    }))
+                    .child(Self::icon_image_colored(Icon::BookCopy, 14., t.icon))
+                    .child(self.library_info_view.library_name.clone())
+                    .child(Self::icon_image_colored(Icon::ChevronDown, 12., t.icon)),
+            )
             .into_any_element()
     }
 }

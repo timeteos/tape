@@ -11,8 +11,8 @@ pub(crate) enum Icon {
     GenericMinimize,
     GenericRestore,
     Hash,
+    Import,
     MagnifyingGlass,
-    Menu,
     PanelTags,
     PanelTracklist,
     Person,
@@ -21,6 +21,7 @@ pub(crate) enum Icon {
     PlayerPlay,
     PlayerPrevious,
     Plus,
+    Settings,
 }
 
 impl Icon {
@@ -37,8 +38,8 @@ impl Icon {
             Self::GenericMinimize => "icons/generic_minimize.svg",
             Self::GenericRestore => "icons/generic_restore.svg",
             Self::Hash => "icons/hash.svg",
+            Self::Import => "icons/import.svg",
             Self::MagnifyingGlass => "icons/magnifying_glass.svg",
-            Self::Menu => "icons/menu.svg",
             Self::PanelTags => "icons/panel-tags.svg",
             Self::PanelTracklist => "icons/panel-tracklist.svg",
             Self::Person => "icons/person.svg",
@@ -47,6 +48,7 @@ impl Icon {
             Self::PlayerPlay => "icons/player-play.svg",
             Self::PlayerPrevious => "icons/player-previous.svg",
             Self::Plus => "icons/plus.svg",
+            Self::Settings => "icons/settings.svg",
         }
     }
 }
