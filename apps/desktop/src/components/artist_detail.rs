@@ -48,6 +48,7 @@ impl TapeRoot {
             .flex_1()
             .flex()
             .flex_col()
+            .p_3()
             .overflow_hidden()
             .child(
                 div()
@@ -194,6 +195,10 @@ impl TapeRoot {
                             .text_left()
                             .text_color(t.text_muted)
                             .child(duration),
+                    )
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        Self::track_context_menu_opener(track, cx),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if playable {

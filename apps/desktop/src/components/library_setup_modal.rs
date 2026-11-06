@@ -3,6 +3,7 @@ use gpui::{Context, KeyDownEvent, PathPromptOptions, div, px, svg};
 
 use tape_app::{AppCommand, ImportProgressPhase, SetupCommand};
 
+use crate::components::modal::modal_layer;
 use crate::icons::Icon;
 use crate::root::{ImportState, LibrarySetupModal, TapeRoot};
 use crate::theme::theme;
@@ -125,63 +126,33 @@ impl TapeRoot {
         };
 
         let t = theme();
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .bg(t.bg_overlay),
-            )
-            .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .justify_center()
-                    .items_center()
-                    .child(
-                        div()
-                            .w(px(460.))
-                            .px_4()
-                            .py_4()
-                            .bg(t.bg_surface)
-                            .border_1()
-                            .border_color(t.border_modal)
-                            .rounded_xl()
-                            .shadow_lg()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .children(match modal {
-                                LibrarySetupModal::CreateLibrary => {
-                                    self.render_create_library_modal_body(cx)
-                                }
-                                LibrarySetupModal::JoinLibrary => {
-                                    self.render_join_library_modal_body(cx)
-                                }
-                                LibrarySetupModal::ImportMusic => {
-                                    self.render_import_music_modal_body(cx)
-                                }
-                            })
-                            .child(div().flex().justify_between().child(Self::header_button(
-                                "close-library-setup-modal",
-                                "Close",
-                                false,
-                                cx.listener(|this, _, _, cx| {
-                                    this.close_library_setup_modal();
-                                    cx.notify();
-                                }),
-                            ))),
-                    ),
-            )
-            .into_any_element()
+        let card = div()
+            .w(px(460.))
+            .px_4()
+            .py_4()
+            .bg(t.bg_surface)
+            .border_1()
+            .border_color(t.border_modal)
+            .rounded_lg()
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .children(match modal {
+                LibrarySetupModal::CreateLibrary => self.render_create_library_modal_body(cx),
+                LibrarySetupModal::JoinLibrary => self.render_join_library_modal_body(cx),
+                LibrarySetupModal::ImportMusic => self.render_import_music_modal_body(cx),
+            })
+            .child(div().flex().justify_between().child(Self::header_button(
+                "close-library-setup-modal",
+                "Close",
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.close_library_setup_modal();
+                    cx.notify();
+                }),
+            )));
+        modal_layer("library-setup-modal-backdrop", card, None)
     }
 
     fn render_create_library_modal_body(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
@@ -203,7 +174,7 @@ impl TapeRoot {
                 .bg(t.bg_input)
                 .border_1()
                 .border_color(t.border_input)
-                .rounded_md()
+                .rounded_sm()
                 .child(if self.create_library_name.is_empty() {
                     "Library name".to_owned()
                 } else {
@@ -259,7 +230,7 @@ impl TapeRoot {
                 .bg(t.bg_input)
                 .border_1()
                 .border_color(t.border_input)
-                .rounded_md()
+                .rounded_sm()
                 .text_xl()
                 .child(if self.join_code.is_empty() {
                     "XXXX-XXXX".to_owned()
@@ -313,7 +284,7 @@ impl TapeRoot {
                         .py_2()
                         .px_2()
                         .cursor_pointer()
-                        .rounded_md()
+                        .rounded_sm()
                         .hover(|style| style.bg(theme().bg_muted))
                         .text_color(t.text_muted)
                         .child(

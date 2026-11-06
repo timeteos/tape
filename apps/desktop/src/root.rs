@@ -11,9 +11,9 @@ use gpui::{
 };
 use tape_app::{
     AppCommand, AppView, CatalogFilter, CatalogGroupSort, CatalogQuery, CatalogViewModel,
-    CommandSender, FALLBACK_TRACK_SORT, LibraryInfoViewModel, PlayerViewModel, SearchBarViewModel,
-    Session, SetupCommand, SetupView, StateView, StatusViewModel, TagsViewModel, TapeApp, TapeMode,
-    TrackSortAttribute, TrackSortSpec, TracklistViewModel,
+    CommandSender, DEFAULT_ALBUM_SORT, FALLBACK_TRACK_SORT, LibraryInfoViewModel, PlayerViewModel,
+    SearchBarViewModel, Session, SetupCommand, SetupView, StateView, StatusViewModel,
+    TagsViewModel, TapeApp, TapeMode, TrackSortAttribute, TrackSortSpec, TracklistViewModel,
 };
 use tape_core::{TagId, TrackId};
 use tokio::sync::watch;
@@ -88,10 +88,13 @@ pub(crate) struct TapeRoot {
     pub(crate) new_tag_modal: Option<NewTagContext>,
     pub(crate) new_tag_draft: String,
     pub(crate) track_tag_menu: Option<TrackTagMenuContext>,
+    pub(crate) track_context_menu: Option<TrackContextMenuContext>,
     pub(crate) create_library_name: String,
     /// The pairing code being typed in the "Join a library" modal.
     pub(crate) join_code: String,
     pub(crate) is_filter_panel_open: bool,
+    pub(crate) is_library_section_collapsed: bool,
+    pub(crate) is_tags_section_collapsed: bool,
     pub(crate) is_tracklist_panel_open: bool,
 
     pub(crate) import_state: ImportState,
@@ -100,7 +103,12 @@ pub(crate) struct TapeRoot {
     pub(crate) progress_bar_bounds: Option<Bounds<Pixels>>,
     pub(crate) local_error: Option<String>,
     pub(crate) track_scroll_handle: UniformListScrollHandle,
+    pub(crate) tracklist_scroll_handle: UniformListScrollHandle,
     pub(crate) scrollbar_drag: ScrollbarDrag,
+    /// Separate from `scrollbar_drag`: every scrollbar's mouse-move handler
+    /// scrolls its list while its drag state is set, so sharing one state
+    /// would scroll both lists at once.
+    pub(crate) tracklist_scrollbar_drag: ScrollbarDrag,
     /// Subscriptions bound to the current core session; replaced (and thereby
     /// cancelled) on every session change.
     session_tasks: Vec<Task<()>>,
@@ -123,6 +131,18 @@ pub(crate) struct TrackTagMenuContext {
     pub(crate) track_id: TrackId,
     pub(crate) track_title: String,
     pub(crate) tag_ids: Vec<TagId>,
+    pub(crate) position: gpui::Point<Pixels>,
+}
+
+/// The context menu of a track row (right-click).
+#[derive(Debug, Clone)]
+pub(crate) struct TrackContextMenuContext {
+    pub(crate) track_id: TrackId,
+    pub(crate) track_title: String,
+    pub(crate) tag_ids: Vec<TagId>,
+    /// Whether the track's file is on this device: play and queue are
+    /// offered only then.
+    pub(crate) playable: bool,
     pub(crate) position: gpui::Point<Pixels>,
 }
 
@@ -261,16 +281,21 @@ impl TapeRoot {
             new_tag_modal: None,
             new_tag_draft: String::new(),
             track_tag_menu: None,
+            track_context_menu: None,
             create_library_name: String::new(),
             join_code: String::new(),
-            is_filter_panel_open: false,
+            is_filter_panel_open: true,
+            is_library_section_collapsed: false,
+            is_tags_section_collapsed: false,
             is_tracklist_panel_open: false,
             import_state: ImportState::Idle,
             progress_interaction: ProgressInteractionState::Idle,
             progress_bar_bounds: None,
             local_error: None,
             track_scroll_handle: UniformListScrollHandle::default(),
+            tracklist_scroll_handle: UniformListScrollHandle::default(),
             scrollbar_drag: new_scrollbar_drag(),
+            tracklist_scrollbar_drag: new_scrollbar_drag(),
             session_tasks: Vec::new(),
         };
 
@@ -491,9 +516,10 @@ impl TapeRoot {
         let (app_commands, setup_commands) = command_facades(state);
         self.app_commands = app_commands;
         self.setup_commands = setup_commands;
-        self.is_filter_panel_open = false;
+        self.is_filter_panel_open = true;
         self.is_tracklist_panel_open = false;
         self.track_tag_menu = None;
+        self.track_context_menu = None;
     }
 
     pub(crate) fn dispatch(&mut self, command: AppCommand) {
@@ -551,8 +577,10 @@ impl TapeRoot {
         self.is_tracklist_panel_open = !self.is_tracklist_panel_open;
 
         if !was_open && self.is_tracklist_panel_open {
-            self.track_scroll_handle
-                .scroll_to_item(0, ScrollStrategy::Top);
+            // Bring the current track into view.
+            let head = self.tracklist_view.head.unwrap_or(0);
+            self.tracklist_scroll_handle
+                .scroll_to_item(head, ScrollStrategy::Center);
         }
     }
 
@@ -794,9 +822,7 @@ impl TapeRoot {
         match &self.catalog_view {
             CatalogViewModel::Tracks(tracks) => CatalogGroupSort::Track(tracks.sort),
             CatalogViewModel::Albums(albums) => CatalogGroupSort::Album(albums.sort),
-            CatalogViewModel::Album(_) => {
-                CatalogGroupSort::Album([Default::default(), Default::default()])
-            }
+            CatalogViewModel::Album(_) => CatalogGroupSort::Album(DEFAULT_ALBUM_SORT),
             CatalogViewModel::Artists(_) | CatalogViewModel::Artist(_) => CatalogGroupSort::Artist,
         }
     }
@@ -859,6 +885,17 @@ impl TapeRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Escape closes the track menus.
+        if event.keystroke.key.as_str() == "escape"
+            && (self.track_context_menu.is_some() || self.track_tag_menu.is_some())
+        {
+            self.track_context_menu = None;
+            self.track_tag_menu = None;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
         // TODO(ui-maint): replace this manual text editing with a proper GPUI text input once
         // we need selection, IME, clipboard and richer search interactions.
         if self.is_settings_modal_open || self.is_library_info_modal_open {
@@ -1088,6 +1125,27 @@ impl Focusable for TapeRoot {
     }
 }
 
+/// Handlers for gpui's frame-time overlay actions (F12 / Shift-F12).
+#[cfg(feature = "frame-overlay")]
+fn frame_overlay_actions<E: InteractiveElement>(element: E, cx: &mut Context<TapeRoot>) -> E {
+    element
+        .on_action(cx.listener(
+            |_: &mut TapeRoot, _: &crate::ToggleFrameOverlay, window, _| {
+                window.cycle_debug_frame_overlay_mode();
+            },
+        ))
+        .on_action(cx.listener(
+            |_: &mut TapeRoot, _: &crate::ResetFrameOverlayStats, window, _| {
+                window.reset_debug_frame_overlay_stats();
+            },
+        ))
+}
+
+#[cfg(not(feature = "frame-overlay"))]
+fn frame_overlay_actions<E: InteractiveElement>(element: E, _: &mut Context<TapeRoot>) -> E {
+    element
+}
+
 impl Render for TapeRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame_start = Instant::now();
@@ -1211,6 +1269,7 @@ impl Render for TapeRoot {
             .on_action(cx.listener(Self::open_search_action))
             .on_action(cx.listener(Self::toggle_playback_action))
             .on_action(cx.listener(Self::clear_search_action))
+            .map(|this| frame_overlay_actions(this, cx))
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_mouse_move(cx.listener(Self::handle_global_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_global_mouse_up))
@@ -1256,18 +1315,16 @@ impl Render for TapeRoot {
                                 .flex_1()
                                 .flex_basis(relative(0.))
                                 .overflow_hidden()
-                                .p_3()
                                 .flex()
-                                .flex_col()
-                                .gap_2()
+                                .when(self.is_filter_panel_open, |this| {
+                                    this.child(self.render_filter_panel(cx))
+                                })
                                 .child(
                                     div()
                                         .flex_1()
+                                        .flex_basis(relative(0.))
                                         .flex()
                                         .overflow_hidden()
-                                        .when(self.is_filter_panel_open, |this| {
-                                            this.child(self.render_filter_panel(cx))
-                                        })
                                         .child(
                                             div()
                                                 .flex_1()
@@ -1275,8 +1332,7 @@ impl Render for TapeRoot {
                                                 .overflow_hidden()
                                                 .flex()
                                                 .flex_col()
-                                                .gap_3()
-                                                .child(self.render_content_header(cx))
+                                                .children(self.render_content_header())
                                                 .when_some(
                                                     self.local_error.clone().or_else(|| {
                                                         self.status_view.last_error.clone()
@@ -1284,6 +1340,8 @@ impl Render for TapeRoot {
                                                     |this, error| {
                                                         this.child(
                                                             div()
+                                                                .px_3()
+                                                                .py_2()
                                                                 .text_sm()
                                                                 .text_color(t.text_error)
                                                                 .child(error),
@@ -1330,6 +1388,7 @@ impl Render for TapeRoot {
             )
             .child(self.render_search_modal())
             .child(self.render_track_tag_menu_overlay(cx))
+            .child(self.render_track_context_menu_overlay(cx))
             .child(self.render_library_setup_modal(cx))
             .child(self.render_settings_modal(cx))
             .child(self.render_library_info_modal(cx))

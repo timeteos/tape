@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, ObjectFit, div, img, px};
-use tape_app::{CatalogGroupSort, CatalogViewModel};
+use tape_app::{CatalogGroupSort, CatalogViewModel, DEFAULT_ALBUM_SORT};
 
 use crate::helpers::format_millis;
 use crate::root::TapeRoot;
@@ -22,10 +22,7 @@ impl TapeRoot {
             .hover(|style| style.text_color(theme().text_primary))
             .child("← Albums")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.set_catalog_query(
-                    CatalogGroupSort::Album([Default::default(), Default::default()]),
-                    0..200,
-                );
+                this.set_catalog_query(CatalogGroupSort::Album(DEFAULT_ALBUM_SORT), 0..200);
                 cx.notify();
             }));
 
@@ -142,6 +139,10 @@ impl TapeRoot {
                                 .text_color(t.text_muted)
                                 .child(duration),
                         )
+                        .on_mouse_down(
+                            gpui::MouseButton::Right,
+                            Self::track_context_menu_opener(track, cx),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if playable {
                                 this.activate_track_from_view(track_id.clone());
@@ -154,6 +155,7 @@ impl TapeRoot {
             .flex_1()
             .flex()
             .flex_col()
+            .p_3()
             .overflow_hidden()
             .child(
                 div()

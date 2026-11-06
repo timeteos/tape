@@ -62,6 +62,12 @@ impl Default for AlbumSortAttribute {
     }
 }
 
+/// Same value as `[AlbumSortAttribute::default(); 2]`.
+pub const DEFAULT_ALBUM_SORT: [AlbumSortAttribute; 2] = [
+    AlbumSortAttribute::Title(SortOrder::Down),
+    AlbumSortAttribute::Title(SortOrder::Down),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PlaybackState {
     #[default]
@@ -178,6 +184,15 @@ pub struct TracklistViewModel {
     pub total_count: usize,
     pub visible_range: Range<usize>,
     pub rows: Vec<TrackRowViewModel>,
+    /// The tape position of the current track, if there is one. Rows before
+    /// it are history, rows after it are upcoming.
+    pub head: Option<usize>,
+    /// The user's queue: tracks added with "play next" / "add to queue", in
+    /// the order they will play, before the upcoming tape. Capped like
+    /// `rows`.
+    pub added: Vec<TrackRowViewModel>,
+    /// How many tracks are queued in all (`added` may be capped).
+    pub added_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

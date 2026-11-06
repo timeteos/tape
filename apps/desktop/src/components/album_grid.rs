@@ -1,14 +1,19 @@
 use gpui::prelude::*;
 use gpui::{Context, ObjectFit, div, img, px};
 use tape_app::{
-    AlbumSortAttribute, AlbumsViewModel, CatalogGroupSort, CatalogViewModel, SortOrder,
+    AlbumSortAttribute, AlbumsViewModel, CatalogGroupSort, CatalogViewModel, DEFAULT_ALBUM_SORT,
+    SortOrder,
 };
 
 use crate::components::uniform_grid::uniform_grid;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
-const MIN_CARD_SIZE: f32 = 250.0;
+/// Card widths, in logical pixels (GPUI `px` already includes the display
+/// scale factor, so these are points, not device pixels). Cards grow from
+/// the min to fill a row, stop at the max, and the grid is then centered.
+const MIN_CARD_SIZE: f32 = 180.0;
+const MAX_CARD_SIZE: f32 = 220.0;
 const CARD_GAP: f32 = 12.0;
 const GRID_PADDING_Y: f32 = 12.0;
 
@@ -25,7 +30,7 @@ impl TapeRoot {
         let sort = self
             .album_data()
             .map(|data| data.sort)
-            .unwrap_or([Default::default(), Default::default()]);
+            .unwrap_or(DEFAULT_ALBUM_SORT);
         let current = sort[0];
 
         div()
@@ -73,6 +78,7 @@ impl TapeRoot {
         if album_data.rows.is_empty() {
             return div()
                 .flex_1()
+                .p_3()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -90,6 +96,7 @@ impl TapeRoot {
             .flex()
             .flex_col()
             .gap_2()
+            .p_3()
             .overflow_hidden()
             .child(
                 div()
@@ -169,6 +176,7 @@ impl TapeRoot {
                     },
                 )
                 .min_item_width(px(MIN_CARD_SIZE))
+                .max_item_width(px(MAX_CARD_SIZE))
                 .item_extra_height(px(72.0))
                 .gap(px(CARD_GAP))
                 .py(px(GRID_PADDING_Y)),

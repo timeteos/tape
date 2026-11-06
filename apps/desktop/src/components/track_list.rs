@@ -49,7 +49,6 @@ impl TapeRoot {
             .relative()
             .px_3()
             .py_1()
-            .bg(t.track_bg)
             .hover(|style| style.bg(theme().track_bg_hover))
             .border_b_1()
             .border_color(t.border)
@@ -57,7 +56,7 @@ impl TapeRoot {
             .flex()
             .items_center()
             .gap_2()
-            .child(track_artwork(track.artwork_path.clone()))
+            .child(track_artwork(track.artwork_path.clone(), 28.))
             .child(
                 div()
                     .flex_grow(1.)
@@ -105,6 +104,10 @@ impl TapeRoot {
                     .text_left()
                     .child(duration),
             )
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                Self::track_context_menu_opener(track, cx),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
                 if playable {
                     this.activate_track_from_view(track_id.clone());
@@ -123,6 +126,7 @@ impl TapeRoot {
         if track_data.rows.is_empty() {
             return div()
                 .flex_1()
+                .p_3()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -141,14 +145,7 @@ impl TapeRoot {
             .flex_1()
             .flex()
             .flex_col()
-            .gap_2()
             .overflow_hidden()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(t.text_muted)
-                    .child(format!("{row_count} tracks")),
-            )
             .child(self.render_sort_header(cx))
             .child(
                 div()
@@ -225,10 +222,21 @@ impl TapeRoot {
                     .left_0()
                     .right_0()
                     .bottom_0()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.close_track_tag_menu();
-                        cx.notify();
-                    })),
+                    .occlude()
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.close_track_tag_menu();
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(|this, _, _, cx| {
+                            this.close_track_tag_menu();
+                            cx.notify();
+                        }),
+                    ),
             )
             .child(
                 div()
@@ -238,6 +246,7 @@ impl TapeRoot {
                     .top(top)
                     .w(px(260.))
                     .max_h(px(340.))
+                    .occlude()
                     .overflow_y_scroll()
                     .px_3()
                     .py_3()
@@ -288,7 +297,7 @@ impl TapeRoot {
                             .id(("track-tag-menu-row", index))
                             .px_2()
                             .py_2()
-                            .rounded_md()
+                            .rounded_sm()
                             .cursor_pointer()
                             .bg(if is_selected {
                                 t.bg_active
@@ -320,12 +329,13 @@ impl TapeRoot {
     }
 }
 
-fn track_artwork(path: Option<std::path::PathBuf>) -> gpui::AnyElement {
+/// A square artwork thumbnail of `size` pixels, with a note as fallback.
+pub(crate) fn track_artwork(path: Option<std::path::PathBuf>, size: f32) -> gpui::AnyElement {
     let t = theme();
     let fallback = move || {
         div()
-            .w(px(28.))
-            .h(px(28.))
+            .w(px(size))
+            .h(px(size))
             .flex_none()
             .rounded_sm()
             .bg(t.artwork_fallback_bg)
@@ -340,8 +350,8 @@ fn track_artwork(path: Option<std::path::PathBuf>) -> gpui::AnyElement {
 
     match path {
         Some(path) => div()
-            .w(px(28.))
-            .h(px(28.))
+            .w(px(size))
+            .h(px(size))
             .flex_none()
             .rounded_sm()
             .overflow_hidden()

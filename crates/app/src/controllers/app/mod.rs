@@ -30,7 +30,12 @@ pub(crate) async fn handle(state: AppState, command: AppCommand) -> Result<(), A
         AppCommand::RefreshPlayback => playback::refresh(&state).await,
 
         AppCommand::ActivateTracklistEntry(position) => tracklist::activate(&state, position).await,
+        AppCommand::SwapTracklistEntries(a, b) => tracklist::swap(&state, a, b).await,
         AppCommand::ClearTracklist => tracklist::clear(&state).await,
+        AppCommand::ActivateQueuedEntry(index) => tracklist::activate_queued(&state, index).await,
+        AppCommand::SwapQueuedEntries(a, b) => tracklist::swap_queued(&state, a, b).await,
+        AppCommand::RemoveQueuedEntry(index) => tracklist::remove_queued(&state, index).await,
+        AppCommand::ClearQueue => tracklist::clear_queue(&state).await,
         AppCommand::RestartCurrentTrack => tracklist::restart_current(&state).await,
 
         AppCommand::ToggleTrackTag { track_id, tag_id } => {

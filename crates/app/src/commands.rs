@@ -53,7 +53,19 @@ pub enum AppCommand {
     // tracklist
     /// Play the track at this position of the tracklist's tape.
     ActivateTracklistEntry(usize),
+    /// Swap two upcoming entries of the tracklist: positions ahead of the
+    /// current track. Nothing happens otherwise.
+    SwapTracklistEntries(usize, usize),
     ClearTracklist,
+    /// Play the i-th queued track (added with "play next" / "add to queue")
+    /// now; it and those queued before it leave the queue.
+    ActivateQueuedEntry(usize),
+    /// Swap two queued tracks. Nothing happens if either does not exist.
+    SwapQueuedEntries(usize, usize),
+    /// Remove the i-th queued track from the queue.
+    RemoveQueuedEntry(usize),
+    /// Remove all queued tracks that have not played.
+    ClearQueue,
     RestartCurrentTrack,
 
     // tags

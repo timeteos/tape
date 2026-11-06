@@ -3,6 +3,7 @@ use gpui::{Context, div, px};
 
 use tape_app::AppCommand;
 
+use crate::components::modal::modal_layer;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
@@ -84,56 +85,31 @@ impl TapeRoot {
         on_close: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     ) -> gpui::AnyElement {
         let t = theme();
-        div()
-            .id(id)
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .bottom_0()
+        let card = div()
+            .w(px(520.))
+            .px_4()
+            .py_4()
+            .bg(t.bg_surface)
+            .border_1()
+            .border_color(t.border_modal)
+            .rounded_lg()
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap_3()
             .child(
                 div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .bg(t.bg_overlay),
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(title.into()),
             )
-            .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .justify_center()
-                    .items_center()
-                    .child(
-                        div()
-                            .w(px(520.))
-                            .px_4()
-                            .py_4()
-                            .bg(t.bg_surface)
-                            .border_1()
-                            .border_color(t.border_modal)
-                            .rounded_xl()
-                            .shadow_lg()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(title.into()),
-                            )
-                            .children(children)
-                            .child(div().flex().justify_end().child(Self::header_button(
-                                "close-header-modal",
-                                "Close",
-                                false,
-                                on_close,
-                            ))),
-                    ),
-            )
-            .into_any_element()
+            .children(children)
+            .child(div().flex().justify_end().child(Self::header_button(
+                "close-header-modal",
+                "Close",
+                false,
+                on_close,
+            )));
+        modal_layer(id, card, None)
     }
 
     /// The members of the library, and adding one with a pairing code.

@@ -16,6 +16,15 @@ pub(crate) struct Theme {
     pub bg_muted: Rgba,
     pub bg_active: Rgba,
     pub bg_overlay: Rgba,
+    pub bg_title_bar: Rgba,
+
+    // -- Ghost (transparent) interactive element states --
+    pub ghost_hover: Rgba,
+    pub ghost_selected: Rgba,
+
+    // -- Icons --
+    pub icon: Rgba,
+    pub icon_muted: Rgba,
 
     // -- Track row states --
     pub track_bg: Rgba,
@@ -25,6 +34,8 @@ pub(crate) struct Theme {
     pub border: Rgba,
     pub border_modal: Rgba,
     pub border_input: Rgba,
+    /// Very light rule between sections inside a panel.
+    pub divider: Rgba,
 
     // -- Text --
     pub text_primary: Rgba,
@@ -47,6 +58,8 @@ pub(crate) struct Theme {
 
     // -- Reused layout sizes --
     pub panel_width: Pixels,
+    pub sidebar_width: Pixels,
+    pub title_bar_height: Pixels,
     pub duration_column_width: Pixels,
 }
 
@@ -69,6 +82,15 @@ impl Theme {
             bg_muted: rgb(0x202833),
             bg_active: rgb(0x26303c),
             bg_overlay: rgba(0x00000099),
+            bg_title_bar: rgb(0x0f1319),
+
+            // Ghost states
+            ghost_hover: rgb(0x202833),
+            ghost_selected: rgb(0x26303c),
+
+            // Icons
+            icon: rgb(0xc2b7a1),
+            icon_muted: rgb(0xb2a892),
 
             // Track row states
             track_bg: rgb(0x161b23),
@@ -78,6 +100,7 @@ impl Theme {
             border: rgb(0x202833),
             border_modal: rgb(0x304055),
             border_input: rgb(0x465a75),
+            divider: rgba(0xffffff0f),
 
             // Text
             text_primary: rgb(0xede8dd),
@@ -100,6 +123,8 @@ impl Theme {
 
             // Reused layout sizes
             panel_width: px(320.),
+            sidebar_width: px(240.),
+            title_bar_height: px(34.),
             duration_column_width: px(88.),
         }
     }

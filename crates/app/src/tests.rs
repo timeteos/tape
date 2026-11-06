@@ -408,7 +408,15 @@ fn imported_tracks_can_be_tagged_and_survive_a_reopen() {
     let StateView::App(again) = reopened.view_state() else {
         panic!("reopening should enter the app directly");
     };
-    let reopened_rows = track_rows(&again.views.catalog.view);
+    assert!(matches!(
+        again.views.catalog.view,
+        crate::CatalogViewModel::Albums(_)
+    ));
+    show_tracks(&again);
+    let reopened = wait_for(again.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog).len() == imported
+    });
+    let reopened_rows = track_rows(&reopened);
     assert_eq!(reopened_rows.len(), imported);
     assert_eq!(reopened_rows, track_rows(&catalog));
 }
@@ -435,7 +443,19 @@ fn app_view(app: &TapeApp) -> AppCommandView {
     let StateView::App(view) = app.view_state() else {
         panic!("expected the app");
     };
+    show_tracks(&view);
     view
+}
+
+/// The catalog opens grouped by albums; these tests read track rows.
+fn show_tracks(view: &AppCommandView) {
+    view.commands
+        .dispatch(crate::AppCommand::SetCatalogQuery(crate::CatalogQuery {
+            group_and_sort_by: crate::CatalogGroupSort::Track(crate::DEFAULT_TRACK_SORT),
+            filter: crate::CatalogFilter::Tags(None),
+            requested_range: 0..200,
+        }))
+        .unwrap();
 }
 
 /// The laptop creates the library "Music" with the tag "jazz", shows a code,
@@ -1286,6 +1306,172 @@ fn next_previous_and_seek_go_through() {
         .dispatch(crate::AppCommand::ActivateTracklistEntry(1))
         .unwrap();
     until("the entry", || sim.current() == Some(op(&all[1])));
+}
+
+#[test]
+fn upcoming_tracklist_entries_can_be_swapped() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, view, players) = app_with_players(dir.path());
+    let all = rows(&view);
+
+    play(&view, &all[0]);
+    until("the player", || players.made() == 1);
+    let tracklist = wait_for(view.views.tracklist.updates.clone(), |tracklist| {
+        tracklist.total_count == 3
+    });
+    assert_eq!(tracklist.head, Some(0));
+    let ids = |tracklist: &crate::TracklistViewModel| -> Vec<_> {
+        tracklist.rows.iter().map(|row| row.id.clone()).collect()
+    };
+    let before = ids(&tracklist);
+
+    // The current track does not move.
+    view.commands
+        .dispatch(crate::AppCommand::SwapTracklistEntries(0, 2))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(ids(&view.views.tracklist.updates.borrow()), before);
+
+    // Two upcoming entries do, and the view is republished.
+    view.commands
+        .dispatch(crate::AppCommand::SwapTracklistEntries(1, 2))
+        .unwrap();
+    let after = wait_for(view.views.tracklist.updates.clone(), |tracklist| {
+        ids(tracklist) != before
+    });
+    assert_eq!(
+        ids(&after),
+        vec![before[0].clone(), before[2].clone(), before[1].clone()]
+    );
+    assert_eq!(after.head, Some(0));
+}
+
+fn queued_ids(view: &AppCommandView) -> Vec<tape_core::TrackId> {
+    view.views
+        .tracklist
+        .updates
+        .borrow()
+        .added
+        .iter()
+        .map(|row| row.id.clone())
+        .collect()
+}
+
+fn dispatch(view: &AppCommandView, command: crate::AppCommand) {
+    view.commands.dispatch(command).unwrap();
+}
+
+/// Plays the first track, queues the other two (play next goes first, add
+/// to queue appends) and the third once more at the end. Returns the ids.
+fn play_with_a_queue(
+    view: &AppCommandView,
+    players: &SimPlayers,
+) -> (Vec<crate::TrackRowViewModel>, Vec<tape_core::TrackId>) {
+    let all = rows(view);
+    play(view, &all[0]);
+    until("the player", || players.made() == 1);
+    wait_for(view.views.tracklist.updates.clone(), |tracklist| {
+        tracklist.total_count == 3
+    });
+    dispatch(view, crate::AppCommand::AddToQueue(all[2].id.clone()));
+    dispatch(view, crate::AppCommand::PlayNext(all[1].id.clone()));
+    dispatch(view, crate::AppCommand::AddToQueue(all[0].id.clone()));
+    let expected = vec![all[1].id.clone(), all[2].id.clone(), all[0].id.clone()];
+    wait_for(view.views.tracklist.updates.clone(), |tracklist| {
+        tracklist.added.len() == 3
+    });
+    assert_eq!(queued_ids(view), expected);
+    (all, expected)
+}
+
+#[test]
+fn queued_tracks_show_in_the_order_they_will_play() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, view, players) = app_with_players(dir.path());
+    let (_all, expected) = play_with_a_queue(&view, &players);
+    let tracklist = view.views.tracklist.updates.borrow().clone();
+    assert_eq!(tracklist.added_count, 3);
+    // The tape is untouched.
+    assert_eq!(tracklist.total_count, 3);
+    assert_eq!(queued_ids(&view), expected);
+}
+
+#[test]
+fn activating_a_queued_entry_plays_it_and_drops_those_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, view, players) = app_with_players(dir.path());
+    let (all, expected) = play_with_a_queue(&view, &players);
+    let op = |row: &crate::TrackRowViewModel| tape_core::ops::TrackId::try_from(&row.id).unwrap();
+
+    dispatch(&view, crate::AppCommand::ActivateQueuedEntry(1));
+    until("the queued track", || {
+        players.handle(0).current() == Some(op(&all[2]))
+    });
+    wait_for(view.views.tracklist.updates.clone(), |tracklist| {
+        tracklist.added.len() == 1
+    });
+    assert_eq!(queued_ids(&view), vec![expected[2].clone()]);
+
+    // An index that does not exist does nothing.
+    dispatch(&view, crate::AppCommand::ActivateQueuedEntry(5));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(queued_ids(&view), vec![expected[2].clone()]);
+    assert_eq!(players.handle(0).current(), Some(op(&all[2])));
+}
+
+#[test]
+fn queued_entries_can_be_swapped_removed_and_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, view, players) = app_with_players(dir.path());
+    let (_all, expected) = play_with_a_queue(&view, &players);
+
+    dispatch(&view, crate::AppCommand::SwapQueuedEntries(0, 2));
+    wait_for(view.views.tracklist.updates.clone(), |tracklist| {
+        tracklist.added.first().map(|row| &row.id) == Some(&expected[2])
+    });
+    assert_eq!(
+        queued_ids(&view),
+        vec![
+            expected[2].clone(),
+            expected[1].clone(),
+            expected[0].clone()
+        ]
+    );
+
+    // Out of range: nothing changes.
+    dispatch(&view, crate::AppCommand::SwapQueuedEntries(0, 9));
+    dispatch(&view, crate::AppCommand::RemoveQueuedEntry(1));
+    wait_for(view.views.tracklist.updates.clone(), |tracklist| {
+        tracklist.added.len() == 2
+    });
+    assert_eq!(
+        queued_ids(&view),
+        vec![expected[2].clone(), expected[0].clone()]
+    );
+
+    dispatch(&view, crate::AppCommand::ClearQueue);
+    wait_for(view.views.tracklist.updates.clone(), |tracklist| {
+        tracklist.added.is_empty()
+    });
+    assert_eq!(view.views.tracklist.updates.borrow().added_count, 0);
+    // The tape is still there.
+    assert_eq!(view.views.tracklist.updates.borrow().total_count, 3);
+}
+
+#[test]
+fn queueing_with_nothing_playing_queues_without_playing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, view, players) = app_with_players(dir.path());
+    let all = rows(&view);
+
+    dispatch(&view, crate::AppCommand::PlayNext(all[1].id.clone()));
+    let tracklist = wait_for(view.views.tracklist.updates.clone(), |tracklist| {
+        !tracklist.added.is_empty()
+    });
+    assert_eq!(tracklist.added[0].id, all[1].id);
+    assert_eq!(tracklist.head, None);
+    assert_eq!(last_error(&view), None);
+    assert_eq!(players.handle(0).current(), None);
 }
 
 #[test]

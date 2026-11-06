@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use tape_core::{AlbumId, ArtistId, TagId};
 
-use crate::{CatalogFilter, CatalogGroupSort, CatalogQuery, DEFAULT_TRACK_SORT};
+use crate::{CatalogFilter, CatalogGroupSort, CatalogQuery, DEFAULT_ALBUM_SORT};
 
 /// The page requested when a new result set is shown.
 pub(crate) const FIRST_PAGE: Range<usize> = 0..200;
@@ -38,7 +38,7 @@ pub(crate) struct CatalogState {
 impl Default for CatalogState {
     fn default() -> Self {
         Self {
-            group_and_sort_by: CatalogGroupSort::Track(DEFAULT_TRACK_SORT),
+            group_and_sort_by: CatalogGroupSort::Album(DEFAULT_ALBUM_SORT),
             scope: CatalogScope::Library,
             selected_tags: None,
             search: String::new(),

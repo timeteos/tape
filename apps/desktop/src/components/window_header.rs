@@ -33,9 +33,9 @@ impl TapeRoot {
         div()
             .id("window-header")
             .w_full()
-            .h(px(36.))
-            .px_3()
-            .bg(t.bg_header)
+            .h(t.title_bar_height)
+            .pl_2()
+            .bg(t.bg_title_bar)
             .border_b_1()
             .border_color(t.border)
             .map(|d| match decorations {
@@ -48,24 +48,14 @@ impl TapeRoot {
             })
             .flex()
             .items_center()
-            .child(
-                div()
-                    .id("settings-menu-button")
-                    .flex_none()
-                    .w(px(32.))
-                    .h(px(32.))
-                    .rounded_md()
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .hover(|style| style.bg(theme().bg_muted))
-                    .child(Self::icon_image(Icon::Menu, 20.))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_settings_modal();
-                        cx.notify();
-                    })),
-            )
+            .child(Self::ghost_icon_button(
+                "settings-menu-button",
+                Icon::Menu,
+                cx.listener(|this, _, _, cx| {
+                    this.open_settings_modal();
+                    cx.notify();
+                }),
+            ))
             .child(
                 div()
                     .id("window-drag-area")
@@ -94,47 +84,51 @@ impl TapeRoot {
                 div()
                     .id("library-header-info")
                     .flex_none()
-                    .h(px(30.))
-                    .px_3()
-                    .rounded_md()
+                    .h(px(22.))
+                    .px(px(6.))
+                    .rounded_sm()
                     .cursor_pointer()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .hover(|style| style.bg(theme().bg_muted))
+                    .text_size(px(12.))
+                    .text_color(t.text_primary)
+                    .hover(|style| style.bg(theme().ghost_hover))
+                    .active(|style| style.bg(theme().ghost_selected))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.open_library_info_modal();
                         cx.notify();
                     }))
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.text_primary)
-                            .child(library_name),
-                    ),
+                    .child(library_name),
             )
             .when(cfg!(not(target_os = "macos")), |this| {
+                let maximize_icon = if window.is_maximized() {
+                    Icon::GenericRestore
+                } else {
+                    Icon::GenericMaximize
+                };
                 this.child(
                     div()
                         .flex_none()
                         .h_full()
+                        .px_3()
                         .flex()
                         .items_center()
+                        .gap_3()
                         .child(Self::window_button(
                             "window-minimize",
-                            Icon::WindowMinimize,
+                            Icon::GenericMinimize,
                             WindowControlArea::Min,
                             |_, window, _| window.minimize_window(),
                         ))
                         .child(Self::window_button(
                             "window-maximize",
-                            Icon::WindowMaximize,
+                            maximize_icon,
                             WindowControlArea::Max,
                             |_, window, _| window.zoom_window(),
                         ))
                         .child(Self::window_button(
                             "window-close",
-                            Icon::WindowClose,
+                            Icon::GenericClose,
                             WindowControlArea::Close,
                             |_, window, _| window.remove_window(),
                         )),
