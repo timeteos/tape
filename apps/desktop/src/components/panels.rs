@@ -45,7 +45,11 @@ impl TapeRoot {
                     .text_size(px(12.))
                     .font_weight(gpui::FontWeight::NORMAL)
                     .text_color(t.text_muted)
-                    .child("Ctrl-P")
+                    .child(if cfg!(target_os = "macos") {
+                        "⌘P"
+                    } else {
+                        "Ctrl-P"
+                    })
                     .into_any_element(),
             ),
             cx.listener(|this, _, _, cx| {
