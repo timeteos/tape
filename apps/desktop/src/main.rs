@@ -131,14 +131,46 @@ impl PlayerFactory for DesktopPlayerFactory {
     }
 }
 
+/// The default device database: `$XDG_DATA_HOME/tape` (or
+/// `~/.local/share/tape`), and `~/Library/Application Support/tape` on macOS.
+/// Library files live beside it.
 fn default_device_db_path() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|home| home.join(".local").join("share"))
-        })
+    data_home()
         .map(|data_home| data_home.join("tape").join("device.db"))
         .unwrap_or_else(|| PathBuf::from("./data/device.db"))
+}
+
+fn xdg_data_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home().map(|home| home.join(".local").join("share")))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn data_home() -> Option<PathBuf> {
+    xdg_data_home()
+}
+
+#[cfg(target_os = "macos")]
+fn data_home() -> Option<PathBuf> {
+    let application_support = home()?.join("Library").join("Application Support");
+    // Earlier builds used the XDG location on macOS too. Keep using it while
+    // it holds a database and the macOS location does not, rather than
+    // moving a library under the user's feet.
+    let legacy = xdg_data_home();
+    if let Some(legacy) = legacy.filter(|legacy| {
+        legacy.join("tape").join("device.db").exists()
+            && !application_support.join("tape").join("device.db").exists()
+    }) {
+        eprintln!(
+            "[tape] using the database from a previous version in {}",
+            legacy.join("tape").display()
+        );
+        return Some(legacy);
+    }
+    Some(application_support)
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
 }

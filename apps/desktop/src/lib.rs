@@ -7,8 +7,9 @@ mod theme;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Focusable, KeyBinding, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
-    WindowDecorations, WindowOptions, actions, px, size,
+    App, Bounds, Focusable, KeyBinding, Menu, MenuItem, TitlebarOptions,
+    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, actions, point, px,
+    size,
 };
 use tape_app::{AppError, TapeApp};
 
@@ -50,6 +51,7 @@ actions!(
         OpenSearch,
         TogglePlayback,
         ClearSearch,
+        Quit,
     ]
 );
 
@@ -66,10 +68,11 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                 std::future::ready(())
             })
             .detach();
+            // `secondary` is cmd on macOS and ctrl elsewhere.
             cx.bind_keys([
-                KeyBinding::new("ctrl-b", ToggleFilters, Some("Tape")),
-                KeyBinding::new("ctrl-alt-b", ToggleTracklist, Some("Tape")),
-                KeyBinding::new("ctrl-p", OpenSearch, Some("Tape")),
+                KeyBinding::new("secondary-b", ToggleFilters, Some("Tape")),
+                KeyBinding::new("secondary-alt-b", ToggleTracklist, Some("Tape")),
+                KeyBinding::new("secondary-p", OpenSearch, Some("Tape")),
                 KeyBinding::new("space", TogglePlayback, Some("Tape")),
                 KeyBinding::new("escape", ClearSearch, Some("TapeSearch")),
             ]);
@@ -80,6 +83,22 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                 KeyBinding::new("f12", ToggleFrameOverlay, None),
                 KeyBinding::new("shift-f12", ResetFrameOverlayStats, None),
             ]);
+
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            if cfg!(target_os = "macos") {
+                cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+                // The application menu is what makes cmd-q a native shortcut,
+                // shown in the menu bar.
+                cx.set_menus([Menu::new("Tape").items([MenuItem::action("Quit Tape", Quit)])]);
+                // macOS keeps an application running without windows; Tape
+                // has a single window, so closing it quits.
+                cx.on_window_closed(|cx, _| {
+                    if cx.windows().is_empty() {
+                        cx.quit();
+                    }
+                })
+                .detach();
+            }
 
             let bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);
 
@@ -98,7 +117,9 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                     titlebar: Some(TitlebarOptions {
                         title: Some("Tape".into()),
                         appears_transparent: true,
-                        ..Default::default()
+                        // macOS window buttons, centered in the header; the
+                        // header leaves room for them (window_header.rs).
+                        traffic_light_position: Some(point(px(9.), px(9.))),
                     }),
                     window_decorations: Some(WindowDecorations::Client),
                     window_background: WindowBackgroundAppearance::Transparent,

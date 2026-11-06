@@ -9,6 +9,10 @@ use crate::theme::theme;
 /// chrome agree on the same curvature (top corners here, bottom in root.rs).
 const APP_ROUNDING: gpui::Pixels = px(8.0);
 
+/// Room for the macOS window buttons drawn over the left of the header
+/// (positioned in lib.rs). Same value as Zed on macOS 26.
+const TRAFFIC_LIGHT_PADDING: gpui::Pixels = px(78.0);
+
 impl TapeRoot {
     pub(crate) fn render_window_header(
         &self,
@@ -18,13 +22,28 @@ impl TapeRoot {
         let t = theme();
         let decorations = window.window_decorations();
         let library_name = self.library_info_view.library_name.clone();
+        // macOS draws its window buttons on the left (hidden in full screen),
+        // so the menu button moves to the right end of the header there.
+        let macos = cfg!(target_os = "macos");
+        let traffic_lights = macos && !window.is_fullscreen();
+        let settings_button = |cx: &mut Context<Self>| {
+            Self::ghost_icon_button(
+                "settings-menu-button",
+                Icon::Menu,
+                cx.listener(|this, _, _, cx| {
+                    this.open_settings_modal();
+                    cx.notify();
+                }),
+            )
+        };
 
         // The header is the topmost visual band of the window. Because we use
         // client-side decorations, it is responsible for:
         //   1. Rounding its top corners to match the window shape.
         //   2. Providing a drag area so the user can move the window.
         //   3. Hosting the window control buttons (minimize / maximize / close)
-        //      on non-macOS platforms.
+        //      on non-macOS platforms, and leaving room for the native ones
+        //      on macOS.
         //
         // Top-corner rounding is tiling-aware: when the window is tiled or
         // maximised, the compositor sets `tiling` flags and the corresponding
@@ -34,7 +53,14 @@ impl TapeRoot {
             .id("window-header")
             .w_full()
             .h(t.title_bar_height)
-            .pl_2()
+            .map(|d| {
+                if traffic_lights {
+                    d.pl(TRAFFIC_LIGHT_PADDING)
+                } else {
+                    d.pl_2()
+                }
+            })
+            .when(macos, |d| d.pr_2())
             .bg(t.bg_title_bar)
             .border_b_1()
             .border_color(t.border)
@@ -48,14 +74,7 @@ impl TapeRoot {
             })
             .flex()
             .items_center()
-            .child(Self::ghost_icon_button(
-                "settings-menu-button",
-                Icon::Menu,
-                cx.listener(|this, _, _, cx| {
-                    this.open_settings_modal();
-                    cx.notify();
-                }),
-            ))
+            .when(!macos, |d| d.child(settings_button(cx)))
             .child(
                 div()
                     .id("window-drag-area")
@@ -100,6 +119,7 @@ impl TapeRoot {
                     }))
                     .child(library_name),
             )
+            .when(macos, |d| d.child(settings_button(cx)))
             .when(cfg!(not(target_os = "macos")), |this| {
                 let maximize_icon = if window.is_maximized() {
                     Icon::GenericRestore
