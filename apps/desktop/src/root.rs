@@ -21,7 +21,10 @@ use tokio::sync::watch;
 use crate::components::scrollbar::{ScrollbarDrag, new_scrollbar_drag};
 
 use crate::theme::theme;
-use crate::{ClearSearch, OpenSearch, ToggleFilters, TogglePlayback, ToggleTracklist};
+use crate::{
+    ClearSearch, ImportMusic, Minimize, OpenSearch, OpenSettings, ToggleFilters, TogglePlayback,
+    ToggleTracklist, Zoom,
+};
 
 // TODO(ui-maint): split this monolithic root view into smaller modules once the surface
 // stabilizes. It currently owns window chrome, player controls, library list and modal state.
@@ -1269,6 +1272,20 @@ impl Render for TapeRoot {
             .on_action(cx.listener(Self::open_search_action))
             .on_action(cx.listener(Self::toggle_playback_action))
             .on_action(cx.listener(Self::clear_search_action))
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
+                this.open_settings_modal();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ImportMusic, _, cx| {
+                // As the header's import button: a device that can import,
+                // into an open library.
+                if this.app_mode == TapeMode::App && this.status_view.can_import {
+                    this.open_library_setup_modal(LibrarySetupModal::ImportMusic);
+                    cx.notify();
+                }
+            }))
+            .on_action(|_: &Minimize, window, _| window.minimize_window())
+            .on_action(|_: &Zoom, window, _| window.zoom_window())
             .map(|this| frame_overlay_actions(this, cx))
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_mouse_move(cx.listener(Self::handle_global_mouse_move))
