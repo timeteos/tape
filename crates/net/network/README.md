@@ -28,7 +28,8 @@ With the `lan` feature, the real network ([ADR 0004](../../../docs/decisions/000
   compressed public key is the `DeviceKey` recorded in libraries, and the
   peer id on the network is the start of its hash, in hex. It is not the
   device id operations carry, which is drawn per library membership
-  (`docs/operations.md`, "Device id").
+  ([ADR 0009](../../../docs/decisions/0009-replication-protocol.md),
+  "Device id").
 - `pairing`: the welcome tells the joining device its device id, drawn by
   the inviter, and the inviter's.
 - `lan::LanNetwork`: implements `Network` over TLS 1.3 and TCP, with HTTP/2

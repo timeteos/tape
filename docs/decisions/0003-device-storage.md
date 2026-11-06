@@ -29,7 +29,7 @@ the storage is implemented), next to its library databases. It starts with two t
   ([0006](0006-importing-files.md)), covers. Its columns are given in
   [0005](0005-downloads.md), section 3.
 
-Library databases only ever mention blob ids ([0001](0001-sql-tables-are-the-read-model.md),
+Library databases only ever mention blob ids ([0001](0001-operation-log-and-read-model.md),
 consequence 4). To play a track, the app asks the storage for the file behind
 the track's blob id. Identical files are stored once per device, whatever the
 number of libraries that contain them.

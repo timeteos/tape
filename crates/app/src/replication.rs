@@ -2,8 +2,8 @@
 //! catalog's log seen as a `tape_replication::OpLog` (ADR 0002, rule 2:
 //! protocol crates do not depend on storage crates).
 //!
-//! Not wired to a real network yet: there is no transport, discovery or
-//! pairing. `tests` below replicates real catalogs over the simulated
+//! `crate::sync` uses it to replicate the open library over the LAN
+//! network; `tests` below replicates real catalogs over the simulated
 //! network. [`crate::Library::replication_log`] gives the log of the open
 //! library.
 

@@ -207,7 +207,7 @@ impl Library {
         Ok(())
     }
 
-    /// The rules of docs/operations.md, one arm per operation kind.
+    /// The rules of ADR 0009, one arm per operation kind.
     /// Targets exist (live or deleted): checked by `check_targets`.
     fn project(&mut self, operation: &Operation) {
         let version = operation.version();

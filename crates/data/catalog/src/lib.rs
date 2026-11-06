@@ -1,5 +1,5 @@
 //! One library on this device: its operation log and the SQL tables
-//! projected from it (ADR 0001, docs/operations.md).
+//! projected from it (ADR 0001, ADR 0009).
 
 mod catalog;
 mod error;

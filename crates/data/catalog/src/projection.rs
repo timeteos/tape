@@ -1,5 +1,5 @@
 //! Operations become tables here, and only here: the rules of
-//! docs/operations.md, one function per kind. Every table but `operations`,
+//! ADR 0009, one function per kind. Every table but `operations`,
 //! `library_info` and `schema_meta` is written by this module alone, and
 //! holds nothing a replay of the log would not give back
 //! ([`crate::Catalog::rebuild`]). `tape-catalog-model` implements the same

@@ -1,4 +1,4 @@
-//! What counts as a listen (docs/operations.md, `RecordListen`).
+//! What counts as a listen (ADR 0009, `RecordListen`).
 //!
 //! A *play* is one start of a track (the player's `Started`) until another
 //! track starts or playback stops. [`Listens`] is fed with what happens and

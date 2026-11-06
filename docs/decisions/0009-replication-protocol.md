@@ -1,0 +1,876 @@
+# 0009. Replication protocol
+
+- Status: Accepted, implemented (`tape.replication/2`)
+- Date: 2026-11-06
+
+## Context
+
+A library lives on several devices. Each one edits it offline, and they
+reconcile when they reach each other. Every change is an **operation**,
+appended to the library's **log** (the list of every operation, in an order
+that respects causality), and the SQL tables are a projection of that log
+([0001](0001-operation-log-and-read-model.md)). The **replication
+protocol** is what makes the logs of all devices hold the same operations.
+
+This record is its specification. It has three sides:
+
+- **the operations** that devices exchange, and what each one does to the
+  library (sections 1 to 3);
+- **the exchange** between two devices: messages and guarantees (section 4);
+- **the API**: what the app calls and provides (section 5), and what the
+  protocol needs from the network (section 6).
+
+```text
+   tape-app ─── writes operations ───▶ tape-catalog: log + tables
+      │ starts syncs, shows activity          ▲
+      ▼                                       │ OpLog (adapter: CatalogLog)
+   tape-replication: Replicator ──────────────┘
+      │ Network: request, listen, peers
+      ▼
+   tape-network: LanNetwork (TLS, 0004), or the simulation in tests
+```
+
+The Rust definitions of operations are `OperationKind` in
+`crates/core/src/ops/operation.rs`; the differences between this record and
+the code are listed under "Implementation".
+
+## Decision
+
+### 1. What every operation carries
+
+```text
+Operation {
+    id:        (device: u64, sequence: u32)   12 bytes   "the laptop's 42nd operation"
+    timestamp: u64, milliseconds               8 bytes   hybrid clock, see below
+    kind:      u8 + the kind's fields                    see section 3
+}
+```
+
+- **Device id:** the id a device writes its operations under *in this
+  library*: 64 random bits, drawn when the device becomes a member (it
+  creates the library, or is paired into it), never derived from anything.
+  A device has two identities that must not be confused:
+  - its **key** (P-256), one per device, for every library: it proves who a
+    peer is on the network ([0004](0004-network-and-pairing.md));
+  - its **device id**, one per membership: the `device` of its operation
+    ids, recorded with its key by `AddDevice`.
+
+  A device that becomes a member again (removed, then paired again; reset
+  after a clock problem) gets a new device id, so it starts numbering its
+  operations from 1 under an id nobody has seen. It can never reuse an
+  operation id it wrote before, even one that only reached a device it
+  cannot see: an operation whose id is known is skipped without being
+  compared, so a reused id would make devices diverge silently.
+
+  The key is drawn once by each device and kept in its config store, with
+  a hash of the identifier the operating system gives the machine (Linux
+  `/etc/machine-id`, macOS `IOPlatformUUID`, Windows `MachineGuid`, Android
+  `ANDROID_ID`). If the data directory turns up on another machine (copied
+  to a new laptop, restored onto a new phone by a backup), the hash no
+  longer matches and the device draws a new key: it is a member of nothing
+  and is paired again, under new device ids. With a handful of devices per
+  library, two equal device ids are practically impossible.
+- **Ids of tracks and tags:** the id of the operation that created them,
+  e.g. `laptop/42`. Devices number their own operations, so ids never collide
+  even when devices are offline.
+- **Size:** every field is fixed-size except text (names, titles), which is a
+  plain `String`. Operations are encoded in binary, not JSON (section 4,
+  "Encoding"); pages of operations are not compressed.
+
+#### What an operation's author had seen (its basis)
+
+Merge rules need to know what the author of an operation had seen when it
+wrote it: an untag only cancels the tags its author had seen, and an
+operation can only be applied after everything it depends on. Operations do
+not carry this information themselves, because a version vector grows with
+the number of devices. Instead:
+
+- A device's view of the others only changes when it syncs. So before an
+  operation, if it has applied operations of other devices since its
+  previous `Observed`, a device writes an **`Observed { clock }`** operation
+  recording what it now knows of the others (never of itself). That is at
+  most one per sync, not one per edit.
+- The **basis** of an operation is then implied: its author's latest
+  `Observed` clock, plus the author's own previous operations.
+- **Concurrent:** two operations are concurrent when neither is in the
+  other's basis (two devices edited offline). Only concurrent operations can
+  conflict; for the others, the order is known.
+- **Causal delivery** becomes a simple rule: an operation can be applied once
+  its author's previous operation has been, and an `Observed` once its clock
+  is covered by what this device has applied. By induction, every operation
+  is applied after its whole basis.
+
+Example, the laptop's log:
+
+```text
+laptop/1   RegisterTag "jazz"
+laptop/2   AddTagToTrack
+laptop/3   Observed { phone: 40 }              synced with the phone
+laptop/4   RenameTag
+laptop/5   AddTagToTrack
+laptop/6   Observed { phone: 52, tablet: 7 }   synced again
+laptop/7   RemoveTagFromTrack
+```
+
+The basis of `laptop/5` is its author's latest `Observed` before it
+(`laptop/3`) plus its own previous operations: `{ phone: 40, laptop: 4 }`.
+That is exactly the version vector it would have carried.
+
+The basis is what the author knew *when it wrote the operation*, not what it
+knows now. The laptop knows `phone: 52` today, but when it wrote `laptop/5`
+it knew `phone: 40`. If the phone tagged a track at `phone/45`, an untag
+written at `laptop/5` must not cancel it (the laptop had not seen it), while
+the untag at `laptop/7` does. Each `Observed` freezes the author's knowledge
+at that point of its log.
+
+To apply operations, a device only keeps each author's latest `Observed`
+(the `observed` table). Operations from one author are applied in order, so
+when `laptop/5` is applied, the laptop's latest known `Observed` is still
+`laptop/3`; it becomes `laptop/6` only after `laptop/5`.
+- **Version** `(timestamp, device)`: the deterministic "who wrote last" used
+  wherever the last writer wins. The device id breaks ties between equal
+  timestamps.
+
+#### The timestamp
+
+The author sets it once, when it creates the operation, and it never
+changes:
+
+```text
+timestamp = max(author's wall clock in ms, highest timestamp the author has seen + 1)
+```
+
+- When clocks are roughly right (devices sync their time), concurrent edits
+  are decided by real time: the latest edit wins, as users expect.
+- When a clock is wrong, causality still holds: an operation's timestamp is
+  always above everything its author had seen, so "I edited it after seeing
+  your edit" always wins.
+- Convergence never depends on clocks: every device compares the same stored
+  numbers. A wrong clock can only pick the wrong winner between two
+  concurrent edits of the same field.
+- A device whose clock is far ahead (set to 2030) would win every concurrent
+  edit and drag everyone's timestamps forward. To contain it, a device does
+  not apply an operation dated more than a day ahead of its own clock: it
+  holds it back, with everything that depends on it (the author's later
+  operations, and those of devices that accepted it), as if it had not
+  received it yet. The device that started the sync gets it in its report,
+  whichever side held it back (section 4), and its app tells the user that
+  the clock of that device looks wrong and that its changes are ignored. Nothing is lost: the operation is applied once the receiver's
+  clock reaches its date minus a day. Devices may disagree for a while on
+  what they hold back (their clocks differ), never on what they applied.
+- A device whose clock is fixed after writing such operations stays stuck:
+  its later operations depend on them, and it refuses to write when what it
+  has seen is more than a day ahead of its clock. The user resets it (it
+  re-syncs under a new device id and loses the changes it made meanwhile).
+  The same refusal stops a device whose clock fell behind (reset to 1970)
+  from writing until its clock is fixed.
+- It also gives every change a real date ("renamed 3 days ago on the
+  phone").
+
+### 2. The tables
+
+The protocol itself never sees tables: it exchanges operations. The tables
+are listed here because what each operation means is defined by what it does
+to them (section 3).
+
+Replicated part only. Local columns (preferences, timestamps) are left out;
+there are no file paths ([0001](0001-operation-log-and-read-model.md),
+consequence 4).
+
+```text
+tracks          id, blob_id, size, duration,          set once, by the import
+                title,         title_version,         one version per
+                artist,        artist_version,        editable field
+                album,         album_version,
+                album_artist,  album_artist_version,
+                track_number,  track_number_version,
+                disc_number,   disc_number_version,
+                year,          year_version,
+                cover_blob_id, cover_size, cover_version,
+                listen_count, listening_seconds
+tags            id, name, name_version,
+                display_name                          name, or "name - 1" if taken
+track_tag_associations
+                track_id, tag_id, device, last_add    one row per device that tagged it
+observed        author, device, sequence              each author's latest Observed clock
+devices         id, key, name, name_version, removed  every membership ever added
+discovery_secret secret, secret_version              one row at most
+```
+
+Views, computed from `tracks` when read, never written:
+
+```text
+albums          grouped by (album, album artist, or the track artist when
+                there is none); year = the earliest year among its tracks,
+                cover = that of its first track (disc, then number) with one
+artists         everyone named as a track's artist or album artist
+track_tags      the (track, tag) pairs with at least one row in
+                track_tag_associations
+```
+
+A deleted track or tag leaves no trace: its row goes. Operations reach a
+device in a causal order, so one that targets a track was written after its
+`RegisterTrack` and arrives after it; a missing row can only mean the track
+was deleted. Devices are different: the same membership can be added by two
+devices that have not seen each other's operations (the device that joined
+and the member that paired it), so a removed membership keeps its row,
+marked `removed`, and a later `AddDevice` does not bring it back.
+
+A track carries a tag when it has at least one row in
+`track_tag_associations` for that tag. Each row remembers the sequence of the latest `AddTagToTrack` a
+device made for this `(track, tag)`: that is all a removal needs to decide
+whether it saw that device's additions (see `RemoveTagFromTrack`). The table
+has at most one row per device for each tagged track.
+
+Albums and artists are not replicated: they are groupings of tracks. Their
+ids are made from the fields that group them (`album:["<album artist>","<album>"]`,
+`artist:<name>`), so two devices give the same album the same id.
+
+`devices` also says which membership is this copy's own (`local`, not
+replicated): the device id this copy writes its operations under.
+
+The members, the rows not `removed`, are who may sync this library: a device accepts connections
+only from members of its libraries ([0004](0004-network-and-pairing.md)).
+Being in this table is not needed to write operations: an operation is
+applied whoever its author is, since every device of a library is trusted
+alike (see "Known limits").
+
+`discovery_secret` holds the secret members recognize each other with on a
+local network ([0004](0004-network-and-pairing.md),
+"Finding members again"). It is in a table like the rest so that it can be
+read, and debugged, without decoding the log.
+
+### 3. The operations
+
+#### `RegisterTrack`: a track was imported
+
+Emitted once per imported audio file. Fields: blob id and size, duration,
+title, artist, album, album artist, track and disc number, year.
+
+- Inserts a `tracks` row whose id is this operation's id. Every editable field
+  starts with this operation's version, so any later edit wins over it.
+- The same file imported twice (on two devices offline, or after deleting its
+  track) gives two different tracks pointing to the same blob. A re-imported
+  track starts with no tags and no listens.
+
+#### `SetTrackField` / `ClearTrackField`: a field of a track changed
+
+Fields: track id, which field (`u8`), and for `SetTrackField` the new value:
+a `String` for title, artist, album, album artist; an integer for numbers
+and year; a blob id and size for the cover art. One operation per field,
+since each field has its own version. `ClearTrackField` empties a field;
+title and artist cannot be cleared.
+
+- `UPDATE tracks SET field = ?, field_version = ? WHERE id = ? AND ? > field_version`
+  (`NULL` for a clear). The cover is stored in two columns (`cover_blob_id`,
+  `cover_size`) under one version, `cover_version`.
+- The user edits fields; the import sets the cover when it finds artwork in
+  the file. The image itself is a blob, stored and fetched like audio files.
+- Editing an album (renaming it, setting "Various Artists" as album artist to
+  group a compilation) is one operation per track of the album.
+- Ignored if the track was deleted.
+
+#### `DeleteTrack`: the user deleted a track
+
+Fields: track id.
+
+- Deletes the `tracks` row and its `track_tag_associations` rows.
+  Operations on that track that arrive later (edits, tags, listens made
+  concurrently on another device) change nothing.
+- Deletes no file: whether the blob can go is the app's decision
+  ([0003](0003-device-storage.md)).
+
+#### `RecordListen` / `RecordListeningTime`: a track was played
+
+Emitted by the app from what the player reports. Fields: track id, a count
+or a number of seconds.
+
+**What counts as a listen.** The unit is a *play*: one occurrence of a
+track that started playing (the player's `Started`) until another track
+starts or playback stops. A track skipped through without starting is not
+a play. Starting the track playing over (a click on it, "previous" after
+3 seconds, `Repeat::One` looping) ends its play and begins a new one, so
+the same track heard twice in a row is two plays; any other seek stays
+within the play.
+
+- **Heard time** of a play: the time it actually played, paused time
+  excluded. A seek does not count as heard: jumping to the end of a track
+  hears nothing.
+- **A play is a listen** once its heard time reaches half the track's
+  duration or 4 minutes, whichever is shorter (the rule Last.fm uses,
+  without its 30-second minimum: a 20-second interlude counts after 10
+  seconds). A track whose duration is unknown counts after 4 minutes. A
+  play counts at most one listen.
+- **Listening time** is the heard time of every play, listens or not.
+
+**When they are written.** Not while playing: each one is an operation sent
+to every device. When a play ends, the app writes one `RecordListen`
+(count 1) if it was a listen and one `RecordListeningTime` with its heard
+time in whole seconds, if any. It writes them early when playback pauses,
+so a listen is not lost if the app is killed while paused; the play then
+goes on counting from there, and still counts at most one listen. What is
+heard when the app is killed while playing is lost. A normal library close
+or app quit instead ends the current play like Stop and flushes it. The app
+drains queued catalog writes while the library is still open, before aborting
+session tasks. Concurrent close callers share one drain-then-abort operation.
+Waiting for in-flight playback commands and draining the writer share one
+three-second deadline (a library being replaced when the app quits shares it
+too); what is stuck past it is logged and shutdown continues, so writes still
+pending then may be lost.
+
+**What they do to the tables.**
+
+- `UPDATE tracks SET listen_count = listen_count + ?` (or
+  `listening_seconds`). Order does not matter for additions, and each
+  operation is applied once per device.
+- Ignored if the track was deleted.
+
+#### `RegisterTag`: the user created a tag
+
+Fields: name. The tag id is this operation's id.
+
+- Inserts the `tags` row with `name_version` = this operation's version.
+- If another live tag has the same name, the one with the higher version
+  gets the display name "jazz - 1" ("jazz - 2" for a third, and so on).
+  This is recomputed whenever a tag is created, renamed or deleted, so it
+  does not depend on arrival order. The app prevents duplicates on one
+  device; this only happens when two devices create "jazz" offline.
+- The suffix is only displayed: a tag the user really named "jazz - 1" can
+  show the same text as a numbered "jazz". The app should refuse a name that
+  equals an existing display name.
+
+#### `RenameTag`: the user renamed a tag
+
+Fields: tag id, new name.
+
+- `UPDATE tags SET name = ?, name_version = ? WHERE id = ? AND ? > name_version`,
+  then the display names of tags sharing the old or new name are recomputed.
+- Ignored if the tag was deleted.
+
+#### `DeleteTag`: the user deleted a tag
+
+Fields: tag id.
+
+- Deletes the `tags` row and its `track_tag_associations` rows. The
+  deletion wins over everything done to the tag concurrently: later
+  operations that target it (tag, untag, rename, delete
+  again) change nothing and do not fail.
+
+#### `AddTagToTrack`: the user tagged a track
+
+Fields: track id, tag id.
+
+- Sets `last_add` to this operation's sequence in the row
+  `(track, tag, author device)` of `track_tag_associations`, creating it
+  if needed.
+  Ignored if the track or the tag was deleted.
+
+#### `RemoveTagFromTrack`: the user untagged a track
+
+Fields: track id, tag id.
+
+- Cancels the additions its author had seen: for each row of `(track, tag)`
+  in `track_tag_associations`, delete it if the remover's basis covers
+  `last_add` (that device's latest addition). If that device tagged the track again
+  after what the remover saw, the row stays, and so does the tag: the user who
+  removed it had never seen that addition.
+- The remover's basis is read from the `observed` table (its latest
+  `Observed`), plus its own operations.
+
+#### `AddDevice`: a device joined the library
+
+Fields: the device id, the device's key (P-256, compressed, 33 bytes) and
+its name.
+
+Written:
+
+- by every device for itself, as the first operation of its copy: when it
+  creates the library (it draws its device id), and when it joins it
+  (under the device id the member that paired it drew);
+- by the member that pairs a device: it draws the new member's device id
+  and sends it at pairing, with its own;
+- by the device that joined, for the member that paired it, so that it
+  trusts that member before its first sync.
+
+Applying it:
+
+- Inserts the `devices` row `(id, key, name)` with `name_version` = this
+  operation's version. If the row exists (the same membership written by
+  the joiner and by the member that paired it), only the name is updated,
+  if the version is higher.
+- A removed membership stays removed: the row keeps saying `removed`. Its
+  name still follows the versions, though nobody sees it, so that every
+  device ends with the same row whatever order the operations came in.
+- A key may have several rows: a device removed and paired again has its
+  old id `removed` and a new one. The member that
+  pairs a device whose key already has rows writes `RemoveDevice` for each
+  old id in the same batch (without a new discovery secret, see
+  `RemoveDevice`), so that one key has one member row, except
+  after two concurrent pairings of the same device, which both stay (the
+  same device listed twice; removing one leaves the other).
+
+**Trust**: a key may sync the library if and only if it has a row in
+`devices` that is not `removed`. Removing a device id removes the key's trust unless another
+row of the key remains.
+
+#### `RenameDevice`: the user renamed a device
+
+Fields: device id, new name.
+
+- `UPDATE devices SET name = ?, name_version = ? WHERE id = ? AND ? > name_version`,
+  also on a removed membership, where it changes nothing visible (see
+  `AddDevice`).
+
+#### `RemoveDevice`: a device was removed from the library
+
+Fields: device id. Written by any member ("this phone was lost"), by the
+device itself to leave the library, or by the member that pairs a device
+again (see `AddDevice`).
+
+- Marks the `devices` row `removed`; the row stays. It exists: whoever
+  removed the device had applied its `AddDevice`, so the receiver has too
+  (causal delivery). The removal wins over everything concurrent: a later
+  `AddDevice` or `RenameDevice` for that id does not make it a member
+  again (only its hidden name still follows the versions, see `AddDevice`).
+  It removes a membership, not
+  a key: the device may be paired again, and becomes a member under a new
+  device id.
+- It takes effect as it propagates: it stops direct syncing with the
+  removed key, member by member, as each learns it. A member that has not
+  received it yet still syncs with the removed device. The removed device
+  keeps its copy of the library; it can no longer sync it with those that
+  know.
+- Removal does not filter operations: every operation of the removed
+  device id is applied like any other wherever it arrives, also when a
+  member that still synced with the device relays it later. Paired again,
+  the device replaces its copy with the library as a member has it, and
+  later receives what other members relay, its own old operations
+  included (under its old id: nothing collides). Only what it wrote that
+  never left its old copy is lost.
+- The member that removes a device writes a `SetDiscoverySecret` with a new
+  secret right after it, so that the removed device no longer recognizes
+  the members' announcements. Not when it pairs the same device again
+  (`AddDevice`): the old id goes, but the key stays a member, and there is
+  nobody to hide from.
+
+#### `SetDiscoverySecret`: the library's discovery secret changed
+
+Fields: the secret, 32 random bytes (from the operating system's secure
+generator). Written by the device that creates the library, right after its
+`AddDevice`, and by a member each time it removes a device.
+
+- Last writer wins: inserts the single `discovery_secret` row, or replaces it
+  if this operation's version is higher than `secret_version`.
+- The secret only lets members recognize each other's announcements on a
+  local network without anyone else being able to follow a device from one
+  network to another. It grants no access: connections still prove device
+  keys, and only members are served. It travels in the log, hence only to
+  members, and a device removed before a rotation never receives the new
+  one.
+- Until the rotation reaches every member, some announce with the old secret
+  and others listen for the new one; they find each other again through
+  their remembered addresses, or once the rotation has propagated.
+
+#### `Observed`: what a device knew when it resumed writing
+
+Fields: a clock: the last sequence applied from each *other* device. It
+never includes its own author (an `Observed` that does is invalid, section
+4). Written automatically before an operation when the device has applied
+operations of others since its previous `Observed`, never by the user. This
+is the only operation whose size grows with the number of devices: it lists
+every other device that ever wrote in the library, as far as its author
+knows (up to 65,535; the count is encoded on 16 bits).
+
+- Replaces the author's row set in `observed`. Changes nothing visible.
+
+### 4. The exchange
+
+A **sync** is started by one device, the **requester**, with one **peer**,
+for one library. It goes both ways, and the peer only answers:
+
+1. **Hello**: the requester asks for the peer's clock (the last sequence
+   it holds from each device).
+2. **Pull**: the requester sends its own clock and receives, page by page,
+   the operations it is missing, in causal order, until the peer says there
+   are no more. It processes each page as below, and appends what is ready.
+3. **Push**: from the peer's clock, the requester sends, page by page, the
+   operations the peer is missing. The peer processes each page the same
+   way, appends what is ready, and answers with its new clock.
+
+**Processing a received page.** The receiver walks the page in order,
+starting from its own clock, and for each operation:
+
+1. **Valid?** An operation that is not valid stops the page there (checks
+   below).
+2. **Already here?** An operation whose id the receiver holds is skipped,
+   without comparing its content.
+3. **Ready?** It is ready when the receiver holds its author's previous
+   operation (sequence − 1) and, for an `Observed`, everything its clock
+   lists (section 1, "What an operation's author had seen").
+4. **Dated too far ahead?** A ready operation dated more than a day after
+   the receiver's clock (24 × 3,600,000 ms) is **held back**: treated as not
+   received (section 1, "The timestamp"). An operation that is not ready
+   only because it depends on held-back operations is held back too.
+   Otherwise a ready operation is kept, and counts as applied for the next
+   ones of the page.
+5. An operation that is not ready for another reason stops the page there:
+   later ones may depend on it.
+
+Where the page stops differs by side. The **requester** pulling a page that
+stops appends nothing of that page and gives up (below). The **peer**
+receiving a pushed page that stops appends what was kept before that point,
+and answers with `stopped_at`.
+
+The validity checks, which depend on no other operation:
+
+- the sequence is not 0;
+- every text holds at most 65,535 bytes of UTF-8;
+- titles and artists (`RegisterTrack`, `SetTrackField`), tag names and
+  device names are not empty;
+- `ClearTrackField` does not clear the title or the artist;
+- an `Observed` does not list its own author, and lists at most 65,535
+  devices;
+- an `AddDevice` key starts with `0x02` or `0x03` (a compressed P-256
+  point).
+
+A payload that cannot be decoded at all (section "Encoding") is a different
+failure: the whole request is answered with `BadRequest`.
+
+After a sync, both devices hold the same operations, except what one of
+them held back. There is no separate message to tell a peer that something
+changed: a device that wrote operations syncs with each member, and the push
+delivers them (section 5, "When to sync").
+
+Protocol identifier: **`tape.replication/2`**. The version changes with any
+incompatible change to the messages; a device that does not serve this
+identifier answers `NoHandler` (section 6).
+
+**Messages.** One request, one response:
+
+| Request | Response |
+|---------|----------|
+| `Hello { library }` | `Hello { clock }` |
+| `Pull { library, known, limit }` | `Operations { operations, more }`: up to `limit` operations not covered by `known` (`limit` is clamped to 1..=1024), in causal order; `more` when others remain |
+| `Push { library, operations, held }` | `Pushed { clock, stopped_at, held }`: the peer's clock after appending; the operation where the page stopped (invalid, or not ready), if it did; the latest operation of each device it held back during this sync, including the `held` it was sent |
+| a request for another library, one that cannot be decoded, or a failure of the peer's log | `Error(RemoteError)`: `WrongLibrary { served }` (the library the peer serves), `BadRequest { message }`, `Storage { message }`; messages are informative only, at most 1,024 bytes |
+
+- `library` is the library's global id. A device serves the library it has
+  open; a request for another one gets `WrongLibrary`.
+- `held` in a `Push` repeats what the peer held back on the previous pages of
+  the same sync, so that it also holds back what depends on them. Operations
+  held back count as delivered for the rest of the sync (the pull asks for
+  `known` plus what it held back; the push moves its idea of the peer's clock
+  past them), and are offered again at the next sync.
+- Pages hold 256 operations by default (`ReplicatorConfig::page_size`).
+
+**Encoding.** Binary (`tape_core::ops::wire` and `messages.rs`), nothing
+compressed. A payload is exactly one message: bytes left after it are an
+error. The building blocks:
+
+| Type | Bytes |
+|------|-------|
+| `u8`, `u16`, `u32`, `u64` | 1, 2, 4, 8 bytes, little-endian |
+| `bool` | `u8`: 0 or 1; any other value is an error |
+| `option<T>` | `u8` 0 (none), or 1 followed by `T`; any other value is an error |
+| `text` | `u16` length in bytes, then that many bytes of valid UTF-8 |
+| `op_id` | device `u64`, then sequence `u32` (12 bytes) |
+| `clock` | `u16` count, then that many `op_id`s (device, last sequence): devices strictly increasing, no sequence 0 |
+| `operations` | `u32` count, then that many operations |
+| `blob` | 32 bytes (the content hash) |
+
+Messages start with a tag byte:
+
+| Message | Tag | Then |
+|---------|-----|------|
+| request `Hello` | 0 | `library: text` |
+| request `Pull` | 1 | `library: text`, `known: clock`, `limit: u32` |
+| request `Push` | 2 | `library: text`, `operations`, `held: clock` |
+| response `Hello` | 0 | `clock` |
+| response `Operations` | 1 | `operations`, `more: bool` |
+| response `Pushed` | 2 | `clock`, `stopped_at: option<op_id>`, `held: clock` |
+| response `Error` | 3 | `u8`: 0 `WrongLibrary` then `served: text`; 1 `BadRequest` then `message: text`; 2 `Storage` then `message: text` |
+
+An operation is its `id: op_id`, its `timestamp: u64`, then a kind byte and
+the kind's fields:
+
+| Kind | Byte | Fields |
+|------|------|--------|
+| `Observed` | 0 | `clock` |
+| `RegisterTrack` | 1 | `blob`, `size: u64`, `duration_seconds: option<u32>`, `track_number: option<u32>`, `disc_number: option<u32>`, `year: option<u32>`, `title: text`, `artist: text`, `album: option<text>`, `album_artist: option<text>` |
+| `SetTrackField` | 2 | `track: op_id`, `field: u8`, then the value: `text` for fields 0 to 3, `u32` for 4 to 6, `blob` and `size: u64` for 7 |
+| `ClearTrackField` | 3 | `track: op_id`, `field: u8` |
+| `DeleteTrack` | 4 | `track: op_id` |
+| `RecordListen` | 5 | `track: op_id`, `count: u32` |
+| `RecordListeningTime` | 6 | `track: op_id`, `seconds: u32` |
+| `RegisterTag` | 7 | `name: text` |
+| `RenameTag` | 8 | `tag: op_id`, `name: text` |
+| `DeleteTag` | 9 | `tag: op_id` |
+| `AddTagToTrack` | 10 | `track: op_id`, `tag: op_id` |
+| `RemoveTagFromTrack` | 11 | `track: op_id`, `tag: op_id` |
+| `AddDevice` | 12 | `device: u64`, `key`: 33 bytes, `name: text` |
+| `RenameDevice` | 13 | `device: u64`, `name: text` |
+| `RemoveDevice` | 14 | `device: u64` |
+| `SetDiscoverySecret` | 15 | `secret`: 32 bytes |
+
+Track fields: 0 title, 1 artist, 2 album, 3 album artist, 4 track number,
+5 disc number, 6 year, 7 cover. A track or a tag is the `op_id` of the
+operation that created it. An unknown tag, kind or field byte is an error.
+The same encoding is what the log stores.
+
+**When the requester gives up.** It stops with an error, and the next sync
+starts over, when:
+
+- a pulled page stops (an invalid operation, or one sent before its
+  dependencies);
+- the peer answers a push with `stopped_at` (it refused one of the
+  requester's operations);
+- the peer announces more operations (`more`) but sends none;
+- a push makes no progress: the requester's idea of the peer's clock,
+  merged with the `clock` and the `held` of the answer, did not move.
+
+Every step can be retried, so stopping loses nothing.
+
+**Guarantees.**
+
+- **Causal delivery:** an operation is appended only after its whole basis.
+  So every log has no gaps per author, and a clock describes a log exactly.
+- **No loss, no duplicates:** an operation appended anywhere reaches every
+  device that keeps syncing with a connected set of peers, and is appended
+  once on each.
+- **Log convergence:** two devices that synced, with no new operations in
+  between, hold the same set of operations (minus what is held back).
+- **Idempotence:** lost responses, duplicated requests, retries and
+  concurrent syncs are all safe.
+- **Wrong clocks are contained:** an operation dated more than a day ahead
+  of the receiver's clock is held back with what depends on it, and
+  delivered once the receiver's clock catches up. The requester's report
+  lists what it held back and what the peer held back; the peer's app is
+  not told (it sees it when it syncs in turn).
+
+Not guaranteed by the exchange: that two devices with the same operations
+show the same library. That is the projection's job
+([0001](0001-operation-log-and-read-model.md)), with the rules of section 3.
+
+### 5. The API, from the app's side
+
+The app does four things: write operations, give the protocol its log, run
+the protocol, and decide when to sync and with whom.
+
+**Writing.** The app never builds an `Operation` itself. It calls
+`Catalog::write(kinds)`, which numbers them under this device's id with an
+`Author` (`tape_core::ops`), sets their timestamps, writes an `Observed`
+first when needed, then applies them to the tables and appends them to the
+log in one transaction. `Author` refuses to write while what the device has
+seen is more than a day ahead of its clock (section 1, "The timestamp").
+
+**The log.** The protocol reaches storage only through this trait; the app
+implements it on the catalog (`tape_app::CatalogLog`), and tests use
+`MemoryLog`. (Traits are shown here with `async fn`; the code returns
+`impl Future + Send`.)
+
+```rust
+pub trait OpLog: Send + Sync + 'static {
+    /// The last sequence this log holds from each device.
+    async fn clock(&self) -> Result<Clock, LogError>;
+    /// Up to `limit` operations not covered by `known`, in causal order.
+    async fn missing_from(&self, known: &Clock, limit: usize) -> Result<Page, LogError>;
+    /// Append operations received from a peer, in the given causal order,
+    /// skipping those already present.
+    async fn append(&self, operations: Vec<Operation>) -> Result<(), LogError>;
+}
+```
+
+Its contract: `append` is atomic and skips operations already present (two
+syncs at the same time may deliver the same ones); `missing_from` returns
+operations in causal order (the order they were appended in is one). The
+protocol only ever appends causally ready operations, so the log has no gaps.
+
+**Running the protocol.** One `Replicator` per open library:
+
+```rust
+impl<L: OpLog, N: Network> Replicator<L, N> {
+    pub fn new(library: LibraryId, log: Arc<L>, network: Arc<N>) -> Self;
+    /// Answer peers' requests, until the task is aborted.
+    pub fn start_server(self: &Arc<Self>) -> JoinHandle<()>;
+    /// One sync with one peer: pull, then push.
+    pub async fn sync_with(&self, peer: &PeerId) -> Result<SyncReport, ReplicationError>;
+    /// Sync with every peer the network reports, one after the other.
+    pub fn sync_all(self: &Arc<Self>) -> mpsc::UnboundedReceiver<SyncEvent>;
+    /// Each peer's sync, for whoever shows it.
+    pub fn activity(&self) -> watch::Receiver<Activity>;
+}
+```
+
+- `SyncReport`: operations pulled and pushed, and what each side held back
+  (`held`, `held_by_peer`; not empty means a clock is wrong, and the app
+  tells the user).
+- `ReplicationError`: `Network` (unreachable, timeout, not served), `Log`,
+  `Remote` (the peer's `RemoteError`), `Protocol` (the peer broke the
+  protocol), `Interrupted` (the sync was dropped: a timeout, the library
+  closed).
+- `Activity`: for each peer, the sync running (operations received and to
+  receive, sent and to send; the totals come from the clocks at the start)
+  and how the last one ended, with its date. It only covers the syncs this
+  device starts: a peer syncing with this device does not appear.
+- For tests: `with_config` (page size), `with_wall_clock` (this device's
+  clock), and `handle(request)`, the server side without a network.
+
+**With whom.** The members of the open library (the rows of `devices` not
+`removed`, section 2), plus, during a join, the member the device is joining
+from, until the member list arrives. The app hands them to the network as
+trusted peers (section 6); the protocol does not decide who may sync.
+
+**When to sync.** The app's policy (`crates/app/src/sync.rs`), not the
+protocol's. A **round** syncs with every member, one after the other; a sync
+that takes more than 120 seconds is dropped. A round runs when the library
+opens, then again when one of these comes first:
+
+- 30 seconds have passed since the previous round ended;
+- a local change: the round starts 500 ms later, so that a burst of edits
+  goes in one round;
+- discovery finds a member at a new address.
+
+A change made during a round waits for that round to end. So a local change
+reaches a reachable member about half a second later when nothing is
+running, and later when a round is running or a member is slow. When
+operations arrive (pulled, or pushed by a peer), the app refreshes the
+member list and the views.
+
+### 6. What the protocol needs from the network
+
+The protocol does not open sockets. It needs a network that moves opaque
+payloads between authenticated peers, tagged with a protocol identifier so
+that several protocols share one connection (`tape-network`):
+
+```rust
+pub trait Network: Send + Sync + 'static {
+    /// This device's id.
+    fn local_peer(&self) -> &PeerId;
+    /// The peers currently reachable, kept up to date.
+    fn peers(&self) -> watch::Receiver<BTreeSet<PeerId>>;
+    /// Send one request and wait for its response.
+    async fn request(&self, peer: &PeerId, protocol: Protocol, payload: Vec<u8>)
+        -> Result<Vec<u8>, NetworkError>;
+    /// Check that a peer is reachable and measure the round trip.
+    async fn ping(&self, peer: &PeerId) -> Result<Duration, NetworkError>;
+    /// Receive the requests for `protocol` (registering again replaces the
+    /// previous listener).
+    fn listen(&self, protocol: Protocol) -> mpsc::Receiver<Incoming>;
+}
+```
+
+An `Incoming` carries the sender (`from()`), the payload, and `respond()`;
+dropping it unanswered makes the requester see a timeout.
+
+What the protocol relies on:
+
+- **Authentication is the network's.** `Incoming::from()` is a verified
+  peer id, never a claim, and requests from devices that are not trusted
+  never reach a listener. The protocol checks nothing itself.
+- **Nothing more than request and response.** A request may be lost,
+  duplicated, or time out after the peer acted on it; the exchange is
+  idempotent for that reason (section 4). `NetworkError` says which:
+  `Unreachable` (not reached, the request was not delivered), `Timeout` (no
+  response; the peer may have acted), `NoHandler` (the peer does not serve
+  this protocol).
+- Replication uses `listen`, `request`, and `peers` (only in `sync_all`).
+  `ping` and `local_peer` are for other callers and tests.
+
+Two implementations: `sim`, in memory, with partitions and lost or
+duplicated messages, for the protocol's tests; and `LanNetwork`, TLS over
+TCP on the local network, where a peer id is the hash of its device key and
+`peers()` lists the peers with an open authenticated connection
+([0004](0004-network-and-pairing.md)). A peer can stay in that list for a
+while after it stops being trusted (removed from the library); its requests
+are refused all the same, since trust is checked on each one.
+
+## Alternatives considered
+
+- **A version vector in every operation**, saying what its author had seen.
+  Simple, but every operation grows with the number of devices. An
+  `Observed` written at most once per sync carries the same information
+  (section 1).
+- **Replicating table rows**, last writer wins per row: loses intent; see
+  [0001](0001-operation-log-and-read-model.md).
+- **Telling peers about changes** (a notification, or a peer pushing
+  without being asked), next to the sync. A second path to get right. The
+  requester-driven sync already delivers a local change about half a second
+  later to every reachable member when no round is running (section 5), and
+  catches up whoever was away.
+- **JSON messages**: larger, and number types are not exact. The binary
+  encoding has fixed-size fields and is short to write.
+- **Signing operations**: see "Known limits".
+
+## Not done yet
+
+- The order of tracks in a playlist. Unordered playlists are tags.
+- Renaming the library.
+- A command to sync now (the user waits up to 30 seconds for a member that
+  was not reachable), and the date of the last sync with each member kept
+  across restarts (it is in memory only).
+
+## Known limits
+
+- **No authentication of operations.** Every device of a library belongs to
+  the user or someone close, and any device may already do anything (there
+  are no permissions), so a device has no reason to forge another's
+  operations. Only paired devices are served; operations are not signed.
+- **Devices are never retired.** `Observed` lists every other device that
+  ever wrote, which is fine for years of normal use. Compaction is not planned.
+  If it ever is, the member list (`devices`) makes it possible: a removed
+  device can be left out of clocks once the latest `Observed` of every
+  current member covers its last operation. Not before: a member that has
+  not received its operations yet could receive an operation depending on
+  them (renaming a tag it created) before them.
+
+- **A backup restored on the same machine keeps its device id.** If the
+  device wrote and synced operations after the backup, and writes again
+  before syncing, its new operations reuse sequence numbers its peers
+  already have. They are skipped as duplicates (an operation whose id is
+  known is not compared), and devices diverge silently. Syncing before
+  writing avoids it: the device gets its own operations back first.
+
+## Implementation
+
+- `tape_core::ops`: the operations, clocks, the writing side (`Author`), the
+  receiving side (`readiness`, `Bases`) and the binary encoding (`wire`).
+- `crates/data/catalog-model`: the rules of section 3 in memory, the
+  reference (test-only).
+- `crates/data/catalog`: the rules in SQL, all in `src/projection.rs`, the
+  only code that writes the projected tables. `tests/model.rs` checks on
+  random histories that it always shows what the model shows, and that
+  rebuilding the tables from the log gives the same tables.
+- `crates/net/replication`: the exchange (`Replicator`, `OpLog`, messages,
+  `select_ready` for what a page lets through). Tested:
+  - `src/causal.rs`, `src/messages.rs`: page selection, message round trips;
+  - `tests/sync.rs`: both directions, a relayed removal, paging, a wrong
+    library, duplicated requests, concurrent syncs, `sync_all`, pushes that
+    are not causally ready, a device whose clock is ten days ahead,
+    malformed requests;
+  - `tests/simulation.rs`: 300 seeds × 200 steps on 4 devices, with
+    partitions, lost requests and responses, duplicated requests and
+    concurrent syncs; each final log is checked to have every operation
+    after its whole basis, independently of the readiness rule (rerun one
+    seed with `SIM_SEED=<n> cargo test -p tape-replication --test simulation`);
+  - `tests/lan.rs`: two devices pair and replicate over the real network.
+- `crates/net/network`: the `Network` trait and the simulation (`sim`);
+  `LanNetwork` is described in [0004](0004-network-and-pairing.md).
+- `crates/app/src/sync.rs` and `replication.rs`: the adapter `CatalogLog`,
+  who to sync with and when (section 5).
+
+Known differences between this record and the code:
+
+- Views and the UI identify tracks and tags by strings: a track created by
+  `laptop/42` is `"<laptop as 16 hex digits>-42"` (`tape_core::TrackId`).
+
+## Consequences
+
+- This record is the protocol's specification: a change to an operation, a
+  message or one of the two APIs changes it in the same commit, and an
+  incompatible change to the messages bumps the protocol identifier.
+- A new kind of operation is added to section 3 with what it does to the
+  tables, to the reference model first, then to the SQL projection
+  ([0001](0001-operation-log-and-read-model.md), consequence 3).
+- The protocol crate depends on neither SQLite nor sockets
+  ([0002](0002-crate-layout.md)): it is tested with the simulated network
+  and the in-memory log.

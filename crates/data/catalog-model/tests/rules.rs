@@ -1,4 +1,4 @@
-//! Each rule of docs/operations.md and ADR 0001, as a scenario between
+//! Each rule of ADR 0009 and ADR 0001, as a scenario between
 //! devices. The comments name the rule being checked.
 
 mod common;
@@ -9,7 +9,7 @@ use tape_core::ops::{DeviceId, DeviceKey, DiscoverySecret, OperationKind, TrackF
 
 #[test]
 fn a_removal_keeps_an_addition_its_author_had_not_seen() {
-    // docs/operations.md, RemoveTagFromTrack; the example of the commit
+    // ADR 0009, RemoveTagFromTrack; the example of the commit
     // that flattened untags.
     let mut phone = Replica::new(PHONE);
     let mut laptop = Replica::new(LAPTOP);
@@ -124,7 +124,7 @@ fn concurrent_renames_are_won_by_the_latest_timestamp() {
 
 #[test]
 fn an_edit_wins_over_what_its_author_had_seen_even_with_a_late_clock() {
-    // docs/operations.md, the timestamp: causality holds with wrong clocks.
+    // ADR 0009, the timestamp: causality holds with wrong clocks.
     let mut phone = Replica::new(PHONE);
     let mut laptop = Replica::new(LAPTOP);
     let track = register_track(&mut phone, 9_000, "Song", 1);
@@ -444,7 +444,7 @@ fn add_device(replica: &mut Replica, at: u64, device: DeviceId, key: DeviceKey, 
 
 #[test]
 fn a_membership_added_on_two_devices_is_one_member_named_by_the_latest() {
-    // docs/operations.md, AddDevice: the joiner and the member that paired
+    // ADR 0009, AddDevice: the joiner and the member that paired
     // it both write it; the name is last-writer-wins.
     let mut phone = Replica::new(PHONE);
     let mut laptop = Replica::new(LAPTOP);
@@ -461,7 +461,7 @@ fn a_membership_added_on_two_devices_is_one_member_named_by_the_latest() {
 
 #[test]
 fn removing_a_device_wins_over_its_concurrent_rename_and_is_permanent() {
-    // docs/operations.md, RemoveDevice.
+    // ADR 0009, RemoveDevice.
     let mut phone = Replica::new(PHONE);
     let mut laptop = Replica::new(LAPTOP);
     add_device(&mut phone, 1_000, TABLET, key(9), "Tablet");
@@ -494,7 +494,7 @@ fn removing_a_device_wins_over_its_concurrent_rename_and_is_permanent() {
 
 #[test]
 fn a_removed_device_paired_again_is_a_member_under_a_new_id() {
-    // docs/operations.md, RemoveDevice: it removes a membership, not a key.
+    // ADR 0009, RemoveDevice: it removes a membership, not a key.
     let mut phone = Replica::new(PHONE);
     let mut laptop = Replica::new(LAPTOP);
     add_device(&mut phone, 1_000, TABLET, key(9), "Tablet");
@@ -517,7 +517,7 @@ fn a_removed_device_paired_again_is_a_member_under_a_new_id() {
 
 #[test]
 fn operations_of_a_removed_device_relayed_later_are_applied() {
-    // docs/operations.md, RemoveDevice: removal stops syncing with the key,
+    // ADR 0009, RemoveDevice: removal stops syncing with the key,
     // it does not filter operations. The laptop removes the tablet; the
     // phone, which had not heard of it, still syncs with the tablet and
     // relays its tag.
@@ -581,7 +581,7 @@ fn removing_an_old_membership_concurrently_with_a_new_one_keeps_the_new_one() {
 
 #[test]
 fn the_latest_discovery_secret_wins() {
-    // docs/operations.md, SetDiscoverySecret.
+    // ADR 0009, SetDiscoverySecret.
     let mut phone = Replica::new(PHONE);
     let mut laptop = Replica::new(LAPTOP);
     assert_eq!(phone.snapshot().discovery_secret, None);

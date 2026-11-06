@@ -59,14 +59,18 @@ sit behind a cargo feature, so
 
 ### 2. API
 
-The `Network` trait stays as it is. On the real network:
+The `Network` trait is what protocols need from the network, specified in
+[0009](0009-replication-protocol.md), section 6. `LanNetwork` implements it;
+on the real network:
 
 - **A peer's id is the hash of its public key** (16 hex digits). It is
   proven by the TLS handshake: `Incoming::from()` is a verified identity,
   never a claim. It is not the device id its operations carry, which is
   per library (below).
-- **`peers()` lists trusted peers with an open connection**, not every
-  device on the network.
+- **`peers()` lists peers with an open authenticated connection**, not
+  every device on the network. Only trusted peers can open one, but a peer
+  removed from the library may stay listed until its connection closes; its
+  requests are refused meanwhile, since trust is checked on each request.
 
 Everything else is concrete API of `LanNetwork`, not trait methods, because
 only the app calls it:
@@ -111,14 +115,14 @@ time the device becomes a member of a library, recorded with the key by
 `AddDevice`. A device removed from a library and paired again comes back
 under a new device id, with the same key, so it never reuses an operation
 id it wrote before (the reason is in
-[`docs/operations.md`](../operations.md), "Device id"), and its other
+[0009](0009-replication-protocol.md), "Device id"), and its other
 libraries are not touched.
 
 **Who is trusted: library members, replicated (decided).** Trust is
 transitive: a device paired with any member is trusted by all of them.
 Pairing is done for a library ("add a device to this library"), and the
 members of a library are recorded in the library itself, with merge rules
-like the rest ([`docs/operations.md`](../operations.md)):
+like the rest ([0009](0009-replication-protocol.md)):
 
 - `AddDevice { device, key, name }`: written by the member that ran the
   pairing (it draws the new device id), by the joining device for that
@@ -231,7 +235,7 @@ The announcement must not identify the device to everyone else on the
 network: a fixed name (its key, its id, its host name) would let anyone
 follow a phone from the café to the office. So each library has a
 **discovery secret**, 32 random bytes in its log (`SetDiscoverySecret` in
-[operations.md](../operations.md)), and a device announces itself under
+[0009](0009-replication-protocol.md)), and a device announces itself under
 
 ```text
 instance name = hex(nonce | HMAC-SHA256(secret, "tape discovery" | nonce | peer id)[..8])
@@ -398,6 +402,7 @@ permissions.
 
 - No `identity` or `discovery` crate: both are modules of `tape-network`;
   discovery is used only to find members again.
-- Adds `AddDevice`, `RenameDevice`, `RemoveDevice` and `SetDiscoverySecret`
-  to `docs/operations.md`.
+- Membership is replicated: `AddDevice`, `RenameDevice`, `RemoveDevice` and
+  `SetDiscoverySecret` are operations ([0009](0009-replication-protocol.md),
+  section 3).
 - `PeerId` changes type; the simulation derives keys from node names.

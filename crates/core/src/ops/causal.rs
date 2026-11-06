@@ -179,7 +179,7 @@ mod tests {
         ));
     }
 
-    /// The example of docs/operations.md: the basis of laptop/5 comes from
+    /// The example of ADR 0009: the basis of laptop/5 comes from
     /// the Observed at laptop/3, not from what the laptop knows later.
     #[test]
     fn the_basis_comes_from_the_authors_latest_observed() {

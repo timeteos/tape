@@ -32,7 +32,7 @@ pub(crate) async fn handle(
     let identity = &app.inner.network.identity;
     let device_name = app.config().device_name.clone();
     // The creator is the library's first member (its catalog starts with
-    // its `AddDevice`, docs/operations.md), and draws the secret members
+    // its `AddDevice`, ADR 0009), and draws the secret members
     // find each other with.
     let library = Library::create(
         info,
