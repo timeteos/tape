@@ -60,7 +60,7 @@ sit behind a cargo feature, so
 ### 2. API
 
 The `Network` trait is what protocols need from the network, specified in
-[0009](0009-replication-protocol.md), section 6. `LanNetwork` implements it;
+[0002](0002-replication-protocol.md), section 6. `LanNetwork` implements it;
 on the real network:
 
 - **A peer's id is the hash of its public key** (16 hex digits). It is
@@ -115,14 +115,14 @@ time the device becomes a member of a library, recorded with the key by
 `AddDevice`. A device removed from a library and paired again comes back
 under a new device id, with the same key, so it never reuses an operation
 id it wrote before (the reason is in
-[0009](0009-replication-protocol.md), "Device id"), and its other
+[0002](0002-replication-protocol.md), "Device id"), and its other
 libraries are not touched.
 
 **Who is trusted: library members, replicated (decided).** Trust is
 transitive: a device paired with any member is trusted by all of them.
 Pairing is done for a library ("add a device to this library"), and the
 members of a library are recorded in the library itself, with merge rules
-like the rest ([0009](0009-replication-protocol.md)):
+like the rest ([0002](0002-replication-protocol.md)):
 
 - `AddDevice { device, key, name }`: written by the member that ran the
   pairing (it draws the new device id), by the joining device for that
@@ -187,27 +187,19 @@ protect nothing against an attacker on the same network.
 
 **The ceremony.**
 
-```text
-laptop (member)                                 phone (joining)
-"Add a device" -> shows XXXX-XXXX-XXXX          "Join a library" -> types XXXX-XXXX-XXXX
-listens on an OS-assigned port                  decodes the local IP, port and token
-                          <------ TLS connection (certificates not checked yet)
-                SPAKE2 on the code, bound to the TLS session
-                (each side proves it knows the code and sees the same
-                 two certificates: no one sits in the middle)
-                          <------  sends device name
-draws the phone's device id,
-writes AddDevice(that id, its key, its name)
-(and RemoveDevice of the phone's previous id
- if it was a member already)
-sends library id + name, its own   ------>
-name and device id, the phone's
-device id
-                          <------  creates the library locally (replacing a
-                                   copy it kept from a previous membership),
-                                   writes AddDevice for the laptop, and
-                                   syncs: the whole log, then files on
-                                   demand
+```mermaid
+sequenceDiagram
+    participant L as Laptop (member)
+    participant P as Phone (joining)
+    Note over L: "Add a device": shows XXXX-XXXX-XXXX,<br/>listens on an OS-assigned port
+    Note over P: "Join a library": the user types the code,<br/>decodes the local IP, port and token
+    P->>L: TLS connection (certificates not checked yet)
+    Note over L,P: SPAKE2 on the code, bound to the TLS session: each side<br/>proves it knows the code and sees the same two certificates,<br/>so no one sits in the middle
+    P->>L: its device name
+    Note over L: draws the phone's device id, writes<br/>AddDevice(that id, its key, its name),<br/>and RemoveDevice of the phone's previous id<br/>if it was a member already
+    L->>P: library id and name, its own name and device id,<br/>the phone's device id
+    Note over P: creates the library locally (replacing a copy<br/>kept from a previous membership),<br/>writes AddDevice for the laptop
+    P->>L: syncs: the whole log, then files on demand
 ```
 
 The code expires after 5 minutes, after 3 failed attempts, or once used.
@@ -235,7 +227,7 @@ The announcement must not identify the device to everyone else on the
 network: a fixed name (its key, its id, its host name) would let anyone
 follow a phone from the café to the office. So each library has a
 **discovery secret**, 32 random bytes in its log (`SetDiscoverySecret` in
-[0009](0009-replication-protocol.md)), and a device announces itself under
+[0002](0002-replication-protocol.md)), and a device announces itself under
 
 ```text
 instance name = hex(nonce | HMAC-SHA256(secret, "tape discovery" | nonce | peer id)[..8])
@@ -403,6 +395,6 @@ permissions.
 - No `identity` or `discovery` crate: both are modules of `tape-network`;
   discovery is used only to find members again.
 - Membership is replicated: `AddDevice`, `RenameDevice`, `RemoveDevice` and
-  `SetDiscoverySecret` are operations ([0009](0009-replication-protocol.md),
+  `SetDiscoverySecret` are operations ([0002](0002-replication-protocol.md),
   section 3).
 - `PeerId` changes type; the simulation derives keys from node names.

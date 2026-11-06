@@ -1,4 +1,4 @@
-//! The merge rules of ADR 0009, written as plain maps and sets.
+//! The merge rules of ADR 0002, written as plain maps and sets.
 //!
 //! This is the reference the SQL projection is tested against (ADR 0001,
 //! consequence 3): for any history of operations, both must show the same

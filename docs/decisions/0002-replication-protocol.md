@@ -1,4 +1,4 @@
-# 0009. Replication protocol
+# 0002. Replication protocol
 
 - Status: Accepted, implemented (`tape.replication/2`)
 - Date: 2026-11-06
@@ -20,14 +20,17 @@ This record is its specification. It has three sides:
 - **the API**: what the app calls and provides (section 5), and what the
   protocol needs from the network (section 6).
 
-```text
-   tape-app ─── writes operations ───▶ tape-catalog: log + tables
-      │ starts syncs, shows activity          ▲
-      ▼                                       │ OpLog (adapter: CatalogLog)
-   tape-replication: Replicator ──────────────┘
-      │ Network: request, listen, peers
-      ▼
-   tape-network: LanNetwork (TLS, 0004), or the simulation in tests
+```mermaid
+flowchart TD
+    app[tape-app]
+    catalog[tape-catalog<br/>log + tables]
+    replication[tape-replication<br/>Replicator]
+    network[tape-network<br/>LanNetwork, or the simulation in tests]
+
+    app -- "writes operations (section 5)" --> catalog
+    app -- "starts syncs, shows activity (section 5)" --> replication
+    replication -- "OpLog, adapter CatalogLog (section 5)" --> catalog
+    replication -- "Network: request, listen, peers (section 6)" --> network
 ```
 
 The Rust definitions of operations are `OperationKind` in
@@ -497,6 +500,24 @@ for one library. It goes both ways, and the peer only answers:
    operations the peer is missing. The peer processes each page the same
    way, appends what is ready, and answers with its new clock.
 
+```mermaid
+sequenceDiagram
+    participant R as Requester
+    participant P as Peer
+    R->>P: Hello { library }
+    P-->>R: Hello { clock }
+    loop until more = false
+        R->>P: Pull { library, known: its clock + held back, limit }
+        P-->>R: Operations { operations, more }
+        Note over R: processes the page, appends what is ready
+    end
+    loop while the peer misses operations
+        R->>P: Push { library, operations, held }
+        Note over P: processes the page, appends what is ready
+        P-->>R: Pushed { clock, stopped_at, held }
+    end
+```
+
 **Processing a received page.** The receiver walks the page in order,
 starting from its own clock, and for each operation:
 
@@ -872,5 +893,5 @@ Known differences between this record and the code:
   tables, to the reference model first, then to the SQL projection
   ([0001](0001-operation-log-and-read-model.md), consequence 3).
 - The protocol crate depends on neither SQLite nor sockets
-  ([0002](0002-crate-layout.md)): it is tested with the simulated network
+  ([0009](0009-crate-layout.md)): it is tested with the simulated network
   and the in-memory log.

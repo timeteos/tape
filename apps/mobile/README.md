@@ -129,7 +129,7 @@ Native filesystem APIs:
 5. `tape-mobile` in `native/` opens `TapeApp` with `TapeAppServices`, including the
    mobile storage service and player factory, and stores the bridge in a process slot.
 
-Platform code lives with its feature, beside the Rust crate (ADR 0002, rule 9).
+Platform code lives with its feature, beside the Rust crate (ADR 0009, rule 9).
 The bridge Gradle task builds Rust into one shared library. Set
 `-PreactNativeArchitectures=arm64-v8a` to build only the connected phone's ABI.
 React Native 0.88 includes foojay 1.0.0, so no Bun patch is needed.

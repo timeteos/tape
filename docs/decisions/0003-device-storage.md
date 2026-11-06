@@ -50,7 +50,7 @@ library cannot be read, nothing is deleted.
 ### Why storage and network are abstracted
 
 Both are traits, owned by the crates that use them, with one implementation
-per platform ([0002](0002-crate-layout.md), rule 6). There are two reasons:
+per platform ([0009](0009-crate-layout.md), rule 6). There are two reasons:
 
 1. **Tests.** The replication protocol and the transfer of files are tested
    against a simulated network and an in-memory storage, deterministically,

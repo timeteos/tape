@@ -1,7 +1,7 @@
 # tape-network
 
 Transport abstraction for every protocol crate (replication, and later
-transfer), and the real network: identity, pairing, discovery. See [ADR 0002](../../../docs/decisions/0002-crate-layout.md).
+transfer), and the real network: identity, pairing, discovery. See [ADR 0009](../../../docs/decisions/0009-crate-layout.md).
 
 ## Owns
 
@@ -28,7 +28,7 @@ With the `lan` feature, the real network ([ADR 0004](../../../docs/decisions/000
   compressed public key is the `DeviceKey` recorded in libraries, and the
   peer id on the network is the start of its hash, in hex. It is not the
   device id operations carry, which is drawn per library membership
-  ([ADR 0009](../../../docs/decisions/0009-replication-protocol.md),
+  ([ADR 0002](../../../docs/decisions/0002-replication-protocol.md),
   "Device id").
 - `pairing`: the welcome tells the joining device its device id, drawn by
   the inviter, and the inviter's.

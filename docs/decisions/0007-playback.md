@@ -57,7 +57,7 @@ that differs per platform, behind a trait:
 
 The crate knows nothing of the catalog or the device storage: what it
 needs of them is a trait the app implements (section 4), as for the
-protocol crates ([0002](0002-crate-layout.md), rule 2).
+protocol crates ([0009](0009-crate-layout.md), rule 2).
 
 ### 2. The tracklist and the commands
 
@@ -267,7 +267,7 @@ post and return). Quitting while a replaced library is still draining waits
 for it too, within the same deadline, and no library is opened after quit
 begins. A timeout is logged before the remaining tasks are aborted. A cancelled writer receiver is
 logged as failure, and the other writers are still awaited. A process kill still loses heard time
-not written yet ([0009](0009-replication-protocol.md), `RecordListen`).
+not written yet ([0002](0002-replication-protocol.md), `RecordListen`).
 
 The player reports what happens to the items and nothing of what it was
 told: whether it plays or is paused is what the app and the system asked
@@ -302,13 +302,13 @@ The app implements it with the catalog (title, artist, cover) and the
 device storage (`Storage::locate`: present and there). It also listens to
 `Playback`'s ordered events to record listens; what counts as a listen
 is specified with the operations that record it
-([0009](0009-replication-protocol.md), `RecordListen`).
+([0002](0002-replication-protocol.md), `RecordListen`).
 
 ### 5. The players
 
 | Platform | Player | System integration |
 |---|---|---|
-| Android | Media3 ExoPlayer in a `MediaSessionService`, the window as its media items; reached through UniFFI, its Kotlin side in `crates/media/player/android/` ([0002](0002-crate-layout.md), rule 9) | the media session: notification, lock screen, headset and Bluetooth buttons, audio focus, background playback |
+| Android | Media3 ExoPlayer in a `MediaSessionService`, the window as its media items; reached through UniFFI, its Kotlin side in `crates/media/player/android/` ([0009](0009-crate-layout.md), rule 9) | the media session: notification, lock screen, headset and Bluetooth buttons, audio focus, background playback |
 | iOS | `AVQueuePlayer`, the window as its items | `AVAudioSession` (playback category, background audio), Now Playing and remote commands |
 | Linux, Windows, macOS | ours: symphonia decodes, cpal plays; one thread decodes ahead into a ring buffer, the next item is opened and its decoder ready before the current one ends, so tracks follow without a gap | later: MPRIS on Linux, the system media controls on Windows and macOS |
 | Tests | simulated: items "play" in a virtual time the test advances, events in order, deterministic | |

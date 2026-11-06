@@ -667,7 +667,7 @@ mod tests {
         }
     }
 
-    /// The sizes promised by ADR 0009.
+    /// The sizes promised by ADR 0002.
     #[test]
     fn fixed_sizes_match_the_spec() {
         let size = |kind| encode(&op(kind)).unwrap().len();

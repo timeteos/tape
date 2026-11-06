@@ -1,4 +1,4 @@
-# 0002. Crate layout and dependency rules
+# 0009. Crate layout and dependency rules
 
 - Status: Accepted; Android bindings implemented; iOS app bridge and downloader
   implemented, iOS player pending.
@@ -52,7 +52,7 @@ crates/
     player/             tape-player        the tracklist driving the platform's player (0007)
   net/
     network/            tape-network       the Network trait, the simulated and the real network (0004)
-    replication/        tape-replication   operation-log sync protocol
+    replication/        tape-replication   operation-log sync protocol (0002)
     transfer/           tape-transfer      downloading files from other devices (0005)
     downloader/         tape-downloader    the platform's downloader, compiled per platform (0005)
 ```
@@ -118,7 +118,7 @@ Every crate may depend on `tape-core`; it is omitted from the graph.
    can only be given a URL; the ticket that URL carries is obtained through
    `tape-network` ([0005](0005-downloads.md)).
 4. **Each protocol crate owns its message types**, versioned by a protocol
-   identifier (e.g. `tape.replication/1`), so an old build fails cleanly
+   identifier (e.g. `tape.replication/2`), so an old build fails cleanly
    instead of misreading messages.
 5. **Each protocol crate implements both sides** (client and server); the
    server half is fed by the network's incoming requests.

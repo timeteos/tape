@@ -337,7 +337,7 @@ pub enum SyncProblem {
     /// happens for the open library).
     LibraryNotOpen,
     /// Some operations were held back because a clock is more than a day
-    /// ahead, this device's or another's (ADR 0009): the user
+    /// ahead, this device's or another's (ADR 0002): the user
     /// should check the date of their devices.
     ClockAhead,
     /// Anything else, as a message.

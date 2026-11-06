@@ -245,7 +245,7 @@ impl ConfigStore {
     /// share an identity. The libraries are forgotten too: their copies
     /// carry the other machine's device ids, under which this one must
     /// never write. It is a member of nothing until it is paired again
-    /// (ADR 0009, "Device id").
+    /// (ADR 0002, "Device id").
     pub(crate) async fn device_identity(&self, machine_id: &str) -> AppResult<Identity> {
         let fingerprint = machine_fingerprint(machine_id);
         let stored = self
@@ -598,7 +598,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_data_directory_copied_to_another_machine_is_a_member_of_nothing() {
-        // ADR 0009, "Device id": its libraries carry the other
+        // ADR 0002, "Device id": its libraries carry the other
         // machine's device ids, which this one must never write under.
         let tempdir = tempfile::tempdir().unwrap();
         let store = ConfigStore::open(tempdir.path().join("device.db"))

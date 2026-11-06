@@ -62,7 +62,7 @@ per platform. `tape-transfer` owns the ticket protocol like
 `tape-replication` owns its own: its messages travel through the `Network`
 trait, and the network only hands the `/t/` requests to it. It reaches
 the catalog and the storage through traits the app implements
-([0002](0002-crate-layout.md), rule 2).
+([0009](0009-crate-layout.md), rule 2).
 
 ### 2. The downloader: one folder, one trait, compiled per platform
 
@@ -79,7 +79,7 @@ crates/net/downloader/          tape-downloader
 it is compiled for; the app only holds an `Arc<dyn Downloader>`. The trait
 exists for that and for tests (a fake downloader). The Kotlin worker and
 the Swift session delegate live in the crate's folder too, in `android/`
-and `ios/`, next to their Rust side ([0002](0002-crate-layout.md),
+and `ios/`, next to their Rust side ([0009](0009-crate-layout.md),
 rule 9). Android selects `NativeDownloader`; the bridge installs its Kotlin
 host before opening the Rust app. iOS installs its Swift host before opening
 Rust too. Its persistent background URLSession continues transfers outside the

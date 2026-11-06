@@ -47,14 +47,14 @@ pub(crate) const MAX_ADDRESSES: usize = 4;
 /// not hold up the others.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// A new discovery secret for the open library (ADR 0009,
+/// A new discovery secret for the open library (ADR 0002,
 /// SetDiscoverySecret): when it is created, and when a device is removed.
 pub(crate) fn new_discovery_secret() -> DiscoverySecret {
     DiscoverySecret(rand::random())
 }
 
 /// A new device id, for a membership that starts: this device creating a
-/// library, or a device being paired into it (ADR 0009, "Device
+/// library, or a device being paired into it (ADR 0002, "Device
 /// id"). Never reused.
 pub(crate) fn new_device_id() -> DeviceId {
     DeviceId(rand::random())
@@ -577,7 +577,7 @@ mod tests {
 
     #[test]
     fn a_device_listed_twice_is_trusted_until_its_last_row_goes() {
-        // Two concurrent pairings of the tablet (ADR 0009,
+        // Two concurrent pairings of the tablet (ADR 0002,
         // AddDevice): two rows, one key.
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let dir = tempfile::tempdir().unwrap();

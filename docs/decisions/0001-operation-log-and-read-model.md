@@ -35,9 +35,9 @@ distinct roles:
    written to directly; views become materialized views once the database
    supports them.
 
-The replication protocol ([0009](0009-replication-protocol.md)) exchanges
+The replication protocol ([0002](0002-replication-protocol.md)) exchanges
 operations and knows nothing about the tables (see
-[0002](0002-crate-layout.md): `tape-replication` reaches the catalog only
+[0009](0009-crate-layout.md): `tape-replication` reaches the catalog only
 through the `OpLog` trait).
 
 ## Alternatives considered
@@ -56,7 +56,7 @@ through the `OpLog` trait).
 These rules follow from the decision and must hold in the code. Each one
 should be backed by a test that links back to this record. The list of
 operations and how each one is written into the tables is in
-[0009](0009-replication-protocol.md).
+[0002](0002-replication-protocol.md).
 
 ### 1. The projection depends on the *set* of operations, not on arrival order
 
@@ -70,11 +70,11 @@ SQL:
 | Data | Rule | What the SQL must do |
 |------|------|----------------------|
 | Tag on a track (add / remove) | Observed-remove set: a removal only cancels the additions it had observed | Store, for each `(track, tag)`, the latest addition of each device; a removal deletes the ones its author had seen, the link is live while at least one remains. A plain `DELETE` of the link is wrong. |
-| Each editable track field (title, artist, album, numbers, year, cover), tag name | Last writer wins, with a deterministic tie-break, per field | Store a version next to each value and update only `WHERE new_version > version`. Updating in arrival order is wrong. The version is `(timestamp, author device id)`, where the timestamp is a hybrid clock set by the author: its wall clock, or one more than the highest timestamp it has seen if that is larger (see [0009](0009-replication-protocol.md)). Concurrent edits are decided by real time when clocks are right, and an edit always wins over what its author had seen even when they are not. Values that only make sense together (a cover's blob id and size) share one version. |
+| Each editable track field (title, artist, album, numbers, year, cover), tag name | Last writer wins, with a deterministic tie-break, per field | Store a version next to each value and update only `WHERE new_version > version`. Updating in arrival order is wrong. The version is `(timestamp, author device id)`, where the timestamp is a hybrid clock set by the author: its wall clock, or one more than the highest timestamp it has seen if that is larger (see [0002](0002-replication-protocol.md)). Concurrent edits are decided by real time when clocks are right, and an edit always wins over what its author had seen even when they are not. Values that only make sense together (a cover's blob id and size) share one version. |
 | Listen count, listening time | Counter | `+=` is correct: operation ids guarantee each operation is applied exactly once. |
 | Deleting a tag vs. a concurrent use of it (tagging a track with it, renaming it, untagging, deleting it again) | Delete wins: a deleted tag stays deleted | Delete its row. Operations that target it stay in the log, find no row and change nothing, and never fail: arriving in a causal order, they come after the tag's creation, so a missing row means deleted. |
 | Deleting a track vs. a concurrent use of it (edit, tag, listen) | Delete wins | Same as tags, and later operations on that track id change nothing. Importing the file again creates a *new* track: no tags, no listens (iTunes does the same). |
-| Two tags with the same name (created or renamed concurrently) | Both are kept; the one with the higher version is shown as "jazz - 1" (a third "jazz - 2", and so on; see [0009](0009-replication-protocol.md)) | The displayed name is computed from the set of live tags, so it does not depend on which creation arrived first. No operation is emitted to rename it. |
+| Two tags with the same name (created or renamed concurrently) | Both are kept; the one with the higher version is shown as "jazz - 1" (a third "jazz - 2", and so on; see [0002](0002-replication-protocol.md)) | The displayed name is computed from the set of live tags, so it does not depend on which creation arrived first. No operation is emitted to rename it. |
 | The same audio file imported on two devices | Two tracks | Each import creates its own track; both point to the same blob, which a device stores once ([0003](0003-device-storage.md)). The user deletes the duplicate. |
 
 **Ids.** A track or a tag is identified by the id of the operation that
@@ -99,7 +99,7 @@ and paired again, or reset, writes under a new one. A device keeps a
 fingerprint of its machine next to its key and draws a new key when its
 data turns up on another machine (copied or restored there), which makes it
 a member of nothing until it is paired again. See
-[0009](0009-replication-protocol.md) for the remaining case, a backup
+[0002](0002-replication-protocol.md) for the remaining case, a backup
 restored on the same machine.
 
 Not decided yet: the order of tracks in a playlist. Unordered playlists are

@@ -349,7 +349,7 @@ async fn members_are_added_renamed_and_removed_for_good() {
 
 #[tokio::test]
 async fn a_removed_device_paired_again_is_a_member_under_a_new_id() {
-    // ADR 0009, RemoveDevice: a membership ends, not a key.
+    // ADR 0002, RemoveDevice: a membership ends, not a key.
     let laptop = empty_catalog(LAPTOP).await;
     let phone = empty_catalog(PHONE).await;
     let old = ops::DeviceId(0x22);
@@ -377,7 +377,7 @@ async fn a_removed_device_paired_again_is_a_member_under_a_new_id() {
 
 #[tokio::test]
 async fn pairing_a_member_again_ends_its_previous_membership() {
-    // ADR 0009, AddDevice: one key, one member row.
+    // ADR 0002, AddDevice: one key, one member row.
     let laptop = empty_catalog(LAPTOP).await;
     let phone = empty_catalog(PHONE).await;
     let old = ops::DeviceId(0x22);
