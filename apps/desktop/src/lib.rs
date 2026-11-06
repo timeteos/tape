@@ -2,14 +2,14 @@ mod assets;
 mod components;
 mod helpers;
 mod icons;
+mod menus;
 pub(crate) mod root;
 mod theme;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Focusable, KeyBinding, Menu, MenuItem, TitlebarOptions,
-    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, actions, point, px,
-    size,
+    App, Bounds, Focusable, KeyBinding, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
+    WindowDecorations, WindowOptions, actions, point, px, size,
 };
 use tape_app::{AppError, TapeApp};
 
@@ -52,6 +52,13 @@ actions!(
         TogglePlayback,
         ClearSearch,
         Quit,
+        OpenSettings,
+        ImportMusic,
+        Hide,
+        HideOthers,
+        ShowAll,
+        Minimize,
+        Zoom,
     ]
 );
 
@@ -86,10 +93,7 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
 
             cx.on_action(|_: &Quit, cx| cx.quit());
             if cfg!(target_os = "macos") {
-                cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-                // The application menu is what makes cmd-q a native shortcut,
-                // shown in the menu bar.
-                cx.set_menus([Menu::new("Tape").items([MenuItem::action("Quit Tape", Quit)])]);
+                menus::init(cx);
                 // macOS keeps an application running without windows; Tape
                 // has a single window, so closing it quits.
                 cx.on_window_closed(|cx, _| {
