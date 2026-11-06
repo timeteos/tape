@@ -264,9 +264,9 @@ impl TapeRoot {
             .into_any_element()
     }
 
-    /// The size of the listing shown in the content area, at the bottom of
-    /// the sidebar: "49 albums · 3 h 12 min", and on the right what of it
-    /// is downloaded on this device.
+    /// The size of the listing shown in the content area, centered at the
+    /// bottom of the sidebar: "49 albums · 3 h 12 min · 1.2 GB", the last
+    /// being what of it is downloaded on this device.
     fn render_sidebar_summary(&self) -> Option<gpui::AnyElement> {
         let (count, totals, one, many) = match &self.catalog_view {
             CatalogViewModel::Tracks(data) => (data.total_count, data.totals, "track", "tracks"),
@@ -275,36 +275,26 @@ impl TapeRoot {
             CatalogViewModel::Album(_) | CatalogViewModel::Artist(_) => return None,
         };
         let t = theme();
-        let mut summary = format!("{count} {}", if count == 1 { one } else { many });
+        let mut parts = vec![format!("{count} {}", if count == 1 { one } else { many })];
         if totals.duration_seconds > 0 {
-            summary.push_str(" · ");
-            summary.push_str(&format_total_duration(totals.duration_seconds));
+            parts.push(format_total_duration(totals.duration_seconds));
         }
+        parts.push(format_bytes(totals.downloaded_bytes));
         Some(
             div()
                 .w_full()
-                .h(px(32.))
+                .h(px(28.))
                 .flex_none()
                 .mt_auto()
                 .px(px(10.))
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap_2()
+                .justify_center()
                 .border_t_1()
                 .border_color(t.border)
-                .text_size(px(12.))
+                .text_size(px(11.))
                 .text_color(t.text_muted)
-                .child(div().min_w_0().truncate().child(summary))
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(Self::icon_image_colored(Icon::Import, 12., t.icon_muted))
-                        .child(format_bytes(totals.downloaded_bytes)),
-                )
+                .child(div().min_w_0().truncate().child(parts.join(" · ")))
                 .into_any_element(),
         )
     }
