@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{Context, ObjectFit, div, img, px};
+use gpui::{Context, ObjectFit, div, img, px, relative};
 use tape_app::{
     AlbumSortAttribute, AlbumsViewModel, CatalogGroupSort, CatalogViewModel, DEFAULT_ALBUM_SORT,
     SortOrder,
@@ -88,98 +88,100 @@ impl TapeRoot {
         }
 
         let albums = album_data.rows.clone();
-        let album_count = albums.len();
         let entity = cx.entity().clone();
 
+        // No bottom padding: the grid scrolls down to the window's edge, and
+        // its own padding spaces the last row.
         div()
             .flex_1()
+            .flex_basis(relative(0.))
+            .min_h_0()
             .flex()
             .flex_col()
             .gap_2()
-            .p_3()
+            .px_3()
+            .pt_3()
             .overflow_hidden()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(t.text_muted)
-                    .child(format!("{album_count} albums")),
-            )
             .child(self.render_album_sort_header(cx))
             .child(
-                uniform_grid(
-                    "album-grid",
-                    albums.len(),
-                    None,
-                    move |index, _window, _cx| {
-                        let album = &albums[index];
-                        let t = theme();
-                        let album_id = album.id.clone();
-                        let title = album.title.clone();
-                        let artist = album.artist.clone();
-                        let artwork_path = album.artwork_path.clone();
-                        let entity = entity.clone();
+                // The grid fills its parent's height: give it the space left
+                // under the sort header, not the whole column.
+                div().flex_1().flex_basis(relative(0.)).min_h_0().child(
+                    uniform_grid(
+                        "album-grid",
+                        albums.len(),
+                        None,
+                        move |index, _window, _cx| {
+                            let album = &albums[index];
+                            let t = theme();
+                            let album_id = album.id.clone();
+                            let title = album.title.clone();
+                            let artist = album.artist.clone();
+                            let artwork_path = album.artwork_path.clone();
+                            let entity = entity.clone();
 
-                        let artwork = match artwork_path {
-                            Some(path) => div()
-                                .w_full()
-                                .flex_1()
-                                .overflow_hidden()
-                                .child(
-                                    img(path)
-                                        .size_full()
-                                        .object_fit(ObjectFit::Cover)
-                                        .with_fallback(artwork_fallback),
-                                )
-                                .into_any_element(),
-                            None => artwork_fallback(),
-                        };
-
-                        div()
-                            .id(("album-card", index))
-                            .size_full()
-                            .bg(t.bg_surface)
-                            .rounded_lg()
-                            .overflow_hidden()
-                            .cursor_pointer()
-                            .hover(|style| style.bg(theme().bg_muted))
-                            .flex()
-                            .flex_col()
-                            .child(artwork)
-                            .child(
-                                div()
-                                    .p_2()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
+                            let artwork = match artwork_path {
+                                Some(path) => div()
+                                    .w_full()
+                                    .flex_1()
+                                    .overflow_hidden()
                                     .child(
-                                        div()
-                                            .text_color(t.text_primary)
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .truncate()
-                                            .child(title),
+                                        img(path)
+                                            .size_full()
+                                            .object_fit(ObjectFit::Cover)
+                                            .with_fallback(artwork_fallback),
                                     )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(t.text_secondary)
-                                            .truncate()
-                                            .child(artist),
-                                    ),
-                            )
-                            .on_click(move |_, _, cx| {
-                                entity.update(cx, |this, cx| {
-                                    this.show_album(album_id.clone());
-                                    cx.notify();
-                                });
-                            })
-                            .into_any_element()
-                    },
-                )
-                .min_item_width(px(MIN_CARD_SIZE))
-                .max_item_width(px(MAX_CARD_SIZE))
-                .item_extra_height(px(72.0))
-                .gap(px(CARD_GAP))
-                .py(px(GRID_PADDING_Y)),
+                                    .into_any_element(),
+                                None => artwork_fallback(),
+                            };
+
+                            div()
+                                .id(("album-card", index))
+                                .size_full()
+                                .bg(t.bg_surface)
+                                .rounded_lg()
+                                .overflow_hidden()
+                                .cursor_pointer()
+                                .hover(|style| style.bg(theme().bg_muted))
+                                .flex()
+                                .flex_col()
+                                .child(artwork)
+                                .child(
+                                    div()
+                                        .p_2()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_color(t.text_primary)
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .truncate()
+                                                .child(title),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(t.text_secondary)
+                                                .truncate()
+                                                .child(artist),
+                                        ),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        this.show_album(album_id.clone());
+                                        cx.notify();
+                                    });
+                                })
+                                .into_any_element()
+                        },
+                    )
+                    .min_item_width(px(MIN_CARD_SIZE))
+                    .max_item_width(px(MAX_CARD_SIZE))
+                    .item_extra_height(px(72.0))
+                    .gap(px(CARD_GAP))
+                    .py(px(GRID_PADDING_Y)),
+                ),
             )
             .into_any_element()
     }

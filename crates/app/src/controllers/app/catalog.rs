@@ -122,11 +122,17 @@ async fn album_list_view(
     sort: [AlbumSortAttribute; 2],
     requested_range: Range<usize>,
 ) -> AppResult<CatalogViewModel> {
+    let album_filter = track_filter(filter, search);
+    let total_count = library
+        .catalog
+        .count_album_groups(&album_filter)
+        .await
+        .map_err(catalog_error)?;
     let groups = library
         .catalog
         .album_groups(
             AlbumGroupQuery::new()
-                .tracks_matching(track_filter(filter, search))
+                .tracks_matching(album_filter)
                 .sort(album_sorts(sort))
                 .limit(range_limit(&requested_range))
                 .offset(range_offset(&requested_range)),
@@ -154,7 +160,7 @@ async fn album_list_view(
         .collect();
 
     Ok(CatalogViewModel::Albums(AlbumsViewModel {
-        total_count: rows.len(),
+        total_count,
         sort,
         rows,
         visible_range: requested_range,
@@ -165,6 +171,11 @@ async fn artist_list_view(
     library: &Library,
     requested_range: Range<usize>,
 ) -> AppResult<CatalogViewModel> {
+    let total_count = library
+        .catalog
+        .count_artists()
+        .await
+        .map_err(catalog_error)?;
     let artists = library
         .catalog
         .artists(ArtistQuery {
@@ -183,7 +194,7 @@ async fn artist_list_view(
         .collect();
 
     Ok(CatalogViewModel::Artists(ArtistsViewModel {
-        total_count: rows.len(),
+        total_count,
         rows,
         visible_range: requested_range,
     }))

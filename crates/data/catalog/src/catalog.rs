@@ -620,7 +620,27 @@ impl Catalog {
     }
 
     pub async fn count_tracks(&self, filter: TrackFilter) -> Result<usize, CatalogError> {
-        let query = query_sql::track_count_query(filter)?;
+        self.count(query_sql::track_count_query(filter)?).await
+    }
+
+    /// The number of album groups `album_groups` lists for this track
+    /// filter, without pagination.
+    pub async fn count_album_groups(&self, filter: &TrackFilter) -> Result<usize, CatalogError> {
+        self.count(query_sql::album_group_count_query(filter)?)
+            .await
+    }
+
+    /// The number of artists `artists` lists, without pagination.
+    pub async fn count_artists(&self) -> Result<usize, CatalogError> {
+        self.count(query_sql::SqlQuery {
+            sql: "SELECT COUNT(*) FROM artists".to_owned(),
+            params: Vec::new(),
+        })
+        .await
+    }
+
+    /// Runs a `SELECT COUNT(...)` query.
+    async fn count(&self, query: query_sql::SqlQuery) -> Result<usize, CatalogError> {
         let mut rows = self
             .inner
             .connection
