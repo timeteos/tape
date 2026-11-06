@@ -102,9 +102,19 @@ impl Default for CatalogViewModel {
     }
 }
 
+/// Totals over all the tracks of a listing, not only its loaded rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ListingTotals {
+    /// Of the tracks whose length is known.
+    pub duration_seconds: u64,
+    /// The audio files on this device.
+    pub downloaded_bytes: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TracksViewModel {
     pub total_count: usize,
+    pub totals: ListingTotals,
     pub sort: TrackSortSpec,
     pub rows: Vec<TrackRowViewModel>,
     pub visible_range: Range<usize>,
@@ -124,6 +134,7 @@ pub struct TrackRowViewModel {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AlbumsViewModel {
     pub total_count: usize,
+    pub totals: ListingTotals,
     pub sort: [AlbumSortAttribute; 2],
     pub rows: Vec<AlbumRowViewModel>,
     pub visible_range: Range<usize>,
@@ -141,6 +152,7 @@ pub struct AlbumViewModel {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ArtistsViewModel {
     pub total_count: usize,
+    pub totals: ListingTotals,
     pub rows: Vec<ArtistRowViewModel>,
     pub visible_range: Range<usize>,
 }

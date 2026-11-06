@@ -14,5 +14,6 @@ mod util;
 pub use catalog::{Catalog, CatalogOperationEvent};
 pub use error::CatalogError;
 pub use types::{
-    CatalogConfig, CatalogTrackRow, Device, FileRole, LibraryInfo, NeededFile, Tag, TagUsage, Track,
+    CatalogConfig, CatalogTrackRow, Device, FileRole, LibraryInfo, NeededFile, Tag, TagUsage,
+    Track, TrackFile,
 };

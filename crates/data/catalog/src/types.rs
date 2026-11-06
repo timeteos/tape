@@ -74,6 +74,14 @@ pub struct CatalogTrackRow {
     pub duration_seconds: Option<u32>,
 }
 
+/// A track's audio file and length, for totals over a listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackFile {
+    pub blob_id: Option<BlobId>,
+    pub size_bytes: u64,
+    pub duration_seconds: Option<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tag {
     pub id: TagId,

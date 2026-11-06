@@ -8,6 +8,7 @@ use tape_app::{
 use tape_core::TagId;
 
 use crate::components::content::{group_label, same_group};
+use crate::helpers::{format_bytes, format_total_duration};
 use crate::icons::Icon;
 use crate::root::TapeRoot;
 use crate::theme::theme;
@@ -263,16 +264,22 @@ impl TapeRoot {
             .into_any_element()
     }
 
-    /// The size of the listing shown in the content area ("49 albums"), at
-    /// the bottom of the sidebar.
+    /// The size of the listing shown in the content area, at the bottom of
+    /// the sidebar: "49 albums · 3 h 12 min", and on the right what of it
+    /// is downloaded on this device.
     fn render_sidebar_summary(&self) -> Option<gpui::AnyElement> {
-        let (count, one, many) = match &self.catalog_view {
-            CatalogViewModel::Tracks(data) => (data.total_count, "track", "tracks"),
-            CatalogViewModel::Albums(data) => (data.total_count, "album", "albums"),
-            CatalogViewModel::Artists(data) => (data.total_count, "artist", "artists"),
+        let (count, totals, one, many) = match &self.catalog_view {
+            CatalogViewModel::Tracks(data) => (data.total_count, data.totals, "track", "tracks"),
+            CatalogViewModel::Albums(data) => (data.total_count, data.totals, "album", "albums"),
+            CatalogViewModel::Artists(data) => (data.total_count, data.totals, "artist", "artists"),
             CatalogViewModel::Album(_) | CatalogViewModel::Artist(_) => return None,
         };
         let t = theme();
+        let mut summary = format!("{count} {}", if count == 1 { one } else { many });
+        if totals.duration_seconds > 0 {
+            summary.push_str(" · ");
+            summary.push_str(&format_total_duration(totals.duration_seconds));
+        }
         Some(
             div()
                 .w_full()
@@ -282,11 +289,22 @@ impl TapeRoot {
                 .px(px(10.))
                 .flex()
                 .items_center()
+                .justify_between()
+                .gap_2()
                 .border_t_1()
                 .border_color(t.border)
                 .text_size(px(12.))
                 .text_color(t.text_muted)
-                .child(format!("{count} {}", if count == 1 { one } else { many }))
+                .child(div().min_w_0().truncate().child(summary))
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(Self::icon_image_colored(Icon::Import, 12., t.icon_muted))
+                        .child(format_bytes(totals.downloaded_bytes)),
+                )
                 .into_any_element(),
         )
     }

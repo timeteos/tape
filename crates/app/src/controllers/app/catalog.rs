@@ -14,16 +14,43 @@ use crate::modes::catalog_state::CatalogState;
 use crate::{
     AlbumRowViewModel, AlbumSortAttribute, AlbumViewModel, AlbumsViewModel, AppError, AppResult,
     ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogFilter, CatalogGroupSort,
-    CatalogQuery, CatalogViewModel, SortOrder, TrackRowViewModel, TrackSortAttribute,
-    TrackSortSpec, TracksViewModel,
+    CatalogQuery, CatalogViewModel, ListingTotals, SortOrder, TrackRowViewModel,
+    TrackSortAttribute, TrackSortSpec, TracksViewModel,
 };
 
 const TRACK_ARTWORK_EDGE_PX: u32 = 64;
 const ALBUM_ARTWORK_EDGE_PX: u32 = 256;
 
 pub(crate) async fn set_query(state: &AppState, query: CatalogQuery) -> Result<(), AppError> {
+    let before = state.catalog_state();
     state.update_catalog_state(|catalog| catalog.apply_query(query));
-    reload(state).await
+    let after = state.catalog_state();
+    // Paging or sorting the same listing does not change its totals: reuse
+    // them rather than reading every track again on each scroll.
+    let known_totals = same_listing(&before, &after)
+        .then(|| listing_totals_of(&state.current_catalog()))
+        .flatten();
+    let view = catalog_view_with(&state.library, &after, known_totals).await?;
+    state.publish_catalog_for(&after, view);
+    Ok(())
+}
+
+/// The same tracks, whatever their order and the loaded page.
+fn same_listing(before: &CatalogState, after: &CatalogState) -> bool {
+    before.scope == after.scope
+        && before.selected_tags == after.selected_tags
+        && before.search == after.search
+        && std::mem::discriminant(&before.group_and_sort_by)
+            == std::mem::discriminant(&after.group_and_sort_by)
+}
+
+fn listing_totals_of(view: &CatalogViewModel) -> Option<ListingTotals> {
+    match view {
+        CatalogViewModel::Tracks(data) => Some(data.totals),
+        CatalogViewModel::Albums(data) => Some(data.totals),
+        CatalogViewModel::Artists(data) => Some(data.totals),
+        CatalogViewModel::Album(_) | CatalogViewModel::Artist(_) => None,
+    }
 }
 
 /// Recompute the catalog view from the stored catalog state and publish it.
@@ -47,6 +74,15 @@ pub(crate) async fn catalog_view(
     library: &Library,
     catalog_state: &CatalogState,
 ) -> AppResult<CatalogViewModel> {
+    catalog_view_with(library, catalog_state, None).await
+}
+
+/// `known_totals`: the listing's totals, when they are known to be current.
+async fn catalog_view_with(
+    library: &Library,
+    catalog_state: &CatalogState,
+    known_totals: Option<ListingTotals>,
+) -> AppResult<CatalogViewModel> {
     let query = catalog_state.query();
     let search = catalog_state.search.as_str();
     eprintln!(
@@ -61,12 +97,30 @@ pub(crate) async fn catalog_view(
         }
         CatalogFilter::Tags(_) => match query.group_and_sort_by {
             CatalogGroupSort::Track(sort) => {
-                track_list_view(library, &query.filter, search, sort, query.requested_range).await?
+                track_list_view(
+                    library,
+                    &query.filter,
+                    search,
+                    sort,
+                    query.requested_range,
+                    known_totals,
+                )
+                .await?
             }
             CatalogGroupSort::Album(sort) => {
-                album_list_view(library, &query.filter, search, sort, query.requested_range).await?
+                album_list_view(
+                    library,
+                    &query.filter,
+                    search,
+                    sort,
+                    query.requested_range,
+                    known_totals,
+                )
+                .await?
             }
-            CatalogGroupSort::Artist => artist_list_view(library, query.requested_range).await?,
+            CatalogGroupSort::Artist => {
+                artist_list_view(library, query.requested_range, known_totals).await?
+            }
         },
     };
 
@@ -83,6 +137,7 @@ async fn track_list_view(
     search: &str,
     sort: TrackSortSpec,
     requested_range: Range<usize>,
+    known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
     let track_filter = track_filter(filter, search);
     let total_count = library
@@ -90,6 +145,10 @@ async fn track_list_view(
         .count_tracks(track_filter.clone())
         .await
         .map_err(catalog_error)?;
+    let totals = match known_totals {
+        Some(totals) => totals,
+        None => listing_totals(library, &track_filter, TotalsOf::Tracks).await?,
+    };
     let rows = library
         .catalog
         .track_view_rows(
@@ -109,6 +168,7 @@ async fn track_list_view(
 
     Ok(CatalogViewModel::Tracks(TracksViewModel {
         total_count,
+        totals,
         sort,
         rows,
         visible_range: requested_range,
@@ -121,6 +181,7 @@ async fn album_list_view(
     search: &str,
     sort: [AlbumSortAttribute; 2],
     requested_range: Range<usize>,
+    known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
     let album_filter = track_filter(filter, search);
     let total_count = library
@@ -128,6 +189,10 @@ async fn album_list_view(
         .count_album_groups(&album_filter)
         .await
         .map_err(catalog_error)?;
+    let totals = match known_totals {
+        Some(totals) => totals,
+        None => listing_totals(library, &album_filter, TotalsOf::AlbumTracks).await?,
+    };
     let groups = library
         .catalog
         .album_groups(
@@ -161,6 +226,7 @@ async fn album_list_view(
 
     Ok(CatalogViewModel::Albums(AlbumsViewModel {
         total_count,
+        totals,
         sort,
         rows,
         visible_range: requested_range,
@@ -170,12 +236,18 @@ async fn album_list_view(
 async fn artist_list_view(
     library: &Library,
     requested_range: Range<usize>,
+    known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
     let total_count = library
         .catalog
         .count_artists()
         .await
         .map_err(catalog_error)?;
+    // Every track has an artist: the artists listing covers every track.
+    let totals = match known_totals {
+        Some(totals) => totals,
+        None => listing_totals(library, &TrackFilter::All, TotalsOf::Tracks).await?,
+    };
     let artists = library
         .catalog
         .artists(ArtistQuery {
@@ -195,6 +267,7 @@ async fn artist_list_view(
 
     Ok(CatalogViewModel::Artists(ArtistsViewModel {
         total_count,
+        totals,
         rows,
         visible_range: requested_range,
     }))
@@ -395,6 +468,42 @@ fn album_sorts(sort: [AlbumSortAttribute; 2]) -> Vec<AlbumSort> {
 }
 
 /// What this device has of the rows' audio and covers.
+/// Which tracks a listing's totals cover.
+enum TotalsOf {
+    Tracks,
+    /// Those in an album: the albums listing leaves the others out.
+    AlbumTracks,
+}
+
+/// The length of the tracks matching `filter`, and the size of those whose
+/// audio file is on this device (`TrackAvailability::Local`).
+async fn listing_totals(
+    library: &Library,
+    filter: &TrackFilter,
+    of: TotalsOf,
+) -> AppResult<ListingTotals> {
+    let files = match of {
+        TotalsOf::Tracks => library.catalog.track_files(filter).await,
+        TotalsOf::AlbumTracks => library.catalog.album_track_files(filter).await,
+    }
+    .map_err(catalog_error)?;
+    let local = library
+        .local_files(files.iter().filter_map(|file| file.blob_id.as_ref()))
+        .await?;
+    Ok(ListingTotals {
+        duration_seconds: files
+            .iter()
+            .filter_map(|file| file.duration_seconds)
+            .map(u64::from)
+            .sum(),
+        downloaded_bytes: files
+            .iter()
+            .filter(|file| local.path(file.blob_id.as_ref()).is_some())
+            .map(|file| file.size_bytes)
+            .sum(),
+    })
+}
+
 async fn local_files(library: &Library, rows: &[CatalogTrackRow]) -> AppResult<LocalFiles> {
     library
         .local_files(

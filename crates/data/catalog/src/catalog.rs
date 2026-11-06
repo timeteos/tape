@@ -12,7 +12,9 @@ use tape_core::{
 };
 use tokio::sync::{Mutex, broadcast};
 
-use crate::types::{CatalogConfig, CatalogTrackRow, Device, LibraryInfo, Tag, TagUsage, Track};
+use crate::types::{
+    CatalogConfig, CatalogTrackRow, Device, LibraryInfo, Tag, TagUsage, Track, TrackFile,
+};
 use crate::util::{append_limit_offset, create_parent_dir, i64_to_u32, now_ms, option_id};
 use crate::{CatalogError, log, projection, query_sql, schema};
 
@@ -628,6 +630,46 @@ impl Catalog {
     pub async fn count_album_groups(&self, filter: &TrackFilter) -> Result<usize, CatalogError> {
         self.count(query_sql::album_group_count_query(filter)?)
             .await
+    }
+
+    /// The audio file and length of every track matching `filter`, for
+    /// totals over a listing.
+    pub async fn track_files(&self, filter: &TrackFilter) -> Result<Vec<TrackFile>, CatalogError> {
+        self.query_track_files(query_sql::track_files_query(filter, false)?)
+            .await
+    }
+
+    /// The same, for the tracks of the album groups `album_groups` lists
+    /// with this filter: tracks without an album are left out.
+    pub async fn album_track_files(
+        &self,
+        filter: &TrackFilter,
+    ) -> Result<Vec<TrackFile>, CatalogError> {
+        self.query_track_files(query_sql::track_files_query(filter, true)?)
+            .await
+    }
+
+    async fn query_track_files(
+        &self,
+        query: query_sql::SqlQuery,
+    ) -> Result<Vec<TrackFile>, CatalogError> {
+        let mut rows = self
+            .inner
+            .connection
+            .query(&query.sql, params_from_iter(query.params))
+            .await?;
+        let mut files = Vec::new();
+        while let Some(row) = rows.next().await? {
+            files.push(TrackFile {
+                blob_id: option_id(row.get::<Option<String>>(0)?),
+                size_bytes: row.get::<i64>(1)?.max(0) as u64,
+                duration_seconds: row
+                    .get::<Option<i64>>(2)?
+                    .map(|value| i64_to_u32(value, "duration"))
+                    .transpose()?,
+            });
+        }
+        Ok(files)
     }
 
     /// The number of artists `artists` lists, without pagination.
