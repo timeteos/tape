@@ -58,7 +58,7 @@ impl AppState {
         network: Arc<AppNetwork>,
     ) -> Self {
         let library_info = LibraryInfoViewModel {
-            device_name: network.device_name.clone(),
+            device_name: network.device_name.current(),
             device_id: crate::tape::device_text(active_library.device_id()),
             library_name: active_library.info.name.clone(),
             database_path: active_library.info.db_path.clone(),
@@ -175,6 +175,9 @@ impl AppState {
 
     pub(crate) fn publish_devices(&self, devices: Vec<DeviceViewModel>) {
         self.library_info.update(|info| {
+            if let Some(own) = devices.iter().find(|device| device.id == info.device_id) {
+                info.device_name = own.name.clone();
+            }
             // Keep what is known of syncing with each.
             // By peer: a device paired twice concurrently has two rows,
             // one status.

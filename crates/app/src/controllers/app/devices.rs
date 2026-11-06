@@ -7,6 +7,33 @@ use crate::modes::app::AppState;
 use crate::sync::refresh_members;
 use crate::{AppError, AppResult};
 
+/// Only this device publishes its system name; repeat reads do not append
+/// redundant operations. RenameDevice already travels with normal replication.
+pub(crate) async fn refresh_name(state: &AppState) -> AppResult<()> {
+    let name = state.network.device_name.current();
+    state.network.config_store.device_name(&name).await?;
+    let device = state.library.device_id();
+    let devices = state
+        .library
+        .catalog
+        .devices()
+        .await
+        .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
+    if devices
+        .iter()
+        .any(|member| member.id == device && member.name != name)
+    {
+        state
+            .library
+            .catalog
+            .rename_device(device, name)
+            .await
+            .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
+    }
+    refresh_members(state, &state.library, &state.network).await;
+    Ok(())
+}
+
 /// Open an invitation and show its code. When a device joins with it, it
 /// becomes a member under a device id drawn now (`AddDevice`) and is
 /// accepted. A device that was a member before (removed, or reset) comes
@@ -26,7 +53,7 @@ pub(crate) async fn invite(state: &AppState) -> AppResult<()> {
         inviter: state.library.device_id(),
     };
     let mut invitation = lan
-        .invite(library, &network.device_name, address)
+        .invite(library, &network.device_name.current(), address)
         .map_err(|error| AppError::new(error.to_string()))?;
     state.publish_invitation(Some(invitation.code.to_display()), None);
 

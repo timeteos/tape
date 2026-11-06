@@ -5,6 +5,7 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
+tape-device-name.workspace = true
 blake3.workspace = true
 image.workspace = true
 libsql.workspace = true

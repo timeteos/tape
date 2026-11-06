@@ -24,6 +24,7 @@ impl TapeRoot {
         self.library_setup_modal = None;
         self.is_settings_modal_open = false;
         self.is_library_info_modal_open = true;
+        self.dispatch(AppCommand::RefreshDeviceName);
     }
 
     pub(crate) fn close_library_info_modal(&mut self) {

@@ -17,7 +17,7 @@ Pod::Spec.new do |s|
   unless system('bash', File.join(__dir__, 'build-rust.sh'))
     raise 'Tape Rust / UniFFI generation failed'
   end
-  s.source_files = 'TapeMobileBridgeModule.swift', 'build/generated/TapeMobile.swift', 'build/generated/TapeMobileFFI.h'
+  s.source_files = 'TapeMobileBridgeModule.swift', 'DeviceName.swift', 'build/generated/TapeMobile.swift', 'build/generated/TapeMobileFFI.h'
   s.preserve_paths = 'build/generated/*'
   s.vendored_frameworks = 'build/TapeRust.xcframework'
   s.pod_target_xcconfig = {

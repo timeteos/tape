@@ -78,9 +78,7 @@ class TapeMobileBridgeModule : Module() {
 
         val androidId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
         val deviceId = "android-${androidId ?: "unknown"}"
-        val deviceName = Settings.Global.getString(context.contentResolver, "device_name")
-            ?: android.os.Build.MODEL
-            ?: "Android"
+        val deviceName = TapeDeviceName.current(context)
         val dbPath = File(baseDir, "tape.db").absolutePath
 
         expo.modules.tapediscovery.TapeMulticastLock.acquire(context)

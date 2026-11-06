@@ -33,6 +33,8 @@ pub struct TapeAppConfig {
     /// that one is drawn at random and kept in the config store, and only
     /// compared against this to notice the data moved to another machine.
     pub machine_id: String,
+    /// Initial native name. An empty name uses the persisted fallback.
+    /// Live reads come from TapeAppServices::device_name.
     pub device_name: String,
     pub db_path: PathBuf,
     pub library_name: String,
@@ -48,6 +50,8 @@ pub struct TapeAppConfig {
 #[derive(Clone)]
 pub struct TapeAppServices {
     pub library_storage: Arc<dyn LibraryStorageService>,
+    /// Reads the current system name; mobile may provide a native reader.
+    pub device_name: Arc<dyn crate::DeviceNameProvider>,
     /// Makes the platform's player (ADR 0007). The default is the simulated
     /// one, which plays nothing.
     pub player: Arc<dyn PlayerFactory>,
@@ -60,6 +64,7 @@ impl Default for TapeAppServices {
     fn default() -> Self {
         Self {
             library_storage: Arc::new(UnavailableLibraryStorageService),
+            device_name: Arc::new(tape_device_name::SystemDeviceName),
             player: Arc::new(crate::player::SimPlayerFactory),
             importer: None,
         }
@@ -77,17 +82,7 @@ impl TapeAppConfig {
 impl TapeAppConfig {
     pub fn new(machine_id: impl Into<String>, db_path: impl Into<PathBuf>) -> Self {
         let db_path = db_path.into();
-        // Prefer the host name, but keep generated device names stable for this config instance.
-        let device_name = std::env::var("HOSTNAME")
-            .or_else(|_| std::env::var("COMPUTERNAME"))
-            .ok()
-            .or_else(|| {
-                std::fs::read_to_string("/etc/hostname")
-                    .ok()
-                    .map(|name| name.trim().to_owned())
-            })
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| format!("tape-{}", &uuid::Uuid::new_v4().to_string()[..8]));
+        let device_name = tape_device_name::system_device_name().unwrap_or_default();
         // By default, library files live beside the app database.
         let files_path = db_path
             .parent()
@@ -246,7 +241,10 @@ impl TapeApp {
             .map_err(|error| AppError::new(format!("failed to read the device key: {error}")))?;
         let network = Arc::new(runtime.block_on(AppNetwork::start(
             identity,
-            config.device_name.clone(),
+            crate::device_name::DeviceName::new(
+                config.device_name.clone(),
+                services.device_name.clone(),
+            ),
             config_store.clone(),
             config.network_port,
             config.discovery.clone(),
@@ -394,8 +392,12 @@ impl TapeApp {
             initial_tags,
             self.inner.network.clone(),
         );
-        // The member list is part of the first view.
-        refresh_members(&state, &state.library, &self.inner.network).await;
+        // Reconcile this membership before publishing the first view.
+        if let Err(error) = crate::controllers::app::devices::refresh_name(&state).await {
+            eprintln!("[tape-app] cannot refresh device name: {}", error.message);
+            state.publish_last_error(error.message);
+            refresh_members(&state, &state.library, &self.inner.network).await;
+        }
         let session = self
             .set_state(TapeState::App(state.clone()))
             .ok_or_else(|| AppError::new("application is quitting"))?;
@@ -439,7 +441,7 @@ impl TapeApp {
     pub fn enter_setup(&self) {
         eprintln!("[tape-app] entering setup mode");
         let _ = self.set_state(TapeState::Setup(SetupState::new(
-            self.inner.config.device_name.clone(),
+            self.inner.network.device_name.current(),
             self.inner.network.identity.peer_id().0,
         )));
     }

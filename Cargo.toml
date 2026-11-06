@@ -4,6 +4,7 @@ members = [
     "tools/uniffi-bindgen",
     "apps/desktop",
     "crates/app",
+    "crates/platform/*",
     "crates/core",
     "apps/mobile/native",
     "crates/data/*",
@@ -21,6 +22,7 @@ version = "0.1.0"
 # Workspace crates. Paths live only here so crates can move without touching
 # every manifest (see docs/decisions/0002-crate-layout.md).
 tape-app = { path = "crates/app" }
+tape-device-name = { path = "crates/platform/device-name" }
 tape-catalog = { path = "crates/data/catalog" }
 tape-catalog-model = { path = "crates/data/catalog-model" }
 tape-core = { path = "crates/core" }

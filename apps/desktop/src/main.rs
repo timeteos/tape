@@ -59,6 +59,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             )),
             player: Arc::new(DesktopPlayerFactory),
             importer: Some(Arc::new(importer::DesktopImporter)),
+            ..TapeAppServices::default()
         },
     )?;
     tape_ui::run(app)?;
