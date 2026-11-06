@@ -93,6 +93,26 @@ pub fn track_count_query(filter: TrackFilter) -> Result<SqlQuery, CatalogError> 
     })
 }
 
+/// The number of rows `album_groups_query` returns without pagination: the
+/// albums with at least one track matching `filter`.
+pub fn album_group_count_query(filter: &TrackFilter) -> Result<SqlQuery, CatalogError> {
+    let mut builder = SqlBuilder::default();
+    let where_sql = builder.track_filter(filter, "tracks")?;
+    let mut sql = String::from(
+        "SELECT COUNT(DISTINCT albums.id) FROM albums JOIN tracks ON tracks.album_id = albums.id",
+    );
+
+    if let Some(where_sql) = where_sql {
+        sql.push_str(" WHERE ");
+        sql.push_str(&where_sql);
+    }
+
+    Ok(SqlQuery {
+        sql,
+        params: builder.params,
+    })
+}
+
 pub fn album_groups_query(
     filter: &TrackFilter,
     sort: &[AlbumSort],

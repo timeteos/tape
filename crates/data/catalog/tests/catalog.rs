@@ -73,6 +73,17 @@ async fn tracks_and_tags_are_written_and_read_back() {
         .map(|album| (album.title.as_str(), album.track_count))
         .collect();
     assert_eq!(counts, vec![("Discovery", 2), ("Homework", 1)]);
+    assert_eq!(
+        catalog.count_album_groups(&TrackFilter::All).await.unwrap(),
+        2
+    );
+    assert_eq!(
+        catalog
+            .count_album_groups(&TrackFilter::has_tag(tag.clone()))
+            .await
+            .unwrap(),
+        1
+    );
 
     let usage = catalog.tag_usage(TagQuery::new()).await.unwrap();
     assert_eq!(usage[0].track_count, 2);
