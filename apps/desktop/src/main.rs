@@ -23,10 +23,8 @@ struct Args {
     #[arg(long, hide = true)]
     machine_id: Option<String>,
 
-    /// Port to sync with other devices on; 0 for any free port, which lets
-    /// two copies run on one machine (they can then sync only with each
-    /// other's known address).
-    #[arg(long, default_value_t = tape_network::lan::DEFAULT_PORT)]
+    /// Port to sync with other devices on; the default asks the OS for a free port.
+    #[arg(long, default_value_t = 0)]
     port: u16,
 
     /// Do not sync with other devices.

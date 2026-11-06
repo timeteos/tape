@@ -53,7 +53,7 @@ pub fn native_open(
             let mut config = TapeAppConfig::new(machine_id, db_path);
             config.device_name = device_name;
             config.files_path = files_path;
-            config.network_port = Some(tape_network::lan::DEFAULT_PORT);
+            config.network_port = Some(0);
             // Needs a Wi-Fi multicast lock held by the Kotlin side to receive
             // announcements on most phones (ADR 0004).
             config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());

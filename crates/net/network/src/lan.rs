@@ -38,10 +38,6 @@ use crate::identity::{Identity, key_of_certificate, peer_id_of};
 use crate::tls::{self, ALPN_PAIR, ALPN_SYNC};
 use crate::{Incoming, Network, NetworkError, PeerId, Protocol};
 
-/// The port every device listens on. Fixed, so that the pairing code does
-/// not need to carry it.
-pub const DEFAULT_PORT: u16 = 47_474;
-
 /// Largest request or response body accepted.
 const MAX_BODY: usize = 32 << 20;
 
@@ -130,7 +126,7 @@ impl Peers for MemoryPeers {
 
 #[derive(Debug, Clone)]
 pub struct LanConfig {
-    /// `0` picks any free port (tests).
+    /// `0` asks the OS to allocate a free port (the default).
     pub port: u16,
     pub connect_timeout: Duration,
     pub request_timeout: Duration,
@@ -139,7 +135,7 @@ pub struct LanConfig {
 impl Default for LanConfig {
     fn default() -> Self {
         Self {
-            port: DEFAULT_PORT,
+            port: 0,
             connect_timeout: Duration::from_secs(3),
             request_timeout: Duration::from_secs(60),
         }

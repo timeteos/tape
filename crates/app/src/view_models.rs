@@ -266,7 +266,7 @@ pub struct LibraryInfoViewModel {
     pub files_path: PathBuf,
     /// The members of the library, by name.
     pub devices: Vec<DeviceViewModel>,
-    /// The pairing code to show while an invitation is open (`XXXX-XXXX`).
+    /// The pairing code to show while an invitation is open (`XXXX-XXXX-XXXX`).
     pub invitation_code: Option<String>,
     /// The latest news about devices ("Phone joined the library").
     pub devices_message: Option<String>,

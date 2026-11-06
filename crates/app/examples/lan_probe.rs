@@ -11,7 +11,7 @@
 //! serves for a while. On the second machine:
 //!
 //! ```text
-//! cargo run -p tape-app --example lan_probe -- join /tmp/probe-join XXXX-XXXX
+//! cargo run -p tape-app --example lan_probe -- join /tmp/probe-join XXXX-XXXX-XXXX
 //! ```
 //!
 //! It joins with the code, waits for the library, downloads every file and
@@ -73,7 +73,7 @@ fn main() {
 }
 
 fn host(dir: &Path, music: &Path) -> Result<(), String> {
-    let app = open(dir, "Probe host", tape_network::lan::DEFAULT_PORT)?;
+    let app = open(dir, "Probe host", 0)?;
     let StateView::Setup(setup) = app.view_state() else {
         return Err(format!(
             "{} already holds a library; use a fresh folder",
@@ -127,11 +127,11 @@ fn host(dir: &Path, music: &Path) -> Result<(), String> {
 }
 
 fn join(dir: &Path, code: &str) -> Result<(), String> {
-    // Another port only to run both ends on one machine.
+    // Ask the OS for a free port; PROBE_PORT can override it for diagnostics.
     let port = std::env::var("PROBE_PORT")
         .ok()
         .and_then(|port| port.parse().ok())
-        .unwrap_or(tape_network::lan::DEFAULT_PORT);
+        .unwrap_or(0);
     let app = open(dir, "Probe join", port)?;
     let StateView::Setup(setup) = app.view_state() else {
         return Err(format!(

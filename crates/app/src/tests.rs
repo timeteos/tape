@@ -520,6 +520,7 @@ fn invite_and_join(
         .unwrap()
         .local_addr()
         .port();
+    assert_eq!(code.port(), port);
     let (_, TapeState::Setup(phone_setup)) = phone.current_session_state() else {
         panic!("a fresh app starts in setup mode");
     };

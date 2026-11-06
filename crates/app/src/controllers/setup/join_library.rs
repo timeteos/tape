@@ -2,7 +2,6 @@
 
 use std::net::SocketAddr;
 
-use tape_network::lan::DEFAULT_PORT;
 use tape_network::pairing_code::PairingCode;
 
 use crate::modes::setup::SetupState;
@@ -10,7 +9,7 @@ use crate::{AppError, CreateLibraryInput, Library, StatusViewModel, TapeApp};
 
 pub(crate) async fn handle(app: &TapeApp, state: &SetupState, code: &str) -> Result<(), AppError> {
     let code = PairingCode::parse(code).map_err(|error| AppError::new(error.to_string()))?;
-    let address = SocketAddr::from((code.address(), DEFAULT_PORT));
+    let address = SocketAddr::from((code.address(), code.port()));
     join_at(app, state, &code, address).await
 }
 

@@ -37,8 +37,8 @@ pub struct TapeAppConfig {
     pub db_path: PathBuf,
     pub library_name: String,
     pub files_path: PathBuf,
-    /// Port to sync with other devices on (`tape_network::lan::DEFAULT_PORT`
-    /// in the apps, `0` for any free port); `None` disables syncing.
+    /// Port to sync with other devices on (`0` asks the OS for a free port);
+    /// `None` disables syncing.
     pub network_port: Option<u16>,
     /// Find members on the local network when their address changed
     /// (ADR 0004); `None` disables it. The apps use the default.

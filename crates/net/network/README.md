@@ -14,8 +14,8 @@ transfer), and the real network: identity, pairing, discovery. See [ADR 0002](..
 - `Protocol`: a versioned protocol identifier (`tape.replication/1`) that lets
   several protocols share a connection.
 - `pairing_code`: the code a user types to pair a device (ADR 0004): a
-  private IPv4 address and a one-time token in 8 to 12 Crockford Base32
-  characters (`K7Q2-9XMD`). Pure functions; `Debug` hides the token.
+  private IPv4 address, listening port and a one-time token in 12 Crockford Base32
+  characters (`K7Q2-9XMD-3A5B`). Pure functions; `Debug` hides the token.
 - `sim`: an in-memory network for tests:
   - links can be cut and healed;
   - requests can be lost, responses lost, and requests duplicated, with
@@ -34,8 +34,9 @@ With the `lan` feature, the real network ([ADR 0004](../../../docs/decisions/000
 - `lan::LanNetwork`: implements `Network` over TLS 1.3 and TCP, with HTTP/2
   inside (`POST /p/<protocol>`). Both sides present their certificate;
   a sync connection is only accepted from, and only made to, a trusted key
-  (`Peers`, implemented by the app; `MemoryPeers` for tests). Listens on
-  `DEFAULT_PORT` (47474).
+  (`Peers`, implemented by the app; `MemoryPeers` for tests). Requests a free
+  port from the OS by default (`port: 0`); invitations and discovery carry the
+  actual listening port.
 - `pairing`: `invite` shows a code, `join` uses it. SPAKE2 on the code,
   bound to the TLS session, then the keys and the library are exchanged.
   3 attempts, 5 minutes, single use.

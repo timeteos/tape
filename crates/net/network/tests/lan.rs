@@ -24,9 +24,9 @@ impl Device {
     async fn start() -> Self {
         let peers = Arc::new(MemoryPeers::new());
         let config = LanConfig {
-            port: 0,
             connect_timeout: Duration::from_secs(2),
             request_timeout: Duration::from_secs(5),
+            ..LanConfig::default()
         };
         let network = LanNetwork::start(Identity::generate().unwrap(), peers.clone(), config)
             .await
@@ -238,6 +238,44 @@ async fn pairing_with_the_right_code_exchanges_keys_and_the_library() {
     );
 }
 
+/// Exercise the public join path, including the encoded port, on a real
+/// local interface. The other tests use localhost so they also run offline.
+#[tokio::test]
+async fn os_assigned_ports_allow_two_devices_to_pair_using_only_the_code() {
+    let Some(address) = tape_network::pairing::private_addresses()
+        .into_iter()
+        .next()
+    else {
+        eprintln!("no private LAN interface available; skipping LAN-only pairing check");
+        return;
+    };
+    let laptop = Device::start().await;
+    let phone = Device::start().await;
+    let port = laptop.network.local_addr().port();
+    assert_ne!(port, 0);
+    assert_ne!(port, phone.network.local_addr().port());
+    let mut invitation = laptop.network.invite(library(), "Laptop", address).unwrap();
+    assert_eq!(invitation.code.port(), port);
+    let code = invitation.code.to_display();
+    assert_eq!(
+        code.split('-').map(str::len).collect::<Vec<_>>(),
+        vec![4, 4, 4]
+    );
+    let inviter = tokio::spawn(async move {
+        invitation
+            .requests
+            .recv()
+            .await
+            .unwrap()
+            .accept(DeviceId(8));
+    });
+    let joined = phone.network.join(&code, "Phone").await.unwrap();
+    inviter.await.unwrap();
+    assert_eq!(joined.address, SocketAddr::from((address, port)));
+    assert_eq!(joined.library, library());
+    assert_eq!(joined.inviter, laptop.network.identity().key());
+}
+
 #[tokio::test]
 async fn a_wrong_code_is_refused_and_three_close_the_invitation() {
     let laptop = Device::start().await;
@@ -247,7 +285,13 @@ async fn a_wrong_code_is_refused_and_three_close_the_invitation() {
         .invite(library(), "Laptop", Ipv4Addr::new(10, 0, 0, 2))
         .unwrap();
     let right = code_for(&invitation);
-    let wrong = PairingCode::new(right.address(), right.token() ^ 1, right.length()).unwrap();
+    let wrong = PairingCode::new(
+        right.address(),
+        right.port(),
+        right.token() ^ 1,
+        right.length(),
+    )
+    .unwrap();
 
     for _ in 0..MAX_ATTEMPTS {
         assert_eq!(
@@ -278,7 +322,13 @@ async fn a_wrong_code_then_the_right_one_pairs() {
         .invite(library(), "Laptop", Ipv4Addr::new(10, 0, 0, 2))
         .unwrap();
     let right = code_for(&invitation);
-    let wrong = PairingCode::new(right.address(), right.token() ^ 1, right.length()).unwrap();
+    let wrong = PairingCode::new(
+        right.address(),
+        right.port(),
+        right.token() ^ 1,
+        right.length(),
+    )
+    .unwrap();
     assert_eq!(
         phone
             .network
@@ -346,7 +396,7 @@ async fn joining_without_an_open_invitation_fails() {
 #[tokio::test]
 async fn joining_where_nobody_listens_says_so() {
     let phone = Device::start().await;
-    let code = PairingCode::new(Ipv4Addr::new(10, 0, 0, 2), 5, 8).unwrap();
+    let code = PairingCode::new(Ipv4Addr::new(10, 0, 0, 2), 49152, 5, 12).unwrap();
     // A port nobody listens on.
     let free = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let address = free.local_addr().unwrap();

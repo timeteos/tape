@@ -41,7 +41,7 @@ use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 
 use crate::identity::key_of_certificate;
-use crate::lan::{DEFAULT_PORT, Inner, LanNetwork, lock};
+use crate::lan::{Inner, LanNetwork, lock};
 use crate::pairing_code::{self, DEFAULT_LENGTH, PairingCode, PairingCodeError};
 use crate::tls::{self, ALPN_PAIR};
 
@@ -192,7 +192,7 @@ struct Turn {
 
 impl LanNetwork {
     /// Open an invitation to `library`, replacing any previous one. The
-    /// code carries `address`, which must be a private IPv4 address of this
+    /// code carries the listening port and `address`, a private IPv4 address of this
     /// device (see [`private_addresses`]).
     pub fn invite(
         &self,
@@ -202,7 +202,7 @@ impl LanNetwork {
     ) -> Result<Invitation, PairingError> {
         let bits = pairing_code::token_bits(DEFAULT_LENGTH)?;
         let token = rand::random::<u64>() & ((1 << bits) - 1);
-        let code = PairingCode::new(address, token, DEFAULT_LENGTH)?;
+        let code = PairingCode::new(address, self.local_addr().port(), token, DEFAULT_LENGTH)?;
         let (sender, requests) = mpsc::channel(1);
         let generation =
             self.inner()
@@ -227,15 +227,15 @@ impl LanNetwork {
     }
 
     /// Join a library with a code typed by the user. The inviter is
-    /// reached at the code's address on the default port.
+    /// reached at the address and port carried in the code.
     pub async fn join(&self, code: &str, device_name: &str) -> Result<Joined, PairingError> {
         let code = PairingCode::parse(code)?;
-        let address = SocketAddr::V4(SocketAddrV4::new(code.address(), DEFAULT_PORT));
+        let address = SocketAddr::V4(SocketAddrV4::new(code.address(), code.port()));
         self.join_at(&code, address, device_name).await
     }
 
     /// [`LanNetwork::join`] at a given address, ignoring the code's
-    /// (tests, and devices not on the default port).
+    /// (tests use localhost, which cannot be encoded).
     pub async fn join_at(
         &self,
         code: &PairingCode,

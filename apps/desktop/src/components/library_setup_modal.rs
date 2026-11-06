@@ -233,7 +233,7 @@ impl TapeRoot {
                 .rounded_sm()
                 .text_xl()
                 .child(if self.join_code.is_empty() {
-                    "XXXX-XXXX".to_owned()
+                    "XXXX-XXXX-XXXX".to_owned()
                 } else {
                     format!("{}|", self.join_code)
                 })

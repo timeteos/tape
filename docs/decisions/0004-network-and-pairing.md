@@ -49,7 +49,7 @@ Modules of `tape-network`:
 | `identity` | this device's key pair and certificate | no |
 | `lan` | `LanNetwork`: TLS over TCP, HTTP/2 (and HTTP/1.1 for ticket downloads, 0005), implements `Network`; the `Peers` trait (trusted keys and addresses, implemented by the app) | no |
 | `tls` | TLS configuration and certificate checks (private) | no |
-| `pairing_code` | encoding of the pairing code (IP + token), pure functions | no |
+| `pairing_code` | encoding of the pairing code (IP + port + token), pure functions | no |
 | `pairing` | the pairing ceremony over the transport; the local addresses to put in a code | no |
 | `discovery` | finding members again on the local network: mDNS announcements only members recognize | permissions (see below) |
 
@@ -145,12 +145,12 @@ trust is checked on every request, so a removed device is refused at once,
 even on an open connection. The replication server checks the library of
 each request (already in every message).
 
-**The pairing code.** The inviting device shows a code of 8 characters
-that carries both its local address and a one-time token, so the joining
+**The pairing code.** The inviting device shows a code of 12 characters
+that carries its local address, listening port and a one-time token, so the joining
 device needs no discovery and the user types a single thing:
 
 ```text
-[25 bits: private IPv4 address][15 bits: random token]  =  40 bits  =  8 characters
+[25 bits: private IPv4 address][16 bits: port][19 bits: random token] = 60 bits = 12 characters
 ```
 
 - **Address:** any private IPv4 address (RFC 1918), encoded as its offset
@@ -161,30 +161,32 @@ device needs no discovery and the user types a single thing:
 - **Token:** the remaining bits, from a cryptographically secure generator.
 - **Text:** Crockford Base32 (5 bits per character, no `I L O U`,
   case-insensitive; `O` is read as `0`, `I` and `L` as `1`), fixed length,
-  shown as `XXXX-XXXX`. Separators are ignored when typed.
-- **Port:** fixed, the same one the device uses for everything else, so it
-  is not in the code.
-- **Length:** 8 characters by default; the encoding supports 8 to 12 (15
-  to 35 token bits) if 8 turns out too weak.
+  shown as `XXXX-XXXX-XXXX`. Separators are ignored when typed.
+- **Port:** the OS allocates a free TCP port when the app binds port `0`.
+  The full nonzero 16-bit port is carried in the code. Discovery also
+  advertises the actual port, so members can find each other after restart.
+- **Length:** exactly 12 characters, with 19 token bits. Old 8–12 character
+  codes without a port are incompatible; regenerate invitations and update
+  both apps together. Existing library memberships do not change.
 - **Several interfaces:** the inviter picks the private address of the
   interface that carries its default route, and lets the user choose when
   there are several (Wi-Fi and Ethernet, a VPN).
 
-**Why 15 bits of token are enough.** The token is never sent: both devices
+**Why 19 bits of token are enough.** The token is never sent: both devices
 use the code as the password of SPAKE2 (a password-authenticated key
 exchange). Someone listening learns nothing they can test offline; someone
 impersonating a device gets one guess per attempt. The inviter accepts 3
 attempts per code (a typo should not force a new code), so an attacker
 present on the network during those minutes succeeds with probability
-3 / 32,768. Without SPAKE2, sending the token in clear, the code would
+3 / 524,288. Without SPAKE2, sending the token in clear, the code would
 protect nothing against an attacker on the same network.
 
 **The ceremony.**
 
 ```text
 laptop (member)                                 phone (joining)
-"Add a device" -> shows K7Q2-9XMD               "Join a library" -> types K7Q2-9XMD
-listens on the fixed port                       decodes 192.168.1.20 and the token
+"Add a device" -> shows XXXX-XXXX-XXXX          "Join a library" -> types XXXX-XXXX-XXXX
+listens on an OS-assigned port                  decodes the local IP, port and token
                           <------ TLS connection (certificates not checked yet)
                 SPAKE2 on the code, bound to the TLS session
                 (each side proves it knows the code and sees the same
@@ -389,8 +391,8 @@ permissions.
   member. Tests run two apps that pair and exchange edits, then restart
   both on new ports and find each other again through discovery.
 - Desktop: "Join a library" on the setup screen; devices, "Add a device"
-  and "Remove" in the library info. It listens on 47474 (`--port`,
-  `--offline`).
+  and "Remove" in the library info. It asks the OS for a free port by default; `--port` can override
+  this for diagnostics, and `--offline` disables networking.
 
 ## Consequences
 
