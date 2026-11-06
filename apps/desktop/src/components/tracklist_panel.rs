@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{Context, SharedString, div, px};
+use gpui::{Context, Div, SharedString, div, px};
 use tape_app::{AppCommand, PlaybackState, TrackRowViewModel};
 
 use crate::components::scrollbar::render_scrollbar;
@@ -20,6 +20,33 @@ const SEPARATOR_INSET: f32 = 58.;
 pub(crate) struct TracklistDrag {
     position: usize,
     title: SharedString,
+}
+
+/// What is carried while a queued row is dragged: its index in the queue.
+/// A distinct type from `TracklistDrag`, so queued and tape rows cannot be
+/// dropped on each other (the player cannot move a track between them).
+#[derive(Clone)]
+pub(crate) struct QueueDrag {
+    index: usize,
+    title: SharedString,
+}
+
+/// An item of the tracklist's single list.
+#[derive(Clone, Copy)]
+enum TracklistItem {
+    /// The tape row at this position.
+    Tape(usize),
+    /// The i-th queued track.
+    Queued(usize),
+    QueueHeader,
+    NextHeader,
+}
+
+/// What a row stands for.
+#[derive(Clone, Copy)]
+enum RowKind {
+    Tape(usize),
+    Queued(usize),
 }
 
 /// The small card that follows the pointer during a drag.
@@ -50,7 +77,6 @@ impl TapeRoot {
     pub(crate) fn render_tracklist_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
         let total = self.tracklist_view.total_count;
-        let row_count = self.tracklist_view.rows.len();
         let count_label = if total == 1 {
             "1 track".to_owned()
         } else {
@@ -94,7 +120,10 @@ impl TapeRoot {
                 }),
             ));
 
-        let body = if row_count == 0 {
+        let items = self.tracklist_items();
+        let item_count = items.len();
+
+        let body = if item_count == 0 {
             div()
                 .flex_1()
                 .p_3()
@@ -115,15 +144,38 @@ impl TapeRoot {
                 .overflow_hidden()
                 .child(uniform_list(
                     "tracklist-scroll",
-                    row_count,
+                    item_count,
                     px(ROW_HEIGHT),
                     self.tracklist_scroll_handle.clone(),
                     move |index, _window, cx| {
-                        entity.update(cx, |this, cx| {
-                            match this.tracklist_view.rows.get(index).cloned() {
-                                Some(row) => this.render_tracklist_row(index, &row, cx),
-                                None => div().into_any_element(),
+                        let Some(item) = items.get(index).copied() else {
+                            return div().into_any_element();
+                        };
+                        entity.update(cx, |this, cx| match item {
+                            TracklistItem::Tape(position) => {
+                                match this.tracklist_view.rows.get(position).cloned() {
+                                    Some(row) => this.render_tracklist_row(
+                                        index,
+                                        RowKind::Tape(position),
+                                        &row,
+                                        cx,
+                                    ),
+                                    None => div().into_any_element(),
+                                }
                             }
+                            TracklistItem::Queued(queued) => {
+                                match this.tracklist_view.added.get(queued).cloned() {
+                                    Some(row) => this.render_tracklist_row(
+                                        index,
+                                        RowKind::Queued(queued),
+                                        &row,
+                                        cx,
+                                    ),
+                                    None => div().into_any_element(),
+                                }
+                            }
+                            TracklistItem::QueueHeader => this.render_queue_header(cx),
+                            TracklistItem::NextHeader => Self::render_section_header("Next up"),
                         })
                     },
                 ))
@@ -151,17 +203,110 @@ impl TapeRoot {
             .into_any_element()
     }
 
+    /// The items of the list, in order: the tape, with the queue (under its
+    /// header) right after the current track, before the upcoming rows.
+    fn tracklist_items(&self) -> Vec<TracklistItem> {
+        let view = &self.tracklist_view;
+        let tape = view.rows.len();
+        let queued = view.added.len();
+        // Where the queue goes: after the current track, or first if
+        // nothing is playing.
+        let queue_at = view.head.map_or(0, |head| (head + 1).min(tape));
+        let mut items = Vec::with_capacity(tape + queued + 2);
+        for position in 0..=tape {
+            if position == queue_at && queued > 0 {
+                items.push(TracklistItem::QueueHeader);
+                items.extend((0..queued).map(TracklistItem::Queued));
+                if position < tape {
+                    items.push(TracklistItem::NextHeader);
+                }
+            }
+            if position < tape {
+                items.push(TracklistItem::Tape(position));
+            }
+        }
+        items
+    }
+
+    /// A 48px section header, its label at the bottom.
+    fn section_header_frame(
+        label: &'static str,
+        count: Option<usize>,
+        trailing: Option<gpui::AnyElement>,
+    ) -> Div {
+        let t = theme();
+        div()
+            .w_full()
+            .h(px(ROW_HEIGHT))
+            .flex_none()
+            .px(px(10.))
+            .pb(px(6.))
+            .flex()
+            .items_end()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(13.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.text_primary)
+                    .child(label)
+                    .children(count.map(|count| {
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(gpui::FontWeight::NORMAL)
+                            .text_color(t.text_muted)
+                            .child(count.to_string())
+                    })),
+            )
+            .children(trailing)
+    }
+
+    fn render_section_header(label: &'static str) -> gpui::AnyElement {
+        Self::section_header_frame(label, None, None).into_any_element()
+    }
+
+    fn render_queue_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let clear = Self::ghost_text_button(
+            "clear-queue",
+            "Clear",
+            cx.listener(|this, _, _, cx| {
+                this.dispatch(AppCommand::ClearQueue);
+                cx.notify();
+            }),
+        );
+        Self::section_header_frame("Queue", Some(self.tracklist_view.added_count), Some(clear))
+            .into_any_element()
+    }
+
+    /// `item` is the index in the list (for element ids); `kind` says what
+    /// the row is.
     fn render_tracklist_row(
         &self,
         index: usize,
+        kind: RowKind,
         entry: &TrackRowViewModel,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
         let head = self.tracklist_view.head;
-        let is_current = head == Some(index);
-        let is_history = head.is_some_and(|head| index < head);
-        let is_upcoming = head.is_some_and(|head| index > head);
+        let tape_position = match kind {
+            RowKind::Tape(position) => Some(position),
+            RowKind::Queued(_) => None,
+        };
+        let queued_index = match kind {
+            RowKind::Queued(queued) => Some(queued),
+            RowKind::Tape(_) => None,
+        };
+        let is_current = tape_position.is_some() && head == tape_position;
+        let is_history = tape_position
+            .zip(head)
+            .is_some_and(|(position, head)| position < head);
+        let is_upcoming = tape_position
+            .zip(head)
+            .is_some_and(|(position, head)| position > head);
         let paused = self
             .player_view
             .as_ref()
@@ -233,7 +378,7 @@ impl TapeRoot {
 
         div()
             .id(("tracklist-entry", index))
-            .group(group)
+            .group(group.clone())
             .relative()
             .w_full()
             .h(px(ROW_HEIGHT))
@@ -279,6 +424,22 @@ impl TapeRoot {
                     ),
             )
             .child(tag_button)
+            .when_some(queued_index, |this, queued| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .invisible()
+                        .group_hover(group.clone(), |style| style.visible())
+                        .child(Self::ghost_icon_button(
+                            ("tracklist-queue-remove", index),
+                            Icon::Close,
+                            cx.listener(move |this, _, _, cx| {
+                                this.dispatch(AppCommand::RemoveQueuedEntry(queued));
+                                cx.notify();
+                            }),
+                        )),
+                )
+            })
             .when(!is_current, |this| {
                 this.child(
                     div()
@@ -301,9 +462,30 @@ impl TapeRoot {
                         .bg(t.accent),
                 )
             })
+            .when_some(queued_index, |this, queued| {
+                let drag = QueueDrag {
+                    index: queued,
+                    title: title.clone(),
+                };
+                this.on_drag(drag, |drag, _offset, _window, cx| {
+                    let title = drag.title.clone();
+                    cx.new(|_| TracklistDragPreview { title })
+                })
+                .drag_over::<QueueDrag>(|style, _, _, _| {
+                    let t = theme();
+                    style.bg(t.ghost_selected).border_color(t.accent)
+                })
+                .on_drop(cx.listener(move |this, dragged: &QueueDrag, _, cx| {
+                    if dragged.index != queued {
+                        this.dispatch(AppCommand::SwapQueuedEntries(dragged.index, queued));
+                    }
+                    cx.notify();
+                }))
+            })
             .when(is_upcoming, |this| {
+                let position = tape_position.unwrap_or(0);
                 let drag = TracklistDrag {
-                    position: index,
+                    position,
                     title: title.clone(),
                 };
                 this.on_drag(drag, |drag, _offset, _window, cx| {
@@ -316,10 +498,10 @@ impl TapeRoot {
                 })
                 .on_drop(cx.listener(
                     move |this, dragged: &TracklistDrag, _, cx| {
-                        if dragged.position != index {
+                        if dragged.position != position {
                             this.dispatch(AppCommand::SwapTracklistEntries(
                                 dragged.position,
-                                index,
+                                position,
                             ));
                         }
                         cx.notify();
@@ -327,7 +509,14 @@ impl TapeRoot {
                 ))
             })
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.dispatch(AppCommand::ActivateTracklistEntry(index));
+                match kind {
+                    RowKind::Tape(position) => {
+                        this.dispatch(AppCommand::ActivateTracklistEntry(position));
+                    }
+                    RowKind::Queued(queued) => {
+                        this.dispatch(AppCommand::ActivateQueuedEntry(queued));
+                    }
+                }
                 cx.notify();
             }))
             .into_any_element()

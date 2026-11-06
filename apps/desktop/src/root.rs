@@ -88,6 +88,7 @@ pub(crate) struct TapeRoot {
     pub(crate) new_tag_modal: Option<NewTagContext>,
     pub(crate) new_tag_draft: String,
     pub(crate) track_tag_menu: Option<TrackTagMenuContext>,
+    pub(crate) track_context_menu: Option<TrackContextMenuContext>,
     pub(crate) create_library_name: String,
     /// The pairing code being typed in the "Join a library" modal.
     pub(crate) join_code: String,
@@ -130,6 +131,18 @@ pub(crate) struct TrackTagMenuContext {
     pub(crate) track_id: TrackId,
     pub(crate) track_title: String,
     pub(crate) tag_ids: Vec<TagId>,
+    pub(crate) position: gpui::Point<Pixels>,
+}
+
+/// The context menu of a track row (right-click).
+#[derive(Debug, Clone)]
+pub(crate) struct TrackContextMenuContext {
+    pub(crate) track_id: TrackId,
+    pub(crate) track_title: String,
+    pub(crate) tag_ids: Vec<TagId>,
+    /// Whether the track's file is on this device: play and queue are
+    /// offered only then.
+    pub(crate) playable: bool,
     pub(crate) position: gpui::Point<Pixels>,
 }
 
@@ -268,6 +281,7 @@ impl TapeRoot {
             new_tag_modal: None,
             new_tag_draft: String::new(),
             track_tag_menu: None,
+            track_context_menu: None,
             create_library_name: String::new(),
             join_code: String::new(),
             is_filter_panel_open: true,
@@ -505,6 +519,7 @@ impl TapeRoot {
         self.is_filter_panel_open = true;
         self.is_tracklist_panel_open = false;
         self.track_tag_menu = None;
+        self.track_context_menu = None;
     }
 
     pub(crate) fn dispatch(&mut self, command: AppCommand) {
@@ -870,6 +885,17 @@ impl TapeRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Escape closes the track menus.
+        if event.keystroke.key.as_str() == "escape"
+            && (self.track_context_menu.is_some() || self.track_tag_menu.is_some())
+        {
+            self.track_context_menu = None;
+            self.track_tag_menu = None;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
         // TODO(ui-maint): replace this manual text editing with a proper GPUI text input once
         // we need selection, IME, clipboard and richer search interactions.
         if self.is_settings_modal_open || self.is_library_info_modal_open {
@@ -1362,6 +1388,7 @@ impl Render for TapeRoot {
             )
             .child(self.render_search_modal())
             .child(self.render_track_tag_menu_overlay(cx))
+            .child(self.render_track_context_menu_overlay(cx))
             .child(self.render_library_setup_modal(cx))
             .child(self.render_settings_modal(cx))
             .child(self.render_library_info_modal(cx))

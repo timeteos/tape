@@ -4,6 +4,7 @@ mod artist_detail;
 mod artist_list;
 mod buttons;
 mod content;
+pub(crate) mod context_menu;
 mod empty_library;
 mod library_info_modal;
 mod library_setup_modal;

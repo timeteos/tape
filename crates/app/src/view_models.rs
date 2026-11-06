@@ -187,6 +187,12 @@ pub struct TracklistViewModel {
     /// The tape position of the current track, if there is one. Rows before
     /// it are history, rows after it are upcoming.
     pub head: Option<usize>,
+    /// The user's queue: tracks added with "play next" / "add to queue", in
+    /// the order they will play, before the upcoming tape. Capped like
+    /// `rows`.
+    pub added: Vec<TrackRowViewModel>,
+    /// How many tracks are queued in all (`added` may be capped).
+    pub added_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

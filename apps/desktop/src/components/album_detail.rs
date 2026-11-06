@@ -139,6 +139,10 @@ impl TapeRoot {
                                 .text_color(t.text_muted)
                                 .child(duration),
                         )
+                        .on_mouse_down(
+                            gpui::MouseButton::Right,
+                            Self::track_context_menu_opener(track, cx),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if playable {
                                 this.activate_track_from_view(track_id.clone());
