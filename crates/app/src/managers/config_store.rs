@@ -281,16 +281,16 @@ impl ConfigStore {
         Ok(identity)
     }
 
-    /// This device's name: the one stored, or `default` stored the first
-    /// time, so that it stays the same from one launch to the next.
-    pub(crate) async fn device_name(&self, default: &str) -> AppResult<String> {
-        if let Some(name) = self.meta("device_name").await?
-            && !name.trim().is_empty()
-        {
-            return Ok(name);
+    /// Prefer a fresh native name; persist only as a fallback when unavailable.
+    pub(crate) async fn device_name(&self, current: &str) -> AppResult<String> {
+        let saved = self.meta("device_name").await?;
+        let name = tape_device_name::nonempty(current.to_owned())
+            .or_else(|| saved.clone().and_then(tape_device_name::nonempty))
+            .unwrap_or_else(|| format!("tape-{}", &uuid::Uuid::new_v4().to_string()[..8]));
+        if saved.as_deref() != Some(name.as_str()) {
+            self.set_meta("device_name", &name).await?;
         }
-        self.set_meta("device_name", default).await?;
-        Ok(default.to_owned())
+        Ok(name)
     }
 
     /// Last known addresses of other devices, the most recent first.

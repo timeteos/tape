@@ -13,6 +13,93 @@ use crate::{
     StateView, StatusViewModel, TapeApp, TapeAppConfig, TapeAppServices, TapeMode,
 };
 
+#[test]
+fn system_rename_updates_library_info_and_membership_once() {
+    use std::sync::Mutex;
+    use tape_core::ops::OperationKind;
+
+    struct NativeName(Mutex<Option<String>>);
+    impl crate::DeviceNameProvider for NativeName {
+        fn device_name(&self) -> Option<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let native = Arc::new(NativeName(Mutex::new(Some("Portable de Zoé".into()))));
+    let app = TapeApp::open_with_services(
+        TapeAppConfig::new("test-device", dir.path().join("tape.db")),
+        TapeAppServices {
+            device_name: native.clone(),
+            ..storage_services(dir.path(), None)
+        },
+    )
+    .unwrap();
+    let view = app_with_library(&app);
+    assert_eq!(view.views.library_info.view.device_name, "Portable de Zoé");
+    let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
+        panic!("expected library");
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let before = runtime
+        .block_on(state.library.catalog.operations())
+        .unwrap()
+        .len();
+
+    *native.0.lock().unwrap() = Some("Nouveau nom éè".into());
+    view.commands
+        .dispatch(crate::AppCommand::RefreshDeviceName)
+        .unwrap();
+    let info = wait_for(view.views.library_info.updates, |info| {
+        info.device_name == "Nouveau nom éè"
+    });
+    let own = info
+        .devices
+        .iter()
+        .find(|device| device.this_device)
+        .unwrap();
+    assert_eq!(own.name, "Nouveau nom éè");
+    assert_eq!(own.id, info.device_id);
+
+    runtime.block_on(async {
+        let operations = state.library.catalog.operations().await.unwrap();
+        assert_eq!(operations.len(), before + 1);
+        assert!(matches!(&operations.last().unwrap().kind,
+            OperationKind::RenameDevice { device, name }
+            if *device == state.library.device_id() && name == "Nouveau nom éè"));
+        // Opening the modal again, or a temporarily unavailable native API,
+        // must not announce another name or produce duplicate operations.
+        crate::controllers::app::devices::refresh_name(&state)
+            .await
+            .unwrap();
+        *native.0.lock().unwrap() = None;
+        crate::controllers::app::devices::refresh_name(&state)
+            .await
+            .unwrap();
+        assert_eq!(
+            state.library.catalog.operations().await.unwrap().len(),
+            before + 1
+        );
+        assert_eq!(
+            app.inner.config_store.device_name("").await.unwrap(),
+            "Nouveau nom éè"
+        );
+    });
+}
+
+#[test]
+fn fresh_native_name_replaces_saved_name_at_next_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = TapeAppConfig::new("test-device", dir.path().join("tape.db"));
+    config.device_name = "Ancien iPhone".into();
+    let app = TapeApp::open(config.clone()).unwrap();
+    assert_eq!(app.config().device_name, "Ancien iPhone");
+    drop(app);
+    config.device_name = "Nouvel iPhone".into();
+    let app = TapeApp::open(config).unwrap();
+    assert_eq!(app.config().device_name, "Nouvel iPhone");
+}
+
 pub(crate) fn open_test_app() -> (TempDir, TapeApp) {
     let dir = tempfile::tempdir().unwrap();
     let app = TapeApp::open(TapeAppConfig::new(
@@ -434,7 +521,21 @@ fn open_networked_with(
     config.device_name = name.to_owned();
     config.network_port = Some(0);
     config.discovery = discovery;
-    TapeApp::open_with_services(config, storage_services(dir, Some(Arc::default()))).unwrap()
+    // Each simulated machine has its own native name, not this test host's.
+    struct FixedName(String);
+    impl crate::DeviceNameProvider for FixedName {
+        fn device_name(&self) -> Option<String> {
+            Some(self.0.clone())
+        }
+    }
+    TapeApp::open_with_services(
+        config,
+        TapeAppServices {
+            device_name: Arc::new(FixedName(name.to_owned())),
+            ..storage_services(dir, Some(Arc::default()))
+        },
+    )
+    .unwrap()
 }
 
 type AppCommandView = crate::CommandView<crate::AppCommand, crate::AppView>;

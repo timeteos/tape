@@ -93,6 +93,8 @@ pub enum AppCommand {
     },
 
     // devices
+    /// Re-read the local system name and update this library membership.
+    RefreshDeviceName,
     /// Show a pairing code to add a device to this library.
     InviteDevice,
     CancelInvitation,

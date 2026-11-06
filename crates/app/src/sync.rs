@@ -62,8 +62,9 @@ pub(crate) fn new_device_id() -> DeviceId {
 
 pub(crate) struct AppNetwork {
     pub(crate) identity: Identity,
+    pub(crate) config_store: ConfigStore,
     /// This device's name, shown to the others.
-    pub(crate) device_name: String,
+    pub(crate) device_name: crate::device_name::DeviceName,
     pub(crate) peers: Arc<AppPeers>,
     pub(crate) lan: Option<Arc<LanNetwork>>,
     pub(crate) discovery: Option<Discovery>,
@@ -78,7 +79,7 @@ impl AppNetwork {
     /// runs alongside it when configured.
     pub(crate) async fn start(
         identity: Identity,
-        device_name: String,
+        device_name: crate::device_name::DeviceName,
         store: ConfigStore,
         port: Option<u16>,
         discovery: Option<DiscoveryConfig>,
@@ -93,7 +94,12 @@ impl AppNetwork {
         for known in addresses.values_mut() {
             known.truncate(MAX_ADDRESSES);
         }
-        let peers = Arc::new(AppPeers::new(identity.key(), addresses, store, &runtime));
+        let peers = Arc::new(AppPeers::new(
+            identity.key(),
+            addresses,
+            store.clone(),
+            &runtime,
+        ));
         let lan = match port {
             None => None,
             Some(port) => {
@@ -135,6 +141,7 @@ impl AppNetwork {
             .map(|lan| crate::downloads::start_device_downloads(lan, &peers, files, paths));
         Self {
             identity,
+            config_store: store,
             device_name,
             peers,
             lan,

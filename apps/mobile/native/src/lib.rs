@@ -79,6 +79,7 @@ pub fn open_android_app_shell(
             player: Arc::new(MobilePlayerFactory),
             // Mobile does not import (ADR 0006).
             importer: None,
+            ..TapeAppServices::default()
         },
     )?;
     Ok(MobileBridge::new(app))

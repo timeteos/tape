@@ -7586,6 +7586,7 @@ dependencies = [
  "rand 0.10.3",
  "tape-catalog",
  "tape-core",
+ "tape-device-name",
  "tape-downloader",
  "tape-import",
  "tape-network",
@@ -7622,6 +7623,16 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "serde",
+]
+
+[[package]]
+name = "tape-device-name"
+version = "0.1.0"
+dependencies = [
+ "core-foundation 0.10.1",
+ "libc",
+ "shlex 1.3.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

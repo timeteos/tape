@@ -1,5 +1,6 @@
 mod commands;
 mod controllers;
+mod device_name;
 mod downloads;
 mod error;
 mod importer;
@@ -33,3 +34,5 @@ pub use tape::{
     PlayerFactory, Session, StateView, TapeApp, TapeAppConfig, TapeAppServices, TapeMode,
 };
 pub use view_models::*;
+
+pub use tape_device_name::{DeviceNameProvider, SystemDeviceName};

@@ -31,7 +31,7 @@ public class TapeMobileBridgeModule: Module {
 
   private func ensureOpen() throws {
     let identity = {
-      (UIDevice.current.identifierForVendor?.uuidString ?? "unknown", UIDevice.current.name)
+      (UIDevice.current.identifierForVendor?.uuidString ?? "unknown", TapeDeviceName.current())
     }
     let (id, name) = Thread.isMainThread ? identity() : DispatchQueue.main.sync(execute: identity)
     openLock.lock()
