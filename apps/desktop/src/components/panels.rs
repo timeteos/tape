@@ -2,7 +2,9 @@ use std::collections::HashSet;
 
 use gpui::prelude::*;
 use gpui::{Context, div, px};
-use tape_app::{AppCommand, CatalogGroupSort, DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT};
+use tape_app::{
+    AppCommand, CatalogGroupSort, CatalogViewModel, DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT,
+};
 use tape_core::TagId;
 
 use crate::components::content::{group_label, same_group};
@@ -257,7 +259,36 @@ impl TapeRoot {
                         )
                     }),
             )
+            .children(self.render_sidebar_summary())
             .into_any_element()
+    }
+
+    /// The size of the listing shown in the content area ("49 albums"), at
+    /// the bottom of the sidebar.
+    fn render_sidebar_summary(&self) -> Option<gpui::AnyElement> {
+        let (count, one, many) = match &self.catalog_view {
+            CatalogViewModel::Tracks(data) => (data.total_count, "track", "tracks"),
+            CatalogViewModel::Albums(data) => (data.total_count, "album", "albums"),
+            CatalogViewModel::Artists(data) => (data.total_count, "artist", "artists"),
+            CatalogViewModel::Album(_) | CatalogViewModel::Artist(_) => return None,
+        };
+        let t = theme();
+        Some(
+            div()
+                .w_full()
+                .h(px(32.))
+                .flex_none()
+                .mt_auto()
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .border_t_1()
+                .border_color(t.border)
+                .text_size(px(12.))
+                .text_color(t.text_muted)
+                .child(format!("{count} {}", if count == 1 { one } else { many }))
+                .into_any_element(),
+        )
     }
 
     /// Zed `ListHeader`-style collapsible section header.
