@@ -193,7 +193,7 @@ impl TapeRoot {
             // ── Tracklist button ──
             .child(div().flex_none().pr_3().child(Self::icon_button(
                 "queue-toggle",
-                Icon::PanelTracklist,
+                Icon::ListMusic,
                 self.is_tracklist_panel_open,
                 cx.listener(|this, _, _, cx| {
                     this.toggle_tracklist_panel();

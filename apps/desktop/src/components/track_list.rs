@@ -190,7 +190,7 @@ impl TapeRoot {
             .justify_center()
             .bg(if active { t.bg_active } else { t.bg_base })
             .hover(|style| style.bg(theme().bg_muted))
-            .child(Self::icon_image(Icon::PanelTags, 14.))
+            .child(Self::icon_image(Icon::Tag, 14.))
             .on_click(on_click)
             .into_any_element()
     }

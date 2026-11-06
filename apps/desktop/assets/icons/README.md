@@ -1,0 +1,19 @@
+# Desktop icons
+
+Every icon the desktop app draws lives here and is declared in
+`src/icons.rs`. `cargo test -p tape` checks the rules below.
+
+- **Name**: `snake_case.svg`, the `Icon` variant in snake case
+  (`Icon::ChevronDown` → `chevron_down.svg`). Name the drawing, not where it
+  is used.
+- **Grid**: 16×16, with this exact opening tag:
+  `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">`.
+  Keep about 2px of margin around the drawing.
+- **Style**: outlined, `stroke-width="1.2"`, round caps and joins. Small
+  solid details (a dot, a light `opacity` fill) are fine. Playback controls
+  (`player_*`) are filled, by convention.
+- **Color**: draw in `black`. gpui uses the SVG as a mask and paints it with
+  the theme color, so other colors and `currentColor` have no effect.
+- **Sources**: Zed's icon set first, then Lucide redrawn on the 16 grid
+  (licenses in `LICENSES`).
+- An unused file fails the tests: delete icons nobody draws.
