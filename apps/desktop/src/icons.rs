@@ -84,6 +84,13 @@ mod tests {
                     "{path}: stroke width {width}, expected 1.2"
                 );
             }
+            for element in svg.split('<').filter(|e| e.contains(" stroke=\"black\"")) {
+                assert!(
+                    element.contains(r#"stroke-linecap="round""#)
+                        && element.contains(r#"stroke-linejoin="round""#),
+                    "{path}: round stroke caps and joins"
+                );
+            }
             assert!(
                 !svg.contains('#') && !svg.contains("currentColor"),
                 "{path}: draw in black, the theme colors the icon"
@@ -91,7 +98,7 @@ mod tests {
         }
     }
 
-    /// Every file in assets/icons is an icon in use.
+    /// Every file in assets/icons is declared as an `Icon`.
     #[test]
     fn no_unused_icon_files() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons");

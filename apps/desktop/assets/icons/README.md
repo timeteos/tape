@@ -16,4 +16,5 @@ Every icon the desktop app draws lives here and is declared in
   the theme color, so other colors and `currentColor` have no effect.
 - **Sources**: Zed's icon set first, then Lucide redrawn on the 16 grid
   (licenses in `LICENSES`).
-- An unused file fails the tests: delete icons nobody draws.
+- A file not declared in `src/icons.rs` fails the tests. Delete icons the
+  app no longer draws, and their variant.
