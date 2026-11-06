@@ -96,7 +96,7 @@ impl TapeRoot {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(Self::icon_image_colored(Icon::PanelTracklist, 14., t.icon))
+                    .child(Self::icon_image_colored(Icon::ListMusic, 14., t.icon))
                     .child(
                         div()
                             .text_size(px(13.))

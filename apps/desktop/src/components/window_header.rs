@@ -167,8 +167,8 @@ impl TapeRoot {
                     }),
                 ))
             })
-            // A bordered pill with a chevron, so the library name reads as a
-            // button that opens the library settings.
+            // The library name with a chevron, so it reads as a button that
+            // opens the library settings.
             .child(
                 div()
                     .id("header-library-settings")
@@ -178,8 +178,6 @@ impl TapeRoot {
                     .pr(px(4.))
                     .gap(px(6.))
                     .rounded_sm()
-                    .border_1()
-                    .border_color(t.border_modal)
                     .cursor_pointer()
                     .flex()
                     .items_center()
