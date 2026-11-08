@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{empty_catalog, memory_catalog, snapshot};
+use common::{availability, empty_catalog, memory_catalog, snapshot};
 use tape_catalog::{Catalog, CatalogError};
 use tape_core::ops::{
     self, Clock, DeviceId, NewTrack, OpId, Operation, OperationKind, Timestamp, TrackValue,
@@ -834,4 +834,332 @@ async fn imported_tracks_and_covers_after_an_observed_or_a_failure() {
         .unwrap();
     let ops::TrackId(id) = ops::TrackId::try_from(&next[0]).unwrap();
     assert_eq!(id.sequence, clock.get(LAPTOP) + 1);
+}
+
+fn blob(n: u8) -> BlobId {
+    BlobId::from(ops::BlobId([n; 32]))
+}
+
+/// Whether each track of `catalog` is `local`, in the order of `tracks`.
+async fn locals(catalog: &Catalog, tracks: &[tape_core::TrackId]) -> Vec<bool> {
+    let all = availability(catalog).await;
+    tracks
+        .iter()
+        .map(|track| all[&ops::TrackId::try_from(track).unwrap()])
+        .collect()
+}
+
+#[tokio::test]
+async fn own_reports_make_every_track_with_the_blob_local() {
+    let laptop = memory_catalog(LAPTOP).await;
+    let tracks = laptop
+        .register_tracks(vec![
+            new_track("One", "Album", 1),
+            new_track("Same file", "Other", 1),
+            new_track("Two", "Album", 2),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(locals(&laptop, &tracks).await, [false, false, false]);
+
+    laptop.acquired_files(vec![blob(1)]).await.unwrap();
+    assert_eq!(locals(&laptop, &tracks).await, [true, true, false]);
+
+    laptop.released_file(&blob(1)).await.unwrap();
+    assert_eq!(locals(&laptop, &tracks).await, [false, false, false]);
+}
+
+#[tokio::test]
+async fn acquiring_nothing_writes_nothing() {
+    let laptop = memory_catalog(LAPTOP).await;
+    let clock = laptop.clock().await.unwrap();
+    laptop.acquired_files(Vec::new()).await.unwrap();
+    assert_eq!(laptop.clock().await.unwrap(), clock);
+
+    laptop.acquired_files(vec![blob(1), blob(2)]).await.unwrap();
+    assert_eq!(
+        laptop.clock().await.unwrap().get(LAPTOP),
+        clock.get(LAPTOP) + 2
+    );
+}
+
+#[tokio::test]
+async fn another_devices_report_does_not_change_availability() {
+    let laptop = memory_catalog(LAPTOP).await;
+    let phone = memory_catalog(PHONE).await;
+    let tracks = laptop
+        .register_tracks(vec![new_track("One", "Album", 1)])
+        .await
+        .unwrap();
+    phone.acquired_files(vec![blob(1)]).await.unwrap();
+    sync(&laptop, &phone).await;
+    sync(&phone, &laptop).await;
+
+    assert_eq!(locals(&laptop, &tracks).await, [false]);
+    // The phone reported the file itself, so it is local there.
+    assert_eq!(locals(&phone, &tracks).await, [true]);
+    let holders = laptop.file_holders(&blob(1)).await.unwrap();
+    assert_eq!(holders.len(), 1);
+    assert_eq!(holders[0].id, PHONE);
+}
+
+#[tokio::test]
+async fn a_track_registered_by_another_device_is_local_in_either_arrival_order() {
+    // The report arrives before the track.
+    let laptop = memory_catalog(LAPTOP).await;
+    let phone = memory_catalog(PHONE).await;
+    laptop.acquired_files(vec![blob(1)]).await.unwrap();
+    let tracks = phone
+        .register_tracks(vec![new_track("One", "Album", 1)])
+        .await
+        .unwrap();
+    sync(&phone, &laptop).await;
+    assert_eq!(locals(&laptop, &tracks).await, [true]);
+
+    // The track arrives before the report.
+    let laptop = memory_catalog(LAPTOP).await;
+    let phone = memory_catalog(PHONE).await;
+    let tracks = phone
+        .register_tracks(vec![new_track("One", "Album", 1)])
+        .await
+        .unwrap();
+    sync(&phone, &laptop).await;
+    assert_eq!(locals(&laptop, &tracks).await, [false]);
+    laptop.acquired_files(vec![blob(1)]).await.unwrap();
+    assert_eq!(locals(&laptop, &tracks).await, [true]);
+}
+
+#[tokio::test]
+async fn unreported_blobs_are_the_remote_ones_once_each() {
+    let laptop = memory_catalog(LAPTOP).await;
+    assert!(laptop.unreported_blobs().await.unwrap().is_empty());
+    laptop
+        .register_tracks(vec![
+            new_track("One", "Album", 1),
+            new_track("Same file", "Other", 1),
+            new_track("Two", "Album", 2),
+            new_track("Three", "Album", 3),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(
+        laptop.unreported_blobs().await.unwrap(),
+        vec![blob(1), blob(2), blob(3)]
+    );
+
+    laptop.acquired_files(vec![blob(2)]).await.unwrap();
+    assert_eq!(
+        laptop.unreported_blobs().await.unwrap(),
+        vec![blob(1), blob(3)]
+    );
+
+    // Among some blobs: the unreported ones, whatever else is asked.
+    assert_eq!(
+        laptop
+            .unreported_among(&[blob(1), blob(2), blob(9)])
+            .await
+            .unwrap(),
+        vec![blob(1)]
+    );
+    assert!(laptop.unreported_among(&[]).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn file_holders_are_the_members_that_reported_the_file() {
+    let laptop = memory_catalog(LAPTOP).await;
+    let phone = memory_catalog(PHONE).await;
+    assert!(laptop.file_holders(&blob(1)).await.unwrap().is_empty());
+
+    laptop.acquired_files(vec![blob(1)]).await.unwrap();
+    phone.acquired_files(vec![blob(1), blob(2)]).await.unwrap();
+    sync(&phone, &laptop).await;
+    let ids = |holders: Vec<tape_catalog::Device>| -> Vec<DeviceId> {
+        let mut ids: Vec<_> = holders.into_iter().map(|device| device.id).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(
+        ids(laptop.file_holders(&blob(1)).await.unwrap()),
+        vec![LAPTOP, PHONE]
+    );
+    assert_eq!(
+        ids(laptop.file_holders(&blob(2)).await.unwrap()),
+        vec![PHONE]
+    );
+
+    // The phone leaves: its reports stay stored but are not shown.
+    laptop
+        .remove_device(PHONE, ops::DiscoverySecret([1; 32]))
+        .await
+        .unwrap();
+    assert_eq!(
+        ids(laptop.file_holders(&blob(1)).await.unwrap()),
+        vec![LAPTOP]
+    );
+    assert!(laptop.file_holders(&blob(2)).await.unwrap().is_empty());
+
+    laptop.released_file(&blob(1)).await.unwrap();
+    assert!(laptop.file_holders(&blob(1)).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn file_holders_among_lists_each_blob_once_in_one_order() {
+    let laptop = memory_catalog(LAPTOP).await;
+    let phone = memory_catalog(PHONE).await;
+    laptop.acquired_files(vec![blob(1)]).await.unwrap();
+    phone.acquired_files(vec![blob(1), blob(2)]).await.unwrap();
+    sync(&phone, &laptop).await;
+
+    // More blobs than one chunk holds: the ones reported are all found.
+    let mut asked: Vec<BlobId> = (0..=255u8).map(blob).collect();
+    asked.extend((0..=255u8).map(|n| BlobId(format!("other-{n}"))));
+    let holders = laptop.file_holders_among(&asked).await.unwrap();
+    let ids = |holders: &std::collections::HashMap<BlobId, Vec<tape_catalog::Device>>,
+               blob: &BlobId|
+     -> Vec<DeviceId> { holders[blob].iter().map(|device| device.id).collect() };
+    assert_eq!(holders.len(), 2);
+    assert_eq!(ids(&holders, &blob(1)), vec![LAPTOP, PHONE]);
+    assert_eq!(ids(&holders, &blob(2)), vec![PHONE]);
+    assert_eq!(
+        holders[&blob(1)],
+        laptop.file_holders(&blob(1)).await.unwrap()
+    );
+    assert!(laptop.file_holders_among(&[]).await.unwrap().is_empty());
+
+    laptop
+        .remove_device(PHONE, ops::DiscoverySecret([1; 32]))
+        .await
+        .unwrap();
+    let holders = laptop.file_holders_among(&asked).await.unwrap();
+    assert_eq!(holders.len(), 1);
+    assert_eq!(ids(&holders, &blob(1)), vec![LAPTOP]);
+}
+
+/// A catalog where only the files of "Alpha" and "Gamma" are on this device.
+/// Alpha and Beta (Discovery) carry a tag; Gamma is by "Guest" on an album
+/// of "Various".
+async fn catalog_with_two_local_tracks() -> (Catalog, tape_core::TagId) {
+    let catalog = memory_catalog(LAPTOP).await;
+    let mut gamma = new_track("Gamma", "Compilation", 3);
+    gamma.artist = "Guest".into();
+    gamma.album_artist = Some("Various".into());
+    let mut delta = new_track("Delta", "Far", 4);
+    delta.artist = "Remote Only".into();
+    let tracks = catalog
+        .register_tracks(vec![
+            new_track("Alpha", "Discovery", 1),
+            new_track("Beta", "Discovery", 2),
+            gamma,
+            delta,
+            new_track("Epsilon", "Homework", 5),
+        ])
+        .await
+        .unwrap();
+    let tag = catalog.create_tag("favourites").await.unwrap();
+    catalog.add_tag_to_tracks(&tag, &tracks[..2]).await.unwrap();
+    catalog
+        .acquired_files(vec![blob(1), blob(3)])
+        .await
+        .unwrap();
+    (catalog, tag)
+}
+
+async fn titles(catalog: &Catalog, filter: TrackFilter) -> Vec<String> {
+    let mut titles: Vec<_> = catalog
+        .tracks(TrackQuery::new().filter(filter))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|track| track.title)
+        .collect();
+    titles.sort();
+    titles
+}
+
+#[tokio::test]
+async fn the_local_filter_keeps_the_tracks_on_this_device() {
+    let (catalog, tag) = catalog_with_two_local_tracks().await;
+    assert_eq!(
+        titles(&catalog, TrackFilter::local()).await,
+        ["Alpha", "Gamma"]
+    );
+    assert_eq!(catalog.count_tracks(TrackFilter::local()).await.unwrap(), 2);
+
+    // Combined with a tag: Beta has the tag but not its file.
+    let tagged = TrackFilter::and(vec![TrackFilter::has_tag(tag), TrackFilter::local()]);
+    assert_eq!(titles(&catalog, tagged.clone()).await, ["Alpha"]);
+    assert_eq!(catalog.count_tracks(tagged).await.unwrap(), 1);
+
+    // Combined with text.
+    let searched = TrackFilter::and(vec![TrackFilter::text("gam"), TrackFilter::local()]);
+    assert_eq!(titles(&catalog, searched).await, ["Gamma"]);
+    let remote_match = TrackFilter::and(vec![TrackFilter::text("beta"), TrackFilter::local()]);
+    assert!(titles(&catalog, remote_match).await.is_empty());
+
+    // A file that leaves the device leaves the filter.
+    catalog.released_file(&blob(1)).await.unwrap();
+    assert_eq!(titles(&catalog, TrackFilter::local()).await, ["Gamma"]);
+}
+
+#[tokio::test]
+async fn albums_under_the_local_filter_are_those_with_a_local_track() {
+    let (catalog, tag) = catalog_with_two_local_tracks().await;
+    let local = TrackFilter::local();
+    let groups = catalog
+        .album_groups(AlbumGroupQuery::new().tracks_matching(local.clone()))
+        .await
+        .unwrap();
+    let mut albums: Vec<_> = groups
+        .iter()
+        .map(|group| (group.title.clone(), group.track_count))
+        .collect();
+    albums.sort();
+    // Discovery counts only Alpha.
+    assert_eq!(
+        albums,
+        [("Compilation".to_owned(), 1), ("Discovery".to_owned(), 1)]
+    );
+    assert_eq!(catalog.count_album_groups(&local).await.unwrap(), 2);
+
+    let tagged = TrackFilter::and(vec![TrackFilter::has_tag(tag), local]);
+    assert_eq!(catalog.count_album_groups(&tagged).await.unwrap(), 1);
+    let groups = catalog
+        .album_groups(AlbumGroupQuery::new().tracks_matching(tagged))
+        .await
+        .unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].title, "Discovery");
+}
+
+#[tokio::test]
+async fn local_only_artists_are_those_named_on_a_local_track() {
+    let (catalog, _) = catalog_with_two_local_tracks().await;
+    let names = |artists: Vec<tape_core::Artist>| -> Vec<String> {
+        artists.into_iter().map(|artist| artist.name).collect()
+    };
+    let all = catalog
+        .artists(tape_core::ArtistQuery::new())
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 4);
+    assert_eq!(catalog.count_artists(false).await.unwrap(), 4);
+
+    let query = tape_core::ArtistQuery {
+        local_only: true,
+        ..tape_core::ArtistQuery::new()
+    };
+    // "Various" is only the album artist of a local track.
+    assert_eq!(
+        names(catalog.artists(query.clone()).await.unwrap()),
+        ["Daft Punk", "Guest", "Various"]
+    );
+    assert_eq!(catalog.count_artists(true).await.unwrap(), 3);
+
+    // Pagination applies after the filter.
+    let page = tape_core::ArtistQuery {
+        limit: Some(1),
+        offset: Some(2),
+        ..query
+    };
+    assert_eq!(names(catalog.artists(page).await.unwrap()), ["Various"]);
 }

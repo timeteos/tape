@@ -5,10 +5,11 @@
 //! - Every other table is the projection of the log, written by
 //!   [`crate::projection`] alone: `observed` (each author's latest
 //!   `Observed` clock, which untags need), `tracks`, `tags`,
-//!   `track_tag_associations` (which tracks carry which tags), `devices`
-//!   and `discovery_secret`. Each editable field has a version column
-//!   (`*_v`): 16 bytes, timestamp then device id, big-endian, so that
-//!   SQLite's byte comparison orders versions.
+//!   `track_tag_associations` (which tracks carry which tags), `devices`,
+//!   `discovery_secret` and `remote_storage` (which device reported which
+//!   audio file; `tracks.availability` is derived from it). Each editable
+//!   field has a version column (`*_v`): 16 bytes, timestamp then device id,
+//!   big-endian, so that SQLite's byte comparison orders versions.
 //! - Albums and artists are groupings of tracks: views, and generated
 //!   columns of `tracks` (`artist_id`, `album_id`). Nothing writes them.
 //! - Which files this device has is not here: the device storage keeps it
@@ -18,7 +19,7 @@ use libsql::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 11;
+pub const CATALOG_SCHEMA_VERSION: i64 = 12;
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE schema_meta (
@@ -72,6 +73,8 @@ CREATE TABLE tracks (
     disc_number_v BLOB NOT NULL,
     year INTEGER,
     year_v BLOB NOT NULL,
+    -- 'local' when this device reported having the file (not replicated).
+    availability TEXT NOT NULL DEFAULT 'remote' CHECK (availability IN ('local', 'remote')),
     cover_blob_id TEXT,
     cover_size INTEGER,
     cover_v BLOB NOT NULL,
@@ -127,6 +130,13 @@ CREATE TABLE track_tag_associations (
     PRIMARY KEY (track_id, tag_id, device)
 );
 
+-- Which device reported having which audio file (ADR 0001, AcquiredFile).
+CREATE TABLE remote_storage (
+    blob_id TEXT NOT NULL,
+    device INTEGER NOT NULL,
+    PRIMARY KEY (blob_id, device)
+);
+
 -- A track carries a tag while one addition remains.
 CREATE VIEW track_tags AS SELECT DISTINCT track_id, tag_id FROM track_tag_associations;
 
@@ -162,6 +172,7 @@ CREATE INDEX idx_tracks_artist ON tracks(artist_id);
 CREATE INDEX idx_tracks_artist_name ON tracks(artist);
 CREATE INDEX idx_tracks_album_artist ON tracks(album_artist);
 CREATE INDEX idx_tracks_blob ON tracks(blob_id);
+CREATE INDEX idx_tracks_availability ON tracks(availability);
 CREATE INDEX idx_tracks_title ON tracks(title);
 CREATE INDEX idx_tags_name ON tags(name);
 "#;
@@ -174,6 +185,7 @@ pub const PROJECTION_TABLES: &[&str] = &[
     "track_tag_associations",
     "devices",
     "discovery_secret",
+    "remote_storage",
 ];
 
 const REQUIRED_TABLES: &[&str] = &[
@@ -186,6 +198,7 @@ const REQUIRED_TABLES: &[&str] = &[
     "track_tag_associations",
     "devices",
     "discovery_secret",
+    "remote_storage",
 ];
 
 pub async fn initialize(connection: &Connection) -> Result<(), CatalogError> {

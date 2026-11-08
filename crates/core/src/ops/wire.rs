@@ -101,6 +101,8 @@ mod kind {
     pub const RENAME_DEVICE: u8 = 13;
     pub const REMOVE_DEVICE: u8 = 14;
     pub const SET_DISCOVERY_SECRET: u8 = 15;
+    pub const ACQUIRED_FILE: u8 = 16;
+    pub const RELEASED_FILE: u8 = 17;
 }
 
 /// The byte that identifies an operation's kind in its encoding (the last
@@ -123,6 +125,8 @@ pub fn kind_code(kind: &OperationKind) -> u8 {
         OperationKind::RenameDevice { .. } => kind::RENAME_DEVICE,
         OperationKind::RemoveDevice { .. } => kind::REMOVE_DEVICE,
         OperationKind::SetDiscoverySecret { .. } => kind::SET_DISCOVERY_SECRET,
+        OperationKind::AcquiredFile { .. } => kind::ACQUIRED_FILE,
+        OperationKind::ReleasedFile { .. } => kind::RELEASED_FILE,
     }
 }
 
@@ -326,6 +330,14 @@ impl Encoder {
             OperationKind::SetDiscoverySecret { secret } => {
                 self.u8(kind::SET_DISCOVERY_SECRET);
                 self.bytes.extend_from_slice(&secret.0);
+            }
+            OperationKind::AcquiredFile { blob } => {
+                self.u8(kind::ACQUIRED_FILE);
+                self.bytes.extend_from_slice(&blob.0);
+            }
+            OperationKind::ReleasedFile { blob } => {
+                self.u8(kind::RELEASED_FILE);
+                self.bytes.extend_from_slice(&blob.0);
             }
         }
         Ok(())
@@ -538,6 +550,8 @@ impl<'a> Decoder<'a> {
             kind::SET_DISCOVERY_SECRET => OperationKind::SetDiscoverySecret {
                 secret: DiscoverySecret(self.take()?),
             },
+            kind::ACQUIRED_FILE => OperationKind::AcquiredFile { blob: self.blob()? },
+            kind::RELEASED_FILE => OperationKind::ReleasedFile { blob: self.blob()? },
             tag => {
                 return Err(DecodeError::UnknownTag {
                     what: "operation kind",
@@ -655,7 +669,21 @@ mod tests {
             OperationKind::SetDiscoverySecret {
                 secret: DiscoverySecret([9; 32]),
             },
+            OperationKind::AcquiredFile {
+                blob: BlobId([5; 32]),
+            },
+            OperationKind::ReleasedFile {
+                blob: BlobId([6; 32]),
+            },
         ]
+    }
+
+    #[test]
+    fn file_kinds_have_their_bytes() {
+        let kind_byte = |kind| encode(&op(kind)).unwrap()[HEADER_SIZE - 1];
+        let blob = BlobId([5; 32]);
+        assert_eq!(kind_byte(OperationKind::AcquiredFile { blob }), 16);
+        assert_eq!(kind_byte(OperationKind::ReleasedFile { blob }), 17);
     }
 
     #[test]
@@ -714,6 +742,18 @@ mod tests {
         assert_eq!(
             size(OperationKind::SetDiscoverySecret {
                 secret: DiscoverySecret([1; 32])
+            }),
+            HEADER_SIZE + 32
+        );
+        assert_eq!(
+            size(OperationKind::AcquiredFile {
+                blob: BlobId([1; 32])
+            }),
+            HEADER_SIZE + 32
+        );
+        assert_eq!(
+            size(OperationKind::ReleasedFile {
+                blob: BlobId([1; 32])
             }),
             HEADER_SIZE + 32
         );

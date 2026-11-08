@@ -32,6 +32,9 @@ pub(crate) struct CatalogState {
     /// Free-text search over title, artist and album, applied to library
     /// listings (tracks and albums). Empty means no search.
     pub(crate) search: String,
+    /// Only what is on this device, in library listings. Pages of an album
+    /// or an artist ignore it.
+    pub(crate) local_only: bool,
     pub(crate) requested_range: Range<usize>,
 }
 
@@ -42,6 +45,7 @@ impl Default for CatalogState {
             scope: CatalogScope::Library,
             selected_tags: None,
             search: String::new(),
+            local_only: false,
             requested_range: FIRST_PAGE,
         }
     }
@@ -72,6 +76,14 @@ impl CatalogState {
     /// Change the search text; shows the (filtered) library from its start.
     pub(crate) fn set_search(&mut self, search: String) {
         self.search = search.trim().to_owned();
+        self.scope = CatalogScope::Library;
+        self.requested_range = FIRST_PAGE;
+    }
+
+    /// Show only what is on this device; shows the (filtered) library from
+    /// its start.
+    pub(crate) fn set_local_only(&mut self, local_only: bool) {
+        self.local_only = local_only;
         self.scope = CatalogScope::Library;
         self.requested_range = FIRST_PAGE;
     }

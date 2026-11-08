@@ -84,6 +84,8 @@ Search and catalog are different projections:
 
 - `SetSearchQuery` drives search UI and its suggestions.
 - `SetCatalogQuery` drives the catalog view projection.
+- `SetLocalOnly` narrows the track, album and artist lists to what is on this device, together
+  with the tag selection and the search. Album and artist pages ignore it.
 
 Catalog queries use one focus/filter at a time. Album and artist views intentionally show the full
 discography for that item rather than combining tag filters with detail views.
@@ -167,6 +169,16 @@ The current public surface centers on:
   addresses;
 - the downloader is the platform's (`tape_downloader::platform`), compiled
   per platform: the app does not choose it.
+
+## Reporting files
+
+`src/file_reports.rs`, see [ADR 0001](../../docs/decisions/0001-operation-log-and-replication.md),
+`AcquiredFile`: the one place that writes the reports of the audio files
+this device has. `report_present` writes those the library uses, the device
+storage has as `present`, and are not reported yet. It is called after an
+import, when a download finishes (`start_file_reports` listens to
+`AppNetwork::finished`), when a download is asked, and by `catch_up` when
+the library opens.
 
 ## Playback interruptions
 

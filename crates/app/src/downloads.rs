@@ -28,6 +28,7 @@ use tape_transfer::{
     TransferFuture, Wanted, sanitize_extension,
 };
 use tokio::runtime::Handle;
+use tokio::sync::broadcast;
 
 use crate::managers::library::write_artwork_thumbnails;
 use crate::modes::app::AppState;
@@ -96,6 +97,8 @@ impl Shelf for AppShelf {
 pub(crate) struct AppStore {
     pub(crate) files: Storage,
     pub(crate) paths: Arc<dyn LibraryStorageService>,
+    /// Told of each file that arrived, for the open library to report.
+    pub(crate) finished: broadcast::Sender<BlobId>,
 }
 
 impl AppStore {
@@ -194,6 +197,8 @@ impl Store for AppStore {
                 .map_err(|error| error.to_string())?;
             if finished {
                 self.make_thumbnails(blob, path).await;
+                // Nobody listening (no library open) is fine.
+                let _ = self.finished.send(blob);
             } else {
                 // Its row went elsewhere meanwhile (the file was imported):
                 // this copy is nobody's.
@@ -261,6 +266,7 @@ pub(crate) fn start_device_downloads(
     peers: &Arc<AppPeers>,
     files: Storage,
     paths: Arc<dyn LibraryStorageService>,
+    finished: broadcast::Sender<BlobId>,
 ) -> Downloads {
     let (events, events_rx) = tokio::sync::mpsc::unbounded_channel();
     let downloader: Arc<dyn Downloader> = tape_downloader::platform(events);
@@ -268,7 +274,11 @@ pub(crate) fn start_device_downloads(
         Arc::clone(lan),
         downloader,
         events_rx,
-        Arc::new(AppStore { files, paths }),
+        Arc::new(AppStore {
+            files,
+            paths,
+            finished,
+        }),
         Arc::new(MemberSources {
             peers: Arc::clone(peers),
         }),
@@ -366,11 +376,6 @@ fn show(view: &mut crate::DownloadsViewModel, state: &DownloadState) {
 
 /// Download the files of `scope` this device does not have.
 pub(crate) async fn download(state: &AppState, scope: DownloadScope) -> AppResult<()> {
-    let downloads = state
-        .network
-        .downloads
-        .as_ref()
-        .ok_or_else(|| AppError::new("downloading needs the network, which is off"))?;
     let filter = match scope {
         DownloadScope::Track(track) => TrackFilter::Id(track),
         DownloadScope::Album(album) => TrackFilter::Album(album),
@@ -383,6 +388,20 @@ pub(crate) async fn download(state: &AppState, scope: DownloadScope) -> AppResul
         .files(filter)
         .await
         .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
+    // The files this device has are reported first, network or not.
+    let audio = needed
+        .iter()
+        .filter(|file| file.role == FileRole::Audio)
+        .map(|file| file.blob_id.clone())
+        .collect();
+    if crate::file_reports::report_present(&state.library, audio).await > 0 {
+        crate::controllers::app::catalog::refresh(state).await?;
+    }
+    let downloads = state
+        .network
+        .downloads
+        .as_ref()
+        .ok_or_else(|| AppError::new("downloading needs the network, which is off"))?;
     let wanted: Vec<Wanted> = needed
         .into_iter()
         .filter_map(|file| {

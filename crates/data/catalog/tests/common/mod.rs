@@ -39,6 +39,23 @@ pub async fn empty_catalog(device: DeviceId) -> Catalog {
         .expect("an in-memory catalog opens")
 }
 
+/// Each track's `availability` column: true for `local`.
+pub async fn availability(catalog: &Catalog) -> BTreeMap<ops::TrackId, bool> {
+    let mut rows = catalog
+        .connection_for_tests()
+        .query("SELECT id, availability FROM tracks", ())
+        .await
+        .unwrap();
+    let mut tracks = BTreeMap::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        let id = ops::TrackId::try_from(&tape_core::TrackId(row.get(0).unwrap())).unwrap();
+        let value: String = row.get(1).unwrap();
+        assert!(matches!(value.as_str(), "local" | "remote"), "{value}");
+        tracks.insert(id, value == "local");
+    }
+    tracks
+}
+
 /// What the catalog shows, in the reference model's terms, so the two can be
 /// compared.
 pub async fn snapshot(catalog: &Catalog) -> Snapshot {

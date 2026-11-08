@@ -92,6 +92,25 @@ impl TapeRoot {
             )
         });
 
+        // A toggle: selected while the lists show only what is on this device.
+        let local_only = self.tags_view.local_only;
+        let local_only_row = div().px_1().child(
+            Self::sidebar_row(
+                "local-only-row",
+                local_only,
+                Self::icon_image_colored(
+                    Icon::AudioOn,
+                    14.,
+                    if local_only { t.icon } else { t.icon_muted },
+                ),
+            )
+            .child(div().flex_1().min_w_0().truncate().child("On this device"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.dispatch(AppCommand::SetLocalOnly(!local_only));
+                cx.notify();
+            })),
+        );
+
         div()
             .w(t.sidebar_width)
             .h_full()
@@ -104,6 +123,7 @@ impl TapeRoot {
             .flex_col()
             .child(search_header)
             .children(search_query_row)
+            .child(local_only_row)
             .child(Self::sidebar_divider())
             .child(Self::sidebar_section_header(
                 "library-section-header",

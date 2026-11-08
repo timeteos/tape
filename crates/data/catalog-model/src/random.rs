@@ -8,7 +8,7 @@ use tape_core::ops::{
     Timestamp, TrackField, TrackValue, readiness,
 };
 
-use crate::{Library, Replica, Snapshot};
+use crate::{Library, Replica};
 
 /// SplitMix64: small, deterministic, good enough to explore histories.
 #[derive(Debug, Clone)]
@@ -46,6 +46,8 @@ impl Rng {
 
 pub const DEVICES: usize = 4;
 pub const STEPS: usize = 150;
+/// Audio files that imports and file reports draw from.
+const BLOBS: usize = 6;
 const TAG_NAMES: [&str; 3] = ["jazz", "rock", "chill"];
 const DEVICE_NAMES: [&str; 3] = ["Laptop", "Phone", "Tablet"];
 
@@ -85,6 +87,8 @@ pub fn kind_name(kind: &OperationKind) -> &'static str {
         OperationKind::RenameDevice { .. } => "RenameDevice",
         OperationKind::RemoveDevice { .. } => "RemoveDevice",
         OperationKind::SetDiscoverySecret { .. } => "SetDiscoverySecret",
+        OperationKind::AcquiredFile { .. } => "AcquiredFile",
+        OperationKind::ReleasedFile { .. } => "ReleasedFile",
     }
 }
 
@@ -119,7 +123,7 @@ impl Sim {
             .collect();
         let rng = &mut self.rng;
         let kind = match rng.below(100) {
-            0..=11 => new_track(rng.below(6) as u8),
+            0..=11 => new_track(rng.below(BLOBS) as u8),
             12..=19 => OperationKind::RegisterTag {
                 name: rng.pick(&TAG_NAMES)?.to_string(),
             },
@@ -195,6 +199,15 @@ impl Sim {
             84 => OperationKind::SetDiscoverySecret {
                 secret: DiscoverySecret([rng.below(4) as u8; 32]),
             },
+            // The same blobs as the imports, so that reports and tracks
+            // meet in either order. A release may target a blob the author
+            // never reported: it changes nothing.
+            85..=88 => OperationKind::AcquiredFile {
+                blob: BlobId([rng.below(BLOBS) as u8; 32]),
+            },
+            89..=90 => OperationKind::ReleasedFile {
+                blob: BlobId([rng.below(BLOBS) as u8; 32]),
+            },
             _ => {
                 let (track, tag) = *rng.pick(&tagged)?;
                 OperationKind::RemoveTagFromTrack { track, tag }
@@ -265,7 +278,7 @@ impl Sim {
 }
 
 /// Apply `operations` to an empty library in a random causal order.
-pub fn replay(rng: &mut Rng, operations: &[Operation]) -> Snapshot {
+pub fn replay(rng: &mut Rng, operations: &[Operation]) -> Library {
     let mut library = Library::new();
     let mut pending = operations.to_vec();
     while !pending.is_empty() {
@@ -280,7 +293,7 @@ pub fn replay(rng: &mut Rng, operations: &[Operation]) -> Snapshot {
             .apply(&operation)
             .expect("replayed operations apply");
     }
-    library.snapshot()
+    library
 }
 
 /// A track import whose file is one of a few, so that the same file gets

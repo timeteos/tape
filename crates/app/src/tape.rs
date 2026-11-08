@@ -416,6 +416,11 @@ impl TapeApp {
             &self.inner.runtime,
             self.command_sender(session, RuntimeCommand::App),
         );
+        crate::file_reports::start_file_reports(
+            &state,
+            &self.inner.runtime,
+            self.command_sender(session, RuntimeCommand::App),
+        );
         let imports = self.inner.services.importer.clone().map(|importer| {
             Arc::new(crate::imports::ImportService {
                 importer,

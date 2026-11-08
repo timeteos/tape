@@ -1,9 +1,9 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
 use tape_catalog::CatalogTrackRow;
 use tape_core::{
-    AlbumGroupQuery, AlbumId, AlbumQuery, AlbumSort, ArtistId, ArtistQuery, ArtistSort,
+    AlbumGroupQuery, AlbumId, AlbumQuery, AlbumSort, ArtistId, ArtistQuery, ArtistSort, BlobId,
     TrackFilter, TrackQuery, TrackSort, TrackSortOrder,
 };
 
@@ -40,6 +40,7 @@ fn same_listing(before: &CatalogState, after: &CatalogState) -> bool {
     before.scope == after.scope
         && before.selected_tags == after.selected_tags
         && before.search == after.search
+        && before.local_only == after.local_only
         && std::mem::discriminant(&before.group_and_sort_by)
             == std::mem::discriminant(&after.group_and_sort_by)
 }
@@ -85,9 +86,10 @@ async fn catalog_view_with(
 ) -> AppResult<CatalogViewModel> {
     let query = catalog_state.query();
     let search = catalog_state.search.as_str();
+    let local_only = catalog_state.local_only;
     eprintln!(
-        "[tape-app] loading catalog view group={:?} filter={:?} search={:?} range={:?}",
-        query.group_and_sort_by, query.filter, search, query.requested_range
+        "[tape-app] loading catalog view group={:?} filter={:?} search={:?} local_only={} range={:?}",
+        query.group_and_sort_by, query.filter, search, local_only, query.requested_range
     );
 
     let view = match &query.filter {
@@ -101,6 +103,7 @@ async fn catalog_view_with(
                     library,
                     &query.filter,
                     search,
+                    local_only,
                     sort,
                     query.requested_range,
                     known_totals,
@@ -112,6 +115,7 @@ async fn catalog_view_with(
                     library,
                     &query.filter,
                     search,
+                    local_only,
                     sort,
                     query.requested_range,
                     known_totals,
@@ -119,7 +123,7 @@ async fn catalog_view_with(
                 .await?
             }
             CatalogGroupSort::Artist => {
-                artist_list_view(library, query.requested_range, known_totals).await?
+                artist_list_view(library, local_only, query.requested_range, known_totals).await?
             }
         },
     };
@@ -135,11 +139,12 @@ async fn track_list_view(
     library: &Library,
     filter: &CatalogFilter,
     search: &str,
+    local_only: bool,
     sort: TrackSortSpec,
     requested_range: Range<usize>,
     known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
-    let track_filter = track_filter(filter, search);
+    let track_filter = track_filter(filter, search, local_only);
     let total_count = library
         .catalog
         .count_tracks(track_filter.clone())
@@ -161,9 +166,10 @@ async fn track_list_view(
         .await
         .map_err(catalog_error)?;
     let local = local_files(library, &rows).await?;
+    let reported = reported_on(library, &rows).await;
     let rows = rows
         .into_iter()
-        .map(|track| track_row_view(library, &local, track, TRACK_ARTWORK_EDGE_PX))
+        .map(|track| track_row_view(library, &local, &reported, track, TRACK_ARTWORK_EDGE_PX))
         .collect();
 
     Ok(CatalogViewModel::Tracks(TracksViewModel {
@@ -179,11 +185,12 @@ async fn album_list_view(
     library: &Library,
     filter: &CatalogFilter,
     search: &str,
+    local_only: bool,
     sort: [AlbumSortAttribute; 2],
     requested_range: Range<usize>,
     known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
-    let album_filter = track_filter(filter, search);
+    let album_filter = track_filter(filter, search, local_only);
     let total_count = library
         .catalog
         .count_album_groups(&album_filter)
@@ -235,23 +242,33 @@ async fn album_list_view(
 
 async fn artist_list_view(
     library: &Library,
+    local_only: bool,
     requested_range: Range<usize>,
     known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
     let total_count = library
         .catalog
-        .count_artists()
+        .count_artists(local_only)
         .await
         .map_err(catalog_error)?;
-    // Every track has an artist: the artists listing covers every track.
+    // Every track has an artist: the artists listing covers every track
+    // (every local track, with `local_only`).
     let totals = match known_totals {
         Some(totals) => totals,
-        None => listing_totals(library, &TrackFilter::All, TotalsOf::Tracks).await?,
+        None => {
+            let tracks = if local_only {
+                TrackFilter::local()
+            } else {
+                TrackFilter::All
+            };
+            listing_totals(library, &tracks, TotalsOf::Tracks).await?
+        }
     };
     let artists = library
         .catalog
         .artists(ArtistQuery {
             sort: vec![ArtistSort::Name],
+            local_only,
             limit: Some(range_limit(&requested_range)),
             offset: Some(range_offset(&requested_range)),
         })
@@ -310,6 +327,7 @@ async fn album_view(
         .map(|track| track.artist_name.clone())
         .unwrap_or_default();
     let local = local_files(library, &track_rows).await?;
+    let reported = reported_on(library, &track_rows).await;
     let artwork_path = track_rows.iter().find_map(|track| {
         library.artwork_path_for_view(
             track.artwork_blob_id.as_ref(),
@@ -319,7 +337,7 @@ async fn album_view(
     });
     let tracks = track_rows
         .into_iter()
-        .map(|track| track_row_view(library, &local, track, TRACK_ARTWORK_EDGE_PX))
+        .map(|track| track_row_view(library, &local, &reported, track, TRACK_ARTWORK_EDGE_PX))
         .collect();
 
     Ok(CatalogViewModel::Album(AlbumViewModel {
@@ -340,6 +358,7 @@ async fn artist_view(
         .catalog
         .artists(ArtistQuery {
             sort: vec![ArtistSort::Name],
+            local_only: false,
             limit: None,
             offset: None,
         })
@@ -363,6 +382,7 @@ async fn artist_view(
         .await
         .map_err(catalog_error)?;
     let local = local_files(library, &tracks).await?;
+    let reported = reported_on(library, &tracks).await;
     let mut albums = Vec::<AlbumViewModel>::new();
 
     for track in tracks {
@@ -393,6 +413,7 @@ async fn artist_view(
         albums[album_index].tracks.push(track_row_view(
             library,
             &local,
+            &reported,
             track,
             TRACK_ARTWORK_EDGE_PX,
         ));
@@ -405,14 +426,21 @@ async fn artist_view(
     }))
 }
 
-fn track_filter(filter: &CatalogFilter, search: &str) -> TrackFilter {
-    let base = scope_track_filter(filter);
-    if search.is_empty() {
-        base
-    } else if base == TrackFilter::All {
-        TrackFilter::text(search)
-    } else {
-        TrackFilter::and(vec![base, TrackFilter::text(search)])
+/// The tracks of a library listing: the tag selection, narrowed by the
+/// search and by what is on this device.
+fn track_filter(filter: &CatalogFilter, search: &str, local_only: bool) -> TrackFilter {
+    let mut parts = vec![scope_track_filter(filter)];
+    if !search.is_empty() {
+        parts.push(TrackFilter::text(search));
+    }
+    if local_only {
+        parts.push(TrackFilter::local());
+    }
+    parts.retain(|part| *part != TrackFilter::All);
+    match parts.len() {
+        0 => TrackFilter::All,
+        1 => parts.remove(0),
+        _ => TrackFilter::and(parts),
     }
 }
 
@@ -514,12 +542,45 @@ async fn local_files(library: &Library, rows: &[CatalogTrackRow]) -> AppResult<L
         .await
 }
 
+/// For each audio file of `rows`, the names of the other members that
+/// reported having it, read once per page. A failure is logged and shows
+/// none: the view does not depend on it.
+async fn reported_on(library: &Library, rows: &[CatalogTrackRow]) -> HashMap<BlobId, Vec<String>> {
+    let blobs: Vec<BlobId> = rows.iter().filter_map(|row| row.blob_id.clone()).collect();
+    let holders = match library.catalog.file_holders_among(&blobs).await {
+        Ok(holders) => holders,
+        Err(error) => {
+            eprintln!("[tape-app] could not read who reported the files: {error}");
+            return HashMap::new();
+        }
+    };
+    let this_device = library.device_id();
+    holders
+        .into_iter()
+        .map(|(blob, devices)| {
+            let names = devices
+                .into_iter()
+                .filter(|device| device.id != this_device)
+                .map(|device| device.name)
+                .collect();
+            (blob, names)
+        })
+        .collect()
+}
+
 fn track_row_view(
     library: &Library,
     local: &LocalFiles,
+    reported: &HashMap<BlobId, Vec<String>>,
     track: CatalogTrackRow,
     artwork_edge_px: u32,
 ) -> TrackRowViewModel {
+    let reported_on = track
+        .blob_id
+        .as_ref()
+        .and_then(|blob| reported.get(blob))
+        .cloned()
+        .unwrap_or_default();
     let availability = local.availability(track.blob_id.as_ref());
     let artwork_path = library.artwork_path_for_view(
         track.artwork_blob_id.as_ref(),
@@ -538,6 +599,7 @@ fn track_row_view(
             .map(u64::from)
             .map(|seconds| seconds * 1_000),
         availability,
+        reported_on,
     }
 }
 
@@ -574,19 +636,36 @@ mod tests {
     #[test]
     fn search_text_narrows_the_library_filter() {
         assert_eq!(
-            track_filter(&CatalogFilter::Tags(None), ""),
+            track_filter(&CatalogFilter::Tags(None), "", false),
             TrackFilter::All
         );
         assert_eq!(
-            track_filter(&CatalogFilter::Tags(None), "miles"),
+            track_filter(&CatalogFilter::Tags(None), "miles", false),
             TrackFilter::text("miles")
         );
         let tags = CatalogFilter::Tags(Some([TagId::from("tag:jazz")].into()));
         assert_eq!(
-            track_filter(&tags, "miles"),
+            track_filter(&tags, "miles", false),
             TrackFilter::and(vec![
                 TrackFilter::has_all_tags(vec![TagId::from("tag:jazz")]),
                 TrackFilter::text("miles"),
+            ])
+        );
+    }
+
+    #[test]
+    fn local_only_combines_with_tags_and_search() {
+        assert_eq!(
+            track_filter(&CatalogFilter::Tags(None), "", true),
+            TrackFilter::local()
+        );
+        let tags = CatalogFilter::Tags(Some([TagId::from("tag:jazz")].into()));
+        assert_eq!(
+            track_filter(&tags, "miles", true),
+            TrackFilter::and(vec![
+                TrackFilter::has_all_tags(vec![TagId::from("tag:jazz")]),
+                TrackFilter::text("miles"),
+                TrackFilter::local(),
             ])
         );
     }

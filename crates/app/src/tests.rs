@@ -1748,3 +1748,480 @@ fn dropping_the_app_flushes_before_shutting_down_its_runtime() {
         .unwrap();
     assert_eq!(track.listen_count, 1);
 }
+
+// ADR 0001, section 4, `AcquiredFile`: the device reports the audio files it
+// has.
+
+fn open_library(app: &TapeApp) -> crate::Library {
+    let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
+        panic!("expected the app");
+    };
+    state.library.clone()
+}
+
+fn plain_track(blob: u8) -> tape_core::ops::NewTrack {
+    tape_core::ops::NewTrack {
+        blob: tape_core::ops::BlobId([blob; 32]),
+        size: 10,
+        duration_seconds: None,
+        title: format!("Track {blob}"),
+        artist: "Artist".to_owned(),
+        album: None,
+        album_artist: None,
+        track_number: None,
+        disc_number: None,
+        year: None,
+    }
+}
+
+fn blob_text(blob: u8) -> BlobId {
+    BlobId::from(tape_core::ops::BlobId([blob; 32]))
+}
+
+/// A storage row for `blob`, whose file exists (a row for a file that is
+/// not there is turned into `missing` when the views are read).
+fn stored(dir: &Path, blob: u8, status: tape_storage::Status) -> tape_storage::StoredFile {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(format!("file-{blob}"));
+    std::fs::write(&path, b"x").unwrap();
+    tape_storage::StoredFile {
+        blob: tape_core::ops::BlobId([blob; 32]),
+        path,
+        status,
+        size: 10,
+    }
+}
+
+/// The ids of the devices that reported having `blob`.
+fn holders(app: &TapeApp, blob: &BlobId) -> Vec<tape_core::ops::DeviceId> {
+    let catalog = open_library(app).catalog;
+    let devices = app
+        .inner
+        .runtime
+        .block_on(catalog.file_holders(blob))
+        .unwrap();
+    devices.into_iter().map(|device| device.id).collect()
+}
+
+fn unreported(app: &TapeApp) -> Vec<BlobId> {
+    let catalog = open_library(app).catalog;
+    app.inner
+        .runtime
+        .block_on(catalog.unreported_blobs())
+        .unwrap()
+}
+
+/// Waits (longer than `until`: a sync is involved) for `condition`.
+fn until_synced(what: &str, mut condition: impl FnMut() -> bool) {
+    let started = std::time::Instant::now();
+    while !condition() {
+        assert!(
+            started.elapsed() < Duration::from_secs(40),
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A library at `dir` with the tracks `tracks` (by blob byte), the storage
+/// rows `rows` and the reports `reported`, all written while the app is
+/// closed; then the app is opened on it.
+fn reopened_with(
+    dir: &Path,
+    tracks: &[u8],
+    rows: &[(u8, tape_storage::Status)],
+    reported: &[u8],
+) -> TapeApp {
+    let app = open_with_storage(dir);
+    app_with_library(&app);
+    let library = open_library(&app);
+    app.inner.runtime.block_on(async {
+        library
+            .catalog
+            .register_tracks(tracks.iter().map(|blob| plain_track(*blob)).collect())
+            .await
+            .unwrap();
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|(blob, status)| stored(&dir.join("stored"), *blob, *status))
+            .collect();
+        library.files.record(&rows).await.unwrap();
+        library
+            .catalog
+            .acquired_files(reported.iter().map(|blob| blob_text(*blob)).collect())
+            .await
+            .unwrap();
+    });
+    drop(library);
+    drop(app);
+    open_with_storage(dir)
+}
+
+#[test]
+fn an_imported_file_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = music(dir.path(), SIMPLE);
+    let app = open_with_storage(&dir.path().join("app"));
+    let view = app_with_library(&app);
+    import(&view, &music, |import| import.imported == 2);
+
+    assert!(unreported(&app).is_empty());
+    let own = open_library(&app).catalog.device_id();
+    let tracks = app
+        .inner
+        .runtime
+        .block_on(
+            open_library(&app)
+                .catalog
+                .tracks(tape_core::TrackQuery::new()),
+        )
+        .unwrap();
+    assert_eq!(tracks.len(), 2);
+    for track in tracks {
+        assert_eq!(holders(&app, &track.blob_id), [own]);
+    }
+}
+
+#[test]
+fn a_downloaded_file_is_reported_and_the_others_learn_of_it() {
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let album = music(laptop_dir.path(), SIMPLE);
+    let phone_dir = tempfile::tempdir().unwrap();
+    let laptop = open_networked(laptop_dir.path(), "Laptop");
+    let phone = open_networked(phone_dir.path(), "Phone");
+    let (laptop_view, phone_view) = create_and_join(&laptop, &phone);
+    import(&laptop_view, &album, |import| import.imported == 2);
+    let laptop_id = open_library(&laptop).catalog.device_id();
+    let phone_id = open_library(&phone).catalog.device_id();
+    let tracks = || {
+        phone
+            .inner
+            .runtime
+            .block_on(
+                open_library(&phone)
+                    .catalog
+                    .tracks(tape_core::TrackQuery::new()),
+            )
+            .unwrap()
+    };
+    until_synced("the tracks on the phone", || tracks().len() == 2);
+    // Known from the laptop's report, not from a download.
+    until_synced("the laptop's reports on the phone", || {
+        tracks()
+            .iter()
+            .all(|track| holders(&phone, &track.blob_id) == [laptop_id])
+    });
+    assert_eq!(unreported(&phone).len(), 2);
+    // The UI lists the members that reported the file, not this device.
+    until_reported("the laptop on the phone's rows", &phone_view, |rows| {
+        rows.len() == 2 && rows.iter().all(|row| row.reported_on == ["Laptop"])
+    });
+
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
+        .unwrap();
+    let both = |app: &TapeApp| {
+        tracks().iter().all(|track| {
+            let mut found = holders(app, &track.blob_id);
+            found.sort();
+            let mut expected = vec![laptop_id, phone_id];
+            expected.sort();
+            found == expected
+        })
+    };
+    until_synced("the phone's reports", || both(&phone));
+    assert!(unreported(&phone).is_empty());
+    until_synced("the phone's reports on the laptop", || both(&laptop));
+
+    // Its own name is not in its own list; the other's is.
+    until_reported("the phone's own rows", &phone_view, |rows| {
+        rows.len() == 2 && rows.iter().all(|row| row.reported_on == ["Laptop"])
+    });
+    until_reported("the phone on the laptop's rows", &laptop_view, |rows| {
+        rows.len() == 2 && rows.iter().all(|row| row.reported_on == ["Phone"])
+    });
+
+    // A file nobody reported has no names.
+    let library = open_library(&phone);
+    phone
+        .inner
+        .runtime
+        .block_on(library.catalog.register_tracks(vec![plain_track(9)]))
+        .unwrap();
+    until_reported("an unreported file", &phone_view, |rows| {
+        rows.len() == 3 && rows.iter().filter(|row| row.reported_on.is_empty()).count() == 1
+    });
+
+    // A member that leaves is no longer named.
+    laptop_view
+        .commands
+        .dispatch(crate::AppCommand::RemoveDevice {
+            device_id: crate::tape::device_text(phone_id),
+        })
+        .unwrap();
+    until_reported("the removed phone", &laptop_view, |rows| {
+        rows.len() == 2 && rows.iter().all(|row| row.reported_on.is_empty())
+    });
+}
+
+/// Refreshes the catalog view until its rows satisfy `condition`.
+fn until_reported(
+    what: &str,
+    view: &AppCommandView,
+    condition: impl Fn(&[crate::TrackRowViewModel]) -> bool,
+) {
+    until_synced(what, || {
+        view.commands
+            .dispatch(crate::AppCommand::RefreshLibrary)
+            .unwrap();
+        condition(&rows(view))
+    });
+}
+
+#[test]
+fn files_the_storage_has_are_reported_when_the_library_opens() {
+    use tape_storage::Status;
+    let dir = tempfile::tempdir().unwrap();
+    // 1: present; 2: no row; 3: missing.
+    let app = reopened_with(
+        dir.path(),
+        &[1, 2, 3],
+        &[(1, Status::Present), (3, Status::Missing)],
+        &[],
+    );
+    let own = open_library(&app).catalog.device_id();
+    until("the catch-up", || !holders(&app, &blob_text(1)).is_empty());
+    assert_eq!(holders(&app, &blob_text(1)), [own]);
+    // Written in one batch, so the others would be there if they were to be.
+    assert!(holders(&app, &blob_text(2)).is_empty());
+    assert!(holders(&app, &blob_text(3)).is_empty());
+    assert_eq!(unreported(&app), [blob_text(2), blob_text(3)]);
+}
+
+#[test]
+fn a_reported_file_that_goes_missing_stays_reported() {
+    use tape_storage::Status;
+    let dir = tempfile::tempdir().unwrap();
+    // 1: reported, now missing; 2: present, the sign that the catch-up ran.
+    let app = reopened_with(
+        dir.path(),
+        &[1, 2],
+        &[(1, Status::Missing), (2, Status::Present)],
+        &[1],
+    );
+    until("the catch-up", || !holders(&app, &blob_text(2)).is_empty());
+    assert_eq!(holders(&app, &blob_text(1)).len(), 1);
+    assert!(unreported(&app).is_empty());
+}
+
+#[test]
+fn a_file_of_another_library_is_not_reported() {
+    use tape_storage::Status;
+    let dir = tempfile::tempdir().unwrap();
+    // 9 is on the device, but no track of this library uses it.
+    let app = reopened_with(
+        dir.path(),
+        &[1],
+        &[(1, Status::Present), (9, Status::Present)],
+        &[],
+    );
+    until("the catch-up", || !holders(&app, &blob_text(1)).is_empty());
+    assert!(holders(&app, &blob_text(9)).is_empty());
+}
+
+#[test]
+fn asking_for_a_download_reports_the_files_already_here() {
+    use tape_storage::Status;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let library = open_library(&app);
+    // Without a network: the request fails, after reporting.
+    let (track, _) = app.inner.runtime.block_on(async {
+        let ids = library
+            .catalog
+            .register_tracks(vec![plain_track(1)])
+            .await
+            .unwrap();
+        library
+            .files
+            .record(&[stored(&dir.path().join("stored"), 1, Status::Present)])
+            .await
+            .unwrap();
+        (ids[0].clone(), ())
+    });
+    assert_eq!(unreported(&app), [blob_text(1)]);
+
+    view.commands
+        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Track(
+            track,
+        )))
+        .unwrap();
+    until("the report", || !holders(&app, &blob_text(1)).is_empty());
+    assert!(unreported(&app).is_empty());
+}
+
+// docs/decisions/0005-downloads.md, section 3: the "on this device" filter.
+
+/// Four tracks: Blue (Artist, album Disc) and Red (Artist, no album) have
+/// their file on this device; Green (Other, album Disc) and Yellow (Artist,
+/// album Far) do not.
+fn app_with_two_local_tracks() -> (TempDir, TapeApp, AppCommandView) {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let library = open_library(&app);
+    let track = |blob: u8, title: &str, artist: &str, album: Option<&str>| {
+        let mut track = plain_track(blob);
+        track.title = title.to_owned();
+        track.artist = artist.to_owned();
+        track.album = album.map(str::to_owned);
+        // An album is by its album artist: Disc is one album for Blue and Green.
+        track.album_artist = album.map(|_| "Artist".to_owned());
+        track
+    };
+    app.inner.runtime.block_on(async {
+        library
+            .catalog
+            .register_tracks(vec![
+                track(1, "Blue", "Artist", Some("Disc")),
+                track(2, "Green", "Other", Some("Disc")),
+                track(3, "Red", "Artist", None),
+                track(4, "Yellow", "Artist", Some("Far")),
+            ])
+            .await
+            .unwrap();
+        library
+            .catalog
+            .acquired_files(vec![blob_text(1), blob_text(3)])
+            .await
+            .unwrap();
+    });
+    (dir, app, view)
+}
+
+fn titles_shown(catalog: &crate::CatalogViewModel) -> Vec<String> {
+    let mut titles: Vec<_> = track_rows(catalog)
+        .into_iter()
+        .map(|row| row.title)
+        .collect();
+    titles.sort();
+    titles
+}
+
+/// The number of tracks the tracks listing says it has.
+fn tracks_total(catalog: &crate::CatalogViewModel) -> Option<usize> {
+    match catalog {
+        crate::CatalogViewModel::Tracks(view) => Some(view.total_count),
+        _ => None,
+    }
+}
+
+#[test]
+fn the_local_filter_shows_the_tracks_on_this_device_and_follows_search() {
+    let (_dir, _app, view) = app_with_two_local_tracks();
+    let catalog = view.views.catalog.updates.clone();
+    dispatch(&view, crate::AppCommand::RefreshLibrary);
+    wait_for(catalog.clone(), |shown| tracks_total(shown) == Some(4));
+
+    dispatch(&view, crate::AppCommand::SetLocalOnly(true));
+    let shown = wait_for(catalog.clone(), |shown| tracks_total(shown) == Some(2));
+    assert_eq!(titles_shown(&shown), ["Blue", "Red"]);
+    assert!(view.views.tags.updates.borrow().local_only);
+
+    // Combined with a search.
+    dispatch(&view, crate::AppCommand::SetSearchQuery("green".to_owned()));
+    wait_for(catalog.clone(), |shown| tracks_total(shown) == Some(0));
+    dispatch(&view, crate::AppCommand::SetSearchQuery("blue".to_owned()));
+    let shown = wait_for(catalog.clone(), |shown| tracks_total(shown) == Some(1));
+    assert_eq!(titles_shown(&shown), ["Blue"]);
+
+    // Off, everything the search matches is back.
+    dispatch(&view, crate::AppCommand::SetSearchQuery(String::new()));
+    dispatch(&view, crate::AppCommand::SetLocalOnly(false));
+    let shown = wait_for(catalog, |shown| tracks_total(shown) == Some(4));
+    assert_eq!(titles_shown(&shown), ["Blue", "Green", "Red", "Yellow"]);
+    assert!(!view.views.tags.updates.borrow().local_only);
+}
+
+#[test]
+fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
+    let (_dir, app, view) = app_with_two_local_tracks();
+    let catalog = view.views.catalog.updates.clone();
+    let query = |group_and_sort_by, filter| {
+        crate::AppCommand::SetCatalogQuery(crate::CatalogQuery {
+            group_and_sort_by,
+            filter,
+            requested_range: 0..200,
+        })
+    };
+    let albums = |shown: &crate::CatalogViewModel| match shown {
+        crate::CatalogViewModel::Albums(view) => Some(view.total_count),
+        _ => None,
+    };
+    let artists = |shown: &crate::CatalogViewModel| match shown {
+        crate::CatalogViewModel::Artists(view) => Some(view.total_count),
+        _ => None,
+    };
+    let tags = crate::CatalogFilter::Tags(None);
+
+    dispatch(&view, crate::AppCommand::SetLocalOnly(true));
+    let by_album = crate::CatalogGroupSort::Album(crate::DEFAULT_ALBUM_SORT);
+    dispatch(&view, query(by_album, tags.clone()));
+    wait_for(catalog.clone(), |shown| albums(shown) == Some(1));
+    dispatch(&view, query(crate::CatalogGroupSort::Artist, tags.clone()));
+    wait_for(catalog.clone(), |shown| artists(shown) == Some(1));
+
+    // The pages list what is missing too.
+    let library = open_library(&app);
+    let disc = app
+        .inner
+        .runtime
+        .block_on(library.catalog.tracks(tape_core::TrackQuery::new()))
+        .unwrap()
+        .into_iter()
+        .find(|track| track.title == "Blue")
+        .and_then(|track| track.album_id)
+        .unwrap();
+    dispatch(
+        &view,
+        query(by_album, crate::CatalogFilter::Album(disc.clone())),
+    );
+    let shown = wait_for(
+        catalog.clone(),
+        |shown| matches!(shown, crate::CatalogViewModel::Album(page) if page.id == disc),
+    );
+    let crate::CatalogViewModel::Album(page) = shown else {
+        unreachable!()
+    };
+    let mut page_titles: Vec<_> = page.tracks.iter().map(|row| row.title.clone()).collect();
+    page_titles.sort();
+    assert_eq!(page_titles, ["Blue", "Green"]);
+
+    let other = tape_core::ArtistId::from("artist:Other");
+    dispatch(
+        &view,
+        query(by_album, crate::CatalogFilter::Artist(other.clone())),
+    );
+    let shown = wait_for(
+        catalog.clone(),
+        |shown| matches!(shown, crate::CatalogViewModel::Artist(page) if page.id == other),
+    );
+    let crate::CatalogViewModel::Artist(page) = shown else {
+        unreachable!()
+    };
+    assert_eq!(
+        page.albums
+            .iter()
+            .map(|album| album.tracks.len())
+            .sum::<usize>(),
+        1
+    );
+
+    // Back in the library the filter still holds; off, the lists grow.
+    dispatch(&view, query(by_album, tags.clone()));
+    wait_for(catalog.clone(), |shown| albums(shown) == Some(1));
+    dispatch(&view, crate::AppCommand::SetLocalOnly(false));
+    wait_for(catalog, |shown| albums(shown) == Some(2));
+}

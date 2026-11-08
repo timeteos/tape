@@ -80,7 +80,9 @@ impl Operation {
             | OperationKind::RecordListeningTime { .. }
             | OperationKind::DeleteTag { .. }
             | OperationKind::AddTagToTrack { .. }
-            | OperationKind::RemoveTagFromTrack { .. } => {}
+            | OperationKind::RemoveTagFromTrack { .. }
+            | OperationKind::AcquiredFile { .. }
+            | OperationKind::ReleasedFile { .. } => {}
         }
         Ok(())
     }
@@ -196,6 +198,14 @@ pub enum OperationKind {
     /// no longer recognizes the members' announcements.
     SetDiscoverySecret {
         secret: DiscoverySecret,
+    },
+    /// The author reports having the audio file `blob`.
+    AcquiredFile {
+        blob: BlobId,
+    },
+    /// The author no longer has the audio file `blob`.
+    ReleasedFile {
+        blob: BlobId,
     },
 }
 

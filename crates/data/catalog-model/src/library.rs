@@ -108,6 +108,9 @@ pub struct Library {
     pub(crate) devices: BTreeMap<DeviceId, DeviceState>,
     removed_devices: BTreeSet<DeviceId>,
     pub(crate) discovery_secret: Option<Lww<DiscoverySecret>>,
+    /// The devices that reported having each audio file. No target check:
+    /// rows stay for deleted tracks and removed devices.
+    pub(crate) remote_storage: BTreeSet<(BlobId, DeviceId)>,
 }
 
 /// What an operation targets, once deletions are taken into account.
@@ -124,6 +127,28 @@ impl Library {
     /// Every operation applied so far.
     pub fn applied(&self) -> &Clock {
         &self.applied
+    }
+
+    /// The devices that reported having `blob`, removed ones included.
+    pub fn holders(&self, blob: BlobId) -> BTreeSet<DeviceId> {
+        self.remote_storage
+            .iter()
+            .filter(|(held, _)| *held == blob)
+            .map(|(_, device)| *device)
+            .collect()
+    }
+
+    /// Every `(blob, device)` report.
+    pub fn remote_storage(&self) -> &BTreeSet<(BlobId, DeviceId)> {
+        &self.remote_storage
+    }
+
+    /// Whether `device` reported having the file of `track`: what a copy
+    /// whose own device is `device` stores in `tracks.availability`.
+    /// `None` if the track is not live.
+    pub fn is_local(&self, track: TrackId, device: DeviceId) -> Option<bool> {
+        let track = self.tracks.get(&track)?;
+        Some(self.remote_storage.contains(&(track.blob, device)))
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -184,7 +209,9 @@ impl Library {
             | OperationKind::RegisterTrack(_)
             | OperationKind::RegisterTag { .. }
             | OperationKind::AddDevice { .. }
-            | OperationKind::SetDiscoverySecret { .. } => {}
+            | OperationKind::SetDiscoverySecret { .. }
+            | OperationKind::AcquiredFile { .. }
+            | OperationKind::ReleasedFile { .. } => {}
             OperationKind::RenameDevice { device, .. } | OperationKind::RemoveDevice { device } => {
                 self.device(id, *device)?;
             }
@@ -299,6 +326,12 @@ impl Library {
                 Some(current) => current.set(*secret, version),
                 None => self.discovery_secret = Some(Lww::new(*secret, version)),
             },
+            OperationKind::AcquiredFile { blob } => {
+                self.remote_storage.insert((*blob, operation.author()));
+            }
+            OperationKind::ReleasedFile { blob } => {
+                self.remote_storage.remove(&(*blob, operation.author()));
+            }
             OperationKind::AddTagToTrack { track, tag } => {
                 if self.tracks.contains_key(track) && self.tags.contains_key(tag) {
                     let latest = self.tag_adds.entry((*track, *tag)).or_default();

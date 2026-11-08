@@ -5,7 +5,9 @@ mod common;
 
 use common::*;
 use tape_catalog_model::Replica;
-use tape_core::ops::{DeviceId, DeviceKey, DiscoverySecret, OperationKind, TrackField, TrackValue};
+use tape_core::ops::{
+    BlobId, DeviceId, DeviceKey, DiscoverySecret, OperationKind, TrackField, TrackValue,
+};
 
 #[test]
 fn a_removal_keeps_an_addition_its_author_had_not_seen() {
@@ -614,4 +616,116 @@ fn the_latest_discovery_secret_wins() {
         Some(DiscoverySecret([3; 32]))
     );
     assert_eq!(phone.snapshot(), laptop.snapshot());
+}
+
+const SONG: u8 = 7;
+
+fn blob(n: u8) -> BlobId {
+    BlobId([n; 32])
+}
+
+#[test]
+fn acquiring_then_releasing_a_file_adds_then_removes_the_device() {
+    // ADR 0001, AcquiredFile and ReleasedFile.
+    let mut laptop = Replica::new(LAPTOP);
+    let track = register_track(&mut laptop, 1_000, "Song", SONG);
+    assert_eq!(laptop.library().is_local(track, LAPTOP), Some(false));
+
+    write(
+        &mut laptop,
+        1_001,
+        OperationKind::AcquiredFile { blob: blob(SONG) },
+    );
+    assert_eq!(laptop.library().holders(blob(SONG)), [LAPTOP].into());
+    assert_eq!(laptop.library().is_local(track, LAPTOP), Some(true));
+    assert_eq!(laptop.library().is_local(track, PHONE), Some(false));
+
+    write(
+        &mut laptop,
+        1_002,
+        OperationKind::ReleasedFile { blob: blob(SONG) },
+    );
+    assert!(laptop.library().holders(blob(SONG)).is_empty());
+    assert_eq!(laptop.library().is_local(track, LAPTOP), Some(false));
+}
+
+#[test]
+fn each_device_keeps_its_own_row_and_a_release_removes_only_the_authors() {
+    let mut laptop = Replica::new(LAPTOP);
+    let mut phone = Replica::new(PHONE);
+    write(
+        &mut laptop,
+        1_000,
+        OperationKind::AcquiredFile { blob: blob(SONG) },
+    );
+    write(
+        &mut phone,
+        1_001,
+        OperationKind::AcquiredFile { blob: blob(SONG) },
+    );
+    sync_both(&mut phone, &mut laptop);
+    assert_eq!(laptop.library().holders(blob(SONG)), [LAPTOP, PHONE].into());
+    assert_eq!(
+        laptop.library().remote_storage(),
+        phone.library().remote_storage()
+    );
+
+    write(
+        &mut phone,
+        2_000,
+        OperationKind::ReleasedFile { blob: blob(SONG) },
+    );
+    sync_both(&mut phone, &mut laptop);
+    assert_eq!(laptop.library().holders(blob(SONG)), [LAPTOP].into());
+    assert_eq!(phone.library().holders(blob(SONG)), [LAPTOP].into());
+}
+
+#[test]
+fn deleting_a_track_leaves_the_reported_files() {
+    let mut laptop = Replica::new(LAPTOP);
+    let track = register_track(&mut laptop, 1_000, "Song", SONG);
+    write(
+        &mut laptop,
+        1_001,
+        OperationKind::AcquiredFile { blob: blob(SONG) },
+    );
+    write(&mut laptop, 1_002, OperationKind::DeleteTrack { track });
+    assert_eq!(laptop.library().holders(blob(SONG)), [LAPTOP].into());
+    assert_eq!(laptop.library().is_local(track, LAPTOP), None);
+}
+
+#[test]
+fn a_release_without_a_report_changes_nothing() {
+    let mut laptop = Replica::new(LAPTOP);
+    write(
+        &mut laptop,
+        1_000,
+        OperationKind::ReleasedFile { blob: blob(SONG) },
+    );
+    assert!(laptop.library().remote_storage().is_empty());
+}
+
+#[test]
+fn the_rows_of_a_removed_device_stay() {
+    let mut laptop = Replica::new(LAPTOP);
+    let mut phone = Replica::new(PHONE);
+    add_device(&mut laptop, 1_000, PHONE, key(2), "Phone");
+    sync(&laptop, &mut phone);
+    write(
+        &mut phone,
+        2_000,
+        OperationKind::AcquiredFile { blob: blob(SONG) },
+    );
+    write(
+        &mut laptop,
+        2_001,
+        OperationKind::RemoveDevice { device: PHONE },
+    );
+    sync_both(&mut phone, &mut laptop);
+    assert!(laptop.snapshot().devices.is_empty());
+    assert_eq!(laptop.library().holders(blob(SONG)), [PHONE].into());
+    assert_eq!(
+        laptop.library().remote_storage(),
+        phone.library().remote_storage()
+    );
 }

@@ -13,6 +13,8 @@ pub enum TrackFilter {
     Album(AlbumId),
     Artist(ArtistId),
     Text(String),
+    /// Tracks whose audio file is on this device (`availability = 'local'`).
+    Local,
     And(Vec<TrackFilter>),
     Or(Vec<TrackFilter>),
 }
@@ -52,6 +54,10 @@ impl TrackFilter {
 
     pub fn text(text: impl Into<String>) -> Self {
         Self::Text(text.into())
+    }
+
+    pub fn local() -> Self {
+        Self::Local
     }
 
     pub fn and(filters: Vec<TrackFilter>) -> Self {
@@ -228,6 +234,9 @@ impl AlbumGroupQuery {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtistQuery {
     pub sort: Vec<ArtistSort>,
+    /// Only artists named on at least one track that is on this device,
+    /// as its artist or album artist.
+    pub local_only: bool,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
 }
@@ -242,6 +251,7 @@ impl ArtistQuery {
     pub fn new() -> Self {
         Self {
             sort: Vec::new(),
+            local_only: false,
             limit: None,
             offset: None,
         }

@@ -6,10 +6,14 @@
 
 mod common;
 
-use common::{empty_catalog, snapshot};
+use std::collections::BTreeSet;
+
+use common::{availability, empty_catalog, snapshot};
 use libsql::Connection;
 use tape_catalog::Catalog;
+use tape_catalog_model::Library;
 use tape_catalog_model::random::Sim;
+use tape_core::ops::{self, DeviceId};
 
 const SEEDS: u64 = 40;
 
@@ -32,17 +36,59 @@ async fn dump(connection: &Connection) -> Vec<String> {
     lines
 }
 
+/// The `remote_storage` rows.
+async fn remote_storage(connection: &Connection) -> BTreeSet<(ops::BlobId, DeviceId)> {
+    let mut rows = connection
+        .query("SELECT blob_id, device FROM remote_storage", ())
+        .await
+        .unwrap();
+    let mut set = BTreeSet::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        let blob = ops::BlobId::try_from(&tape_core::BlobId(row.get(0).unwrap())).unwrap();
+        set.insert((blob, DeviceId(row.get::<i64>(1).unwrap() as u64)));
+    }
+    set
+}
+
+/// `tracks.availability` is the model's answer for the catalog's own device.
+async fn check_reports(
+    seed: u64,
+    label: &str,
+    catalog: &Catalog,
+    device: DeviceId,
+    model: &Library,
+) {
+    assert_eq!(
+        &remote_storage(catalog.connection_for_tests()).await,
+        model.remote_storage(),
+        "seed {seed}: {label}: remote_storage disagrees with the model"
+    );
+    let expected = availability(catalog)
+        .await
+        .into_keys()
+        .map(|track| (track, model.is_local(track, device).unwrap()))
+        .collect();
+    assert_eq!(
+        availability(catalog).await,
+        expected,
+        "seed {seed}: {label}: availability disagrees with the model"
+    );
+}
+
 async fn check_device(
     seed: u64,
     label: &str,
     catalog: &Catalog,
-    expected: &tape_catalog_model::Snapshot,
+    device: DeviceId,
+    model: &Library,
 ) {
+    let expected = &model.snapshot();
     assert_eq!(
         &snapshot(catalog).await,
         expected,
         "seed {seed}: {label}: the catalog disagrees with the model"
     );
+    check_reports(seed, label, catalog, device, model).await;
     let connection = catalog.connection_for_tests();
     let incremental = dump(connection).await;
     catalog.rebuild().await.unwrap();
@@ -65,15 +111,18 @@ async fn check_seed(seed: u64) {
         for page in log.chunks(1 + (seed as usize % 7)) {
             catalog.append(page.to_vec()).await.unwrap();
         }
-        check_device(seed, &format!("device {i}"), &catalog, &replica.snapshot()).await;
+        let label = format!("device {i}");
+        check_device(seed, &label, &catalog, replica.device(), replica.library()).await;
     }
     sim.sync_everyone();
     let replica = &sim.replicas[1];
     let catalog = empty_catalog(replica.device()).await;
     catalog.append(replica.log().to_vec()).await.unwrap();
-    check_device(seed, "after full sync", &catalog, &replica.snapshot()).await;
+    let device = replica.device();
+    check_device(seed, "after full sync", &catalog, device, replica.library()).await;
     // Every device, its log in its own order, ends with the same rows, also
-    // those the snapshot does not show (removed members).
+    // those the snapshot does not show (removed members, reports of removed
+    // devices). `tracks.availability` is left out: it is the device's own.
     let mut first: Option<Vec<String>> = None;
     for (i, replica) in sim.replicas.iter().enumerate() {
         let catalog = empty_catalog(replica.device()).await;
@@ -90,21 +139,20 @@ async fn check_seed(seed: u64) {
 }
 
 /// The replicated columns of the tables where a row can stay without being
-/// shown: members, removed or not.
+/// shown: members, removed or not, and reported files.
 async fn replicated_rows(connection: &Connection) -> Vec<String> {
-    let mut rows = connection
-        .query(
-            "SELECT id, key, name, name_v, removed FROM devices ORDER BY id",
-            (),
-        )
-        .await
-        .unwrap();
     let mut lines = Vec::new();
-    while let Some(row) = rows.next().await.unwrap() {
-        let values: Vec<String> = (0..row.column_count())
-            .map(|i| format!("{:?}", row.get_value(i).unwrap()))
-            .collect();
-        lines.push(values.join(" | "));
+    for query in [
+        "SELECT id, key, name, name_v, removed FROM devices ORDER BY id",
+        "SELECT blob_id, device FROM remote_storage ORDER BY blob_id, device",
+    ] {
+        let mut rows = connection.query(query, ()).await.unwrap();
+        while let Some(row) = rows.next().await.unwrap() {
+            let values: Vec<String> = (0..row.column_count())
+                .map(|i| format!("{:?}", row.get_value(i).unwrap()))
+                .collect();
+            lines.push(values.join(" | "));
+        }
     }
     lines
 }

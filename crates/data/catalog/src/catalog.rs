@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -420,6 +421,105 @@ impl Catalog {
             .map(drop)
     }
 
+    /// This device reports having the audio files `blobs`, in one write.
+    pub async fn acquired_files(&self, blobs: Vec<BlobId>) -> Result<(), CatalogError> {
+        if blobs.is_empty() {
+            return Ok(());
+        }
+        let mut kinds = Vec::with_capacity(blobs.len());
+        for blob in &blobs {
+            kinds.push(OperationKind::AcquiredFile {
+                blob: blob_op_id(blob)?,
+            });
+        }
+        self.write(kinds).await.map(drop)
+    }
+
+    /// This device no longer has the audio file `blob`.
+    pub async fn released_file(&self, blob: &BlobId) -> Result<(), CatalogError> {
+        let blob = blob_op_id(blob)?;
+        self.write(vec![OperationKind::ReleasedFile { blob }])
+            .await
+            .map(drop)
+    }
+
+    /// Blobs of tracks this device has not reported having.
+    pub async fn unreported_blobs(&self) -> Result<Vec<BlobId>, CatalogError> {
+        let mut rows = self
+            .inner
+            .connection
+            .query(
+                "SELECT DISTINCT blob_id FROM tracks WHERE availability = 'remote' ORDER BY blob_id",
+                (),
+            )
+            .await?;
+        let mut blobs = Vec::new();
+        while let Some(row) = rows.next().await? {
+            blobs.push(BlobId(row.get(0)?));
+        }
+        Ok(blobs)
+    }
+
+    /// Of `blobs`, those of tracks this device has not reported having.
+    pub async fn unreported_among(&self, blobs: &[BlobId]) -> Result<Vec<BlobId>, CatalogError> {
+        let mut unreported = Vec::new();
+        for chunk in blobs.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT DISTINCT blob_id FROM tracks \
+                 WHERE availability = 'remote' AND blob_id IN ({placeholders}) ORDER BY blob_id"
+            );
+            let ids: Vec<String> = chunk.iter().map(|blob| blob.0.clone()).collect();
+            let mut rows = self
+                .inner
+                .connection
+                .query(&sql, params_from_iter(ids))
+                .await?;
+            while let Some(row) = rows.next().await? {
+                unreported.push(BlobId(row.get(0)?));
+            }
+        }
+        Ok(unreported)
+    }
+
+    /// The members that reported having `blob`.
+    pub async fn file_holders(&self, blob: &BlobId) -> Result<Vec<Device>, CatalogError> {
+        let mut holders = self.file_holders_among(std::slice::from_ref(blob)).await?;
+        Ok(holders.remove(blob).unwrap_or_default())
+    }
+
+    /// The members that reported having each of `blobs`, by blob. A blob
+    /// nobody reported is absent.
+    pub async fn file_holders_among(
+        &self,
+        blobs: &[BlobId],
+    ) -> Result<HashMap<BlobId, Vec<Device>>, CatalogError> {
+        let mut holders: HashMap<BlobId, Vec<Device>> = HashMap::new();
+        for chunk in blobs.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT devices.id, devices.key, devices.name, remote_storage.blob_id \
+                 FROM remote_storage JOIN devices ON devices.id = remote_storage.device \
+                 WHERE remote_storage.blob_id IN ({placeholders}) AND devices.removed = 0 \
+                 ORDER BY devices.name COLLATE NOCASE, devices.id"
+            );
+            let ids: Vec<String> = chunk.iter().map(|blob| blob.0.clone()).collect();
+            let mut rows = self
+                .inner
+                .connection
+                .query(&sql, params_from_iter(ids))
+                .await?;
+            while let Some(row) = rows.next().await? {
+                let blob = BlobId(row.get(3)?);
+                holders
+                    .entry(blob)
+                    .or_default()
+                    .push(device_from_row(&row)?);
+            }
+        }
+        Ok(holders)
+    }
+
     pub async fn record_listen(&self, track: &TrackId, count: u32) -> Result<(), CatalogError> {
         let track = track_op_id(track)?;
         self.write(vec![OperationKind::RecordListen { track, count }])
@@ -672,10 +772,16 @@ impl Catalog {
         Ok(files)
     }
 
-    /// The number of artists `artists` lists, without pagination.
-    pub async fn count_artists(&self) -> Result<usize, CatalogError> {
+    /// The number of artists `artists` lists with `local_only`, without
+    /// pagination.
+    pub async fn count_artists(&self, local_only: bool) -> Result<usize, CatalogError> {
+        let mut sql = String::from("SELECT COUNT(*) FROM artists");
+        if local_only {
+            sql.push_str(" WHERE ");
+            sql.push_str(query_sql::local_artists_condition());
+        }
         self.count(query_sql::SqlQuery {
-            sql: "SELECT COUNT(*) FROM artists".to_owned(),
+            sql,
             params: Vec::new(),
         })
         .await
@@ -754,8 +860,12 @@ impl Catalog {
     }
 
     pub async fn artists(&self, query: ArtistQuery) -> Result<Vec<Artist>, CatalogError> {
-        let mut sql =
-            String::from("SELECT id, name, sort_name FROM artists ORDER BY sort_name ASC, id ASC");
+        let mut sql = String::from("SELECT id, name, sort_name FROM artists");
+        if query.local_only {
+            sql.push_str(" WHERE ");
+            sql.push_str(query_sql::local_artists_condition());
+        }
+        sql.push_str(" ORDER BY sort_name ASC, id ASC");
         let mut values = Vec::new();
         append_limit_offset(&mut sql, &mut values, query.limit, query.offset);
         let mut rows = self
@@ -881,14 +991,7 @@ impl Catalog {
             .await?;
         let mut devices = Vec::new();
         while let Some(row) = rows.next().await? {
-            let key: Vec<u8> = row.get(1)?;
-            let key = <[u8; 33]>::try_from(key.as_slice())
-                .map_err(|_| CatalogError::Database("device key of the wrong size".to_owned()))?;
-            devices.push(Device {
-                id: log::device_from_sql(row.get(0)?),
-                key: DeviceKey(key),
-                name: row.get(2)?,
-            });
+            devices.push(device_from_row(&row)?);
         }
         Ok(devices)
     }
@@ -947,6 +1050,18 @@ impl Catalog {
     }
 }
 
+/// A device from the columns `id, key, name`.
+fn device_from_row(row: &libsql::Row) -> Result<Device, CatalogError> {
+    let key: Vec<u8> = row.get(1)?;
+    let key = <[u8; 33]>::try_from(key.as_slice())
+        .map_err(|_| CatalogError::Database("device key of the wrong size".to_owned()))?;
+    Ok(Device {
+        id: log::device_from_sql(row.get(0)?),
+        key: DeviceKey(key),
+        name: row.get(2)?,
+    })
+}
+
 async fn connect(path: &Path) -> Result<Connection, CatalogError> {
     let database = Builder::new_local(path).build().await?;
     Ok(database.connect()?)
@@ -987,7 +1102,9 @@ async fn check_live_targets(
         | OperationKind::AddDevice { .. }
         | OperationKind::RenameDevice { .. }
         | OperationKind::RemoveDevice { .. }
-        | OperationKind::SetDiscoverySecret { .. } => (None, None),
+        | OperationKind::SetDiscoverySecret { .. }
+        | OperationKind::AcquiredFile { .. }
+        | OperationKind::ReleasedFile { .. } => (None, None),
     };
     if let Some(track) = track {
         let key = projection::track_key(track);
