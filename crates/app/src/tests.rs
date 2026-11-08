@@ -1912,6 +1912,10 @@ fn a_downloaded_file_is_reported_and_the_others_learn_of_it() {
             .all(|track| holders(&phone, &track.blob_id) == [laptop_id])
     });
     assert_eq!(unreported(&phone).len(), 2);
+    // The UI lists the members that reported the file, not this device.
+    until_reported("the laptop on the phone's rows", &phone_view, |rows| {
+        rows.len() == 2 && rows.iter().all(|row| row.reported_on == ["Laptop"])
+    });
 
     phone_view
         .commands
@@ -1929,6 +1933,50 @@ fn a_downloaded_file_is_reported_and_the_others_learn_of_it() {
     until_synced("the phone's reports", || both(&phone));
     assert!(unreported(&phone).is_empty());
     until_synced("the phone's reports on the laptop", || both(&laptop));
+
+    // Its own name is not in its own list; the other's is.
+    until_reported("the phone's own rows", &phone_view, |rows| {
+        rows.len() == 2 && rows.iter().all(|row| row.reported_on == ["Laptop"])
+    });
+    until_reported("the phone on the laptop's rows", &laptop_view, |rows| {
+        rows.len() == 2 && rows.iter().all(|row| row.reported_on == ["Phone"])
+    });
+
+    // A file nobody reported has no names.
+    let library = open_library(&phone);
+    phone
+        .inner
+        .runtime
+        .block_on(library.catalog.register_tracks(vec![plain_track(9)]))
+        .unwrap();
+    until_reported("an unreported file", &phone_view, |rows| {
+        rows.len() == 3 && rows.iter().filter(|row| row.reported_on.is_empty()).count() == 1
+    });
+
+    // A member that leaves is no longer named.
+    laptop_view
+        .commands
+        .dispatch(crate::AppCommand::RemoveDevice {
+            device_id: crate::tape::device_text(phone_id),
+        })
+        .unwrap();
+    until_reported("the removed phone", &laptop_view, |rows| {
+        rows.len() == 2 && rows.iter().all(|row| row.reported_on.is_empty())
+    });
+}
+
+/// Refreshes the catalog view until its rows satisfy `condition`.
+fn until_reported(
+    what: &str,
+    view: &AppCommandView,
+    condition: impl Fn(&[crate::TrackRowViewModel]) -> bool,
+) {
+    until_synced(what, || {
+        view.commands
+            .dispatch(crate::AppCommand::RefreshLibrary)
+            .unwrap();
+        condition(&rows(view))
+    });
 }
 
 #[test]

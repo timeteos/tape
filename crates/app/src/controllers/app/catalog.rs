@@ -1,9 +1,9 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
 use tape_catalog::CatalogTrackRow;
 use tape_core::{
-    AlbumGroupQuery, AlbumId, AlbumQuery, AlbumSort, ArtistId, ArtistQuery, ArtistSort,
+    AlbumGroupQuery, AlbumId, AlbumQuery, AlbumSort, ArtistId, ArtistQuery, ArtistSort, BlobId,
     TrackFilter, TrackQuery, TrackSort, TrackSortOrder,
 };
 
@@ -166,9 +166,10 @@ async fn track_list_view(
         .await
         .map_err(catalog_error)?;
     let local = local_files(library, &rows).await?;
+    let reported = reported_on(library, &rows).await;
     let rows = rows
         .into_iter()
-        .map(|track| track_row_view(library, &local, track, TRACK_ARTWORK_EDGE_PX))
+        .map(|track| track_row_view(library, &local, &reported, track, TRACK_ARTWORK_EDGE_PX))
         .collect();
 
     Ok(CatalogViewModel::Tracks(TracksViewModel {
@@ -326,6 +327,7 @@ async fn album_view(
         .map(|track| track.artist_name.clone())
         .unwrap_or_default();
     let local = local_files(library, &track_rows).await?;
+    let reported = reported_on(library, &track_rows).await;
     let artwork_path = track_rows.iter().find_map(|track| {
         library.artwork_path_for_view(
             track.artwork_blob_id.as_ref(),
@@ -335,7 +337,7 @@ async fn album_view(
     });
     let tracks = track_rows
         .into_iter()
-        .map(|track| track_row_view(library, &local, track, TRACK_ARTWORK_EDGE_PX))
+        .map(|track| track_row_view(library, &local, &reported, track, TRACK_ARTWORK_EDGE_PX))
         .collect();
 
     Ok(CatalogViewModel::Album(AlbumViewModel {
@@ -380,6 +382,7 @@ async fn artist_view(
         .await
         .map_err(catalog_error)?;
     let local = local_files(library, &tracks).await?;
+    let reported = reported_on(library, &tracks).await;
     let mut albums = Vec::<AlbumViewModel>::new();
 
     for track in tracks {
@@ -410,6 +413,7 @@ async fn artist_view(
         albums[album_index].tracks.push(track_row_view(
             library,
             &local,
+            &reported,
             track,
             TRACK_ARTWORK_EDGE_PX,
         ));
@@ -538,12 +542,45 @@ async fn local_files(library: &Library, rows: &[CatalogTrackRow]) -> AppResult<L
         .await
 }
 
+/// For each audio file of `rows`, the names of the other members that
+/// reported having it, read once per page. A failure is logged and shows
+/// none: the view does not depend on it.
+async fn reported_on(library: &Library, rows: &[CatalogTrackRow]) -> HashMap<BlobId, Vec<String>> {
+    let blobs: Vec<BlobId> = rows.iter().filter_map(|row| row.blob_id.clone()).collect();
+    let holders = match library.catalog.file_holders_among(&blobs).await {
+        Ok(holders) => holders,
+        Err(error) => {
+            eprintln!("[tape-app] could not read who reported the files: {error}");
+            return HashMap::new();
+        }
+    };
+    let this_device = library.device_id();
+    holders
+        .into_iter()
+        .map(|(blob, devices)| {
+            let names = devices
+                .into_iter()
+                .filter(|device| device.id != this_device)
+                .map(|device| device.name)
+                .collect();
+            (blob, names)
+        })
+        .collect()
+}
+
 fn track_row_view(
     library: &Library,
     local: &LocalFiles,
+    reported: &HashMap<BlobId, Vec<String>>,
     track: CatalogTrackRow,
     artwork_edge_px: u32,
 ) -> TrackRowViewModel {
+    let reported_on = track
+        .blob_id
+        .as_ref()
+        .and_then(|blob| reported.get(blob))
+        .cloned()
+        .unwrap_or_default();
     let availability = local.availability(track.blob_id.as_ref());
     let artwork_path = library.artwork_path_for_view(
         track.artwork_blob_id.as_ref(),
@@ -562,6 +599,7 @@ fn track_row_view(
             .map(u64::from)
             .map(|seconds| seconds * 1_000),
         availability,
+        reported_on,
     }
 }
 

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -483,22 +484,40 @@ impl Catalog {
 
     /// The members that reported having `blob`.
     pub async fn file_holders(&self, blob: &BlobId) -> Result<Vec<Device>, CatalogError> {
-        let mut rows = self
-            .inner
-            .connection
-            .query(
-                r#"SELECT devices.id, devices.key, devices.name
-                   FROM remote_storage JOIN devices ON devices.id = remote_storage.device
-                   WHERE remote_storage.blob_id = ?1 AND devices.removed = 0
-                   ORDER BY devices.name COLLATE NOCASE, devices.id"#,
-                [blob.0.as_str()],
-            )
-            .await?;
-        let mut devices = Vec::new();
-        while let Some(row) = rows.next().await? {
-            devices.push(device_from_row(&row)?);
+        let mut holders = self.file_holders_among(std::slice::from_ref(blob)).await?;
+        Ok(holders.remove(blob).unwrap_or_default())
+    }
+
+    /// The members that reported having each of `blobs`, by blob. A blob
+    /// nobody reported is absent.
+    pub async fn file_holders_among(
+        &self,
+        blobs: &[BlobId],
+    ) -> Result<HashMap<BlobId, Vec<Device>>, CatalogError> {
+        let mut holders: HashMap<BlobId, Vec<Device>> = HashMap::new();
+        for chunk in blobs.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT devices.id, devices.key, devices.name, remote_storage.blob_id \
+                 FROM remote_storage JOIN devices ON devices.id = remote_storage.device \
+                 WHERE remote_storage.blob_id IN ({placeholders}) AND devices.removed = 0 \
+                 ORDER BY devices.name COLLATE NOCASE, devices.id"
+            );
+            let ids: Vec<String> = chunk.iter().map(|blob| blob.0.clone()).collect();
+            let mut rows = self
+                .inner
+                .connection
+                .query(&sql, params_from_iter(ids))
+                .await?;
+            while let Some(row) = rows.next().await? {
+                let blob = BlobId(row.get(3)?);
+                holders
+                    .entry(blob)
+                    .or_default()
+                    .push(device_from_row(&row)?);
+            }
         }
-        Ok(devices)
+        Ok(holders)
     }
 
     pub async fn record_listen(&self, track: &TrackId, count: u32) -> Result<(), CatalogError> {

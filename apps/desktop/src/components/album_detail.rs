@@ -129,6 +129,7 @@ impl TapeRoot {
                                 cx.notify();
                             }),
                         ))
+                        .child(Self::reported_note(track))
                         .child(Self::availability_badge(&availability))
                         .child(
                             div()

@@ -308,6 +308,8 @@ async fn track_rows_for_queue(
                     .map(u64::from)
                     .map(|seconds| seconds * 1_000),
                 availability,
+                // The tape holds tracks that are here: nothing to report.
+                reported_on: Vec::new(),
             }
         })
         .collect())

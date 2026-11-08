@@ -1,7 +1,6 @@
 # 0001. Operation log and replication
 
-- Status: Accepted, `tape.replication/2` implemented, `tape.replication/3`
-  (`AcquiredFile`, `ReleasedFile`) in progress
+- Status: Accepted, implemented (`tape.replication/3`)
 - Date: 2026-11-08
 
 ## Context
@@ -1157,6 +1156,8 @@ are refused all the same, since trust is checked on each one.
   `LanNetwork` is described in [0004](0004-network-and-pairing.md).
 - `crates/app/src/sync.rs` and `replication.rs`: the adapter `CatalogLog`
   (section 6), who to sync with and when (section 5).
+- `crates/app/src/file_reports.rs`: the one place that writes `AcquiredFile`.
+  Nothing writes `ReleasedFile` yet (section 4).
 
 Known differences between this record and the code:
 

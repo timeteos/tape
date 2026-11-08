@@ -130,6 +130,9 @@ pub struct TrackRowViewModel {
     pub artwork_path: Option<PathBuf>,
     pub duration_ms: Option<u64>,
     pub availability: TrackAvailability,
+    /// Names of the other members that reported having the audio file. A
+    /// report says what a member has, not that it can be downloaded.
+    pub reported_on: Vec<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AlbumsViewModel {

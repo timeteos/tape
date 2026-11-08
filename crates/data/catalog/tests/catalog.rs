@@ -1002,6 +1002,39 @@ async fn file_holders_are_the_members_that_reported_the_file() {
     assert!(laptop.file_holders(&blob(1)).await.unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn file_holders_among_lists_each_blob_once_in_one_order() {
+    let laptop = memory_catalog(LAPTOP).await;
+    let phone = memory_catalog(PHONE).await;
+    laptop.acquired_files(vec![blob(1)]).await.unwrap();
+    phone.acquired_files(vec![blob(1), blob(2)]).await.unwrap();
+    sync(&phone, &laptop).await;
+
+    // More blobs than one chunk holds: the ones reported are all found.
+    let mut asked: Vec<BlobId> = (0..=255u8).map(blob).collect();
+    asked.extend((0..=255u8).map(|n| BlobId(format!("other-{n}"))));
+    let holders = laptop.file_holders_among(&asked).await.unwrap();
+    let ids = |holders: &std::collections::HashMap<BlobId, Vec<tape_catalog::Device>>,
+               blob: &BlobId|
+     -> Vec<DeviceId> { holders[blob].iter().map(|device| device.id).collect() };
+    assert_eq!(holders.len(), 2);
+    assert_eq!(ids(&holders, &blob(1)), vec![LAPTOP, PHONE]);
+    assert_eq!(ids(&holders, &blob(2)), vec![PHONE]);
+    assert_eq!(
+        holders[&blob(1)],
+        laptop.file_holders(&blob(1)).await.unwrap()
+    );
+    assert!(laptop.file_holders_among(&[]).await.unwrap().is_empty());
+
+    laptop
+        .remove_device(PHONE, ops::DiscoverySecret([1; 32]))
+        .await
+        .unwrap();
+    let holders = laptop.file_holders_among(&asked).await.unwrap();
+    assert_eq!(holders.len(), 1);
+    assert_eq!(ids(&holders, &blob(1)), vec![LAPTOP]);
+}
+
 /// A catalog where only the files of "Alpha" and "Gamma" are on this device.
 /// Alpha and Beta (Discovery) carry a tag; Gamma is by "Guest" on an album
 /// of "Various".
