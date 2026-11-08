@@ -96,6 +96,18 @@ per platform ([0002](0002-crate-layout.md), rule 6). There are two reasons:
 - Removing a library from a device: the app then asks the storage to
   delete the files no other library uses. The user's own files, from
   which imports were copied, are never touched.
+  - It runs when the device leaves a library by itself
+    ([0001](0001-operation-log-and-replication.md), `RemoveDevice`), after
+    the library is forgotten and its database deleted, and not at any
+    other time: a crash before it leaves files behind until a later leave.
+  - It considers the `present` and `missing` rows, never the `downloading`
+    ones. A row is deleted, with its file and thumbnails, only if no
+    library still recorded on the device uses its blob, and only if its
+    file is directly inside the app's own folders; any other row keeps its
+    file and its row. If a recorded library cannot be opened or read,
+    nothing is deleted.
+  - The sources remembered for imports are not touched: one whose copy is
+    gone is imported again.
 - Whether a track's file is here, not here, or missing (was here, has
   disappeared) is a query on the storage, not a column of the library.
   Whether a peer has it is only known by asking ([0005](0005-downloads.md)).

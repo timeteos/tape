@@ -75,7 +75,8 @@ impl TapeRoot {
             .border_color(t.border)
             .text_sm()
             .text_color(t.text_secondary)
-            .child(div().w(px(28.)).flex_none())
+            // The row's status icon (20), its gap (gap_2 = 8) and the artwork (28).
+            .child(div().w(px(20. + 8. + 28.)).flex_none())
             .children(
                 [
                     (TrackSortKey::Title, 0.38_f32),

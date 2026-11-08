@@ -105,12 +105,24 @@ pub enum AppCommand {
         device_id: String,
     },
 
+    /// This device leaves the library: it writes its own `RemoveDevice`,
+    /// tries to hand it (and what is pending) to reachable members for a few
+    /// seconds, forgets the library and goes back to setup, then deletes the
+    /// library's database and the files no recorded library uses. The
+    /// user's own files are never touched.
+    LeaveLibrary,
+
     // downloads
     /// Download from other devices the files of these tracks that this
     /// device does not have (audio and covers).
     Download(DownloadScope),
     /// Forget the downloads still waiting.
     CancelDownloads,
+    /// Delete the audio file of this track from this device; the track
+    /// stays in the library. Refused while the track plays, when another
+    /// library on the device uses the file, or when the file is not in the
+    /// app's folders.
+    DeleteTrackFile(TrackId),
 }
 
 /// What to download: the typical batches.

@@ -1913,8 +1913,19 @@ fn a_downloaded_file_is_reported_and_the_others_learn_of_it() {
     });
     assert_eq!(unreported(&phone).len(), 2);
     // The UI lists the members that reported the file, not this device.
+    // The names of the members a row reports.
+    fn reported_names(row: &crate::TrackRowViewModel) -> Vec<&str> {
+        row.reported_on
+            .iter()
+            .map(|holder| holder.name.as_str())
+            .collect()
+    }
     until_reported("the laptop on the phone's rows", &phone_view, |rows| {
-        rows.len() == 2 && rows.iter().all(|row| row.reported_on == ["Laptop"])
+        rows.len() == 2
+            && rows.iter().all(|row| {
+                reported_names(row) == ["Laptop"]
+                    && row.reported_on[0].device_id == crate::tape::device_text(laptop_id)
+            })
     });
 
     phone_view
@@ -1936,10 +1947,14 @@ fn a_downloaded_file_is_reported_and_the_others_learn_of_it() {
 
     // Its own name is not in its own list; the other's is.
     until_reported("the phone's own rows", &phone_view, |rows| {
-        rows.len() == 2 && rows.iter().all(|row| row.reported_on == ["Laptop"])
+        rows.len() == 2 && rows.iter().all(|row| reported_names(row) == ["Laptop"])
     });
     until_reported("the phone on the laptop's rows", &laptop_view, |rows| {
-        rows.len() == 2 && rows.iter().all(|row| row.reported_on == ["Phone"])
+        rows.len() == 2
+            && rows.iter().all(|row| {
+                reported_names(row) == ["Phone"]
+                    && row.reported_on[0].device_id == crate::tape::device_text(phone_id)
+            })
     });
 
     // A file nobody reported has no names.
@@ -2146,6 +2161,42 @@ fn the_local_filter_shows_the_tracks_on_this_device_and_follows_search() {
 }
 
 #[test]
+fn the_album_listing_tells_an_empty_library_from_tracks_without_albums() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let sessions = app.watch_session();
+    let StateView::Setup(setup) = app.view_state() else {
+        panic!("a fresh app should start in setup mode");
+    };
+    setup
+        .commands
+        .dispatch(SetupCommand::CreateLibrary {
+            name: "Test library".to_owned(),
+        })
+        .unwrap();
+    wait_for(sessions, |session| session.mode == TapeMode::App);
+    let StateView::App(view) = app.view_state() else {
+        panic!("expected the app");
+    };
+    let albums = |shown: &crate::CatalogViewModel| match shown {
+        crate::CatalogViewModel::Albums(view) => Some((view.total_count, view.library_is_empty)),
+        _ => None,
+    };
+    let catalog = view.views.catalog.updates.clone();
+    dispatch(&view, crate::AppCommand::RefreshLibrary);
+    wait_for(catalog.clone(), |shown| albums(shown) == Some((0, true)));
+
+    // A track without an album: no album to list, but not an empty library.
+    let library = open_library(&app);
+    app.inner
+        .runtime
+        .block_on(library.catalog.register_tracks(vec![plain_track(1)]))
+        .unwrap();
+    dispatch(&view, crate::AppCommand::RefreshLibrary);
+    wait_for(catalog, |shown| albums(shown) == Some((0, false)));
+}
+
+#[test]
 fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
     let (_dir, app, view) = app_with_two_local_tracks();
     let catalog = view.views.catalog.updates.clone();
@@ -2224,4 +2275,730 @@ fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
     wait_for(catalog.clone(), |shown| albums(shown) == Some(1));
     dispatch(&view, crate::AppCommand::SetLocalOnly(false));
     wait_for(catalog, |shown| albums(shown) == Some(2));
+}
+
+/// Leave the library and wait until the app is back in setup.
+fn leave(app: &TapeApp, view: &AppCommandView) {
+    let sessions = app.watch_session();
+    view.commands
+        .dispatch(crate::AppCommand::LeaveLibrary)
+        .unwrap();
+    wait_for(sessions, |session| session.mode == TapeMode::Setup);
+    // The controller handles one command at a time: this one, refused,
+    // answers after leaving (and its cleanup) is over.
+    let StateView::Setup(setup) = app.view_state() else {
+        panic!("expected setup mode");
+    };
+    setup
+        .commands
+        .dispatch(SetupCommand::CreateLibrary {
+            name: " ".to_owned(),
+        })
+        .unwrap();
+    wait_for(setup.views.status.updates, |status| {
+        status.last_error.is_some()
+    });
+}
+
+#[test]
+fn a_device_that_leaves_is_in_setup_and_stays_there_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let sessions = app.watch_session();
+    let StateView::Setup(setup) = app.view_state() else {
+        panic!("a fresh app should start in setup mode");
+    };
+    setup
+        .commands
+        .dispatch(SetupCommand::CreateLibrary {
+            name: "Test library".to_owned(),
+        })
+        .unwrap();
+    wait_for(sessions, |session| session.mode == TapeMode::App);
+    let StateView::App(view) = app.view_state() else {
+        panic!("expected the app");
+    };
+    let db_path = open_library(&app).info.db_path.clone();
+
+    leave(&app, &view);
+    assert!(matches!(app.view_state(), StateView::Setup(_)));
+    // The library's database is deleted with its folder.
+    assert!(!db_path.exists());
+    assert!(!db_path.parent().unwrap().exists());
+    drop(view);
+    drop(app);
+
+    let reopened = open_with_storage(dir.path());
+    assert_eq!(reopened.mode(), TapeMode::Setup);
+}
+
+#[test]
+fn the_other_device_sees_the_one_that_left_as_removed() {
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let laptop = open_networked(laptop_dir.path(), "Laptop");
+    let phone = open_networked(phone_dir.path(), "Phone");
+    let (laptop_view, phone_view) = create_and_join(&laptop, &phone);
+    wait_for(laptop_view.views.library_info.updates.clone(), |info| {
+        members(info) == ["Laptop", "Phone"]
+    });
+
+    // A change of the phone that has not reached the laptop yet goes out
+    // with the removal.
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::CreateTag {
+            name: "last".to_owned(),
+            track_id: None,
+        })
+        .unwrap();
+    leave(&phone, &phone_view);
+
+    wait_for(laptop_view.views.library_info.updates.clone(), |info| {
+        members(info) == ["Laptop"]
+    });
+    wait_for(laptop_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["jazz", "last"]
+    });
+    let records = phone
+        .inner
+        .runtime
+        .block_on(phone.inner.config_store.libraries())
+        .unwrap();
+    assert!(records.is_empty());
+}
+
+#[test]
+fn leaving_with_a_member_that_cannot_be_reached_ends_within_the_deadline() {
+    use tape_network::lan::Peers;
+
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let laptop = open_networked(laptop_dir.path(), "Laptop");
+    let phone = open_networked(phone_dir.path(), "Phone");
+    let (laptop_view, phone_view) = create_and_join(&laptop, &phone);
+    wait_for(laptop_view.views.library_info.updates.clone(), |info| {
+        members(info) == ["Laptop", "Phone"]
+    });
+    // The phone goes away, and the laptop only knows an address that does
+    // not answer.
+    let phone_peer = phone.inner.network.identity.peer_id();
+    drop(phone_view);
+    drop(phone);
+    laptop.inner.network.peers.remember_address(
+        &phone_peer,
+        std::net::SocketAddr::from(([10, 255, 255, 1], 9)),
+    );
+
+    let started = std::time::Instant::now();
+    leave(&laptop, &laptop_view);
+    assert!(started.elapsed() < Duration::from_secs(8));
+    assert_eq!(laptop.mode(), TapeMode::Setup);
+}
+
+/// A file in the app's folders for `blob` (its cover if `cover`), with its
+/// storage row.
+fn put(app: &TapeApp, blob: u8, status: tape_storage::Status, cover: bool) -> PathBuf {
+    let paths = app.inner.services.library_storage.as_ref();
+    let path = if cover {
+        paths.artwork_original_path(&blob_text(blob), None)
+    } else {
+        paths.audio_path(&blob_text(blob), None)
+    };
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    if status != tape_storage::Status::Missing {
+        std::fs::write(&path, b"x").unwrap();
+    }
+    let row = tape_storage::StoredFile {
+        blob: tape_core::ops::BlobId([blob; 32]),
+        path: path.clone(),
+        status,
+        size: 1,
+    };
+    app.inner
+        .runtime
+        .block_on(app.inner.config_store.files.record(&[row]))
+        .unwrap();
+    path
+}
+
+fn has_row(app: &TapeApp, blob: u8) -> bool {
+    app.inner
+        .runtime
+        .block_on(
+            app.inner
+                .config_store
+                .files
+                .get(tape_core::ops::BlobId([blob; 32])),
+        )
+        .unwrap()
+        .is_some()
+}
+
+/// Another library recorded on the device, with live tracks using `blobs`.
+/// `None` for the database leaves it unreadable.
+fn record_other_library(
+    app: &TapeApp,
+    blobs: &[u8],
+    database: Option<&[u8]>,
+) -> Option<crate::Library> {
+    let store = &app.inner.config_store;
+    let id = uuid::Uuid::new_v4().to_string();
+    let device = tape_core::ops::DeviceId(7);
+    let path = store.library_db_path(&id, device).unwrap();
+    let info = app
+        .inner
+        .runtime
+        .block_on(store.create(crate::CreateLibraryInput {
+            name: "Other".to_owned(),
+            db_path: Some(path.clone()),
+            files_path: None,
+            library_id: Some(id),
+        }))
+        .unwrap();
+    if let Some(garbage) = database {
+        std::fs::write(&path, garbage).unwrap();
+        return None;
+    }
+    let library = app.inner.runtime.block_on(async {
+        let library = crate::Library::create(
+            info,
+            device,
+            app.inner.network.identity.key(),
+            "Other",
+            app.inner.services.library_storage.clone(),
+            store.files.clone(),
+        )
+        .await
+        .unwrap();
+        library
+            .catalog
+            .register_tracks(blobs.iter().map(|blob| plain_track(*blob)).collect())
+            .await
+            .unwrap();
+        library
+    });
+    Some(library)
+}
+
+fn present() -> tape_storage::Status {
+    tape_storage::Status::Present
+}
+
+#[test]
+fn leaving_deletes_the_files_only_this_library_used_and_its_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let library = open_library(&app);
+    let db_path = library.info.db_path.clone();
+    let audio = put(&app, 1, present(), false);
+    let cover = put(&app, 2, present(), true);
+    let lost = put(&app, 3, tape_storage::Status::Missing, false);
+    app.inner
+        .runtime
+        .block_on(
+            library
+                .catalog
+                .register_tracks_with_covers(vec![(plain_track(1), Some((blob_text(2), 1)))]),
+        )
+        .unwrap();
+    drop(library);
+
+    leave(&app, &view);
+    assert!(!audio.exists() && !cover.exists() && !lost.exists());
+    assert!(!has_row(&app, 1) && !has_row(&app, 2) && !has_row(&app, 3));
+    assert!(!db_path.exists());
+}
+
+#[test]
+fn a_file_another_recorded_library_uses_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let shared = put(&app, 1, present(), false);
+    let only_here = put(&app, 5, present(), false);
+    let other = record_other_library(&app, &[1], None).unwrap();
+
+    leave(&app, &view);
+    assert!(shared.exists() && has_row(&app, 1));
+    assert!(!only_here.exists() && !has_row(&app, 5));
+    drop(other);
+}
+
+#[test]
+fn nothing_is_deleted_when_a_recorded_library_cannot_be_read() {
+    for database in [Some(&b"not a database"[..]), None] {
+        let dir = tempfile::tempdir().unwrap();
+        let app = open_with_storage(dir.path());
+        let view = app_with_library(&app);
+        let file = put(&app, 1, present(), false);
+        let other = record_other_library(&app, &[], database);
+        if database.is_none() {
+            // Recorded, but its database is gone.
+            let path = app
+                .inner
+                .runtime
+                .block_on(app.inner.config_store.libraries())
+                .unwrap()
+                .into_iter()
+                .find(|library| library.name == "Other")
+                .unwrap()
+                .db_path;
+            drop(other);
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+
+        leave(&app, &view);
+        assert_eq!(app.mode(), TapeMode::Setup);
+        assert!(file.exists() && has_row(&app, 1));
+    }
+}
+
+#[test]
+fn a_file_outside_the_apps_folders_is_never_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let theirs = elsewhere.path().join("song.flac");
+    std::fs::write(&theirs, b"mine").unwrap();
+    let row = tape_storage::StoredFile {
+        blob: tape_core::ops::BlobId([7; 32]),
+        path: theirs.clone(),
+        status: present(),
+        size: 4,
+    };
+    app.inner
+        .runtime
+        .block_on(app.inner.config_store.files.record(&[row]))
+        .unwrap();
+
+    leave(&app, &view);
+    assert!(theirs.exists() && has_row(&app, 7));
+}
+
+#[test]
+fn the_imported_sources_stay_and_importing_again_brings_the_files_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = music(dir.path(), SIMPLE);
+    let app = open_with_storage(&dir.path().join("app"));
+    let view = app_with_library(&app);
+    import(&view, &music, |import| import.imported == 2);
+    let rows = |app: &TapeApp| {
+        app.inner
+            .runtime
+            .block_on(app.inner.config_store.files.with_status(present()))
+            .unwrap()
+    };
+    let copies: Vec<PathBuf> = rows(&app).into_iter().map(|file| file.path).collect();
+    assert_eq!(copies.len(), 2);
+
+    leave(&app, &view);
+    assert!(copies.iter().all(|copy| !copy.exists()));
+    assert!(rows(&app).is_empty());
+    assert!(music.join("sine.flac").exists() && music.join("sine.mp3").exists());
+
+    // A new library: the remembered sources are stale and import again.
+    let view = app_with_library(&app);
+    import(&view, &music, |import| import.imported == 2);
+    assert_eq!(rows(&app).len(), 2);
+    assert!(rows(&app).iter().all(|file| file.path.exists()));
+    view.commands
+        .dispatch(crate::AppCommand::RefreshLibrary)
+        .unwrap();
+    let catalog = wait_for(view.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog).len() == 2
+    });
+    let source = library_tracks(&app);
+    for row in track_rows(&catalog) {
+        assert!(
+            app.inner
+                .runtime
+                .block_on(source.item(track_id(&row.id)))
+                .is_some()
+        );
+    }
+}
+
+/// Library storage that also makes a thumbnail for each cover.
+struct ThumbnailedStorage(TempLibraryStorage);
+
+impl LibraryStorageService for ThumbnailedStorage {
+    fn ensure_roots<'a>(&'a self) -> LibraryStorageFuture<'a, AppResult<()>> {
+        self.0.ensure_roots()
+    }
+
+    fn artwork_thumbnail_specs(&self) -> Vec<ArtworkThumbnailSpec> {
+        vec![ArtworkThumbnailSpec {
+            edge_px: 64,
+            format: crate::ArtworkImageFormat::Jpeg,
+        }]
+    }
+
+    fn audio_path(&self, blob_id: &BlobId, extension: Option<&str>) -> PathBuf {
+        self.0.audio_path(blob_id, extension)
+    }
+
+    fn artwork_original_path(&self, blob_id: &BlobId, extension: Option<&str>) -> PathBuf {
+        self.0.artwork_original_path(blob_id, extension)
+    }
+
+    fn artwork_thumbnail_path(&self, blob_id: &BlobId, spec: ArtworkThumbnailSpec) -> PathBuf {
+        self.0.artwork_thumbnail_path(blob_id, spec)
+    }
+}
+
+#[test]
+fn the_cleanup_deletes_thumbnails_and_leaves_downloads_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let paths = ThumbnailedStorage(TempLibraryStorage {
+        root: dir.path().join("files"),
+    });
+    let cover = put(&app, 2, present(), true);
+    let thumbnail = paths.artwork_thumbnail_path(&blob_text(2), paths.artwork_thumbnail_specs()[0]);
+    std::fs::create_dir_all(thumbnail.parent().unwrap()).unwrap();
+    std::fs::write(&thumbnail, b"t").unwrap();
+    let partial = put(&app, 4, tape_storage::Status::Downloading, false);
+
+    let cleanup = app
+        .inner
+        .runtime
+        .block_on(crate::file_cleanup::delete_unreferenced(
+            &app.inner.config_store,
+            &app.inner.config_store.files,
+            &paths,
+        ));
+    assert_eq!(cleanup.deleted, 1);
+    assert_eq!(cleanup.failed, 0);
+    assert!(cleanup.refused.is_none());
+    assert!(!cover.exists() && !thumbnail.exists() && !has_row(&app, 2));
+    assert!(partial.exists() && has_row(&app, 4));
+}
+
+// Deleting the file of a track (ADR 0001, `ReleasedFile`).
+
+/// A track on `blob` whose file is here and reported, with a cover file if
+/// `cover` is a blob. Returns the audio file's path.
+fn local_track(app: &TapeApp, view: &AppCommandView, blob: u8, cover: Option<u8>) -> PathBuf {
+    let path = put(app, blob, present(), false);
+    if let Some(cover) = cover {
+        put(app, cover, present(), true);
+    }
+    let library = open_library(app);
+    app.inner.runtime.block_on(async {
+        library
+            .catalog
+            .register_tracks_with_covers(vec![(
+                plain_track(blob),
+                cover.map(|cover| (blob_text(cover), 1)),
+            )])
+            .await
+            .unwrap();
+        library
+            .catalog
+            .acquired_files(vec![blob_text(blob)])
+            .await
+            .unwrap();
+    });
+    view.commands
+        .dispatch(crate::AppCommand::RefreshLibrary)
+        .unwrap();
+    wait_for(view.views.catalog.updates.clone(), |catalog| {
+        let rows = track_rows(catalog);
+        rows.len() == 1 && matches!(rows[0].availability, crate::TrackAvailability::Local(_))
+    });
+    path
+}
+
+fn delete_file(view: &AppCommandView, row: &crate::TrackRowViewModel) {
+    view.commands
+        .dispatch(crate::AppCommand::DeleteTrackFile(row.id.clone()))
+        .unwrap();
+}
+
+#[test]
+fn deleting_a_file_keeps_the_track_and_the_cover() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let audio = local_track(&app, &view, 1, Some(2));
+    let cover = app.inner.config_store.files.clone();
+    let cover = app
+        .inner
+        .runtime
+        .block_on(cover.get(tape_core::ops::BlobId([2; 32])))
+        .unwrap()
+        .unwrap()
+        .path;
+    let own = open_library(&app).catalog.device_id();
+    assert_eq!(holders(&app, &blob_text(1)), [own]);
+
+    delete_file(&view, &rows(&view)[0]);
+    wait_for(view.views.catalog.updates.clone(), |catalog| {
+        let rows = track_rows(catalog);
+        rows.len() == 1 && rows[0].availability == crate::TrackAvailability::Remote
+    });
+    assert!(!audio.exists() && !has_row(&app, 1));
+    assert!(cover.exists() && has_row(&app, 2));
+    assert!(holders(&app, &blob_text(1)).is_empty());
+
+    // The track is still in the library, but is not on this device any more.
+    view.commands
+        .dispatch(crate::AppCommand::SetLocalOnly(true))
+        .unwrap();
+    wait_for(view.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog).is_empty()
+    });
+    view.commands
+        .dispatch(crate::AppCommand::SetLocalOnly(false))
+        .unwrap();
+    wait_for(view.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog).len() == 1
+    });
+}
+
+#[test]
+fn a_deleted_file_is_unreported_and_downloading_it_again_reports_it() {
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let album = music(laptop_dir.path(), SIMPLE);
+    let phone_dir = tempfile::tempdir().unwrap();
+    let laptop = open_networked(laptop_dir.path(), "Laptop");
+    let phone = open_networked(phone_dir.path(), "Phone");
+    let (laptop_view, phone_view) = create_and_join(&laptop, &phone);
+    import(&laptop_view, &album, |import| import.imported == 2);
+    let phone_id = open_library(&phone).catalog.device_id();
+    until_reported("the laptop on the phone's rows", &phone_view, |rows| {
+        rows.len() == 2 && rows.iter().all(|row| !row.reported_on.is_empty())
+    });
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
+        .unwrap();
+    until_reported("the phone on the laptop's rows", &laptop_view, |rows| {
+        rows.len() == 2 && rows.iter().all(|row| reported_by(row, phone_id))
+    });
+    until_reported("the downloads", &phone_view, |rows| {
+        rows.len() == 2
+            && rows
+                .iter()
+                .all(|row| matches!(row.availability, crate::TrackAvailability::Local(_)))
+    });
+
+    let target = rows(&phone_view)[0].clone();
+    let Some(path) = (match &target.availability {
+        crate::TrackAvailability::Local(path) => Some(path.clone()),
+        _ => None,
+    }) else {
+        unreachable!()
+    };
+    delete_file(&phone_view, &target);
+    until_reported("the deleted file on the phone", &phone_view, |rows| {
+        rows.iter()
+            .any(|row| row.id == target.id && row.availability == crate::TrackAvailability::Remote)
+    });
+    assert!(!path.exists());
+    // The laptop no longer lists the phone for that track only.
+    until_reported("the release on the laptop", &laptop_view, |rows| {
+        rows.len() == 2
+            && rows
+                .iter()
+                .all(|row| reported_by(row, phone_id) == (row.id != target.id))
+    });
+
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Track(
+            target.id.clone(),
+        )))
+        .unwrap();
+    until_reported("the file back on the phone", &phone_view, |rows| {
+        rows.iter().any(|row| {
+            row.id == target.id && matches!(row.availability, crate::TrackAvailability::Local(_))
+        })
+    });
+    until_reported("the report on the laptop", &laptop_view, |rows| {
+        rows.len() == 2 && rows.iter().all(|row| reported_by(row, phone_id))
+    });
+}
+
+fn reported_by(row: &crate::TrackRowViewModel, device: tape_core::ops::DeviceId) -> bool {
+    row.reported_on
+        .iter()
+        .any(|holder| holder.device_id == crate::tape::device_text(device))
+}
+
+#[test]
+fn the_file_of_the_track_playing_is_not_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, view, players) = app_with_players(dir.path());
+    let all = rows(&view);
+    let op = |row: &crate::TrackRowViewModel| tape_core::ops::TrackId::try_from(&row.id).unwrap();
+    play(&view, &all[0]);
+    until("the player", || players.made() == 1);
+    let sim = players.handle(0);
+    until("the first track", || sim.current() == Some(op(&all[0])));
+
+    delete_file(&view, &all[0]);
+    until("the refusal", || {
+        last_error(&view).is_some_and(|error| error.contains("playing"))
+    });
+    let crate::TrackAvailability::Local(path) = &all[0].availability else {
+        panic!("an imported track is local");
+    };
+    assert!(path.exists());
+    assert!(matches!(
+        rows(&view)[0].availability,
+        crate::TrackAvailability::Local(_)
+    ));
+}
+
+#[test]
+fn a_file_another_recorded_library_uses_is_not_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let file = local_track(&app, &view, 1, None);
+    let other = record_other_library(&app, &[1], None).unwrap();
+
+    delete_file(&view, &rows(&view)[0]);
+    until("the refusal", || {
+        last_error(&view).is_some_and(|error| error.contains("Another library"))
+    });
+    assert_untouched(&app, &view, &file);
+    drop(other);
+}
+
+#[test]
+fn a_file_is_not_deleted_when_a_recorded_library_cannot_be_read() {
+    for database in [Some(&b"not a database"[..]), None] {
+        let dir = tempfile::tempdir().unwrap();
+        let app = open_with_storage(dir.path());
+        let view = app_with_library(&app);
+        let file = local_track(&app, &view, 1, None);
+        let other = record_other_library(&app, &[], database);
+        if database.is_none() {
+            let path = app
+                .inner
+                .runtime
+                .block_on(app.inner.config_store.libraries())
+                .unwrap()
+                .into_iter()
+                .find(|library| library.name == "Other")
+                .unwrap()
+                .db_path;
+            drop(other);
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+
+        delete_file(&view, &rows(&view)[0]);
+        until("the refusal", || {
+            last_error(&view).is_some_and(|error| error.contains("Cannot check"))
+        });
+        assert_untouched(&app, &view, &file);
+    }
+}
+
+#[test]
+fn a_file_outside_the_apps_folders_is_not_deleted_by_the_user_either() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let theirs = elsewhere.path().join("song.flac");
+    std::fs::write(&theirs, b"mine").unwrap();
+    app.inner
+        .runtime
+        .block_on(
+            app.inner
+                .config_store
+                .files
+                .record(&[tape_storage::StoredFile {
+                    blob: tape_core::ops::BlobId([1; 32]),
+                    path: theirs.clone(),
+                    status: present(),
+                    size: 4,
+                }]),
+        )
+        .unwrap();
+    let library = open_library(&app);
+    app.inner.runtime.block_on(async {
+        library
+            .catalog
+            .register_tracks(vec![plain_track(1)])
+            .await
+            .unwrap();
+        library
+            .catalog
+            .acquired_files(vec![blob_text(1)])
+            .await
+            .unwrap();
+    });
+    view.commands
+        .dispatch(crate::AppCommand::RefreshLibrary)
+        .unwrap();
+    wait_for(view.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog).len() == 1
+    });
+
+    delete_file(&view, &rows(&view)[0]);
+    until("the refusal", || {
+        last_error(&view).is_some_and(|error| error.contains("app's folders"))
+    });
+    assert_untouched(&app, &view, &theirs);
+}
+
+/// After a refusal: the file, its row and its report are as they were.
+fn assert_untouched(app: &TapeApp, view: &AppCommandView, file: &Path) {
+    let own = open_library(app).catalog.device_id();
+    assert!(file.exists() && has_row(app, 1));
+    assert_eq!(holders(app, &blob_text(1)), [own]);
+    assert!(matches!(
+        rows(view)[0].availability,
+        crate::TrackAvailability::Local(_)
+    ));
+}
+
+#[test]
+fn the_next_track_deleted_is_not_played() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, view, players) = app_with_players(dir.path());
+    let all = rows(&view);
+    let op = |row: &crate::TrackRowViewModel| tape_core::ops::TrackId::try_from(&row.id).unwrap();
+    play(&view, &all[0]);
+    until("the player", || players.made() == 1);
+    let sim = players.handle(0);
+    until("the first track", || sim.current() == Some(op(&all[0])));
+    // The next one is already in the window the player was given.
+    until("the next track in the window", || {
+        sim.windows()
+            .last()
+            .is_some_and(|(tracks, _)| tracks.contains(&op(&all[1])))
+    });
+
+    delete_file(&view, &all[1]);
+    until("the file to be gone", || {
+        rows(&view)[1].availability == crate::TrackAvailability::Remote
+    });
+    // The window was given again without it.
+    until("the window without it", || {
+        sim.windows()
+            .last()
+            .is_some_and(|(tracks, _)| !tracks.contains(&op(&all[1])))
+    });
+
+    // Skipping goes on to the next one that is here.
+    view.commands.dispatch(crate::AppCommand::Skip).unwrap();
+    until("the track after", || sim.current() == Some(op(&all[2])));
+    // And it never played the deleted one, to the end of the list.
+    sim.advance(60_000);
+    view.commands.dispatch(crate::AppCommand::Skip).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_ne!(sim.current(), Some(op(&all[1])));
+    assert!(
+        sim.windows()
+            .last()
+            .is_some_and(|(tracks, _)| !tracks.contains(&op(&all[1])))
+    );
 }

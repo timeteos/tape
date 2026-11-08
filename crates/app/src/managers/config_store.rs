@@ -185,6 +185,25 @@ impl ConfigStore {
         Ok(())
     }
 
+    /// Forget the library on this device: its records and the active
+    /// choice, so that the next start enters setup. Nothing on disk is
+    /// deleted (the catalog file, the audio files and their rows stay).
+    pub(crate) async fn forget_library(&self, library_id: &str) -> AppResult<()> {
+        self.connection
+            .execute(
+                "DELETE FROM libraries WHERE library_id = ?1",
+                params![library_id],
+            )
+            .await?;
+        self.connection
+            .execute(
+                "DELETE FROM config_store_meta WHERE key = 'active_library_id'",
+                (),
+            )
+            .await?;
+        Ok(())
+    }
+
     pub async fn create(&self, input: CreateLibraryInput) -> AppResult<LibraryInfo> {
         let Some(db_path) = input.db_path else {
             return Err(AppError::new("library database path is required"));
@@ -547,7 +566,7 @@ fn system_time_from_ms(timestamp_ms: i64) -> AppResult<SystemTime> {
 /// Delete a library's copy at `db_path`: its whole folder if it is a
 /// membership folder of its own (`<library id>/<device id>/`, holding
 /// nothing of `kept`); otherwise only the database and its journals.
-fn remove_copy(db_path: &Path, kept: Option<&Path>) {
+pub(crate) fn remove_copy(db_path: &Path, kept: Option<&Path>) {
     let report = |what: &Path, result: std::io::Result<()>| match result {
         Ok(()) => eprintln!("[tape-app] deleted the previous copy {}", what.display()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

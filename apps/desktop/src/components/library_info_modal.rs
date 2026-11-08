@@ -1,11 +1,18 @@
+use std::time::{Duration, Instant};
+
 use gpui::prelude::*;
-use gpui::{Context, div, px};
+use gpui::{Context, SharedString, div, px};
 
 use tape_app::AppCommand;
 
 use crate::components::modal::modal_layer;
+use crate::icons::Icon;
 use crate::root::TapeRoot;
 use crate::theme::theme;
+
+/// A second click on "Leave library" counts only this long after the first,
+/// so that a double click does not skip the warning.
+const LEAVE_CONFIRM_DELAY: Duration = Duration::from_millis(600);
 
 impl TapeRoot {
     pub(crate) fn open_settings_modal(&mut self) {
@@ -24,11 +31,35 @@ impl TapeRoot {
         self.library_setup_modal = None;
         self.is_settings_modal_open = false;
         self.is_library_info_modal_open = true;
+        self.leave_armed_at = None;
         self.dispatch(AppCommand::RefreshDeviceName);
     }
 
     pub(crate) fn close_library_info_modal(&mut self) {
         self.is_library_info_modal_open = false;
+        self.leave_armed_at = None;
+    }
+
+    /// A click on the leave button: the first arms it, a second one, after
+    /// the delay, leaves.
+    fn click_leave(&mut self) {
+        if self.is_leaving_library {
+            return;
+        }
+        match self.leave_armed_at {
+            None => self.leave_armed_at = Some(Instant::now()),
+            Some(armed_at) if armed_at.elapsed() >= LEAVE_CONFIRM_DELAY => {
+                self.is_leaving_library = true;
+                self.local_error = None;
+                self.dispatch(AppCommand::LeaveLibrary);
+                // Not sent: nothing will answer, so do not wait for it.
+                if self.local_error.is_some() {
+                    self.is_leaving_library = false;
+                    self.leave_armed_at = None;
+                }
+            }
+            Some(_) => {}
+        }
     }
 
     pub(crate) fn render_settings_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -57,24 +88,33 @@ impl TapeRoot {
             return div().into_any_element();
         }
 
-        let info = &self.library_info_view;
-        let mut rows = vec![
-            self.render_library_info_row("Device name", info.device_name.clone()),
-            self.render_library_info_row("Device ID", info.device_id.clone()),
-            self.render_library_info_row("Database path", info.database_path.display().to_string()),
-            self.render_library_info_row("Files path", info.files_path.display().to_string()),
-        ];
-        rows.extend(self.render_devices_section(cx));
-        rows.extend(self.render_downloads_section(cx));
+        let t = theme();
+        let card = div()
+            .w(px(480.))
+            .max_w_full()
+            .py_1()
+            .bg(t.bg_surface)
+            .border_1()
+            .border_color(t.border_modal)
+            .rounded_lg()
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .child(self.render_library_info_header(cx))
+            .child(Self::sidebar_divider())
+            .child(self.render_devices_section(cx))
+            .child(Self::sidebar_divider())
+            .child(self.render_downloads_section(cx))
+            .child(Self::sidebar_divider())
+            .child(self.render_leave_section(cx));
 
-        self.render_header_modal(
+        modal_layer(
             "library-info-modal",
-            info.library_name.clone(),
-            rows,
-            cx.listener(|this, _, _, cx| {
+            card,
+            Some(Box::new(cx.listener(|this, _, _, cx| {
                 this.close_library_info_modal();
                 cx.notify();
-            }),
+            }))),
         )
     }
 
@@ -113,17 +153,81 @@ impl TapeRoot {
         modal_layer(id, card, None)
     }
 
+    /// The library's name, and closing.
+    fn render_library_info_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = theme();
+        div()
+            .w_full()
+            .h(px(40.))
+            .flex_none()
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(14.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.text_primary)
+                    .child(self.library_info_view.library_name.clone()),
+            )
+            .child(Self::ghost_icon_button(
+                "close-library-info",
+                Icon::Close,
+                cx.listener(|this, _, _, cx| {
+                    this.close_library_info_modal();
+                    cx.notify();
+                }),
+            ))
+            .into_any_element()
+    }
+
+    /// A section's title line: the title, and what acts on the section at
+    /// its end.
+    fn modal_section_title(
+        title: &'static str,
+        end_slot: Option<gpui::AnyElement>,
+    ) -> gpui::AnyElement {
+        div()
+            .w_full()
+            .h(px(32.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .text_size(px(13.))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(theme().text_primary)
+            .child(title)
+            .children(end_slot)
+            .into_any_element()
+    }
+
     /// The members of the library, and adding one with a pairing code.
-    fn render_devices_section(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn render_devices_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
         let info = &self.library_info_view;
-        let mut children = vec![
-            div()
-                .pt_2()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child("Devices")
-                .into_any_element(),
-        ];
+        let add = info.invitation_code.is_none().then(|| {
+            Self::ghost_text_button(
+                "invite-device",
+                "Add a device",
+                cx.listener(|this, _, _, cx| {
+                    this.dispatch(AppCommand::InviteDevice);
+                    cx.notify();
+                }),
+            )
+        });
+        let mut section = div()
+            .px(px(10.))
+            .pb_1()
+            .flex()
+            .flex_col()
+            .child(Self::modal_section_title("Devices", add));
         for device in &info.devices {
             let status = if device.this_device {
                 "this device".to_owned()
@@ -131,23 +235,36 @@ impl TapeRoot {
                 sync_status(&device.sync)
             };
             let mut row = div()
-                .id(gpui::SharedString::from(format!("device-{}", device.id)))
+                .id(SharedString::from(format!("device-{}", device.id)))
+                .w_full()
+                .h(px(28.))
+                .flex_none()
                 .flex()
                 .items_center()
-                .gap_3()
+                .gap_2()
+                .text_size(px(13.))
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_color(t.text_primary)
                         .child(device.name.clone()),
                 )
-                .child(div().text_sm().text_color(t.text_muted).child(status));
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(px(200.))
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(t.text_muted)
+                        .child(status),
+                );
             if !device.this_device {
                 let device_id = device.id.clone();
-                row = row.child(Self::header_button(
-                    "remove-device",
+                row = row.child(Self::ghost_text_button(
+                    SharedString::from(format!("remove-device-{}", device.id)),
                     "Remove",
-                    false,
                     cx.listener(move |this, _, _, cx| {
                         this.dispatch(AppCommand::RemoveDevice {
                             device_id: device_id.clone(),
@@ -156,68 +273,64 @@ impl TapeRoot {
                     }),
                 ));
             }
-            children.push(row.into_any_element());
+            section = section.child(row);
         }
         if let Some(code) = &info.invitation_code {
-            children.push(
+            section = section.child(
                 div()
+                    .mt_1()
+                    .mb_1()
+                    .px_3()
+                    .py_3()
+                    .bg(t.bg_input)
+                    .border_1()
+                    .border_color(t.border_input)
+                    .rounded_sm()
                     .flex()
                     .flex_col()
                     .items_center()
                     .gap_2()
-                    .py_3()
                     .child(
                         div()
                             .text_3xl()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.text_primary)
                             .child(code.clone()),
                     )
-                    .child(div().text_sm().text_color(t.text_muted).child(
-                        "On the other device, choose \"Join a library\" and type this code. \
-                         It works once, for 5 minutes, on this network.",
-                    ))
-                    .child(Self::header_button(
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_center()
+                            .text_color(t.text_muted)
+                            .child(
+                                "On the other device, choose \"Join a library\" and type this \
+                                 code. It works once, for 5 minutes, on this network.",
+                            ),
+                    )
+                    .child(Self::ghost_text_button(
                         "cancel-invitation",
                         "Cancel",
-                        false,
                         cx.listener(|this, _, _, cx| {
                             this.dispatch(AppCommand::CancelInvitation);
                             cx.notify();
                         }),
-                    ))
-                    .into_any_element(),
-            );
-        } else {
-            children.push(
-                div()
-                    .flex()
-                    .child(Self::header_button(
-                        "invite-device",
-                        "Add a device",
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            this.dispatch(AppCommand::InviteDevice);
-                            cx.notify();
-                        }),
-                    ))
-                    .into_any_element(),
+                    )),
             );
         }
         if let Some(message) = &info.devices_message {
-            children.push(
+            section = section.child(
                 div()
-                    .text_sm()
+                    .text_size(px(12.))
                     .text_color(t.text_muted)
-                    .child(message.clone())
-                    .into_any_element(),
+                    .child(message.clone()),
             );
         }
-        children
+        section.into_any_element()
     }
 
     /// Downloading the files of the whole library from the other devices.
     /// (Albums and tags: `AppCommand::Download`, not in the UI yet.)
-    fn render_downloads_section(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn render_downloads_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
         let downloads = &self.library_info_view.downloads;
         let busy = downloads.waiting + downloads.running > 0;
@@ -249,44 +362,131 @@ impl TapeRoot {
                 AppCommand::Download(tape_app::DownloadScope::Library)
             })
         };
-        vec![
-            div()
-                .pt_2()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child("Files")
-                .into_any_element(),
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(Self::header_button(
-                    id,
-                    label,
-                    false,
-                    cx.listener(move |this, _, _, cx| {
-                        this.dispatch(command());
-                        cx.notify();
-                    }),
-                ))
-                .child(div().text_sm().text_color(t.text_muted).child(status))
-                .into_any_element(),
-        ]
-    }
-
-    fn render_library_info_row(&self, label: &'static str, value: String) -> gpui::AnyElement {
-        let t = theme();
         div()
+            .px(px(10.))
+            .pb_1()
             .flex()
-            .gap_3()
-            .items_start()
+            .flex_col()
+            .child(Self::modal_section_title("Files", None))
             .child(
                 div()
-                    .w(px(120.))
-                    .flex_none()
+                    .w_full()
+                    .truncate()
+                    .text_size(px(12.))
                     .text_color(t.text_muted)
-                    .child(label),
+                    .child(self.library_info_view.files_path.display().to_string()),
             )
-            .child(div().flex_1().text_color(t.text_primary).child(value))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(t.text_muted)
+                            .child(status),
+                    )
+                    .child(Self::ghost_text_button(
+                        id,
+                        label,
+                        cx.listener(move |this, _, _, cx| {
+                            this.dispatch(command());
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    /// Leaving the library: a first click arms the button and shows what is
+    /// lost, a second one leaves.
+    fn render_leave_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = theme();
+        let leaving = self.is_leaving_library;
+        let armed = self.leave_armed_at.is_some() && !leaving;
+        let alone = self
+            .library_info_view
+            .devices
+            .iter()
+            .all(|device| device.this_device);
+        let warning = if alone {
+            "This is the only device in this library. Leaving deletes it for good: its \
+             tracks, tags and listening history, and the files no other library uses. The \
+             originals you imported from are not touched."
+        } else {
+            "Changes that have not reached another device will be lost. Files no other \
+             library uses are deleted from this device, including any that only this \
+             device has. To come back, this device has to be paired again."
+        };
+        let label = if leaving {
+            "Leaving…"
+        } else if armed {
+            "Click again to leave"
+        } else {
+            "Leave library"
+        };
+        let button = div()
+            .id("leave-library")
+            .w_full()
+            .h(px(36.))
+            .flex_none()
+            .rounded_sm()
+            .border_1()
+            .border_color(t.danger_border)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(13.))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .when(leaving, |this| this.text_color(t.text_muted))
+            .when(!leaving && armed, |this| {
+                this.bg(t.danger)
+                    .border_color(t.danger)
+                    .text_color(t.danger_on_fill)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme().danger_fill_hover))
+            })
+            .when(!leaving && !armed, |this| {
+                this.text_color(t.danger_text)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme().danger_hover))
+            })
+            .child(label)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.click_leave();
+                cx.notify();
+            }));
+        div()
+            .px(px(10.))
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when(armed, |this| {
+                this.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(t.text_error)
+                        .child(warning),
+                )
+            })
+            .child(button)
+            .when(armed, |this| {
+                this.child(div().flex().justify_center().child(Self::ghost_text_button(
+                    "cancel-leave-library",
+                    "Cancel",
+                    cx.listener(|this, _, _, cx| {
+                        this.leave_armed_at = None;
+                        cx.notify();
+                    }),
+                )))
+            })
             .into_any_element()
     }
 }

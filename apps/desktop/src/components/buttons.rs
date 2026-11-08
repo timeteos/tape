@@ -1,6 +1,5 @@
 use gpui::prelude::*;
 use gpui::{SharedString, WindowControlArea, div, px, svg};
-use tape_app::{TrackAvailability, TrackRowViewModel};
 
 use crate::icons::Icon;
 use crate::root::TapeRoot;
@@ -25,41 +24,6 @@ impl TapeRoot {
             .text_color(t.text_primary)
             .child(label.into())
             .on_click(on_click)
-            .into_any_element()
-    }
-
-    /// Where a track's audio file is: on this device, only on another
-    /// device, or nowhere.
-    pub(crate) fn availability_badge(availability: &TrackAvailability) -> gpui::AnyElement {
-        let t = theme();
-        let (label, color) = match availability {
-            TrackAvailability::Local(_) => ("Local", t.text_primary),
-            TrackAvailability::Remote => ("Remote", t.text_muted),
-            TrackAvailability::Missing => ("Missing", t.text_muted),
-        };
-        div()
-            .px_2()
-            .py_1()
-            .text_xs()
-            .text_color(color)
-            .child(label)
-            .into_any_element()
-    }
-
-    /// Who reported the audio file of a track that is not on this device.
-    /// Nothing for a local track. A report says what a member has, not that
-    /// it can be downloaded.
-    pub(crate) fn reported_note(track: &TrackRowViewModel) -> gpui::AnyElement {
-        let note = match track.availability {
-            TrackAvailability::Local(_) => return div().into_any_element(),
-            _ => reported_label(&track.reported_on),
-        };
-        div()
-            .flex_none()
-            .truncate()
-            .text_xs()
-            .text_color(theme().text_muted)
-            .child(note)
             .into_any_element()
     }
 
@@ -187,25 +151,5 @@ impl TapeRoot {
             .flex_none()
             .text_color(color)
             .into_any_element()
-    }
-}
-
-fn reported_label(names: &[String]) -> String {
-    if names.is_empty() {
-        "Not reported on any device".to_owned()
-    } else {
-        format!("Reported on {}", names.join(", "))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::reported_label;
-
-    #[test]
-    fn the_label_names_the_members_that_reported_the_file() {
-        assert_eq!(reported_label(&[]), "Not reported on any device");
-        let names = ["Laptop".to_owned(), "Tablet".to_owned()];
-        assert_eq!(reported_label(&names), "Reported on Laptop, Tablet");
     }
 }

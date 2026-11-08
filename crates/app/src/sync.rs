@@ -394,6 +394,56 @@ async fn sync_round(
     }
 }
 
+/// The last round of a device that is leaving: once it has removed itself,
+/// peers cannot pull from it, so it pushes to every member at the same time
+/// and waits until they are done or `deadline` has passed. Members that
+/// cannot be reached cost nothing beyond the deadline.
+///
+/// It uses a replicator of its own (the session's belongs to the sync loop,
+/// which keeps running meanwhile: syncs may overlap, ADR 0001).
+pub(crate) async fn final_round(
+    state: &AppState,
+    network: &AppNetwork,
+    deadline: Duration,
+) -> usize {
+    let Some(lan) = network.lan.clone() else {
+        return 0;
+    };
+    // The members after the removal: this device is no longer one of them.
+    refresh_members(state, &state.library, network).await;
+    let targets = network.peers.sync_targets();
+    if targets.is_empty() {
+        return 0;
+    }
+    let replicator = Arc::new(Replicator::new(
+        LibraryId(state.library.info.library_id.clone()),
+        Arc::new(state.library.replication_log()),
+        lan,
+    ));
+    let mut syncs = tokio::task::JoinSet::new();
+    for peer in targets {
+        let replicator = Arc::clone(&replicator);
+        syncs.spawn(async move {
+            let result = replicator.sync_with(&peer).await;
+            if let Err(error) = &result {
+                eprintln!("[tape-app] last sync with {peer} failed: {error}");
+            }
+            result.is_ok()
+        });
+    }
+    let mut reached = 0;
+    // Dropping the set at the deadline aborts the syncs still running.
+    let _ = tokio::time::timeout(deadline, async {
+        while let Some(done) = syncs.join_next().await {
+            if done.unwrap_or(false) {
+                reached += 1;
+            }
+        }
+    })
+    .await;
+    reached
+}
+
 /// The replicator's activity as each device's sync status, by peer id.
 /// `last_synced` remembers the last success of each peer, since the
 /// activity only keeps the last outcome.

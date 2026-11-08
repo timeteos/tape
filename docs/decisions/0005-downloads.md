@@ -395,10 +395,20 @@ challenge.
 - A download is in progress if and only if its row says `downloading`; a
   file is played or sent only if its row says `present`, which it says
   only once checked.
-- The app deletes a file of its folders in two cases only: a download
-  that did not end `present`, and a file no library of the device uses
+- The app deletes a file of its folders in three cases only: a download
+  that did not end `present`, a file no library of the device uses
   any more (asked of every library just before; if one cannot be read,
-  nothing is deleted). It never touches the user's own files.
+  nothing is deleted), and the user's explicit deletion of a track's file
+  (`DeleteTrackFile`). It never touches the user's own files. The second
+  case runs when the device leaves a library, after the downloads were
+  cancelled, and skips the `downloading` rows
+  ([0003](0003-device-storage.md)). The third refuses, with nothing
+  changed, unless the row is `present`, the track is not playing, the path
+  is in the app's folders and no other library recorded on the device uses
+  the file (if one cannot be read, it refuses). It then writes
+  `ReleasedFile` ([0001](0001-operation-log-and-replication.md)), deletes
+  the file and removes the row (the file is not downloaded, which is not
+  a `missing` file), and makes the player forget the track. Covers stay.
 - One server, one port; connections without a client certificate reach
   only `/t/`.
 - Tests: the common part against a fake downloader (jobs that finish,

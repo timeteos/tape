@@ -23,9 +23,12 @@ macro_rules! icons {
 icons! {
     AudioOn => "audio_on",
     BookCopy => "book_copy",
+    Check => "check",
     ChevronDown => "chevron_down",
     ChevronRight => "chevron_right",
     Close => "close",
+    CloudDownload => "cloud_download",
+    Disconnected => "disconnected",
     FolderOpen => "folder_open",
     GenericClose => "generic_close",
     GenericMaximize => "generic_maximize",

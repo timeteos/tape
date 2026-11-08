@@ -170,6 +170,7 @@ impl TapeRoot {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .child(self.file_status_icon(("artist-detail-file-status", index), track, cx))
                     .child(track_artwork(track.artwork_path.clone()))
                     .child(div().flex_grow(1.).truncate().child(track.title.clone()))
                     .child(Self::track_tag_button(
@@ -186,8 +187,6 @@ impl TapeRoot {
                             cx.notify();
                         }),
                     ))
-                    .child(Self::reported_note(track))
-                    .child(Self::availability_badge(&availability))
                     .child(
                         div()
                             .w(t.duration_column_width)

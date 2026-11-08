@@ -14,7 +14,7 @@ use crate::modes::catalog_state::CatalogState;
 use crate::{
     AlbumRowViewModel, AlbumSortAttribute, AlbumViewModel, AlbumsViewModel, AppError, AppResult,
     ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogFilter, CatalogGroupSort,
-    CatalogQuery, CatalogViewModel, ListingTotals, SortOrder, TrackRowViewModel,
+    CatalogQuery, CatalogViewModel, FileHolder, ListingTotals, SortOrder, TrackRowViewModel,
     TrackSortAttribute, TrackSortSpec, TracksViewModel,
 };
 
@@ -196,6 +196,13 @@ async fn album_list_view(
         .count_album_groups(&album_filter)
         .await
         .map_err(catalog_error)?;
+    let library_is_empty = total_count == 0
+        && library
+            .catalog
+            .count_tracks(TrackFilter::All)
+            .await
+            .map_err(catalog_error)?
+            == 0;
     let totals = match known_totals {
         Some(totals) => totals,
         None => listing_totals(library, &album_filter, TotalsOf::AlbumTracks).await?,
@@ -233,6 +240,7 @@ async fn album_list_view(
 
     Ok(CatalogViewModel::Albums(AlbumsViewModel {
         total_count,
+        library_is_empty,
         totals,
         sort,
         rows,
@@ -542,10 +550,13 @@ async fn local_files(library: &Library, rows: &[CatalogTrackRow]) -> AppResult<L
         .await
 }
 
-/// For each audio file of `rows`, the names of the other members that
-/// reported having it, read once per page. A failure is logged and shows
-/// none: the view does not depend on it.
-async fn reported_on(library: &Library, rows: &[CatalogTrackRow]) -> HashMap<BlobId, Vec<String>> {
+/// For each audio file of `rows`, the other members that reported having
+/// it, read once per page. A failure is logged and shows none: the view
+/// does not depend on it.
+async fn reported_on(
+    library: &Library,
+    rows: &[CatalogTrackRow],
+) -> HashMap<BlobId, Vec<FileHolder>> {
     let blobs: Vec<BlobId> = rows.iter().filter_map(|row| row.blob_id.clone()).collect();
     let holders = match library.catalog.file_holders_among(&blobs).await {
         Ok(holders) => holders,
@@ -558,12 +569,15 @@ async fn reported_on(library: &Library, rows: &[CatalogTrackRow]) -> HashMap<Blo
     holders
         .into_iter()
         .map(|(blob, devices)| {
-            let names = devices
+            let members = devices
                 .into_iter()
                 .filter(|device| device.id != this_device)
-                .map(|device| device.name)
+                .map(|device| FileHolder {
+                    device_id: crate::tape::device_text(device.id),
+                    name: device.name,
+                })
                 .collect();
-            (blob, names)
+            (blob, members)
         })
         .collect()
 }
@@ -571,7 +585,7 @@ async fn reported_on(library: &Library, rows: &[CatalogTrackRow]) -> HashMap<Blo
 fn track_row_view(
     library: &Library,
     local: &LocalFiles,
-    reported: &HashMap<BlobId, Vec<String>>,
+    reported: &HashMap<BlobId, Vec<FileHolder>>,
     track: CatalogTrackRow,
     artwork_edge_px: u32,
 ) -> TrackRowViewModel {

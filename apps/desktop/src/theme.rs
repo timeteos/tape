@@ -25,6 +25,7 @@ pub(crate) struct Theme {
     // -- Icons --
     pub icon: Rgba,
     pub icon_muted: Rgba,
+    pub icon_disabled: Rgba,
 
     // -- Track row states --
     pub track_bg: Rgba,
@@ -43,6 +44,18 @@ pub(crate) struct Theme {
     pub text_muted: Rgba,
     pub text_faint: Rgba,
     pub text_error: Rgba,
+
+    // -- Destructive actions (built around `text_error`) --
+    /// Label of the idle button.
+    pub danger_text: Rgba,
+    pub danger_border: Rgba,
+    /// Tint under the idle button on hover.
+    pub danger_hover: Rgba,
+    /// Fill of the armed button, and its hover.
+    pub danger: Rgba,
+    pub danger_fill_hover: Rgba,
+    /// Label on `danger`.
+    pub danger_on_fill: Rgba,
 
     // -- Accent & decorative --
     pub accent: Rgba,
@@ -91,6 +104,7 @@ impl Theme {
             // Icons
             icon: rgb(0xc2b7a1),
             icon_muted: rgb(0xb2a892),
+            icon_disabled: rgba(0xb2a89266),
 
             // Track row states
             track_bg: rgb(0x161b23),
@@ -108,6 +122,14 @@ impl Theme {
             text_muted: rgb(0xb2a892),
             text_faint: rgb(0xb9b39f),
             text_error: rgb(0xe67b6f),
+
+            // Destructive actions
+            danger_text: rgb(0xe67b6f),
+            danger_border: rgba(0xe67b6f66),
+            danger_hover: rgba(0xe67b6f1f),
+            danger: rgb(0xb5473c),
+            danger_fill_hover: rgb(0xc4503f),
+            danger_on_fill: rgb(0xfff4f1),
 
             // Accent & decorative
             accent: rgb(0xa6583b),

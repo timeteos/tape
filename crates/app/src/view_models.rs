@@ -130,13 +130,25 @@ pub struct TrackRowViewModel {
     pub artwork_path: Option<PathBuf>,
     pub duration_ms: Option<u64>,
     pub availability: TrackAvailability,
-    /// Names of the other members that reported having the audio file. A
-    /// report says what a member has, not that it can be downloaded.
-    pub reported_on: Vec<String>,
+    /// The other members that reported having the audio file. A report says
+    /// what a member has, not that it can be downloaded.
+    pub reported_on: Vec<FileHolder>,
 }
+
+/// A member that reported having a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileHolder {
+    /// Its device id in this library: `DeviceViewModel::id`.
+    pub device_id: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AlbumsViewModel {
     pub total_count: usize,
+    /// The library has no track at all. No album is not enough to tell:
+    /// this listing leaves out the tracks without an album.
+    pub library_is_empty: bool,
     pub totals: ListingTotals,
     pub sort: [AlbumSortAttribute; 2],
     pub rows: Vec<AlbumRowViewModel>,
