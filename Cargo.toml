@@ -19,7 +19,7 @@ version = "0.1.0"
 
 [workspace.dependencies]
 # Workspace crates. Paths live only here so crates can move without touching
-# every manifest (see docs/decisions/0009-crate-layout.md).
+# every manifest (see docs/decisions/0002-crate-layout.md).
 tape-app = { path = "crates/app" }
 tape-catalog = { path = "crates/data/catalog" }
 tape-catalog-model = { path = "crates/data/catalog-model" }

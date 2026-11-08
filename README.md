@@ -47,7 +47,7 @@ Le `catalog node` est la couche qui maintient le catalogue musical local, appliq
 
 Le projet est organisé en workspace Rust.
 
-Les décisions d'architecture sont consignées dans [`docs/decisions`](docs/decisions/README.md) : la base SQL comme modèle de lecture projeté depuis le journal d'opérations ([0001](docs/decisions/0001-operation-log-and-read-model.md)), la spécification du protocole de réplication : les opérations, l'échange entre deux appareils, l'API côté app et côté réseau ([0002](docs/decisions/0002-replication-protocol.md)), et le découpage des crates ([0009](docs/decisions/0009-crate-layout.md)).
+Les décisions d'architecture sont consignées dans [`docs/decisions`](docs/decisions/README.md) : le journal d'opérations, le modèle de lecture SQL qui en est projeté et le protocole de réplication (les opérations, l'échange entre deux appareils, l'API côté app et côté réseau) sont dans [0001](docs/decisions/0001-operation-log-and-replication.md), et le découpage des crates dans [0002](docs/decisions/0002-crate-layout.md).
 
 ### Vue d'ensemble
 
@@ -131,7 +131,7 @@ Cette couche :
 - maintient le journal d'opérations ;
 - matérialise l'état courant du catalogue ;
 - expose recherche, filtrage et navigation ;
-- persiste l'identité de bibliothèque, l'appareil local, le cache local des blobs et les projections de lecture dans la base `libsql` (voir [ADR 0001](docs/decisions/0001-operation-log-and-read-model.md)) ;
+- persiste l'identité de bibliothèque, l'appareil local, le cache local des blobs et les projections de lecture dans la base `libsql` (voir [ADR 0001](docs/decisions/0001-operation-log-and-replication.md)) ;
 - prépare les changements à répliquer.
 
 Le terme `catalog` remplace ici `library`, trop ambigu en Rust, et `node`, trop centré sur le réseau. Le `node` est une instance embarquée de ce moteur de catalogue plus sa couche de réplication.
@@ -161,7 +161,7 @@ La lecture ([ADR 0007](docs/decisions/0007-playback.md)) :
 État actuel :
 - le lecteur desktop (`symphonia` et `cpal`) et un lecteur simulé pour les tests existent ;
 - `tape-app` donne à `Playback` les fichiers présents sur l'appareil : un morceau dont le fichier n'a pas été téléchargé n'est jamais joué ni mis en file ;
-- `tape-app` enregistre les écoutes dans le catalogue ([ADR 0002](docs/decisions/0002-replication-protocol.md), `RecordListen`) ;
+- `tape-app` enregistre les écoutes dans le catalogue ([ADR 0001](docs/decisions/0001-operation-log-and-replication.md), `RecordListen`) ;
 - le lecteur Android (Media3) et le lecteur iOS ne sont pas écrits.
 
 ### UI desktop

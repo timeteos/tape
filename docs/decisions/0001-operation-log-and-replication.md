@@ -1,24 +1,41 @@
-# 0002. Replication protocol
+# 0001. Operation log and replication
 
 - Status: Accepted, implemented (`tape.replication/2`)
-- Date: 2026-11-06
+- Date: 2026-11-08
 
 ## Context
 
-A library lives on several devices. Each one edits it offline, and they
-reconcile when they reach each other. Every change is an **operation**,
-appended to the library's **log** (the list of every operation, in an order
-that respects causality), and the SQL tables are a projection of that log
-([0001](0001-operation-log-and-read-model.md)). The **replication
-protocol** is what makes the logs of all devices hold the same operations.
+A library is shared between devices. Every device can edit it while offline
+(import tracks, tag, rename, record listens), and devices reconcile when they
+can reach each other.
 
-This record is its specification. It has three sides:
+Two needs pull in different directions:
 
-- **the operations** that devices exchange, and what each one does to the
-  library (sections 1 to 3);
-- **the exchange** between two devices: messages and guarantees (section 4);
-- **the API**: what the app calls and provides (section 5), and what the
-  protocol needs from the network (section 6).
+- **Replication** needs a history of *what happened*: small, idempotent
+  operations that can be exchanged in any order and merged without conflicts.
+- **The UI** needs the *current state*, fast: track lists of tens of thousands
+  of rows, sorted, filtered by tags and text, paginated. These views are served
+  by scanning SQL tables. Rebuilding them from a history on every query, or
+  keeping a full in-memory model, is too slow and too memory-hungry, especially
+  on mobile.
+
+## Decision
+
+Every change to a library is an **operation**, appended to the library's
+**log** (the list of every operation, in an order that respects causality).
+The SQL tables are a projection of that log. The **replication protocol** is
+what makes the logs of all devices hold the same operations.
+
+This record is the one specification of all of it:
+
+- **the log and the tables**: their roles, and the rules they must keep
+  (section 1);
+- **the operations**: what each one carries, and what it does to the tables
+  (sections 2 to 4);
+- **how two devices sync**: what reaching a device means, who sends what, and
+  in what order (section 5);
+- **the API**: what the app calls and provides (section 6), and what the
+  protocol needs from the network (section 7).
 
 ```mermaid
 flowchart TD
@@ -27,25 +44,74 @@ flowchart TD
     replication[tape-replication<br/>Replicator]
     network[tape-network<br/>LanNetwork, or the simulation in tests]
 
-    app -- "writes operations (section 5)" --> catalog
-    app -- "starts syncs, shows activity (section 5)" --> replication
-    replication -- "OpLog, adapter CatalogLog (section 5)" --> catalog
-    replication -- "Network: request, listen, peers (section 6)" --> network
+    app -- "writes operations (section 6)" --> catalog
+    app -- "starts syncs, shows activity (section 6)" --> replication
+    replication -- "OpLog, adapter CatalogLog (section 6)" --> catalog
+    replication -- "Network: request, listen, peers (section 7)" --> network
 ```
 
 The Rust definitions of operations are `OperationKind` in
 `crates/core/src/ops/operation.rs`; the differences between this record and
 the code are listed under "Implementation".
 
-## Decision
+### 1. The log and the tables
 
-### 1. What every operation carries
+Each library database holds two representations of the same data, with
+distinct roles:
+
+- **The operation log (`operations` table) is the source of truth.** It is
+  append-only, it is the only thing the replication protocol exchanges, and
+  the UI never queries it.
+- **The business tables (`tracks`, `tags`, `track_tag_associations`,
+  `devices`, ...) are the read model.** They are a projection of the log,
+  maintained incrementally as operations are applied, by one module
+  (`crates/data/catalog/src/projection.rs`), and they are what views scan.
+  What is computed from these tables (albums, artists) is a view, never
+  written to directly; views become materialized views once the database
+  supports them.
+
+These rules follow, and must hold in the code:
+
+- **The projection depends on the *set* of operations, not on arrival order.**
+  Two devices that have applied the same operations, in any causal order, end
+  up with identical tables. Concurrent operations can arrive in either order,
+  so what each operation does to the tables (section 4) commutes for concurrent
+  operations. Applying an operation, appending it to the log and advancing the
+  clock happen in one transaction, so a crash cannot apply one twice.
+- **The tables can be rebuilt from the log.** Replaying the whole log into
+  empty tables produces the same tables as the incremental path. This is how
+  schema migrations and corruption are handled.
+- **A second, in-memory implementation of the rules checks the SQL.** The merge
+  rules are hard to check by reading SQL, and a bug in them is silent: two
+  devices just show different libraries. So the same rules are written a second
+  time, as maps and sets (the `tape-catalog-model` crate), and tests apply random
+  histories (several devices, concurrent edits, random delivery orders) to both:
+  any difference is a bug in one of them. When a rule changes, it changes in the
+  model first, then in the SQL. The model exists only for these tests: nothing
+  but tests depends on it, so it is not compiled into the shipped app.
+- **Library tables never mention files.** A library database describes music,
+  not where a device stores it. Tracks and cover art refer to audio and images
+  by blob id (the hash of the file); which files a device holds, and where, is
+  the business of its storage ([0003](0003-device-storage.md)). So operations
+  carry no paths, and whether a track is playable here, downloadable from a peer
+  or missing is computed by asking the storage, never stored in the tables.
+- **Only three kinds of columns may differ between devices:** local preferences
+  (`tags.last_used`, `tags.sort_by`), bookkeeping timestamps (`created_at_ms`,
+  `updated_at_ms`) and which membership is the device's own (`devices.local`).
+  They are excluded from convergence checks. Any new one is added to this list.
+- **A device may start from a snapshot** instead of replaying the log. The copy
+  must contain the tables, the log and the clock from one consistent point in
+  time, so that replication continues from exactly that clock. The copy's own
+  membership is not the new device's: it becomes a member under a device id of
+  its own, the one marked `local`.
+
+### 2. What every operation carries
 
 ```text
 Operation {
     id:        (device: u64, sequence: u32)   12 bytes   "the laptop's 42nd operation"
     timestamp: u64, milliseconds               8 bytes   hybrid clock, see below
-    kind:      u8 + the kind's fields                    see section 3
+    kind:      u8 + the kind's fields                    see section 4
 }
 ```
 
@@ -75,9 +141,10 @@ Operation {
   library, two equal device ids are practically impossible.
 - **Ids of tracks and tags:** the id of the operation that created them,
   e.g. `laptop/42`. Devices number their own operations, so ids never collide
-  even when devices are offline.
+  even when devices are offline, where a single incremental integer would (both
+  would create track 57).
 - **Size:** every field is fixed-size except text (names, titles), which is a
-  plain `String`. Operations are encoded in binary, not JSON (section 4,
+  plain `String`. Operations are encoded in binary, not JSON (section 5,
   "Encoding"); pages of operations are not compressed.
 
 #### What an operation's author had seen (its basis)
@@ -130,9 +197,14 @@ To apply operations, a device only keeps each author's latest `Observed`
 (the `observed` table). Operations from one author are applied in order, so
 when `laptop/5` is applied, the laptop's latest known `Observed` is still
 `laptop/3`; it becomes `laptop/6` only after `laptop/5`.
-- **Version** `(timestamp, device)`: the deterministic "who wrote last" used
-  wherever the last writer wins. The device id breaks ties between equal
-  timestamps.
+
+#### The version
+
+`(timestamp, device)`: the deterministic "who wrote last" used wherever the
+last writer wins. The device id breaks ties between equal timestamps. A value
+under this rule is stored with its version and updated only
+`WHERE new_version > version`; updating in arrival order would make devices
+diverge.
 
 #### The timestamp
 
@@ -157,10 +229,11 @@ timestamp = max(author's wall clock in ms, highest timestamp the author has seen
   holds it back, with everything that depends on it (the author's later
   operations, and those of devices that accepted it), as if it had not
   received it yet. The device that started the sync gets it in its report,
-  whichever side held it back (section 4), and its app tells the user that
-  the clock of that device looks wrong and that its changes are ignored. Nothing is lost: the operation is applied once the receiver's
-  clock reaches its date minus a day. Devices may disagree for a while on
-  what they hold back (their clocks differ), never on what they applied.
+  whichever side held it back (section 5), and its app tells the user that
+  the clock of that device looks wrong and that its changes are ignored.
+  Nothing is lost: the operation is applied once the receiver's clock reaches
+  its date minus a day. Devices may disagree for a while on what they hold
+  back (their clocks differ), never on what they applied.
 - A device whose clock is fixed after writing such operations stays stuck:
   its later operations depend on them, and it refuses to write when what it
   has seen is more than a day ahead of its clock. The user resets it (it
@@ -170,15 +243,14 @@ timestamp = max(author's wall clock in ms, highest timestamp the author has seen
 - It also gives every change a real date ("renamed 3 days ago on the
   phone").
 
-### 2. The tables
+### 3. The tables
 
 The protocol itself never sees tables: it exchanges operations. The tables
 are listed here because what each operation means is defined by what it does
-to them (section 3).
+to them (section 4).
 
 Replicated part only. Local columns (preferences, timestamps) are left out;
-there are no file paths ([0001](0001-operation-log-and-read-model.md),
-consequence 4).
+there are no file paths (section 1).
 
 ```text
 tracks          id, blob_id, size, duration,          set once, by the import
@@ -243,7 +315,11 @@ local network ([0004](0004-network-and-pairing.md),
 "Finding members again"). It is in a table like the rest so that it can be
 read, and debugged, without decoding the log.
 
-### 3. The operations
+### 4. The operations
+
+Each kind is listed once, here, with what it does to the tables: that is the
+merge rule. Operations reach a device in a causal order, so only concurrent ones
+can conflict.
 
 #### `RegisterTrack`: a track was imported
 
@@ -253,8 +329,9 @@ title, artist, album, album artist, track and disc number, year.
 - Inserts a `tracks` row whose id is this operation's id. Every editable field
   starts with this operation's version, so any later edit wins over it.
 - The same file imported twice (on two devices offline, or after deleting its
-  track) gives two different tracks pointing to the same blob. A re-imported
-  track starts with no tags and no listens.
+  track) gives two different tracks pointing to the same blob, which a device
+  stores once ([0003](0003-device-storage.md)); the user deletes the duplicate.
+  A re-imported track starts with no tags and no listens.
 
 #### `SetTrackField` / `ClearTrackField`: a field of a track changed
 
@@ -270,7 +347,9 @@ title and artist cannot be cleared.
 - The user edits fields; the import sets the cover when it finds artwork in
   the file. The image itself is a blob, stored and fetched like audio files.
 - Editing an album (renaming it, setting "Various Artists" as album artist to
-  group a compilation) is one operation per track of the album.
+  group a compilation) is one operation per track of the album. A track imported
+  concurrently with such an edit keeps the old values; that is visible and the
+  user can edit it.
 - Ignored if the track was deleted.
 
 #### `DeleteTrack`: the user deleted a track
@@ -376,7 +455,8 @@ Fields: track id, tag id.
   in `track_tag_associations`, delete it if the remover's basis covers
   `last_add` (that device's latest addition). If that device tagged the track again
   after what the remover saw, the row stays, and so does the tag: the user who
-  removed it had never seen that addition.
+  removed it had never seen that addition. A plain `DELETE` of the link would
+  cancel additions the remover never saw.
 - The remover's basis is read from the `observed` table (its latest
   `Observed`), plus its own operations.
 
@@ -478,7 +558,7 @@ generator). Written by the device that creates the library, right after its
 
 Fields: a clock: the last sequence applied from each *other* device. It
 never includes its own author (an `Observed` that does is invalid, section
-4). Written automatically before an operation when the device has applied
+5). Written automatically before an operation when the device has applied
 operations of others since its previous `Observed`, never by the user. This
 is the only operation whose size grows with the number of devices: it lists
 every other device that ever wrote in the library, as far as its author
@@ -486,10 +566,90 @@ knows (up to 65,535; the count is encoded on 16 bits).
 
 - Replaces the author's row set in `observed`. Changes nothing visible.
 
-### 4. The exchange
+### 5. How two devices sync
 
-A **sync** is started by one device, the **requester**, with one **peer**,
-for one library. It goes both ways, and the peer only answers:
+Devices do not stay in touch: there is no session, no "online" state and no
+notification. A device that wants to exchange operations sends requests to
+another one, which answers them. Everything below follows from that.
+
+#### What "reaching" a device means
+
+Device A **reaches** device B when a request from A gets an answer from B.
+That takes three things:
+
+1. **A has an address where B listens.** A tries the addresses it remembers
+   for B, at most 4, in order, 3 seconds each.
+   [0004](0004-network-and-pairing.md), "Finding members again", says how
+   addresses are learned.
+2. **They prove their keys to each other.** TCP, then TLS 1.3, each side
+   presenting a certificate made from its device key. A checks that the key is
+   B's. B checks that A's key belongs to a member of the library B has open, at
+   the connection and again on every request.
+3. **B runs with this library open**, so it serves the protocol for it.
+
+Nobody knows whether a device can be reached except by trying: `Activity`
+(section 6) only says how the last attempt ended. Reaching is also not
+symmetric: behind a firewall, A may reach B while B cannot reach A. They still
+sync, since a sync goes both ways, but only when A starts it.
+
+| When A's request fails because | A sees |
+|--------------------------------|--------|
+| no remembered address answers (B is off, asleep, moved) | `Unreachable` |
+| B does not trust A's key: A was removed, B has opened no library since it started, or B has another library open that A is not a member of | `Unreachable` or `Timeout`: B closes the connection or refuses the request, which A cannot tell from B being gone |
+| B closed the library and has none open | `NoHandler` |
+| B has another library open, which A is a member of too | `WrongLibrary` |
+
+A connection belongs to the device that opened it and carries only its requests:
+A to B and B to A are two connections. It stays open between syncs (pinged every
+20 seconds, dropped after 10 seconds without an answer), so most requests do not
+reconnect. A transport failure, a timeout or a refusal drops it, and the next
+request connects again from the first address. `NoHandler` and errors of the
+protocol itself do not drop it.
+
+#### Who starts a sync, and when
+
+Neither device leads. Each device with a library open does two independent
+things:
+
+- **It answers** the requests other devices send for that library, one at a
+  time. It is then the **peer**.
+- **It runs rounds.** A **round** syncs with every member in turn; the device is
+  then the **requester** of each sync. The members are the rows of `devices` not
+  `removed` (section 3), plus, during a join, the device it is joining from,
+  until the member list arrives. The app hands them to the network as trusted
+  peers (section 7); the protocol does not decide who may sync.
+
+A round runs when the library opens, then again when one of these comes first:
+
+- 30 seconds have passed since the previous round ended;
+- a local change: the round starts 500 ms later, so that a burst of edits goes
+  in one round;
+- discovery finds a member at a new address.
+
+A change made or a member found during a round waits for that round to end, and
+a sync that takes more than 120 seconds is dropped. This is the app's policy
+(`crates/app/src/sync.rs`), not the protocol's. It means that:
+
+- **Two devices that reach each other both sync**, independently, sometimes at
+  the same moment, which is safe. One sync is enough to level them, so the other
+  one usually finds nothing to do. The 30 seconds count from the end of a round,
+  and a round lasts as long as its syncs, so the time between two syncs with a
+  given member can be longer.
+- **A device tells nobody that something changed.** A local change goes out as
+  the push of the writer's own round. It reaches a reachable member about half a
+  second later when no round is running and the members before it answer; later
+  when a round is running, or when a member earlier in the round is slow or away
+  (up to 3 seconds per address).
+- **The receiver finds out from its log.** When operations arrive (pulled, or
+  pushed by a peer), the app refreshes the member list and the views about half
+  a second later, once any round in progress has ended. It does not start a
+  round for that.
+
+#### One sync, message by message
+
+A **sync** is started by one requester, with one peer, for one library. It goes
+both ways. The requester sends every request; the peer only answers, and keeps
+nothing between two requests: each one carries all the peer needs.
 
 1. **Hello**: the requester asks for the peer's clock (the last sequence
    it holds from each device).
@@ -498,7 +658,8 @@ for one library. It goes both ways, and the peer only answers:
    are no more. It processes each page as below, and appends what is ready.
 3. **Push**: from the peer's clock, the requester sends, page by page, the
    operations the peer is missing. The peer processes each page the same
-   way, appends what is ready, and answers with its new clock.
+   way, appends what is ready, and answers with its new clock. With nothing to
+   send, the requester sends no `Push`.
 
 ```mermaid
 sequenceDiagram
@@ -518,8 +679,58 @@ sequenceDiagram
     end
 ```
 
-**Processing a received page.** The receiver walks the page in order,
-starting from its own clock, and for each operation:
+After a successful sync, if neither log changed meanwhile, both devices hold the
+same operations, except what one of them held back. What the peer writes after
+the last pull waits for the next sync. A sync carries the operations of every
+author, not only the two devices' own, so operations travel through devices: a
+laptop and a tablet that never reach each other converge through a phone that
+reaches both. A sync that stops halfway keeps the pages already appended, and the
+next one starts from the clocks.
+
+#### Example: a tag created on the laptop
+
+The laptop and the phone are on the same network, both with the library open and
+up to date, and neither has a round in progress. The laptop has written 40
+operations, the phone 12, and the laptop's latest `Observed` already covers
+`phone/12` (otherwise it writes a new one first, as `laptop/41`).
+
+```mermaid
+sequenceDiagram
+    participant L as Laptop
+    participant P as Phone
+    Note over L: The user creates a tag: RegisterTag is written<br/>as laptop/41, and the tables are updated
+    Note over L: 500 ms later, a round starts
+    L->>P: Hello { library }
+    P-->>L: Hello { clock: laptop 40, phone 12 }
+    L->>P: Pull { library, known: laptop 41 and phone 12, limit: 256 }
+    P-->>L: Operations { nothing, more: false }
+    L->>P: Push { library, laptop/41, held: nothing }
+    Note over P: Appends laptop/41, updates its tables
+    P-->>L: Pushed { clock: laptop 41 and phone 12, stopped_at: none, held: nothing }
+    Note over P: About 500 ms later, refreshes its views
+    Note over P: At most 30 s later, its own round starts
+    P->>L: Hello { library }
+    L-->>P: Hello { clock: laptop 41, phone 12 }
+    P->>L: Pull { library, known: laptop 41 and phone 12, limit: 256 }
+    L-->>P: Operations { nothing, more: false }
+    Note over P: Nothing to push: no Push is sent
+```
+
+#### When a device was away
+
+| Situation | What happens |
+|-----------|--------------|
+| The phone comes back at the same address, app running | The next round of either device syncs them: within 30 seconds, unless a round in progress takes longer. |
+| The phone's app opens | Its first round starts at once: it pulls what it missed and pushes what it wrote. |
+| Only the phone moved | The laptop's requests fail. The phone's round reaches the laptop at its remembered address, and the laptop remembers the phone's new address from that request. |
+| Both moved | All requests fail. Each one's mDNS announcement is recognized by the other, which remembers the address and starts a round, once any round in progress has ended. |
+| They are on different networks | They do not reach each other, and each keeps trying ([0004](0004-network-and-pairing.md)). |
+| The phone was just paired | It trusts the member it joined from. Its first round pulls the whole log and pushes the operations it just wrote. |
+
+#### Processing a received page
+
+The receiver walks the page in order, starting from its own clock, and for each
+operation:
 
 1. **Valid?** An operation that is not valid stops the page there (checks
    below).
@@ -527,10 +738,10 @@ starting from its own clock, and for each operation:
    without comparing its content.
 3. **Ready?** It is ready when the receiver holds its author's previous
    operation (sequence − 1) and, for an `Observed`, everything its clock
-   lists (section 1, "What an operation's author had seen").
+   lists (section 2, "What an operation's author had seen").
 4. **Dated too far ahead?** A ready operation dated more than a day after
    the receiver's clock (24 × 3,600,000 ms) is **held back**: treated as not
-   received (section 1, "The timestamp"). An operation that is not ready
+   received (section 2, "The timestamp"). An operation that is not ready
    only because it depends on held-back operations is held back too.
    Otherwise a ready operation is kept, and counts as applied for the next
    ones of the page.
@@ -554,19 +765,16 @@ The validity checks, which depend on no other operation:
 - an `AddDevice` key starts with `0x02` or `0x03` (a compressed P-256
   point).
 
-A payload that cannot be decoded at all (section "Encoding") is a different
+A payload that cannot be decoded at all ("Encoding" below) is a different
 failure: the whole request is answered with `BadRequest`.
 
-After a sync, both devices hold the same operations, except what one of
-them held back. There is no separate message to tell a peer that something
-changed: a device that wrote operations syncs with each member, and the push
-delivers them (section 5, "When to sync").
+#### Messages
 
 Protocol identifier: **`tape.replication/2`**. The version changes with any
 incompatible change to the messages; a device that does not serve this
-identifier answers `NoHandler` (section 6).
+identifier answers `NoHandler` (section 7).
 
-**Messages.** One request, one response:
+One request, one response:
 
 | Request | Response |
 |---------|----------|
@@ -584,8 +792,9 @@ identifier answers `NoHandler` (section 6).
   past them), and are offered again at the next sync.
 - Pages hold 256 operations by default (`ReplicatorConfig::page_size`).
 
-**Encoding.** Binary (`tape_core::ops::wire` and `messages.rs`), nothing
-compressed. A payload is exactly one message: bytes left after it are an
+#### Encoding
+
+Binary (`tape_core::ops::wire` and `messages.rs`), nothing compressed. A payload is exactly one message: bytes left after it are an
 error. The building blocks:
 
 | Type | Bytes |
@@ -638,8 +847,9 @@ Track fields: 0 title, 1 artist, 2 album, 3 album artist, 4 track number,
 operation that created it. An unknown tag, kind or field byte is an error.
 The same encoding is what the log stores.
 
-**When the requester gives up.** It stops with an error, and the next sync
-starts over, when:
+#### When the requester gives up
+
+It stops with an error, and the next sync starts over, when:
 
 - a pulled page stops (an invalid operation, or one sent before its
   dependencies);
@@ -651,7 +861,7 @@ starts over, when:
 
 Every step can be retried, so stopping loses nothing.
 
-**Guarantees.**
+#### Guarantees
 
 - **Causal delivery:** an operation is appended only after its whole basis.
   So every log has no gaps per author, and a clock describes a log exactly.
@@ -669,20 +879,20 @@ Every step can be retried, so stopping loses nothing.
   not told (it sees it when it syncs in turn).
 
 Not guaranteed by the exchange: that two devices with the same operations
-show the same library. That is the projection's job
-([0001](0001-operation-log-and-read-model.md)), with the rules of section 3.
+show the same library. That is the projection's job (section 1), with the rules
+of section 4.
 
-### 5. The API, from the app's side
+### 6. The API, from the app's side
 
 The app does four things: write operations, give the protocol its log, run
-the protocol, and decide when to sync and with whom.
+the protocol, and decide when to sync and with whom (section 5).
 
 **Writing.** The app never builds an `Operation` itself. It calls
 `Catalog::write(kinds)`, which numbers them under this device's id with an
 `Author` (`tape_core::ops`), sets their timestamps, writes an `Observed`
 first when needed, then applies them to the tables and appends them to the
 log in one transaction. `Author` refuses to write while what the device has
-seen is more than a day ahead of its clock (section 1, "The timestamp").
+seen is more than a day ahead of its clock (section 2, "The timestamp").
 
 **The log.** The protocol reaches storage only through this trait; the app
 implements it on the catalog (`tape_app::CatalogLog`), and tests use
@@ -736,28 +946,7 @@ impl<L: OpLog, N: Network> Replicator<L, N> {
 - For tests: `with_config` (page size), `with_wall_clock` (this device's
   clock), and `handle(request)`, the server side without a network.
 
-**With whom.** The members of the open library (the rows of `devices` not
-`removed`, section 2), plus, during a join, the member the device is joining
-from, until the member list arrives. The app hands them to the network as
-trusted peers (section 6); the protocol does not decide who may sync.
-
-**When to sync.** The app's policy (`crates/app/src/sync.rs`), not the
-protocol's. A **round** syncs with every member, one after the other; a sync
-that takes more than 120 seconds is dropped. A round runs when the library
-opens, then again when one of these comes first:
-
-- 30 seconds have passed since the previous round ended;
-- a local change: the round starts 500 ms later, so that a burst of edits
-  goes in one round;
-- discovery finds a member at a new address.
-
-A change made during a round waits for that round to end. So a local change
-reaches a reachable member about half a second later when nothing is
-running, and later when a round is running or a member is slow. When
-operations arrive (pulled, or pushed by a peer), the app refreshes the
-member list and the views.
-
-### 6. What the protocol needs from the network
+### 7. What the protocol needs from the network
 
 The protocol does not open sockets. It needs a network that moves opaque
 payloads between authenticated peers, tagged with a protocol identifier so
@@ -790,7 +979,7 @@ What the protocol relies on:
   never reach a listener. The protocol checks nothing itself.
 - **Nothing more than request and response.** A request may be lost,
   duplicated, or time out after the peer acted on it; the exchange is
-  idempotent for that reason (section 4). `NetworkError` says which:
+  idempotent for that reason (section 5). `NetworkError` says which:
   `Unreachable` (not reached, the request was not delivered), `Timeout` (no
   response; the peer may have acted), `NoHandler` (the peer does not serve
   this protocol).
@@ -810,9 +999,15 @@ are refused all the same, since trust is checked on each one.
 - **A version vector in every operation**, saying what its author had seen.
   Simple, but every operation grows with the number of devices. An
   `Observed` written at most once per sync carries the same information
-  (section 1).
-- **Replicating table rows**, last writer wins per row: loses intent; see
-  [0001](0001-operation-log-and-read-model.md).
+  (section 2).
+- **Event sourcing all the way**, views computed from the log on demand.
+  Simplest to reason about, too slow for large libraries.
+- **An in-memory model as the read model**, as `tape-catalog-model` does for
+  tests. Requires loading the whole library at startup and duplicates what SQL
+  already does well (sorting, filtering, pagination).
+- **Replicating table rows**, last writer wins per row. Loses intent: a tag
+  removal cannot tell which concurrent additions it saw, so concurrent edits
+  silently overwrite each other.
 - **Telling peers about changes** (a notification, or a peer pushing
   without being asked), next to the sync. A second path to get right. The
   requester-driven sync already delivers a local change about half a second
@@ -855,7 +1050,7 @@ are refused all the same, since trust is checked on each one.
 
 - `tape_core::ops`: the operations, clocks, the writing side (`Author`), the
   receiving side (`readiness`, `Bases`) and the binary encoding (`wire`).
-- `crates/data/catalog-model`: the rules of section 3 in memory, the
+- `crates/data/catalog-model`: the rules of section 4 in memory, the
   reference (test-only).
 - `crates/data/catalog`: the rules in SQL, all in `src/projection.rs`, the
   only code that writes the projected tables. `tests/model.rs` checks on
@@ -876,8 +1071,8 @@ are refused all the same, since trust is checked on each one.
   - `tests/lan.rs`: two devices pair and replicate over the real network.
 - `crates/net/network`: the `Network` trait and the simulation (`sim`);
   `LanNetwork` is described in [0004](0004-network-and-pairing.md).
-- `crates/app/src/sync.rs` and `replication.rs`: the adapter `CatalogLog`,
-  who to sync with and when (section 5).
+- `crates/app/src/sync.rs` and `replication.rs`: the adapter `CatalogLog`
+  (section 6), who to sync with and when (section 5).
 
 Known differences between this record and the code:
 
@@ -889,9 +1084,9 @@ Known differences between this record and the code:
 - This record is the protocol's specification: a change to an operation, a
   message or one of the two APIs changes it in the same commit, and an
   incompatible change to the messages bumps the protocol identifier.
-- A new kind of operation is added to section 3 with what it does to the
-  tables, to the reference model first, then to the SQL projection
-  ([0001](0001-operation-log-and-read-model.md), consequence 3).
+- A new kind of operation is added to section 4 with what it does to the
+  tables, to the reference model first, then to the SQL projection (section 1).
 - The protocol crate depends on neither SQLite nor sockets
-  ([0009](0009-crate-layout.md)): it is tested with the simulated network
-  and the in-memory log.
+  ([0002](0002-crate-layout.md)): `tape-replication` reaches the catalog only
+  through the `OpLog` trait, and is tested with the simulated network and the
+  in-memory log.

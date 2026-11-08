@@ -3,7 +3,7 @@
 The mobile app's Rust entry point, alongside its Expo bindings. Like
 `apps/desktop`, it opens `TapeApp` with platform services. It maps JavaScript
 commands to app commands and app views to DTOs; feature code belongs in the
-feature crates ([ADR 0009](../../../docs/decisions/0009-crate-layout.md), rule 9).
+feature crates ([ADR 0002](../../../docs/decisions/0002-crate-layout.md), rule 9).
 
 Cargo builds `tape-mobile` as an rlib, a cdylib (`libtape_mobile.so` on Android),
 and an iOS static library. The JS package stays `tape-mobile-bridge`, the Expo module stays

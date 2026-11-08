@@ -80,7 +80,7 @@ pub struct Tag {
     /// The name as written by the user.
     pub name: String,
     /// What to show: `name`, or `name - 1` when an older tag has the same
-    /// name (ADR 0002).
+    /// name (ADR 0001).
     pub display_name: String,
 }
 

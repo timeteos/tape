@@ -1,9 +1,8 @@
 # tape-catalog
 
 One library on this device: its operation log, and the SQL tables projected
-from it. See [ADR 0001](../../../docs/decisions/0001-operation-log-and-read-model.md)
-and [ADR 0002](../../../docs/decisions/0002-replication-protocol.md) (the
-operations and what they do to the tables).
+from it. See [ADR 0001](../../../docs/decisions/0001-operation-log-and-replication.md)
+(the operations and what they do to the tables).
 
 ## What it does
 

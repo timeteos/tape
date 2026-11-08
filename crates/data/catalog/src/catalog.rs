@@ -57,7 +57,7 @@ fn blob_op_id(id: &BlobId) -> Result<ops::BlobId, CatalogError> {
 impl Catalog {
     /// Open an existing catalog. It keeps the device id it was created
     /// with: a device id belongs to one membership of the library
-    /// (ADR 0002, "Device id").
+    /// (ADR 0001, "Device id").
     pub async fn open(db_path: impl Into<PathBuf>) -> Result<Self, CatalogError> {
         let db_path = db_path.into();
         if !db_path.exists() && db_path != Path::new(":memory:") {
@@ -81,7 +81,7 @@ impl Catalog {
     }
 
     /// Create a new catalog, whose first operation adds this device's
-    /// membership (ADR 0002, `AddDevice`).
+    /// membership (ADR 0001, `AddDevice`).
     pub async fn create(config: CatalogConfig) -> Result<Self, CatalogError> {
         let membership = OperationKind::AddDevice {
             device: config.device_id,
@@ -496,7 +496,7 @@ impl Catalog {
     }
 
     /// Empty the projected tables and replay the whole log into them (ADR
-    /// 0001, consequence 2). Used after schema changes; tests check that it
+    /// 0001, section 1). Used after schema changes; tests check that it
     /// gives the same tables as applying operations one by one.
     pub async fn rebuild(&self) -> Result<(), CatalogError> {
         let _author = self.inner.author.lock().await;
@@ -727,7 +727,7 @@ impl Catalog {
     /// drawn for this membership (pairing, or this device when it creates
     /// the library). A membership the same key already has under another id
     /// is removed in the same write: the device was paired again
-    /// (ADR 0002, `AddDevice`). Ignored if `device` was removed.
+    /// (ADR 0001, `AddDevice`). Ignored if `device` was removed.
     pub async fn add_device(
         &self,
         device: DeviceId,

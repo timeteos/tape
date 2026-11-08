@@ -3,7 +3,7 @@ use std::fmt;
 use super::clock::{Clock, Timestamp, Version};
 use super::ids::{BlobId, DeviceId, DeviceKey, DiscoverySecret, OpId, TagId, TrackId};
 
-/// One change to a library. See ADR 0002 for what each kind does
+/// One change to a library. See ADR 0001 for what each kind does
 /// to the tables.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Operation {

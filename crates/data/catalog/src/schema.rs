@@ -1,4 +1,4 @@
-//! The library database. See ADR 0001 and ADR 0002.
+//! The library database. See ADR 0001.
 //!
 //! - `operations` is the replicated truth; `library_info` and `schema_meta`
 //!   are written once, when the catalog is created.
@@ -98,7 +98,7 @@ CREATE TABLE tags (
 );
 
 -- Every device that was ever a member of the library. `removed`: no longer
--- a member, for good (ADR 0002, RemoveDevice). `local`: this
+-- a member, for good (ADR 0001, RemoveDevice). `local`: this
 -- device, the author of this copy's operations (not replicated).
 CREATE TABLE devices (
     id INTEGER PRIMARY KEY,
@@ -118,7 +118,7 @@ CREATE TABLE discovery_secret (
 );
 
 -- Which tracks carry which tags: for each (track, tag), the latest addition
--- of each device that added it (ADR 0002, RemoveTagFromTrack).
+-- of each device that added it (ADR 0001, RemoveTagFromTrack).
 CREATE TABLE track_tag_associations (
     track_id TEXT NOT NULL,
     tag_id TEXT NOT NULL,

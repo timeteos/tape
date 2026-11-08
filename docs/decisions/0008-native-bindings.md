@@ -30,7 +30,7 @@ and URLSession downloader are implemented; the iOS player host remains pending.
    Each crate declares its own interface (`uniffi::setup_scaffolding!()`)
    behind a `uniffi` cargo feature that `tape-mobile` enables; desktop
    builds do not compile UniFFI.
-3. **The interface stays with its feature** ([0009](0009-crate-layout.md),
+3. **The interface stays with its feature** ([0002](0002-crate-layout.md),
    rule 9): it is in the crate, in `src/mobile.rs`, shared by Android and
    iOS. The Kotlin and Swift that implement it stay in the crate's
    `android/` and `ios/` folders.

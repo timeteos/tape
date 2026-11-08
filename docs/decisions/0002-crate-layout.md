@@ -1,4 +1,4 @@
-# 0009. Crate layout and dependency rules
+# 0002. Crate layout and dependency rules
 
 - Status: Accepted; Android bindings implemented; iOS app bridge and downloader
   implemented, iOS player pending.
@@ -52,7 +52,7 @@ crates/
     player/             tape-player        the tracklist driving the platform's player (0007)
   net/
     network/            tape-network       the Network trait, the simulated and the real network (0004)
-    replication/        tape-replication   operation-log sync protocol (0002)
+    replication/        tape-replication   operation-log sync protocol (0001)
     transfer/           tape-transfer      downloading files from other devices (0005)
     downloader/         tape-downloader    the platform's downloader, compiled per platform (0005)
 ```
