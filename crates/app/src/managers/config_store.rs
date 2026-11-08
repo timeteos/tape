@@ -312,6 +312,42 @@ impl ConfigStore {
         Ok(name)
     }
 
+    pub(crate) async fn notification_preferences(
+        &self,
+    ) -> AppResult<crate::NotificationPreferences> {
+        Ok(
+            match self.meta("notification_preferences").await?.as_deref() {
+                Some("00") => crate::NotificationPreferences {
+                    download_errors: false,
+                    now_playing: false,
+                },
+                Some("01") => crate::NotificationPreferences {
+                    download_errors: false,
+                    now_playing: true,
+                },
+                Some("11") => crate::NotificationPreferences {
+                    download_errors: true,
+                    now_playing: true,
+                },
+                _ => crate::NotificationPreferences::default(),
+            },
+        )
+    }
+    pub(crate) async fn set_notification_preferences(
+        &self,
+        preferences: crate::NotificationPreferences,
+    ) -> AppResult<()> {
+        self.set_meta(
+            "notification_preferences",
+            &format!(
+                "{}{}",
+                u8::from(preferences.download_errors),
+                u8::from(preferences.now_playing)
+            ),
+        )
+        .await
+    }
+
     /// Last known addresses of other devices, the most recent first.
     pub(crate) async fn peer_addresses(&self) -> AppResult<HashMap<PeerId, Vec<SocketAddr>>> {
         let mut rows = self

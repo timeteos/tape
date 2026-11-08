@@ -1,6 +1,7 @@
 package expo.modules.tapemobilebridge
 
 import uniffi.tapemobile.*
+import uniffi.tapenotifications.installNotificationHost
 import android.provider.Settings
 import androidx.core.os.bundleOf
 import expo.modules.kotlin.modules.Module
@@ -54,6 +55,11 @@ class TapeMobileBridgeModule : Module() {
         AsyncFunction("downloadTrack") { trackId: String -> bridge { ensureOpen(); nativeDownloadTrack(trackId) } }
         AsyncFunction("joinLibrary") { code: String -> bridge { ensureOpen(); nativeJoinLibrary(code) } }
         AsyncFunction("downloadLibrary") { bridge { ensureOpen(); nativeDownloadLibrary() } }
+        AsyncFunction("requestNotificationPermission") { bridge { ensureOpen(); nativeRequestNotificationPermission() } }
+        AsyncFunction("refreshNotificationPermission") { bridge { ensureOpen(); nativeRefreshNotificationPermission() } }
+        AsyncFunction("setNotificationPreferences") { downloadErrors: Boolean?, nowPlaying: Boolean? ->
+            bridge { ensureOpen(); nativeSetNotificationPreferences(downloadErrors, nowPlaying) }
+        }
         AsyncFunction("nextTrack") { bridge { ensureOpen(); nativeNextTrack() } }
         AsyncFunction("previousTrack") { bridge { ensureOpen(); nativePreviousTrack() } }
     }
@@ -84,6 +90,7 @@ class TapeMobileBridgeModule : Module() {
         expo.modules.tapediscovery.TapeMulticastLock.acquire(context)
         expo.modules.tapeplayer.TapePlayerHost.install(context)
         expo.modules.tapedownloader.TapeDownloaderHost.install(context)
+        installNotificationHost(TapeNotificationHost(context.applicationContext, appContext))
         nativeOpen(deviceId, deviceName, dbPath, filesDir.absolutePath, cacheDir.absolutePath)
         isOpen = true
     }

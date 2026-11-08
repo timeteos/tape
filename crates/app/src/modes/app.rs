@@ -27,6 +27,7 @@ pub struct AppView {
 pub(crate) struct AppState {
     pub(crate) library: Library,
     pub(crate) audio: Arc<crate::player::AppPlayer>,
+    pub(crate) notifications: Arc<crate::notifications::AppNotifications>,
     /// What the catalog should show. Source of truth for the catalog query
     /// and the tag selection; never exposed directly to frontends.
     catalog_state: RuntimeNode<CatalogState>,
@@ -56,6 +57,7 @@ impl AppState {
         initial_catalog: CatalogViewModel,
         initial_tags: TagsViewModel,
         network: Arc<AppNetwork>,
+        notifications: Arc<crate::notifications::AppNotifications>,
     ) -> Self {
         let library_info = LibraryInfoViewModel {
             device_name: network.device_name.current(),
@@ -74,7 +76,14 @@ impl AppState {
             tracklist: RuntimeNode::named("app.tracklist", TracklistViewModel::default()),
             search: RuntimeNode::named("app.search", SearchBarViewModel::default()),
             tags: RuntimeNode::named("app.tags", initial_tags),
-            status: RuntimeNode::named("app.status", StatusViewModel::default()),
+            status: RuntimeNode::named(
+                "app.status",
+                StatusViewModel {
+                    notification_preferences: notifications.preferences(),
+                    ..StatusViewModel::default()
+                },
+            ),
+            notifications,
             library_info: RuntimeNode::named("app.library_info", library_info),
             session_tasks: Arc::new(SessionTasks::default()),
             network,
@@ -263,6 +272,7 @@ impl AppState {
     }
 
     pub(crate) fn publish_player(&self, player: Option<PlayerViewModel>) {
+        self.notifications.player(player.as_ref());
         self.player.publish(player);
     }
 

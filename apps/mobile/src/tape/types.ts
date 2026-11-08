@@ -200,7 +200,15 @@ export type TagsDto = {
   hasActiveFilter: boolean;
 };
 
+export type NotificationSettingsDto = {
+  permission: "granted" | "notRequired" | "notDetermined" | "denied" | "unsupported" | "unknown";
+  pending: boolean;
+  downloadErrors: boolean;
+  nowPlaying: boolean;
+};
+
 export type AppDto = {
+  notificationSettings: NotificationSettingsDto;
   player: PlayerDto | null;
   library: LibraryViewDto;
   tracklist: TracklistDto;

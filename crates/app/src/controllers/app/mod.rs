@@ -16,6 +16,16 @@ pub(crate) async fn handle(
     command: AppCommand,
 ) -> Result<(), AppError> {
     match command {
+        AppCommand::RefreshNotificationPermission => {
+            crate::notifications::refresh_permission(&state)
+        }
+        AppCommand::SetNotificationPreferences {
+            download_errors,
+            now_playing,
+        } => crate::notifications::set_preferences(&state, download_errors, now_playing).await,
+        AppCommand::RequestNotificationPermission => {
+            crate::notifications::request_permission(&state)
+        }
         AppCommand::SetSearchQuery(query) => search::set_query(&state, query).await,
         AppCommand::SetLocalOnly(local_only) => search::set_local_only(&state, local_only).await,
         AppCommand::SetCatalogQuery(query) => catalog::set_query(&state, query).await,

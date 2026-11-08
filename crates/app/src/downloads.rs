@@ -324,12 +324,16 @@ pub(crate) fn start_downloads(
     let mut progress = downloads.state();
     let shown = state.clone();
     shown.publish_downloads(|view| show(view, &progress.borrow()));
+    let mut alerts = crate::notifications::DownloadAlerts::existing(&progress.borrow());
     state.spawn_session_task(runtime, async move {
         // The batch and its count of files done at the last refresh.
         let mut refreshed = ((0, 0), Instant::now());
         while progress.changed().await.is_ok() {
             let current = progress.borrow_and_update().clone();
             shown.publish_downloads(|view| show(view, &current));
+            if let Some((reason, count)) = alerts.observe(&current, Instant::now()) {
+                shown.notifications.download_error(reason, count);
+            }
             if needs_refresh(&current, refreshed) {
                 refreshed = ((current.batch, current.done), Instant::now());
                 let _ = commands.dispatch(AppCommand::RefreshLibrary);
@@ -376,6 +380,14 @@ fn show(view: &mut crate::DownloadsViewModel, state: &DownloadState) {
 
 /// Download the files of `scope` this device does not have.
 pub(crate) async fn download(state: &AppState, scope: DownloadScope) -> AppResult<()> {
+    let result = download_inner(state, scope).await;
+    if let Err(error) = &result {
+        state.notifications.download_error(error.message.clone(), 1);
+    }
+    result
+}
+
+async fn download_inner(state: &AppState, scope: DownloadScope) -> AppResult<()> {
     let filter = match scope {
         DownloadScope::Track(track) => TrackFilter::Id(track),
         DownloadScope::Album(album) => TrackFilter::Album(album),

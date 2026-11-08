@@ -8,6 +8,7 @@ Pod::Spec.new do |s|
   s.platforms      = { :ios => '16.4' }
   s.source         = { git: '' }
   s.static_framework = true
+  s.frameworks = 'UserNotifications'
 
   s.dependency 'ExpoModulesCore'
   s.dependency 'TapeDownloaderNative'

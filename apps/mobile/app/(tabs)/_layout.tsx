@@ -83,6 +83,14 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
+        name="settings"
+        options={{ title: "Notifications", tabBarIcon: ({ color }) => (
+          <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
+            <Path d="M18 8a6 6 0 00-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+          </Svg>
+        ) }}
+      />
+      <Tabs.Screen
         name="search"
         options={{
           title: "Search",

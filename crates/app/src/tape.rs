@@ -52,6 +52,7 @@ pub struct TapeAppServices {
     pub library_storage: Arc<dyn LibraryStorageService>,
     /// Reads the current system name; mobile may provide a native reader.
     pub device_name: Arc<dyn crate::DeviceNameProvider>,
+    pub notifications: Arc<dyn crate::Notifications>,
     /// Makes the platform's player (ADR 0007). The default is the simulated
     /// one, which plays nothing.
     pub player: Arc<dyn PlayerFactory>,
@@ -65,6 +66,7 @@ impl Default for TapeAppServices {
         Self {
             library_storage: Arc::new(UnavailableLibraryStorageService),
             device_name: Arc::new(tape_device_name::SystemDeviceName),
+            notifications: Arc::new(tape_notifications::Unavailable),
             player: Arc::new(crate::player::SimPlayerFactory),
             importer: None,
         }
@@ -391,6 +393,14 @@ impl TapeApp {
             initial_catalog,
             initial_tags,
             self.inner.network.clone(),
+            Arc::new(crate::notifications::AppNotifications::new(
+                self.inner.services.notifications.clone(),
+                self.inner
+                    .config_store
+                    .notification_preferences()
+                    .await
+                    .unwrap_or_default(),
+            )),
         );
         // Reconcile this membership before publishing the first view.
         if let Err(error) = crate::controllers::app::devices::refresh_name(&state).await {
@@ -401,6 +411,10 @@ impl TapeApp {
         let session = self
             .set_state(TapeState::App(state.clone()))
             .ok_or_else(|| AppError::new("application is quitting"))?;
+        let notification_state = state.clone();
+        state.spawn_session_task(&self.inner.runtime, async move {
+            notification_state.notifications.run().await;
+        });
         state.start_playback_ticker(
             &self.inner.runtime,
             self.command_sender(session, RuntimeCommand::App),

@@ -9,11 +9,12 @@ crate-type = ["rlib", "cdylib", "staticlib"]
 
 [features]
 default = []
-uniffi = ["dep:uniffi", "tape-player/uniffi", "tape-downloader/uniffi"]
+uniffi = ["dep:uniffi", "tape-player/uniffi", "tape-downloader/uniffi", "tape-notifications/uniffi"]
 
 [dependencies]
 uniffi = { workspace = true, optional = true }
 tape-downloader.workspace = true
+tape-notifications = { workspace = true, features = ["native"] }
 serde_json.workspace = true
 serde.workspace = true
 tape-app.workspace = true

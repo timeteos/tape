@@ -10,8 +10,17 @@ pub(crate) struct UiAssets {
 
 impl UiAssets {
     pub(crate) fn new() -> Self {
+        let bundled = std::env::current_exe()
+            .ok()
+            .and_then(|exe| {
+                exe.parent()?
+                    .parent()
+                    .map(|contents| contents.join("Resources/assets"))
+            })
+            .filter(|assets| assets.is_dir());
         Self {
-            base: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets"),
+            base: bundled
+                .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets")),
         }
     }
 }

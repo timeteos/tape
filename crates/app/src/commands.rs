@@ -22,6 +22,13 @@ pub struct CatalogQuery {
 
 #[derive(Debug)]
 pub enum AppCommand {
+    /// Patch only supplied fields, using current preferences on the command queue.
+    SetNotificationPreferences {
+        download_errors: Option<bool>,
+        now_playing: Option<bool>,
+    },
+    RequestNotificationPermission,
+    RefreshNotificationPermission,
     // search
     SetSearchQuery(String),
     /// Show only the tracks, albums and artists that are on this device.
