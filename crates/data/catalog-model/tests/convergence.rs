@@ -29,6 +29,11 @@ fn check_seed(seed: u64) -> BTreeMap<&'static str, usize> {
             reference,
             "seed {seed}: device {i} diverged"
         );
+        assert_eq!(
+            replica.library().remote_storage(),
+            sim.replicas[0].library().remote_storage(),
+            "seed {seed}: device {i} disagrees on the reported files"
+        );
     }
     let log = sim.replicas[0].log().to_vec();
     for round in 0..3 {
@@ -74,6 +79,8 @@ fn every_device_converges_on_random_histories() {
         "RenameDevice",
         "RemoveDevice",
         "SetDiscoverySecret",
+        "AcquiredFile",
+        "ReleasedFile",
     ] {
         assert!(
             totals.get(kind).copied().unwrap_or(0) > 50,

@@ -52,7 +52,7 @@ pub(crate) async fn apply(
             record_observed(connection, operation.author(), clock).await
         }
         OperationKind::RegisterTrack(track) => {
-            register_track(connection, operation, track, &version).await
+            register_track(connection, operation, track, &version, local).await
         }
         OperationKind::SetTrackField { track, value } => {
             set_field(connection, *track, value, &version).await
@@ -153,7 +153,46 @@ pub(crate) async fn apply(
                 .await?;
             Ok(())
         }
+        OperationKind::AcquiredFile { blob } => {
+            connection
+                .execute(
+                    "INSERT OR IGNORE INTO remote_storage (blob_id, device) VALUES (?1, ?2)",
+                    params![blob_key(*blob), device_to_sql(operation.author())],
+                )
+                .await?;
+            if operation.author() == local {
+                set_availability(connection, *blob, "local").await?;
+            }
+            Ok(())
+        }
+        OperationKind::ReleasedFile { blob } => {
+            connection
+                .execute(
+                    "DELETE FROM remote_storage WHERE blob_id = ?1 AND device = ?2",
+                    params![blob_key(*blob), device_to_sql(operation.author())],
+                )
+                .await?;
+            if operation.author() == local {
+                set_availability(connection, *blob, "remote").await?;
+            }
+            Ok(())
+        }
     }
+}
+
+/// `availability` is `local` or `remote`.
+async fn set_availability(
+    connection: &Connection,
+    blob: BlobId,
+    availability: &str,
+) -> Result<(), CatalogError> {
+    connection
+        .execute(
+            "UPDATE tracks SET availability = ?1 WHERE blob_id = ?2",
+            params![availability, blob_key(blob)],
+        )
+        .await?;
+    Ok(())
 }
 
 async fn register_track(
@@ -161,6 +200,7 @@ async fn register_track(
     operation: &Operation,
     track: &NewTrack,
     version: &[u8],
+    local: DeviceId,
 ) -> Result<(), CatalogError> {
     let id = TrackId(operation.id);
     // "Added at" is the registration's timestamp, so a rebuild gives the
@@ -172,9 +212,12 @@ async fn register_track(
                    id, blob_id, size, duration_seconds,
                    title, title_v, artist, artist_v, album, album_v, album_artist, album_artist_v,
                    track_number, track_number_v, disc_number, disc_number_v, year, year_v,
-                   cover_blob_id, cover_size, cover_v, created_at_ms, artist_sort, album_artist_sort)
+                   cover_blob_id, cover_size, cover_v, created_at_ms, artist_sort, album_artist_sort,
+                   availability)
                VALUES (?1, ?2, ?3, ?4, ?5, ?11, ?6, ?11, ?7, ?11, ?8, ?11, ?9, ?11, ?10, ?11, ?12, ?11,
-                       NULL, NULL, ?11, ?13, ?14, ?15)"#,
+                       NULL, NULL, ?11, ?13, ?14, ?15,
+                       CASE WHEN EXISTS (SELECT 1 FROM remote_storage WHERE blob_id = ?2 AND device = ?16)
+                            THEN 'local' ELSE 'remote' END)"#,
             params![
                 track_key(id),
                 blob_key(track.blob),
@@ -191,6 +234,7 @@ async fn register_track(
                 added_at_ms,
                 sort_key(&track.artist),
                 track.album_artist.as_deref().map(sort_key),
+                device_to_sql(local),
             ],
         )
         .await?;

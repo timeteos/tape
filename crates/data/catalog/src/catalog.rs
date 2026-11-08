@@ -420,6 +420,65 @@ impl Catalog {
             .map(drop)
     }
 
+    /// This device reports having the audio files `blobs`, in one write.
+    pub async fn acquired_files(&self, blobs: Vec<BlobId>) -> Result<(), CatalogError> {
+        if blobs.is_empty() {
+            return Ok(());
+        }
+        let mut kinds = Vec::with_capacity(blobs.len());
+        for blob in &blobs {
+            kinds.push(OperationKind::AcquiredFile {
+                blob: blob_op_id(blob)?,
+            });
+        }
+        self.write(kinds).await.map(drop)
+    }
+
+    /// This device no longer has the audio file `blob`.
+    pub async fn released_file(&self, blob: &BlobId) -> Result<(), CatalogError> {
+        let blob = blob_op_id(blob)?;
+        self.write(vec![OperationKind::ReleasedFile { blob }])
+            .await
+            .map(drop)
+    }
+
+    /// Blobs of tracks this device has not reported having.
+    pub async fn unreported_blobs(&self) -> Result<Vec<BlobId>, CatalogError> {
+        let mut rows = self
+            .inner
+            .connection
+            .query(
+                "SELECT DISTINCT blob_id FROM tracks WHERE availability = 'remote' ORDER BY blob_id",
+                (),
+            )
+            .await?;
+        let mut blobs = Vec::new();
+        while let Some(row) = rows.next().await? {
+            blobs.push(BlobId(row.get(0)?));
+        }
+        Ok(blobs)
+    }
+
+    /// The members that reported having `blob`.
+    pub async fn file_holders(&self, blob: &BlobId) -> Result<Vec<Device>, CatalogError> {
+        let mut rows = self
+            .inner
+            .connection
+            .query(
+                r#"SELECT devices.id, devices.key, devices.name
+                   FROM remote_storage JOIN devices ON devices.id = remote_storage.device
+                   WHERE remote_storage.blob_id = ?1 AND devices.removed = 0
+                   ORDER BY devices.name COLLATE NOCASE, devices.id"#,
+                [blob.0.as_str()],
+            )
+            .await?;
+        let mut devices = Vec::new();
+        while let Some(row) = rows.next().await? {
+            devices.push(device_from_row(&row)?);
+        }
+        Ok(devices)
+    }
+
     pub async fn record_listen(&self, track: &TrackId, count: u32) -> Result<(), CatalogError> {
         let track = track_op_id(track)?;
         self.write(vec![OperationKind::RecordListen { track, count }])
@@ -881,14 +940,7 @@ impl Catalog {
             .await?;
         let mut devices = Vec::new();
         while let Some(row) = rows.next().await? {
-            let key: Vec<u8> = row.get(1)?;
-            let key = <[u8; 33]>::try_from(key.as_slice())
-                .map_err(|_| CatalogError::Database("device key of the wrong size".to_owned()))?;
-            devices.push(Device {
-                id: log::device_from_sql(row.get(0)?),
-                key: DeviceKey(key),
-                name: row.get(2)?,
-            });
+            devices.push(device_from_row(&row)?);
         }
         Ok(devices)
     }
@@ -947,6 +999,18 @@ impl Catalog {
     }
 }
 
+/// A device from the columns `id, key, name`.
+fn device_from_row(row: &libsql::Row) -> Result<Device, CatalogError> {
+    let key: Vec<u8> = row.get(1)?;
+    let key = <[u8; 33]>::try_from(key.as_slice())
+        .map_err(|_| CatalogError::Database("device key of the wrong size".to_owned()))?;
+    Ok(Device {
+        id: log::device_from_sql(row.get(0)?),
+        key: DeviceKey(key),
+        name: row.get(2)?,
+    })
+}
+
 async fn connect(path: &Path) -> Result<Connection, CatalogError> {
     let database = Builder::new_local(path).build().await?;
     Ok(database.connect()?)
@@ -987,7 +1051,9 @@ async fn check_live_targets(
         | OperationKind::AddDevice { .. }
         | OperationKind::RenameDevice { .. }
         | OperationKind::RemoveDevice { .. }
-        | OperationKind::SetDiscoverySecret { .. } => (None, None),
+        | OperationKind::SetDiscoverySecret { .. }
+        | OperationKind::AcquiredFile { .. }
+        | OperationKind::ReleasedFile { .. } => (None, None),
     };
     if let Some(track) = track {
         let key = projection::track_key(track);
