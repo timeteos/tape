@@ -952,6 +952,16 @@ async fn unreported_blobs_are_the_remote_ones_once_each() {
         laptop.unreported_blobs().await.unwrap(),
         vec![blob(1), blob(3)]
     );
+
+    // Among some blobs: the unreported ones, whatever else is asked.
+    assert_eq!(
+        laptop
+            .unreported_among(&[blob(1), blob(2), blob(9)])
+            .await
+            .unwrap(),
+        vec![blob(1)]
+    );
+    assert!(laptop.unreported_among(&[]).await.unwrap().is_empty());
 }
 
 #[tokio::test]

@@ -72,6 +72,9 @@ pub(crate) struct AppNetwork {
     /// whichever library is open, since the files and their rows are the
     /// device's. Nothing without a network.
     pub(crate) downloads: Option<tape_transfer::Downloads>,
+    /// Each file a download finished (ADR 0001, section 4, `AcquiredFile`).
+    /// Exists without a network too.
+    pub(crate) finished: broadcast::Sender<tape_core::ops::BlobId>,
 }
 
 impl AppNetwork {
@@ -136,9 +139,10 @@ impl AppNetwork {
             }
             _ => None,
         };
-        let downloads = lan
-            .as_ref()
-            .map(|lan| crate::downloads::start_device_downloads(lan, &peers, files, paths));
+        let (finished, _) = broadcast::channel(1024);
+        let downloads = lan.as_ref().map(|lan| {
+            crate::downloads::start_device_downloads(lan, &peers, files, paths, finished.clone())
+        });
         Self {
             identity,
             config_store: store,
@@ -147,6 +151,7 @@ impl AppNetwork {
             lan,
             discovery,
             downloads,
+            finished,
         }
     }
 }

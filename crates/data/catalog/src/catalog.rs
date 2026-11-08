@@ -459,6 +459,28 @@ impl Catalog {
         Ok(blobs)
     }
 
+    /// Of `blobs`, those of tracks this device has not reported having.
+    pub async fn unreported_among(&self, blobs: &[BlobId]) -> Result<Vec<BlobId>, CatalogError> {
+        let mut unreported = Vec::new();
+        for chunk in blobs.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT DISTINCT blob_id FROM tracks \
+                 WHERE availability = 'remote' AND blob_id IN ({placeholders}) ORDER BY blob_id"
+            );
+            let ids: Vec<String> = chunk.iter().map(|blob| blob.0.clone()).collect();
+            let mut rows = self
+                .inner
+                .connection
+                .query(&sql, params_from_iter(ids))
+                .await?;
+            while let Some(row) = rows.next().await? {
+                unreported.push(BlobId(row.get(0)?));
+            }
+        }
+        Ok(unreported)
+    }
+
     /// The members that reported having `blob`.
     pub async fn file_holders(&self, blob: &BlobId) -> Result<Vec<Device>, CatalogError> {
         let mut rows = self

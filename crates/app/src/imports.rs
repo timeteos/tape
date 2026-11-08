@@ -377,6 +377,10 @@ impl Import {
         let sources = std::mem::take(&mut self.sources);
         self.in_batch.clear();
         if !batch.is_empty() {
+            let audio: Vec<BlobText> = batch
+                .iter()
+                .map(|pending| BlobText::from(pending.track.blob))
+                .collect();
             // A track and its cover in one transaction: a crash between the
             // two would lose the cover for good, since the track would be
             // known at the next import.
@@ -392,6 +396,9 @@ impl Import {
                 .await
                 .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
             self.progress.imported += ids.len();
+            // A file another job is still downloading is reported when that
+            // download ends.
+            crate::file_reports::report_present(&self.library, audio).await;
             let _ = self.commands.dispatch(AppCommand::RefreshLibrary);
         }
         self.library

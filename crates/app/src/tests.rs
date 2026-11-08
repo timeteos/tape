@@ -1748,3 +1748,268 @@ fn dropping_the_app_flushes_before_shutting_down_its_runtime() {
         .unwrap();
     assert_eq!(track.listen_count, 1);
 }
+
+// ADR 0001, section 4, `AcquiredFile`: the device reports the audio files it
+// has.
+
+fn open_library(app: &TapeApp) -> crate::Library {
+    let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
+        panic!("expected the app");
+    };
+    state.library.clone()
+}
+
+fn plain_track(blob: u8) -> tape_core::ops::NewTrack {
+    tape_core::ops::NewTrack {
+        blob: tape_core::ops::BlobId([blob; 32]),
+        size: 10,
+        duration_seconds: None,
+        title: format!("Track {blob}"),
+        artist: "Artist".to_owned(),
+        album: None,
+        album_artist: None,
+        track_number: None,
+        disc_number: None,
+        year: None,
+    }
+}
+
+fn blob_text(blob: u8) -> BlobId {
+    BlobId::from(tape_core::ops::BlobId([blob; 32]))
+}
+
+/// A storage row for `blob`, whose file exists (a row for a file that is
+/// not there is turned into `missing` when the views are read).
+fn stored(dir: &Path, blob: u8, status: tape_storage::Status) -> tape_storage::StoredFile {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(format!("file-{blob}"));
+    std::fs::write(&path, b"x").unwrap();
+    tape_storage::StoredFile {
+        blob: tape_core::ops::BlobId([blob; 32]),
+        path,
+        status,
+        size: 10,
+    }
+}
+
+/// The ids of the devices that reported having `blob`.
+fn holders(app: &TapeApp, blob: &BlobId) -> Vec<tape_core::ops::DeviceId> {
+    let catalog = open_library(app).catalog;
+    let devices = app
+        .inner
+        .runtime
+        .block_on(catalog.file_holders(blob))
+        .unwrap();
+    devices.into_iter().map(|device| device.id).collect()
+}
+
+fn unreported(app: &TapeApp) -> Vec<BlobId> {
+    let catalog = open_library(app).catalog;
+    app.inner
+        .runtime
+        .block_on(catalog.unreported_blobs())
+        .unwrap()
+}
+
+/// Waits (longer than `until`: a sync is involved) for `condition`.
+fn until_synced(what: &str, mut condition: impl FnMut() -> bool) {
+    let started = std::time::Instant::now();
+    while !condition() {
+        assert!(
+            started.elapsed() < Duration::from_secs(40),
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A library at `dir` with the tracks `tracks` (by blob byte), the storage
+/// rows `rows` and the reports `reported`, all written while the app is
+/// closed; then the app is opened on it.
+fn reopened_with(
+    dir: &Path,
+    tracks: &[u8],
+    rows: &[(u8, tape_storage::Status)],
+    reported: &[u8],
+) -> TapeApp {
+    let app = open_with_storage(dir);
+    app_with_library(&app);
+    let library = open_library(&app);
+    app.inner.runtime.block_on(async {
+        library
+            .catalog
+            .register_tracks(tracks.iter().map(|blob| plain_track(*blob)).collect())
+            .await
+            .unwrap();
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|(blob, status)| stored(&dir.join("stored"), *blob, *status))
+            .collect();
+        library.files.record(&rows).await.unwrap();
+        library
+            .catalog
+            .acquired_files(reported.iter().map(|blob| blob_text(*blob)).collect())
+            .await
+            .unwrap();
+    });
+    drop(library);
+    drop(app);
+    open_with_storage(dir)
+}
+
+#[test]
+fn an_imported_file_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = music(dir.path(), SIMPLE);
+    let app = open_with_storage(&dir.path().join("app"));
+    let view = app_with_library(&app);
+    import(&view, &music, |import| import.imported == 2);
+
+    assert!(unreported(&app).is_empty());
+    let own = open_library(&app).catalog.device_id();
+    let tracks = app
+        .inner
+        .runtime
+        .block_on(
+            open_library(&app)
+                .catalog
+                .tracks(tape_core::TrackQuery::new()),
+        )
+        .unwrap();
+    assert_eq!(tracks.len(), 2);
+    for track in tracks {
+        assert_eq!(holders(&app, &track.blob_id), [own]);
+    }
+}
+
+#[test]
+fn a_downloaded_file_is_reported_and_the_others_learn_of_it() {
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let album = music(laptop_dir.path(), SIMPLE);
+    let phone_dir = tempfile::tempdir().unwrap();
+    let laptop = open_networked(laptop_dir.path(), "Laptop");
+    let phone = open_networked(phone_dir.path(), "Phone");
+    let (laptop_view, phone_view) = create_and_join(&laptop, &phone);
+    import(&laptop_view, &album, |import| import.imported == 2);
+    let laptop_id = open_library(&laptop).catalog.device_id();
+    let phone_id = open_library(&phone).catalog.device_id();
+    let tracks = || {
+        phone
+            .inner
+            .runtime
+            .block_on(
+                open_library(&phone)
+                    .catalog
+                    .tracks(tape_core::TrackQuery::new()),
+            )
+            .unwrap()
+    };
+    until_synced("the tracks on the phone", || tracks().len() == 2);
+    // Known from the laptop's report, not from a download.
+    until_synced("the laptop's reports on the phone", || {
+        tracks()
+            .iter()
+            .all(|track| holders(&phone, &track.blob_id) == [laptop_id])
+    });
+    assert_eq!(unreported(&phone).len(), 2);
+
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
+        .unwrap();
+    let both = |app: &TapeApp| {
+        tracks().iter().all(|track| {
+            let mut found = holders(app, &track.blob_id);
+            found.sort();
+            let mut expected = vec![laptop_id, phone_id];
+            expected.sort();
+            found == expected
+        })
+    };
+    until_synced("the phone's reports", || both(&phone));
+    assert!(unreported(&phone).is_empty());
+    until_synced("the phone's reports on the laptop", || both(&laptop));
+}
+
+#[test]
+fn files_the_storage_has_are_reported_when_the_library_opens() {
+    use tape_storage::Status;
+    let dir = tempfile::tempdir().unwrap();
+    // 1: present; 2: no row; 3: missing.
+    let app = reopened_with(
+        dir.path(),
+        &[1, 2, 3],
+        &[(1, Status::Present), (3, Status::Missing)],
+        &[],
+    );
+    let own = open_library(&app).catalog.device_id();
+    until("the catch-up", || !holders(&app, &blob_text(1)).is_empty());
+    assert_eq!(holders(&app, &blob_text(1)), [own]);
+    // Written in one batch, so the others would be there if they were to be.
+    assert!(holders(&app, &blob_text(2)).is_empty());
+    assert!(holders(&app, &blob_text(3)).is_empty());
+    assert_eq!(unreported(&app), [blob_text(2), blob_text(3)]);
+}
+
+#[test]
+fn a_reported_file_that_goes_missing_stays_reported() {
+    use tape_storage::Status;
+    let dir = tempfile::tempdir().unwrap();
+    // 1: reported, now missing; 2: present, the sign that the catch-up ran.
+    let app = reopened_with(
+        dir.path(),
+        &[1, 2],
+        &[(1, Status::Missing), (2, Status::Present)],
+        &[1],
+    );
+    until("the catch-up", || !holders(&app, &blob_text(2)).is_empty());
+    assert_eq!(holders(&app, &blob_text(1)).len(), 1);
+    assert!(unreported(&app).is_empty());
+}
+
+#[test]
+fn a_file_of_another_library_is_not_reported() {
+    use tape_storage::Status;
+    let dir = tempfile::tempdir().unwrap();
+    // 9 is on the device, but no track of this library uses it.
+    let app = reopened_with(
+        dir.path(),
+        &[1],
+        &[(1, Status::Present), (9, Status::Present)],
+        &[],
+    );
+    until("the catch-up", || !holders(&app, &blob_text(1)).is_empty());
+    assert!(holders(&app, &blob_text(9)).is_empty());
+}
+
+#[test]
+fn asking_for_a_download_reports_the_files_already_here() {
+    use tape_storage::Status;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let library = open_library(&app);
+    // Without a network: the request fails, after reporting.
+    let (track, _) = app.inner.runtime.block_on(async {
+        let ids = library
+            .catalog
+            .register_tracks(vec![plain_track(1)])
+            .await
+            .unwrap();
+        library
+            .files
+            .record(&[stored(&dir.path().join("stored"), 1, Status::Present)])
+            .await
+            .unwrap();
+        (ids[0].clone(), ())
+    });
+    assert_eq!(unreported(&app), [blob_text(1)]);
+
+    view.commands
+        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Track(
+            track,
+        )))
+        .unwrap();
+    until("the report", || !holders(&app, &blob_text(1)).is_empty());
+    assert!(unreported(&app).is_empty());
+}

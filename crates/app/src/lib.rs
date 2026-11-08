@@ -3,6 +3,7 @@ mod controllers;
 mod device_name;
 mod downloads;
 mod error;
+mod file_reports;
 mod importer;
 mod imports;
 mod library_storage;
