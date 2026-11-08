@@ -234,8 +234,20 @@ might be deleted. That is slower than reading a counter, but deleting is
 rare, and a counter kept next to the libraries would drift: a library
 starts using a file through sync without importing or downloading it.
 
-The libraries have no table of files: the catalog only says which blobs a
-track, an album or a tag needs (`Catalog::files`).
+The catalog says which blobs a track, an album or a tag needs
+(`Catalog::files`). It also holds what devices reported having
+(`AcquiredFile` and `ReleasedFile`, [0001](0001-operation-log-and-replication.md),
+section 4): reports, never read to play or send a file.
+
+**The "on this device" filter.** `AppCommand::SetLocalOnly(bool)`, kept with the
+catalog's state like the search, shows the tracks, albums and artists with
+`tracks.availability = 'local'`, and combines with tags and search: albums and
+artists are those with at least one track that matches. This works in SQL because
+the column is in the library's database, whereas `storage` is not. Artist queries
+take no filter today and are extended for it. The page of an album or an artist
+ignores the filter, so that what is missing there can be seen and downloaded. The
+filter can show a `missing` file (same section of 0001). For each track, the UI can
+list the members reported in `remote_storage`.
 
 ### 4. Downloading: the common part
 
@@ -244,7 +256,8 @@ In `tape-transfer`, the same on every platform, around the `Downloader`:
 1. **Asked** for an album, a tag, the library: the catalog lists the
    blobs, with their kind (audio, cover) and size; the storage keeps those
    neither `present` nor already `downloading` (one job per blob on the
-   device, whoever asked).
+   device, whoever asked). Those already `present` are reported
+   ([0001](0001-operation-log-and-replication.md), `AcquiredFile`).
 2. **Tickets**: the first member of the open library is asked, over the
    authenticated connection, for a ticket for all of them (section 5). It
    answers which it has, with their extension.
@@ -253,7 +266,8 @@ In `tape-transfer`, the same on every platform, around the `Downloader`:
    (`<storage>/<kind>/<hash>.<ext>`).
 4. **Finished**: the file's size and BLAKE3 hash are checked; it becomes
    `present` (thumbnails for a cover). A file that does not match is
-   deleted and counts as failed.
+   deleted and counts as failed. The open session is told, to report it
+   ([0001](0001-operation-log-and-replication.md), `AcquiredFile`).
 5. **Failed** (unreachable, ticket expired or refused, wrong file), or
    files the member did not have: the next member is asked, once each;
    when none is left, the file is failed and its row removed. Nothing is
@@ -347,8 +361,9 @@ challenge.
 
 ## Open questions
 
-- **Which member to ask first**: in member order; the one synced most
-  recently would answer more often.
+- **Which member to ask first**: in member order; the members reported in
+  `remote_storage` would answer more often. A report may only change the order,
+  never prevent asking a member.
 - **What the user can do about a `missing` file** from the UI: download
   it again, or forget it (remove the row, the track becomes "not
   downloaded"). Neither exists yet: putting the file back or importing it

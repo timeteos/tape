@@ -277,7 +277,7 @@ Rust decides, the platform only carries bytes while the app is suspended.
 The details are in [0005](0005-downloads.md).
 
 - **Everything speaks HTTP over TLS, on one server and one port.** A
-  protocol request is `POST /p/tape.replication/2` with the binary message
+  protocol request is `POST /p/tape.replication/3` with the binary message
   as body, on a connection where both sides present a certificate made
   from their device key and check the other's against the trust store.
 - **Files are downloaded with a ticket**, on every platform. System

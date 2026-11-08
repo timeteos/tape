@@ -184,9 +184,9 @@ whatever is left at the end), each with the operation setting its cover in
 the same transaction: they appear in the library while the import runs,
 and a crash loses at most the batch in progress, never a cover alone (the
 track would then be known at the next import, which would not set it). A
-file is always in place before its track is written: after a crash, at
-worst a file is in place without a track, and the next import of that file
-finds it there.
+file is in place before its track is written, unless a download of the same
+blob is running, which then brings it: after a crash, at worst a file is in
+place without a track, and the next import of that file finds it there.
 
 Placing a file (row reserved, file renamed, row `present`) runs on a task
 of its own, which the session ending does not cut. A crash in between
