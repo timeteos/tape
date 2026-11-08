@@ -12,6 +12,7 @@ use crate::modes::app::AppState;
 pub(crate) async fn handle(state: AppState, command: AppCommand) -> Result<(), AppError> {
     match command {
         AppCommand::SetSearchQuery(query) => search::set_query(&state, query).await,
+        AppCommand::SetLocalOnly(local_only) => search::set_local_only(&state, local_only).await,
         AppCommand::SetCatalogQuery(query) => catalog::set_query(&state, query).await,
         AppCommand::RefreshLibrary => catalog::refresh(&state).await,
         AppCommand::ImportPath(path) => crate::imports::import(&state, path),

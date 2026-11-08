@@ -753,10 +753,16 @@ impl Catalog {
         Ok(files)
     }
 
-    /// The number of artists `artists` lists, without pagination.
-    pub async fn count_artists(&self) -> Result<usize, CatalogError> {
+    /// The number of artists `artists` lists with `local_only`, without
+    /// pagination.
+    pub async fn count_artists(&self, local_only: bool) -> Result<usize, CatalogError> {
+        let mut sql = String::from("SELECT COUNT(*) FROM artists");
+        if local_only {
+            sql.push_str(" WHERE ");
+            sql.push_str(query_sql::local_artists_condition());
+        }
         self.count(query_sql::SqlQuery {
-            sql: "SELECT COUNT(*) FROM artists".to_owned(),
+            sql,
             params: Vec::new(),
         })
         .await
@@ -835,8 +841,12 @@ impl Catalog {
     }
 
     pub async fn artists(&self, query: ArtistQuery) -> Result<Vec<Artist>, CatalogError> {
-        let mut sql =
-            String::from("SELECT id, name, sort_name FROM artists ORDER BY sort_name ASC, id ASC");
+        let mut sql = String::from("SELECT id, name, sort_name FROM artists");
+        if query.local_only {
+            sql.push_str(" WHERE ");
+            sql.push_str(query_sql::local_artists_condition());
+        }
+        sql.push_str(" ORDER BY sort_name ASC, id ASC");
         let mut values = Vec::new();
         append_limit_offset(&mut sql, &mut values, query.limit, query.offset);
         let mut rows = self

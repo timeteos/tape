@@ -84,6 +84,8 @@ Search and catalog are different projections:
 
 - `SetSearchQuery` drives search UI and its suggestions.
 - `SetCatalogQuery` drives the catalog view projection.
+- `SetLocalOnly` narrows the track, album and artist lists to what is on this device, together
+  with the tag selection and the search. Album and artist pages ignore it.
 
 Catalog queries use one focus/filter at a time. Album and artist views intentionally show the full
 discography for that item rather than combining tag filters with detail views.

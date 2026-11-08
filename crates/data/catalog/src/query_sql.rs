@@ -167,6 +167,13 @@ pub fn album_groups_query(
     })
 }
 
+/// The condition on the `artists` view for artists named on at least one
+/// track that is on this device, as its artist or album artist.
+pub fn local_artists_condition() -> &'static str {
+    "EXISTS (SELECT 1 FROM tracks WHERE tracks.availability = 'local' \
+     AND (tracks.artist = artists.name OR tracks.album_artist = artists.name))"
+}
+
 #[derive(Default)]
 struct SqlBuilder {
     params: Vec<Value>,
@@ -235,6 +242,7 @@ impl SqlBuilder {
                     "(lower({track_alias}.title) LIKE ? OR lower({track_alias}.artist) LIKE ? OR lower(COALESCE({track_alias}.album, '')) LIKE ?)"
                 )))
             }
+            TrackFilter::Local => Ok(Some(format!("{track_alias}.availability = 'local'"))),
             TrackFilter::And(filters) => self.boolean_filters(filters, "AND", track_alias),
             TrackFilter::Or(filters) => self.boolean_filters(filters, "OR", track_alias),
         }

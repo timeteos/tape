@@ -216,6 +216,8 @@ pub struct SearchBarViewModel {
 pub struct TagsViewModel {
     pub tags: Vec<TagViewModel>,
     pub selected_tags: Option<Vec<TagId>>,
+    /// Whether the catalog shows only what is on this device.
+    pub local_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

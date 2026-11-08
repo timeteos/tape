@@ -243,7 +243,11 @@ impl AppState {
             }
             self.catalog.publish(view);
             let selected_tags = current.selected_tags.clone();
-            self.tags.update(|tags| tags.selected_tags = selected_tags);
+            let local_only = current.local_only;
+            self.tags.update(|tags| {
+                tags.selected_tags = selected_tags;
+                tags.local_only = local_only;
+            });
             self.search.publish(SearchBarViewModel {
                 query: current.search.clone(),
             });

@@ -24,6 +24,8 @@ pub struct CatalogQuery {
 pub enum AppCommand {
     // search
     SetSearchQuery(String),
+    /// Show only the tracks, albums and artists that are on this device.
+    SetLocalOnly(bool),
 
     // catalog
     SetCatalogQuery(CatalogQuery),

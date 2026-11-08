@@ -1001,3 +1001,132 @@ async fn file_holders_are_the_members_that_reported_the_file() {
     laptop.released_file(&blob(1)).await.unwrap();
     assert!(laptop.file_holders(&blob(1)).await.unwrap().is_empty());
 }
+
+/// A catalog where only the files of "Alpha" and "Gamma" are on this device.
+/// Alpha and Beta (Discovery) carry a tag; Gamma is by "Guest" on an album
+/// of "Various".
+async fn catalog_with_two_local_tracks() -> (Catalog, tape_core::TagId) {
+    let catalog = memory_catalog(LAPTOP).await;
+    let mut gamma = new_track("Gamma", "Compilation", 3);
+    gamma.artist = "Guest".into();
+    gamma.album_artist = Some("Various".into());
+    let mut delta = new_track("Delta", "Far", 4);
+    delta.artist = "Remote Only".into();
+    let tracks = catalog
+        .register_tracks(vec![
+            new_track("Alpha", "Discovery", 1),
+            new_track("Beta", "Discovery", 2),
+            gamma,
+            delta,
+            new_track("Epsilon", "Homework", 5),
+        ])
+        .await
+        .unwrap();
+    let tag = catalog.create_tag("favourites").await.unwrap();
+    catalog.add_tag_to_tracks(&tag, &tracks[..2]).await.unwrap();
+    catalog
+        .acquired_files(vec![blob(1), blob(3)])
+        .await
+        .unwrap();
+    (catalog, tag)
+}
+
+async fn titles(catalog: &Catalog, filter: TrackFilter) -> Vec<String> {
+    let mut titles: Vec<_> = catalog
+        .tracks(TrackQuery::new().filter(filter))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|track| track.title)
+        .collect();
+    titles.sort();
+    titles
+}
+
+#[tokio::test]
+async fn the_local_filter_keeps_the_tracks_on_this_device() {
+    let (catalog, tag) = catalog_with_two_local_tracks().await;
+    assert_eq!(
+        titles(&catalog, TrackFilter::local()).await,
+        ["Alpha", "Gamma"]
+    );
+    assert_eq!(catalog.count_tracks(TrackFilter::local()).await.unwrap(), 2);
+
+    // Combined with a tag: Beta has the tag but not its file.
+    let tagged = TrackFilter::and(vec![TrackFilter::has_tag(tag), TrackFilter::local()]);
+    assert_eq!(titles(&catalog, tagged.clone()).await, ["Alpha"]);
+    assert_eq!(catalog.count_tracks(tagged).await.unwrap(), 1);
+
+    // Combined with text.
+    let searched = TrackFilter::and(vec![TrackFilter::text("gam"), TrackFilter::local()]);
+    assert_eq!(titles(&catalog, searched).await, ["Gamma"]);
+    let remote_match = TrackFilter::and(vec![TrackFilter::text("beta"), TrackFilter::local()]);
+    assert!(titles(&catalog, remote_match).await.is_empty());
+
+    // A file that leaves the device leaves the filter.
+    catalog.released_file(&blob(1)).await.unwrap();
+    assert_eq!(titles(&catalog, TrackFilter::local()).await, ["Gamma"]);
+}
+
+#[tokio::test]
+async fn albums_under_the_local_filter_are_those_with_a_local_track() {
+    let (catalog, tag) = catalog_with_two_local_tracks().await;
+    let local = TrackFilter::local();
+    let groups = catalog
+        .album_groups(AlbumGroupQuery::new().tracks_matching(local.clone()))
+        .await
+        .unwrap();
+    let mut albums: Vec<_> = groups
+        .iter()
+        .map(|group| (group.title.clone(), group.track_count))
+        .collect();
+    albums.sort();
+    // Discovery counts only Alpha.
+    assert_eq!(
+        albums,
+        [("Compilation".to_owned(), 1), ("Discovery".to_owned(), 1)]
+    );
+    assert_eq!(catalog.count_album_groups(&local).await.unwrap(), 2);
+
+    let tagged = TrackFilter::and(vec![TrackFilter::has_tag(tag), local]);
+    assert_eq!(catalog.count_album_groups(&tagged).await.unwrap(), 1);
+    let groups = catalog
+        .album_groups(AlbumGroupQuery::new().tracks_matching(tagged))
+        .await
+        .unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].title, "Discovery");
+}
+
+#[tokio::test]
+async fn local_only_artists_are_those_named_on_a_local_track() {
+    let (catalog, _) = catalog_with_two_local_tracks().await;
+    let names = |artists: Vec<tape_core::Artist>| -> Vec<String> {
+        artists.into_iter().map(|artist| artist.name).collect()
+    };
+    let all = catalog
+        .artists(tape_core::ArtistQuery::new())
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 4);
+    assert_eq!(catalog.count_artists(false).await.unwrap(), 4);
+
+    let query = tape_core::ArtistQuery {
+        local_only: true,
+        ..tape_core::ArtistQuery::new()
+    };
+    // "Various" is only the album artist of a local track.
+    assert_eq!(
+        names(catalog.artists(query.clone()).await.unwrap()),
+        ["Daft Punk", "Guest", "Various"]
+    );
+    assert_eq!(catalog.count_artists(true).await.unwrap(), 3);
+
+    // Pagination applies after the filter.
+    let page = tape_core::ArtistQuery {
+        limit: Some(1),
+        offset: Some(2),
+        ..query
+    };
+    assert_eq!(names(catalog.artists(page).await.unwrap()), ["Various"]);
+}

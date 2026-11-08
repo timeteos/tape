@@ -159,6 +159,7 @@ pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
             })
             .collect(),
         selected_tags: None,
+        local_only: false,
     })
 }
 

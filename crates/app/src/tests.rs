@@ -2013,3 +2013,167 @@ fn asking_for_a_download_reports_the_files_already_here() {
     until("the report", || !holders(&app, &blob_text(1)).is_empty());
     assert!(unreported(&app).is_empty());
 }
+
+// docs/decisions/0005-downloads.md, section 3: the "on this device" filter.
+
+/// Four tracks: Blue (Artist, album Disc) and Red (Artist, no album) have
+/// their file on this device; Green (Other, album Disc) and Yellow (Artist,
+/// album Far) do not.
+fn app_with_two_local_tracks() -> (TempDir, TapeApp, AppCommandView) {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let library = open_library(&app);
+    let track = |blob: u8, title: &str, artist: &str, album: Option<&str>| {
+        let mut track = plain_track(blob);
+        track.title = title.to_owned();
+        track.artist = artist.to_owned();
+        track.album = album.map(str::to_owned);
+        // An album is by its album artist: Disc is one album for Blue and Green.
+        track.album_artist = album.map(|_| "Artist".to_owned());
+        track
+    };
+    app.inner.runtime.block_on(async {
+        library
+            .catalog
+            .register_tracks(vec![
+                track(1, "Blue", "Artist", Some("Disc")),
+                track(2, "Green", "Other", Some("Disc")),
+                track(3, "Red", "Artist", None),
+                track(4, "Yellow", "Artist", Some("Far")),
+            ])
+            .await
+            .unwrap();
+        library
+            .catalog
+            .acquired_files(vec![blob_text(1), blob_text(3)])
+            .await
+            .unwrap();
+    });
+    (dir, app, view)
+}
+
+fn titles_shown(catalog: &crate::CatalogViewModel) -> Vec<String> {
+    let mut titles: Vec<_> = track_rows(catalog)
+        .into_iter()
+        .map(|row| row.title)
+        .collect();
+    titles.sort();
+    titles
+}
+
+/// The number of tracks the tracks listing says it has.
+fn tracks_total(catalog: &crate::CatalogViewModel) -> Option<usize> {
+    match catalog {
+        crate::CatalogViewModel::Tracks(view) => Some(view.total_count),
+        _ => None,
+    }
+}
+
+#[test]
+fn the_local_filter_shows_the_tracks_on_this_device_and_follows_search() {
+    let (_dir, _app, view) = app_with_two_local_tracks();
+    let catalog = view.views.catalog.updates.clone();
+    dispatch(&view, crate::AppCommand::RefreshLibrary);
+    wait_for(catalog.clone(), |shown| tracks_total(shown) == Some(4));
+
+    dispatch(&view, crate::AppCommand::SetLocalOnly(true));
+    let shown = wait_for(catalog.clone(), |shown| tracks_total(shown) == Some(2));
+    assert_eq!(titles_shown(&shown), ["Blue", "Red"]);
+    assert!(view.views.tags.updates.borrow().local_only);
+
+    // Combined with a search.
+    dispatch(&view, crate::AppCommand::SetSearchQuery("green".to_owned()));
+    wait_for(catalog.clone(), |shown| tracks_total(shown) == Some(0));
+    dispatch(&view, crate::AppCommand::SetSearchQuery("blue".to_owned()));
+    let shown = wait_for(catalog.clone(), |shown| tracks_total(shown) == Some(1));
+    assert_eq!(titles_shown(&shown), ["Blue"]);
+
+    // Off, everything the search matches is back.
+    dispatch(&view, crate::AppCommand::SetSearchQuery(String::new()));
+    dispatch(&view, crate::AppCommand::SetLocalOnly(false));
+    let shown = wait_for(catalog, |shown| tracks_total(shown) == Some(4));
+    assert_eq!(titles_shown(&shown), ["Blue", "Green", "Red", "Yellow"]);
+    assert!(!view.views.tags.updates.borrow().local_only);
+}
+
+#[test]
+fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
+    let (_dir, app, view) = app_with_two_local_tracks();
+    let catalog = view.views.catalog.updates.clone();
+    let query = |group_and_sort_by, filter| {
+        crate::AppCommand::SetCatalogQuery(crate::CatalogQuery {
+            group_and_sort_by,
+            filter,
+            requested_range: 0..200,
+        })
+    };
+    let albums = |shown: &crate::CatalogViewModel| match shown {
+        crate::CatalogViewModel::Albums(view) => Some(view.total_count),
+        _ => None,
+    };
+    let artists = |shown: &crate::CatalogViewModel| match shown {
+        crate::CatalogViewModel::Artists(view) => Some(view.total_count),
+        _ => None,
+    };
+    let tags = crate::CatalogFilter::Tags(None);
+
+    dispatch(&view, crate::AppCommand::SetLocalOnly(true));
+    let by_album = crate::CatalogGroupSort::Album(crate::DEFAULT_ALBUM_SORT);
+    dispatch(&view, query(by_album, tags.clone()));
+    wait_for(catalog.clone(), |shown| albums(shown) == Some(1));
+    dispatch(&view, query(crate::CatalogGroupSort::Artist, tags.clone()));
+    wait_for(catalog.clone(), |shown| artists(shown) == Some(1));
+
+    // The pages list what is missing too.
+    let library = open_library(&app);
+    let disc = app
+        .inner
+        .runtime
+        .block_on(library.catalog.tracks(tape_core::TrackQuery::new()))
+        .unwrap()
+        .into_iter()
+        .find(|track| track.title == "Blue")
+        .and_then(|track| track.album_id)
+        .unwrap();
+    dispatch(
+        &view,
+        query(by_album, crate::CatalogFilter::Album(disc.clone())),
+    );
+    let shown = wait_for(
+        catalog.clone(),
+        |shown| matches!(shown, crate::CatalogViewModel::Album(page) if page.id == disc),
+    );
+    let crate::CatalogViewModel::Album(page) = shown else {
+        unreachable!()
+    };
+    let mut page_titles: Vec<_> = page.tracks.iter().map(|row| row.title.clone()).collect();
+    page_titles.sort();
+    assert_eq!(page_titles, ["Blue", "Green"]);
+
+    let other = tape_core::ArtistId::from("artist:Other");
+    dispatch(
+        &view,
+        query(by_album, crate::CatalogFilter::Artist(other.clone())),
+    );
+    let shown = wait_for(
+        catalog.clone(),
+        |shown| matches!(shown, crate::CatalogViewModel::Artist(page) if page.id == other),
+    );
+    let crate::CatalogViewModel::Artist(page) = shown else {
+        unreachable!()
+    };
+    assert_eq!(
+        page.albums
+            .iter()
+            .map(|album| album.tracks.len())
+            .sum::<usize>(),
+        1
+    );
+
+    // Back in the library the filter still holds; off, the lists grow.
+    dispatch(&view, query(by_album, tags.clone()));
+    wait_for(catalog.clone(), |shown| albums(shown) == Some(1));
+    dispatch(&view, crate::AppCommand::SetLocalOnly(false));
+    wait_for(catalog, |shown| albums(shown) == Some(2));
+}
