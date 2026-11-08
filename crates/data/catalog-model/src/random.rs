@@ -8,7 +8,7 @@ use tape_core::ops::{
     Timestamp, TrackField, TrackValue, readiness,
 };
 
-use crate::{Library, Replica, Snapshot};
+use crate::{Library, Replica};
 
 /// SplitMix64: small, deterministic, good enough to explore histories.
 #[derive(Debug, Clone)]
@@ -278,7 +278,7 @@ impl Sim {
 }
 
 /// Apply `operations` to an empty library in a random causal order.
-pub fn replay(rng: &mut Rng, operations: &[Operation]) -> Snapshot {
+pub fn replay(rng: &mut Rng, operations: &[Operation]) -> Library {
     let mut library = Library::new();
     let mut pending = operations.to_vec();
     while !pending.is_empty() {
@@ -293,7 +293,7 @@ pub fn replay(rng: &mut Rng, operations: &[Operation]) -> Snapshot {
             .apply(&operation)
             .expect("replayed operations apply");
     }
-    library.snapshot()
+    library
 }
 
 /// A track import whose file is one of a few, so that the same file gets

@@ -37,10 +37,16 @@ fn check_seed(seed: u64) -> BTreeMap<&'static str, usize> {
     }
     let log = sim.replicas[0].log().to_vec();
     for round in 0..3 {
+        let replayed = replay(&mut sim.rng, &log);
         assert_eq!(
-            replay(&mut sim.rng, &log),
+            replayed.snapshot(),
             reference,
             "seed {seed}: replay {round} in another causal order diverged"
+        );
+        assert_eq!(
+            replayed.remote_storage(),
+            sim.replicas[0].library().remote_storage(),
+            "seed {seed}: replay {round} in another causal order disagrees on the reported files"
         );
     }
     sim.written
