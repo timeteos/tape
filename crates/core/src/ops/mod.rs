@@ -1,4 +1,4 @@
-//! The operations a library is made of, as specified in `docs/operations.md`.
+//! The operations a library is made of, as specified in ADR 0001.
 //!
 //! - [`Operation`]: an id, a timestamp and a kind. No basis: the basis of an
 //!   operation is implied by its author's latest [`OperationKind::Observed`].

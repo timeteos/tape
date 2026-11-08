@@ -4,7 +4,7 @@ use std::fmt;
 /// there. Drawn at random each time a device becomes a member (it creates
 /// the library, or is paired into it), and recorded with its key by
 /// `AddDevice`; a device paired again gets a new one, so it never reuses an
-/// operation id (docs/operations.md, "Device id"). Not derived from the key,
+/// operation id (ADR 0001, "Device id"). Not derived from the key,
 /// which is the device on the network, the same in all its libraries. With
 /// a handful of devices per library two equal ids are practically
 /// impossible.

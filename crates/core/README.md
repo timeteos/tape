@@ -5,7 +5,7 @@ Types shared by the whole workspace. Pure: no disk, network, UI or audio.
 ## Contents
 
 - `ops`: the operations a library is made of
-  ([docs/operations.md](../../docs/operations.md)):
+  ([ADR 0001](../../docs/decisions/0001-operation-log-and-replication.md)):
   - ids (`DeviceId`, `OpId`, `TrackId`, `TagId`, `BlobId`), `Clock`,
     `Timestamp`, `Version`;
   - `Operation` and its kinds;

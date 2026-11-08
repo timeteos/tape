@@ -37,7 +37,7 @@ pub(crate) async fn join_at(
 
     // A new folder for this membership: a copy kept from a previous one
     // (this device was removed, or reset) stays the library's record until
-    // the new one is ready, then goes (docs/operations.md, RemoveDevice).
+    // the new one is ready, then goes (ADR 0001, RemoveDevice).
     let db_path = app
         .inner
         .config_store

@@ -59,14 +59,18 @@ sit behind a cargo feature, so
 
 ### 2. API
 
-The `Network` trait stays as it is. On the real network:
+The `Network` trait is what protocols need from the network, specified in
+[0001](0001-operation-log-and-replication.md), section 7. `LanNetwork` implements it;
+on the real network:
 
 - **A peer's id is the hash of its public key** (16 hex digits). It is
   proven by the TLS handshake: `Incoming::from()` is a verified identity,
   never a claim. It is not the device id its operations carry, which is
   per library (below).
-- **`peers()` lists trusted peers with an open connection**, not every
-  device on the network.
+- **`peers()` lists peers with an open authenticated connection**, not
+  every device on the network. Only trusted peers can open one, but a peer
+  removed from the library may stay listed until its connection closes; its
+  requests are refused meanwhile, since trust is checked on each request.
 
 Everything else is concrete API of `LanNetwork`, not trait methods, because
 only the app calls it:
@@ -111,25 +115,16 @@ time the device becomes a member of a library, recorded with the key by
 `AddDevice`. A device removed from a library and paired again comes back
 under a new device id, with the same key, so it never reuses an operation
 id it wrote before (the reason is in
-[`docs/operations.md`](../operations.md), "Device id"), and its other
+[0001](0001-operation-log-and-replication.md), "Device id"), and its other
 libraries are not touched.
 
 **Who is trusted: library members, replicated (decided).** Trust is
 transitive: a device paired with any member is trusted by all of them.
 Pairing is done for a library ("add a device to this library"), and the
-members of a library are recorded in the library itself, with merge rules
-like the rest ([`docs/operations.md`](../operations.md)):
-
-- `AddDevice { device, key, name }`: written by the member that ran the
-  pairing (it draws the new device id), by the joining device for that
-  member, and by the creator of the library for itself;
-- `RenameDevice { device, name }`: last writer wins;
-- `RemoveDevice { device }`: "this phone was lost", from any member, or
-  "leave this library" from the device itself. Removal wins over anything
-  concurrent and is permanent for that device id, not for the key: the
-  device may be paired again, under a new device id.
-
-A key is trusted by a library while it has a member row there.
+members of a library are recorded in the library itself, by the operations
+`AddDevice`, `RenameDevice` and `RemoveDevice`
+([0001](0001-operation-log-and-replication.md), section 4). A key is trusted
+by a library while it has a member row there.
 
 **Every member has every right.** The devices of a library belong to one
 user or one group (a family): any member may write any operation,
@@ -183,27 +178,19 @@ protect nothing against an attacker on the same network.
 
 **The ceremony.**
 
-```text
-laptop (member)                                 phone (joining)
-"Add a device" -> shows XXXX-XXXX-XXXX          "Join a library" -> types XXXX-XXXX-XXXX
-listens on an OS-assigned port                  decodes the local IP, port and token
-                          <------ TLS connection (certificates not checked yet)
-                SPAKE2 on the code, bound to the TLS session
-                (each side proves it knows the code and sees the same
-                 two certificates: no one sits in the middle)
-                          <------  sends device name
-draws the phone's device id,
-writes AddDevice(that id, its key, its name)
-(and RemoveDevice of the phone's previous id
- if it was a member already)
-sends library id + name, its own   ------>
-name and device id, the phone's
-device id
-                          <------  creates the library locally (replacing a
-                                   copy it kept from a previous membership),
-                                   writes AddDevice for the laptop, and
-                                   syncs: the whole log, then files on
-                                   demand
+```mermaid
+sequenceDiagram
+    participant L as Laptop (member)
+    participant P as Phone (joining)
+    Note over L: "Add a device": shows XXXX-XXXX-XXXX,<br/>listens on an OS-assigned port
+    Note over P: "Join a library": the user types the code,<br/>decodes the local IP, port and token
+    P->>L: TLS connection (certificates not checked yet)
+    Note over L,P: SPAKE2 on the code, bound to the TLS session: each side<br/>proves it knows the code and sees the same two certificates,<br/>so no one sits in the middle
+    P->>L: its device name
+    Note over L: draws the phone's device id, writes<br/>AddDevice(that id, its key, its name),<br/>and RemoveDevice of the phone's previous id<br/>if it was a member already
+    L->>P: library id and name, its own name and device id,<br/>the phone's device id
+    Note over P: creates the library locally (replacing a copy<br/>kept from a previous membership),<br/>writes AddDevice for the laptop
+    P->>L: syncs: the whole log, then files on demand
 ```
 
 The code expires after 5 minutes, after 3 failed attempts, or once used.
@@ -214,12 +201,16 @@ its address: the laptop and the phone synced at home, then at the office,
 then over a cable, are the same two members throughout. Addresses are only
 where to knock, and the network layer finds them again on its own:
 
+What reaching a member means, and who then sends what, is in
+[0001](0001-operation-log-and-replication.md), section 5.
+
 1. **Remembered addresses first.** Each device remembers the last
    addresses of its peers (`Peers`, kept in its config store: addresses are
    facts of a local network, not replicated). Every request carries the
    port its sender listens on, so a device that calls us is remembered at
-   an address we can call back. If only one side moved, the other still
-   reaches it, and both are up to date again.
+   an address we can call back. If only one side moved, the moved device
+   reaches the other at its remembered address, and the other learns the new
+   address from that request.
 2. **Discovery when they are all stale** (both moved, a new network). Each
    device announces itself over mDNS / DNS-SD as an instance of
    `_tape._tcp`, and listens for the others' announcements. A member that
@@ -231,7 +222,7 @@ The announcement must not identify the device to everyone else on the
 network: a fixed name (its key, its id, its host name) would let anyone
 follow a phone from the café to the office. So each library has a
 **discovery secret**, 32 random bytes in its log (`SetDiscoverySecret` in
-[operations.md](../operations.md)), and a device announces itself under
+[0001](0001-operation-log-and-replication.md)), and a device announces itself under
 
 ```text
 instance name = hex(nonce | HMAC-SHA256(secret, "tape discovery" | nonce | peer id)[..8])
@@ -251,9 +242,9 @@ credential, only a way to be discreet.
   exchanged at pairing would not cover it. In the log it reaches every
   member through normal sync, and a joining device gets it at its first
   sync.
-- **Rotated when a device is removed:** the member that removes a device
-  writes a new secret in the same batch; the removed device no longer
-  receives the log, so it can no longer recognize the members.
+- **Rotated when a device is removed**
+  ([0001](0001-operation-log-and-replication.md), `RemoveDevice`): the removed
+  device no longer receives the log, so it can no longer recognize the members.
 - **Only the open library is announced** (only the open library syncs).
 - **Same local network only.** Two devices on different networks (phone on
   4G, laptop at home) cannot find each other this way: that is the
@@ -386,9 +377,8 @@ permissions.
   replicates over the real network.
 - `tape-app` (`src/sync.rs`): the device's key in the config store, each
   library's global id, `Peers` from the members of the open library;
-  `InviteDevice` / `JoinLibrary`; each open library syncs with its members
-  at once, every 30 s, after local changes and when discovery finds a
-  member. Tests run two apps that pair and exchange edits, then restart
+  `InviteDevice` / `JoinLibrary`; the sync rounds of each open library
+  ([0001](0001-operation-log-and-replication.md), section 5). Tests run two apps that pair and exchange edits, then restart
   both on new ports and find each other again through discovery.
 - Desktop: "Join a library" on the setup screen; devices, "Add a device"
   and "Remove" in the library info. It asks the OS for a free port by default; `--port` can override
@@ -398,6 +388,7 @@ permissions.
 
 - No `identity` or `discovery` crate: both are modules of `tape-network`;
   discovery is used only to find members again.
-- Adds `AddDevice`, `RenameDevice`, `RemoveDevice` and `SetDiscoverySecret`
-  to `docs/operations.md`.
+- Membership is replicated: `AddDevice`, `RenameDevice`, `RemoveDevice` and
+  `SetDiscoverySecret` are operations ([0001](0001-operation-log-and-replication.md),
+  section 4).
 - `PeerId` changes type; the simulation derives keys from node names.

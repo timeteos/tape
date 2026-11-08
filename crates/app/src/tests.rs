@@ -742,7 +742,7 @@ fn a_device_joins_with_the_code_and_edits_flow_both_ways() {
 
 /// A removed device paired again comes back under a new device id, with
 /// the same key: it replaces the copy it kept, and edits flow again both
-/// ways (docs/operations.md, RemoveDevice).
+/// ways (ADR 0001, RemoveDevice).
 #[test]
 fn a_removed_device_paired_again_syncs_under_a_new_device_id() {
     let laptop_dir = tempfile::tempdir().unwrap();

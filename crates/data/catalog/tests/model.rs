@@ -1,6 +1,6 @@
-//! The SQL projection against the reference model (ADR 0001, consequences 1
-//! to 3): random histories from `tape_catalog_model::random`, each device's
-//! log appended to a fresh catalog in that device's own order, must give the
+//! The SQL projection against the reference model (ADR 0001, section 1):
+//! random histories from `tape_catalog_model::random`, each device's log
+//! appended to a fresh catalog in that device's own order, must give the
 //! model's snapshot; and rebuilding the tables from the log must give the
 //! same tables, column for column. Replay one seed with `CATALOG_SEED=<n>`.
 
