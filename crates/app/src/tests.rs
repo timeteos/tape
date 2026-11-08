@@ -107,25 +107,84 @@ fn unanswered_notification_permission_does_not_block_app_commands_or_duplicate_p
     assert_eq!(app.session().mode, TapeMode::Setup);
 }
 
+/// Hands the test every notification shown.
+struct Recorder(tokio::sync::mpsc::UnboundedSender<tape_notifications::Notification>);
+impl tape_notifications::Notifications for Recorder {
+    fn permission_status(
+        &self,
+    ) -> tape_notifications::NotificationFuture<'_, tape_notifications::Permission> {
+        Box::pin(async { Ok(tape_notifications::Permission::Granted) })
+    }
+    fn request_permission(
+        &self,
+    ) -> tape_notifications::NotificationFuture<'_, tape_notifications::Permission> {
+        panic!("an event must not request permission")
+    }
+    fn show(
+        &self,
+        notification: tape_notifications::Notification,
+    ) -> tape_notifications::NotificationFuture<'_, ()> {
+        self.0.send(notification).unwrap();
+        Box::pin(async { Ok(()) })
+    }
+    fn dismiss(&self, _: String) -> tape_notifications::NotificationFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[test]
+fn a_peer_gone_after_the_click_notifies_by_its_name() {
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let album = music(laptop_dir.path(), SIMPLE);
+    let phone_dir = tempfile::tempdir().unwrap();
+    let laptop = open_networked(laptop_dir.path(), "Laptop");
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let phone = open_networked_notifying(phone_dir.path(), "Phone", Arc::new(Recorder(tx)));
+    let (laptop_view, phone_view) = create_and_join(&laptop, &phone);
+    import(&laptop_view, &album, |import| import.imported == 2);
+    until_reported("the laptop on the phone's rows", &phone_view, |rows| {
+        rows.len() == 2 && rows.iter().all(|row| !row.reported_on.is_empty())
+    });
+    let laptop_peer = laptop.inner.network.identity.peer_id();
+
+    // The icon still offers the download: the peer went away since the last sync.
+    laptop.shutdown();
+    drop(laptop_view);
+    drop(laptop);
+    let track = rows(&phone_view)[0].id.clone();
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Track(
+            track,
+        )))
+        .unwrap();
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let notice = runtime
+        .block_on(async { tokio::time::timeout(Duration::from_secs(20), rx.recv()).await })
+        .expect("a failed download notifies")
+        .unwrap();
+    assert!(notice.body.contains("Laptop"), "{}", notice.body);
+    assert!(!notice.body.contains(&laptop_peer.0), "{}", notice.body);
+    // The library modal says the same.
+    wait_for(phone_view.views.library_info.updates.clone(), |info| {
+        info.downloads
+            .failures
+            .last()
+            .is_some_and(|reason| reason.contains("Laptop") && !reason.contains(&laptop_peer.0))
+    });
+    // The failure also starts a sync, so the icon stops offering the
+    // download without waiting for the next round (30 s; `wait_for` gives
+    // up after 10 s).
+    wait_for(phone_view.views.library_info.updates.clone(), |info| {
+        info.devices.iter().any(|device| {
+            device.name == "Laptop" && device.sync.problem == Some(crate::SyncProblem::Unreachable)
+        })
+    });
+}
+
 #[test]
 fn download_command_failures_notify_and_notification_preferences_survive_restart() {
-    use tape_notifications::{Notification, NotificationFuture, Notifications, Permission};
-    struct Recorder(tokio::sync::mpsc::UnboundedSender<Notification>);
-    impl Notifications for Recorder {
-        fn permission_status(&self) -> NotificationFuture<'_, Permission> {
-            Box::pin(async { Ok(Permission::Granted) })
-        }
-        fn request_permission(&self) -> NotificationFuture<'_, Permission> {
-            panic!("an event must not request permission")
-        }
-        fn show(&self, notification: Notification) -> NotificationFuture<'_, ()> {
-            self.0.send(notification).unwrap();
-            Box::pin(async { Ok(()) })
-        }
-        fn dismiss(&self, _: String) -> NotificationFuture<'_, ()> {
-            Box::pin(async { Ok(()) })
-        }
-    }
     let dir = tempfile::tempdir().unwrap();
     let config = TapeAppConfig::new("notification-device", dir.path().join("device.db"));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -667,10 +726,32 @@ fn open_networked(dir: &Path, name: &str) -> TapeApp {
     open_networked_with(dir, name, None)
 }
 
+fn open_networked_notifying(
+    dir: &Path,
+    name: &str,
+    notifications: Arc<dyn crate::Notifications>,
+) -> TapeApp {
+    open_networked_services(dir, name, None, notifications)
+}
+
 fn open_networked_with(
     dir: &Path,
     name: &str,
     discovery: Option<tape_network::discovery::DiscoveryConfig>,
+) -> TapeApp {
+    open_networked_services(
+        dir,
+        name,
+        discovery,
+        Arc::new(tape_notifications::Unavailable),
+    )
+}
+
+fn open_networked_services(
+    dir: &Path,
+    name: &str,
+    discovery: Option<tape_network::discovery::DiscoveryConfig>,
+    notifications: Arc<dyn crate::Notifications>,
 ) -> TapeApp {
     let mut config = TapeAppConfig::new(format!("machine of {name}"), dir.join("tape.db"));
     config.device_name = name.to_owned();
@@ -687,6 +768,7 @@ fn open_networked_with(
         config,
         TapeAppServices {
             device_name: Arc::new(FixedName(name.to_owned())),
+            notifications,
             ..storage_services(dir, Some(Arc::default()))
         },
     )
@@ -1149,6 +1231,205 @@ fn a_joined_device_downloads_the_library_on_demand() {
     std::thread::sleep(Duration::from_millis(500));
     assert!(!path.exists());
     assert!(playable(&lost).is_none());
+}
+
+// Joining a library fetches its covers (ADR 0005, section 1).
+
+/// A file with real content in the app's folders, with its storage row;
+/// its blob.
+fn real_file(app: &TapeApp, bytes: &[u8], cover: bool) -> tape_core::ops::BlobId {
+    let blob = tape_core::ops::BlobId(*blake3::hash(bytes).as_bytes());
+    let paths = app.inner.services.library_storage.as_ref();
+    let path = if cover {
+        paths.artwork_original_path(&BlobId::from(blob), None)
+    } else {
+        paths.audio_path(&BlobId::from(blob), None)
+    };
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    let row = tape_storage::StoredFile {
+        blob,
+        path,
+        status: present(),
+        size: bytes.len() as u64,
+    };
+    app.inner
+        .runtime
+        .block_on(app.inner.config_store.files.record(&[row]))
+        .unwrap();
+    blob
+}
+
+/// A track and its cover, both files here. Returns their blobs.
+fn track_with_cover(app: &TapeApp) -> (tape_core::ops::BlobId, tape_core::ops::BlobId) {
+    let song: Vec<u8> = (0..3000u32).map(|i| (i * 7) as u8).collect();
+    let picture: Vec<u8> = (0..2000u32).map(|i| (i * 13) as u8).collect();
+    let audio = real_file(app, &song, false);
+    let cover = real_file(app, &picture, true);
+    let track = tape_core::ops::NewTrack {
+        blob: audio,
+        size: song.len() as u64,
+        ..plain_track(0)
+    };
+    let library = open_library(app);
+    app.inner
+        .runtime
+        .block_on(library.catalog.register_tracks_with_covers(vec![(
+            track,
+            Some((BlobId::from(cover), picture.len() as u64)),
+        )]))
+        .unwrap();
+    (audio, cover)
+}
+
+fn file_row(app: &TapeApp, blob: tape_core::ops::BlobId) -> Option<tape_storage::StoredFile> {
+    app.inner
+        .runtime
+        .block_on(app.inner.config_store.files.get(blob))
+        .unwrap()
+}
+
+fn covers_wanted(app: &TapeApp) -> bool {
+    let id = open_library(app).info.library_id;
+    app.inner
+        .runtime
+        .block_on(app.inner.config_store.covers_wanted(&id))
+        .unwrap()
+}
+
+/// How many batches the device's downloads have run, and files they did.
+fn batches(app: &TapeApp) -> (u64, usize) {
+    let state = app.inner.network.downloads.as_ref().unwrap().state();
+    let state = state.borrow();
+    (state.batch, state.done)
+}
+
+/// The laptop has a track and its cover; the phone joins and, without any
+/// command, gets the cover and not the audio. Later rounds ask for nothing.
+#[test]
+fn joining_a_library_downloads_its_covers_and_nothing_else() {
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let laptop = open_networked(laptop_dir.path(), "Laptop");
+    let phone = open_networked(phone_dir.path(), "Phone");
+    let laptop_view = app_with_library(&laptop);
+    // Creating a library asks for nothing.
+    assert!(!covers_wanted(&laptop));
+    let (audio, cover) = track_with_cover(&laptop);
+    let phone_view = invite_and_join(&laptop, &laptop_view, &phone);
+
+    until_synced("the cover on the phone", || {
+        file_row(&phone, cover).is_some_and(|file| file.status == tape_storage::Status::Present)
+    });
+    let file = file_row(&phone, cover).unwrap();
+    assert_eq!(
+        std::fs::read(&file.path).unwrap(),
+        std::fs::read(file_row(&laptop, cover).unwrap().path).unwrap()
+    );
+    // The request is done once, and the views show the track.
+    until_synced("the request done", || !covers_wanted(&phone));
+    until_reported("the track on the phone", &phone_view, |rows| {
+        rows.len() == 1 && matches!(rows[0].availability, crate::TrackAvailability::Remote)
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(file_row(&phone, audio).is_none(), "the audio came too");
+    assert_eq!(batches(&phone), (1, 1));
+    // The laptop created its library: nothing was requested there.
+    assert_eq!(batches(&laptop), (0, 0));
+
+    // A later round, with the cover gone, does not ask for it again.
+    std::fs::remove_file(&file.path).unwrap();
+    phone
+        .inner
+        .runtime
+        .block_on(phone.inner.config_store.files.remove(cover))
+        .unwrap();
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::CreateTag {
+            name: "blues".to_owned(),
+            track_id: None,
+        })
+        .unwrap();
+    // The tag reaches the laptop in a round of the phone's.
+    wait_for(laptop_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["blues"]
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(file_row(&phone, cover).is_none());
+    assert_eq!(batches(&phone), (1, 1));
+}
+
+/// Quitting before the first sync does not lose the request.
+#[test]
+fn the_request_for_covers_survives_a_restart() {
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let laptop = open_networked(laptop_dir.path(), "Laptop");
+    let phone = open_networked(phone_dir.path(), "Phone");
+    let laptop_view = app_with_library(&laptop);
+    let (_, cover) = track_with_cover(&laptop);
+    let phone_view = invite_and_join(&laptop, &laptop_view, &phone);
+    until_synced("the cover on the phone", || {
+        file_row(&phone, cover).is_some_and(|file| file.status == tape_storage::Status::Present)
+    });
+    until_synced("the request done", || !covers_wanted(&phone));
+
+    // As if the app had stopped before the first sync.
+    let id = open_library(&phone).info.library_id;
+    let path = file_row(&phone, cover).unwrap().path;
+    phone
+        .inner
+        .runtime
+        .block_on(async {
+            phone.inner.config_store.files.remove(cover).await.unwrap();
+            phone.inner.config_store.set_covers_wanted(&id, true).await
+        })
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    phone.shutdown();
+    drop(phone_view);
+    drop(phone);
+
+    let phone = open_networked(phone_dir.path(), "Phone");
+    assert_eq!(phone.mode(), TapeMode::App);
+    until_synced("the cover back on the phone", || {
+        file_row(&phone, cover).is_some_and(|file| file.status == tape_storage::Status::Present)
+    });
+    until_synced("the request done", || !covers_wanted(&phone));
+}
+
+#[test]
+fn the_request_for_covers_is_kept_until_done_and_forgotten_with_the_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    app_with_library(&app);
+    let id = open_library(&app).info.library_id;
+    let store = app.inner.config_store.clone();
+    assert!(
+        !app.inner
+            .runtime
+            .block_on(store.covers_wanted(&id))
+            .unwrap()
+    );
+    app.inner
+        .runtime
+        .block_on(store.set_covers_wanted(&id, true))
+        .unwrap();
+    drop(app);
+
+    let app = open_with_storage(dir.path());
+    let store = app.inner.config_store.clone();
+    assert!(
+        app.inner
+            .runtime
+            .block_on(store.covers_wanted(&id))
+            .unwrap()
+    );
+    app.inner.runtime.block_on(async {
+        store.forget_library(&id).await.unwrap();
+        assert!(!store.covers_wanted(&id).await.unwrap());
+    });
 }
 
 /// ADR 0006, section 5: an unchanged file imported before is not read
@@ -2180,9 +2461,12 @@ fn a_reported_file_that_goes_missing_stays_reported() {
         &[(1, Status::Missing), (2, Status::Present)],
         &[1],
     );
-    until("the catch-up", || !holders(&app, &blob_text(2)).is_empty());
+    // Both conditions: reads share the connection of the write, so they can
+    // see its transaction half applied.
+    until("the catch-up", || {
+        !holders(&app, &blob_text(2)).is_empty() && unreported(&app).is_empty()
+    });
     assert_eq!(holders(&app, &blob_text(1)).len(), 1);
-    assert!(unreported(&app).is_empty());
 }
 
 #[test]

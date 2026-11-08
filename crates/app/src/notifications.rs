@@ -125,7 +125,8 @@ impl AppNotifications {
                     title: if count == 1 {
                         "Download failed".into()
                     } else {
-                        format!("{count} downloads failed")
+                        // Files, not tracks: a track's cover counts too.
+                        format!("{count} files could not be downloaded")
                     },
                     body: reason,
                     image: None,
@@ -415,7 +416,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(notification.title, "99 downloads failed");
+        assert_eq!(notification.title, "99 files could not be downloaded");
         service.set_preferences(NotificationPreferences {
             download_errors: false,
             now_playing: false,

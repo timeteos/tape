@@ -32,13 +32,22 @@ impl Notifications for Linux {
                     .summary(&notification.title)
                     .body(&escape(&notification.body))
                     .hint(notify_rust::Hint::DesktopEntry(app_id));
-                if let Some(previous) = handles.get(&notification.id) {
-                    native.id(previous.id());
+                let previous = handles.get(&notification.id).map(|handle| handle.id());
+                if let Some(previous) = previous {
+                    native.id(previous);
                 }
                 if let Some(image) = notification.image {
                     native.image_path(&image.to_string_lossy());
                 }
-                let handle = native.show().map_err(|e| Error::Platform(e.to_string()))?;
+                // A notification dismissed or expired has no id any more, and
+                // GNOME refuses to replace it: show a new one instead.
+                let handle = native
+                    .show()
+                    .or_else(|error| match previous {
+                        Some(_) => native.id(0).show(),
+                        None => Err(error),
+                    })
+                    .map_err(|e| Error::Platform(e.to_string()))?;
                 handles.insert(notification.id, handle);
                 Ok(())
             })

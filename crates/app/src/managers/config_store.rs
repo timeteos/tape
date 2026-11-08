@@ -201,6 +201,25 @@ impl ConfigStore {
                 (),
             )
             .await?;
+        self.set_covers_wanted(library_id, false).await?;
+        Ok(())
+    }
+
+    /// Whether the library was joined and its covers are not requested yet
+    /// (a library being created never has this). Kept across restarts, so
+    /// that quitting before the first sync does not lose the request.
+    pub(crate) async fn covers_wanted(&self, library_id: &str) -> AppResult<bool> {
+        Ok(self.meta(&covers_wanted_key(library_id)).await?.is_some())
+    }
+
+    pub(crate) async fn set_covers_wanted(&self, library_id: &str, wanted: bool) -> AppResult<()> {
+        let key = covers_wanted_key(library_id);
+        if wanted {
+            return self.set_meta(&key, "1").await;
+        }
+        self.connection
+            .execute("DELETE FROM config_store_meta WHERE key = ?1", [key])
+            .await?;
         Ok(())
     }
 
@@ -546,6 +565,10 @@ async fn initialize_config_store(connection: &libsql::Connection) -> AppResult<(
 const CONFIG_SCHEMA_VERSION: &str = "4";
 
 /// A hash of the machine id, so that the raw identifier is not stored.
+fn covers_wanted_key(library_id: &str) -> String {
+    format!("covers_wanted:{library_id}")
+}
+
 fn machine_fingerprint(machine_id: &str) -> String {
     let hash = blake3::derive_key("tape 2026-11 machine fingerprint", machine_id.as_bytes());
     hash[..16]

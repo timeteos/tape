@@ -701,11 +701,16 @@ A round runs when the library opens, then again when one of these comes first:
 - 30 seconds have passed since the previous round ended;
 - a local change: the round starts 500 ms later, so that a burst of edits goes
   in one round;
-- discovery finds a member at a new address.
+- discovery finds a member at a new address;
+- a download failed with a member (no answer, a transfer cut short; not "does
+  not have the file"): it may be gone, and the UI should say so now, not
+  within 30 seconds. A burst of failures gives one extra round. A failed sync
+  never starts a round, or a gone member would make rounds loop.
 
-A change made or a member found during a round waits for that round to end, and
-a sync that takes more than 120 seconds is dropped. This is the app's policy
-(`crates/app/src/sync.rs`), not the protocol's. It means that:
+A change made, a member found or a download failure during a round waits for
+that round to end, and a sync that takes more than 120 seconds is dropped. This
+is the app's policy (`crates/app/src/sync.rs`), not the protocol's. It means
+that:
 
 - **Two devices that reach each other both sync**, independently, sometimes at
   the same moment, which is safe. One sync is enough to level them, so the other

@@ -216,6 +216,18 @@ impl AppState {
         });
     }
 
+    /// A network or transfer error, naming devices as the user knows them
+    /// rather than by their peer id.
+    pub(crate) fn with_device_names(&self, reason: &str) -> String {
+        let mut named = reason.to_owned();
+        for device in &self.library_info.current().devices {
+            named = named
+                .replace(&format!("peer {}", device.peer), &device.name)
+                .replace(&device.peer, &device.name);
+        }
+        named
+    }
+
     pub(crate) fn publish_downloads(&self, update: impl FnOnce(&mut crate::DownloadsViewModel)) {
         self.library_info.update(|info| update(&mut info.downloads));
     }

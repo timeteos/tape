@@ -92,6 +92,9 @@ pub trait Sources: Send + Sync + 'static {
     fn peers(&self) -> Vec<PeerId>;
     /// Where a member listens: its ticket URLs point there.
     fn address(&self, peer: &PeerId) -> Option<SocketAddr>;
+    /// A member failed us (no answer, a transfer cut short). It may be gone:
+    /// worth checking now, without waiting.
+    fn member_failed(&self, _peer: &PeerId) {}
 }
 
 /// What this device serves to ticket holders.
