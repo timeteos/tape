@@ -11,6 +11,7 @@ mod library_storage;
 mod listens;
 mod managers;
 mod modes;
+mod notifications;
 mod playback_source;
 mod player;
 mod replication;
@@ -38,3 +39,6 @@ pub use tape::{
 pub use view_models::*;
 
 pub use tape_device_name::{DeviceNameProvider, SystemDeviceName};
+
+pub use notifications::NotificationPreferences;
+pub use tape_notifications::{Notifications, Permission as NotificationPermission};

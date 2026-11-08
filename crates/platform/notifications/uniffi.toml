@@ -1,0 +1,7 @@
+[bindings.kotlin]
+package_name = "uniffi.tapenotifications"
+cdylib_name = "tape_mobile"
+
+[bindings.swift]
+module_name = "TapeNotifications"
+ffi_module_name = "TapeNotificationsFFI"

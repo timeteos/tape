@@ -69,3 +69,9 @@ export async function joinLibrary(code: string): Promise<void> {
 export async function downloadLibrary(): Promise<void> { await TapeMobileBridgeModule.downloadLibrary(); }
 export async function nextTrack(): Promise<void> { await TapeMobileBridgeModule.nextTrack(); }
 export async function previousTrack(): Promise<void> { await TapeMobileBridgeModule.previousTrack(); }
+
+export async function requestNotificationPermission(): Promise<void> { await TapeMobileBridgeModule.requestNotificationPermission(); }
+export async function refreshNotificationPermission(): Promise<void> { await TapeMobileBridgeModule.refreshNotificationPermission(); }
+export async function setNotificationPreferences(downloadErrors: boolean | null, nowPlaying: boolean | null): Promise<void> {
+  await TapeMobileBridgeModule.setNotificationPreferences(downloadErrors, nowPlaying);
+}

@@ -213,6 +213,28 @@ pub fn native_download_library() -> MobileBridgeResult<()> {
 }
 
 #[uniffi::export]
+pub fn native_request_notification_permission() -> MobileBridgeResult<()> {
+    run_catching("nativeRequestNotificationPermission", || {
+        with_bridge(|bridge| bridge.request_notification_permission())
+    })
+}
+#[uniffi::export]
+pub fn native_refresh_notification_permission() -> MobileBridgeResult<()> {
+    run_catching("nativeRefreshNotificationPermission", || {
+        with_bridge(|bridge| bridge.refresh_notification_permission())
+    })
+}
+#[uniffi::export]
+pub fn native_set_notification_preferences(
+    download_errors: Option<bool>,
+    now_playing: Option<bool>,
+) -> MobileBridgeResult<()> {
+    run_catching("nativeSetNotificationPreferences", || {
+        with_bridge(|bridge| bridge.set_notification_preferences(download_errors, now_playing))
+    })
+}
+
+#[uniffi::export]
 pub fn native_next_track() -> MobileBridgeResult<()> {
     run_catching("nativeNextTrack", || {
         with_bridge(|bridge| bridge.next_track())

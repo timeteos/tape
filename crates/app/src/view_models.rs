@@ -245,6 +245,9 @@ pub struct TagViewModel {
 /// playback, imports and catalog work are reported.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StatusViewModel {
+    pub notification_preferences: crate::NotificationPreferences,
+    pub notification_permission: crate::NotificationPermission,
+    pub notification_permission_pending: bool,
     pub last_error: Option<String>,
     /// Whether this device can import (ADR 0006): desktop can, mobile not.
     pub can_import: bool,

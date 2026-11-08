@@ -14,6 +14,161 @@ use crate::{
 };
 
 #[test]
+fn notification_preference_patches_do_not_overwrite_other_fast_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    view.commands
+        .dispatch(crate::AppCommand::SetNotificationPreferences {
+            download_errors: Some(false),
+            now_playing: None,
+        })
+        .unwrap();
+    // This second toggle deliberately has no snapshot/acknowledgment in between.
+    view.commands
+        .dispatch(crate::AppCommand::SetNotificationPreferences {
+            download_errors: None,
+            now_playing: Some(true),
+        })
+        .unwrap();
+    let preferences = wait_for(view.views.status.updates, |status| {
+        !status.notification_preferences.download_errors
+            && status.notification_preferences.now_playing
+    })
+    .notification_preferences;
+    assert_eq!(
+        preferences,
+        crate::NotificationPreferences {
+            download_errors: false,
+            now_playing: true
+        }
+    );
+}
+
+#[test]
+fn unanswered_notification_permission_does_not_block_app_commands_or_duplicate_prompts() {
+    use tape_notifications::{Notification, NotificationFuture, Notifications, Permission};
+    struct Waiting(std::sync::mpsc::Sender<&'static str>);
+    impl Notifications for Waiting {
+        fn permission_status(&self) -> NotificationFuture<'_, Permission> {
+            Box::pin(async {
+                self.0.send("refresh").unwrap();
+                std::future::pending().await
+            })
+        }
+        fn request_permission(&self) -> NotificationFuture<'_, Permission> {
+            Box::pin(async {
+                self.0.send("request").unwrap();
+                std::future::pending().await
+            })
+        }
+        fn show(&self, _: Notification) -> NotificationFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn dismiss(&self, _: String) -> NotificationFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let app = TapeApp::open_with_services(
+        TapeAppConfig::new("notification-device", dir.path().join("device.db")),
+        TapeAppServices {
+            notifications: Arc::new(Waiting(tx)),
+            ..storage_services(dir.path(), None)
+        },
+    )
+    .unwrap();
+    let view = app_with_library(&app);
+    for _ in 0..2 {
+        view.commands
+            .dispatch(crate::AppCommand::RefreshNotificationPermission)
+            .unwrap();
+    }
+    assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "refresh");
+    for _ in 0..2 {
+        view.commands
+            .dispatch(crate::AppCommand::RequestNotificationPermission)
+            .unwrap();
+    }
+    assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "request");
+    view.commands
+        .dispatch(crate::AppCommand::SetSearchQuery("still responsive".into()))
+        .unwrap();
+    let search = wait_for(view.views.search.updates, |search| {
+        search.query == "still responsive"
+    });
+    assert_eq!(search.query, "still responsive");
+    assert!(
+        rx.try_recv().is_err(),
+        "duplicate native requests must be suppressed"
+    );
+    app.enter_setup(); // Aborts both unanswered session tasks.
+    assert_eq!(app.session().mode, TapeMode::Setup);
+}
+
+#[test]
+fn download_command_failures_notify_and_notification_preferences_survive_restart() {
+    use tape_notifications::{Notification, NotificationFuture, Notifications, Permission};
+    struct Recorder(tokio::sync::mpsc::UnboundedSender<Notification>);
+    impl Notifications for Recorder {
+        fn permission_status(&self) -> NotificationFuture<'_, Permission> {
+            Box::pin(async { Ok(Permission::Granted) })
+        }
+        fn request_permission(&self) -> NotificationFuture<'_, Permission> {
+            panic!("an event must not request permission")
+        }
+        fn show(&self, notification: Notification) -> NotificationFuture<'_, ()> {
+            self.0.send(notification).unwrap();
+            Box::pin(async { Ok(()) })
+        }
+        fn dismiss(&self, _: String) -> NotificationFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let config = TapeAppConfig::new("notification-device", dir.path().join("device.db"));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let services = TapeAppServices {
+        notifications: Arc::new(Recorder(tx)),
+        ..storage_services(dir.path(), None)
+    };
+    let app = TapeApp::open_with_services(config.clone(), services.clone()).unwrap();
+    let view = app_with_library(&app);
+    view.commands
+        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
+        .unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let notice = runtime
+        .block_on(async { tokio::time::timeout(Duration::from_secs(2), rx.recv()).await })
+        .unwrap()
+        .unwrap();
+    assert_eq!(notice.title, "Download failed");
+    assert!(notice.body.contains("network"));
+    let preferences = crate::NotificationPreferences {
+        download_errors: false,
+        now_playing: true,
+    };
+    view.commands
+        .dispatch(crate::AppCommand::SetNotificationPreferences {
+            download_errors: Some(preferences.download_errors),
+            now_playing: Some(preferences.now_playing),
+        })
+        .unwrap();
+    wait_for(view.views.status.updates.clone(), |status| {
+        status.notification_preferences == preferences
+    });
+    app.shutdown();
+    drop(view);
+    drop(app);
+    let reopened = TapeApp::open_with_services(config, services).unwrap();
+    let StateView::App(view) = reopened.view_state() else {
+        panic!("expected library");
+    };
+    assert_eq!(view.views.status.view.notification_preferences, preferences);
+}
+
+#[test]
 fn system_rename_updates_library_info_and_membership_once() {
     use std::sync::Mutex;
     use tape_core::ops::OperationKind;

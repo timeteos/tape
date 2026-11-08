@@ -108,6 +108,15 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("downloadLibrary") { () throws in
       try self.bridge { try nativeDownloadLibrary() }
     }
+    AsyncFunction("requestNotificationPermission") { () throws in
+      try self.bridge { try nativeRequestNotificationPermission() }
+    }
+    AsyncFunction("refreshNotificationPermission") { () throws in
+      try self.bridge { try nativeRefreshNotificationPermission() }
+    }
+    AsyncFunction("setNotificationPreferences") { (downloadErrors: Bool?, nowPlaying: Bool?) throws in
+      try self.bridge { try nativeSetNotificationPreferences(downloadErrors: downloadErrors, nowPlaying: nowPlaying) }
+    }
     AsyncFunction("nextTrack") { () throws in
       try self.bridge { try nativeNextTrack() }
     }

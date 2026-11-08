@@ -20,6 +20,7 @@ impl TapeRoot {
         self.library_setup_modal = None;
         self.close_library_info_modal();
         self.is_settings_modal_open = true;
+        self.dispatch(AppCommand::RefreshNotificationPermission);
     }
 
     pub(crate) fn close_settings_modal(&mut self) {
@@ -70,17 +71,91 @@ impl TapeRoot {
         self.render_header_modal(
             "settings-modal",
             "Settings",
-            vec![
-                div()
-                    .text_color(theme().text_muted)
-                    .child("Settings will live here.")
-                    .into_any_element(),
-            ],
+            self.notification_settings(cx),
             cx.listener(|this, _, _, cx| {
                 this.close_settings_modal();
                 cx.notify();
             }),
         )
+    }
+
+    fn notification_settings(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        if self.app_commands.is_none() {
+            return vec![
+                div()
+                    .text_color(theme().text_muted)
+                    .child("Open a library to configure notifications.")
+                    .into_any_element(),
+            ];
+        }
+        use tape_app::NotificationPermission as Permission;
+        let preferences = self.status_view.notification_preferences;
+        let permission = self.status_view.notification_permission;
+        let label = match permission {
+            Permission::Granted | Permission::NotRequired => "Notifications allowed",
+            Permission::Denied => "Notifications disabled in system settings",
+            Permission::NotDetermined => "Permission needed",
+            Permission::Unsupported => "Notifications unavailable",
+            Permission::Unknown => "Checking notification permission…",
+        };
+        vec![
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child("Notifications")
+                .into_any_element(),
+            div()
+                .text_sm()
+                .text_color(theme().text_muted)
+                .child(label)
+                .into_any_element(),
+            Self::header_button(
+                "notification-permission",
+                if self.status_view.notification_permission_pending {
+                    "Waiting for permission…"
+                } else {
+                    "Allow notifications"
+                },
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.dispatch(AppCommand::RequestNotificationPermission);
+                    cx.notify();
+                }),
+            ),
+            Self::header_button(
+                "notification-download-errors",
+                format!(
+                    "Download errors: {}",
+                    if preferences.download_errors {
+                        "On"
+                    } else {
+                        "Off"
+                    }
+                ),
+                preferences.download_errors,
+                cx.listener(move |this, _, _, cx| {
+                    this.dispatch(AppCommand::SetNotificationPreferences {
+                        download_errors: Some(!preferences.download_errors),
+                        now_playing: None,
+                    });
+                    cx.notify();
+                }),
+            ),
+            Self::header_button(
+                "notification-now-playing",
+                format!(
+                    "Track changes: {}",
+                    if preferences.now_playing { "On" } else { "Off" }
+                ),
+                preferences.now_playing,
+                cx.listener(move |this, _, _, cx| {
+                    this.dispatch(AppCommand::SetNotificationPreferences {
+                        download_errors: None,
+                        now_playing: Some(!preferences.now_playing),
+                    });
+                    cx.notify();
+                }),
+            ),
+        ]
     }
 
     pub(crate) fn render_library_info_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {

@@ -25,6 +25,7 @@ android {
     main {
       jniLibs.srcDirs += generatedJniLibsDir
       java.srcDir file("${generatedBindingsDir}/uniffi/tapemobile")
+      java.srcDir file("${generatedBindingsDir}/uniffi/tapenotifications")
     }
   }
 
