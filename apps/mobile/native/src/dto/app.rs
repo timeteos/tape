@@ -26,7 +26,17 @@ pub struct SetupDto {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NotificationSettingsDto {
+    pub permission: String,
+    pub pending: bool,
+    pub download_errors: bool,
+    pub now_playing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppDto {
+    pub notification_settings: NotificationSettingsDto,
     pub player: Option<PlayerDto>,
     pub library: LibraryViewDto,
     pub tracklist: TracklistDto,
@@ -62,6 +72,20 @@ impl TryFrom<AppView> for AppDto {
 
     fn try_from(value: AppView) -> MobileBridgeResult<Self> {
         Ok(Self {
+            notification_settings: NotificationSettingsDto {
+                permission: match value.status.view.notification_permission {
+                    tape_app::NotificationPermission::Granted => "granted",
+                    tape_app::NotificationPermission::NotRequired => "notRequired",
+                    tape_app::NotificationPermission::NotDetermined => "notDetermined",
+                    tape_app::NotificationPermission::Denied => "denied",
+                    tape_app::NotificationPermission::Unsupported => "unsupported",
+                    tape_app::NotificationPermission::Unknown => "unknown",
+                }
+                .into(),
+                pending: value.status.view.notification_permission_pending,
+                download_errors: value.status.view.notification_preferences.download_errors,
+                now_playing: value.status.view.notification_preferences.now_playing,
+            },
             player: value.player.view.map(PlayerDto::from),
             library: value.catalog.view.try_into()?,
             tracklist: value.tracklist.view.try_into()?,

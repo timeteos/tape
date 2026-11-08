@@ -24,6 +24,7 @@ gpui.workspace = true
 gpui_platform.workspace = true
 smallvec = "1"
 tape-app.workspace = true
+tape-notifications = { workspace = true, features = ["native"] }
 tape-core.workspace = true
 tape-import.workspace = true
 tape-network.workspace = true

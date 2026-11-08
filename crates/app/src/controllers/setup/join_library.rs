@@ -74,6 +74,19 @@ pub(crate) async fn join_at(
         .config_store
         .forget_other_copies(&library.info.library_id, library.info.id)
         .await?;
+    // The covers are requested after the first sync (ADR 0005); kept, so
+    // that quitting before it does not lose the request.
+    if let Err(error) = app
+        .inner
+        .config_store
+        .set_covers_wanted(&library.info.library_id, true)
+        .await
+    {
+        eprintln!(
+            "[tape-app] covers will not be downloaded: {}",
+            error.message
+        );
+    }
     if let Err(error) = app.enter_app_async(library).await {
         app.show_error(error.message);
     }

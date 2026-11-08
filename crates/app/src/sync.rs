@@ -27,7 +27,7 @@ use tape_network::identity::{Identity, peer_id_of};
 use tape_network::lan::{LanConfig, LanNetwork, Peers};
 use tape_replication::{Activity, LibraryId, RemoteError, ReplicationError, Replicator};
 use tokio::runtime::Handle;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{Notify, broadcast, mpsc};
 use tokio::task::JoinHandle;
 
 use crate::managers::ConfigStore;
@@ -163,6 +163,10 @@ pub(crate) struct AppPeers {
     /// Address lists to store, in the order they changed (one writer, so
     /// that an older list never overwrites a newer one).
     persist: mpsc::UnboundedSender<(PeerId, Vec<SocketAddr>)>,
+    /// A download failed with a member: check now, without waiting for the
+    /// next round. Only downloads notify it (a failed sync does not, or a
+    /// gone member would make rounds loop).
+    pub(crate) sync_wanted: Notify,
 }
 
 /// Who the network trusts.
@@ -197,6 +201,7 @@ impl AppPeers {
             trust: RwLock::new(Trust::default()),
             addresses: Mutex::new(addresses),
             persist,
+            sync_wanted: Notify::new(),
         }
     }
 
@@ -340,16 +345,49 @@ async fn run_sync_loop(
     let own = library.device_id();
     let mut events = library.catalog.subscribe_operations();
     let mut found = network.discovery.as_ref().map(Discovery::found);
+    let library_id = library.info.library_id.clone();
+    // A joined library asks for its covers once, after its first sync.
+    let mut covers_wanted = match network.config_store.covers_wanted(&library_id).await {
+        Ok(wanted) => wanted,
+        Err(error) => {
+            eprintln!(
+                "[tape-app] cannot read the covers request: {}",
+                error.message
+            );
+            false
+        }
+    };
     loop {
-        sync_round(&state, &library, &network, &replicator).await;
+        let synced = sync_round(&state, &library, &network, &replicator).await;
+        if synced && covers_wanted {
+            // Kept for a later round if the catalog could not be read.
+            match crate::downloads::download_covers(&state).await {
+                Ok(()) => {
+                    covers_wanted = false;
+                    if let Err(error) = network
+                        .config_store
+                        .set_covers_wanted(&library_id, false)
+                        .await
+                    {
+                        eprintln!(
+                            "[tape-app] cannot clear the covers request: {}",
+                            error.message
+                        );
+                    }
+                }
+                Err(error) => eprintln!("[tape-app] cannot request the covers: {}", error.message),
+            }
+        }
         let next_round = tokio::time::Instant::now() + SYNC_INTERVAL;
         // Until the next round: refresh the views when operations arrive
-        // (pulled by the round, or pushed by a peer); a local change, or a
-        // member found at a new address, ends the wait early.
+        // (pulled by the round, or pushed by a peer); a local change, a
+        // member found at a new address, or a download failing with a
+        // member, ends the wait early.
         loop {
             let change = tokio::select! {
                 _ = tokio::time::sleep_until(next_round) => break,
                 () = next_found(&mut found) => break,
+                () = network.peers.sync_wanted.notified() => break,
                 change = next_change(&mut events, own) => change,
             };
             let Some(mut change) = change else {
@@ -375,13 +413,15 @@ async fn sync_round(
     library: &Library,
     network: &AppNetwork,
     replicator: &Replicator<CatalogLog, LanNetwork>,
-) {
+) -> bool {
     refresh_members(state, library, network).await;
+    let mut synced = false;
     for peer in network.peers.sync_targets() {
         let result = tokio::time::timeout(SYNC_TIMEOUT, replicator.sync_with(&peer)).await;
         match result {
             Err(_) => eprintln!("[tape-app] sync with {peer} timed out"),
             Ok(Ok(report)) => {
+                synced = true;
                 if report.pulled > 0 || report.pushed > 0 {
                     eprintln!(
                         "[tape-app] synced with {peer}: {} received, {} sent",
@@ -392,6 +432,57 @@ async fn sync_round(
             Ok(Err(error)) => eprintln!("[tape-app] sync with {peer} failed: {error}"),
         }
     }
+    synced
+}
+
+/// The last round of a device that is leaving: once it has removed itself,
+/// peers cannot pull from it, so it pushes to every member at the same time
+/// and waits until they are done or `deadline` has passed. Members that
+/// cannot be reached cost nothing beyond the deadline.
+///
+/// It uses a replicator of its own (the session's belongs to the sync loop,
+/// which keeps running meanwhile: syncs may overlap, ADR 0001).
+pub(crate) async fn final_round(
+    state: &AppState,
+    network: &AppNetwork,
+    deadline: Duration,
+) -> usize {
+    let Some(lan) = network.lan.clone() else {
+        return 0;
+    };
+    // The members after the removal: this device is no longer one of them.
+    refresh_members(state, &state.library, network).await;
+    let targets = network.peers.sync_targets();
+    if targets.is_empty() {
+        return 0;
+    }
+    let replicator = Arc::new(Replicator::new(
+        LibraryId(state.library.info.library_id.clone()),
+        Arc::new(state.library.replication_log()),
+        lan,
+    ));
+    let mut syncs = tokio::task::JoinSet::new();
+    for peer in targets {
+        let replicator = Arc::clone(&replicator);
+        syncs.spawn(async move {
+            let result = replicator.sync_with(&peer).await;
+            if let Err(error) = &result {
+                eprintln!("[tape-app] last sync with {peer} failed: {error}");
+            }
+            result.is_ok()
+        });
+    }
+    let mut reached = 0;
+    // Dropping the set at the deadline aborts the syncs still running.
+    let _ = tokio::time::timeout(deadline, async {
+        while let Some(done) = syncs.join_next().await {
+            if done.unwrap_or(false) {
+                reached += 1;
+            }
+        }
+    })
+    .await;
+    reached
 }
 
 /// The replicator's activity as each device's sync status, by peer id.

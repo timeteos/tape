@@ -185,6 +185,44 @@ impl ConfigStore {
         Ok(())
     }
 
+    /// Forget the library on this device: its records and the active
+    /// choice, so that the next start enters setup. Nothing on disk is
+    /// deleted (the catalog file, the audio files and their rows stay).
+    pub(crate) async fn forget_library(&self, library_id: &str) -> AppResult<()> {
+        self.connection
+            .execute(
+                "DELETE FROM libraries WHERE library_id = ?1",
+                params![library_id],
+            )
+            .await?;
+        self.connection
+            .execute(
+                "DELETE FROM config_store_meta WHERE key = 'active_library_id'",
+                (),
+            )
+            .await?;
+        self.set_covers_wanted(library_id, false).await?;
+        Ok(())
+    }
+
+    /// Whether the library was joined and its covers are not requested yet
+    /// (a library being created never has this). Kept across restarts, so
+    /// that quitting before the first sync does not lose the request.
+    pub(crate) async fn covers_wanted(&self, library_id: &str) -> AppResult<bool> {
+        Ok(self.meta(&covers_wanted_key(library_id)).await?.is_some())
+    }
+
+    pub(crate) async fn set_covers_wanted(&self, library_id: &str, wanted: bool) -> AppResult<()> {
+        let key = covers_wanted_key(library_id);
+        if wanted {
+            return self.set_meta(&key, "1").await;
+        }
+        self.connection
+            .execute("DELETE FROM config_store_meta WHERE key = ?1", [key])
+            .await?;
+        Ok(())
+    }
+
     pub async fn create(&self, input: CreateLibraryInput) -> AppResult<LibraryInfo> {
         let Some(db_path) = input.db_path else {
             return Err(AppError::new("library database path is required"));
@@ -291,6 +329,42 @@ impl ConfigStore {
             self.set_meta("device_name", &name).await?;
         }
         Ok(name)
+    }
+
+    pub(crate) async fn notification_preferences(
+        &self,
+    ) -> AppResult<crate::NotificationPreferences> {
+        Ok(
+            match self.meta("notification_preferences").await?.as_deref() {
+                Some("00") => crate::NotificationPreferences {
+                    download_errors: false,
+                    now_playing: false,
+                },
+                Some("01") => crate::NotificationPreferences {
+                    download_errors: false,
+                    now_playing: true,
+                },
+                Some("11") => crate::NotificationPreferences {
+                    download_errors: true,
+                    now_playing: true,
+                },
+                _ => crate::NotificationPreferences::default(),
+            },
+        )
+    }
+    pub(crate) async fn set_notification_preferences(
+        &self,
+        preferences: crate::NotificationPreferences,
+    ) -> AppResult<()> {
+        self.set_meta(
+            "notification_preferences",
+            &format!(
+                "{}{}",
+                u8::from(preferences.download_errors),
+                u8::from(preferences.now_playing)
+            ),
+        )
+        .await
     }
 
     /// Last known addresses of other devices, the most recent first.
@@ -491,6 +565,10 @@ async fn initialize_config_store(connection: &libsql::Connection) -> AppResult<(
 const CONFIG_SCHEMA_VERSION: &str = "4";
 
 /// A hash of the machine id, so that the raw identifier is not stored.
+fn covers_wanted_key(library_id: &str) -> String {
+    format!("covers_wanted:{library_id}")
+}
+
 fn machine_fingerprint(machine_id: &str) -> String {
     let hash = blake3::derive_key("tape 2026-11 machine fingerprint", machine_id.as_bytes());
     hash[..16]
@@ -547,7 +625,7 @@ fn system_time_from_ms(timestamp_ms: i64) -> AppResult<SystemTime> {
 /// Delete a library's copy at `db_path`: its whole folder if it is a
 /// membership folder of its own (`<library id>/<device id>/`, holding
 /// nothing of `kept`); otherwise only the database and its journals.
-fn remove_copy(db_path: &Path, kept: Option<&Path>) {
+pub(crate) fn remove_copy(db_path: &Path, kept: Option<&Path>) {
     let report = |what: &Path, result: std::io::Result<()>| match result {
         Ok(()) => eprintln!("[tape-app] deleted the previous copy {}", what.display()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

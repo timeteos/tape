@@ -1,16 +1,31 @@
 pub(crate) mod catalog;
 pub(crate) mod devices;
+mod leave;
 pub(crate) mod playback;
 mod search;
 pub(crate) mod tags;
 mod tracklist;
 
-use crate::AppError;
 use crate::commands::AppCommand;
 use crate::modes::app::AppState;
+use crate::{AppError, TapeApp};
 
-pub(crate) async fn handle(state: AppState, command: AppCommand) -> Result<(), AppError> {
+pub(crate) async fn handle(
+    app: &TapeApp,
+    state: AppState,
+    command: AppCommand,
+) -> Result<(), AppError> {
     match command {
+        AppCommand::RefreshNotificationPermission => {
+            crate::notifications::refresh_permission(&state)
+        }
+        AppCommand::SetNotificationPreferences {
+            download_errors,
+            now_playing,
+        } => crate::notifications::set_preferences(&state, download_errors, now_playing).await,
+        AppCommand::RequestNotificationPermission => {
+            crate::notifications::request_permission(&state)
+        }
         AppCommand::SetSearchQuery(query) => search::set_query(&state, query).await,
         AppCommand::SetLocalOnly(local_only) => search::set_local_only(&state, local_only).await,
         AppCommand::SetCatalogQuery(query) => catalog::set_query(&state, query).await,
@@ -54,8 +69,12 @@ pub(crate) async fn handle(state: AppState, command: AppCommand) -> Result<(), A
         AppCommand::InviteDevice => devices::invite(&state).await,
         AppCommand::CancelInvitation => devices::cancel_invitation(&state),
         AppCommand::RemoveDevice { device_id } => devices::remove(&state, &device_id).await,
+        AppCommand::LeaveLibrary => leave::handle(app, &state).await,
 
         AppCommand::Download(scope) => crate::downloads::download(&state, scope).await,
         AppCommand::CancelDownloads => crate::downloads::cancel(&state),
+        AppCommand::DeleteTrackFile(track_id) => {
+            crate::file_cleanup::delete_track_file(&state, &track_id).await
+        }
     }
 }

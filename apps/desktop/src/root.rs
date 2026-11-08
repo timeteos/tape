@@ -87,8 +87,14 @@ pub(crate) struct TapeRoot {
     pub(crate) is_search_modal_open: bool,
     pub(crate) is_settings_modal_open: bool,
     pub(crate) is_library_info_modal_open: bool,
+    /// When "Leave library" was first clicked: a second click counts only
+    /// after a short delay, and the warning shows until then.
+    pub(crate) leave_armed_at: Option<std::time::Instant>,
+    /// Leaving was dispatched; the last sync can take a few seconds.
+    pub(crate) is_leaving_library: bool,
     pub(crate) library_setup_modal: Option<LibrarySetupModal>,
     pub(crate) new_tag_modal: Option<NewTagContext>,
+    pub(crate) delete_file_modal: Option<DeleteFileModal>,
     pub(crate) new_tag_draft: String,
     pub(crate) track_tag_menu: Option<TrackTagMenuContext>,
     pub(crate) track_context_menu: Option<TrackContextMenuContext>,
@@ -122,6 +128,15 @@ pub(crate) enum LibrarySetupModal {
     CreateLibrary,
     JoinLibrary,
     ImportMusic,
+}
+
+/// Asking to delete the audio file of a track from this device.
+#[derive(Debug, Clone)]
+pub(crate) struct DeleteFileModal {
+    pub(crate) track_id: TrackId,
+    pub(crate) title: String,
+    /// Names of the other devices that reported the file.
+    pub(crate) holders: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -280,8 +295,11 @@ impl TapeRoot {
             is_search_modal_open: false,
             is_settings_modal_open: false,
             is_library_info_modal_open: false,
+            leave_armed_at: None,
+            is_leaving_library: false,
             library_setup_modal: None,
             new_tag_modal: None,
+            delete_file_modal: None,
             new_tag_draft: String::new(),
             track_tag_menu: None,
             track_context_menu: None,
@@ -466,6 +484,12 @@ impl TapeRoot {
 
                 let next_view = status_updates.borrow().clone();
                 let _ = this.update(cx, |this, cx| {
+                    // The core clears the error when it starts leaving, so
+                    // an error while leaving means that leaving failed.
+                    if this.is_leaving_library && next_view.last_error.is_some() {
+                        this.is_leaving_library = false;
+                        this.leave_armed_at = None;
+                    }
                     this.status_view = next_view;
                     this.local_error = None;
                     cx.notify();
@@ -504,7 +528,13 @@ impl TapeRoot {
         self.app_mode = app_mode;
         if app_mode == TapeMode::App {
             self.library_setup_modal = None;
+        } else {
+            // Left the library (or it closed): no modal of it stays open.
+            self.close_library_info_modal();
+            self.is_settings_modal_open = false;
         }
+        self.is_leaving_library = false;
+        self.leave_armed_at = None;
         self.player_view = player_view;
         self.catalog_view = catalog_view;
         self.tracklist_view = tracklist_view;
@@ -521,6 +551,7 @@ impl TapeRoot {
         self.setup_commands = setup_commands;
         self.is_filter_panel_open = true;
         self.is_tracklist_panel_open = false;
+        self.delete_file_modal = None;
         self.track_tag_menu = None;
         self.track_context_menu = None;
     }
@@ -590,7 +621,7 @@ impl TapeRoot {
     pub(crate) fn open_search_modal(&mut self) {
         self.search_draft = self.search_query.clone();
         self.is_settings_modal_open = false;
-        self.is_library_info_modal_open = false;
+        self.close_library_info_modal();
         self.is_search_modal_open = true;
     }
 
@@ -603,12 +634,35 @@ impl TapeRoot {
         self.new_tag_draft.clear();
         self.is_search_modal_open = false;
         self.is_settings_modal_open = false;
-        self.is_library_info_modal_open = false;
+        self.close_library_info_modal();
     }
 
     pub(crate) fn close_new_tag_modal(&mut self) {
         self.new_tag_modal = None;
         self.new_tag_draft.clear();
+    }
+
+    pub(crate) fn open_delete_file_modal(
+        &mut self,
+        track_id: TrackId,
+        title: String,
+        holders: Vec<String>,
+    ) {
+        self.delete_file_modal = Some(DeleteFileModal {
+            track_id,
+            title,
+            holders,
+        });
+        self.close_new_tag_modal();
+        self.is_search_modal_open = false;
+        self.is_settings_modal_open = false;
+        self.close_library_info_modal();
+        self.track_tag_menu = None;
+        self.track_context_menu = None;
+    }
+
+    pub(crate) fn close_delete_file_modal(&mut self) {
+        self.delete_file_modal = None;
     }
 
     pub(crate) fn open_track_tag_menu(
@@ -896,6 +950,17 @@ impl TapeRoot {
             self.track_tag_menu = None;
             cx.stop_propagation();
             cx.notify();
+            return;
+        }
+
+        // Destructive: Escape cancels, nothing confirms from the keyboard.
+        // Other keys are swallowed so that Space does not toggle playback.
+        if self.delete_file_modal.is_some() {
+            if event.keystroke.key.as_str() == "escape" {
+                self.close_delete_file_modal();
+                cx.notify();
+            }
+            cx.stop_propagation();
             return;
         }
 
@@ -1258,6 +1323,7 @@ impl Render for TapeRoot {
                 if self.is_search_modal_open
                     || self.library_setup_modal.is_some()
                     || self.new_tag_modal.is_some()
+                    || self.delete_file_modal.is_some()
                 {
                     "TapeSearch"
                 } else if self.is_settings_modal_open || self.is_library_info_modal_open {
@@ -1366,17 +1432,7 @@ impl Render for TapeRoot {
                                                     },
                                                 )
                                                 .child(match &self.catalog_view {
-                                                    CatalogViewModel::Tracks(data)
-                                                        if data.rows.is_empty()
-                                                            && self
-                                                                .search_view
-                                                                .query
-                                                                .is_empty()
-                                                            && self
-                                                                .tags_view
-                                                                .selected_tags
-                                                                .is_none() =>
-                                                    {
+                                                    _ if self.is_library_empty() => {
                                                         self.render_empty_library(cx)
                                                     }
                                                     CatalogViewModel::Album(_) => {
@@ -1409,7 +1465,8 @@ impl Render for TapeRoot {
             .child(self.render_library_setup_modal(cx))
             .child(self.render_settings_modal(cx))
             .child(self.render_library_info_modal(cx))
-            .child(self.render_new_tag_modal(cx));
+            .child(self.render_new_tag_modal(cx))
+            .child(self.render_delete_file_modal(cx));
 
         let frame_elapsed = frame_start.elapsed();
         if frame_elapsed.as_millis() > 2 {

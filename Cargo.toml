@@ -23,6 +23,7 @@ version = "0.1.0"
 # every manifest (see docs/decisions/0002-crate-layout.md).
 tape-app = { path = "crates/app" }
 tape-device-name = { path = "crates/platform/device-name" }
+tape-notifications = { path = "crates/platform/notifications" }
 tape-catalog = { path = "crates/data/catalog" }
 tape-catalog-model = { path = "crates/data/catalog-model" }
 tape-core = { path = "crates/core" }

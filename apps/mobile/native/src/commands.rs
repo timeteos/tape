@@ -45,6 +45,23 @@ impl MobileBridge {
         }
     }
 
+    pub fn request_notification_permission(&self) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::RequestNotificationPermission)
+    }
+    pub fn refresh_notification_permission(&self) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::RefreshNotificationPermission)
+    }
+    pub fn set_notification_preferences(
+        &self,
+        download_errors: Option<bool>,
+        now_playing: Option<bool>,
+    ) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::SetNotificationPreferences {
+            download_errors,
+            now_playing,
+        })
+    }
+
     pub fn snapshot(&self) -> MobileBridgeResult<AppStateDto> {
         AppStateDto::try_from(self.shell.view_state())
     }

@@ -6,6 +6,7 @@ mod mobile;
 uniffi::setup_scaffolding!();
 pub mod commands;
 pub mod dto;
+mod notification_service;
 
 use std::num::TryFromIntError;
 use std::path::{Path, PathBuf};
@@ -77,6 +78,7 @@ pub fn open_android_app_shell(
                 cache_root.join("artwork"),
             )),
             player: Arc::new(MobilePlayerFactory),
+            notifications: notification_service::platform(),
             // Mobile does not import (ADR 0006).
             importer: None,
             ..TapeAppServices::default()

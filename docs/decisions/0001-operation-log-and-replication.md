@@ -534,7 +534,10 @@ again (see `AddDevice`).
   removed key, member by member, as each learns it. A member that has not
   received it yet still syncs with the removed device. The removed device
   keeps its copy of the library; it can no longer sync it with those that
-  know.
+  know. This is for a device removed by others. A device that leaves by
+  itself, after a last sync bounded at 5 seconds, deletes its copy of the
+  library and the files no other library of the device uses
+  ([0003](0003-device-storage.md)).
 - Removal does not filter operations: every operation of the removed
   device id is applied like any other wherever it arrives, also when a
   member that still synced with the device relays it later. Paired again,
@@ -619,8 +622,10 @@ Written only when the app deletes the file itself, before deleting it: a crash i
 between leaves the file `present` and unreported, and the next opening reports it
 again. Never when a file is found `missing`, since looking at a file must not write
 to the log, and never by `DeleteTrack`: another track or another library can use
-the blob. Nothing deletes a file yet; the operation exists so that the command that
-will does not need a new protocol version.
+the blob. The one writer is the user's command to delete a track's file from the
+device (`DeleteTrackFile`; [0005](0005-downloads.md), Consequences), which writes it
+after its checks and before deleting. If the deletion then fails, the file is
+reported again.
 
 - Deletes the row `(blob, author)` from `remote_storage`.
 - If the author is this copy's own device, sets `availability` to `remote` on every
@@ -696,11 +701,16 @@ A round runs when the library opens, then again when one of these comes first:
 - 30 seconds have passed since the previous round ended;
 - a local change: the round starts 500 ms later, so that a burst of edits goes
   in one round;
-- discovery finds a member at a new address.
+- discovery finds a member at a new address;
+- a download failed with a member (no answer, a transfer cut short; not "does
+  not have the file"): it may be gone, and the UI should say so now, not
+  within 30 seconds. A burst of failures gives one extra round. A failed sync
+  never starts a round, or a gone member would make rounds loop.
 
-A change made or a member found during a round waits for that round to end, and
-a sync that takes more than 120 seconds is dropped. This is the app's policy
-(`crates/app/src/sync.rs`), not the protocol's. It means that:
+A change made, a member found or a download failure during a round waits for
+that round to end, and a sync that takes more than 120 seconds is dropped. This
+is the app's policy (`crates/app/src/sync.rs`), not the protocol's. It means
+that:
 
 - **Two devices that reach each other both sync**, independently, sometimes at
   the same moment, which is safe. One sync is enough to level them, so the other
@@ -1157,7 +1167,7 @@ are refused all the same, since trust is checked on each one.
 - `crates/app/src/sync.rs` and `replication.rs`: the adapter `CatalogLog`
   (section 6), who to sync with and when (section 5).
 - `crates/app/src/file_reports.rs`: the one place that writes `AcquiredFile`.
-  Nothing writes `ReleasedFile` yet (section 4).
+  `ReleasedFile` is written by `file_cleanup::delete_track_file` (section 4).
 
 Known differences between this record and the code:
 

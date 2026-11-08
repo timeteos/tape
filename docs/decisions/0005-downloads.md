@@ -28,7 +28,8 @@ trait and does not know which.
 Decided with the user:
 
 - **On demand only**, in batches: a track, an album, a tag, or the whole
-  library. Nothing downloads by itself.
+  library. Nothing downloads by itself, with one exception: joining a
+  library fetches its covers, once (section 4, "Covers at join").
 - **No streaming playback**: a track plays from a file on disk or not at
   all. On a local network a whole file arrives in a second or two.
 - **No resuming.** A download that fails is deleted and done again from
@@ -271,7 +272,11 @@ In `tape-transfer`, the same on every platform, around the `Downloader`:
 5. **Failed** (unreachable, ticket expired or refused, wrong file), or
    files the member did not have: the next member is asked, once each;
    when none is left, the file is failed and its row removed. Nothing is
-   retried on its own after that: the user asks again.
+   retried on its own after that: the user asks again. Each time a member
+   does not answer or a transfer from it fails (not when it merely lacks
+   the file), the app is told (`Sources::member_failed`) and starts a sync
+   at once, so that the UI learns the member is gone
+   ([0001](0001-operation-log-and-replication.md), "Who starts a sync").
 6. **At start**, and whenever the downloader's events were missed: every
    `downloading` row the downloader no longer runs (`active()`) is settled
    by its file: there and matching its size and hash, it becomes
@@ -281,6 +286,20 @@ In `tape-transfer`, the same on every platform, around the `Downloader`:
    quicker: the file itself is the truth, so a crash between an event and
    its row, or a job ending between `active()` and the check, loses
    nothing.
+
+**Covers at join.** A device that joins a library has an empty album grid
+until its covers arrive, so it fetches them by itself, covers only, never
+audio. Joining sets a flag in the device database (`covers_wanted:<library
+id>`, `config_store_meta`). The sync loop reads it when the library opens;
+after the first round in which a sync succeeded (`sync_with` pulls the
+member's whole log before it returns, so the catalog lists the covers), it
+requests every cover of the catalog in one batch and clears the flag. A
+round without a success keeps it for a later one. The flag is persisted, so
+quitting before the first sync does not lose the request: the next open
+reads it again. Creating a library sets no flag, and a later open of a
+joined library asks for nothing. This is not a user command: no "Nothing to
+download" message and no error shown; failures are those of any download
+(item 5). Leaving a library clears the flag.
 
 Writing directly to the final path needs no rename: the row's status, not
 the file's name, says whether it can be read. The extension a peer sends
@@ -395,10 +414,20 @@ challenge.
 - A download is in progress if and only if its row says `downloading`; a
   file is played or sent only if its row says `present`, which it says
   only once checked.
-- The app deletes a file of its folders in two cases only: a download
-  that did not end `present`, and a file no library of the device uses
+- The app deletes a file of its folders in three cases only: a download
+  that did not end `present`, a file no library of the device uses
   any more (asked of every library just before; if one cannot be read,
-  nothing is deleted). It never touches the user's own files.
+  nothing is deleted), and the user's explicit deletion of a track's file
+  (`DeleteTrackFile`). It never touches the user's own files. The second
+  case runs when the device leaves a library, after the downloads were
+  cancelled, and skips the `downloading` rows
+  ([0003](0003-device-storage.md)). The third refuses, with nothing
+  changed, unless the row is `present`, the track is not playing, the path
+  is in the app's folders and no other library recorded on the device uses
+  the file (if one cannot be read, it refuses). It then writes
+  `ReleasedFile` ([0001](0001-operation-log-and-replication.md)), deletes
+  the file and removes the row (the file is not downloaded, which is not
+  a `missing` file), and makes the player forget the track. Covers stay.
 - One server, one port; connections without a client certificate reach
   only `/t/`.
 - Tests: the common part against a fake downloader (jobs that finish,

@@ -400,6 +400,10 @@ impl<N: Network> Engine<N> {
         let ticket = match result {
             Ok(ticket) => ticket,
             Err(error) => {
+                // Not for a batch cancelled meanwhile: nothing was waiting.
+                if !asked.is_empty() {
+                    self.sources.member_failed(&peer);
+                }
                 for blob in asked {
                     self.try_elsewhere(blob, Some(&peer), error.clone());
                 }
@@ -508,6 +512,9 @@ impl<N: Network> Engine<N> {
             }
             Event::Failed { reason, .. } => {
                 self.store.abandon(blob).await;
+                if let Some(peer) = &peer {
+                    self.sources.member_failed(peer);
+                }
                 self.try_elsewhere(blob, peer.as_ref(), reason);
             }
         }
