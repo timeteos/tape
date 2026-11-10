@@ -225,3 +225,10 @@ These tests use the actual engine, generated UniFFI bindings and Rust static
 library, with generated WAVs and corrupt audio. They cover natural transitions,
 final end, matching and stale refills, prepared-item retention, failure timing,
 stale notifications, Previous after seeking, interruption replacement and release.
+
+For a physical iPhone, generate the test project with
+`TAPE_TEST_RUST_TARGET=aarch64-apple-ios`, use its device identifier as the
+Xcode destination, and pass `CODE_SIGNING_ALLOWED=YES`, your
+`DEVELOPMENT_TEAM` and `-allowProvisioningUpdates`. The separate test app
+uses generated WAVs and never opens the Tape library. The harness links the
+Rust archive by its full path so Xcode cannot select a neighboring dylib.

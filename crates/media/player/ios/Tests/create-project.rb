@@ -4,6 +4,7 @@ require 'xcodeproj'
 require 'fileutils'
 root = File.expand_path('../../../../..', __dir__)
 out = ARGV.fetch(0)
+rust_target = ENV.fetch('TAPE_TEST_RUST_TARGET', 'aarch64-apple-ios-sim')
 FileUtils.mkdir_p(out)
 project = Xcodeproj::Project.new(File.join(out, 'TapePlayerTests.xcodeproj'))
 app = project.new_target(:application, 'Host', :ios, '16.4')
@@ -29,7 +30,6 @@ generated = File.join(root, 'apps/mobile/native/ios/build/generated')
 [File.join(root, 'crates/media/player/ios/TapePlayerHost.swift'), File.join(generated, 'tape_player.swift'), File.join(__dir__, 'TapePlayerTests.swift')].each do |file|
   tests.source_build_phase.add_file_reference(project.main_group.new_file(file))
 end
-tests.frameworks_build_phase.add_file_reference(project.main_group.new_file(File.join(root, 'target/aarch64-apple-ios-sim/release/libtape_mobile.a')))
 %w[AVFoundation MediaPlayer UIKit Security SystemConfiguration].each { |framework| tests.add_system_framework(framework) }
 [app, tests].each do |target|
   target.build_configurations.each do |config|
@@ -37,7 +37,7 @@ tests.frameworks_build_phase.add_file_reference(project.main_group.new_file(File
   end
 end
 tests.build_configurations.each do |config|
-  config.build_settings.merge!('LIBRARY_SEARCH_PATHS' => [File.join(root, 'target/aarch64-apple-ios-sim/release')], 'TEST_HOST' => '$(BUILT_PRODUCTS_DIR)/Host.app/Host', 'BUNDLE_LOADER' => '$(TEST_HOST)', 'OTHER_SWIFT_FLAGS' => ['$(inherited)', '-Xcc', "-fmodule-map-file=#{generated}/tape_playerFFI.modulemap"], 'OTHER_LDFLAGS' => ['$(inherited)', '-lc++', '-lsqlite3'])
+  config.build_settings.merge!('LIBRARY_SEARCH_PATHS' => [File.join(root, "target/#{rust_target}/release")], 'TEST_HOST' => '$(BUILT_PRODUCTS_DIR)/Host.app/Host', 'BUNDLE_LOADER' => '$(TEST_HOST)', 'OTHER_SWIFT_FLAGS' => ['$(inherited)', '-Xcc', "-fmodule-map-file=#{generated}/tape_playerFFI.modulemap"], 'OTHER_LDFLAGS' => ['$(inherited)', File.join(root, "target/#{rust_target}/release/libtape_mobile.a"), '-lc++', '-lsqlite3'])
 end
 scheme = Xcodeproj::XCScheme.new
 scheme.add_build_target(app)
