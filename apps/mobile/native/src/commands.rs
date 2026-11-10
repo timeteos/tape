@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use tape_app::{
     AlbumSortAttribute, AppCommand, AppView, CatalogFilter, CatalogGroupSort, CatalogQuery,
     CatalogViewModel, CommandView, DEFAULT_TRACK_SORT, LibraryInfoViewModel, PlayerViewModel,
-    SetupCommand, StateView, StatusViewModel, TagsViewModel, TapeApp, TracklistViewModel,
+    SearchPaletteViewModel, SetupCommand, StateView, StatusViewModel, TagsViewModel, TapeApp,
+    TracklistViewModel,
 };
 use tape_core::TagId;
 use tokio::sync::watch;
@@ -93,6 +94,32 @@ impl MobileBridge {
     pub fn set_selected_tags(&self, tag_ids: Option<Vec<String>>) -> MobileBridgeResult<()> {
         let tag_ids = tag_ids.map(|ids| ids.into_iter().map(TagId::from).collect());
         self.dispatch_app(AppCommand::SetTagFilter { tag_ids })
+    }
+
+    /// Search the library: the answer comes back in the snapshot's `search`,
+    /// with the text it answers (the desktop palette's command).
+    pub fn search(&self, text: impl Into<String>) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::SearchPalette(text.into()))
+    }
+
+    /// Show an album's page in the catalog, as the desktop does from search.
+    /// The tag selection is kept for when the library listing comes back.
+    pub fn show_album(&self, album_id: impl Into<String>) -> MobileBridgeResult<()> {
+        let app = self.app_command_view()?;
+        self.dispatch_app(AppCommand::SetCatalogQuery(CatalogQuery {
+            group_and_sort_by: catalog_group(&app.views),
+            filter: CatalogFilter::Album(album_id.into().into()),
+            requested_range: 0..200,
+        }))
+    }
+
+    /// Show an artist's page in the catalog, as the desktop does from search.
+    pub fn show_artist(&self, artist_id: impl Into<String>) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::SetCatalogQuery(CatalogQuery {
+            group_and_sort_by: CatalogGroupSort::Artist,
+            filter: CatalogFilter::Artist(artist_id.into().into()),
+            requested_range: 0..200,
+        }))
     }
 
     pub fn refresh_library(&self) -> MobileBridgeResult<()> {
@@ -223,6 +250,7 @@ impl MobileBridge {
                             r = wait_changed(&mut receivers.status) => r,
                             r = wait_changed(&mut receivers.library_info) => r,
                             r = wait_changed(&mut receivers.tags) => r,
+                            r = wait_changed(&mut receivers.search) => r,
                         };
 
                         if !changed {
@@ -282,6 +310,7 @@ struct SnapshotReceivers {
     status: Option<watch::Receiver<StatusViewModel>>,
     library_info: Option<watch::Receiver<LibraryInfoViewModel>>,
     tags: Option<watch::Receiver<TagsViewModel>>,
+    search: Option<watch::Receiver<SearchPaletteViewModel>>,
 }
 
 impl SnapshotReceivers {
@@ -293,6 +322,7 @@ impl SnapshotReceivers {
             status: None,
             library_info: None,
             tags: None,
+            search: None,
         };
 
         match state {
@@ -307,6 +337,7 @@ impl SnapshotReceivers {
                 receivers.status = Some(app.views.status.updates);
                 receivers.library_info = Some(app.views.library_info.updates);
                 receivers.tags = Some(app.views.tags.updates);
+                receivers.search = Some(app.views.search_palette.updates);
             }
         }
 
@@ -396,5 +427,58 @@ mod tests {
         assert!(bridge.play_track("1:1").is_err());
         assert!(bridge.next_track().is_err());
         assert!(bridge.previous_track().is_err());
+        assert!(bridge.search("x").is_err());
+    }
+
+    fn wait_for_snapshot(
+        bridge: &MobileBridge,
+        what: &str,
+        done: impl Fn(&AppStateDto) -> bool,
+    ) -> AppStateDto {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let snapshot = bridge.snapshot().unwrap();
+            if done(&snapshot) {
+                return snapshot;
+            }
+            assert!(Instant::now() < deadline, "{what} never reached snapshot");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_search_answer_reaches_the_snapshot_and_wakes_the_observer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = tape_app::TapeAppConfig::new("bridge-test", dir.path().join("app.db"));
+        config.files_path = dir.path().join("files");
+        let bridge = crate::open_android_app_shell(config, dir.path().join("cache")).unwrap();
+        bridge.create_library("Test").unwrap();
+        wait_for_snapshot(&bridge, "the library", |snapshot| {
+            matches!(snapshot, AppStateDto::Home(_))
+        });
+
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&wakes);
+        bridge.start_observing(Arc::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }));
+        bridge.search("nothing here").unwrap();
+        let snapshot = wait_for_snapshot(
+            &bridge,
+            "the search answer",
+            |snapshot| matches!(snapshot, AppStateDto::Home(app) if app.search.query == "nothing here"),
+        );
+        let AppStateDto::Home(app) = snapshot else {
+            unreachable!()
+        };
+        assert!(app.search.artists.is_empty());
+        assert!(app.search.albums.is_empty());
+        assert!(app.search.tracks.is_empty());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while wakes.load(Ordering::Relaxed) == 0 {
+            assert!(Instant::now() < deadline, "the observer missed the answer");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        bridge.stop_observing();
     }
 }

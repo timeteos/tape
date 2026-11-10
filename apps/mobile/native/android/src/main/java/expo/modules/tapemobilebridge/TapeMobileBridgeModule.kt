@@ -43,6 +43,9 @@ class TapeMobileBridgeModule : Module() {
         AsyncFunction("setSelectedTags") { selectedTagIdsJson: String? ->
             bridge { ensureOpen(); nativeSetSelectedTags(selectedTagIdsJson) }
         }
+        AsyncFunction("search") { text: String -> bridge { ensureOpen(); nativeSearch(text) } }
+        AsyncFunction("showAlbum") { albumId: String -> bridge { ensureOpen(); nativeShowAlbum(albumId) } }
+        AsyncFunction("showArtist") { artistId: String -> bridge { ensureOpen(); nativeShowArtist(artistId) } }
         AsyncFunction("refreshLibrary") { bridge { ensureOpen(); nativeRefreshLibrary() } }
         AsyncFunction("selectTrack") { trackId: String -> bridge { ensureOpen(); nativeSelectTrack(trackId) } }
         AsyncFunction("playTrack") { trackId: String -> bridge { ensureOpen(); nativePlayTrack(trackId) } }
