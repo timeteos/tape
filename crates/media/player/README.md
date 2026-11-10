@@ -16,7 +16,7 @@ tracklist and a player per platform. Two parts, as for the downloads.
   snapshots. Start durations come from the window's Item, including restarts.
 - **`Player`**, a trait: plays the window, goes from one item to the next
   by itself, reports through `PlayerEvent`s on a channel given when it is
-  made. Desktop and Android are implemented; iOS is pending.
+  made. Desktop, Android and iOS are implemented.
 
 The app gives `Playback` the files through the `Tracks` trait. A track
 with no file on the device is forgotten from the tracklist and reported:
@@ -193,4 +193,35 @@ callers. A normal user Stop remains resumable. The writer's two-second timeout
 starts after in-flight commands complete; cancellation of a writer is logged
 as failure rather than treated as a successful drain.
 
-Android bindings use opt-in UniFFI 0.32 procedural macros; iOS bindings are not implemented.
+Mobile bindings use opt-in UniFFI 0.32 procedural macros.
+
+## iOS player
+
+`ios/TapePlayerHost.swift` implements the same host using AVQueuePlayer. All
+mutations post to main; position reads use a locked snapshot updated every
+100 ms. Audio-session activation/deactivation runs on a separate serial queue.
+Only local file URLs enter the player. The app declares background audio.
+
+The native queue holds the current occurrence and its future items, retaining
+the matching prepared prefix across refills. Explicit moves never reuse a
+partly played occurrence as a future item. Window acknowledgements precede
+item events. Failed files wait for Play before being reported and skipped;
+the last item stays selected at the end. Remote transport commands go back
+through Rust. Now Playing includes metadata, duration, position and artwork.
+Interruption handling preserves user intent, and unplugging headphones pauses.
+A media-services reset closes the broken native session. Queue persistence
+across process death and crossfade are not implemented.
+
+After generating iOS bindings with the mobile pod install, run the simulator
+tests from the repository root (Ruby needs CocoaPods' `xcodeproj` gem):
+
+```sh
+ruby crates/media/player/ios/Tests/create-project.rb /tmp/tape-player-ios-tests
+xcodebuild test -project /tmp/tape-player-ios-tests/TapePlayerTests.xcodeproj \
+  -scheme TapePlayerTests -destination 'platform=iOS Simulator,name=iPhone 17'
+```
+
+These tests use the actual engine, generated UniFFI bindings and Rust static
+library, with generated WAVs and corrupt audio. They cover natural transitions,
+final end, matching and stale refills, prepared-item retention, failure timing,
+stale notifications, Previous after seeking, interruption replacement and release.

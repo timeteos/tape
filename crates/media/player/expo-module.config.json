@@ -1,1 +1,1 @@
-{"platforms":["android"],"android":{"modules":[]}}
+{"platforms":["android","apple"],"android":{"modules":[]},"apple":{"modules":[]}}

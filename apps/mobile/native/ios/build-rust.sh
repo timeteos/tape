@@ -28,8 +28,10 @@ DOWNLOADER="$ROOT/crates/net/downloader/ios/build/generated"
 mkdir -p "$DOWNLOADER"
 cp "$OUT/generated/TapeDownloader.swift" "$OUT/generated/TapeDownloaderFFI.h" \
   "$OUT/generated/TapeDownloaderFFI.modulemap" "$DOWNLOADER/"
-# The app and downloader pods compile their own generated Swift. The player
-# bindings remain unused until its iOS host is implemented.
+PLAYER="$ROOT/crates/media/player/ios/build/generated"
+mkdir -p "$PLAYER"
+cp "$OUT/generated/tape_player.swift" "$OUT/generated/tape_playerFFI.h" \
+  "$OUT/generated/tape_playerFFI.modulemap" "$PLAYER/"
 if cmp -s "$CARGO_TARGET_DIR/aarch64-apple-ios/release/libtape_mobile.a" "$OUT/TapeRust.xcframework/ios-arm64/libtape_mobile.a" && \
    cmp -s "$CARGO_TARGET_DIR/aarch64-apple-ios-sim/release/libtape_mobile.a" "$OUT/TapeRust.xcframework/ios-arm64-simulator/libtape_mobile.a"; then
   exit 0

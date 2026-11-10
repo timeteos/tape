@@ -18,6 +18,9 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
   private var finishedBackgroundEvents = false
   private let journal: URL
   private var session: URLSession!
+  private var progress = DownloadProgress()
+  private var idleSince: Date?
+  private var progressDirty = false
   private var retry: DispatchSourceTimer?
 
   private override init() {
@@ -25,9 +28,14 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
       .appendingPathComponent("tape/downloader")
     journal = base.appendingPathComponent("jobs.json")
     super.init()
+    let progressURL = base.appendingPathComponent("progress.json")
+    if let data = try? Data(contentsOf: progressURL), let restored = try? JSONDecoder().decode(DownloadProgress.self, from: data) { progress = restored }
     if FileManager.default.fileExists(atPath: journal.path) {
       do { state = try DownloadJournal.restore(Data(contentsOf: journal)) }
       catch { NSLog("[tape-downloader] discarding unreadable/old journal: %@", String(describing: error)) }
+    }
+    for entry in state.entries.values where entry.phase == .running {
+      progress.register(entry.attempt, size: entry.size)
     }
     let config = URLSessionConfiguration.background(withIdentifier: Self.sessionID)
     config.sessionSendsLaunchEvents = true
@@ -52,6 +60,7 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
       guard let self else { return }
       self.execute(self.state.tick(now: ProcessInfo.processInfo.systemUptime))
       self.flush()
+      self.publishProgress()
     }
     retry = timer
     timer.resume()
@@ -74,6 +83,9 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
         knownTasks[entry.attempt] = task
         failures += execute(state.taskCreated(entry))
       case .resume(let attempt):
+        if let entry = state.entry(attempt), progress.jobs[attempt] == nil {
+          progress.register(attempt, size: entry.size); progressDirty = true; idleSince = nil
+        }
         if let task = knownTasks[attempt], task.state == .suspended { task.resume() }
       case .cancel(let attempt):
         knownTasks.removeValue(forKey: attempt)?.cancel()
@@ -100,20 +112,42 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
           failures += execute(state.persistenceFailed(submitted, reason: error.localizedDescription))
         }
       case .deliver(let entry):
+        if let job = progress.jobs[entry.attempt], job.success == nil {
+          if entry.reason == "cancelled" { progress.cancel(entry.attempt) }
+          else { progress.complete(entry.attempt, success: entry.success == true) }
+          progressDirty = true
+        }
         if state.needsDelivery(entry.attempt), let token, downloaderEvent(token: token, outcome: DownloadOutcome(
           id: entry.id, success: entry.success == true, reason: entry.reason)) {
           state.acknowledge(entry.attempt)
-          let content = UNMutableNotificationContent()
-          content.title = entry.success == true ? "Tape download complete" : "Tape download failed"
-          content.body = entry.success == true ? "Your music is available on this device." : entry.reason
-          UNUserNotificationCenter.current().add(UNNotificationRequest(
-            identifier: "tape.downloads", content: content, trigger: nil))
+
         }
       case .rejected(let entry, let reason):
         failures.append(DownloadOutcome(id: entry.id, success: false, reason: reason))
       }
     }
     return failures
+  }
+  private func publishProgress(completion: (() -> Void)? = nil) {
+    guard progress.total > 0 else {
+      if let completion { DispatchQueue.main.async { DownloadActivityController.shared.completeAfterUpdates(completion) } }
+      return
+    }
+    if progress.running == 0 && progress.finishedAt == nil {
+      if idleSince == nil { idleSince = Date() }
+      if Date().timeIntervalSince(idleSince!) >= 2 { progress.finishedAt = Date(); progressDirty = true }
+    } else if progress.running > 0 { idleSince = nil }
+    let notifyCompletion = progress.finishedAt != nil && progress.completionNotified != true
+    if notifyCompletion { progress.completionNotified = true; progressDirty = true }
+    if progressDirty {
+      do {
+        let url = journal.deletingLastPathComponent().appendingPathComponent("progress.json")
+        try JSONEncoder().encode(progress).write(to: url, options: .atomic)
+        progressDirty = false
+      } catch { NSLog("[tape-downloader] progress persistence: %@", error.localizedDescription) }
+    }
+    let snapshot = progress
+    DispatchQueue.main.async { DownloadActivityController.shared.update(snapshot, notifyCompletion: notifyCompletion, completion: completion) }
   }
   private func flush() { execute(state.retry()) }
   public func attach(token: Int64) throws {
@@ -144,6 +178,7 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
         }
         failures += execute(state.submit(id: job.id, destination: job.destination, size: job.size, url: job.url))
       }
+      publishProgress()
       return failures
     }
   }
@@ -174,6 +209,9 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
                          didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
                          totalBytesExpectedToWrite: Int64) {
     control.sync {
+      if let attempt = downloadTask.taskDescription {
+        progress.progress(attempt, bytes: totalBytesWritten); progressDirty = true
+      }
       execute(state.progress(downloadTask.taskDescription, bytes: totalBytesWritten))
       flush()
     }
@@ -192,17 +230,19 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
       backgroundCompletion = completion
       return false
     }
-    if finished { DispatchQueue.main.async(execute: completion) }
+    if finished { DispatchQueue.main.async { DownloadActivityController.shared.completeAfterUpdates(completion) } }
   }
   public func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-    let completion = control.sync {
+    control.sync {
       flush()
-      let result = backgroundCompletion
+      if progress.total > 0 && progress.running == 0 && progress.finishedAt == nil {
+        progress.finishedAt = Date(); progressDirty = true
+      }
+      let completion = backgroundCompletion
       backgroundCompletion = nil
-      finishedBackgroundEvents = result == nil
-      return result
+      finishedBackgroundEvents = completion == nil
+      publishProgress(completion: completion)
     }
-    if let completion { DispatchQueue.main.async(execute: completion) }
   }
 }
 

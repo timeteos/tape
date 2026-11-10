@@ -1,6 +1,7 @@
 import ExpoModulesCore
 import UIKit
 import TapeDownloaderNative
+import TapePlayerNative
 
 private final class BridgeException: Exception, @unchecked Sendable {
   init(_ reason: String) {
@@ -49,6 +50,7 @@ public class TapeMobileBridgeModule: Module {
     values.isExcludedFromBackup = true
     try files.setResourceValues(values)
     TapeDownloaderHost.install()
+    TapePlayerHost.install()
     try nativeOpen(machineId: "ios-\(id)", deviceName: name,
                    dbPath: base.appendingPathComponent("tape.db").path,
                    filesPath: files.path, cachePath: cache.path)

@@ -99,9 +99,19 @@ session only (ADR 0005); pinning is not implemented. Background sessions follow
 redirects automatically; the final scheme/host/effective port/path must match
 the requested URL or the job fails. Transfer's hash check guarantees content.
 
-URLSession owns temporary files and OS scheduling. Completion notifications are
-optional, with permission requested on first submit; continuous Live Activity
-progress is pending. A force-quit cancels background transfers according to iOS
+URLSession owns temporary files and OS scheduling. One Live Activity displays
+aggregate byte progress, track counts and failures for overlapping submissions.
+The Expo plugin `apps/mobile/plugins/with-download-activity.js` adds the WidgetKit
+extension and Live Activity support during prebuild. The activity ends once the
+batch settles; background-session completion waits for the final activity update.
+If Live Activities are unavailable, one optional completion notification covers
+the batch. There are no per-track notifications. Attempt identities and a durable
+aggregate prevent replayed completions from creating duplicate alerts. Cancelled
+jobs are counted separately from failures.
+
+[ActivityKit updates](https://developer.apple.com/documentation/activitykit/displaying-live-data-with-live-activities)
+run when iOS gives the app execution time; continuous background refresh while
+the process is suspended is not guaranteed. No APNs server is used. A force-quit cancels background transfers according to iOS
 policy. LAN permission support is implemented. Real-device testing must cover
 suspension, relaunch, LAN permissions, TLS challenges and cancellation, and resolve
 whether Rust mDNS needs Apple's multicast entitlement (not requested).

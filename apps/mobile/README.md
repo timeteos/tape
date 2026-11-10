@@ -79,7 +79,7 @@ The React Native UI calls this through `src/tape/client.ts`.
 
 iOS uses generated UniFFI Swift bindings and a Rust static XCFramework. The
 app bridge and background URLSession downloader work through native modules;
-the iOS player host remains pending, so playback reports an error.
+the iOS player uses AVQueuePlayer with background audio and lock-screen controls.
 
 #### iOS build (Apple Silicon Mac)
 
@@ -110,8 +110,8 @@ devices this additionally needs Apple's restricted
 or added; simulator discovery does not establish device entitlement readiness.
 See [Apple's local network privacy note](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy).
 Downloads live under Application Support with backup exclusion on the files
-directory. The downloader requests optional completion notifications; Live
-Activity progress is pending.
+directory. The downloader uses one Live Activity for aggregate progress, with one optional
+completion notification if Live Activities are unavailable.
 
 #### Android startup path
 

@@ -91,13 +91,13 @@ struct MobilePlayerFactory;
 
 impl PlayerFactory for MobilePlayerFactory {
     fn create(&self) -> Result<(Box<dyn Player>, mpsc::UnboundedReceiver<PlayerEvent>), AppError> {
-        #[cfg(all(target_os = "android", feature = "uniffi"))]
+        #[cfg(all(any(target_os = "android", target_os = "ios"), feature = "uniffi"))]
         {
             let (sender, receiver) = mpsc::unbounded_channel();
             let player = tape_player::mobile::NativePlayer::new(sender).map_err(AppError::new)?;
             Ok((Box::new(player), receiver))
         }
-        #[cfg(not(all(target_os = "android", feature = "uniffi")))]
+        #[cfg(not(all(any(target_os = "android", target_os = "ios"), feature = "uniffi")))]
         Err(AppError::new("No player on this platform yet"))
     }
 }

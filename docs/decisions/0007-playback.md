@@ -1,11 +1,9 @@
 # 0007. Playback
 
-- Status: Accepted; Android player implemented; iOS app bridge implemented,
-  iOS player host not implemented.
+- Status: Accepted; desktop, Android and iOS players implemented.
   Written: the tracklist (`tape-tracklist`), the common
-  part (`tape-player` with a simulated player), the desktop and Android
-  players, and the app's use of them. Not written: the iOS player
-  (playing there reports an error)
+  part (`tape-player` with a simulated player), the desktop, Android and iOS
+  players, and the app's use of them.
 - Date: 2026-11-04
 
 ## Context
@@ -321,7 +319,8 @@ The Android player is implemented in `crates/media/player/android/` and
 `src/mobile.rs`. Its Expo module is autolinked by the mobile app. The bridge
 installs the `PlayerHost` foreign trait before opening Rust; its `PlayerFactory`
 creates a `NativePlayer`. All scaffolding is in `libtape_mobile.so`.
-iOS still has no player and its factory reports an error.
+The iOS host lives in `crates/media/player/ios/`, uses AVQueuePlayer and
+MPRemoteCommandCenter, and is installed before opening the mobile Rust app.
 
 Rust posts typed windows and transport operations to the application looper
 without waiting. Occurrence ids, window sequence numbers and generations

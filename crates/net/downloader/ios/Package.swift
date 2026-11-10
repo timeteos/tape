@@ -7,8 +7,8 @@ let package = Package(
   targets: [
     .target(name: "DownloadJournal", path: ".", exclude: [
       "JournalTests", "TapeDownloaderHost.swift", "TapeDownloaderNative.podspec",
-      "build"
-    ], sources: ["DownloadJournal.swift"]),
+      "build", "DownloadActivityAttributes.swift", "DownloadActivityWidget.swift", "DownloadActivityController.swift"
+    ], sources: ["DownloadJournal.swift", "DownloadProgress.swift"]),
     .testTarget(name: "DownloadJournalTests", dependencies: ["DownloadJournal"], path: "JournalTests/Tests")
   ]
 )
