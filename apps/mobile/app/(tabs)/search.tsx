@@ -112,10 +112,22 @@ export default function SearchScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      setPage(null);
       setFocused(true);
-      return () => setFocused(false);
+      return () => {
+        inputRef.current?.blur();
+        setFocused(false);
+      };
     }, []),
   );
+
+  const searchVisible = focused && page == null && app != null;
+  useEffect(() => {
+    if (!searchVisible) return;
+    // Wait until the input is mounted, including when returning from a page.
+    const frame = requestAnimationFrame(() => inputRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [searchVisible]);
 
   useEffect(() => {
     const wanted = focused ? page : null;
