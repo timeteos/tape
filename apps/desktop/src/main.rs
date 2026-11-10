@@ -142,6 +142,7 @@ fn default_device_db_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("./data/device.db"))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn xdg_data_home() -> Option<PathBuf> {
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -155,22 +156,7 @@ fn data_home() -> Option<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn data_home() -> Option<PathBuf> {
-    let application_support = home()?.join("Library").join("Application Support");
-    // Earlier builds used the XDG location on macOS too. Keep using it while
-    // it holds a database and the macOS location does not, rather than
-    // moving a library under the user's feet.
-    let legacy = xdg_data_home();
-    if let Some(legacy) = legacy.filter(|legacy| {
-        legacy.join("tape").join("device.db").exists()
-            && !application_support.join("tape").join("device.db").exists()
-    }) {
-        eprintln!(
-            "[tape] using the database from a previous version in {}",
-            legacy.join("tape").display()
-        );
-        return Some(legacy);
-    }
-    Some(application_support)
+    Some(home()?.join("Library").join("Application Support"))
 }
 
 fn home() -> Option<PathBuf> {

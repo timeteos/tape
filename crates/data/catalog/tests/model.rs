@@ -9,11 +9,11 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::{availability, empty_catalog, snapshot};
-use libsql::Connection;
 use tape_catalog::Catalog;
 use tape_catalog_model::Library;
 use tape_catalog_model::random::Sim;
 use tape_core::ops::{self, DeviceId};
+use turso::Connection;
 
 const SEEDS: u64 = 40;
 

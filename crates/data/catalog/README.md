@@ -36,7 +36,27 @@ says which of them this device has.
 | `devices` | every membership ever added: device id, key, name; `removed` ones never come back (the device may be paired again under a new id); `local` marks this copy's own |
 | `discovery_secret` | the secret members recognize each other with |
 | `remote_storage` | per (blob, device), a device that reported having the audio file (`AcquiredFile`); rows of removed devices stay, readers ignore them |
-| `albums`, `artists` | views over `tracks`; `tracks.album_id` and `tracks.artist_id` are generated columns |
+| `albums`, `artists` | materialized views over `tracks`, kept by the database as tracks change; `tracks.album_id` and `tracks.artist_id` are plain columns, computed by SQL with the names they derive from. An album's cover is not in the view: it is looked up for the albums a read returns |
+| `tracks_search` | the full-text index (trigrams) over `tracks.search_title`, `search_artist`, `search_album`, `search_credit`: the names folded (no accents or case) and padded, see `src/search.rs` |
+
+## Engine
+
+The database is Turso (`turso`, pinned exactly: a pre-release). Writes go through one connection,
+under the lock that numbers the operations. Reads go through a small pool of connections, which see
+what is committed, never a write in progress. A connection serves one task at a time (two at once
+fail), which is why reads lease their connection for as long as they read their rows.
+
+`Catalog::search` runs three queries together, each asking the index alone (nothing may be added to
+its `WHERE`): tracks (all four columns), albums (album, credit) and artists (artist alone, so an
+artist who is only an album artist is not listed). Each section is read best first, one row per
+album or artist (its best track), up to 64, and stops below half of its best score. A track and an
+album show the cover of the row found; there is no other lookup. No listing is filtered by text.
+
+Every write keeps the index up to date, which costs a few milliseconds per track written. A rebuild
+drops it during the replay and builds it once.
+
+Album ids are `COALESCE(album_artist, artist) || char(0) || album`, artist ids `'artist:' || artist`,
+both computed by the SQL that writes a track and by the one UPDATE that edits a name.
 
 ## Tests
 

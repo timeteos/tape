@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use tape_app::{
     AlbumRowViewModel, AlbumSortAttribute, AlbumViewModel, ArtistRowViewModel, ArtistViewModel,
-    CatalogGroupSort, CatalogViewModel, LibraryInfoViewModel, SearchBarViewModel, SortOrder,
-    StatusViewModel, TrackAvailability, TrackRowViewModel, TrackSortAttribute, TracklistViewModel,
+    CatalogGroupSort, CatalogViewModel, LibraryInfoViewModel, SortOrder, StatusViewModel,
+    TrackAvailability, TrackRowViewModel, TrackSortAttribute, TracklistViewModel,
 };
 
 use crate::MobileBridgeResult;
@@ -77,7 +77,6 @@ pub struct TrackRowDto {
     pub disc_number: Option<u32>,
     pub track_number: Option<u32>,
     pub availability: TrackAvailabilityDto,
-    pub tags: Vec<String>,
     pub is_selected: bool,
     pub is_current: bool,
 }
@@ -168,12 +167,6 @@ pub struct ArtistDetailDto {
     pub artist_id: Option<String>,
     pub artist: Option<ArtistRowDto>,
     pub sections: ArtistSectionDto,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchBarDto {
-    pub query: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -349,7 +342,6 @@ impl From<TrackRowViewModel> for TrackRowDto {
             disc_number: None,
             track_number: None,
             availability: value.availability.into(),
-            tags: value.tag_ids.into_iter().map(|tag| tag.0).collect(),
             is_selected: false,
             is_current: false,
         }
@@ -390,7 +382,7 @@ impl From<TrackSortAttribute> for TrackSortAttributeDto {
             TrackSortAttribute::Artist(_) => Self::Artist,
             TrackSortAttribute::Duration(_) => Self::Duration,
             TrackSortAttribute::Album(_)
-            | TrackSortAttribute::AlbumReleaseDate(_)
+            | TrackSortAttribute::Year(_)
             | TrackSortAttribute::TrackNumber(_) => Self::Album,
         }
     }
@@ -559,12 +551,6 @@ impl TryFrom<ArtistViewModel> for ArtistDetailDto {
     }
 }
 
-impl From<SearchBarViewModel> for SearchBarDto {
-    fn from(value: SearchBarViewModel) -> Self {
-        Self { query: value.query }
-    }
-}
-
 impl From<StatusViewModel> for StatusDto {
     fn from(value: StatusViewModel) -> Self {
         Self {
@@ -671,7 +657,7 @@ fn sort_is_up(sort: TrackSortAttribute) -> bool {
         TrackSortAttribute::Title(order)
         | TrackSortAttribute::Artist(order)
         | TrackSortAttribute::Album(order)
-        | TrackSortAttribute::AlbumReleaseDate(order)
+        | TrackSortAttribute::Year(order)
         | TrackSortAttribute::TrackNumber(order)
         | TrackSortAttribute::Duration(order) => order == SortOrder::Up,
     }

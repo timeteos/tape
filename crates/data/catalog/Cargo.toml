@@ -5,9 +5,10 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-libsql.workspace = true
+turso.workspace = true
 tape-core.workspace = true
 tokio.workspace = true
+unicode-normalization.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

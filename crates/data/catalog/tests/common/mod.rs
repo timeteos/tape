@@ -66,8 +66,10 @@ pub async fn snapshot(catalog: &Catalog) -> Snapshot {
             (Some(blob), Some(size)) => Some((ops::BlobId::try_from(blob).unwrap(), size)),
             _ => None,
         };
-        let tags: BTreeSet<ops::TagId> = track
-            .tags
+        let tags: BTreeSet<ops::TagId> = catalog
+            .track_tags(&track.id)
+            .await
+            .unwrap()
             .iter()
             .map(|tag| ops::TagId::try_from(tag).unwrap())
             .collect();

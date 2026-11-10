@@ -18,6 +18,7 @@ yet says so in its status.
 | [0006](0006-importing-files.md) | Importing files: normalized copies, an optional service | Accepted, implemented on desktop |
 | [0007](0007-playback.md) | Playback: a tracklist, and a player per platform given a window of it | Accepted; implemented on desktop and Android |
 | [0008](0008-native-bindings.md) | Native bindings: UniFFI between Rust and Kotlin or Swift | Implemented for Android and iOS; iOS player host pending |
+| [0009](0009-database-engine-and-search.md) | Database engine and search: Turso, materialized views, trigram full-text search | Implemented, search palette included (desktop) |
 ## Template
 
 ```markdown

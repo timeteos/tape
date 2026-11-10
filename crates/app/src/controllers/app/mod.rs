@@ -26,7 +26,7 @@ pub(crate) async fn handle(
         AppCommand::RequestNotificationPermission => {
             crate::notifications::request_permission(&state)
         }
-        AppCommand::SetSearchQuery(query) => search::set_query(&state, query).await,
+        AppCommand::SearchPalette(text) => search::palette(&state, text).await,
         AppCommand::SetLocalOnly(local_only) => search::set_local_only(&state, local_only).await,
         AppCommand::SetCatalogQuery(query) => catalog::set_query(&state, query).await,
         AppCommand::RefreshLibrary => catalog::refresh(&state).await,
@@ -54,6 +54,7 @@ pub(crate) async fn handle(
         AppCommand::ClearQueue => tracklist::clear_queue(&state).await,
         AppCommand::RestartCurrentTrack => tracklist::restart_current(&state).await,
 
+        AppCommand::LoadTrackTags(track_id) => tags::load_track_tags(&state, track_id).await,
         AppCommand::ToggleTrackTag { track_id, tag_id } => {
             tags::toggle_track_tag(&state, track_id, tag_id).await
         }

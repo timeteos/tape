@@ -3,9 +3,7 @@ use tape_app::{AppView, StateView};
 
 use crate::{
     MobileBridgeResult,
-    dto::{
-        LibraryInfoDto, LibraryViewDto, PlayerDto, SearchBarDto, StatusDto, TagsDto, TracklistDto,
-    },
+    dto::{LibraryInfoDto, LibraryViewDto, PlayerDto, StatusDto, TagsDto, TracklistDto},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,7 +38,6 @@ pub struct AppDto {
     pub player: Option<PlayerDto>,
     pub library: LibraryViewDto,
     pub tracklist: TracklistDto,
-    pub search: SearchBarDto,
     pub tags: TagsDto,
     pub library_info: LibraryInfoDto,
     pub status: StatusDto,
@@ -89,7 +86,6 @@ impl TryFrom<AppView> for AppDto {
             player: value.player.view.map(PlayerDto::from),
             library: value.catalog.view.try_into()?,
             tracklist: value.tracklist.view.try_into()?,
-            search: value.search.view.into(),
             tags: value.tags.view.into(),
             library_info: value.library_info.view.try_into()?,
             status: value.status.view.into(),

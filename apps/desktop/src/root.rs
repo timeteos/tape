@@ -5,17 +5,20 @@ use std::time::Instant;
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, Context, CursorStyle, FocusHandle, Focusable, HitboxBehavior, KeyDownEvent,
-    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Render, ResizeEdge, ScrollStrategy,
-    SharedString, Task, Tiling, UniformListScrollHandle, Window, canvas, div, point, px, relative,
-    transparent_black,
+    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Render, ResizeEdge, ScrollHandle,
+    ScrollStrategy, SharedString, Task, Tiling, UniformListScrollHandle, Window, canvas, div,
+    point, px, relative, transparent_black,
 };
 use tape_app::{
     AppCommand, AppView, CatalogFilter, CatalogGroupSort, CatalogQuery, CatalogViewModel,
     CommandSender, DEFAULT_ALBUM_SORT, FALLBACK_TRACK_SORT, LibraryInfoViewModel, PlayerViewModel,
-    SearchBarViewModel, Session, SetupCommand, SetupView, StateView, StatusViewModel,
-    TagsViewModel, TapeApp, TapeMode, TrackSortAttribute, TrackSortSpec, TracklistViewModel,
+    SearchPaletteViewModel, Session, SetupCommand, SetupView, StateView, StatusViewModel,
+    TagsViewModel, TapeApp, TapeMode, TrackSortAttribute, TrackSortSpec, TrackTagsViewModel,
+    TracklistViewModel,
 };
 use tape_core::{TagId, TrackId};
+
+use crate::search_list::{self, Row, Section};
 use tokio::sync::watch;
 
 use crate::components::scrollbar::{ScrollbarDrag, new_scrollbar_drag};
@@ -78,13 +81,23 @@ pub(crate) struct TapeRoot {
     pub(crate) player_view: Option<PlayerViewModel>,
     pub(crate) catalog_view: CatalogViewModel,
     pub(crate) tracklist_view: TracklistViewModel,
-    pub(crate) search_view: SearchBarViewModel,
     pub(crate) tags_view: TagsViewModel,
+    /// The tags of the track a tag menu shows: valid for it only when the
+    /// `track_id` is the menu's.
+    pub(crate) track_tags: TrackTagsViewModel,
     pub(crate) status_view: StatusViewModel,
     pub(crate) library_info_view: LibraryInfoViewModel,
-    pub(crate) search_query: String,
+    /// What is typed in the search palette.
     pub(crate) search_draft: String,
     pub(crate) is_search_modal_open: bool,
+    /// The latest answer of the app; it counts only while its `query` is
+    /// the draft.
+    pub(crate) search_results: SearchPaletteViewModel,
+    /// Per section (artists, albums, tracks): all its items are listed.
+    pub(crate) search_expanded: [bool; 3],
+    /// The selected row of `search_rows()`.
+    pub(crate) search_selected: Option<usize>,
+    pub(crate) search_scroll: ScrollHandle,
     pub(crate) is_settings_modal_open: bool,
     pub(crate) is_library_info_modal_open: bool,
     /// When "Leave library" was first clicked: a second click counts only
@@ -148,7 +161,6 @@ pub(crate) struct NewTagContext {
 pub(crate) struct TrackTagMenuContext {
     pub(crate) track_id: TrackId,
     pub(crate) track_title: String,
-    pub(crate) tag_ids: Vec<TagId>,
     pub(crate) position: gpui::Point<Pixels>,
 }
 
@@ -157,7 +169,6 @@ pub(crate) struct TrackTagMenuContext {
 pub(crate) struct TrackContextMenuContext {
     pub(crate) track_id: TrackId,
     pub(crate) track_title: String,
-    pub(crate) tag_ids: Vec<TagId>,
     /// Whether the track's file is on this device: play and queue are
     /// offered only then.
     pub(crate) playable: bool,
@@ -192,7 +203,6 @@ fn initial_views(
     Option<PlayerViewModel>,
     CatalogViewModel,
     TracklistViewModel,
-    SearchBarViewModel,
     TagsViewModel,
     StatusViewModel,
     LibraryInfoViewModel,
@@ -203,7 +213,6 @@ fn initial_views(
             None,
             CatalogViewModel::default(),
             TracklistViewModel::default(),
-            SearchBarViewModel::default(),
             TagsViewModel::default(),
             StatusViewModel {
                 last_error: Some(message.clone()),
@@ -216,7 +225,6 @@ fn initial_views(
             None,
             CatalogViewModel::default(),
             TracklistViewModel::default(),
-            SearchBarViewModel::default(),
             TagsViewModel::default(),
             StatusViewModel {
                 last_error: Some(error.clone()),
@@ -229,7 +237,6 @@ fn initial_views(
             None,
             CatalogViewModel::default(),
             TracklistViewModel::default(),
-            SearchBarViewModel::default(),
             TagsViewModel::default(),
             setup.views.status.view.clone(),
             LibraryInfoViewModel::default(),
@@ -239,7 +246,6 @@ fn initial_views(
             app.views.player.view.clone(),
             app.views.catalog.view.clone(),
             app.views.tracklist.view.clone(),
-            app.views.search.view.clone(),
             app.views.tags.view.clone(),
             app.views.status.view.clone(),
             app.views.library_info.view.clone(),
@@ -271,7 +277,6 @@ impl TapeRoot {
             player_view,
             catalog_view,
             tracklist_view,
-            search_view,
             tags_view,
             status_view,
             library_info_view,
@@ -286,13 +291,16 @@ impl TapeRoot {
             player_view,
             catalog_view,
             tracklist_view,
-            search_query: search_view.query.clone(),
-            search_draft: search_view.query.clone(),
-            search_view,
             tags_view,
+            track_tags: TrackTagsViewModel::default(),
             status_view,
             library_info_view,
+            search_draft: String::new(),
             is_search_modal_open: false,
+            search_results: SearchPaletteViewModel::default(),
+            search_expanded: [false; 3],
+            search_selected: None,
+            search_scroll: ScrollHandle::new(),
             is_settings_modal_open: false,
             is_library_info_modal_open: false,
             leave_armed_at: None,
@@ -383,8 +391,9 @@ impl TapeRoot {
         let mut player_updates = app.player.updates;
         let mut catalog_updates = app.catalog.updates;
         let mut tracklist_updates = app.tracklist.updates;
-        let mut search_updates = app.search.updates;
+        let mut search_updates = app.search_palette.updates;
         let mut tags_updates = app.tags.updates;
+        let mut track_tags_updates = app.track_tags.updates;
         let mut status_updates = app.status.updates;
         let mut library_info_updates = app.library_info.updates;
 
@@ -450,13 +459,14 @@ impl TapeRoot {
 
                 let next_view = search_updates.borrow().clone();
                 let _ = this.update(cx, |this, cx| {
-                    this.search_query = next_view.query.clone();
-                    if !this.is_search_modal_open {
-                        this.search_draft = next_view.query.clone();
+                    // The answer to an older text is not shown.
+                    if this.is_search_modal_open && next_view.query == this.search_draft {
+                        this.search_results = next_view;
+                        this.search_expanded = [false; 3];
+                        this.search_selected = search_list::first_selectable(&this.search_rows());
+                        this.search_scroll.scroll_to_item(0);
+                        cx.notify();
                     }
-                    this.search_view = next_view;
-                    this.local_error = None;
-                    cx.notify();
                 });
             }
         }));
@@ -471,6 +481,20 @@ impl TapeRoot {
                 let _ = this.update(cx, |this, cx| {
                     this.tags_view = next_view;
                     this.local_error = None;
+                    cx.notify();
+                });
+            }
+        }));
+
+        self.session_tasks.push(cx.spawn(async move |this, cx| {
+            loop {
+                if track_tags_updates.changed().await.is_err() {
+                    break;
+                }
+
+                let next_view = track_tags_updates.borrow().clone();
+                let _ = this.update(cx, |this, cx| {
+                    this.track_tags = next_view;
                     cx.notify();
                 });
             }
@@ -519,7 +543,6 @@ impl TapeRoot {
             player_view,
             catalog_view,
             tracklist_view,
-            search_view,
             tags_view,
             status_view,
             library_info_view,
@@ -538,11 +561,7 @@ impl TapeRoot {
         self.player_view = player_view;
         self.catalog_view = catalog_view;
         self.tracklist_view = tracklist_view;
-        self.search_query = search_view.query.clone();
-        if !self.is_search_modal_open {
-            self.search_draft = search_view.query.clone();
-        }
-        self.search_view = search_view;
+        self.close_search_modal();
         self.tags_view = tags_view;
         self.status_view = status_view;
         self.library_info_view = library_info_view;
@@ -618,15 +637,121 @@ impl TapeRoot {
         }
     }
 
+    /// Opens the search palette, empty. The app's answer goes back to the
+    /// empty text too: it publishes only answers that differ from the last
+    /// one, so typing again the text of the last session would otherwise
+    /// get no answer.
     pub(crate) fn open_search_modal(&mut self) {
-        self.search_draft = self.search_query.clone();
+        self.reset_search();
+        self.dispatch(AppCommand::SearchPalette(String::new()));
         self.is_settings_modal_open = false;
         self.close_library_info_modal();
         self.is_search_modal_open = true;
     }
 
+    /// Closes the palette and forgets what it held.
     pub(crate) fn close_search_modal(&mut self) {
         self.is_search_modal_open = false;
+        self.reset_search();
+    }
+
+    fn reset_search(&mut self) {
+        self.search_draft.clear();
+        self.search_results = SearchPaletteViewModel::default();
+        self.search_expanded = [false; 3];
+        self.search_selected = None;
+    }
+
+    /// The rows the palette lists for the answer it holds.
+    pub(crate) fn search_rows(&self) -> Vec<Row> {
+        search_list::display_rows(
+            [
+                self.search_results.artists.len(),
+                self.search_results.albums.len(),
+                self.search_results.tracks.len(),
+            ],
+            self.search_expanded,
+        )
+    }
+
+    /// The draft changed: ask for what it finds. An empty draft shows
+    /// nothing at once.
+    fn search_draft_changed(&mut self) {
+        if self.search_draft.is_empty() {
+            self.search_results = SearchPaletteViewModel::default();
+            self.search_expanded = [false; 3];
+            self.search_selected = None;
+        }
+        self.dispatch(AppCommand::SearchPalette(self.search_draft.clone()));
+    }
+
+    pub(crate) fn move_search_selection(&mut self, forward: bool) {
+        let rows = self.search_rows();
+        self.search_selected = search_list::move_selection(&rows, self.search_selected, forward);
+        if let Some(row) = self.search_selected {
+            self.search_scroll.scroll_to_item(row);
+        }
+    }
+
+    /// Runs the row: opens an artist, an album or a track's album and
+    /// closes the palette; "show more" expands its section instead.
+    pub(crate) fn activate_search_row(&mut self, row: usize) {
+        let Some(&row) = self.search_rows().get(row) else {
+            return;
+        };
+        match row {
+            Row::Header(_) => {}
+            Row::ShowMore { section, .. } => {
+                self.search_expanded[section.slot()] = true;
+                // Rest on the first item that was hidden.
+                let rows = self.search_rows();
+                self.search_selected = rows.iter().position(|r| {
+                    matches!(r, Row::Item { section: s, index }
+                        if *s == section && *index == search_list::PREVIEW_ITEMS)
+                });
+            }
+            Row::Item { section, index } => {
+                match section {
+                    Section::Artists => {
+                        if let Some(artist) = self.search_results.artists.get(index) {
+                            let id = artist.id.clone();
+                            self.show_artist(id);
+                        }
+                    }
+                    Section::Albums => {
+                        if let Some(album) = self.search_results.albums.get(index) {
+                            let id = album.id.clone();
+                            self.show_album(id);
+                        }
+                    }
+                    Section::Tracks => {
+                        if let Some(track) = self.search_results.tracks.get(index) {
+                            match track.album_id.clone() {
+                                Some(album) => self.show_album(album),
+                                None => self.show_artist(track.artist_id.clone()),
+                            }
+                        }
+                    }
+                }
+                self.close_search_modal();
+            }
+        }
+    }
+
+    /// Middle click on a track row plays it next; the app refuses a track
+    /// that is not on this device. Other rows do nothing.
+    pub(crate) fn play_search_row_next(&mut self, row: usize) {
+        let Some(Row::Item {
+            section: Section::Tracks,
+            index,
+        }) = self.search_rows().get(row).copied()
+        else {
+            return;
+        };
+        if let Some(track) = self.search_results.tracks.get(index) {
+            let id = track.id.clone();
+            self.dispatch(AppCommand::PlayNext(id));
+        }
     }
 
     pub(crate) fn open_new_tag_modal(&mut self, track_id: Option<TrackId>) {
@@ -669,13 +794,12 @@ impl TapeRoot {
         &mut self,
         track_id: TrackId,
         track_title: String,
-        tag_ids: Vec<TagId>,
         position: gpui::Point<Pixels>,
     ) {
+        self.dispatch(AppCommand::LoadTrackTags(track_id.clone()));
         self.track_tag_menu = Some(TrackTagMenuContext {
             track_id,
             track_title,
-            tag_ids,
             position,
         });
     }
@@ -685,20 +809,10 @@ impl TapeRoot {
     }
 
     pub(crate) fn toggle_track_tag_from_menu(&mut self, tag_id: TagId) {
-        let track_id = {
-            let Some(menu) = self.track_tag_menu.as_mut() else {
-                return;
-            };
-
-            if let Some(index) = menu.tag_ids.iter().position(|id| *id == tag_id) {
-                menu.tag_ids.remove(index);
-            } else {
-                menu.tag_ids.push(tag_id.clone());
-            }
-
-            menu.track_id.clone()
+        // The checks follow the tags the app republishes.
+        let Some(track_id) = self.track_tag_menu.as_ref().map(|m| m.track_id.clone()) else {
+            return;
         };
-
         self.dispatch(AppCommand::ToggleTrackTag { track_id, tag_id });
     }
 
@@ -726,12 +840,6 @@ impl TapeRoot {
         };
         self.dispatch(command);
         self.close_new_tag_modal();
-    }
-
-    pub(crate) fn apply_search(&mut self) {
-        self.search_query = self.search_draft.trim().to_owned();
-        self.dispatch(AppCommand::SetSearchQuery(self.search_query.clone()));
-        self.close_search_modal();
     }
 
     pub(crate) fn update_sort(&mut self, attribute: TrackSortAttribute) {
@@ -1051,12 +1159,25 @@ impl TapeRoot {
                 cx.notify();
             }
             "enter" => {
-                self.apply_search();
+                // While the answer to the text typed last is on its way, the
+                // rows shown are those of an older text: Enter waits for it
+                // rather than open what the user did not search for.
+                let answered = self.search_results.query == self.search_draft;
+                if let Some(row) = self.search_selected.filter(|_| answered) {
+                    self.activate_search_row(row);
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "up" | "down" => {
+                self.move_search_selection(key == "down");
                 cx.stop_propagation();
                 cx.notify();
             }
             "backspace" => {
-                self.search_draft.pop();
+                if self.search_draft.pop().is_some() {
+                    self.search_draft_changed();
+                }
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -1071,6 +1192,7 @@ impl TapeRoot {
                     if let Some(text) = &event.keystroke.key_char {
                         if !text.chars().any(char::is_control) {
                             self.search_draft.push_str(text);
+                            self.search_draft_changed();
                             cx.stop_propagation();
                             cx.notify();
                         }
@@ -1459,7 +1581,7 @@ impl Render for TapeRoot {
                         )
                     }),
             )
-            .child(self.render_search_modal())
+            .child(self.render_search_modal(cx))
             .child(self.render_track_tag_menu_overlay(cx))
             .child(self.render_track_context_menu_overlay(cx))
             .child(self.render_library_setup_modal(cx))

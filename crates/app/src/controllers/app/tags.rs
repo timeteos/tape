@@ -5,7 +5,7 @@ use tape_core::{TagId, TrackId};
 use super::catalog;
 use crate::managers::Library;
 use crate::modes::app::AppState;
-use crate::{AppError, AppResult, TagViewModel, TagsViewModel};
+use crate::{AppError, AppResult, TagViewModel, TagsViewModel, TrackTagsViewModel};
 
 pub(crate) async fn toggle_track_tag(
     state: &AppState,
@@ -24,15 +24,14 @@ pub(crate) async fn toggle_track_tag(
             return Err(AppError::new(format!("tag {} does not exist", tag_id.0)));
         }
 
-        let track = state
+        let track_tags = state
             .library
             .catalog
-            .track(&track_id)
+            .track_tags(&track_id)
             .await
-            .map_err(catalog_error)?
-            .ok_or_else(|| AppError::new(format!("track {} does not exist", track_id.0)))?;
+            .map_err(catalog_error)?;
 
-        if track.tags.contains(&tag_id) {
+        if track_tags.contains(&tag_id) {
             state
                 .library
                 .catalog
@@ -176,7 +175,25 @@ async fn refresh_tags(state: &AppState) -> Result<(), AppError> {
 
 pub(crate) async fn refresh_tags_and_catalog(state: &AppState) -> Result<(), AppError> {
     refresh_tags(state).await?;
+    // A menu may be open on a track whose tags just changed.
+    if let Some(track_id) = state.current_track_tags().track_id {
+        load_track_tags(state, track_id).await?;
+    }
     catalog::reload(state).await
+}
+
+pub(crate) async fn load_track_tags(state: &AppState, track_id: TrackId) -> Result<(), AppError> {
+    let tag_ids = state
+        .library
+        .catalog
+        .track_tags(&track_id)
+        .await
+        .map_err(catalog_error)?;
+    state.publish_track_tags(TrackTagsViewModel {
+        track_id: Some(track_id),
+        tag_ids,
+    });
+    Ok(())
 }
 
 async fn ensure_tag_exists(state: &AppState, tag_id: &TagId) -> Result<(), AppError> {

@@ -18,7 +18,7 @@ use crate::{
     TrackSortAttribute, TrackSortSpec, TracksViewModel,
 };
 
-const TRACK_ARTWORK_EDGE_PX: u32 = 64;
+pub(super) const TRACK_ARTWORK_EDGE_PX: u32 = 64;
 const ALBUM_ARTWORK_EDGE_PX: u32 = 256;
 
 pub(crate) async fn set_query(state: &AppState, query: CatalogQuery) -> Result<(), AppError> {
@@ -39,7 +39,6 @@ pub(crate) async fn set_query(state: &AppState, query: CatalogQuery) -> Result<(
 fn same_listing(before: &CatalogState, after: &CatalogState) -> bool {
     before.scope == after.scope
         && before.selected_tags == after.selected_tags
-        && before.search == after.search
         && before.local_only == after.local_only
         && std::mem::discriminant(&before.group_and_sort_by)
             == std::mem::discriminant(&after.group_and_sort_by)
@@ -85,11 +84,10 @@ async fn catalog_view_with(
     known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
     let query = catalog_state.query();
-    let search = catalog_state.search.as_str();
     let local_only = catalog_state.local_only;
     eprintln!(
-        "[tape-app] loading catalog view group={:?} filter={:?} search={:?} local_only={} range={:?}",
-        query.group_and_sort_by, query.filter, search, local_only, query.requested_range
+        "[tape-app] loading catalog view group={:?} filter={:?} local_only={} range={:?}",
+        query.group_and_sort_by, query.filter, local_only, query.requested_range
     );
 
     let view = match &query.filter {
@@ -102,7 +100,6 @@ async fn catalog_view_with(
                 track_list_view(
                     library,
                     &query.filter,
-                    search,
                     local_only,
                     sort,
                     query.requested_range,
@@ -114,7 +111,6 @@ async fn catalog_view_with(
                 album_list_view(
                     library,
                     &query.filter,
-                    search,
                     local_only,
                     sort,
                     query.requested_range,
@@ -138,13 +134,12 @@ async fn catalog_view_with(
 async fn track_list_view(
     library: &Library,
     filter: &CatalogFilter,
-    search: &str,
     local_only: bool,
     sort: TrackSortSpec,
     requested_range: Range<usize>,
     known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
-    let track_filter = track_filter(filter, search, local_only);
+    let track_filter = track_filter(filter, local_only);
     let total_count = library
         .catalog
         .count_tracks(track_filter.clone())
@@ -184,13 +179,12 @@ async fn track_list_view(
 async fn album_list_view(
     library: &Library,
     filter: &CatalogFilter,
-    search: &str,
     local_only: bool,
     sort: [AlbumSortAttribute; 2],
     requested_range: Range<usize>,
     known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
-    let album_filter = track_filter(filter, search, local_only);
+    let album_filter = track_filter(filter, local_only);
     let total_count = library
         .catalog
         .count_album_groups(&album_filter)
@@ -434,13 +428,10 @@ async fn artist_view(
     }))
 }
 
-/// The tracks of a library listing: the tag selection, narrowed by the
-/// search and by what is on this device.
-fn track_filter(filter: &CatalogFilter, search: &str, local_only: bool) -> TrackFilter {
+/// The tracks of a library listing: the tag selection, narrowed by what is
+/// on this device.
+fn track_filter(filter: &CatalogFilter, local_only: bool) -> TrackFilter {
     let mut parts = vec![scope_track_filter(filter)];
-    if !search.is_empty() {
-        parts.push(TrackFilter::text(search));
-    }
     if local_only {
         parts.push(TrackFilter::local());
     }
@@ -476,9 +467,7 @@ fn track_sort_orders(sort: TrackSortSpec) -> Vec<TrackSortOrder> {
                 TrackSortOrder::new(TrackSort::Artist, is_up(order))
             }
             TrackSortAttribute::Album(order) => TrackSortOrder::new(TrackSort::Album, is_up(order)),
-            TrackSortAttribute::AlbumReleaseDate(order) => {
-                TrackSortOrder::new(TrackSort::AlbumReleaseDate, is_up(order))
-            }
+            TrackSortAttribute::Year(order) => TrackSortOrder::new(TrackSort::Year, is_up(order)),
             TrackSortAttribute::TrackNumber(order) => {
                 TrackSortOrder::new(TrackSort::TrackNumber, is_up(order))
             }
@@ -606,7 +595,6 @@ fn track_row_view(
         title: track.title,
         artist: track.artist_name,
         album: track.album_title,
-        tag_ids: track.tag_ids,
         artwork_path,
         duration_ms: track
             .duration_seconds
@@ -648,37 +636,20 @@ mod tests {
     use tape_core::TagId;
 
     #[test]
-    fn search_text_narrows_the_library_filter() {
+    fn local_only_combines_with_tags() {
         assert_eq!(
-            track_filter(&CatalogFilter::Tags(None), "", false),
+            track_filter(&CatalogFilter::Tags(None), false),
             TrackFilter::All
         );
         assert_eq!(
-            track_filter(&CatalogFilter::Tags(None), "miles", false),
-            TrackFilter::text("miles")
-        );
-        let tags = CatalogFilter::Tags(Some([TagId::from("tag:jazz")].into()));
-        assert_eq!(
-            track_filter(&tags, "miles", false),
-            TrackFilter::and(vec![
-                TrackFilter::has_all_tags(vec![TagId::from("tag:jazz")]),
-                TrackFilter::text("miles"),
-            ])
-        );
-    }
-
-    #[test]
-    fn local_only_combines_with_tags_and_search() {
-        assert_eq!(
-            track_filter(&CatalogFilter::Tags(None), "", true),
+            track_filter(&CatalogFilter::Tags(None), true),
             TrackFilter::local()
         );
         let tags = CatalogFilter::Tags(Some([TagId::from("tag:jazz")].into()));
         assert_eq!(
-            track_filter(&tags, "miles", true),
+            track_filter(&tags, true),
             TrackFilter::and(vec![
                 TrackFilter::has_all_tags(vec![TagId::from("tag:jazz")]),
-                TrackFilter::text("miles"),
                 TrackFilter::local(),
             ])
         );

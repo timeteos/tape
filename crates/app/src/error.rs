@@ -24,8 +24,8 @@ impl fmt::Display for AppError {
 
 impl Error for AppError {}
 
-impl From<libsql::Error> for AppError {
-    fn from(error: libsql::Error) -> Self {
+impl From<turso::Error> for AppError {
+    fn from(error: turso::Error) -> Self {
         Self::new(format!("database error: {error}"))
     }
 }

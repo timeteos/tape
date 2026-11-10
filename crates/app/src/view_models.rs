@@ -24,7 +24,7 @@ pub enum TrackSortAttribute {
     Title(SortOrder),
     Artist(SortOrder),
     Album(SortOrder),
-    AlbumReleaseDate(SortOrder),
+    Year(SortOrder),
     TrackNumber(SortOrder),
     Duration(SortOrder),
 }
@@ -37,7 +37,7 @@ impl Default for TrackSortAttribute {
 
 pub const DEFAULT_TRACK_SORT: TrackSortSpec = [
     TrackSortAttribute::Artist(SortOrder::Up),
-    TrackSortAttribute::AlbumReleaseDate(SortOrder::Up),
+    TrackSortAttribute::Year(SortOrder::Up),
     TrackSortAttribute::Album(SortOrder::Up),
     TrackSortAttribute::TrackNumber(SortOrder::Up),
 ];
@@ -45,7 +45,7 @@ pub const DEFAULT_TRACK_SORT: TrackSortSpec = [
 pub const FALLBACK_TRACK_SORT: TrackSortSpec = [
     TrackSortAttribute::Title(SortOrder::Down),
     TrackSortAttribute::Artist(SortOrder::Down),
-    TrackSortAttribute::AlbumReleaseDate(SortOrder::Down),
+    TrackSortAttribute::Year(SortOrder::Down),
     TrackSortAttribute::TrackNumber(SortOrder::Down),
 ];
 
@@ -126,7 +126,6 @@ pub struct TrackRowViewModel {
     pub title: String,
     pub artist: String,
     pub album: Option<String>,
-    pub tag_ids: Vec<TagId>,
     pub artwork_path: Option<PathBuf>,
     pub duration_ms: Option<u64>,
     pub availability: TrackAvailability,
@@ -222,9 +221,48 @@ pub struct TracklistViewModel {
     pub added_count: usize,
 }
 
+/// The tags of the track a menu shows, as asked by `LoadTrackTags`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SearchBarViewModel {
+pub struct TrackTagsViewModel {
+    pub track_id: Option<TrackId>,
+    pub tag_ids: Vec<TagId>,
+}
+
+/// What a search palette shows for the text typed: the answer to `query`,
+/// each section ranked best first. A frontend ignores an answer whose
+/// `query` is not what is typed now.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SearchPaletteViewModel {
     pub query: String,
+    pub artists: Vec<SearchArtistViewModel>,
+    pub albums: Vec<SearchAlbumViewModel>,
+    pub tracks: Vec<SearchTrackViewModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchArtistViewModel {
+    pub id: ArtistId,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchAlbumViewModel {
+    pub id: AlbumId,
+    pub title: String,
+    /// The album artist, or the artist when there is none.
+    pub artist: String,
+    pub artwork_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchTrackViewModel {
+    pub id: TrackId,
+    pub title: String,
+    pub artist: String,
+    pub artist_id: ArtistId,
+    pub album_id: Option<AlbumId>,
+    /// The track's cover, or its album's.
+    pub artwork_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

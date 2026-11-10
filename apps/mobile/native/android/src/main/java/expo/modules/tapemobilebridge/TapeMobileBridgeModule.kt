@@ -36,7 +36,6 @@ class TapeMobileBridgeModule : Module() {
         }
 
         AsyncFunction("getSnapshot") { bridge { ensureOpen(); nativeGetSnapshot() } }
-        AsyncFunction("setSearchQuery") { query: String -> bridge { ensureOpen(); nativeSetSearchQuery(query) } }
         AsyncFunction("setLibraryGroupBy") { groupBy: String -> bridge { ensureOpen(); nativeSetLibraryGroupBy(groupBy) } }
         AsyncFunction("setLibraryTrackVisibleRange") { start: Int, end: Int ->
             bridge { ensureOpen(); nativeSetLibraryTrackVisibleRange(start, end) }

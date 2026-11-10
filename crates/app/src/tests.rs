@@ -93,10 +93,10 @@ fn unanswered_notification_permission_does_not_block_app_commands_or_duplicate_p
     }
     assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "request");
     view.commands
-        .dispatch(crate::AppCommand::SetSearchQuery("still responsive".into()))
+        .dispatch(crate::AppCommand::SearchPalette("still responsive".into()))
         .unwrap();
-    let search = wait_for(view.views.search.updates, |search| {
-        search.query == "still responsive"
+    let search = wait_for(view.views.search_palette.updates, |palette| {
+        palette.query == "still responsive"
     });
     assert_eq!(search.query, "still responsive");
     assert!(
@@ -683,14 +683,27 @@ fn imported_tracks_can_be_tagged_and_survive_a_reopen() {
             track_id: Some(first.clone()),
         })
         .unwrap();
-    let catalog = wait_for(view.views.catalog.updates.clone(), |catalog| {
-        track_rows(catalog)
-            .iter()
-            .any(|row| row.id == first && !row.tag_ids.is_empty())
-    });
-    let tags = view.views.tags.updates.borrow().clone();
-    assert_eq!(tags.tags.len(), 1);
+    let tags = wait_for(view.views.tags.updates.clone(), |tags| tags.tags.len() == 1);
     assert_eq!(tags.tags[0].name, "favourite");
+    let catalog = view.views.catalog.updates.borrow().clone();
+
+    // A menu reads the tags of its track, and sees them change.
+    view.commands
+        .dispatch(crate::AppCommand::LoadTrackTags(first.clone()))
+        .unwrap();
+    let shown = wait_for(view.views.track_tags.updates.clone(), |shown| {
+        shown.track_id.as_ref() == Some(&first)
+    });
+    assert_eq!(shown.tag_ids, vec![tags.tags[0].id.clone()]);
+    view.commands
+        .dispatch(crate::AppCommand::ToggleTrackTag {
+            track_id: first.clone(),
+            tag_id: tags.tags[0].id.clone(),
+        })
+        .unwrap();
+    wait_for(view.views.track_tags.updates.clone(), |shown| {
+        shown.tag_ids.is_empty()
+    });
 
     // The same files again: nothing new.
     let again = import(&view, &album, |import| import.already_there == 4);
@@ -1576,13 +1589,13 @@ fn files_left_being_written_are_settled_at_start_without_network() {
         .build()
         .unwrap();
     let files = runtime.block_on(async {
-        let database = libsql::Builder::new_local(app_dir.join("tape.db"))
+        let database = turso::Builder::new_local(app_dir.join("tape.db").to_str().unwrap())
             .build()
             .await
             .unwrap();
         let connection = database.connect().unwrap();
         connection.busy_timeout(Duration::from_secs(5)).unwrap();
-        tape_storage::Storage::new(Arc::new(connection))
+        tape_storage::Storage::new(Arc::new(tokio::sync::Mutex::new(connection)))
             .await
             .unwrap()
     });
@@ -2573,7 +2586,7 @@ fn tracks_total(catalog: &crate::CatalogViewModel) -> Option<usize> {
 }
 
 #[test]
-fn the_local_filter_shows_the_tracks_on_this_device_and_follows_search() {
+fn the_local_filter_shows_the_tracks_on_this_device() {
     let (_dir, _app, view) = app_with_two_local_tracks();
     let catalog = view.views.catalog.updates.clone();
     dispatch(&view, crate::AppCommand::RefreshLibrary);
@@ -2584,19 +2597,47 @@ fn the_local_filter_shows_the_tracks_on_this_device_and_follows_search() {
     assert_eq!(titles_shown(&shown), ["Blue", "Red"]);
     assert!(view.views.tags.updates.borrow().local_only);
 
-    // Combined with a search.
-    dispatch(&view, crate::AppCommand::SetSearchQuery("green".to_owned()));
-    wait_for(catalog.clone(), |shown| tracks_total(shown) == Some(0));
-    dispatch(&view, crate::AppCommand::SetSearchQuery("blue".to_owned()));
-    let shown = wait_for(catalog.clone(), |shown| tracks_total(shown) == Some(1));
-    assert_eq!(titles_shown(&shown), ["Blue"]);
-
-    // Off, everything the search matches is back.
-    dispatch(&view, crate::AppCommand::SetSearchQuery(String::new()));
+    // Off, every track is back.
     dispatch(&view, crate::AppCommand::SetLocalOnly(false));
     let shown = wait_for(catalog, |shown| tracks_total(shown) == Some(4));
     assert_eq!(titles_shown(&shown), ["Blue", "Green", "Red", "Yellow"]);
     assert!(!view.views.tags.updates.borrow().local_only);
+}
+
+#[test]
+fn the_search_palette_publishes_artists_albums_and_tracks_for_its_query() {
+    let (_dir, _app, view) = app_with_two_local_tracks();
+    let palette = view.views.search_palette.updates.clone();
+
+    dispatch(&view, crate::AppCommand::SearchPalette("blu".to_owned()));
+    let found = wait_for(palette.clone(), |found| found.query == "blu");
+    assert!(found.artists.is_empty());
+    assert_eq!(found.albums.len(), 0);
+    assert_eq!(
+        found
+            .tracks
+            .iter()
+            .map(|t| t.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Blue"]
+    );
+    assert!(found.tracks[0].album_id.is_some());
+
+    dispatch(&view, crate::AppCommand::SearchPalette("disc".to_owned()));
+    let found = wait_for(palette.clone(), |found| found.query == "disc");
+    assert_eq!(found.albums.len(), 1);
+    assert_eq!(found.albums[0].title, "Disc");
+    assert_eq!(found.albums[0].artist, "Artist");
+
+    dispatch(&view, crate::AppCommand::SearchPalette("other".to_owned()));
+    let found = wait_for(palette.clone(), |found| found.query == "other");
+    assert_eq!(found.artists.len(), 1);
+    assert_eq!(found.artists[0].name, "Other");
+    assert_eq!(found.tracks.len(), 1);
+
+    dispatch(&view, crate::AppCommand::SearchPalette(String::new()));
+    let found = wait_for(palette, |found| found.query.is_empty());
+    assert!(found.artists.is_empty() && found.albums.is_empty() && found.tracks.is_empty());
 }
 
 #[test]

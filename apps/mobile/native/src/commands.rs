@@ -5,8 +5,7 @@ use std::sync::{Arc, Mutex};
 use tape_app::{
     AlbumSortAttribute, AppCommand, AppView, CatalogFilter, CatalogGroupSort, CatalogQuery,
     CatalogViewModel, CommandView, DEFAULT_TRACK_SORT, LibraryInfoViewModel, PlayerViewModel,
-    SearchBarViewModel, SetupCommand, StateView, StatusViewModel, TagsViewModel, TapeApp,
-    TracklistViewModel,
+    SetupCommand, StateView, StatusViewModel, TagsViewModel, TapeApp, TracklistViewModel,
 };
 use tape_core::TagId;
 use tokio::sync::watch;
@@ -64,10 +63,6 @@ impl MobileBridge {
 
     pub fn snapshot(&self) -> MobileBridgeResult<AppStateDto> {
         AppStateDto::try_from(self.shell.view_state())
-    }
-
-    pub fn set_search_query(&self, query: impl Into<String>) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::SetSearchQuery(query.into()))
     }
 
     pub fn set_library_group_by(&self, group_by: MobileLibraryGroupBy) -> MobileBridgeResult<()> {
@@ -225,7 +220,6 @@ impl MobileBridge {
                             r = wait_changed(&mut receivers.catalog) => r,
                             r = wait_changed(&mut receivers.player) => r,
                             r = wait_changed(&mut receivers.tracklist) => r,
-                            r = wait_changed(&mut receivers.search) => r,
                             r = wait_changed(&mut receivers.status) => r,
                             r = wait_changed(&mut receivers.library_info) => r,
                             r = wait_changed(&mut receivers.tags) => r,
@@ -285,7 +279,6 @@ struct SnapshotReceivers {
     catalog: Option<watch::Receiver<CatalogViewModel>>,
     player: Option<watch::Receiver<Option<PlayerViewModel>>>,
     tracklist: Option<watch::Receiver<TracklistViewModel>>,
-    search: Option<watch::Receiver<SearchBarViewModel>>,
     status: Option<watch::Receiver<StatusViewModel>>,
     library_info: Option<watch::Receiver<LibraryInfoViewModel>>,
     tags: Option<watch::Receiver<TagsViewModel>>,
@@ -297,7 +290,6 @@ impl SnapshotReceivers {
             catalog: None,
             player: None,
             tracklist: None,
-            search: None,
             status: None,
             library_info: None,
             tags: None,
@@ -312,7 +304,6 @@ impl SnapshotReceivers {
                 receivers.catalog = Some(app.views.catalog.updates);
                 receivers.player = Some(app.views.player.updates);
                 receivers.tracklist = Some(app.views.tracklist.updates);
-                receivers.search = Some(app.views.search.updates);
                 receivers.status = Some(app.views.status.updates);
                 receivers.library_info = Some(app.views.library_info.updates);
                 receivers.tags = Some(app.views.tags.updates);

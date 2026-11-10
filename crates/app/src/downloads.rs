@@ -396,7 +396,7 @@ pub(crate) async fn download(state: &AppState, scope: DownloadScope) -> AppResul
 
 async fn download_inner(state: &AppState, scope: DownloadScope) -> AppResult<()> {
     let filter = match scope {
-        DownloadScope::Track(track) => TrackFilter::Id(track),
+        DownloadScope::Track(track) => TrackFilter::id(track),
         DownloadScope::Album(album) => TrackFilter::Album(album),
         DownloadScope::Tag(tag) => TrackFilter::HasTag(tag),
         DownloadScope::Library => TrackFilter::All,

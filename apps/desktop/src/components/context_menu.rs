@@ -139,7 +139,6 @@ impl TapeRoot {
     ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
         let track_id = track.id.clone();
         let track_title = track.title.clone();
-        let tag_ids = track.tag_ids.clone();
         // Only a track whose file is on this device can be played or queued.
         let playable = matches!(track.availability, TrackAvailability::Local(_));
         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -147,7 +146,6 @@ impl TapeRoot {
             this.track_context_menu = Some(TrackContextMenuContext {
                 track_id: track_id.clone(),
                 track_title: track_title.clone(),
-                tag_ids: tag_ids.clone(),
                 playable,
                 position: event.position,
             });
@@ -196,7 +194,6 @@ impl TapeRoot {
                 this.open_track_tag_menu(
                     menu.track_id.clone(),
                     menu.track_title.clone(),
-                    menu.tag_ids.clone(),
                     menu.position,
                 );
                 cx.notify();

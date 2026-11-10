@@ -57,9 +57,11 @@ fn fields(
     duration_seconds: Option<u32>,
     picture: Option<Vec<u8>>,
 ) -> Fields {
+    // Names are printable: control characters (ID3v2.4 separates the values
+    // of a field with NUL) are dropped.
     let text = |value: Option<std::borrow::Cow<'_, str>>| {
         value
-            .map(|value| value.trim().to_owned())
+            .map(|value| value.trim().replace(char::is_control, ""))
             .filter(|value| !value.is_empty())
     };
     let album_artist =

@@ -7,13 +7,15 @@ mod files;
 mod log;
 mod projection;
 mod query_sql;
+mod readers;
 pub mod schema;
+mod search;
 mod types;
 mod util;
 
 pub use catalog::{Catalog, CatalogOperationEvent};
 pub use error::CatalogError;
 pub use types::{
-    CatalogConfig, CatalogTrackRow, Device, FileRole, LibraryInfo, NeededFile, Tag, TagUsage,
-    Track, TrackFile,
+    CatalogConfig, CatalogTrackRow, Device, FileRole, FoundAlbum, FoundArtist, FoundTrack,
+    LibraryInfo, NeededFile, SearchResults, Tag, TagUsage, Track, TrackFile,
 };

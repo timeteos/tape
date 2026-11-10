@@ -69,9 +69,6 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("getSnapshot") { () throws -> String in
       try self.bridge { try nativeGetSnapshot() }
     }
-    AsyncFunction("setSearchQuery") { (query: String) throws in
-      try self.bridge { try nativeSetSearchQuery(query: query) }
-    }
     AsyncFunction("setLibraryGroupBy") { (groupBy: String) throws in
       try self.bridge { try nativeSetLibraryGroupBy(groupBy: groupBy) }
     }

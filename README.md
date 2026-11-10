@@ -111,7 +111,7 @@ Il n'y a pas de communication HTTP locale entre ces composants. Ils vivent dans 
 Couche d'orchestration interne du binaire final. Elle assemble la UI, le player, le catalog node et le stockage.
 
 État actuel :
-- la crate ouvre maintenant le catalogue local `libsql` ;
+- la crate ouvre maintenant le catalogue local (Turso) ;
 - elle instancie le `catalog` et le `player` ;
 - elle expose maintenant des commandes UI non bloquantes et des subscriptions séparées par surface (`player`, `library`, `tracklist`, `search`, `tags`, `status`, `library_info`) ;
 - elle prépare des view models dédiés pour les pistes, albums, artistes, la barre player et l'information de bibliothèque ;
@@ -131,7 +131,7 @@ Cette couche :
 - maintient le journal d'opérations ;
 - matérialise l'état courant du catalogue ;
 - expose recherche, filtrage et navigation ;
-- persiste l'identité de bibliothèque, l'appareil local, le cache local des blobs et les projections de lecture dans la base `libsql` (voir [ADR 0001](docs/decisions/0001-operation-log-and-replication.md)) ;
+- persiste l'identité de bibliothèque, l'appareil local, le cache local des blobs et les projections de lecture dans la base Turso (voir [ADR 0001](docs/decisions/0001-operation-log-and-replication.md)) ;
 - prépare les changements à répliquer.
 
 Le terme `catalog` remplace ici `library`, trop ambigu en Rust, et `node`, trop centré sur le réseau. Le `node` est une instance embarquée de ce moteur de catalogue plus sa couche de réplication.
@@ -218,8 +218,6 @@ Avec la feature `lan`, `tape-network` fournit aussi le vrai réseau : TLS 1.3 su
 - ajouter un champ `file_size` pour chaque morceaux, et ainsi pouvoir indiquer à l'utilisateur le total téléchargé
 - Rendre les noms de bibliothèque et d'appareil éditables.
 - Donner une progression réelle aux imports, transferts `.db`, téléchargements de pistes et téléchargements de pochettes.
-- Benchmarker les vues de données avec une bibliothèque volumineuse.
 - Ajouter les contrôles média système côté desktop.
-- Passer la recherche sur une vraie stratégie SQLite FTS.
 - Construire les binaires en CI et ajouter un script d'installation.
 - Évaluer le casting AirPlay/ChromeCast plus tard.
