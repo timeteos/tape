@@ -239,4 +239,5 @@ middle of a word (40% against 15%).
   albums and tracks sections, ranked, from the one full-text index, as the
   benchmark measured it (`turso-trigram-cut50-one-index`, the variant chosen
   here). The desktop palette lists 5 of each and expands a section on request;
-  mobile does not use it yet.
+  the mobile Search tab does the same through the bridge's `search` command
+  and the snapshot's `search` answer.

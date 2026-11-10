@@ -111,6 +111,25 @@ pub fn native_set_selected_tags(tag_ids_json: Option<String>) -> MobileBridgeRes
 }
 
 #[uniffi::export]
+pub fn native_search(text: String) -> MobileBridgeResult<()> {
+    run_catching("nativeSearch", || with_bridge(|bridge| bridge.search(text)))
+}
+
+#[uniffi::export]
+pub fn native_show_album(album_id: String) -> MobileBridgeResult<()> {
+    run_catching("nativeShowAlbum", || {
+        with_bridge(|bridge| bridge.show_album(album_id))
+    })
+}
+
+#[uniffi::export]
+pub fn native_show_artist(artist_id: String) -> MobileBridgeResult<()> {
+    run_catching("nativeShowArtist", || {
+        with_bridge(|bridge| bridge.show_artist(artist_id))
+    })
+}
+
+#[uniffi::export]
 pub fn native_refresh_library() -> MobileBridgeResult<()> {
     run_catching("nativeRefreshLibrary", || {
         with_bridge(|bridge| bridge.refresh_library())

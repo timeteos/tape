@@ -80,6 +80,15 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("setSelectedTags") { (json: String?) throws in
       try self.bridge { try nativeSetSelectedTags(tagIdsJson: json) }
     }
+    AsyncFunction("search") { (text: String) throws in
+      try self.bridge { try nativeSearch(text: text) }
+    }
+    AsyncFunction("showAlbum") { (albumId: String) throws in
+      try self.bridge { try nativeShowAlbum(albumId: albumId) }
+    }
+    AsyncFunction("showArtist") { (artistId: String) throws in
+      try self.bridge { try nativeShowArtist(artistId: artistId) }
+    }
     AsyncFunction("refreshLibrary") { () throws in
       try self.bridge { try nativeRefreshLibrary() }
     }

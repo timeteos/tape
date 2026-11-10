@@ -216,6 +216,15 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
    rows have no play/queue action. Playback never streams or downloads.
    The bottom bar shows the track, play/pause, Previous and Next.
 
+**Search** sends the typed text to the app's search palette command (the
+desktop's `Catalog::search`) and shows the snapshot's `search` answer only
+when its `query` is the text typed now. Artists, albums and tracks show 5
+results each, with "Show N more". An artist or album opens its page; a
+track opens its album (its artist without one). Pages use the shared
+catalog view, so leaving the page or the tab brings back the listing the
+Library tab showed. Pages play only downloaded tracks and offer download
+for the others.
+
 The setup and home DTOs include app status; library information includes
 batch download counts and the latest failure so errors are visible.
 

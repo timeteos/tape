@@ -28,6 +28,19 @@ export async function setSelectedTags(
   );
 }
 
+/** Search the library; the answer arrives in the snapshot's `search`. */
+export async function search(text: string): Promise<void> {
+  await TapeMobileBridgeModule.search(text);
+}
+
+export async function showAlbum(albumId: string): Promise<void> {
+  await TapeMobileBridgeModule.showAlbum(albumId);
+}
+
+export async function showArtist(artistId: string): Promise<void> {
+  await TapeMobileBridgeModule.showArtist(artistId);
+}
+
 export async function refreshLibrary(): Promise<void> {
   await TapeMobileBridgeModule.refreshLibrary();
 }

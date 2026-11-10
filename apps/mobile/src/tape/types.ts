@@ -202,11 +202,42 @@ export type NotificationSettingsDto = {
   nowPlaying: boolean;
 };
 
+export type SearchArtistDto = {
+  id: string;
+  name: string;
+};
+
+export type SearchAlbumDto = {
+  id: string;
+  title: string;
+  /** The album artist, or the artist when there is none. */
+  artist: string;
+  artworkPath: string | null;
+};
+
+export type SearchTrackDto = {
+  id: string;
+  title: string;
+  artist: string;
+  artistId: string;
+  albumId: string | null;
+  artworkPath: string | null;
+};
+
+/** The search palette's last answer; `query` is the text it answers. */
+export type SearchDto = {
+  query: string;
+  artists: SearchArtistDto[];
+  albums: SearchAlbumDto[];
+  tracks: SearchTrackDto[];
+};
+
 export type AppDto = {
   notificationSettings: NotificationSettingsDto;
   player: PlayerDto | null;
   library: LibraryViewDto;
   tracklist: TracklistDto;
+  search: SearchDto;
   tags: TagsDto;
   libraryInfo: LibraryInfoDto;
   status: StatusDto;
