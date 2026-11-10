@@ -10,18 +10,23 @@
 //!   audio file; `tracks.availability` is derived from it). Each editable
 //!   field has a version column (`*_v`): 16 bytes, timestamp then device id,
 //!   big-endian, so that SQLite's byte comparison orders versions.
-//! - Albums and artists are groupings of tracks: views, and generated
-//!   columns of `tracks` (`artist_id`, `album_id`). Nothing writes them.
+//! - Albums and artists are groupings of tracks: materialized views, which
+//!   the database maintains as tracks change. Nothing writes them.
+//!   `tracks.artist_id` and `tracks.album_id` are plain columns (a view
+//!   cannot be built on generated columns), written with the title, artist,
+//!   album and album artist they derive from.
+//! - Full-text search is an index over four folded copies of the names
+//!   (`tracks.search_*`, see [`crate::search`]).
 //! - Which files this device has is not here: the device storage keeps it
 //!   for all the libraries of the device (ADR 0003).
 
-use libsql::Connection;
+use turso::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 12;
+pub const CATALOG_SCHEMA_VERSION: i64 = 15;
 
-const SCHEMA_SQL: &str = r#"
+const KEPT_SQL: &str = r#"
 CREATE TABLE schema_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -44,7 +49,9 @@ CREATE TABLE operations (
     body BLOB NOT NULL,
     UNIQUE (device, sequence)
 );
+"#;
 
+const PROJECTION_SQL: &str = r#"
 CREATE TABLE observed (
     author INTEGER NOT NULL,
     device INTEGER NOT NULL,
@@ -84,11 +91,16 @@ CREATE TABLE tracks (
     -- How the artist and album artist sort (trimmed, Unicode lower case).
     artist_sort TEXT NOT NULL,
     album_artist_sort TEXT,
-    artist_id TEXT GENERATED ALWAYS AS ('artist:' || artist) VIRTUAL,
-    album_id TEXT GENERATED ALWAYS AS (
-        CASE WHEN album IS NULL THEN NULL
-        ELSE 'album:' || json_array(COALESCE(album_artist, artist), album) END
-    ) VIRTUAL
+    -- Derived from the names, written with them by the statements of
+    -- `projection`: `'artist:' || artist`, and, if there is an album,
+    -- `COALESCE(album_artist, artist) || char(0) || album`.
+    artist_id TEXT NOT NULL,
+    album_id TEXT,
+    -- The names, folded and padded for the search index (`search::indexed`).
+    search_title TEXT NOT NULL,
+    search_artist TEXT NOT NULL,
+    search_album TEXT NOT NULL,
+    search_credit TEXT NOT NULL
 );
 
 CREATE TABLE tags (
@@ -140,31 +152,6 @@ CREATE TABLE remote_storage (
 -- A track carries a tag while one addition remains.
 CREATE VIEW track_tags AS SELECT DISTINCT track_id, tag_id FROM track_tag_associations;
 
--- Year: the earliest of its tracks. Cover: that of its first track (disc,
--- then number) that has one.
-CREATE VIEW albums AS
-SELECT grouped.album_id AS id,
-       grouped.album AS title,
-       'artist:' || COALESCE(grouped.album_artist, grouped.artist) AS artist_id,
-       COALESCE(grouped.album_artist, grouped.artist) AS artist,
-       COALESCE(grouped.album_artist_sort, grouped.artist_sort) AS artist_sort,
-       MIN(grouped.year) AS year,
-       (SELECT covered.cover_blob_id FROM tracks covered
-        WHERE covered.album_id = grouped.album_id AND covered.cover_blob_id IS NOT NULL
-        ORDER BY covered.disc_number, covered.track_number, covered.id LIMIT 1)
-           AS cover_art_blob_id,
-       MIN(grouped.created_at_ms) AS created_at_ms
-FROM tracks grouped
-WHERE grouped.album_id IS NOT NULL
-GROUP BY grouped.album_id;
-
--- Everyone named as a track's artist or album artist.
-CREATE VIEW artists AS
-SELECT 'artist:' || name AS id, name, sort_name
-FROM (SELECT artist AS name, artist_sort AS sort_name FROM tracks
-      UNION
-      SELECT album_artist, album_artist_sort FROM tracks WHERE album_artist IS NOT NULL);
-
 CREATE UNIQUE INDEX idx_devices_local ON devices(local) WHERE local = 1;
 CREATE INDEX idx_track_tag_associations_tag ON track_tag_associations(tag_id, track_id);
 CREATE INDEX idx_tracks_album ON tracks(album_id);
@@ -172,9 +159,54 @@ CREATE INDEX idx_tracks_artist ON tracks(artist_id);
 CREATE INDEX idx_tracks_artist_name ON tracks(artist);
 CREATE INDEX idx_tracks_album_artist ON tracks(album_artist);
 CREATE INDEX idx_tracks_blob ON tracks(blob_id);
+CREATE INDEX idx_tracks_cover ON tracks(cover_blob_id);
 CREATE INDEX idx_tracks_availability ON tracks(availability);
-CREATE INDEX idx_tracks_title ON tracks(title);
+-- The default sorts of a track list: their `ORDER BY` reads these in order.
+CREATE INDEX idx_tracks_title ON tracks(title COLLATE NOCASE, id);
+CREATE INDEX idx_tracks_artist_sort ON tracks(artist_sort, id);
+CREATE INDEX idx_tracks_default_sort ON tracks(
+    artist_sort, year, album COLLATE NOCASE, disc_number, track_number, id
+);
 CREATE INDEX idx_tags_name ON tags(name);
+"#;
+
+// Year: the earliest of its tracks. Its cover is that of its first track
+// (disc, then number) that has one: looked up for the albums a read returns
+// (`Catalog::album_covers`), not here.
+const ALBUMS_SQL: &str = r#"
+CREATE MATERIALIZED VIEW albums AS
+SELECT album_id AS id,
+       album AS title,
+       'artist:' || COALESCE(album_artist, artist) AS artist_id,
+       COALESCE(album_artist, artist) AS artist,
+       MIN(COALESCE(album_artist_sort, artist_sort)) AS artist_sort,
+       MIN(year) AS year,
+       MIN(created_at_ms) AS created_at_ms,
+       COUNT(*) AS tracks,
+       SUM(duration_seconds) AS duration
+FROM tracks
+WHERE album_id IS NOT NULL
+GROUP BY album_id, album, COALESCE(album_artist, artist);
+"#;
+
+// Everyone named as a track's artist or album artist.
+const ARTISTS_SQL: &str = r#"
+CREATE MATERIALIZED VIEW artists AS
+SELECT 'artist:' || artist AS id, artist AS name, artist_sort AS sort_name FROM tracks
+UNION
+SELECT 'artist:' || album_artist, album_artist, album_artist_sort FROM tracks
+WHERE album_artist IS NOT NULL;
+"#;
+
+const SEARCH_INDEX_NAME: &str = "tracks_search";
+
+// Trigrams of the folded words, padded at their start (`  f`, ` fo`, `fou`):
+// a typo or a half-typed word still shares trigrams with what it means. The
+// title weighs twice the rest.
+const SEARCH_INDEX_SQL: &str = r#"
+CREATE INDEX tracks_search ON tracks
+USING fts (search_title, search_artist, search_album, search_credit)
+WITH (tokenizer = 'ngram', min_gram = 3, max_gram = 3, weights = 'search_title=2.0')
 "#;
 
 /// Tables whose content is the projection of the log; emptied by a rebuild.
@@ -202,7 +234,9 @@ const REQUIRED_TABLES: &[&str] = &[
 ];
 
 pub async fn initialize(connection: &Connection) -> Result<(), CatalogError> {
-    connection.execute_batch(SCHEMA_SQL).await?;
+    connection.execute_batch(KEPT_SQL).await?;
+    create_projection(connection).await?;
+    create_search_index(connection).await?;
     connection
         .execute(
             "INSERT INTO schema_meta (key, value) VALUES ('catalog_schema_version', ?1)",
@@ -212,6 +246,29 @@ pub async fn initialize(connection: &Connection) -> Result<(), CatalogError> {
     Ok(())
 }
 
+/// The projection's tables, views and indexes, but the search index: a
+/// rebuild creates that one after the replay.
+async fn create_projection(connection: &Connection) -> Result<(), CatalogError> {
+    connection.execute_batch(PROJECTION_SQL).await?;
+    connection.execute_batch(ALBUMS_SQL).await?;
+    connection.execute_batch(ARTISTS_SQL).await?;
+    Ok(())
+}
+
+pub(crate) async fn create_search_index(connection: &Connection) -> Result<(), CatalogError> {
+    connection.execute(SEARCH_INDEX_SQL, ()).await?;
+    Ok(())
+}
+
+pub(crate) async fn drop_search_index(connection: &Connection) -> Result<(), CatalogError> {
+    connection
+        .execute(&format!("DROP INDEX {SEARCH_INDEX_NAME}"), ())
+        .await?;
+    Ok(())
+}
+
+/// An error unless this is a catalog of this schema version. Older catalogs
+/// are not upgraded: there is nothing to stay compatible with.
 pub async fn validate(connection: &Connection) -> Result<(), CatalogError> {
     for table in REQUIRED_TABLES {
         let mut rows = connection

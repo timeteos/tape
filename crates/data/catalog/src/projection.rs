@@ -9,14 +9,14 @@
 //! track, tag or device they target was added before; a missing track or
 //! tag row means it was deleted, and the operation changes nothing.
 
-use libsql::{Connection, params};
 use tape_core::ops::{
     BlobId, Clock, DeviceId, NewTrack, OpId, Operation, OperationKind, TagId, TrackField, TrackId,
     TrackValue, Version,
 };
+use turso::{Connection, Value, params};
 
-use crate::CatalogError;
 use crate::log::{device_from_sql, device_to_sql};
+use crate::{CatalogError, search};
 
 /// A version as stored: timestamp then device, big-endian, so that byte
 /// order is version order.
@@ -213,11 +213,15 @@ async fn register_track(
                    title, title_v, artist, artist_v, album, album_v, album_artist, album_artist_v,
                    track_number, track_number_v, disc_number, disc_number_v, year, year_v,
                    cover_blob_id, cover_size, cover_v, created_at_ms, artist_sort, album_artist_sort,
-                   availability)
+                   availability,
+                   artist_id, album_id, search_title, search_artist, search_album, search_credit)
                VALUES (?1, ?2, ?3, ?4, ?5, ?11, ?6, ?11, ?7, ?11, ?8, ?11, ?9, ?11, ?10, ?11, ?12, ?11,
                        NULL, NULL, ?11, ?13, ?14, ?15,
                        CASE WHEN EXISTS (SELECT 1 FROM remote_storage WHERE blob_id = ?2 AND device = ?16)
-                            THEN 'local' ELSE 'remote' END)"#,
+                            THEN 'local' ELSE 'remote' END,
+                       'artist:' || ?6,
+                       CASE WHEN ?7 IS NULL THEN NULL ELSE COALESCE(?8, ?6) || char(0) || ?7 END,
+                       ?17, ?18, ?19, ?20)"#,
             params![
                 track_key(id),
                 blob_key(track.blob),
@@ -235,6 +239,14 @@ async fn register_track(
                 sort_key(&track.artist),
                 track.album_artist.as_deref().map(sort_key),
                 device_to_sql(local),
+                search::indexed(&track.title),
+                search::indexed(&track.artist),
+                track
+                    .album
+                    .as_deref()
+                    .map(search::indexed)
+                    .unwrap_or_default(),
+                search::indexed(track.album_artist.as_deref().unwrap_or(&track.artist)),
             ],
         )
         .await?;
@@ -248,17 +260,51 @@ fn sort_key(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
-/// The columns a field is stored in, and its version column.
-fn field_columns(field: TrackField) -> (&'static [&'static str], &'static str) {
+/// The assignments that write a field, with what derives from it
+/// (`artist_id`, `album_id`, the search columns) computed from the row
+/// itself; the number of values they take, as `?3`, `?4`, ... (`?1` is the
+/// version, `?2` the track); and the field's version column. A right-hand
+/// side sees the row as it was: where the new name is needed, it is the
+/// parameter. Clearing is the same statement with NULLs.
+fn field_assignments(field: TrackField) -> (&'static str, usize, &'static str) {
     match field {
-        TrackField::Title => (&["title"], "title_v"),
-        TrackField::Artist => (&["artist", "artist_sort"], "artist_v"),
-        TrackField::Album => (&["album"], "album_v"),
-        TrackField::AlbumArtist => (&["album_artist", "album_artist_sort"], "album_artist_v"),
-        TrackField::TrackNumber => (&["track_number"], "track_number_v"),
-        TrackField::DiscNumber => (&["disc_number"], "disc_number_v"),
-        TrackField::Year => (&["year"], "year_v"),
-        TrackField::Cover => (&["cover_blob_id", "cover_size"], "cover_v"),
+        // ?3 name, ?4 sort key, ?5 folded name
+        TrackField::Artist => (
+            "artist = ?3, artist_sort = ?4, artist_v = ?1, artist_id = 'artist:' || ?3,
+             album_id = CASE WHEN album IS NULL THEN NULL ELSE COALESCE(album_artist, ?3) || char(0) || album END,
+             search_artist = ?5,
+             search_credit = CASE WHEN album_artist IS NULL THEN ?5 ELSE search_credit END",
+            3,
+            "artist_v",
+        ),
+        TrackField::AlbumArtist => (
+            "album_artist = ?3, album_artist_sort = ?4, album_artist_v = ?1,
+             album_id = CASE WHEN album IS NULL THEN NULL ELSE COALESCE(?3, artist) || char(0) || album END,
+             search_credit = COALESCE(?5, search_artist)",
+            3,
+            "album_artist_v",
+        ),
+        // ?3 title, ?4 folded title
+        TrackField::Title => (
+            "title = ?3, search_title = ?4, title_v = ?1",
+            2,
+            "title_v",
+        ),
+        TrackField::Album => (
+            "album = ?3, album_v = ?1,
+             album_id = CASE WHEN ?3 IS NULL THEN NULL ELSE COALESCE(album_artist, artist) || char(0) || ?3 END,
+             search_album = COALESCE(?4, '')",
+            2,
+            "album_v",
+        ),
+        TrackField::TrackNumber => ("track_number = ?3, track_number_v = ?1", 1, "track_number_v"),
+        TrackField::DiscNumber => ("disc_number = ?3, disc_number_v = ?1", 1, "disc_number_v"),
+        TrackField::Year => ("year = ?3, year_v = ?1", 1, "year_v"),
+        TrackField::Cover => (
+            "cover_blob_id = ?3, cover_size = ?4, cover_v = ?1",
+            2,
+            "cover_v",
+        ),
     }
 }
 
@@ -268,21 +314,21 @@ async fn set_field(
     value: &TrackValue,
     version: &[u8],
 ) -> Result<(), CatalogError> {
+    let text = |text: &str| Value::Text(text.to_owned());
     let values = match value {
-        TrackValue::Title(text) | TrackValue::Album(text) => {
-            vec![libsql::Value::Text(text.clone())]
-        }
+        TrackValue::Title(title) => vec![text(title), text(&search::indexed(title))],
+        TrackValue::Album(album) => vec![text(album), text(&search::indexed(album))],
         TrackValue::Artist(name) | TrackValue::AlbumArtist(name) => vec![
-            libsql::Value::Text(name.clone()),
-            libsql::Value::Text(sort_key(name)),
+            text(name),
+            text(&sort_key(name)),
+            text(&search::indexed(name)),
         ],
         TrackValue::TrackNumber(number)
         | TrackValue::DiscNumber(number)
-        | TrackValue::Year(number) => vec![libsql::Value::Integer(i64::from(*number))],
-        TrackValue::Cover { blob, size } => vec![
-            libsql::Value::Text(blob_key(*blob)),
-            libsql::Value::Integer(*size as i64),
-        ],
+        | TrackValue::Year(number) => vec![Value::Integer(i64::from(*number))],
+        TrackValue::Cover { blob, size } => {
+            vec![Value::Text(blob_key(*blob)), Value::Integer(*size as i64)]
+        }
     };
     write_field(connection, track, value.field(), values, version).await
 }
@@ -296,8 +342,7 @@ async fn clear_field(
     if !field.is_clearable() {
         return Ok(());
     }
-    let (columns, _) = field_columns(field);
-    let nulls = vec![libsql::Value::Null; columns.len()];
+    let nulls = vec![Value::Null; field_assignments(field).1];
     write_field(connection, track, field, nulls, version).await
 }
 
@@ -307,26 +352,18 @@ async fn write_field(
     connection: &Connection,
     track: TrackId,
     field: TrackField,
-    values: Vec<libsql::Value>,
+    values: Vec<Value>,
     version: &[u8],
 ) -> Result<(), CatalogError> {
-    let (columns, version_column) = field_columns(field);
-    debug_assert_eq!(columns.len(), values.len());
-    let assignments: String = columns
-        .iter()
-        .enumerate()
-        .map(|(i, column)| format!("{column} = ?{}, ", i + 3))
-        .collect();
-    let sql = format!(
-        "UPDATE tracks SET {assignments}{version_column} = ?1 WHERE id = ?2 AND {version_column} < ?1"
-    );
-    let mut parameters = vec![
-        libsql::Value::Blob(version.to_vec()),
-        libsql::Value::Text(track_key(track)),
-    ];
+    let (set, count, version_column) = field_assignments(field);
+    debug_assert_eq!(count, values.len());
+    let mut parameters = vec![Value::Blob(version.to_vec()), Value::Text(track_key(track))];
     parameters.extend(values);
     connection
-        .execute(&sql, libsql::params_from_iter(parameters))
+        .execute(
+            &format!("UPDATE tracks SET {set} WHERE id = ?2 AND {version_column} < ?1"),
+            turso::params_from_iter(parameters),
+        )
         .await?;
     Ok(())
 }

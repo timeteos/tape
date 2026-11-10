@@ -165,7 +165,7 @@ fn track_sort_label(attribute: TrackSortAttribute) -> &'static str {
     match attribute {
         TrackSortAttribute::Title(_) => "Title",
         TrackSortAttribute::Album(_) => "Album",
-        TrackSortAttribute::AlbumReleaseDate(_) => "Release",
+        TrackSortAttribute::Year(_) => "Year",
         TrackSortAttribute::Artist(_) => "Artist",
         TrackSortAttribute::TrackNumber(_) => "#",
         TrackSortAttribute::Duration(_) => "Duration",
@@ -177,10 +177,7 @@ fn same_track_sort_key(left: TrackSortAttribute, right: TrackSortAttribute) -> b
         (left, right),
         (TrackSortAttribute::Title(_), TrackSortAttribute::Title(_))
             | (TrackSortAttribute::Album(_), TrackSortAttribute::Album(_))
-            | (
-                TrackSortAttribute::AlbumReleaseDate(_),
-                TrackSortAttribute::AlbumReleaseDate(_),
-            )
+            | (TrackSortAttribute::Year(_), TrackSortAttribute::Year(_))
             | (TrackSortAttribute::Artist(_), TrackSortAttribute::Artist(_))
             | (
                 TrackSortAttribute::TrackNumber(_),
@@ -218,7 +215,7 @@ fn track_sort_order(attribute: TrackSortAttribute) -> SortOrder {
     match attribute {
         TrackSortAttribute::Title(order)
         | TrackSortAttribute::Album(order)
-        | TrackSortAttribute::AlbumReleaseDate(order)
+        | TrackSortAttribute::Year(order)
         | TrackSortAttribute::Artist(order)
         | TrackSortAttribute::TrackNumber(order)
         | TrackSortAttribute::Duration(order) => order,

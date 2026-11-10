@@ -35,8 +35,8 @@ impl fmt::Display for CatalogError {
 
 impl std::error::Error for CatalogError {}
 
-impl From<libsql::Error> for CatalogError {
-    fn from(error: libsql::Error) -> Self {
-        Self::Database(format!("libsql error: {error}"))
+impl From<turso::Error> for CatalogError {
+    fn from(error: turso::Error) -> Self {
+        Self::Database(format!("turso error: {error}"))
     }
 }

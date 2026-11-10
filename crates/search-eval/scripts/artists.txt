@@ -1,0 +1,255 @@
+# Artists of the benchmark library, one per line. Chosen for variety: genres,
+# languages and scripts, and names that are hard to search (accents, punctuation,
+# digits, common words, very short names).
+
+# Hard names
+AC/DC
+!!!
+P!nk
+Ke$ha
+Panic! at the Disco
+Godspeed You! Black Emperor
+blink-182
+The The
+Yes
+Can
+Air
+Muse
+Queen
+Prince
+Japan
+Boston
+Kansas
+Europe
+Train
+Fun.
+MGMT
+M83
+U2
+2Pac
+50 Cent
+311
+Sum 41
+10,000 Maniacs
+Death Cab for Cutie
+...And You Will Know Us by the Trail of Dead
+Sunn O)))
+Björk
+Sigur Rós
+Motörhead
+Beyoncé
+Röyksopp
+Mötley Crüe
+Queensrÿche
+Café Tacvba
+MØ
+Múm
+Mogwai
+Hüsker Dü
+Emilíana Torrini
+Édith Piaf
+Françoise Hardy
+Serge Gainsbourg
+Ólafur Arnalds
+Jóhann Jóhannsson
+
+# Other languages and scripts
+Кино
+Земфира
+宇多田ヒカル
+坂本龍一
+米津玄師
+YOASOBI
+BTS
+BLACKPINK
+فيروز
+Rammstein
+Kraftwerk
+Stromae
+Manu Chao
+Caetano Veloso
+Gilberto Gil
+Buena Vista Social Club
+Fela Kuti
+Ali Farka Touré
+Tinariwen
+Rosalía
+Shakira
+Mano Negra
+Alain Bashung
+Daft Punk
+Justice
+Phoenix
+
+# Rock and alternative
+The Beatles
+The Rolling Stones
+Pink Floyd
+Led Zeppelin
+David Bowie
+Nirvana
+Radiohead
+Oasis
+Blur
+Pulp
+The Smiths
+The Cure
+Joy Division
+New Order
+Depeche Mode
+R.E.M.
+Pixies
+Sonic Youth
+Pearl Jam
+Soundgarden
+Red Hot Chili Peppers
+Foo Fighters
+Queens of the Stone Age
+The Strokes
+Arctic Monkeys
+Arcade Fire
+The National
+Interpol
+Modest Mouse
+Wilco
+Bon Iver
+Fleet Foxes
+Sufjan Stevens
+Beach House
+Tame Impala
+Vampire Weekend
+LCD Soundsystem
+The xx
+Portishead
+Massive Attack
+Nine Inch Nails
+Tool
+Metallica
+Iron Maiden
+Black Sabbath
+Slayer
+Mastodon
+System of a Down
+Linkin Park
+Green Day
+The Clash
+Ramones
+Talking Heads
+The Velvet Underground
+Bob Dylan
+Neil Young
+Leonard Cohen
+Tom Waits
+Nick Cave & The Bad Seeds
+PJ Harvey
+Fiona Apple
+Patti Smith
+Kate Bush
+Fleetwood Mac
+Eagles
+U.S. Girls
+Bruce Springsteen
+The Doors
+The Who
+The Kinks
+Jimi Hendrix
+
+# Pop and R&B
+Michael Jackson
+Madonna
+Rihanna
+Taylor Swift
+Lady Gaga
+Adele
+Ed Sheeran
+Coldplay
+Lorde
+Billie Eilish
+Dua Lipa
+Robyn
+Charli XCX
+Carly Rae Jepsen
+CHVRCHES
+Paramore
+ABBA
+Stevie Wonder
+Marvin Gaye
+Aretha Franklin
+Prince and the Revolution
+Frank Ocean
+SZA
+Solange
+The Weeknd
+Erykah Badu
+D'Angelo
+Amy Winehouse
+
+# Hip hop
+Kendrick Lamar
+Kanye West
+JAY-Z
+Eminem
+Drake
+OutKast
+A Tribe Called Quest
+Wu-Tang Clan
+The Notorious B.I.G.
+Nas
+MF DOOM
+Run-D.M.C.
+Public Enemy
+Beastie Boys
+De La Soul
+Tyler, The Creator
+Travis Scott
+Lauryn Hill
+
+# Electronic
+Aphex Twin
+Boards of Canada
+Autechre
+Four Tet
+Burial
+Bonobo
+Caribou
+Jon Hopkins
+The Chemical Brothers
+The Prodigy
+Fatboy Slim
+Underworld
+Orbital
+Moby
+Disclosure
+Flume
+Deadmau5
+Skrillex
+Grimes
+The Knife
+Fever Ray
+Air France
+Giorgio Moroder
+
+# Jazz and classical
+Miles Davis
+John Coltrane
+Thelonious Monk
+Charles Mingus
+Herbie Hancock
+Ella Fitzgerald
+Nina Simone
+Billie Holiday
+Duke Ellington
+Bill Evans
+Johann Sebastian Bach
+Ludwig van Beethoven
+Wolfgang Amadeus Mozart
+Frédéric Chopin
+Claude Debussy
+Erik Satie
+Philip Glass
+Steve Reich
+Arvo Pärt
+Max Richter
+Ennio Morricone
+Hans Zimmer
+John Williams

@@ -1,8 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use libsql::{Builder, Connection, params, params_from_iter};
 use tape_core::ops::{
     self, Author, Clock, DeviceId, DeviceKey, DiscoverySecret, NewTrack, Operation, OperationKind,
     Readiness, Timestamp, TrackField, TrackValue, readiness,
@@ -12,12 +11,23 @@ use tape_core::{
     TagId, TagQuery, TrackFilter, TrackId, TrackQuery,
 };
 use tokio::sync::{Mutex, broadcast};
+use turso::{Builder, Connection, params, params_from_iter};
 
+use crate::readers::{BUSY_TIMEOUT, Readers};
 use crate::types::{
-    CatalogConfig, CatalogTrackRow, Device, LibraryInfo, Tag, TagUsage, Track, TrackFile,
+    CatalogConfig, CatalogTrackRow, Device, FoundAlbum, FoundArtist, FoundTrack, LibraryInfo,
+    SearchResults, Tag, TagUsage, Track, TrackFile,
 };
 use crate::util::{append_limit_offset, create_parent_dir, i64_to_u32, now_ms, option_id};
-use crate::{CatalogError, log, projection, query_sql, schema};
+use crate::{CatalogError, log, projection, query_sql, schema, search};
+
+/// A search section keeps what scores at least this share of its best.
+const SEARCH_SCORE_CUT: f64 = 0.5;
+
+/// The lowest score kept, the best being `best`. Scores may be negative.
+fn score_floor(best: f64) -> f64 {
+    best - best.abs() * (1.0 - SEARCH_SCORE_CUT)
+}
 
 /// One library: its operation log and the tables projected from it.
 #[derive(Clone)]
@@ -33,7 +43,11 @@ pub struct CatalogOperationEvent {
 
 pub(crate) struct CatalogInner {
     device_id: DeviceId,
-    pub(crate) connection: Connection,
+    /// Every write goes through this connection, under `author`.
+    connection: Connection,
+    /// Every read goes through one of these: they see what is committed,
+    /// never the transaction a write has open on `connection`.
+    pub(crate) readers: Readers,
     db_path: PathBuf,
     /// Writes and appends take this lock: it serializes changes to the log
     /// and holds the author of this device's next operations.
@@ -69,18 +83,10 @@ impl Catalog {
                 db_path.display()
             )));
         }
-        let connection = connect(&db_path).await?;
+        let (connection, readers) = connect(&db_path).await?;
         schema::validate(&connection).await?;
-        let mut rows = connection
-            .query("SELECT id FROM devices WHERE local = 1", ())
-            .await?;
-        let row = rows
-            .next()
-            .await?
-            .ok_or_else(|| CatalogError::NotFound("this device's membership".to_owned()))?;
-        let device_id = log::device_from_sql(row.get(0)?);
-        drop(rows);
-        Self::start(db_path, device_id, connection).await
+        let device_id = local_device(&connection).await?;
+        Self::start(db_path, device_id, connection, readers).await
     }
 
     /// Create a new catalog, whose first operation adds this device's
@@ -101,7 +107,7 @@ impl Catalog {
     #[doc(hidden)]
     pub async fn create_empty(config: CatalogConfig) -> Result<Self, CatalogError> {
         create_parent_dir(&config.db_path)?;
-        let connection = connect(&config.db_path).await?;
+        let (connection, readers) = connect(&config.db_path).await?;
         schema::initialize(&connection).await?;
         connection
             .execute(
@@ -113,13 +119,14 @@ impl Catalog {
                 ],
             )
             .await?;
-        Self::start(config.db_path, config.device_id, connection).await
+        Self::start(config.db_path, config.device_id, connection, readers).await
     }
 
     async fn start(
         db_path: PathBuf,
         device_id: DeviceId,
         connection: Connection,
+        readers: Readers,
     ) -> Result<Self, CatalogError> {
         let author = log::restore_author(&connection, device_id).await?;
         let (events, _) = broadcast::channel(256);
@@ -127,6 +134,7 @@ impl Catalog {
             inner: Arc::new(CatalogInner {
                 device_id,
                 connection,
+                readers,
                 db_path,
                 author: Mutex::new(author),
                 events,
@@ -134,7 +142,9 @@ impl Catalog {
         })
     }
 
-    /// The database connection, for tests that inspect tables directly.
+    /// The database connection, for tests that inspect tables directly
+    /// (not while the catalog is in use: a connection serves one task at a
+    /// time).
     #[doc(hidden)]
     pub fn connection_for_tests(&self) -> &Connection {
         &self.inner.connection
@@ -155,7 +165,7 @@ impl Catalog {
     pub async fn library_info(&self) -> Result<LibraryInfo, CatalogError> {
         let mut rows = self
             .inner
-            .connection
+            .readers
             .query(
                 "SELECT library_id, library_name, created_at_ms FROM library_info WHERE id = 1",
                 (),
@@ -186,12 +196,14 @@ impl Catalog {
         known: &Clock,
         limit: usize,
     ) -> Result<(Vec<Operation>, bool), CatalogError> {
-        log::missing_from(&self.inner.connection, known, limit).await
+        let reader = self.inner.readers.lease()?;
+        log::missing_from(&reader, known, limit).await
     }
 
     /// Every operation, in appending order.
     pub async fn operations(&self) -> Result<Vec<Operation>, CatalogError> {
-        log::all(&self.inner.connection).await
+        let reader = self.inner.readers.lease()?;
+        log::all(&reader).await
     }
 
     /// Apply operations received from a peer, in the given order. Each must
@@ -200,7 +212,7 @@ impl Catalog {
     pub async fn append(&self, operations: Vec<Operation>) -> Result<usize, CatalogError> {
         let mut author = self.inner.author.lock().await;
         let mut next = author.clone();
-        let tx = self.inner.connection.transaction().await?;
+        let tx = self.inner.connection.unchecked_transaction().await?;
         let mut applied = Vec::new();
         for operation in operations {
             match readiness(next.applied(), &operation) {
@@ -255,7 +267,7 @@ impl Catalog {
         kinds: Vec<OperationKind>,
     ) -> Result<Vec<Operation>, CatalogError> {
         let mut next = author.clone();
-        let tx = self.inner.connection.transaction().await?;
+        let tx = self.inner.connection.unchecked_transaction().await?;
         let mut written = Vec::new();
         for kind in kinds {
             self.write_one(&tx, &mut next, wall, kind, &mut written)
@@ -271,7 +283,7 @@ impl Catalog {
     /// applied and logged in `tx`, appended to `written`.
     async fn write_one(
         &self,
-        tx: &libsql::Transaction,
+        tx: &turso::transaction::Transaction<'_>,
         next: &mut Author,
         wall: Timestamp,
         kind: OperationKind,
@@ -333,7 +345,7 @@ impl Catalog {
         let wall = Timestamp(now_ms());
         let mut author = self.inner.author.lock().await;
         let mut next = author.clone();
-        let tx = self.inner.connection.transaction().await?;
+        let tx = self.inner.connection.unchecked_transaction().await?;
         let mut written = Vec::new();
         let mut ids = Vec::with_capacity(tracks.len());
         for (track, cover) in tracks {
@@ -447,7 +459,7 @@ impl Catalog {
     pub async fn unreported_blobs(&self) -> Result<Vec<BlobId>, CatalogError> {
         let mut rows = self
             .inner
-            .connection
+            .readers
             .query(
                 "SELECT DISTINCT blob_id FROM tracks WHERE availability = 'remote' ORDER BY blob_id",
                 (),
@@ -472,7 +484,7 @@ impl Catalog {
             let ids: Vec<String> = chunk.iter().map(|blob| blob.0.clone()).collect();
             let mut rows = self
                 .inner
-                .connection
+                .readers
                 .query(&sql, params_from_iter(ids))
                 .await?;
             while let Some(row) = rows.next().await? {
@@ -506,7 +518,7 @@ impl Catalog {
             let ids: Vec<String> = chunk.iter().map(|blob| blob.0.clone()).collect();
             let mut rows = self
                 .inner
-                .connection
+                .readers
                 .query(&sql, params_from_iter(ids))
                 .await?;
             while let Some(row) = rows.next().await? {
@@ -602,13 +614,16 @@ impl Catalog {
     /// gives the same tables as applying operations one by one.
     pub async fn rebuild(&self) -> Result<(), CatalogError> {
         let _author = self.inner.author.lock().await;
-        let tx = self.inner.connection.transaction().await?;
+        let tx = self.inner.connection.unchecked_transaction().await?;
+        // Out while the tables are emptied and filled, built once at the end.
+        schema::drop_search_index(&tx).await?;
         for table in schema::PROJECTION_TABLES {
             tx.execute(&format!("DELETE FROM {table}"), ()).await?;
         }
         for operation in log::all(&tx).await? {
             projection::apply(&tx, &operation, self.inner.device_id).await?;
         }
+        schema::create_search_index(&tx).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -617,7 +632,7 @@ impl Catalog {
 
     pub async fn tracks(&self, query: TrackQuery) -> Result<Vec<Track>, CatalogError> {
         let query = query_sql::tracks_query(query)?;
-        let connection = &self.inner.connection;
+        let connection = self.inner.readers.lease()?;
         let mut rows = connection
             .query(&query.sql, params_from_iter(query.params))
             .await?;
@@ -641,19 +656,26 @@ impl Catalog {
                 cover_art_size_bytes: row.get::<Option<i64>>(14)?.map(|value| value as u64),
                 listen_count: row.get::<i64>(15)? as u64,
                 listening_seconds: row.get::<i64>(16)? as u64,
-                tags: Vec::new(),
             });
         }
-        drop(rows);
-        let tags = track_tags(connection, tracks.iter().map(|track| &track.id)).await?;
-        for track in &mut tracks {
-            track.tags = tags
-                .iter()
-                .filter(|(id, _)| *id == track.id)
-                .map(|(_, tag)| tag.clone())
-                .collect();
-        }
         Ok(tracks)
+    }
+
+    /// The tags of one track, ordered by tag id.
+    pub async fn track_tags(&self, track: &TrackId) -> Result<Vec<TagId>, CatalogError> {
+        let mut rows = self
+            .inner
+            .readers
+            .query(
+                "SELECT tag_id FROM track_tags WHERE track_id = ?1 ORDER BY tag_id",
+                [track.0.as_str()],
+            )
+            .await?;
+        let mut tags = Vec::new();
+        while let Some(row) = rows.next().await? {
+            tags.push(TagId(row.get(0)?));
+        }
+        Ok(tags)
     }
 
     pub async fn track(&self, id: &TrackId) -> Result<Option<Track>, CatalogError> {
@@ -667,7 +689,7 @@ impl Catalog {
     pub async fn tracks_with_blob(&self, blob: &BlobId) -> Result<Vec<TrackId>, CatalogError> {
         let mut rows = self
             .inner
-            .connection
+            .readers
             .query(
                 "SELECT id FROM tracks WHERE blob_id = ?1 ORDER BY id",
                 [blob.0.as_str()],
@@ -680,13 +702,15 @@ impl Catalog {
         Ok(ids)
     }
 
+    /// A track without a cover of its own shows its album's.
     pub async fn track_view_rows(
         &self,
         query: TrackQuery,
     ) -> Result<Vec<CatalogTrackRow>, CatalogError> {
         let query = query_sql::track_view_rows_query(query)?;
-        let connection = &self.inner.connection;
-        let mut rows = connection
+        let mut rows = self
+            .inner
+            .readers
             .query(&query.sql, params_from_iter(query.params))
             .await?;
         let mut tracks = Vec::new();
@@ -700,7 +724,6 @@ impl Catalog {
                 artist_name: row.get(5)?,
                 album_id: option_id(row.get::<Option<String>>(6)?),
                 album_title: row.get(7)?,
-                tag_ids: Vec::new(),
                 artwork_blob_id: option_id(row.get::<Option<String>>(8)?),
                 artwork_size_bytes: row.get::<Option<i64>>(9)?.map(|value| value as u64),
                 duration_seconds: row
@@ -710,15 +733,178 @@ impl Catalog {
             });
         }
         drop(rows);
-        let tags = track_tags(connection, tracks.iter().map(|track| &track.track_id)).await?;
+        let wanted: Vec<String> = tracks
+            .iter()
+            .filter(|track| track.artwork_blob_id.is_none() || track.artwork_size_bytes.is_none())
+            .filter_map(|track| track.album_id.as_ref().map(|album| album.0.clone()))
+            .collect();
+        let covers = self.album_covers(wanted).await?;
         for track in &mut tracks {
-            track.tag_ids = tags
-                .iter()
-                .filter(|(id, _)| *id == track.track_id)
-                .map(|(_, tag)| tag.clone())
-                .collect();
+            let Some((blob, size)) = track
+                .album_id
+                .as_ref()
+                .and_then(|album| covers.get(&album.0))
+            else {
+                continue;
+            };
+            if track.artwork_blob_id.is_none() {
+                track.artwork_blob_id = Some(BlobId(blob.clone()));
+            }
+            if track.artwork_size_bytes.is_none() {
+                track.artwork_size_bytes = *size;
+            }
         }
         Ok(tracks)
+    }
+
+    /// The cover of each of these albums that has one: that of its first
+    /// track (disc, then number, then id) that has a cover. One query per
+    /// few hundred albums, for the albums a read returns: the albums view
+    /// does not hold it, a correlated query per album being far too slow.
+    pub(crate) async fn album_covers(
+        &self,
+        mut album_ids: Vec<String>,
+    ) -> Result<HashMap<String, (String, Option<u64>)>, CatalogError> {
+        let mut covers = HashMap::new();
+        album_ids.sort_unstable();
+        album_ids.dedup();
+        for chunk in album_ids.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT album_id, cover_blob_id, cover_size FROM tracks \
+                 WHERE album_id IN ({placeholders}) AND cover_blob_id IS NOT NULL \
+                 ORDER BY album_id, disc_number, track_number, id"
+            );
+            let mut rows = self
+                .inner
+                .readers
+                .query(&sql, params_from_iter(chunk.to_vec()))
+                .await?;
+            while let Some(row) = rows.next().await? {
+                let album: String = row.get(0)?;
+                let blob: String = row.get(1)?;
+                let size = row.get::<Option<i64>>(2)?.map(|size| size.max(0) as u64);
+                covers.entry(album).or_insert((blob, size));
+            }
+        }
+        Ok(covers)
+    }
+
+    /// What a text finds, by section: at most `limit` tracks, albums and
+    /// artists, each the best first, those scoring at least half of the
+    /// section's best. One index serves all three (`tracks_search`), in
+    /// three queries run together: tracks match in all four name columns;
+    /// albums in the album (twice the weight) and the credit; artists in the
+    /// artist alone. Blank text, or text with no word, finds nothing.
+    pub async fn search(&self, text: &str, limit: usize) -> Result<SearchResults, CatalogError> {
+        if limit == 0 {
+            return Ok(SearchResults::default());
+        }
+        let albums = [("search_album", 2), ("search_credit", 1)];
+        let (tracks, albums, artists) = tokio::join!(
+            self.search_section(
+                search::query(text),
+                "id, title, artist, artist_id, album_id, cover_blob_id",
+                limit,
+                true, // a track is a row: the index can stop at `limit`
+                |row| Ok(FoundTrack {
+                    id: TrackId(row.get(0)?),
+                    title: row.get(1)?,
+                    artist: row.get(2)?,
+                    artist_id: ArtistId(row.get(3)?),
+                    album_id: option_id(row.get::<Option<String>>(4)?),
+                    cover_art: option_id(row.get::<Option<String>>(5)?),
+                })
+            ),
+            self.search_section(
+                search::query_in(text, &albums),
+                "album_id, album, COALESCE(album_artist, artist), cover_blob_id",
+                limit,
+                false,
+                |row| Ok(FoundAlbum {
+                    id: AlbumId(row.get(0)?),
+                    title: row.get(1)?,
+                    artist: row.get(2)?,
+                    cover_art: option_id(row.get::<Option<String>>(3)?),
+                })
+            ),
+            self.search_section(
+                search::query_in(text, &[("search_artist", 1)]),
+                "artist_id, artist",
+                limit,
+                false,
+                |row| Ok(FoundArtist {
+                    id: ArtistId(row.get(0)?),
+                    name: row.get(1)?,
+                })
+            ),
+        );
+        Ok(SearchResults {
+            tracks: tracks?,
+            albums: albums?,
+            artists: artists?,
+        })
+    }
+
+    /// One section of a search: the tracks the index finds for `query`, best
+    /// first, read with `read` from `fields`, whose first is the key of what
+    /// the section lists. A track with no key is skipped, and so is one with
+    /// a key seen before (which scored better): the first row of a key shows
+    /// it. Stops at `limit` keys, or at a score below half of the best. The
+    /// query has the one shape the index serves (`ORDER BY` the score
+    /// alone). With `capped` (one row per key), the query itself stops at
+    /// `limit` rows; otherwise the index scores every match.
+    async fn search_section<T>(
+        &self,
+        query: Option<String>,
+        fields: &str,
+        limit: usize,
+        capped: bool,
+        read: impl Fn(&turso::Row) -> Result<T, CatalogError>,
+    ) -> Result<Vec<T>, CatalogError> {
+        let Some(query) = query else {
+            return Ok(Vec::new());
+        };
+        let cap = if capped {
+            format!(" LIMIT {limit}")
+        } else {
+            String::new()
+        };
+        let mut rows = self
+            .inner
+            .readers
+            .query(
+                &format!(
+                    "SELECT {fields}, fts_score(search_title, search_artist, search_album, search_credit, ?1) AS score \
+                     FROM tracks \
+                     WHERE fts_match(search_title, search_artist, search_album, search_credit, ?1) \
+                     ORDER BY score DESC{cap}"
+                ),
+                [query],
+            )
+            .await?;
+        let mut found = Vec::new();
+        let mut keys = HashSet::new();
+        let mut floor = f64::NEG_INFINITY;
+        while found.len() < limit {
+            let Some(row) = rows.next().await? else {
+                break;
+            };
+            let score: f64 = row.get(row.column_count() - 1)?;
+            if score < floor {
+                break;
+            }
+            let Some(key) = row.get::<Option<String>>(0)? else {
+                continue;
+            };
+            if keys.insert(key) {
+                if found.is_empty() {
+                    floor = score_floor(score);
+                }
+                found.push(read(&row)?);
+            }
+        }
+        Ok(found)
     }
 
     pub async fn count_tracks(&self, filter: TrackFilter) -> Result<usize, CatalogError> {
@@ -755,7 +941,7 @@ impl Catalog {
     ) -> Result<Vec<TrackFile>, CatalogError> {
         let mut rows = self
             .inner
-            .connection
+            .readers
             .query(&query.sql, params_from_iter(query.params))
             .await?;
         let mut files = Vec::new();
@@ -791,7 +977,7 @@ impl Catalog {
     async fn count(&self, query: query_sql::SqlQuery) -> Result<usize, CatalogError> {
         let mut rows = self
             .inner
-            .connection
+            .readers
             .query(&query.sql, params_from_iter(query.params))
             .await?;
         let Some(row) = rows.next().await? else {
@@ -803,13 +989,13 @@ impl Catalog {
 
     pub async fn albums(&self, query: AlbumQuery) -> Result<Vec<Album>, CatalogError> {
         let mut sql = String::from(
-            "SELECT id, title, artist_id, year, cover_art_blob_id FROM albums ORDER BY title COLLATE NOCASE ASC, id ASC",
+            "SELECT id, title, artist_id, year FROM albums ORDER BY title COLLATE NOCASE ASC, id ASC",
         );
         let mut values = Vec::new();
         append_limit_offset(&mut sql, &mut values, query.limit, query.offset);
         let mut rows = self
             .inner
-            .connection
+            .readers
             .query(&sql, params_from_iter(values))
             .await?;
         let mut albums = Vec::new();
@@ -819,8 +1005,14 @@ impl Catalog {
                 title: row.get(1)?,
                 artist_id: option_id(row.get::<Option<String>>(2)?),
                 year: row.get::<Option<i64>>(3)?.map(|year| year as i32),
-                cover_art: option_id(row.get::<Option<String>>(4)?),
+                cover_art: None,
             });
+        }
+        drop(rows);
+        let ids: Vec<String> = albums.iter().map(|album| album.id.0.clone()).collect();
+        let mut covers = self.album_covers(ids).await?;
+        for album in &mut albums {
+            album.cover_art = covers.remove(&album.id.0).map(|(blob, _)| BlobId(blob));
         }
         Ok(albums)
     }
@@ -837,24 +1029,37 @@ impl Catalog {
         )?;
         let mut rows = self
             .inner
-            .connection
+            .readers
             .query(&sql.sql, params_from_iter(sql.params))
             .await?;
         let mut groups = Vec::new();
         while let Some(row) = rows.next().await? {
-            let duration: Option<i64> = row.get(7)?;
+            let duration: Option<i64> = row.get(6)?;
             groups.push(AlbumGroup {
                 album_id: option_id(row.get::<Option<String>>(0)?),
                 title: row.get(1)?,
                 artist_id: option_id(row.get::<Option<String>>(2)?),
                 artist_name: row.get(3)?,
                 year: row.get::<Option<i64>>(4)?.map(|year| year as i32),
-                cover_art: option_id(row.get::<Option<String>>(5)?),
-                track_count: i64_to_u32(row.get(6)?, "track_count")?,
+                cover_art: None,
+                track_count: i64_to_u32(row.get(5)?, "track_count")?,
                 total_duration_seconds: duration
                     .map(|value| i64_to_u32(value, "duration"))
                     .transpose()?,
             });
+        }
+        drop(rows);
+        let ids: Vec<String> = groups
+            .iter()
+            .filter_map(|group| group.album_id.as_ref().map(|id| id.0.clone()))
+            .collect();
+        let mut covers = self.album_covers(ids).await?;
+        for group in &mut groups {
+            group.cover_art = group
+                .album_id
+                .as_ref()
+                .and_then(|id| covers.remove(&id.0))
+                .map(|(blob, _)| BlobId(blob));
         }
         Ok(groups)
     }
@@ -870,7 +1075,7 @@ impl Catalog {
         append_limit_offset(&mut sql, &mut values, query.limit, query.offset);
         let mut rows = self
             .inner
-            .connection
+            .readers
             .query(&sql, params_from_iter(values))
             .await?;
         let mut artists = Vec::new();
@@ -967,7 +1172,7 @@ impl Catalog {
     pub async fn discovery_secret(&self) -> Result<Option<DiscoverySecret>, CatalogError> {
         let mut rows = self
             .inner
-            .connection
+            .readers
             .query("SELECT secret FROM discovery_secret WHERE id = 1", ())
             .await?;
         let Some(row) = rows.next().await? else {
@@ -983,7 +1188,7 @@ impl Catalog {
     pub async fn devices(&self) -> Result<Vec<Device>, CatalogError> {
         let mut rows = self
             .inner
-            .connection
+            .readers
             .query(
                 "SELECT id, key, name FROM devices WHERE removed = 0 ORDER BY name COLLATE NOCASE, id",
                 (),
@@ -1003,7 +1208,7 @@ impl Catalog {
     pub async fn tag(&self, id: &TagId) -> Result<Option<Tag>, CatalogError> {
         let mut rows = self
             .inner
-            .connection
+            .readers
             .query(
                 "SELECT id, name, display_name FROM tags WHERE id = ?1",
                 [id.0.as_str()],
@@ -1031,7 +1236,7 @@ impl Catalog {
         append_limit_offset(&mut sql, &mut values, query.limit, query.offset);
         let mut rows = self
             .inner
-            .connection
+            .readers
             .query(&sql, params_from_iter(values))
             .await?;
         let mut tags = Vec::new();
@@ -1051,7 +1256,7 @@ impl Catalog {
 }
 
 /// A device from the columns `id, key, name`.
-fn device_from_row(row: &libsql::Row) -> Result<Device, CatalogError> {
+fn device_from_row(row: &turso::Row) -> Result<Device, CatalogError> {
     let key: Vec<u8> = row.get(1)?;
     let key = <[u8; 33]>::try_from(key.as_slice())
         .map_err(|_| CatalogError::Database("device key of the wrong size".to_owned()))?;
@@ -1062,9 +1267,32 @@ fn device_from_row(row: &libsql::Row) -> Result<Device, CatalogError> {
     })
 }
 
-async fn connect(path: &Path) -> Result<Connection, CatalogError> {
-    let database = Builder::new_local(path).build().await?;
-    Ok(database.connect()?)
+/// The connection for writes, and the pool for reads. (Also for `:memory:`:
+/// the connections of a database share its content.)
+async fn connect(path: &Path) -> Result<(Connection, Readers), CatalogError> {
+    let path = path
+        .to_str()
+        .ok_or_else(|| CatalogError::Database(format!("not a UTF-8 path: {}", path.display())))?;
+    let database = Builder::new_local(path)
+        .experimental_materialized_views(true)
+        .experimental_index_method(true)
+        .build()
+        .await?;
+    let writer = database.connect()?;
+    writer.busy_timeout(BUSY_TIMEOUT)?;
+    Ok((writer, Readers::new(database)))
+}
+
+/// This copy's device, from its membership.
+async fn local_device(connection: &Connection) -> Result<DeviceId, CatalogError> {
+    let mut rows = connection
+        .query("SELECT id FROM devices WHERE local = 1", ())
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| CatalogError::NotFound("this device's membership".to_owned()))?;
+    Ok(log::device_from_sql(row.get(0)?))
 }
 
 /// A local user action may only target a live track, tag or device.
@@ -1125,25 +1353,4 @@ async fn check_live_targets(
         }
     }
     Ok(())
-}
-
-/// `(track, tag)` pairs for these tracks, ordered by tag id.
-async fn track_tags<'a>(
-    connection: &Connection,
-    tracks: impl Iterator<Item = &'a TrackId>,
-) -> Result<Vec<(TrackId, TagId)>, CatalogError> {
-    let ids: Vec<libsql::Value> = tracks.map(|id| libsql::Value::Text(id.0.clone())).collect();
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let placeholders = vec!["?"; ids.len()].join(", ");
-    let sql = format!(
-        "SELECT track_id, tag_id FROM track_tags WHERE track_id IN ({placeholders}) ORDER BY tag_id"
-    );
-    let mut rows = connection.query(&sql, params_from_iter(ids)).await?;
-    let mut pairs = Vec::new();
-    while let Some(row) = rows.next().await? {
-        pairs.push((TrackId(row.get(0)?), TagId(row.get(1)?)));
-    }
-    Ok(pairs)
 }

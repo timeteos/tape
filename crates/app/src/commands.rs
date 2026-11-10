@@ -30,7 +30,9 @@ pub enum AppCommand {
     RequestNotificationPermission,
     RefreshNotificationPermission,
     // search
-    SetSearchQuery(String),
+    /// Search the library for this text: the answer is published on the
+    /// search palette node, with the text it answers. It changes no listing.
+    SearchPalette(String),
     /// Show only the tracks, albums and artists that are on this device.
     SetLocalOnly(bool),
 
@@ -78,6 +80,9 @@ pub enum AppCommand {
     RestartCurrentTrack,
 
     // tags
+    /// Read the tags of this track and publish them on the track tags node;
+    /// a change to them is published again while it is the track there.
+    LoadTrackTags(TrackId),
     ToggleTrackTag {
         track_id: TrackId,
         tag_id: TagId,

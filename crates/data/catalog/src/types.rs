@@ -53,7 +53,42 @@ pub struct Track {
     pub cover_art_size_bytes: Option<u64>,
     pub listen_count: u64,
     pub listening_seconds: u64,
-    pub tags: Vec<TagId>,
+}
+
+/// A track a search found, with its own cover (if it has one).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundTrack {
+    pub id: TrackId,
+    pub title: String,
+    pub artist: String,
+    pub artist_id: ArtistId,
+    pub album_id: Option<AlbumId>,
+    pub cover_art: Option<BlobId>,
+}
+
+/// An album a search found: its artist is the album artist, or the artist
+/// when there is none; its cover is that of the best track found for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundAlbum {
+    pub id: AlbumId,
+    pub title: String,
+    pub artist: String,
+    pub cover_art: Option<BlobId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundArtist {
+    pub id: ArtistId,
+    pub name: String,
+}
+
+/// What a text search finds ([`crate::Catalog::search`]): each section
+/// ranked best first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchResults {
+    pub artists: Vec<FoundArtist>,
+    pub albums: Vec<FoundAlbum>,
+    pub tracks: Vec<FoundTrack>,
 }
 
 /// A track as a list row shows it. Whether this device has its files is
@@ -68,7 +103,6 @@ pub struct CatalogTrackRow {
     pub artist_name: String,
     pub album_id: Option<AlbumId>,
     pub album_title: Option<String>,
-    pub tag_ids: Vec<TagId>,
     pub artwork_blob_id: Option<BlobId>,
     pub artwork_size_bytes: Option<u64>,
     pub duration_seconds: Option<u32>,

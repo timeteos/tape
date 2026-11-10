@@ -8,7 +8,7 @@ use crate::theme::theme;
 
 impl TapeRoot {
     /// Whether the library has nothing in it, whatever it is grouped by; not
-    /// a search, a tag selection or "On this device" that found nothing.
+    /// a tag selection or "On this device" that found nothing.
     pub(crate) fn is_library_empty(&self) -> bool {
         let empty = match &self.catalog_view {
             CatalogViewModel::Tracks(data) => data.total_count == 0,
@@ -16,10 +16,7 @@ impl TapeRoot {
             CatalogViewModel::Artists(data) => data.total_count == 0,
             CatalogViewModel::Album(_) | CatalogViewModel::Artist(_) => false,
         };
-        empty
-            && self.search_view.query.is_empty()
-            && self.tags_view.selected_tags.is_none()
-            && !self.tags_view.local_only
+        empty && self.tags_view.selected_tags.is_none() && !self.tags_view.local_only
     }
 
     pub(crate) fn render_empty_library(&self, cx: &mut Context<Self>) -> gpui::AnyElement {

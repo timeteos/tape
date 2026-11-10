@@ -162,7 +162,6 @@ mod tests {
             title: String::new(),
             artist: String::new(),
             album: None,
-            tag_ids: Vec::new(),
             artwork_path: None,
             duration_ms: None,
             availability,

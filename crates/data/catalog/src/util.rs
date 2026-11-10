@@ -17,20 +17,20 @@ pub(crate) fn i64_to_u32(value: i64, column: &str) -> Result<u32, CatalogError> 
 
 pub(crate) fn append_limit_offset(
     sql: &mut String,
-    params: &mut Vec<libsql::Value>,
+    params: &mut Vec<turso::Value>,
     limit: Option<u32>,
     offset: Option<u32>,
 ) {
     if let Some(limit) = limit {
         sql.push_str(" LIMIT ?");
-        params.push(libsql::Value::Integer(i64::from(limit)));
+        params.push(turso::Value::Integer(i64::from(limit)));
     }
     if let Some(offset) = offset {
         if limit.is_none() {
             sql.push_str(" LIMIT -1");
         }
         sql.push_str(" OFFSET ?");
-        params.push(libsql::Value::Integer(i64::from(offset)));
+        params.push(turso::Value::Integer(i64::from(offset)));
     }
 }
 

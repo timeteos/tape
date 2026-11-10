@@ -29,9 +29,6 @@ pub(crate) struct CatalogState {
     /// Kept sorted and de-duplicated. Preserved while browsing an album or
     /// artist, so going back to the library restores it.
     pub(crate) selected_tags: Option<Vec<TagId>>,
-    /// Free-text search over title, artist and album, applied to library
-    /// listings (tracks and albums). Empty means no search.
-    pub(crate) search: String,
     /// Only what is on this device, in library listings. Pages of an album
     /// or an artist ignore it.
     pub(crate) local_only: bool,
@@ -44,7 +41,6 @@ impl Default for CatalogState {
             group_and_sort_by: CatalogGroupSort::Album(DEFAULT_ALBUM_SORT),
             scope: CatalogScope::Library,
             selected_tags: None,
-            search: String::new(),
             local_only: false,
             requested_range: FIRST_PAGE,
         }
@@ -69,13 +65,6 @@ impl CatalogState {
     /// Change the tag selection; shows the (filtered) library from its start.
     pub(crate) fn set_selected_tags(&mut self, tags: Option<Vec<TagId>>) {
         self.selected_tags = normalize(tags);
-        self.scope = CatalogScope::Library;
-        self.requested_range = FIRST_PAGE;
-    }
-
-    /// Change the search text; shows the (filtered) library from its start.
-    pub(crate) fn set_search(&mut self, search: String) {
-        self.search = search.trim().to_owned();
         self.scope = CatalogScope::Library;
         self.requested_range = FIRST_PAGE;
     }

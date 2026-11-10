@@ -4,6 +4,7 @@ mod helpers;
 mod icons;
 mod menus;
 pub(crate) mod root;
+mod search_list;
 mod theme;
 
 use gpui::prelude::*;
@@ -80,6 +81,7 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                 KeyBinding::new("secondary-b", ToggleFilters, Some("Tape")),
                 KeyBinding::new("secondary-alt-b", ToggleTracklist, Some("Tape")),
                 KeyBinding::new("secondary-p", OpenSearch, Some("Tape")),
+                KeyBinding::new("secondary-f", OpenSearch, Some("Tape")),
                 KeyBinding::new("space", TogglePlayback, Some("Tape")),
                 KeyBinding::new("escape", ClearSearch, Some("TapeSearch")),
             ]);

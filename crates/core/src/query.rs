@@ -5,14 +5,14 @@ use crate::{AlbumId, AlbumSort, ArtistId, ArtistSort, TagId, TrackId};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrackFilter {
     All,
-    Id(TrackId),
+    /// These tracks (`id IN (...)`).
+    Ids(Vec<TrackId>),
     HasTag(TagId),
     HasAnyTag(Vec<TagId>),
     HasAllTags(Vec<TagId>),
     HasNoTags,
     Album(AlbumId),
     Artist(ArtistId),
-    Text(String),
     /// Tracks whose audio file is on this device (`availability = 'local'`).
     Local,
     And(Vec<TrackFilter>),
@@ -25,7 +25,7 @@ impl TrackFilter {
     }
 
     pub fn id(id: impl Into<TrackId>) -> Self {
-        Self::Id(id.into())
+        Self::Ids(vec![id.into()])
     }
 
     pub fn has_tag(id: impl Into<TagId>) -> Self {
@@ -52,10 +52,6 @@ impl TrackFilter {
         Self::Artist(id.into())
     }
 
-    pub fn text(text: impl Into<String>) -> Self {
-        Self::Text(text.into())
-    }
-
     pub fn local() -> Self {
         Self::Local
     }
@@ -73,7 +69,8 @@ impl TrackFilter {
 pub enum TrackSort {
     Title,
     Album,
-    AlbumReleaseDate,
+    /// The track's own year, not its album's.
+    Year,
     Artist,
     Duration,
     TrackNumber,

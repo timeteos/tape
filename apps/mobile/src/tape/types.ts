@@ -47,7 +47,6 @@ export type TrackRowDto = {
   discNumber: number | null;
   trackNumber: number | null;
   availability: TrackAvailabilityDto;
-  tags: string[];
   isSelected: boolean;
   isCurrent: boolean;
 };
@@ -140,10 +139,6 @@ export type LibraryViewDto = {
   data: LibraryDataDto;
 };
 
-export type SearchBarDto = {
-  query: string;
-};
-
 export type StatusDto = {
   lastError: string | null;
 };
@@ -212,7 +207,6 @@ export type AppDto = {
   player: PlayerDto | null;
   library: LibraryViewDto;
   tracklist: TracklistDto;
-  search: SearchBarDto;
   tags: TagsDto;
   libraryInfo: LibraryInfoDto;
   status: StatusDto;

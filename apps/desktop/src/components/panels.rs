@@ -37,7 +37,6 @@ impl TapeRoot {
             (CatalogGroupSort::Artist, Icon::Person),
         ];
 
-        let search_active = !self.search_view.query.is_empty();
         let search_header = Self::sidebar_section_header(
             "search-section-header",
             "Search",
@@ -60,38 +59,6 @@ impl TapeRoot {
                 cx.notify();
             }),
         );
-        // The active query, as a selected row under the "Search" title.
-        let search_query_row = search_active.then(|| {
-            div().px_1().child(
-                Self::sidebar_row(
-                    "search-query-row",
-                    true,
-                    Self::icon_image_colored(Icon::MagnifyingGlass, 14., t.icon),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(format!("\"{}\"", self.search_view.query)),
-                )
-                .child(Self::ghost_icon_button(
-                    "clear-search",
-                    Icon::Close,
-                    cx.listener(|this, _, _, cx| {
-                        this.search_query.clear();
-                        this.search_draft.clear();
-                        this.dispatch(AppCommand::SetSearchQuery(String::new()));
-                        cx.notify();
-                    }),
-                ))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.open_search_modal();
-                    cx.notify();
-                })),
-            )
-        });
-
         // A toggle: selected while the lists show only what is on this device.
         let local_only = self.tags_view.local_only;
         let local_only_row = div().px_1().child(
@@ -122,7 +89,6 @@ impl TapeRoot {
             .flex()
             .flex_col()
             .child(search_header)
-            .children(search_query_row)
             .child(local_only_row)
             .child(Self::sidebar_divider())
             .child(Self::sidebar_section_header(

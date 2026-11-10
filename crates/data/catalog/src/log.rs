@@ -1,9 +1,9 @@
 //! The `operations` table: the replicated log, stored as received. What
 //! the operations do to the other tables is [`crate::projection`].
 
-use libsql::{Connection, params};
 use tape_core::ops::wire::{self, OBSERVED_KIND};
 use tape_core::ops::{Author, Clock, DeviceId, OpId, Operation, OperationKind, Timestamp};
+use turso::{Connection, params};
 
 use crate::CatalogError;
 
@@ -68,16 +68,16 @@ pub(crate) async fn missing_from(
     // Operations of devices `known` lists are skipped up to its sequence;
     // the condition is built from the clock, which has few entries.
     let mut sql = String::from("SELECT body FROM operations WHERE 1 = 1");
-    let mut values: Vec<libsql::Value> = Vec::new();
+    let mut values: Vec<turso::Value> = Vec::new();
     for (device, sequence) in known.iter() {
         sql.push_str(" AND NOT (device = ? AND sequence <= ?)");
-        values.push(libsql::Value::Integer(device_to_sql(device)));
-        values.push(libsql::Value::Integer(i64::from(sequence)));
+        values.push(turso::Value::Integer(device_to_sql(device)));
+        values.push(turso::Value::Integer(i64::from(sequence)));
     }
     sql.push_str(" ORDER BY position LIMIT ?");
-    values.push(libsql::Value::Integer(limit as i64 + 1));
+    values.push(turso::Value::Integer(limit as i64 + 1));
     let mut rows = connection
-        .query(&sql, libsql::params_from_iter(values))
+        .query(&sql, turso::params_from_iter(values))
         .await?;
     let mut operations = Vec::new();
     while let Some(row) = rows.next().await? {

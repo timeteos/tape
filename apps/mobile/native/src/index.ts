@@ -9,10 +9,6 @@ export async function getSnapshotJson(): Promise<string> {
   return TapeMobileBridgeModule.getSnapshot();
 }
 
-export async function setSearchQuery(query: string): Promise<void> {
-  await TapeMobileBridgeModule.setSearchQuery(query);
-}
-
 export async function setLibraryGroupBy(groupBy: string): Promise<void> {
   await TapeMobileBridgeModule.setLibraryGroupBy(groupBy);
 }

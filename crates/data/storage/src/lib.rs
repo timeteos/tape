@@ -26,8 +26,19 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use libsql::{Connection, params};
 use tape_core::ops::BlobId;
+use tokio::sync::Mutex;
+use turso::{Connection, params};
+
+/// The device database's connection, shared by the storage and the app's
+/// config store.
+///
+/// A Turso connection serves one task at a time: two statements stepping at
+/// once get "concurrent use forbidden", a statement run during another task's
+/// transaction joins it, and a second `BEGIN` fails. So the connection is
+/// behind a lock, taken for every read and write, for as long as the rows or
+/// the transaction last.
+pub type SharedConnection = Arc<Mutex<Connection>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Status {
@@ -86,8 +97,8 @@ impl fmt::Display for StorageError {
 
 impl std::error::Error for StorageError {}
 
-impl From<libsql::Error> for StorageError {
-    fn from(error: libsql::Error) -> Self {
+impl From<turso::Error> for StorageError {
+    fn from(error: turso::Error) -> Self {
         Self(error.to_string())
     }
 }
@@ -115,20 +126,20 @@ const CHUNK: usize = 500;
 /// The device's files. Cheap to clone: one connection, shared.
 #[derive(Clone)]
 pub struct Storage {
-    connection: Arc<Connection>,
+    connection: SharedConnection,
 }
 
 impl Storage {
     /// On the device database's connection; makes the table if needed.
-    pub async fn new(connection: Arc<Connection>) -> StorageResult<Self> {
-        connection.execute_batch(SCHEMA).await?;
+    pub async fn new(connection: SharedConnection) -> StorageResult<Self> {
+        connection.lock().await.execute_batch(SCHEMA).await?;
         Ok(Self { connection })
     }
 
     /// A storage of its own, in memory (tests).
     pub async fn in_memory() -> StorageResult<Self> {
-        let database = libsql::Builder::new_local(":memory:").build().await?;
-        Self::new(Arc::new(database.connect()?)).await
+        let database = turso::Builder::new_local(":memory:").build().await?;
+        Self::new(Arc::new(Mutex::new(database.connect()?))).await
     }
 
     pub async fn get(&self, blob: BlobId) -> StorageResult<Option<StoredFile>> {
@@ -138,6 +149,7 @@ impl Storage {
     /// The rows of these blobs, for those that have one.
     pub async fn get_many(&self, blobs: &[BlobId]) -> StorageResult<HashMap<BlobId, StoredFile>> {
         let mut found = HashMap::new();
+        let connection = self.connection.lock().await;
         for chunk in blobs.chunks(CHUNK) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
             let sql = format!(
@@ -145,10 +157,7 @@ impl Storage {
                  WHERE blob_id IN ({placeholders})"
             );
             let ids: Vec<String> = chunk.iter().map(|blob| blob.to_text()).collect();
-            let mut rows = self
-                .connection
-                .query(&sql, libsql::params_from_iter(ids))
-                .await?;
+            let mut rows = connection.query(&sql, turso::params_from_iter(ids)).await?;
             while let Some(row) = rows.next().await? {
                 let file = read_row(&row)?;
                 found.insert(file.blob, file);
@@ -159,8 +168,8 @@ impl Storage {
 
     /// Every row with this status.
     pub async fn with_status(&self, status: Status) -> StorageResult<Vec<StoredFile>> {
-        let mut rows = self
-            .connection
+        let connection = self.connection.lock().await;
+        let mut rows = connection
             .query(
                 "SELECT blob_id, path, status, size FROM storage WHERE status = ?1 \
                  ORDER BY blob_id",
@@ -180,7 +189,8 @@ impl Storage {
         if files.is_empty() {
             return Ok(());
         }
-        let tx = self.connection.transaction().await?;
+        let connection = self.connection.lock().await;
+        let tx = connection.unchecked_transaction().await?;
         for file in files {
             tx.execute(
                 r#"INSERT INTO storage (blob_id, path, status, size)
@@ -204,6 +214,8 @@ impl Storage {
     /// Change the status of a blob's row, if it has one.
     pub async fn set_status(&self, blob: BlobId, status: Status) -> StorageResult<()> {
         self.connection
+            .lock()
+            .await
             .execute(
                 "UPDATE storage SET status = ?1 WHERE blob_id = ?2",
                 params![status.as_str(), blob.to_text()],
@@ -216,8 +228,8 @@ impl Storage {
     /// `Downloading` at `path` (nothing else replaced it meanwhile).
     /// Returns whether it did.
     pub async fn finish_download(&self, blob: BlobId, path: &Path) -> StorageResult<bool> {
-        let changed = self
-            .connection
+        let connection = self.connection.lock().await;
+        let changed = connection
             .execute(
                 "UPDATE storage SET status = 'present' \
                  WHERE blob_id = ?1 AND status = 'downloading' AND path = ?2",
@@ -230,7 +242,8 @@ impl Storage {
     /// A download will not end well: its row goes, if it still says
     /// `Downloading`. Returns the path of the file to delete.
     pub async fn abandon_download(&self, blob: BlobId) -> StorageResult<Option<PathBuf>> {
-        let tx = self.connection.transaction().await?;
+        let connection = self.connection.lock().await;
+        let tx = connection.unchecked_transaction().await?;
         let mut rows = tx
             .query(
                 "SELECT path FROM storage WHERE blob_id = ?1 AND status = 'downloading'",
@@ -257,6 +270,8 @@ impl Storage {
     /// itself is the caller's business.
     pub async fn remove(&self, blob: BlobId) -> StorageResult<()> {
         self.connection
+            .lock()
+            .await
             .execute("DELETE FROM storage WHERE blob_id = ?1", [blob.to_text()])
             .await?;
         Ok(())
@@ -300,8 +315,8 @@ impl Storage {
     /// Change the status of `file`'s row only if it is still as `file`
     /// says (same status, same path). Returns whether it was.
     pub async fn change_status(&self, file: &StoredFile, status: Status) -> StorageResult<bool> {
-        let changed = self
-            .connection
+        let connection = self.connection.lock().await;
+        let changed = connection
             .execute(
                 "UPDATE storage SET status = ?1 WHERE blob_id = ?2 AND status = ?3 AND path = ?4",
                 params![
@@ -320,8 +335,8 @@ impl Storage {
     /// either: a missing file is the user's to deal with, no download
     /// replaces it by itself.
     pub async fn claim(&self, file: &StoredFile) -> StorageResult<bool> {
-        let changed = self
-            .connection
+        let connection = self.connection.lock().await;
+        let changed = connection
             .execute(
                 r#"INSERT INTO storage (blob_id, path, status, size)
                    VALUES (?1, ?2, ?3, ?4)
@@ -342,8 +357,8 @@ impl Storage {
     /// imported the file again: ADR 0005, section 3). Returns whether it
     /// did; a `Present` or `Downloading` row stays as it is.
     pub async fn claim_for_import(&self, file: &StoredFile) -> StorageResult<bool> {
-        let changed = self
-            .connection
+        let connection = self.connection.lock().await;
+        let changed = connection
             .execute(
                 r#"INSERT INTO storage (blob_id, path, status, size)
                    VALUES (?1, ?2, ?3, ?4)
@@ -368,6 +383,7 @@ impl Storage {
         paths: &[PathBuf],
     ) -> StorageResult<HashMap<PathBuf, ImportedSource>> {
         let mut found = HashMap::new();
+        let connection = self.connection.lock().await;
         for chunk in paths.chunks(CHUNK) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
             let sql = format!(
@@ -378,9 +394,8 @@ impl Storage {
                 .iter()
                 .map(|path| path_text(path).map(str::to_owned))
                 .collect::<StorageResult<Vec<String>>>()?;
-            let mut rows = self
-                .connection
-                .query(&sql, libsql::params_from_iter(texts))
+            let mut rows = connection
+                .query(&sql, turso::params_from_iter(texts))
                 .await?;
             while let Some(row) = rows.next().await? {
                 let blob: String = row.get(3)?;
@@ -403,7 +418,8 @@ impl Storage {
         if sources.is_empty() {
             return Ok(());
         }
-        let tx = self.connection.transaction().await?;
+        let connection = self.connection.lock().await;
+        let tx = connection.unchecked_transaction().await?;
         for source in sources {
             tx.execute(
                 r#"INSERT INTO imported_sources (path, size, modified, blob_id)
@@ -434,7 +450,7 @@ pub async fn is_file_of(path: &Path, blob: BlobId, size: u64) -> bool {
         .unwrap_or(false)
 }
 
-fn read_row(row: &libsql::Row) -> StorageResult<StoredFile> {
+fn read_row(row: &turso::Row) -> StorageResult<StoredFile> {
     let blob: String = row.get(0)?;
     Ok(StoredFile {
         blob: BlobId::parse_text(&blob).map_err(|_| StorageError(format!("bad blob id {blob}")))?,

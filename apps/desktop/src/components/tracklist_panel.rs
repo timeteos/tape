@@ -314,12 +314,10 @@ impl TapeRoot {
 
         let tag_menu_track_id = entry.id.clone();
         let tag_menu_track_title = entry.title.clone();
-        let tag_menu_tag_ids = entry.tag_ids.clone();
-        let tag_button_active = !entry.tag_ids.is_empty()
-            || self
-                .track_tag_menu
-                .as_ref()
-                .is_some_and(|menu| menu.track_id == entry.id);
+        let tag_button_active = self
+            .track_tag_menu
+            .as_ref()
+            .is_some_and(|menu| menu.track_id == entry.id);
         let group: SharedString = format!("tracklist-row-{index}").into();
         let title: SharedString = entry.title.clone().into();
 
@@ -369,7 +367,6 @@ impl TapeRoot {
                     this.open_track_tag_menu(
                         tag_menu_track_id.clone(),
                         tag_menu_track_title.clone(),
-                        tag_menu_tag_ids.clone(),
                         event.position(),
                     );
                     cx.notify();

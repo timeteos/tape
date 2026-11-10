@@ -79,13 +79,6 @@ pub fn native_get_snapshot() -> MobileBridgeResult<String> {
 }
 
 #[uniffi::export]
-pub fn native_set_search_query(query: String) -> MobileBridgeResult<()> {
-    run_catching("nativeSetSearchQuery", || {
-        with_bridge(|bridge| bridge.set_search_query(query))
-    })
-}
-
-#[uniffi::export]
 pub fn native_set_library_group_by(group_by: String) -> MobileBridgeResult<()> {
     run_catching("nativeSetLibraryGroupBy", || {
         let group_by = parse_group_by(group_by)?;

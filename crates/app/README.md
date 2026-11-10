@@ -58,11 +58,12 @@ SetupState
 app state.
 
 `LibraryInfo` is value metadata. `Library` is the active library handle: `LibraryInfo` plus a
-`libsql::Connection` to that library catalog. A library connection only exists inside `AppState`,
+`tape_catalog::Catalog` for that library. A library catalog only exists inside `AppState`,
 so setup mode cannot accidentally query app-mode catalog state.
 
-The connection types currently use `libsql`. The manager boundary is intended to keep a later move
-to Turso local to the manager and controller layer.
+The databases use Turso (`turso`, pinned). A Turso connection serves one task at a time, so the
+app database's connection (shared by `ConfigStore` and the device storage) is behind a lock that
+every read and write takes, and the catalog reads on pooled connections of its own.
 
 ## Views
 
@@ -82,10 +83,10 @@ need to notify subscribers again.
 
 Search and catalog are different projections:
 
-- `SetSearchQuery` drives search UI and its suggestions.
+- `SearchPalette` answers the palette on its own node; it changes no listing.
 - `SetCatalogQuery` drives the catalog view projection.
 - `SetLocalOnly` narrows the track, album and artist lists to what is on this device, together
-  with the tag selection and the search. Album and artist pages ignore it.
+  with the tag selection. Album and artist pages ignore it.
 
 Catalog queries use one focus/filter at a time. Album and artist views intentionally show the full
 discography for that item rather than combining tag filters with detail views.

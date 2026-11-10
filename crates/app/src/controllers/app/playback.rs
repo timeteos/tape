@@ -301,7 +301,6 @@ async fn track_rows_for_queue(
                 title: track.title,
                 artist: track.artist,
                 album: track.album,
-                tag_ids: track.tags,
                 artwork_path,
                 duration_ms: track
                     .duration_seconds

@@ -3,8 +3,8 @@ use crate::runtime::{RuntimeNode, SessionTasks};
 use crate::sync::AppNetwork;
 use crate::{
     AppCommand, CatalogViewModel, CommandSender, CommandView, DeviceSyncViewModel, DeviceViewModel,
-    Library, LibraryInfoViewModel, PlayerViewModel, SearchBarViewModel, StatusViewModel,
-    TagsViewModel, TracklistViewModel, ViewNode,
+    Library, LibraryInfoViewModel, PlayerViewModel, SearchPaletteViewModel, StatusViewModel,
+    TagsViewModel, TrackTagsViewModel, TracklistViewModel, ViewNode,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,8 +17,9 @@ pub struct AppView {
     pub player: ViewNode<Option<PlayerViewModel>>,
     pub catalog: ViewNode<CatalogViewModel>,
     pub tracklist: ViewNode<TracklistViewModel>,
-    pub search: ViewNode<SearchBarViewModel>,
+    pub search_palette: ViewNode<SearchPaletteViewModel>,
     pub tags: ViewNode<TagsViewModel>,
+    pub track_tags: ViewNode<TrackTagsViewModel>,
     pub status: ViewNode<StatusViewModel>,
     pub library_info: ViewNode<LibraryInfoViewModel>,
 }
@@ -34,8 +35,9 @@ pub(crate) struct AppState {
     player: RuntimeNode<Option<PlayerViewModel>>,
     catalog: RuntimeNode<CatalogViewModel>,
     tracklist: RuntimeNode<TracklistViewModel>,
-    search: RuntimeNode<SearchBarViewModel>,
+    search_palette: RuntimeNode<SearchPaletteViewModel>,
     tags: RuntimeNode<TagsViewModel>,
+    track_tags: RuntimeNode<TrackTagsViewModel>,
     status: RuntimeNode<StatusViewModel>,
     library_info: RuntimeNode<LibraryInfoViewModel>,
     session_tasks: Arc<SessionTasks>,
@@ -74,8 +76,12 @@ impl AppState {
             player: RuntimeNode::named("app.player", None),
             catalog: RuntimeNode::named("app.catalog", initial_catalog),
             tracklist: RuntimeNode::named("app.tracklist", TracklistViewModel::default()),
-            search: RuntimeNode::named("app.search", SearchBarViewModel::default()),
+            search_palette: RuntimeNode::named(
+                "app.search_palette",
+                SearchPaletteViewModel::default(),
+            ),
             tags: RuntimeNode::named("app.tags", initial_tags),
+            track_tags: RuntimeNode::named("app.track_tags", TrackTagsViewModel::default()),
             status: RuntimeNode::named(
                 "app.status",
                 StatusViewModel {
@@ -143,8 +149,9 @@ impl AppState {
             player: self.player.view_node(),
             catalog: self.catalog.view_node(),
             tracklist: self.tracklist.view_node(),
-            search: self.search.view_node(),
+            search_palette: self.search_palette.view_node(),
             tags: self.tags.view_node(),
+            track_tags: self.track_tags.view_node(),
             status: self.status.view_node(),
             library_info: self.library_info.view_node(),
         }
@@ -269,14 +276,23 @@ impl AppState {
                 tags.selected_tags = selected_tags;
                 tags.local_only = local_only;
             });
-            self.search.publish(SearchBarViewModel {
-                query: current.search.clone(),
-            });
         });
+    }
+
+    pub(crate) fn publish_search_palette(&self, results: SearchPaletteViewModel) {
+        self.search_palette.publish(results);
     }
 
     pub(crate) fn update_tags(&self, f: impl FnOnce(&mut TagsViewModel)) {
         self.tags.update(f);
+    }
+
+    pub(crate) fn publish_track_tags(&self, tags: TrackTagsViewModel) {
+        self.track_tags.publish(tags);
+    }
+
+    pub(crate) fn current_track_tags(&self) -> TrackTagsViewModel {
+        self.track_tags.current()
     }
 
     pub(crate) fn current_tags(&self) -> TagsViewModel {

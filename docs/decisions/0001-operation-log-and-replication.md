@@ -66,9 +66,8 @@ distinct roles:
   `devices`, ...) are the read model.** They are a projection of the log,
   maintained incrementally as operations are applied, by one module
   (`crates/data/catalog/src/projection.rs`), and they are what views scan.
-  What is computed from these tables (albums, artists) is a view, never
-  written to directly; views become materialized views once the database
-  supports them.
+  What is computed from these tables (albums, artists) is a materialized
+  view, never written to directly ([ADR 0009](0009-database-engine-and-search.md)).
 
 These rules follow, and must hold in the code:
 
@@ -277,12 +276,14 @@ remote_storage  blob_id, device                       one row per device that re
                                                       having the file
 ```
 
-Views, computed from `tracks` when read, never written:
+Views over `tracks`, never written (`albums` and `artists` are materialized,
+see [ADR 0009](0009-database-engine-and-search.md)):
 
 ```text
 albums          grouped by (album, album artist, or the track artist when
-                there is none); year = the earliest year among its tracks,
-                cover = that of its first track (disc, then number) with one
+                there is none); year = the earliest year among its tracks;
+                its cover is that of its first track (disc, then number)
+                with one, looked up when read
 artists         everyone named as a track's artist or album artist
 track_tags      the (track, tag) pairs with at least one row in
                 track_tag_associations
@@ -303,7 +304,7 @@ whether it saw that device's additions (see `RemoveTagFromTrack`). The table
 has at most one row per device for each tagged track.
 
 Albums and artists are not replicated: they are groupings of tracks. Their
-ids are made from the fields that group them (`album:["<album artist>","<album>"]`,
+ids are made from the fields that group them (`<album artist>` NUL `<album>`,
 `artist:<name>`), so two devices give the same album the same id.
 
 `devices` also says which membership is this copy's own (`local`, not

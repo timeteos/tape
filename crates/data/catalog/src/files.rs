@@ -3,9 +3,8 @@
 
 use std::collections::HashSet;
 
-use libsql::params_from_iter;
-
 use tape_core::{BlobId, TrackFilter, TrackQuery};
+use turso::params_from_iter;
 
 use crate::CatalogError;
 use crate::catalog::Catalog;
@@ -16,30 +15,27 @@ impl Catalog {
     /// covers they show (their own, or their album's), each once, in the
     /// tracks' order.
     pub async fn files(&self, filter: TrackFilter) -> Result<Vec<NeededFile>, CatalogError> {
-        let query = crate::query_sql::track_view_rows_query(TrackQuery {
-            filter,
-            ..TrackQuery::new()
-        })?;
-        let mut rows = self
-            .inner
-            .connection
-            .query(&query.sql, libsql::params_from_iter(query.params))
+        let rows = self
+            .track_view_rows(TrackQuery {
+                filter,
+                ..TrackQuery::new()
+            })
             .await?;
         let mut audio = Vec::new();
         let mut covers = Vec::new();
-        while let Some(row) = rows.next().await? {
-            audio.push(NeededFile {
-                blob_id: BlobId(row.get(1)?),
-                role: FileRole::Audio,
-                size_bytes: row.get::<i64>(2)? as u64,
-            });
-            if let (Some(blob), Some(size)) =
-                (row.get::<Option<String>>(8)?, row.get::<Option<i64>>(9)?)
-            {
+        for row in rows {
+            if let (Some(blob), Some(size)) = (row.blob_id, row.blob_size_bytes) {
+                audio.push(NeededFile {
+                    blob_id: blob,
+                    role: FileRole::Audio,
+                    size_bytes: size,
+                });
+            }
+            if let (Some(blob), Some(size)) = (row.artwork_blob_id, row.artwork_size_bytes) {
                 covers.push(NeededFile {
-                    blob_id: BlobId(blob),
+                    blob_id: blob,
                     role: FileRole::Cover,
-                    size_bytes: size as u64,
+                    size_bytes: size,
                 });
             }
         }
@@ -67,7 +63,7 @@ impl Catalog {
                 .collect();
             let mut rows = self
                 .inner
-                .connection
+                .readers
                 .query(&sql, params_from_iter(ids))
                 .await?;
             while let Some(row) = rows.next().await? {
