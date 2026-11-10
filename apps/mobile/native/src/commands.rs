@@ -109,7 +109,8 @@ impl MobileBridge {
         self.dispatch_app(AppCommand::SetCatalogQuery(CatalogQuery {
             group_and_sort_by: catalog_group(&app.views),
             filter: CatalogFilter::Album(album_id.into().into()),
-            requested_range: 0..200,
+            // Detail pages render the complete collection, rather than a listing window.
+            requested_range: 0..usize::MAX,
         }))
     }
 
@@ -118,7 +119,8 @@ impl MobileBridge {
         self.dispatch_app(AppCommand::SetCatalogQuery(CatalogQuery {
             group_and_sort_by: CatalogGroupSort::Artist,
             filter: CatalogFilter::Artist(artist_id.into().into()),
-            requested_range: 0..200,
+            // Detail pages render the complete collection, rather than a listing window.
+            requested_range: 0..usize::MAX,
         }))
     }
 
@@ -444,6 +446,132 @@ mod tests {
             assert!(Instant::now() < deadline, "{what} never reached snapshot");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    struct LargeArtistImporter;
+
+    impl tape_app::Importer for LargeArtistImporter {
+        fn list(
+            &self,
+            root: &std::path::Path,
+        ) -> Result<Vec<tape_app::Source>, tape_app::ImportError> {
+            Ok((0..202)
+                .map(|index| tape_app::Source {
+                    path: root.join(index.to_string()),
+                    size: 1,
+                    modified: std::time::SystemTime::UNIX_EPOCH,
+                    folder_cover: None,
+                })
+                .collect())
+        }
+
+        fn prepare(
+            &self,
+            source: &tape_app::Source,
+            scratch: &std::path::Path,
+        ) -> Result<tape_app::Prepared, tape_app::ImportError> {
+            let index: u32 = source
+                .path
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let mut bytes = [0; 32];
+            bytes[..4].copy_from_slice(&index.to_le_bytes());
+            let blob = tape_core::ops::BlobId(bytes);
+            let path = scratch.join(index.to_string());
+            std::fs::write(&path, [0]).unwrap();
+            Ok(tape_app::Prepared {
+                track: tape_core::ops::NewTrack {
+                    blob,
+                    size: 1,
+                    duration_seconds: Some(1),
+                    title: format!("Track {index:03}"),
+                    artist: "Large Artist".into(),
+                    album: (index < 201).then(|| "Large Album".into()),
+                    album_artist: None,
+                    track_number: Some(index + 1),
+                    disc_number: None,
+                    year: None,
+                },
+                audio: tape_app::PreparedFile {
+                    path,
+                    blob,
+                    size: 1,
+                    extension: "wav",
+                },
+                cover: None,
+            })
+        }
+    }
+
+    #[test]
+    fn search_detail_pages_include_tracks_beyond_the_first_200() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config =
+            tape_app::TapeAppConfig::new("large-artist-test", dir.path().join("app.db"));
+        config.files_path = dir.path().join("files");
+        let bridge = MobileBridge::new(
+            TapeApp::open_with_services(
+                config,
+                tape_app::TapeAppServices {
+                    importer: Some(Arc::new(LargeArtistImporter)),
+                    library_storage: Arc::new(crate::MobileLibraryStorageService::new(
+                        dir.path().join("files"),
+                        dir.path().join("artwork"),
+                    )),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        );
+        bridge.create_library("Test").unwrap();
+        wait_for_snapshot(&bridge, "library", |s| matches!(s, AppStateDto::Home(_)));
+        bridge
+            .dispatch_app(AppCommand::ImportPath(dir.path().join("source")))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let app = bridge.app_command_view().unwrap();
+            if app
+                .views
+                .status
+                .view
+                .import
+                .as_ref()
+                .is_some_and(|i| i.phase == tape_app::ImportProgressPhase::Finished)
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "import did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        bridge.search("Large").unwrap();
+        let result = wait_for_snapshot(
+            &bridge,
+            "search",
+            |s| matches!(s, AppStateDto::Home(a) if a.search.query == "Large"),
+        );
+        let AppStateDto::Home(app) = result else {
+            unreachable!()
+        };
+        bridge.show_album(app.search.albums[0].id.clone()).unwrap();
+        wait_for_snapshot(&bridge, "complete album", |s| {
+            matches!(s, AppStateDto::Home(a)
+            if matches!(&a.library.data, crate::dto::LibraryDataDto::AlbumDetail(d) if d.tracks.len() == 201))
+        });
+        bridge
+            .show_artist(app.search.artists[0].id.clone())
+            .unwrap();
+        wait_for_snapshot(&bridge, "album-less track beyond first 200", |s| {
+            matches!(s, AppStateDto::Home(a)
+            if matches!(&a.library.data, crate::dto::LibraryDataDto::ArtistDetail(d)
+                if d.sections.albums.iter().flat_map(|album| &album.tracks)
+                    .chain(&d.sections.loose_tracks).any(|track| track.title == "Track 201")
+                    && d.sections.albums.iter().map(|album| album.tracks.len()).sum::<usize>() + d.sections.loose_tracks.len() == 202))
+        });
     }
 
     #[test]
