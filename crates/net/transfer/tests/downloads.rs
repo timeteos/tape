@@ -9,14 +9,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tape_core::ops::BlobId;
-use tape_downloader::{Downloader, Event, EventSender, Job};
+use tape_downloader::{Downloader, Event, EventSender, Failure, Job, Progress};
 use tape_network::PeerId;
 use tape_network::sim::{SimConfig, SimNetwork, SimNode};
 use tape_transfer::tickets::{self, Request, Response, TicketDesk};
 use tape_transfer::{
     DownloadState, Downloads, FileKind, InProgress, Shelf, Sources, Store, TransferFuture, Wanted,
 };
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, mpsc, watch};
 
 const LIBRARY: &str = "music";
 
@@ -108,7 +108,7 @@ fn server(node: &SimNode, files: &[&[u8]], members: &[&str]) -> Server {
 
 /// Copies what the ticket gives, as a platform downloader would download
 /// it. `gate`: jobs wait for a permit; `corrupt`: from these addresses, the
-/// bytes are flipped.
+/// bytes are flipped; `failures`: these jobs fail so, at once.
 struct FakeDownloader {
     desks: HashMap<SocketAddr, Arc<TicketDesk>>,
     events: EventSender,
@@ -121,6 +121,10 @@ struct FakeDownloader {
     cancel_delay: Duration,
     /// `active()` reports unknown, as a platform that cannot be asked.
     active_unknown: bool,
+    /// Jobs for these files end so, once let through the gate.
+    failures: Mutex<HashMap<BlobId, Failure>>,
+    /// What `progress()` reports: the tests set it.
+    progress: watch::Sender<Progress>,
 }
 
 impl Downloader for FakeDownloader {
@@ -142,16 +146,22 @@ impl Downloader for FakeDownloader {
             let gate = self.gate.clone();
             let events = self.events.clone();
             let active = Arc::clone(&self.active);
+            let failure = self.failures.lock().unwrap().get(&job.id).cloned();
             tokio::spawn(async move {
-                if let Some(gate) = gate {
+                // A job set to fail does so at once.
+                if failure.is_none()
+                    && let Some(gate) = gate
+                {
                     gate.acquire().await.unwrap().forget();
                 }
                 let source = match desk {
                     Some(desk) => desk.redeem(&token, blob).await,
                     None => None,
                 };
-                let result = match source {
-                    Some(source) => {
+                let result = match (failure, source) {
+                    (Some(failure), _) => Err(failure),
+                    (None, None) => Err(Failure::Peer("no such file".to_owned())),
+                    (None, Some(source)) => {
                         let mut bytes = std::fs::read(source).unwrap();
                         if corrupt {
                             bytes[0] ^= 1;
@@ -160,7 +170,6 @@ impl Downloader for FakeDownloader {
                         std::fs::write(&job.destination, bytes).unwrap();
                         Ok(())
                     }
-                    None => Err("no such file".to_owned()),
                 };
                 // Cancelled meanwhile: the event was sent by `cancel`.
                 if active.lock().unwrap().remove(&job.id).is_none() {
@@ -168,9 +177,12 @@ impl Downloader for FakeDownloader {
                 }
                 let event = match result {
                     Ok(()) => Event::Finished(job.id),
-                    Err(reason) => {
+                    Err(failure) => {
                         let _ = std::fs::remove_file(&job.destination);
-                        Event::Failed { id: job.id, reason }
+                        Event::Failed {
+                            id: job.id,
+                            failure,
+                        }
                     }
                 };
                 let _ = events.send(event);
@@ -189,7 +201,7 @@ impl Downloader for FakeDownloader {
                     let _ = std::fs::remove_file(path);
                     let _ = events.send(Event::Failed {
                         id,
-                        reason: "cancelled".to_owned(),
+                        failure: Failure::Cancelled,
                     });
                 });
             }
@@ -201,6 +213,10 @@ impl Downloader for FakeDownloader {
             return None;
         }
         Some(self.active.lock().unwrap().keys().copied().collect())
+    }
+
+    fn progress(&self) -> Option<watch::Receiver<Progress>> {
+        Some(self.progress.subscribe())
     }
 }
 
@@ -310,6 +326,8 @@ impl Store for MemoryStore {
 struct Members {
     peers: Vec<PeerId>,
     addresses: HashMap<PeerId, SocketAddr>,
+    /// Those reported failing (`member_failed`).
+    failed: Mutex<Vec<PeerId>>,
 }
 
 impl Sources for Members {
@@ -324,6 +342,10 @@ impl Sources for Members {
     fn address(&self, peer: &PeerId) -> Option<SocketAddr> {
         self.addresses.get(peer).copied()
     }
+
+    fn member_failed(&self, peer: &PeerId) {
+        self.failed.lock().unwrap().push(peer.clone());
+    }
 }
 
 /// The phone, downloading from members on `network`.
@@ -331,6 +353,7 @@ struct Phone {
     downloads: Downloads,
     store: Arc<MemoryStore>,
     downloader: Arc<FakeDownloader>,
+    members: Arc<Members>,
     _dir: tempfile::TempDir,
 }
 
@@ -388,6 +411,8 @@ impl Setup<'_> {
             submitted: Mutex::default(),
             cancel_delay: self.cancel_delay,
             active_unknown: self.active_unknown,
+            failures: Mutex::default(),
+            progress: watch::Sender::new(Progress::new()),
         });
         let store = Arc::new(MemoryStore {
             dir: dir.path().to_owned(),
@@ -398,17 +423,23 @@ impl Setup<'_> {
                     .collect(),
             ),
         });
+        let members = Arc::new(Members {
+            peers,
+            addresses,
+            failed: Mutex::default(),
+        });
         let downloads = Downloads::start(
             Arc::new(node),
             downloader.clone(),
             events,
             store.clone(),
-            Arc::new(Members { peers, addresses }),
+            members.clone(),
         );
         Phone {
             downloads,
             store,
             downloader,
+            members,
             _dir: dir,
         }
     }
@@ -428,17 +459,27 @@ fn setup<'a>(network: &'a SimNetwork, members: Vec<(&'a str, &'a Server)>) -> Se
     }
 }
 
+/// Once nothing is queued (after a request: the state shows what it queued
+/// when it returns).
 async fn idle(downloads: &Downloads) -> DownloadState {
+    until(downloads, DownloadState::is_idle).await
+}
+
+async fn until(downloads: &Downloads, done: impl Fn(&DownloadState) -> bool) -> DownloadState {
     let mut state = downloads.state();
     tokio::time::timeout(Duration::from_secs(10), async {
-        state
-            .wait_for(|state| state.batch > 0 && state.is_idle())
-            .await
-            .unwrap()
-            .clone()
+        state.wait_for(|state| done(state)).await.unwrap().clone()
     })
     .await
-    .expect("the batch never ended")
+    .expect("never came")
+}
+
+async fn eventually(what: &str, condition: impl Fn() -> bool) {
+    let started = std::time::Instant::now();
+    while !condition() {
+        assert!(started.elapsed() < Duration::from_secs(5), "{what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 fn network() -> SimNetwork {
@@ -466,8 +507,9 @@ async fn a_batch_is_downloaded_checked_and_kept() {
         .await;
     assert_eq!(queued, 3);
     let state = idle(&phone.downloads).await;
-    assert_eq!((state.batch, state.done, state.failed), (1, 3, 0));
-    assert_eq!(state.bytes_done, state.bytes_total);
+    assert_eq!((state.done, state.failures.len()), (3, 0));
+    assert_eq!(state.done_bytes, songs.iter().map(|s| s.len() as u64).sum());
+    assert_eq!((state.remaining_bytes, state.running.len()), (0, 0));
     for song in &songs {
         let blob = blob_of(song);
         assert_eq!(phone.store.row(blob), Some(Row::Present));
@@ -506,7 +548,7 @@ async fn files_here_or_being_downloaded_are_not_requested_again() {
     assert_eq!(phone.downloads.request(all()).await, 0);
     gate.add_permits(10);
     let state = idle(&phone.downloads).await;
-    assert_eq!((state.done, state.failed), (1, 0));
+    assert_eq!((state.done, state.failures.len()), (1, 0));
     assert_eq!(phone.downloader.submitted.lock().unwrap().len(), 1);
 }
 
@@ -535,7 +577,12 @@ async fn members_are_asked_in_turn() {
         .request(vec![wanted(&one), wanted(&two), wanted(&three)])
         .await;
     let state = idle(&phone.downloads).await;
-    assert_eq!((state.done, state.failed), (3, 0), "{:?}", state.failures);
+    assert_eq!(
+        (state.done, state.failures.len()),
+        (3, 0),
+        "{:?}",
+        state.failures
+    );
 }
 
 #[tokio::test]
@@ -554,7 +601,7 @@ async fn a_wrong_file_is_never_kept() {
         .await;
     let state = idle(&phone.downloads).await;
     // The tablet had the right one; nobody had a right copy of the other.
-    assert_eq!((state.done, state.failed), (1, 1));
+    assert_eq!((state.done, state.failures.len()), (1, 1));
     assert_eq!(phone.store.row(blob_of(&one)), Some(Row::Present));
     assert_eq!(phone.store.row(blob_of(&two)), None);
     // The reason is the last member's: the tablet did not have it.
@@ -569,15 +616,15 @@ async fn without_members_a_batch_fails_at_once() {
     let phone = setup(&network, vec![]).start(tempfile::tempdir().unwrap());
     phone.downloads.request(vec![wanted(&song(1))]).await;
     let state = idle(&phone.downloads).await;
-    assert_eq!((state.done, state.failed), (0, 1));
+    assert_eq!((state.done, state.failures.len()), (0, 1));
     assert_eq!(state.failures[0].reason, "no device to download from");
 }
 
 #[tokio::test]
-async fn cancelling_deletes_what_was_started_and_a_new_batch_counts_anew() {
+async fn cancelling_stops_only_the_files_named_and_deletes_what_they_started() {
     let network = network();
-    let (one, two) = (song(1), song(2));
-    let laptop = server(&network.add_node("laptop"), &[&one, &two], MEMBERS);
+    let (one, two, three) = (song(1), song(2), song(3));
+    let laptop = server(&network.add_node("laptop"), &[&one, &two, &three], MEMBERS);
     let mut phone = setup(&network, vec![("laptop", &laptop)]);
     let gate = Arc::new(Semaphore::new(0));
     phone.gate = Some(gate.clone());
@@ -585,28 +632,36 @@ async fn cancelling_deletes_what_was_started_and_a_new_batch_counts_anew() {
 
     phone
         .downloads
-        .request(vec![wanted(&one), wanted(&two)])
+        .request(vec![wanted(&one), wanted(&two), wanted(&three)])
         .await;
-    let mut state = phone.downloads.state();
-    state.wait_for(|state| state.running == 2).await.unwrap();
-    phone.downloads.cancel();
-    state.wait_for(|state| state.is_idle()).await.unwrap();
-    assert_eq!(phone.downloader.active(), Some(vec![]));
-    // The rows go once the cancelled jobs have ended.
-    let started = std::time::Instant::now();
-    while phone.store.row(blob_of(&one)).is_some() || phone.store.row(blob_of(&two)).is_some() {
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "rows never removed"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    until(&phone.downloads, |state| state.running.len() == 3).await;
+    phone.downloads.cancel(vec![blob_of(&one)]).await;
+    let state = phone.downloads.state().borrow().clone();
+    assert_eq!(state.remaining, 2);
+    assert_eq!(state.remaining_bytes, (two.len() + three.len()) as u64);
+    assert!(!state.running.contains_key(&blob_of(&one)));
+    // Its row goes once the cancelled job has ended; the others run on.
+    eventually("row never removed", || {
+        phone.store.row(blob_of(&one)).is_none()
+    })
+    .await;
+    assert_eq!(phone.store.row(blob_of(&two)), Some(Row::Downloading));
 
-    // Asked again: a new batch, which completes.
+    phone.downloads.cancel_all().await;
+    assert!(phone.downloads.state().borrow().is_idle());
+    eventually("rows never removed", || {
+        phone.store.row(blob_of(&two)).is_none() && phone.store.row(blob_of(&three)).is_none()
+    })
+    .await;
+    assert_eq!(phone.downloader.active(), Some(vec![]));
+    // Nothing failed: cancelling is no failure.
+    assert!(phone.downloads.state().borrow().failures.is_empty());
+
+    // Asked again once the queue was empty: the counts start anew.
     gate.add_permits(10);
     assert_eq!(phone.downloads.request(vec![wanted(&one)]).await, 1);
     let state = idle(&phone.downloads).await;
-    assert_eq!((state.batch, state.done, state.failed), (2, 1, 0));
+    assert_eq!((state.done, state.done_bytes), (1, one.len() as u64));
     assert_eq!(phone.store.row(blob_of(&one)), Some(Row::Present));
 }
 
@@ -664,7 +719,12 @@ async fn leftovers_are_not_settled_when_the_downloader_state_is_unknown() {
     std::fs::write(&path, b"half of it").unwrap();
     let mut phone = setup(&network, vec![]);
     phone.active_unknown = true;
-    phone.rows = vec![(blob_of(&cut), Row::Downloading, path.clone(), cut.len() as u64)];
+    phone.rows = vec![(
+        blob_of(&cut),
+        Row::Downloading,
+        path.clone(),
+        cut.len() as u64,
+    )];
     let phone = phone.start(dir);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(phone.store.row(blob_of(&cut)), Some(Row::Downloading));
@@ -790,15 +850,15 @@ async fn a_download_running_at_start_is_shown_and_can_be_cancelled() {
     )];
     phone.active = vec![(blob_of(&running), path.clone())];
     let phone = phone.start(dir);
-    let mut state = phone.downloads.state();
-    state.wait_for(|state| state.running == 1).await.unwrap();
-    phone.downloads.cancel();
-    state.wait_for(|state| state.is_idle()).await.unwrap();
-    let started = std::time::Instant::now();
-    while phone.store.row(blob_of(&running)).is_some() {
-        assert!(started.elapsed() < Duration::from_secs(5), "never removed");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let state = until(&phone.downloads, |state| state.running.len() == 1).await;
+    assert_eq!(state.running[&blob_of(&running)], (0, running.len() as u64));
+    assert_eq!(state.remaining_bytes, running.len() as u64);
+    phone.downloads.cancel(vec![blob_of(&running)]).await;
+    assert!(phone.downloads.state().borrow().is_idle());
+    eventually("never removed", || {
+        phone.store.row(blob_of(&running)).is_none()
+    })
+    .await;
     assert!(!path.exists());
 }
 
@@ -822,7 +882,11 @@ async fn a_file_imported_while_its_ticket_was_asked_is_not_downloaded() {
         phone.downloads.request(vec![wanted(&one)]).await;
         phone.downloads.state().borrow().clone()
     };
-    assert_eq!(state.batch, 0, "a file here is not even queued");
+    assert_eq!(
+        (state.remaining, state.done),
+        (0, 0),
+        "a file here is not even queued"
+    );
     assert!(phone.downloader.submitted.lock().unwrap().is_empty());
     assert_eq!(
         phone.store.rows.lock().unwrap()[&blob_of(&one)].1,
@@ -859,19 +923,15 @@ async fn an_answer_to_a_request_made_before_a_cancel_is_not_taken_for_a_new_one(
     let phone = setup(&network, vec![("laptop", &laptop_view)]).start(tempfile::tempdir().unwrap());
 
     phone.downloads.request(vec![wanted(&one)]).await;
-    phone.downloads.cancel();
+    phone.downloads.cancel_all().await;
     phone.downloads.request(vec![wanted(&one)]).await;
-    let mut state = phone.downloads.state();
-    let state = tokio::time::timeout(Duration::from_secs(10), async {
-        state
-            .wait_for(|state| state.batch == 2 && state.is_idle())
-            .await
-            .unwrap()
-            .clone()
-    })
-    .await
-    .expect("the second batch never ended");
-    assert_eq!((state.done, state.failed), (1, 0), "{:?}", state.failures);
+    let state = idle(&phone.downloads).await;
+    assert_eq!(
+        (state.done, state.failures.len()),
+        (1, 0),
+        "{:?}",
+        state.failures
+    );
 }
 
 #[tokio::test]
@@ -950,22 +1010,195 @@ async fn a_file_asked_again_while_its_cancelled_download_ends_is_downloaded_afte
     let phone = phone.start(tempfile::tempdir().unwrap());
 
     phone.downloads.request(vec![wanted(&one)]).await;
-    let mut state = phone.downloads.state();
-    state.wait_for(|state| state.running == 1).await.unwrap();
-    phone.downloads.cancel();
+    until(&phone.downloads, |state| state.running.len() == 1).await;
+    phone.downloads.cancel_all().await;
     // Asked again before the cancelled job has ended: kept, not dropped.
     gate.add_permits(10);
     assert_eq!(phone.downloads.request(vec![wanted(&one)]).await, 1);
-    let state = tokio::time::timeout(Duration::from_secs(10), async {
-        state
-            .wait_for(|state| state.batch == 2 && state.is_idle())
-            .await
-            .unwrap()
-            .clone()
-    })
-    .await
-    .expect("never downloaded");
-    assert_eq!((state.done, state.failed), (1, 0), "{:?}", state.failures);
+    let state = idle(&phone.downloads).await;
+    assert_eq!(
+        (state.done, state.failures.len()),
+        (1, 0),
+        "{:?}",
+        state.failures
+    );
     assert_eq!(phone.store.row(blob_of(&one)), Some(Row::Present));
     assert_eq!(phone.downloader.submitted.lock().unwrap().len(), 2);
+}
+
+// ---- Whose side failed (ADR 0005, section 4) ------------------------------
+
+#[tokio::test]
+async fn a_failure_leads_to_another_member_only_when_the_peer_failed() {
+    let network = network();
+    let (local, cancelled, peer) = (song(1), song(2), song(3));
+    let all: [&[u8]; 3] = [&local, &cancelled, &peer];
+    let laptop = server(&network.add_node("laptop"), &all, MEMBERS);
+    let tablet = server(&network.add_node("tablet"), &all, MEMBERS);
+    let phone = setup(&network, vec![("laptop", &laptop), ("tablet", &tablet)])
+        .start(tempfile::tempdir().unwrap());
+    phone.downloader.failures.lock().unwrap().extend([
+        (blob_of(&local), Failure::Local("cannot write".into())),
+        (blob_of(&cancelled), Failure::Cancelled),
+        (blob_of(&peer), Failure::Peer("cut short".into())),
+    ]);
+
+    phone
+        .downloads
+        .request(vec![wanted(&local), wanted(&cancelled), wanted(&peer)])
+        .await;
+    let state = idle(&phone.downloads).await;
+    let submitted = |song: &[u8]| {
+        (phone.downloader.submitted.lock().unwrap().iter())
+            .filter(|job| job.id == blob_of(song))
+            .count()
+    };
+    // This device's failure: failed at once, no member blamed.
+    // A cancellation by the system: dropped, nothing shown.
+    // The peer's: each member tried once, each reported.
+    assert_eq!(
+        (submitted(&local), submitted(&cancelled), submitted(&peer)),
+        (1, 1, 2)
+    );
+    let reasons: HashMap<BlobId, String> = (state.failures.iter())
+        .map(|failure| (failure.blob, failure.reason.clone()))
+        .collect();
+    assert_eq!(
+        reasons,
+        HashMap::from([
+            (blob_of(&local), "cannot write".to_owned()),
+            (blob_of(&peer), "cut short".to_owned()),
+        ])
+    );
+    assert_eq!(
+        *phone.members.failed.lock().unwrap(),
+        vec![PeerId::from("laptop"), PeerId::from("tablet")]
+    );
+    assert_eq!((state.done, state.remaining_bytes), (0, 0));
+    for song in all {
+        assert_eq!(phone.store.row(blob_of(song)), None);
+    }
+}
+
+#[tokio::test]
+async fn a_full_disk_pauses_the_queue_until_the_next_request() {
+    let network = network();
+    let (full, two, three) = (song(1), song(2), song(3));
+    let laptop = server(&network.add_node("laptop"), &[&full, &two, &three], MEMBERS);
+    let mut phone = setup(&network, vec![("laptop", &laptop)]);
+    let gate = Arc::new(Semaphore::new(0));
+    phone.gate = Some(gate.clone());
+    let phone = phone.start(tempfile::tempdir().unwrap());
+    phone
+        .downloader
+        .failures
+        .lock()
+        .unwrap()
+        .insert(blob_of(&full), Failure::NoSpace);
+    let songs = || vec![wanted(&full), wanted(&two), wanted(&three)];
+
+    phone.downloads.request(songs()).await;
+    // The others were running: stopped, and their files deleted; all three
+    // stay queued, nothing failed.
+    let state = until(&phone.downloads, |state| state.paused.is_some()).await;
+    assert_eq!(state.paused.as_deref(), Some(tape_transfer::NO_SPACE));
+    assert_eq!((state.remaining, state.failures.len()), (3, 0));
+    eventually("the running downloads never stopped", || {
+        phone.downloader.active() == Some(vec![])
+            && [&full, &two, &three]
+                .iter()
+                .all(|song| phone.store.row(blob_of(song)).is_none())
+    })
+    .await;
+    assert!(phone.downloads.state().borrow().running.is_empty());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(phone.downloader.submitted.lock().unwrap().len(), 3);
+
+    // Space freed, asked again: resumed.
+    phone.downloader.failures.lock().unwrap().clear();
+    gate.add_permits(10);
+    assert_eq!(phone.downloads.request(songs()).await, 0);
+    let state = idle(&phone.downloads).await;
+    assert_eq!((state.done, state.paused), (3, None));
+    assert_eq!(phone.store.row(blob_of(&full)), Some(Row::Present));
+}
+
+#[tokio::test]
+async fn the_counters_follow_the_queue_and_the_bytes_received() {
+    let network = network();
+    let (one, two) = (song(1), song(2));
+    let laptop = server(&network.add_node("laptop"), &[&one, &two], MEMBERS);
+    let mut phone = setup(&network, vec![("laptop", &laptop)]);
+    let gate = Arc::new(Semaphore::new(0));
+    phone.gate = Some(gate.clone());
+    let phone = phone.start(tempfile::tempdir().unwrap());
+    let size = |song: &[u8]| song.len() as u64;
+
+    phone
+        .downloads
+        .request(vec![wanted(&one), wanted(&two)])
+        .await;
+    let state = until(&phone.downloads, |state| state.running.len() == 2).await;
+    assert_eq!(state.remaining, 2);
+    assert_eq!(state.remaining_bytes, size(&one) + size(&two));
+    assert_eq!(state.running[&blob_of(&one)], (0, size(&one)));
+    let begun = state.generation;
+    assert!(begun > 0, "beginning a download changes its row");
+
+    phone
+        .downloader
+        .progress
+        .send_replace(Progress::from([(blob_of(&one), 500)]));
+    until(&phone.downloads, |state| {
+        state.running.get(&blob_of(&one)) == Some(&(500, size(&one)))
+    })
+    .await;
+
+    gate.add_permits(1);
+    let state = until(&phone.downloads, |state| state.done == 1).await;
+    assert_eq!((state.remaining, state.running.len()), (1, 1));
+    let (finished, left) = if state.running.contains_key(&blob_of(&one)) {
+        (&two, &one)
+    } else {
+        (&one, &two)
+    };
+    assert_eq!(state.done_bytes, size(finished));
+    assert_eq!(state.remaining_bytes, size(left));
+    assert!(state.generation > begun);
+}
+
+#[tokio::test]
+async fn a_file_asked_for_again_leaves_the_failures() {
+    let network = network();
+    let one = song(1);
+    let laptop = server(&network.add_node("laptop"), &[&one], MEMBERS);
+    let mut phone = setup(&network, vec![("laptop", &laptop)]);
+    let gate = Arc::new(Semaphore::new(0));
+    phone.gate = Some(gate.clone());
+    let phone = phone.start(tempfile::tempdir().unwrap());
+    phone
+        .downloader
+        .failures
+        .lock()
+        .unwrap()
+        .insert(blob_of(&one), Failure::Local("cannot write".into()));
+
+    phone.downloads.request(vec![wanted(&one)]).await;
+    let failed = until(&phone.downloads, |state| state.failures.len() == 1).await;
+    phone.downloader.failures.lock().unwrap().clear();
+    phone.downloads.request(vec![wanted(&one)]).await;
+    let state = phone.downloads.state().borrow().clone();
+    assert!(state.failures.is_empty());
+    assert!(state.generation > failed.generation);
+    assert_eq!(state.remaining, 1);
+    gate.add_permits(10);
+    assert_eq!(idle(&phone.downloads).await.done, 1);
+
+    // The failures the user saw are forgotten.
+    phone.downloads.cancel_all().await;
+    let two = song(2);
+    phone.downloads.request(vec![wanted(&two)]).await;
+    until(&phone.downloads, |state| state.failures.len() == 1).await;
+    phone.downloads.clear_failures();
+    until(&phone.downloads, |state| state.failures.is_empty()).await;
 }

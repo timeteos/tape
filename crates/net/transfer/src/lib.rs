@@ -8,7 +8,7 @@
 //!   `https://<member>/t/<token>/<blob>`, the only way files are sent.
 //! - [`Downloads`]: asks the members in turn, hands the files to the
 //!   downloader, checks each finished file (size, then BLAKE3) and has the
-//!   store take it in, and reports the batch's progress. It reacts to the
+//!   store take it in, and reports where the downloads stand. It reacts to the
 //!   downloader's events: a mobile system may finish a file after the app
 //!   was killed, so nothing waits on a download.
 //!
@@ -27,7 +27,7 @@ use std::pin::Pin;
 use tape_core::ops::BlobId;
 use tape_network::PeerId;
 
-pub use downloads::{DownloadState, Downloads, Failure, MAX_FAILURES};
+pub use downloads::{DownloadState, Downloads, FailedFile, MAX_FAILURES, NO_SPACE};
 pub use tickets::TicketDesk;
 
 pub type TransferFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
