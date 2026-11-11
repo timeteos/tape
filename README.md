@@ -77,13 +77,12 @@ running Cargo. On Ubuntu, install the native build dependencies:
 
 ```sh
 sudo apt-get install build-essential pkg-config libclang-dev libasound2-dev \
-  libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig-dev \
-  libwayland-dev libssl-dev libzstd-dev
+  libxkbcommon-dev libfontconfig-dev libwayland-dev libssl-dev libzstd-dev
 cargo check --workspace --all-targets --locked
 cargo test --workspace --locked
 ```
 
-Both Wayland and X11 backends are enabled. GPUI and its platform backend are
+Only the Wayland backend is built: the desktop app does not run in an X11 session. GPUI and its platform backend are
 pinned to the same Zed release revision. See [DEPENDENCY_UPGRADES.md](DEPENDENCY_UPGRADES.md)
 for the upgrade audit, remaining migrations, and validation details.
 
