@@ -17,11 +17,11 @@ never touches the app's lockfile. It reads nothing from the app.
 From the repository root:
 
 ```sh
-cargo run --release --manifest-path crates/search-eval/Cargo.toml
-cargo run --release --manifest-path crates/search-eval/Cargo.toml -- --list
-cargo run --release --manifest-path crates/search-eval/Cargo.toml -- --methods prefix,prefix-typo --seeds 1,2
-cargo run --release --manifest-path crates/search-eval/Cargo.toml --no-default-features   # without Turso
-cargo test --release --manifest-path crates/search-eval/Cargo.toml
+cargo run --release --manifest-path experiments/search-eval/Cargo.toml
+cargo run --release --manifest-path experiments/search-eval/Cargo.toml -- --list
+cargo run --release --manifest-path experiments/search-eval/Cargo.toml -- --methods prefix,prefix-typo --seeds 1,2
+cargo run --release --manifest-path experiments/search-eval/Cargo.toml --no-default-features   # without Turso
+cargo test --release --manifest-path experiments/search-eval/Cargo.toml
 ```
 
 | option | default | |

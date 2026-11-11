@@ -1,0 +1,141 @@
+use super::*;
+use tape_notifications::{Error, NotificationFuture};
+
+struct Recorder(tokio::sync::mpsc::UnboundedSender<Notification>);
+impl Notifications for Recorder {
+    fn permission_status(&self) -> NotificationFuture<'_, Permission> {
+        Box::pin(async { Ok(Permission::Granted) })
+    }
+    fn request_permission(&self) -> NotificationFuture<'_, Permission> {
+        panic!("delivery must never prompt for permission")
+    }
+    fn show(&self, notification: Notification) -> NotificationFuture<'_, ()> {
+        Box::pin(async move {
+            self.0
+                .send(notification)
+                .map_err(|e| Error::Platform(e.to_string()))
+        })
+    }
+    fn dismiss(&self, _: String) -> NotificationFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+}
+fn player(id: u32) -> PlayerViewModel {
+    PlayerViewModel {
+        track_id: Some(tape_core::TrackId::from(tape_core::ops::TrackId(
+            tape_core::ops::OpId {
+                device: tape_core::ops::DeviceId(1),
+                sequence: id,
+            },
+        ))),
+        title: format!("Track {id}"),
+        artist: "Artist".into(),
+        state: PlaybackState::Playing,
+        ..PlayerViewModel::default()
+    }
+}
+#[tokio::test]
+async fn track_changes_replace_and_ticks_pause_and_resume_do_not_notify() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let service = Arc::new(AppNotifications::new(
+        Arc::new(Recorder(tx)),
+        NotificationPreferences {
+            now_playing: true,
+            download_errors: true,
+        },
+    ));
+    let task = {
+        let service = service.clone();
+        tokio::spawn(async move { service.run().await })
+    };
+    let mut track = player(1);
+    service.player(Some(&track));
+    let first = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    for _ in 0..10 {
+        track.position_ms += 500;
+        service.player(Some(&track));
+    }
+    track.state = PlaybackState::Paused;
+    service.player(Some(&track));
+    track.state = PlaybackState::Playing;
+    service.player(Some(&track));
+    tokio::task::yield_now().await;
+    assert!(rx.try_recv().is_err());
+    service.player(Some(&player(2)));
+    let next = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.id, next.id);
+    assert_eq!(next.title, "Track 2");
+    task.abort();
+}
+#[tokio::test]
+async fn pending_notifications_coalesce_and_disabled_categories_are_silent() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let service = Arc::new(AppNotifications::new(
+        Arc::new(Recorder(tx)),
+        NotificationPreferences::default(),
+    ));
+    service.player(Some(&player(1)));
+    for count in 1..100 {
+        service.download_error("Network unavailable".into(), count);
+    }
+    let task = {
+        let service = service.clone();
+        tokio::spawn(async move { service.run().await })
+    };
+    let notification = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(notification.title, "99 files could not be downloaded");
+    service.set_preferences(NotificationPreferences {
+        download_errors: false,
+        now_playing: false,
+    });
+    service.download_error("Failed".into(), 1);
+    service.player(Some(&player(2)));
+    tokio::task::yield_now().await;
+    assert!(rx.try_recv().is_err());
+    task.abort();
+}
+#[test]
+fn download_alerts_ignore_history_rate_limit_a_batch_and_summarize_at_completion() {
+    use tape_transfer::{DownloadState, FailedFile};
+    let failure = |n: u8| FailedFile {
+        blob: tape_core::ops::BlobId([n; 32]),
+        reason: "Network unavailable".into(),
+    };
+    let mut state = DownloadState {
+        remaining: 10,
+        ..DownloadState::default()
+    };
+    let now = Instant::now();
+    let mut alerts = DownloadAlerts::existing(&state);
+    state.failures.push(failure(1));
+    assert_eq!(
+        alerts.observe(&state, now),
+        Some(("Network unavailable".into(), 1))
+    );
+    assert_eq!(alerts.observe(&state, now), None);
+    state.failures.extend((2..=5).map(failure));
+    assert_eq!(alerts.observe(&state, now + Duration::from_secs(1)), None);
+    state.remaining = 0;
+    assert_eq!(
+        alerts.observe(&state, now + Duration::from_secs(2)),
+        Some(("Network unavailable".into(), 5))
+    );
+    assert_eq!(alerts.observe(&state, now + Duration::from_secs(3)), None);
+    assert_eq!(DownloadAlerts::existing(&state).observe(&state, now), None);
+    // Dismissed, then a new one.
+    state.failures = vec![failure(6)];
+    assert!(
+        alerts
+            .observe(&state, now + Duration::from_secs(4))
+            .is_some()
+    );
+}

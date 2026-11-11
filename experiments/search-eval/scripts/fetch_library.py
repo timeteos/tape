@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the benchmark's fixtures from MusicBrainz (core data: CC0).
 
-    python3 crates/search-eval/scripts/fetch_library.py --cache ~/.cache/tape-search-eval
+    python3 experiments/search-eval/scripts/fetch_library.py --cache ~/.cache/tape-search-eval
 
 Writes fixtures/library.tsv and fixtures/absent.tsv next to this folder. Every
 response is cached, so that a run can resume and a second one is instant and

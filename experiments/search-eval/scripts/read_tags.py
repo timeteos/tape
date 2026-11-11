@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Read the tags of a music folder into a TSV in the benchmark's library format.
 
-    python3 crates/search-eval/scripts/read_tags.py ~/Music my-library.tsv
-    cargo run --release --manifest-path crates/search-eval/Cargo.toml -- --library my-library.tsv
+    python3 experiments/search-eval/scripts/read_tags.py ~/Music my-library.tsv
+    cargo run --release --manifest-path experiments/search-eval/Cargo.toml -- --library my-library.tsv
 
 Columns: title artist album album_artist track disc year (with a header).
 Reads the music folder only; writes only the output file. Needs `mutagen`

@@ -28,14 +28,14 @@ Turso (the Rust rewrite of SQLite) has materialized views, full-text search,
 and concurrent writes. Its full-text search is
 [Tantivy](https://github.com/quickwit-oss/tantivy) behind SQL, with a fixed list of tokenizers.
 
-Search quality was measured, not guessed: `crates/search-eval` is a benchmark
+Search quality was measured, not guessed: `experiments/search-eval` is a benchmark
 that draws tracks, albums and artists at random from a library, generates what
 someone would type for each (the exact name, first letters, no accents, a
 typo, artist and title words mixed...), runs every candidate method, and scores
 the first 5 results of each section, with failures weighted by how bad they are
 (missing an exact name costs ten times a missed typo). Its reports, 20 draws
-each, are [on a 10,000-track library built from MusicBrainz](../../crates/search-eval/results/library/report.md)
-and [on a personal library of 686 tracks](../../crates/search-eval/results/music/report.md).
+each, are [on a 10,000-track library built from MusicBrainz](../../experiments/search-eval/results/library/report.md)
+and [on a personal library of 686 tracks](../../experiments/search-eval/results/music/report.md).
 
 ## Decision
 
