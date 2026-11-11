@@ -1,38 +1,130 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useEvent } from "expo";
+import { useCallback, useSyncExternalStore } from "react";
+import type { EventSubscription } from "expo";
 import { TapeMobileBridgeNativeModule } from "tape-mobile-bridge";
 
 import { tapeMobileClient } from "./client";
-import type { AppStateDto } from "./types";
+import type { AppDto, AppStateDto, DeviceDto, DownloadsDto } from "./types";
 
 /**
- * The app's snapshot, read again whenever Rust says a view changed. A read
- * that resolves after a later one is dropped, so an older snapshot never
- * replaces a newer one.
+ * The app's state, one copy for every screen. Rust pushes it as it changes
+ * (the whole state when the session changes, then the views that changed);
+ * nothing here asks again, except the first read and a retry.
  */
+let state: AppStateDto | null = null;
+let error: string | null = null;
+const listeners = new Set<() => void>();
+let subscription: EventSubscription | null = null;
+
+type Pushed = AppStateDto | { patch: Partial<AppDto> };
+
+function emit() {
+  for (const listener of listeners) listener();
+}
+
+function onPushed({ json }: { json: string }) {
+  const pushed = JSON.parse(json) as Pushed;
+  if ("patch" in pushed) {
+    // A patch before the first state is covered by the read that follows it.
+    if (state?.state !== "home") return;
+    state = { state: "home", app: { ...state.app, ...pushed.patch } };
+  } else {
+    state = pushed;
+  }
+  error = null;
+  emit();
+}
+
+function read() {
+  tapeMobileClient.getSnapshot().then(
+    (next) => {
+      // A push may have come first; it is as new.
+      if (state == null) state = next;
+      error = null;
+      emit();
+    },
+    (failure) => {
+      error = errorMessage(failure);
+      emit();
+    },
+  );
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  if (subscription == null) {
+    subscription = TapeMobileBridgeNativeModule.addListener("onSnapshotChanged", onPushed);
+    read();
+  }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) {
+      subscription?.remove();
+      subscription = null;
+    }
+  };
+}
+
+/** The current state, or `null` before the first one. */
 export function useAppSnapshot() {
-  const [state, setState] = useState<AppStateDto | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [retries, setRetries] = useState(0);
-  const latestRead = useRef(0);
+  const current = useSyncExternalStore(subscribe, () => state);
+  const failure = useSyncExternalStore(subscribe, () => error);
+  const refresh = useCallback(() => {
+    error = null;
+    emit();
+    read();
+  }, []);
+  return { state: current, error: failure, refresh };
+}
 
-  const changed = useEvent(TapeMobileBridgeNativeModule, "onSnapshotChanged");
-  useEffect(() => {
-    const read = ++latestRead.current;
-    tapeMobileClient.getSnapshot().then(
-      (next) => {
-        if (read !== latestRead.current) return;
-        setState(next);
-        setError(null);
-      },
-      (failure) => {
-        if (read === latestRead.current) setError(errorMessage(failure));
-      },
-    );
-  }, [changed, retries]);
+/** The app's views now, outside of rendering. */
+export function currentApp(): AppDto | null {
+  return state?.state === "home" ? state.app : null;
+}
 
-  const refresh = useCallback(() => setRetries((count) => count + 1), []);
-  return { state, error, refresh };
+const NO_DEVICES: DeviceDto[] = [];
+
+/** The library's members. */
+export function useDevices(): DeviceDto[] {
+  return useSyncExternalStore(subscribe, () =>
+    state?.state === "home" ? state.app.libraryInfo.devices : NO_DEVICES,
+  );
+}
+
+/** The app's views, while a library is open. */
+export function useApp(): AppDto | null {
+  const current = useSyncExternalStore(subscribe, () => state);
+  return current?.state === "home" ? current.app : null;
+}
+
+const NO_DOWNLOADS: DownloadsDto = {
+  active: false,
+  remaining: 0,
+  remainingBytes: 0,
+  done: 0,
+  doneBytes: 0,
+  running: [],
+  failures: [],
+  paused: null,
+  message: null,
+};
+
+/** The downloads; a few times a second at most while files arrive. */
+export function useDownloads(): DownloadsDto {
+  return useSyncExternalStore(subscribe, () =>
+    state?.state === "home" ? state.app.downloads : NO_DOWNLOADS,
+  );
+}
+
+/**
+ * The share received of a running file, 0 to 1, or `null` while it waits.
+ * Only the rows whose share changed render again.
+ */
+export function useReceived(blob: string | null): number | null {
+  return useSyncExternalStore(subscribe, () => {
+    if (blob == null || state?.state !== "home") return null;
+    const file = state.app.downloads.running.find((running) => running.blob === blob);
+    return file == null ? null : file.size > 0 ? Math.min(1, file.received / file.size) : 0;
+  });
 }
 
 export function errorMessage(error: unknown) {

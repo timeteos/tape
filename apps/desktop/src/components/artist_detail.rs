@@ -1,6 +1,8 @@
 use gpui::prelude::*;
 use gpui::{Context, ObjectFit, div, img, px};
-use tape_app::{AlbumViewModel, CatalogGroupSort, CatalogViewModel, TrackRowViewModel};
+use tape_app::{
+    AlbumViewModel, CatalogGroupSort, CatalogViewModel, DownloadScope, TrackRowViewModel,
+};
 
 use crate::helpers::format_millis;
 use crate::root::TapeRoot;
@@ -42,7 +44,14 @@ impl TapeRoot {
             .child(div().text_sm().text_color(t.text_muted).child(format!(
                 "{} albums · {track_count} tracks",
                 artist.albums.len()
-            )));
+            )))
+            .children(self.render_collection_files(
+                "artist-files",
+                DownloadScope::Artist(artist.id.clone()),
+                format!("\"{}\"", artist.name),
+                &artist.files,
+                cx,
+            ));
 
         div()
             .flex_1()
@@ -142,9 +151,8 @@ impl TapeRoot {
                 let track_id = track.id.clone();
                 let tag_menu_track_id = track.id.clone();
                 let tag_menu_track_title = track.title.clone();
-                let availability = track.availability.clone();
                 // Only a track whose file is on this device can be played.
-                let playable = matches!(availability, tape_app::TrackAvailability::Local(_));
+                let playable = matches!(track.file, tape_app::FileStatus::Local(_));
                 let tag_button_active = self
                     .track_tag_menu
                     .as_ref()
@@ -161,6 +169,7 @@ impl TapeRoot {
                     .px_3()
                     .py_1()
                     .bg(t.track_bg)
+                    .when(!playable, |row| row.text_color(t.text_muted))
                     .hover(|style| style.bg(theme().track_bg_hover))
                     .border_b_1()
                     .border_color(t.border)

@@ -22,6 +22,27 @@ opt-level = 2
 [profile.dev.package.tantivy]
 opt-level = 2
 
+# Mobile builds always use the release profile. In dev builds (`cargo run`,
+# tests), imports and downloads still hash whole audio files and make cover
+# thumbnails: unoptimized, BLAKE3 is slower than the LAN, and each cover's
+# thumbnails take hundreds of milliseconds instead of tens.
+[profile.dev.package.blake3]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.zune-core]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.image-webp]
+opt-level = 3
+[profile.dev.package.moxcms]
+opt-level = 3
+
 [workspace.package]
 edition = "2024"
 rust-version = "1.99.1"
@@ -53,6 +74,8 @@ http-body-util = { version = "0.1", features = ["channel"] }
 hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 if-addrs = "0.15"
+# Free disk space; already used by tantivy.
+fs4 = "0.13"
 ring = "0.17"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

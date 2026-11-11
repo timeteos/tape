@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use tape_app::{
     AlbumRowViewModel, AlbumSortAttribute, AlbumViewModel, ArtistRowViewModel, ArtistViewModel,
-    CatalogGroupSort, CatalogViewModel, LibraryInfoViewModel, SortOrder, StatusViewModel,
-    TrackAvailability, TrackRowViewModel, TrackSortAttribute, TracklistViewModel,
+    CatalogGroupSort, CatalogViewModel, FileStatus, LibraryInfoViewModel, SortOrder,
+    StatusViewModel, TrackRowViewModel, TrackSortAttribute, TracklistViewModel,
 };
 
 use crate::MobileBridgeResult;
@@ -49,12 +49,42 @@ pub struct LibraryViewDto {
     pub data: LibraryDataDto,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A track's audio file on this device: `tape_app::FileStatus`, the same
+/// vocabulary as the desktop's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum TrackAvailabilityDto {
-    ReadyLocal,
-    RemoteOnly,
+pub enum FileStatusDto {
+    Local,
+    /// Queued or running: the downloads' `running` has its bytes once it runs.
+    Downloading,
+    /// Its download failed in this session (`TrackRowDto::failure` says why).
+    Failed,
+    Remote,
     Missing,
+}
+
+/// A collection's audio files (`tape_app::CollectionFiles`), counted per
+/// track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionFilesDto {
+    pub tracks: u32,
+    pub local: u32,
+    pub downloading: u32,
+    pub bytes: u64,
+    pub local_bytes: u64,
+}
+
+impl From<tape_app::CollectionFiles> for CollectionFilesDto {
+    fn from(value: tape_app::CollectionFiles) -> Self {
+        Self {
+            tracks: value.tracks,
+            local: value.local,
+            downloading: value.downloading,
+            bytes: value.bytes,
+            local_bytes: value.local_bytes,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,11 +104,13 @@ pub struct TrackRowDto {
     pub album: String,
     pub artist: String,
     pub duration_label: String,
-    pub disc_number: Option<u32>,
-    pub track_number: Option<u32>,
-    pub availability: TrackAvailabilityDto,
-    pub is_selected: bool,
-    pub is_current: bool,
+    /// The audio file: the downloads' `running` is keyed by it.
+    pub blob: Option<String>,
+    pub file: FileStatusDto,
+    /// Why its download failed, when `file` is `failed`.
+    pub failure: Option<String>,
+    /// The other members that reported having the file (`DeviceDto::id`).
+    pub reported_on: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,8 +138,8 @@ pub struct AlbumRowDto {
     pub album_title: String,
     pub artist_name: String,
     pub artwork_path: Option<String>,
-    pub track_count: u32,
-    pub track_ids: Vec<String>,
+    /// All its tracks'.
+    pub files: CollectionFilesDto,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,7 +167,8 @@ pub struct ArtistRowDto {
     pub artist_id: String,
     pub artist_name: String,
     pub album_count: u32,
-    pub track_count: u32,
+    /// The tracks it is the artist of.
+    pub files: CollectionFilesDto,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,18 +220,149 @@ pub struct LibraryInfoDto {
     /// The pairing code to show while an invitation is open.
     pub invitation_code: Option<String>,
     pub devices_message: Option<String>,
-    pub downloads: DownloadsDto,
+}
+
+/// `tape_app::DownloadsViewModel`: published a few times a second at most,
+/// on its own so that progress does not send anything else again.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadsDto {
+    /// Files remain, or failures not dismissed: the top bars show the button.
+    pub active: bool,
+    pub remaining: usize,
+    pub remaining_bytes: u64,
+    pub done: usize,
+    pub done_bytes: u64,
+    pub running: Vec<RunningFileDto>,
+    pub failures: Vec<FailedFileDto>,
+    /// Why nothing downloads any more (a full disk).
+    pub paused: Option<String>,
+    /// About the last request or removal.
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DownloadsDto {
-    pub waiting: usize,
-    pub running: usize,
-    pub done: usize,
-    pub failed: usize,
-    pub message: Option<String>,
-    pub last_error: Option<String>,
+pub struct RunningFileDto {
+    pub blob: String,
+    pub title: String,
+    pub received: u64,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FailedFileDto {
+    pub blob: String,
+    pub title: String,
+    pub reason: String,
+}
+
+impl From<tape_app::DownloadsViewModel> for DownloadsDto {
+    fn from(value: tape_app::DownloadsViewModel) -> Self {
+        Self {
+            active: value.active,
+            remaining: value.remaining,
+            remaining_bytes: value.remaining_bytes,
+            done: value.done,
+            done_bytes: value.done_bytes,
+            running: (value.running.into_iter())
+                .map(|file| RunningFileDto {
+                    blob: file.blob.0,
+                    title: file.title,
+                    received: file.received,
+                    size: file.size,
+                })
+                .collect(),
+            failures: (value.failures.into_iter())
+                .map(|file| FailedFileDto {
+                    blob: file.blob.0,
+                    title: file.title,
+                    reason: file.reason,
+                })
+                .collect(),
+            paused: value.paused,
+            message: value.message,
+        }
+    }
+}
+
+/// `TapeApp::plan_download`: what downloading a scope would fetch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadPlanDto {
+    pub tracks: u32,
+    pub bytes: u64,
+    pub free_bytes: Option<u64>,
+}
+
+impl From<tape_app::DownloadPlan> for DownloadPlanDto {
+    fn from(value: tape_app::DownloadPlan) -> Self {
+        Self {
+            tracks: value.tracks,
+            bytes: value.bytes,
+            free_bytes: value.free_bytes,
+        }
+    }
+}
+
+/// `TapeApp::plan_removal`: what removing a scope's files would delete.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovalPlanDto {
+    pub tracks: u32,
+    pub bytes: u64,
+    /// Files no other member reported having: deleted all the same.
+    pub last_copies: u32,
+    /// The track playing, kept, if it is in the scope.
+    pub playing: Option<String>,
+}
+
+impl From<tape_app::RemovalPlan> for RemovalPlanDto {
+    fn from(value: tape_app::RemovalPlan) -> Self {
+        Self {
+            tracks: value.tracks,
+            bytes: value.bytes,
+            last_copies: value.last_copies,
+            playing: value.playing.map(|track| track.0),
+        }
+    }
+}
+
+/// `TapeApp::storage`: what is on this device, to free space.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageDto {
+    pub library: CollectionFilesDto,
+    pub free_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
+    /// The largest first.
+    pub collections: Vec<StoredCollectionDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredCollectionDto {
+    pub id: String,
+    pub name: String,
+    pub files: CollectionFilesDto,
+}
+
+impl From<tape_app::StorageViewModel> for StorageDto {
+    fn from(value: tape_app::StorageViewModel) -> Self {
+        Self {
+            library: value.library.into(),
+            free_bytes: value.free_bytes,
+            total_bytes: value.total_bytes,
+            collections: (value.collections.into_iter())
+                .map(|collection| StoredCollectionDto {
+                    id: collection.id,
+                    name: collection.name,
+                    files: collection.files.into(),
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -339,21 +503,27 @@ impl From<TrackRowViewModel> for TrackRowDto {
             album: value.album.unwrap_or_default(),
             artist: value.artist,
             duration_label: duration_label(value.duration_ms),
-            disc_number: None,
-            track_number: None,
-            availability: value.availability.into(),
-            is_selected: false,
-            is_current: false,
+            blob: value.blob.map(|blob| blob.0),
+            failure: match &value.file {
+                FileStatus::Failed(reason) => Some(reason.clone()),
+                _ => None,
+            },
+            file: (&value.file).into(),
+            reported_on: (value.reported_on.into_iter())
+                .map(|holder| holder.device_id)
+                .collect(),
         }
     }
 }
 
-impl From<TrackAvailability> for TrackAvailabilityDto {
-    fn from(value: TrackAvailability) -> Self {
+impl From<&FileStatus> for FileStatusDto {
+    fn from(value: &FileStatus) -> Self {
         match value {
-            TrackAvailability::Local(_) => Self::ReadyLocal,
-            TrackAvailability::Remote => Self::RemoteOnly,
-            TrackAvailability::Missing => Self::Missing,
+            FileStatus::Local(_) => Self::Local,
+            FileStatus::Downloading => Self::Downloading,
+            FileStatus::Failed(_) => Self::Failed,
+            FileStatus::Remote => Self::Remote,
+            FileStatus::Missing => Self::Missing,
         }
     }
 }
@@ -397,8 +567,7 @@ impl TryFrom<AlbumRowViewModel> for AlbumRowDto {
             album_title: value.title,
             artist_name: value.artist,
             artwork_path: value.artwork_path.map(|path| path.display().to_string()),
-            track_count: 0,
-            track_ids: Vec::new(),
+            files: value.files.into(),
         })
     }
 }
@@ -437,30 +606,25 @@ impl TryFrom<AlbumViewModel> for AlbumDetailDto {
     type Error = crate::MobileBridgeError;
 
     fn try_from(value: AlbumViewModel) -> MobileBridgeResult<Self> {
-        let track_ids = value
-            .tracks
-            .iter()
-            .map(|track| track.id.0.clone())
-            .collect::<Vec<_>>();
-        let track_count = u32::try_from(value.tracks.len())?;
-        let album = AlbumRowDto {
-            album_id: Some(value.id.0.clone()),
-            album_title: value.name.clone(),
-            artist_name: value.artist_name.clone(),
-            artwork_path: value
-                .artwork_path
-                .clone()
-                .map(|path| path.display().to_string()),
-            track_count,
-            track_ids,
-        };
-
+        let (album, tracks) = album_and_tracks(value);
         Ok(Self {
-            album_id: Some(value.id.0),
+            album_id: album.album_id.clone(),
             album: Some(album),
-            tracks: value.tracks.into_iter().map(TrackRowDto::from).collect(),
+            tracks,
         })
     }
+}
+
+fn album_and_tracks(value: AlbumViewModel) -> (AlbumRowDto, Vec<TrackRowDto>) {
+    let album = AlbumRowDto {
+        album_id: Some(value.id.0),
+        album_title: value.name,
+        artist_name: value.artist_name,
+        artwork_path: value.artwork_path.map(|path| path.display().to_string()),
+        files: value.files.into(),
+    };
+    let tracks = value.tracks.into_iter().map(TrackRowDto::from).collect();
+    (album, tracks)
 }
 
 impl TryFrom<ArtistRowViewModel> for ArtistRowDto {
@@ -471,7 +635,7 @@ impl TryFrom<ArtistRowViewModel> for ArtistRowDto {
             artist_id: value.id.0,
             artist_name: value.name,
             album_count: 0,
-            track_count: 0,
+            files: value.files.into(),
         })
     }
 }
@@ -498,47 +662,18 @@ impl TryFrom<ArtistViewModel> for ArtistDetailDto {
     type Error = crate::MobileBridgeError;
 
     fn try_from(value: ArtistViewModel) -> MobileBridgeResult<Self> {
-        let album_count = u32::try_from(value.albums.len())?;
-        let track_count = u32::try_from(
-            value
-                .albums
-                .iter()
-                .map(|album| album.tracks.len())
-                .sum::<usize>(),
-        )?;
         let artist = ArtistRowDto {
             artist_id: value.id.0.clone(),
             artist_name: value.name.clone(),
-            album_count,
-            track_count,
+            album_count: u32::try_from(value.albums.len())?,
+            files: value.files.into(),
         };
-        let albums = value
-            .albums
-            .into_iter()
+        let albums = (value.albums.into_iter())
             .map(|album| {
-                let tracks = album
-                    .tracks
-                    .into_iter()
-                    .map(TrackRowDto::from)
-                    .collect::<Vec<_>>();
-                let track_ids = tracks
-                    .iter()
-                    .map(|track| track.id.clone())
-                    .collect::<Vec<_>>();
-                let album_row = AlbumRowDto {
-                    album_id: Some(album.id.0),
-                    album_title: album.name,
-                    artist_name: album.artist_name,
-                    artwork_path: album.artwork_path.map(|path| path.display().to_string()),
-                    track_count: u32::try_from(tracks.len())?,
-                    track_ids,
-                };
-                Ok(ArtistAlbumDto {
-                    album: album_row,
-                    tracks,
-                })
+                let (album, tracks) = album_and_tracks(album);
+                ArtistAlbumDto { album, tracks }
             })
-            .collect::<MobileBridgeResult<_>>()?;
+            .collect();
 
         Ok(Self {
             artist_id: Some(value.id.0),
@@ -581,14 +716,6 @@ impl TryFrom<LibraryInfoViewModel> for LibraryInfoDto {
                 .collect(),
             invitation_code: value.invitation_code,
             devices_message: value.devices_message,
-            downloads: DownloadsDto {
-                waiting: value.downloads.waiting,
-                running: value.downloads.running,
-                done: value.downloads.done,
-                failed: value.downloads.failed,
-                message: value.downloads.message,
-                last_error: value.downloads.failures.last().cloned(),
-            },
         })
     }
 }

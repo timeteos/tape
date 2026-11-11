@@ -230,18 +230,30 @@ impl LocalFiles {
             .map(|file| file.path.clone())
     }
 
-    /// A track's audio file: here, not here, or gone (it was here).
-    pub(crate) fn availability(&self, blob: Option<&BlobId>) -> crate::TrackAvailability {
-        use crate::TrackAvailability;
+    /// A track's audio file: here, being downloaded, failed to download in
+    /// this session (`failures`, by blob), gone (it was here), or not here.
+    pub(crate) fn file_status(
+        &self,
+        blob: Option<&BlobId>,
+        failures: &HashMap<BlobId, String>,
+    ) -> crate::FileStatus {
+        use crate::FileStatus;
         let Some(blob) = blob else {
-            return TrackAvailability::Remote;
+            return FileStatus::Remote;
         };
         if let Some(path) = self.path(Some(blob)) {
-            return TrackAvailability::Local(path);
+            return FileStatus::Local(path);
         }
-        match self.row(blob).map(|file| file.status) {
-            Some(Status::Present | Status::Missing) => TrackAvailability::Missing,
-            Some(Status::Downloading) | None => TrackAvailability::Remote,
+        let status = self.row(blob).map(|file| file.status);
+        if status == Some(Status::Downloading) {
+            return FileStatus::Downloading;
+        }
+        if let Some(reason) = failures.get(blob) {
+            return FileStatus::Failed(reason.clone());
+        }
+        match status {
+            Some(Status::Present | Status::Missing) => FileStatus::Missing,
+            Some(Status::Downloading) | None => FileStatus::Remote,
         }
     }
 }

@@ -73,9 +73,9 @@ pub(crate) async fn handle(
         AppCommand::LeaveLibrary => leave::handle(app, &state).await,
 
         AppCommand::Download(scope) => crate::downloads::download(&state, scope).await,
-        AppCommand::CancelDownloads => crate::downloads::cancel(&state),
-        AppCommand::DeleteTrackFile(track_id) => {
-            crate::file_cleanup::delete_track_file(&state, &track_id).await
-        }
+        AppCommand::CancelDownloads(scope) => crate::downloads::cancel(&state, &scope).await,
+        AppCommand::CancelAllDownloads => crate::downloads::cancel_all(&state).await,
+        AppCommand::ClearDownloadFailures => crate::downloads::clear_failures(&state),
+        AppCommand::DeleteFiles(scope) => crate::file_cleanup::delete_files(&state, scope).await,
     }
 }

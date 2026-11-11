@@ -1,12 +1,14 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{AlbumId, AlbumSort, ArtistId, ArtistSort, TagId, TrackId};
+use crate::{AlbumId, AlbumSort, ArtistId, ArtistSort, BlobId, TagId, TrackId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrackFilter {
     All,
     /// These tracks (`id IN (...)`).
     Ids(Vec<TrackId>),
+    /// Tracks whose audio file is one of these (`blob_id IN (...)`).
+    Files(Vec<BlobId>),
     HasTag(TagId),
     HasAnyTag(Vec<TagId>),
     HasAllTags(Vec<TagId>),

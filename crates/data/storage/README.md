@@ -10,7 +10,8 @@ shared by all the libraries of the device. See
 - One row per blob: `path` (always in the app's folders), `status`
   (`present`, `downloading`, `missing`), `size`.
 - `claim` (a download) and `claim_for_import` (an import, which may also
-  take a `missing` row back: ADR 0006).
+  take a `missing` row back: ADR 0006); `forget_missing`, for a track the
+  user downloads again (ADR 0005, section 3).
 - `imported_sources`: the files imported on this device, with their size
   and modification time, so that importing a folder again skips those
   unchanged.

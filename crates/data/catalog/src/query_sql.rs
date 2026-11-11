@@ -77,8 +77,10 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
 pub fn track_files_query(filter: &TrackFilter, in_albums: bool) -> Result<SqlQuery, CatalogError> {
     let mut builder = SqlBuilder::new();
     let where_sql = builder.track_filter(filter, "tracks")?;
-    let mut sql =
-        String::from("SELECT tracks.blob_id, tracks.size, tracks.duration_seconds FROM tracks");
+    let mut sql = String::from(
+        "SELECT tracks.blob_id, tracks.size, tracks.duration_seconds, \
+         tracks.availability = 'local' FROM tracks",
+    );
     if in_albums {
         sql.push_str(" JOIN albums ON albums.id = tracks.album_id");
     }
@@ -172,6 +174,39 @@ pub fn album_groups_query(
     })
 }
 
+/// The numbers of `CollectionFiles`, in its order, over `tracks` joined
+/// with the files being downloaded ([`WITH_DOWNLOADING`]).
+pub const FILES_COLUMNS: &str = "COUNT(*), \
+     SUM(CASE WHEN tracks.availability = 'local' THEN 1 ELSE 0 END), \
+     SUM(CASE WHEN downloading.blob_id IS NULL THEN 0 ELSE 1 END), \
+     SUM(tracks.size), \
+     SUM(CASE WHEN tracks.availability = 'local' THEN tracks.size ELSE 0 END)";
+
+pub const WITH_DOWNLOADING: &str = "LEFT JOIN downloading ON downloading.blob_id = tracks.blob_id";
+
+/// `select`, which reads `tracks` (and the tables it joins), over the tracks
+/// matching `filter` and `conditions`.
+pub fn tracks_where(
+    select: &str,
+    filter: &TrackFilter,
+    conditions: &[&str],
+) -> Result<SqlQuery, CatalogError> {
+    let mut builder = SqlBuilder::new();
+    let mut parts: Vec<String> = conditions.iter().map(|part| format!("({part})")).collect();
+    if let Some(where_sql) = builder.track_filter(filter, "tracks")? {
+        parts.push(format!("({where_sql})"));
+    }
+    let mut sql = select.to_owned();
+    if !parts.is_empty() {
+        sql.push_str(" WHERE ");
+        sql.push_str(&parts.join(" AND "));
+    }
+    Ok(SqlQuery {
+        sql,
+        params: builder.params,
+    })
+}
+
 /// The condition on the `artists` view for artists named on at least one
 /// track that is on this device, as its artist or album artist.
 pub fn local_artists_condition() -> &'static str {
@@ -201,6 +236,13 @@ impl SqlBuilder {
                 }
                 let placeholders = self.push_texts(ids.iter().map(|id| id.0.clone()));
                 Ok(Some(format!("{track_alias}.id IN ({placeholders})")))
+            }
+            TrackFilter::Files(blobs) => {
+                if blobs.is_empty() {
+                    return Ok(Some("0 = 1".to_owned()));
+                }
+                let placeholders = self.push_texts(blobs.iter().map(|blob| blob.0.clone()));
+                Ok(Some(format!("{track_alias}.blob_id IN ({placeholders})")))
             }
             TrackFilter::HasTag(tag_id) => {
                 self.params.push(Value::Text(tag_id.0.clone()));

@@ -85,6 +85,7 @@ impl Catalog {
         }
         let (connection, readers) = connect(&db_path).await?;
         schema::validate(&connection).await?;
+        schema::create_downloading(&connection).await?;
         let device_id = local_device(&connection).await?;
         Self::start(db_path, device_id, connection, readers).await
     }
@@ -449,10 +450,21 @@ impl Catalog {
 
     /// This device no longer has the audio file `blob`.
     pub async fn released_file(&self, blob: &BlobId) -> Result<(), CatalogError> {
-        let blob = blob_op_id(blob)?;
-        self.write(vec![OperationKind::ReleasedFile { blob }])
-            .await
-            .map(drop)
+        self.released_files(vec![blob.clone()]).await
+    }
+
+    /// This device no longer has the audio files `blobs`, in one write.
+    pub async fn released_files(&self, blobs: Vec<BlobId>) -> Result<(), CatalogError> {
+        if blobs.is_empty() {
+            return Ok(());
+        }
+        let mut kinds = Vec::with_capacity(blobs.len());
+        for blob in &blobs {
+            kinds.push(OperationKind::ReleasedFile {
+                blob: blob_op_id(blob)?,
+            });
+        }
+        self.write(kinds).await.map(drop)
     }
 
     /// Blobs of tracks this device has not reported having.
@@ -625,6 +637,49 @@ impl Catalog {
         }
         schema::create_search_index(&tx).await?;
         tx.commit().await?;
+        Ok(())
+    }
+
+    // ---- Files being downloaded (not in the log) ---------------------------
+
+    /// The files this device is downloading are these, as the device storage
+    /// says when the library opens (ADR 0005).
+    pub async fn set_downloading(&self, blobs: &[BlobId]) -> Result<(), CatalogError> {
+        // Writes share the connection: one at a time.
+        let _author = self.inner.author.lock().await;
+        let tx = self.inner.connection.unchecked_transaction().await?;
+        tx.execute("DELETE FROM downloading", ()).await?;
+        for chunk in blobs.chunks(400) {
+            let values = vec!["(?)"; chunk.len()].join(", ");
+            // A Vec, not a mapped iterator: a closure held across the await
+            // would keep callers' futures from being provably `Send`.
+            let ids: Vec<String> = chunk.iter().map(|blob| blob.0.clone()).collect();
+            tx.execute(
+                &format!("INSERT OR IGNORE INTO downloading (blob_id) VALUES {values}"),
+                params_from_iter(ids),
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// A download of `blob` began (`true`) or ended.
+    pub async fn mark_downloading(
+        &self,
+        blob: &BlobId,
+        downloading: bool,
+    ) -> Result<(), CatalogError> {
+        let sql = if downloading {
+            "INSERT OR IGNORE INTO downloading (blob_id) VALUES (?1)"
+        } else {
+            "DELETE FROM downloading WHERE blob_id = ?1"
+        };
+        let _author = self.inner.author.lock().await;
+        self.inner
+            .connection
+            .execute(sql, [blob.0.as_str()])
+            .await?;
         Ok(())
     }
 
@@ -953,6 +1008,7 @@ impl Catalog {
                     .get::<Option<i64>>(2)?
                     .map(|value| i64_to_u32(value, "duration"))
                     .transpose()?,
+                local: row.get::<i64>(3)? != 0,
             });
         }
         Ok(files)

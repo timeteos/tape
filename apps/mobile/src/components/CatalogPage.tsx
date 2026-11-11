@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   ActivityIndicator,
   Image,
@@ -10,6 +10,17 @@ import {
 } from "react-native";
 import Svg, { Path } from "react-native-svg";
 
+import {
+  act,
+  CollectionBadge,
+  CollectionButton,
+  DownloadsButton,
+  FileActions,
+  fileLabel,
+  TrackFileIcon,
+  type ActionsTarget,
+} from "@/src/components/Downloads";
+import { pressFile } from "@/src/tape/downloads";
 import { imageUri } from "@/src/tape/useAppSnapshot";
 import type {
   AlbumRowDto,
@@ -17,7 +28,7 @@ import type {
   TrackRowDto,
 } from "@/src/tape/types";
 
-/** An album or artist page opened from search. */
+/** An album or artist page. */
 export type CatalogPageTarget = {
   kind: "album" | "artist";
   id: string;
@@ -34,12 +45,12 @@ type Props = {
   data: LibraryDataDto | undefined;
   currentTrackId: string | null;
   isPlaying: boolean;
-  pendingDownloads: ReadonlySet<string>;
   error: string | null;
+  /** Where the back button goes: "Search", "Library". */
+  backLabel: string;
   onBack: () => void;
   onPlay: (track: TrackRowDto) => void;
   onPlayAll: (shuffled: boolean) => void;
-  onDownload: (track: TrackRowDto) => void;
 };
 
 /** The catalog's data when it shows `target`, else `null`. */
@@ -67,16 +78,19 @@ export default function CatalogPage(props: Props) {
   const { target, data, error, onBack } = props;
   const page = pageData(target, data);
   const tracks = pageTracks(page);
-  const playable = tracks.some((track) => track.availability === "readyLocal");
+  const playable = tracks.some((track) => track.file === "local");
+  const [actions, setActions] = useState<ActionsTarget | null>(null);
 
   let sections: Section[] = [];
   let artworkPath: string | null = null;
   let title = target.title;
   let subtitle = "";
+  let files = null;
   if (page?.kind === "albumDetail") {
     sections = [{ album: null, data: page.tracks }];
     artworkPath = page.album?.artworkPath ?? null;
     title = page.album?.albumTitle || title;
+    files = page.album?.files ?? null;
     subtitle = [page.album?.artistName, countLabel(page.tracks.length, "track")]
       .filter(Boolean)
       .join(" · ");
@@ -89,20 +103,22 @@ export default function CatalogPage(props: Props) {
       sections.push({ album: null, data: page.sections.looseTracks });
     }
     title = page.artist?.artistName || title;
+    files = page.artist?.files ?? null;
     subtitle = [
       countLabel(page.artist?.albumCount ?? 0, "album"),
-      countLabel(page.artist?.trackCount ?? tracks.length, "track"),
+      countLabel(page.artist?.files.tracks ?? tracks.length, "track"),
     ].join(" · ");
   }
 
   const failed = page == null && data?.kind === "error" ? data : null;
+  const scope = { kind: target.kind, id: target.id } as const;
 
   return (
     <View style={styles.screen}>
       <View style={styles.topBar}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Back to search"
+          accessibilityLabel={`Back to ${props.backLabel}`}
           hitSlop={8}
           onPress={onBack}
           style={({ pressed }) => [styles.backButton, pressed && styles.pressed]}
@@ -110,8 +126,9 @@ export default function CatalogPage(props: Props) {
           <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
             <Path d="M15 5l-7 7 7 7" stroke="#F4F7F5" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
           </Svg>
-          <Text style={styles.backText}>Search</Text>
+          <Text style={styles.backText}>{props.backLabel}</Text>
         </Pressable>
+        <DownloadsButton />
       </View>
 
       {page == null ? (
@@ -135,25 +152,27 @@ export default function CatalogPage(props: Props) {
           contentContainerStyle={styles.listContent}
           ListHeaderComponent={
             <View style={styles.header}>
-              {target.kind === "album" ? (
-                <Artwork path={artworkPath} size={88} />
-              ) : null}
-              <View style={styles.headerText}>
-                <Text numberOfLines={2} style={styles.title}>{title}</Text>
-                {subtitle ? <Text numberOfLines={1} style={styles.muted}>{subtitle}</Text> : null}
-                <View style={styles.playRow}>
-                  <PlayButton label="Play" disabled={!playable} onPress={() => props.onPlayAll(false)} />
-                  <PlayButton label="Random" disabled={!playable} onPress={() => props.onPlayAll(true)} />
-                </View>
-                {!playable && tracks.length > 0 ? (
-                  <Text style={styles.muted}>Download a track to play it.</Text>
+              <View style={styles.headerRow}>
+                {target.kind === "album" ? (
+                  <Artwork path={artworkPath} size={88} />
                 ) : null}
-                {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+                <View style={styles.headerText}>
+                  <Text numberOfLines={2} style={styles.title}>{title}</Text>
+                  {subtitle ? <Text numberOfLines={1} style={styles.muted}>{subtitle}</Text> : null}
+                  <View style={styles.playRow}>
+                    <PlayButton label="Play" disabled={!playable} onPress={() => props.onPlayAll(false)} />
+                    <PlayButton label="Random" disabled={!playable} onPress={() => props.onPlayAll(true)} />
+                  </View>
+                </View>
               </View>
+              {files != null ? <CollectionButton scope={scope} name={title} files={files} /> : null}
+              {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
             </View>
           }
           renderSectionHeader={({ section }) =>
-            section.album != null ? <AlbumHeader album={section.album} /> : null
+            section.album != null ? (
+              <AlbumHeader album={section.album} onLongPress={setActions} />
+            ) : null
           }
           renderItem={({ item }) => (
             <TrackRow
@@ -161,14 +180,14 @@ export default function CatalogPage(props: Props) {
               highlighted={item.id === target.highlightTrackId}
               current={item.id === props.currentTrackId}
               playing={props.isPlaying}
-              downloading={props.pendingDownloads.has(item.id)}
               onPlay={props.onPlay}
-              onDownload={props.onDownload}
+              onLongPress={setActions}
             />
           )}
           ListEmptyComponent={<Text style={[styles.muted, styles.empty]}>No tracks.</Text>}
         />
       )}
+      <FileActions target={actions} onClose={() => setActions(null)} />
     </View>
   );
 }
@@ -199,15 +218,24 @@ function PlayButton({ label, disabled, onPress }: { label: string; disabled: boo
   );
 }
 
-function AlbumHeader({ album }: { album: AlbumRowDto }) {
+function AlbumHeader({ album, onLongPress }: { album: AlbumRowDto; onLongPress: (target: ActionsTarget) => void }) {
+  const albumId = album.albumId;
   return (
-    <View style={styles.albumHeader}>
+    <Pressable
+      onLongPress={
+        albumId == null
+          ? undefined
+          : () => onLongPress({ scope: { kind: "album", id: albumId }, name: album.albumTitle })
+      }
+      style={styles.albumHeader}
+    >
       <Artwork path={album.artworkPath} size={40} />
       <View style={styles.headerText}>
         <Text numberOfLines={1} style={styles.rowTitle}>{album.albumTitle}</Text>
-        <Text numberOfLines={1} style={styles.rowSubtitle}>{countLabel(album.trackCount, "track")}</Text>
+        <Text numberOfLines={1} style={styles.rowSubtitle}>{countLabel(album.files.tracks, "track")}</Text>
       </View>
-    </View>
+      <CollectionBadge files={album.files} />
+    </Pressable>
   );
 }
 
@@ -216,25 +244,23 @@ const TrackRow = React.memo(function TrackRow({
   highlighted,
   current,
   playing,
-  downloading,
   onPlay,
-  onDownload,
+  onLongPress,
 }: {
   track: TrackRowDto;
   highlighted: boolean;
   current: boolean;
   playing: boolean;
-  downloading: boolean;
   onPlay: (track: TrackRowDto) => void;
-  onDownload: (track: TrackRowDto) => void;
+  onLongPress: (target: ActionsTarget) => void;
 }) {
-  const local = track.availability === "readyLocal";
+  const local = track.file === "local";
   return (
     <Pressable
-      // Only what is on this phone plays; other rows only download.
-      disabled={!local}
-      accessibilityLabel={local ? `Play ${track.title}` : track.title}
-      onPress={() => onPlay(track)}
+      // What is on this phone plays; a tap on another row acts on its file.
+      accessibilityLabel={`${track.title}. ${local ? "Play" : fileLabel(track)}`}
+      onPress={() => (local ? onPlay(track) : act(() => pressFile(track)))}
+      onLongPress={() => onLongPress({ scope: { kind: "track", id: track.id }, name: track.title })}
       style={({ pressed }) => [
         styles.trackRow,
         highlighted && styles.highlighted,
@@ -260,26 +286,7 @@ const TrackRow = React.memo(function TrackRow({
       </View>
       <Text style={styles.duration}>{track.durationLabel}</Text>
       <View style={styles.trackAction}>
-        {downloading || track.availability === "downloading" ? (
-          <ActivityIndicator size="small" color="#7E8895" />
-        ) : local ? (
-          <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
-            <Path d="M5 12l5 5L20 7" stroke="#4ADE80" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" />
-          </Svg>
-        ) : track.availability === "missing" ? (
-          <Text style={styles.rowSubtitle}>Missing</Text>
-        ) : (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Download ${track.title}`}
-            hitSlop={10}
-            onPress={() => onDownload(track)}
-          >
-            <Svg width={18} height={18} viewBox="0 0 24 24" fill="none">
-              <Path d="M12 4v11M7 10l5 5 5-5M5 20h14" stroke="#A8B0BA" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
-            </Svg>
-          </Pressable>
-        )}
+        <TrackFileIcon track={track} />
       </View>
     </Pressable>
   );
@@ -288,16 +295,20 @@ const TrackRow = React.memo(function TrackRow({
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: "#101214" },
   topBar: {
+    alignItems: "center",
     borderBottomColor: "#2C3440",
     borderBottomWidth: 1,
+    flexDirection: "row",
+    justifyContent: "space-between",
     paddingHorizontal: 10,
     paddingVertical: 8,
   },
-  backButton: { alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 4, padding: 6 },
+  backButton: { flexDirection: "row", alignItems: "center", gap: 4, padding: 6 },
   backText: { color: "#F4F7F5", fontSize: 15, fontWeight: "600" },
   centered: { flex: 1, alignItems: "center", justifyContent: "center", gap: 12, padding: 24 },
   listContent: { paddingBottom: 24 },
-  header: { flexDirection: "row", gap: 14, padding: 16 },
+  header: { gap: 14, padding: 16 },
+  headerRow: { flexDirection: "row", gap: 14 },
   headerText: { flex: 1, minWidth: 0, gap: 4 },
   title: { color: "#F4F7F5", fontSize: 20, fontWeight: "700" },
   muted: { color: "#7E8895", fontSize: 13 },
@@ -338,7 +349,7 @@ const styles = StyleSheet.create({
   rowTitle: { color: "#F4F7F5", fontSize: 15 },
   rowSubtitle: { color: "#7E8895", fontSize: 12 },
   currentText: { color: "#4ADE80" },
-  remoteText: { color: "#A8B0BA" },
+  remoteText: { color: "#7E8895" },
   duration: { color: "#7E8895", fontSize: 12, fontVariant: ["tabular-nums"] },
   trackAction: { width: 28, alignItems: "center" },
   pressed: { opacity: 0.6 },

@@ -4,14 +4,16 @@ use serde::{Deserialize, Serialize};
 use tape_app::{TagViewModel, TagsViewModel};
 use tape_core::TagId;
 
+use crate::dto::CollectionFilesDto;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TagDto {
     pub id: String,
     pub name: String,
-    pub last_used: u64,
-    pub track_count: u32,
     pub selected: bool,
+    /// The tracks carrying it.
+    pub files: CollectionFilesDto,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,6 +21,8 @@ pub struct TagDto {
 pub struct TagsDto {
     pub tags: Vec<TagDto>,
     pub has_active_filter: bool,
+    /// The whole library's.
+    pub library_files: CollectionFilesDto,
 }
 
 impl From<TagsViewModel> for TagsDto {
@@ -35,6 +39,7 @@ impl From<TagsViewModel> for TagsDto {
                 .map(|tag| TagDto::new(tag, selected_tags.as_ref()))
                 .collect(),
             has_active_filter: value.selected_tags.is_some(),
+            library_files: value.library_files.into(),
         }
     }
 }
@@ -45,9 +50,8 @@ impl TagDto {
         Self {
             id: value.id.0,
             name: value.name,
-            last_used: 0,
-            track_count: 0,
             selected,
+            files: value.files.into(),
         }
     }
 }

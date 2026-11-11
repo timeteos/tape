@@ -50,7 +50,21 @@ pub struct Job {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Finished(BlobId),
-    Failed { id: BlobId, reason: String },
+    Failed { id: BlobId, failure: Failure },
+}
+
+/// Why a job failed, by whose side failed: `tape-transfer` asks another
+/// device only when the peer's side did (ADR 0005, section 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// Stopped by `cancel` (or by the system, on mobile).
+    Cancelled,
+    /// The peer's side: unreachable, timeout, HTTP status, wrong size, TLS.
+    Peer(String),
+    /// This device's side: cannot create or write the file.
+    Local(String),
+    /// This device's disk is full.
+    NoSpace,
 }
 
 /// Bytes received so far by each running job.
@@ -77,8 +91,9 @@ pub trait Downloader: Send + Sync {
     /// asked): callers must not settle anything from it.
     fn active(&self) -> Option<Vec<BlobId>>;
 
-    /// Bytes received by the running jobs, if this platform reports them:
-    /// one that shows them itself (a live notification) may not.
+    /// Bytes received by the running jobs, a few times a second at most.
+    /// Lossy: a watch of the latest counts. `None` if this platform does not
+    /// report them.
     fn progress(&self) -> Option<watch::Receiver<Progress>> {
         None
     }
@@ -131,7 +146,10 @@ impl Downloader for UnavailableDownloader {
         for job in jobs {
             let _ = self.events.send(Event::Failed {
                 id: job.id,
-                reason: format!("iOS background downloader unavailable: {}", self.reason),
+                failure: Failure::Local(format!(
+                    "iOS background downloader unavailable: {}",
+                    self.reason
+                )),
             });
         }
     }
@@ -140,7 +158,7 @@ impl Downloader for UnavailableDownloader {
         for id in ids {
             let _ = self.events.send(Event::Failed {
                 id: *id,
-                reason: "cancelled".into(),
+                failure: Failure::Cancelled,
             });
         }
     }

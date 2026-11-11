@@ -1,34 +1,36 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import Svg, { Path } from "react-native-svg";
 import {
   ActivityIndicator,
-  Alert,
+  BackHandler,
   Image,
   Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import type { GestureResponderEvent } from "react-native";
-import { useEvent } from "expo";
 
-import { TapeMobileBridgeNativeModule } from "tape-mobile-bridge";
+import CatalogPage, { pageTracks, pageData, type CatalogPageTarget } from "@/src/components/CatalogPage";
+import {
+  CollectionBadge,
+  CollectionButton,
+  DownloadsButton,
+  FileActions,
+  type ActionsTarget,
+} from "@/src/components/Downloads";
 import VirtualizedTrackList from "@/src/components/VirtualizedTrackList";
 import { tapeMobileClient } from "@/src/tape/client";
+import { errorMessage, imageUri, useAppSnapshot } from "@/src/tape/useAppSnapshot";
 import type {
   AlbumDataDto,
   AlbumRowDto,
-  AppDto,
-  LibraryDataDto,
   LibraryGroupByDto,
   PlayerDto,
   TagDto,
-  TrackDataDto,
   TrackRowDto,
 } from "@/src/tape/types";
 
@@ -36,71 +38,31 @@ import type {
 // Or use: npx react-native profile-hermes
 // The trace file goes to: /data/user/0/<package>/cache/
 
-const SNAPSHOT_INTERVAL_MS = 700;
-
-type LoadState = "loading" | "ready";
+const EMPTY_FILES = { tracks: 0, local: 0, downloading: 0, bytes: 0, localBytes: 0 };
 
 export default function TapeMobileScreen() {
   const router = useRouter();
-  const [snapshot, setSnapshot] = useState<AppDto | null>(null);
-  const [loadState, setLoadState] = useState<LoadState>("loading");
-  const [bridgeError, setBridgeError] = useState<string | null>(null);
-  const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const app = useAppSnapshot();
+  const snapshot = app.state?.state === "home" ? app.state.app : null;
+  const [actionError, setActionError] = useState<string | null>(null);
+  const bridgeError = actionError ?? snapshot?.status.lastError ?? app.error;
   const lastRequestedRange = useRef<{ start: number; end: number } | null>(
     null,
   );
 
-  const refreshSnapshot = useCallback(async () => {
-    const t0 = Date.now();
-    try {
-      const result = await tapeMobileClient.getSnapshot();
-      if (result.state !== "home") {
-        router.replace("/setup");
-        return;
-      }
-      const nextSnapshot = result.app;
-      const dt = Date.now() - t0;
-      const trackInfo =
-        nextSnapshot.library.data?.kind === "track"
-          ? ` rows=${nextSnapshot.library.data.rows.length} window=${nextSnapshot.library.data.visibleStart}-${nextSnapshot.library.data.visibleEnd}`
-          : "";
-      if (dt > 30) {
-        console.log(`[Perf] getSnapshot took ${dt}ms${trackInfo}`);
-      }
-      setSnapshot(nextSnapshot);
-      setBridgeError(nextSnapshot.status.lastError ?? nextSnapshot.libraryInfo.downloads.lastError);
-    } catch (error) {
-      setBridgeError(errorMessage(error));
-    } finally {
-      setLoadState("ready");
-    }
-  }, []);
-
-  // Subscribe to native push events — refresh snapshot whenever the Rust backend
-  // notifies us that any view model changed. Falls back to polling if events
-  // are unavailable (e.g. iOS where the bridge is stubbed).
-  const snapshotEvent = useEvent(
-    TapeMobileBridgeNativeModule,
-    "onSnapshotChanged",
-  );
   useEffect(() => {
-    refreshSnapshot();
-  }, [refreshSnapshot, snapshotEvent]);
-
-  // Fallback polling for platforms without native event support (iOS stub)
-  useEffect(() => {
-    if (Platform.OS !== "ios") return;
-    const interval = setInterval(refreshSnapshot, SNAPSHOT_INTERVAL_MS);
-    return () => clearInterval(interval);
-  }, [refreshSnapshot]);
+    if (app.state != null && app.state.state !== "home") router.replace("/setup");
+  }, [app.state, router]);
 
   const data = snapshot?.library.data;
   const trackData = data?.kind === "track" ? data : null;
   const player = snapshot?.player ?? null;
   const albumData = data?.kind === "album" ? data : null;
-  const tags = snapshot?.tags ?? { tags: [], hasActiveFilter: false };
+  const tags = snapshot?.tags ?? { tags: [], hasActiveFilter: false, libraryFiles: EMPTY_FILES };
   const [tagsVisible, setTagsVisible] = useState(false);
   const [viewSelectorVisible, setViewSelectorVisible] = useState(false);
+  const [actions, setActions] = useState<ActionsTarget | null>(null);
+  const closeActions = useCallback(() => setActions(null), []);
   const currentGroupBy = useMemo<LibraryGroupByDto>(() => {
     const selected = snapshot?.library.header.groups.find(
       (group) => group.selected,
@@ -110,11 +72,6 @@ export default function TapeMobileScreen() {
     }
     return "track";
   }, [snapshot?.library.header.groups]);
-  const hasActiveTrackDownload =
-    (snapshot?.libraryInfo.downloads.running ?? 0) + (snapshot?.libraryInfo.downloads.waiting ?? 0) > 0 ||
-    pendingAction?.startsWith("download:") === true ||
-    trackData?.rows.some((track) => track.availability === "downloading") ===
-      true;
 
   // When track data first loads, request the full range if it fits in the buffer.
   // This eliminates placeholders entirely for small-to-medium libraries.
@@ -126,7 +83,7 @@ export default function TapeMobileScreen() {
     ) {
       tapeMobileClient
         .setLibraryTrackVisibleRange(0, trackData.totalCount)
-        .catch((error) => setBridgeError(errorMessage(error)));
+        .catch((error) => setActionError(errorMessage(error)));
       lastRequestedRange.current = { start: 0, end: trackData.totalCount };
     }
   }, [trackData]);
@@ -137,75 +94,73 @@ export default function TapeMobileScreen() {
     }
   }, [trackData]);
 
-  useEffect(() => {
-    if (!hasActiveTrackDownload) {
-      return;
-    }
+  // The views follow from what Rust pushes: an action only reports failure.
+  const runAction = useCallback((action: () => Promise<void>) => {
+    setActionError(null);
+    action().catch((error) => setActionError(errorMessage(error)));
+  }, []);
 
-    tapeMobileClient
-      .refreshLibrary()
-      .catch((error) => setBridgeError(errorMessage(error)));
-  }, [hasActiveTrackDownload]);
-
-  const runAction = useCallback(
-    async (name: string, action: () => Promise<void>) => {
-      setPendingAction(name);
-      try {
-        await action();
-        await refreshSnapshot();
-      } catch (error) {
-        setBridgeError(errorMessage(error));
-      } finally {
-        setPendingAction(null);
-      }
-    },
-    [refreshSnapshot],
-  );
-
-  const downloadTrack = useCallback(
-    (trackId: string) => {
-      runAction(`download:${trackId}`, async () => {
-        await tapeMobileClient.downloadTrack(trackId);
-        await tapeMobileClient.refreshLibrary();
-      });
-    },
-    [runAction],
-  );
-
-  // One track is a small, explicit request: no confirmation. The whole
-  // library still asks first.
-  const downloadTrackRow = useCallback(
-    (track: TrackRowDto) => downloadTrack(track.id),
-    [downloadTrack],
-  );
-
+  // Rows that are not on this phone act on their file instead (never streams).
   const playTrack = useCallback(
-    (track: TrackRowDto) => {
-      if (track.availability === "readyLocal") {
-        runAction(`play:${track.id}`, () =>
-          tapeMobileClient.playTrack(track.id),
-        );
-        return;
-      }
-
-      // Remote rows have only a download action; playing never downloads.
-      setBridgeError(`Download "${track.title}" before playing it.`);
-    },
+    (track: TrackRowDto) => runAction(() => tapeMobileClient.playTrack(track.id)),
     [runAction],
   );
 
-  const selectTrack = useCallback(
-    (trackId: string) => {
-      runAction(`select:${trackId}`, () =>
-        tapeMobileClient.selectTrack(trackId),
-      );
-    },
-    [runAction],
+  const showTrackActions = useCallback(
+    (track: TrackRowDto) => setActions({ scope: { kind: "track", id: track.id }, name: track.title }),
+    [],
   );
 
   const togglePlayback = useCallback(() => {
-    runAction("toggle-playback", () => tapeMobileClient.togglePlayback());
+    runAction(() => tapeMobileClient.togglePlayback());
   }, [runAction]);
+
+  // --- Album pages: the catalog shows the album, the listing comes back after.
+  const [page, setPage] = useState<CatalogPageTarget | null>(null);
+  const openAlbum = useCallback(
+    (album: AlbumRowDto) => {
+      if (album.albumId == null) return;
+      setPage({ kind: "album", id: album.albumId, title: album.albumTitle });
+      runAction(() => tapeMobileClient.showAlbum(album.albumId!));
+    },
+    [runAction],
+  );
+  const closePage = useCallback(() => {
+    setPage(null);
+    runAction(() => tapeMobileClient.setLibraryGroupBy("album"));
+  }, [runAction]);
+  const pageOpen = page != null;
+  useFocusEffect(
+    useCallback(() => {
+      if (!pageOpen) return;
+      const back = BackHandler.addEventListener("hardwareBackPress", () => {
+        closePage();
+        return true;
+      });
+      return () => back.remove();
+    }, [closePage, pageOpen]),
+  );
+  // Another tab may show its own page: this one is closed when left.
+  const pageShown = useRef(false);
+  useEffect(() => {
+    pageShown.current = pageOpen;
+  }, [pageOpen]);
+  useFocusEffect(
+    useCallback(
+      () => () => {
+        if (pageShown.current) closePage();
+      },
+      [closePage],
+    ),
+  );
+  const pageView = page == null ? null : pageData(page, data);
+  const playAll = useCallback(
+    (shuffled: boolean) => {
+      const first = pageTracks(pageView).find((track) => track.file === "local");
+      if (first != null) runAction(() => tapeMobileClient.activateTrackFromView(first.id, shuffled));
+    },
+    [pageView, runAction],
+  );
 
   const setLibraryGroupBy = useCallback(
     (groupBy: LibraryGroupByDto) => {
@@ -213,33 +168,25 @@ export default function TapeMobileScreen() {
       if (groupBy === currentGroupBy) {
         return;
       }
-      runAction(`view:${groupBy}`, () =>
-        tapeMobileClient.setLibraryGroupBy(groupBy),
-      );
+      runAction(() => tapeMobileClient.setLibraryGroupBy(groupBy));
     },
     [currentGroupBy, runAction],
   );
 
   const setSelectedTags = useCallback(
     (selectedTagIds: string[] | null) => {
-      runAction("tags", () => tapeMobileClient.setSelectedTags(selectedTagIds));
+      runAction(() => tapeMobileClient.setSelectedTags(selectedTagIds));
     },
     [runAction],
   );
 
+  const firstPlayable = trackData?.rows.find((track) => track.file === "local")?.id ?? null;
   const playFirstVisibleTrack = useCallback(
     (shuffling: boolean) => {
-      const trackId = firstPlayableTrackId(trackData, albumData);
-      if (trackId == null) {
-        setBridgeError("No visible tracks to play.");
-        return;
-      }
-
-      runAction(shuffling ? "random" : "play-view", () =>
-        tapeMobileClient.activateTrackFromView(trackId, shuffling),
-      );
+      if (firstPlayable == null) return;
+      runAction(() => tapeMobileClient.activateTrackFromView(firstPlayable, shuffling));
     },
-    [albumData, runAction, trackData],
+    [firstPlayable, runAction],
   );
 
   const handleVisibleRangeChange = useCallback(
@@ -279,7 +226,7 @@ export default function TapeMobileScreen() {
       );
       tapeMobileClient
         .setLibraryTrackVisibleRange(clampedStart, clampedEnd)
-        .catch((error) => setBridgeError(errorMessage(error)));
+        .catch((error) => setActionError(errorMessage(error)));
     },
     [trackData],
   );
@@ -297,14 +244,55 @@ export default function TapeMobileScreen() {
     return `${trackData.totalCount} tracks`;
   }, [trackData]);
 
-  const downloadStatus = currentViewDownloadStatus(data);
+  const playerBar = (
+    <PlayerBar
+      onNext={() => runAction(() => tapeMobileClient.nextTrack())}
+      onPrevious={() => runAction(() => tapeMobileClient.previousTrack())}
+      player={player}
+      onTogglePlayback={togglePlayback}
+    />
+  );
 
-  if (loadState === "loading" && snapshot == null) {
+  if (snapshot == null && app.error) {
+    return (
+      <View style={styles.screen}>
+        <View style={styles.centered}>
+          <Text style={styles.errorTitle}>Unable to start Tape</Text>
+          <Text accessibilityRole="alert" style={styles.bridgeError}>{app.error}</Text>
+          <Pressable accessibilityRole="button" onPress={app.refresh}>
+            <Text style={styles.mutedText}>Try again</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
+
+  if (snapshot == null) {
     return (
       <View style={styles.screen}>
         <View style={styles.centered}>
           <ActivityIndicator color="#F4F7F5" />
         </View>
+      </View>
+    );
+  }
+
+  if (page != null) {
+    return (
+      <View style={styles.screen}>
+        <CatalogPage
+          key={page.id}
+          target={page}
+          data={data}
+          currentTrackId={player?.trackId ?? null}
+          isPlaying={player?.status === "playing"}
+          error={actionError}
+          backLabel="Library"
+          onBack={closePage}
+          onPlay={playTrack}
+          onPlayAll={playAll}
+        />
+        {playerBar}
       </View>
     );
   }
@@ -339,40 +327,28 @@ export default function TapeMobileScreen() {
             label={currentGroupBy === "album" ? "Albums" : "Titles"}
             onPress={() => setViewSelectorVisible(true)}
           />
-          <Pressable
-            onPress={() => Alert.alert("Download library?", "Download the library's tracks to this phone?", [
-              { text: "Cancel", style: "cancel" },
-              { text: "Download", onPress: () => runAction("download-library", () => tapeMobileClient.downloadLibrary()) },
-            ])}
-            accessibilityLabel="Download library"
-            style={styles.downloadDot}
-          >
-            <IconSave
-              size={18}
-              color={downloadStatus.complete ? "#4ADE80" : "#7E8895"}
-            />
-          </Pressable>
+          <DownloadsButton />
         </View>
         <View style={styles.playControlRow}>
           <Pressable
-            disabled={pendingAction === "play-view" || firstPlayableTrackId(trackData, albumData) == null}
+            disabled={firstPlayable == null}
             onPress={() => playFirstVisibleTrack(false)}
             style={({ pressed }) => [
               styles.playButton,
               pressed ? styles.pressed : null,
-              pendingAction === "play-view" ? styles.disabled : null,
+              firstPlayable == null ? styles.disabled : null,
             ]}
           >
             <IconPlay size={16} color="#F4F7F5" />
             <Text style={styles.playButtonText}>Play</Text>
           </Pressable>
           <Pressable
-            disabled={pendingAction === "random" || firstPlayableTrackId(trackData, albumData) == null}
+            disabled={firstPlayable == null}
             onPress={() => playFirstVisibleTrack(true)}
             style={({ pressed }) => [
               styles.playButton,
               pressed ? styles.pressed : null,
-              pendingAction === "random" ? styles.disabled : null,
+              firstPlayable == null ? styles.disabled : null,
             ]}
           >
             <IconShuffle size={16} color="#F4F7F5" />
@@ -386,22 +362,21 @@ export default function TapeMobileScreen() {
           {trackCountLabel ? (
             <Text style={styles.mutedText}>{trackCountLabel}</Text>
           ) : null}
-          {hasActiveTrackDownload && <Text style={styles.mutedText}>Downloading… {snapshot?.libraryInfo.downloads.done ?? 0} files ready</Text>}
-          {!hasActiveTrackDownload && snapshot?.libraryInfo.downloads.message && <Text style={styles.mutedText}>{snapshot.libraryInfo.downloads.message}</Text>}
+          {snapshot.downloads.message && <Text style={styles.mutedText}>{snapshot.downloads.message}</Text>}
         </View>
+        <CollectionButton scope={{ kind: "library", id: "" }} name="the whole library" files={tags.libraryFiles} />
       </View>
 
       {trackData != null ? (
         <VirtualizedTrackList
           trackData={trackData}
-          pendingAction={pendingAction}
+          currentTrackId={player?.trackId ?? null}
           onPlay={playTrack}
-          onDownload={downloadTrackRow}
-          onSelect={selectTrack}
+          onLongPress={showTrackActions}
           onVisibleRangeChange={handleVisibleRangeChange}
         />
       ) : albumData != null ? (
-        <AlbumList albumData={albumData} />
+        <AlbumList albumData={albumData} onOpen={openAlbum} onLongPress={setActions} />
       ) : (
         <View style={styles.centered}>
           {data?.kind !== "empty" && <ActivityIndicator color="#F4F7F5" />}
@@ -409,13 +384,7 @@ export default function TapeMobileScreen() {
         </View>
       )}
 
-      <PlayerBar
-        pending={pendingAction != null}
-        onNext={() => runAction("next", () => tapeMobileClient.nextTrack())}
-        onPrevious={() => runAction("previous", () => tapeMobileClient.previousTrack())}
-        player={player}
-        onTogglePlayback={togglePlayback}
-      />
+      {playerBar}
 
       {bridgeError ? (
         <Text style={styles.footerError}>{bridgeError}</Text>
@@ -427,6 +396,7 @@ export default function TapeMobileScreen() {
         visible={tagsVisible}
         onClose={() => setTagsVisible(false)}
         onSetSelectedTags={setSelectedTags}
+        onLongPress={(tag) => setActions({ scope: { kind: "tag", id: tag.id }, name: tag.name })}
       />
       <ViewSelectorMenu
         currentGroupBy={currentGroupBy}
@@ -434,6 +404,7 @@ export default function TapeMobileScreen() {
         onClose={() => setViewSelectorVisible(false)}
         onSelect={setLibraryGroupBy}
       />
+      <FileActions target={actions} onClose={closeActions} />
     </View>
   );
 }
@@ -459,19 +430,6 @@ function IconFolder({ size = 20, color = "#F4F7F5" }) {
         stroke={color}
         strokeWidth={2}
       />
-    </Svg>
-  );
-}
-
-function IconSave({ size = 20, color = "#F4F7F5" }) {
-  return (
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-      <Path
-        d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"
-        stroke={color}
-        strokeWidth={2}
-      />
-      <Path d="M17 21v-8H7v8M7 3v5h8" stroke={color} strokeWidth={2} />
     </Svg>
   );
 }
@@ -534,12 +492,15 @@ function TagsMenu({
   visible,
   onClose,
   onSetSelectedTags,
+  onLongPress,
 }: {
   tags: TagDto[];
   hasActiveFilter: boolean;
   visible: boolean;
   onClose: () => void;
   onSetSelectedTags: (selectedTagIds: string[] | null) => void;
+  /** The tag's files: download or remove them. */
+  onLongPress: (tag: TagDto) => void;
 }) {
   const selectedCount = hasActiveFilter
     ? tags.filter((tag) => tag.selected).length
@@ -606,6 +567,7 @@ function TagsMenu({
               <Pressable
                 key={tag.id}
                 onPress={() => setTagFromRow(tag)}
+                onLongPress={() => onLongPress(tag)}
                 style={({ pressed }) => [
                   styles.tagRow,
                   tag.selected && hasActiveFilter
@@ -637,7 +599,8 @@ function TagsMenu({
                 >
                   {tag.name}
                 </Text>
-                <Text style={styles.tagCount}>{tag.trackCount}</Text>
+                <CollectionBadge files={tag.files} />
+                <Text style={styles.tagCount}>{tag.files.tracks}</Text>
               </Pressable>
             ))}
           </ScrollView>
@@ -683,22 +646,50 @@ function ViewSelectorMenu({
   );
 }
 
-function AlbumList({ albumData }: { albumData: AlbumDataDto }) {
+function AlbumList({
+  albumData,
+  onOpen,
+  onLongPress,
+}: {
+  albumData: AlbumDataDto;
+  onOpen: (album: AlbumRowDto) => void;
+  onLongPress: (target: ActionsTarget) => void;
+}) {
   return (
     <ScrollView contentContainerStyle={styles.albumListContent}>
       {albumData.rows.map((album) => (
         <AlbumRow
           key={album.albumId ?? `${album.artistName}:${album.albumTitle}`}
           album={album}
+          onOpen={onOpen}
+          onLongPress={onLongPress}
         />
       ))}
     </ScrollView>
   );
 }
 
-function AlbumRow({ album }: { album: AlbumRowDto }) {
+function AlbumRow({
+  album,
+  onOpen,
+  onLongPress,
+}: {
+  album: AlbumRowDto;
+  onOpen: (album: AlbumRowDto) => void;
+  onLongPress: (target: ActionsTarget) => void;
+}) {
+  const albumId = album.albumId;
   return (
-    <View style={styles.albumRow}>
+    <Pressable
+      accessibilityRole="button"
+      onPress={() => onOpen(album)}
+      onLongPress={
+        albumId == null
+          ? undefined
+          : () => onLongPress({ scope: { kind: "album", id: albumId }, name: album.albumTitle })
+      }
+      style={({ pressed }) => [styles.albumRow, pressed && styles.pressed]}
+    >
       {album.artworkPath ? (
         <Image
           source={{ uri: imageUri(album.artworkPath) }}
@@ -718,17 +709,14 @@ function AlbumRow({ album }: { album: AlbumRowDto }) {
         </Text>
       </View>
       <View style={styles.trackMeta}>
-        <Text style={styles.duration}>{album.trackCount} tracks</Text>
-        <Text style={styles.availabilityText}>
-          {albumDownloadStatusLabel(album.downloadStatus)}
-        </Text>
+        <Text style={styles.duration}>{album.files.tracks} tracks</Text>
+        <CollectionBadge files={album.files} />
       </View>
-    </View>
+    </Pressable>
   );
 }
 
 function PlayerBar({
-  pending,
   player,
   onTogglePlayback,
   onNext,
@@ -736,7 +724,6 @@ function PlayerBar({
 }: {
   onNext: () => void;
   onPrevious: () => void;
-  pending: boolean;
   player: PlayerDto | null;
   onTogglePlayback: () => void;
 }) {
@@ -772,11 +759,10 @@ function PlayerBar({
           />
         </View>
       </View>
-      <Pressable accessibilityLabel="Previous track" disabled={pending} onPress={onPrevious} style={styles.playerButton}>
+      <Pressable accessibilityLabel="Previous track" onPress={onPrevious} style={styles.playerButton}>
         <Text style={styles.playerButtonText}>Prev</Text>
       </Pressable>
       <Pressable
-        disabled={pending}
         onPress={onTogglePlayback}
         style={styles.playerButton}
       >
@@ -784,7 +770,7 @@ function PlayerBar({
           {player.status === "playing" ? "Pause" : "Play"}
         </Text>
       </Pressable>
-      <Pressable accessibilityLabel="Next track" disabled={pending} onPress={onNext} style={styles.playerButton}>
+      <Pressable accessibilityLabel="Next track" onPress={onNext} style={styles.playerButton}>
         <Text style={styles.playerButtonText}>Next</Text>
       </Pressable>
     </View>
@@ -797,78 +783,6 @@ function progressRatio(player: PlayerDto) {
   }
 
   return Math.max(0, Math.min(1, player.positionMs / player.durationMs));
-}
-
-function imageUri(path: string) {
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) {
-    return path;
-  }
-
-  return `file://${path}`;
-}
-
-function firstPlayableTrackId(
-  trackData: (TrackDataDto & { kind: "track" }) | null,
-  albumData: AlbumDataDto | null,
-) {
-  if (trackData != null) {
-    return trackData.rows.find((track) => track.availability === "readyLocal")?.id ?? null;
-  }
-
-  return (
-    albumData?.rows.find((album) => album.downloadStatus === "downloaded" && album.trackIds.length > 0)?.trackIds[0] ??
-    null
-  );
-}
-
-function currentViewDownloadStatus(data: LibraryDataDto | null | undefined) {
-  if (data?.kind === "track") {
-    const complete =
-      data.rows.length > 0 &&
-      data.rows.every((track) => track.availability === "readyLocal");
-    return {
-      complete,
-      label: complete
-        ? "Visible titles downloaded"
-        : "Some visible titles are not downloaded",
-    };
-  }
-
-  if (data?.kind === "album") {
-    const complete =
-      data.rows.length > 0 &&
-      data.rows.every((album) => album.downloadStatus === "downloaded");
-    return {
-      complete,
-      label: complete ? "Albums downloaded" : "Some albums are not downloaded",
-    };
-  }
-
-  return { complete: false, label: "Download status unavailable" };
-}
-
-function albumDownloadStatusLabel(status: AlbumRowDto["downloadStatus"]) {
-  switch (status) {
-    case "downloaded":
-      return "Downloaded";
-    case "downloading":
-      return "Downloading";
-    case "partial":
-      return "Partial";
-    case "notDownloaded":
-      return "Remote";
-    case "empty":
-    default:
-      return "Empty";
-  }
-}
-
-function errorMessage(error: unknown) {
-  if (error instanceof Error) {
-    return error.message;
-  }
-
-  return String(error);
 }
 
 const styles = StyleSheet.create({
@@ -927,11 +841,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "700",
   },
-  downloadDot: {
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 6,
-  },
   headerSpacer: {
     flex: 1,
   },
@@ -948,16 +857,6 @@ const styles = StyleSheet.create({
     color: "#F4F7F5",
     fontSize: 14,
     fontWeight: "700",
-  },
-  downloadIndicator: {
-    color: "#7E8895",
-    fontSize: 22,
-    lineHeight: 28,
-    minWidth: 30,
-    textAlign: "right",
-  },
-  downloadIndicatorComplete: {
-    color: "#38D6B4",
   },
   headerTitleBlock: {
     gap: 2,
@@ -1140,21 +1039,6 @@ const styles = StyleSheet.create({
   duration: {
     color: "#7E8895",
     fontSize: 12,
-  },
-  availabilityText: {
-    color: "#7E8895",
-    fontSize: 12,
-  },
-  downloadButton: {
-    backgroundColor: "#20262D",
-    borderRadius: 7,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-  },
-  downloadButtonText: {
-    color: "#F4F7F5",
-    fontSize: 12,
-    fontWeight: "700",
   },
   trackSeparator: {
     backgroundColor: "#242B33",

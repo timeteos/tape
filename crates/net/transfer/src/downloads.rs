@@ -5,21 +5,26 @@
 //!
 //! For each file: ask the members in turn for a ticket; record the file
 //! `downloading` and hand it to the downloader; when it ends, check it
-//! (size, then BLAKE3) and have the store take it in; on any failure
-//! (unreachable, no ticket, a wrong file), the next member. Each member is
-//! asked once per file; when none is left, the file failed.
+//! (size, then BLAKE3) and have the store take it in. What a failure leads
+//! to depends on whose side failed ([`Failure`]): the peer's makes the next
+//! member be asked (each once per file; when none is left, the file
+//! failed); this device's fails the file; a full disk pauses everything; a
+//! cancellation drops it silently.
 //!
 //! At start, the files the storage says are downloading but the downloader
 //! no longer runs are settled by their content: there and right, they are
 //! kept; otherwise deleted. The file is the truth, not the events.
+//!
+//! The published [`DownloadState`] is small whatever the queue's size: its
+//! counters are kept up to date as files change phase, never counted again.
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tape_core::ops::BlobId;
-use tape_downloader::{Downloader, Event, Job, Progress};
+use tape_downloader::{Downloader, Event, Failure, Job, Progress};
 use tape_network::{Network, PeerId};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -30,40 +35,47 @@ use crate::{FileKind, InProgress, Sources, Store, Wanted, is_file_of};
 /// Failures kept in [`DownloadState::failures`].
 pub const MAX_FAILURES: usize = 20;
 
-/// Where the current batch stands. A batch starts when files are requested
-/// while nothing is being downloaded, and lasts until none is left:
-/// "downloading 12 of 40".
+/// Where the downloads stand. Small whatever the queue's size: no per-file
+/// map of the queue.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DownloadState {
-    /// Which batch this is: one more for each new batch, so that two
-    /// batches with the same counts are told apart.
-    pub batch: u64,
-    /// Waiting for a ticket.
-    pub waiting: usize,
-    /// Handed to the downloader.
-    pub running: usize,
+    /// Bumped whenever a file's row changes in the store (begin, finish,
+    /// abandon) or the failures change: what the app shows of each file may
+    /// have changed, and its views are to be read again.
+    pub generation: u64,
+    /// Files queued, waiting for a ticket or running, and their bytes.
+    pub remaining: usize,
+    pub remaining_bytes: u64,
+    /// Files downloaded since the queue was last empty, and their bytes.
     pub done: usize,
-    pub failed: usize,
-    pub bytes_total: u64,
-    /// Bytes of the files done, and of the running ones as far as the
-    /// downloader reports them (a mobile one may not).
-    pub bytes_done: u64,
-    /// The latest failures of the batch, the most recent last.
-    pub failures: Vec<Failure>,
+    pub done_bytes: u64,
+    /// The running files: bytes received (as far as the downloader reports
+    /// them), of their size. A handful of entries.
+    pub running: HashMap<BlobId, (u64, u64)>,
+    /// This session's failures, the latest last, at most [`MAX_FAILURES`].
+    /// A file asked for again leaves them.
+    pub failures: Vec<FailedFile>,
+    /// Why nothing is handed to the downloader any more (a full disk). The
+    /// queue stays; the next request resumes it.
+    pub paused: Option<String>,
 }
 
 impl DownloadState {
-    /// Nothing waiting or running.
+    /// Nothing queued.
     pub fn is_idle(&self) -> bool {
-        self.waiting == 0 && self.running == 0
+        self.remaining == 0
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Failure {
+pub struct FailedFile {
     pub blob: BlobId,
     pub reason: String,
 }
+
+/// Why the downloads pause on a full disk.
+pub const NO_SPACE: &str = "This device is out of space: downloads are paused. \
+                            Free some space, then download again.";
 
 /// The URL of a file under a ticket.
 pub fn ticket_url(address: SocketAddr, token: &str, blob: BlobId) -> String {
@@ -79,7 +91,9 @@ pub struct Downloads {
 
 enum Command {
     Request(Vec<Wanted>, oneshot::Sender<usize>),
-    Cancel,
+    /// `None`: everything.
+    Cancel(Option<Vec<BlobId>>, oneshot::Sender<()>),
+    ClearFailures,
 }
 
 impl Downloads {
@@ -102,8 +116,7 @@ impl Downloads {
             store,
             sources,
             files: HashMap::new(),
-            finished_bytes: 0,
-            running_bytes: Progress::new(),
+            waiting: Vec::new(),
             state: DownloadState::default(),
             published,
             answers,
@@ -119,7 +132,8 @@ impl Downloads {
     }
 
     /// Download these files, those this device neither has nor downloads
-    /// already. Returns how many that is.
+    /// already. Returns how many that is, once they are queued (and the
+    /// state shows them). Resumes paused downloads if it queues a file.
     pub async fn request(&self, files: Vec<Wanted>) -> usize {
         let (reply, queued) = oneshot::channel();
         if self.commands.send(Command::Request(files, reply)).is_err() {
@@ -128,9 +142,28 @@ impl Downloads {
         queued.await.unwrap_or(0)
     }
 
-    /// Stop every download of the batch; their files are deleted.
-    pub fn cancel(&self) {
-        let _ = self.commands.send(Command::Cancel);
+    /// Stop downloading these files; those running are cancelled and their
+    /// files deleted. Returns once they have left the queue: none of them
+    /// becomes present after that.
+    pub async fn cancel(&self, blobs: Vec<BlobId>) {
+        self.send_cancel(Some(blobs)).await;
+    }
+
+    /// Stop every download. A pause ends when the queue is empty.
+    pub async fn cancel_all(&self) {
+        self.send_cancel(None).await;
+    }
+
+    async fn send_cancel(&self, blobs: Option<Vec<BlobId>>) {
+        let (reply, done) = oneshot::channel();
+        if self.commands.send(Command::Cancel(blobs, reply)).is_ok() {
+            let _ = done.await;
+        }
+    }
+
+    /// Forget this session's failures (the user saw them).
+    pub fn clear_failures(&self) {
+        let _ = self.commands.send(Command::ClearFailures);
     }
 
     pub fn state(&self) -> watch::Receiver<DownloadState> {
@@ -149,10 +182,12 @@ struct Engine<N> {
     downloader: Arc<dyn Downloader>,
     store: Arc<dyn Store>,
     sources: Arc<dyn Sources>,
-    /// The files of the batch not done or failed yet.
+    /// The queue: the files not done, failed or cancelled yet.
     files: HashMap<BlobId, Tracked>,
-    finished_bytes: u64,
-    running_bytes: Progress,
+    /// The files of the queue that wait for a ticket (and maybe others that
+    /// left it meanwhile): [`Engine::dispatch`] walks these alone.
+    waiting: Vec<BlobId>,
+    /// Published after each event; its counters follow the queue.
     state: DownloadState,
     published: watch::Sender<DownloadState>,
     answers: mpsc::UnboundedSender<Answer>,
@@ -201,7 +236,13 @@ impl<N: Network> Engine<N> {
         mut answers: mpsc::UnboundedReceiver<Answer>,
         mut progress: Option<watch::Receiver<Progress>>,
     ) {
+        let started = std::time::Instant::now();
+        perf_log("startup_settle_start");
         self.settle_leftovers().await;
+        perf_log(&format!(
+            "startup_settle_end elapsed_ms={}",
+            started.elapsed().as_millis()
+        ));
         self.publish();
         loop {
             tokio::select! {
@@ -212,11 +253,22 @@ impl<N: Network> Engine<N> {
                     None => return,
                     Some(Command::Request(files, reply)) => {
                         let queued = self.on_request(files).await;
+                        self.publish();
                         let _ = reply.send(queued);
                     }
-                    Some(Command::Cancel) => self.on_cancel(),
+                    Some(Command::Cancel(blobs, reply)) => {
+                        self.on_cancel(blobs);
+                        self.publish();
+                        let _ = reply.send(());
+                    }
+                    Some(Command::ClearFailures) => {
+                        if !self.state.failures.is_empty() {
+                            self.state.failures.clear();
+                            self.state.generation += 1;
+                        }
+                    }
                 },
-                Some(bytes) = changed(&mut progress) => self.running_bytes = bytes,
+                Some(bytes) = changed(&mut progress) => self.on_progress(&bytes),
             }
             self.publish();
         }
@@ -224,7 +276,7 @@ impl<N: Network> Engine<N> {
 
     /// The rows the storage says are downloading. Those the downloader
     /// still runs (a mobile system's, from before a restart) are followed
-    /// like the batch's; the others (the app stopped, or the system
+    /// like the others; the others (the app stopped, or the system
     /// finished them while it was away) are settled by their content.
     async fn settle_leftovers(&mut self) {
         // Unknown is not "nothing running": settling from it could delete
@@ -237,53 +289,35 @@ impl<N: Network> Engine<N> {
         let active: HashSet<BlobId> = active.into_iter().collect();
         for row in self.store.in_progress().await {
             if active.contains(&row.blob) {
-                self.adopt(row);
+                // Its kind does not matter: it is never asked again.
+                let wanted = Wanted {
+                    blob: row.blob,
+                    kind: FileKind::Audio,
+                    size: row.size,
+                };
+                self.queue(wanted);
+                self.set_running(row.blob, None, row.path);
             } else {
                 self.settle(row).await;
             }
         }
     }
 
-    fn adopt(&mut self, row: InProgress) {
-        if self.files.is_empty() {
-            self.new_batch();
-        }
-        self.state.bytes_total += row.size;
-        self.files.insert(
-            row.blob,
-            Tracked {
-                // Its kind does not matter: it is never asked again.
-                wanted: Wanted {
-                    blob: row.blob,
-                    kind: FileKind::Audio,
-                    size: row.size,
-                },
-                tried: Vec::new(),
-                last_error: None,
-                phase: Phase::Running {
-                    peer: None,
-                    path: row.path,
-                },
-            },
-        );
-    }
-
     /// Keep a downloaded file if it is the right one; otherwise delete it.
     async fn settle(&mut self, row: InProgress) {
-        if is_file_of(&row.path, row.blob, row.size).await
-            && self.store.finish(row.blob, &row.path).await.is_ok()
-        {
-            return;
+        let started = std::time::Instant::now();
+        let valid = is_file_of(&row.path, row.blob, row.size).await;
+        let checked = started.elapsed();
+        let finished = valid && self.finish(row.blob, &row.path).await.is_ok();
+        perf_log(&format!(
+            "startup_settle_file size={} hash_ms={} finish_ms={}",
+            row.size,
+            checked.as_millis(),
+            started.elapsed().saturating_sub(checked).as_millis()
+        ));
+        if !finished {
+            self.abandon(row.blob).await;
         }
-        self.store.abandon(row.blob).await;
-    }
-
-    fn new_batch(&mut self) {
-        self.state = DownloadState {
-            batch: self.state.batch + 1,
-            ..DownloadState::default()
-        };
-        self.finished_bytes = 0;
     }
 
     async fn on_request(&mut self, files: Vec<Wanted>) -> usize {
@@ -300,20 +334,12 @@ impl<N: Network> Engine<N> {
             if self.files.contains_key(&wanted.blob) {
                 continue;
             }
-            if self.files.is_empty() {
-                self.new_batch();
-            }
-            self.state.bytes_total += wanted.size;
-            self.files.insert(
-                wanted.blob,
-                Tracked {
-                    wanted,
-                    tried: Vec::new(),
-                    last_error: None,
-                    phase: Phase::Waiting,
-                },
-            );
+            self.queue(wanted);
             queued += 1;
+        }
+        // A file queued: resumed.
+        if queued > 0 {
+            self.state.paused = None;
         }
         self.dispatch().await;
         queued
@@ -321,32 +347,45 @@ impl<N: Network> Engine<N> {
 
     /// Ask a ticket for every waiting file, from the next member it was not
     /// asked of; a file with no member left failed. A file whose cancelled
-    /// download has not ended yet waits for it.
+    /// download has not ended yet waits for it; nothing is asked while
+    /// paused.
     async fn dispatch(&mut self) {
+        if self.state.paused.is_some() || self.waiting.is_empty() {
+            return;
+        }
         let peers = self.sources.peers();
         let mut asks: Vec<(PeerId, u64, Vec<BlobId>)> = Vec::new();
         let mut exhausted = Vec::new();
-        for (blob, tracked) in &mut self.files {
-            if !matches!(tracked.phase, Phase::Waiting) || self.stopping.contains(blob) {
+        let mut still = Vec::new();
+        for blob in std::mem::take(&mut self.waiting) {
+            let Some(tracked) = self.files.get_mut(&blob) else {
+                continue;
+            };
+            if !matches!(tracked.phase, Phase::Waiting) {
+                continue;
+            }
+            if self.stopping.contains(&blob) {
+                still.push(blob);
                 continue;
             }
             let Some(peer) = peers.iter().find(|peer| !tracked.tried.contains(peer)) else {
-                exhausted.push(*blob);
+                exhausted.push(blob);
                 continue;
             };
             let ask = match asks.iter_mut().find(|(asked, _, _)| asked == peer) {
                 Some((_, ask, blobs)) => {
-                    blobs.push(*blob);
+                    blobs.push(blob);
                     *ask
                 }
                 None => {
                     self.asks += 1;
-                    asks.push((peer.clone(), self.asks, vec![*blob]));
+                    asks.push((peer.clone(), self.asks, vec![blob]));
                     self.asks
                 }
             };
             tracked.phase = Phase::Asking { ask };
         }
+        self.waiting = still;
         for blob in exhausted {
             let reason = match self
                 .files
@@ -387,20 +426,28 @@ impl<N: Network> Engine<N> {
             blobs,
             result,
         } = answer;
-        // Only the files still waiting for this very request: the batch may
-        // have been cancelled, and the files asked again, meanwhile.
+        // Only the files still waiting for this very request: they may have
+        // been cancelled, and asked again, meanwhile.
         let asked: Vec<BlobId> = blobs
             .into_iter()
             .filter(|blob| {
                 self.files.get(blob).is_some_and(
-                    |tracked| matches!(&tracked.phase, Phase::Asking { ask: at, .. } if *at == ask),
+                    |tracked| matches!(&tracked.phase, Phase::Asking { ask: at } if *at == ask),
                 )
             })
             .collect();
+        // Paused meanwhile: nothing is handed over; they wait for the next
+        // request, the member not counted as tried.
+        if self.state.paused.is_some() {
+            for blob in asked {
+                self.set_waiting(blob);
+            }
+            return;
+        }
         let ticket = match result {
             Ok(ticket) => ticket,
             Err(error) => {
-                // Not for a batch cancelled meanwhile: nothing was waiting.
+                // Not for files cancelled meanwhile: nothing was waiting.
                 if !asked.is_empty() {
                     self.sources.member_failed(&peer);
                 }
@@ -425,7 +472,7 @@ impl<N: Network> Engine<N> {
             };
             let wanted = self.files[&blob].wanted;
             let path = self.store.destination(&wanted, extension.as_deref());
-            match self.store.begin(&wanted, &path).await {
+            match self.begin(&wanted, &path).await {
                 Ok(true) => {}
                 // The device got it meanwhile (imported, or downloaded for
                 // another request).
@@ -444,15 +491,16 @@ impl<N: Network> Engine<N> {
                 destination: path.clone(),
                 size: wanted.size,
             });
-            if let Some(tracked) = self.files.get_mut(&blob) {
-                tracked.phase = Phase::Running {
-                    peer: Some(peer.clone()),
-                    path,
-                };
-            }
+            self.set_running(blob, Some(peer.clone()), path);
         }
         if !jobs.is_empty() {
+            let started = std::time::Instant::now();
+            let count = jobs.len();
             self.downloader.submit(jobs);
+            perf_log(&format!(
+                "submit count={count} elapsed_ms={}",
+                started.elapsed().as_millis()
+            ));
         }
         self.dispatch().await;
     }
@@ -464,7 +512,7 @@ impl<N: Network> Engine<N> {
         // The end of a cancelled download: its file and row go, and the
         // file may be asked again.
         if self.stopping.remove(&blob) {
-            self.store.abandon(blob).await;
+            self.abandon(blob).await;
             self.dispatch().await;
             return;
         }
@@ -481,12 +529,7 @@ impl<N: Network> Engine<N> {
             // Not one of ours (it ended while the app was away): its file
             // says how it ended.
             if !self.files.contains_key(&blob)
-                && let Some(row) = self
-                    .store
-                    .in_progress()
-                    .await
-                    .into_iter()
-                    .find(|row| row.blob == blob)
+                && let Some(row) = self.store.downloading(blob).await
             {
                 self.settle(row).await;
             }
@@ -494,45 +537,118 @@ impl<N: Network> Engine<N> {
         };
         match event {
             Event::Finished(_) => {
-                if !is_file_of(&path, blob, size).await {
-                    self.store.abandon(blob).await;
+                let started = std::time::Instant::now();
+                let valid = is_file_of(&path, blob, size).await;
+                let checked = started.elapsed();
+                if !valid {
+                    self.abandon(blob).await;
                     let from = peer
                         .as_ref()
                         .map_or("the device".to_owned(), |p| p.to_string());
                     self.try_elsewhere(blob, peer.as_ref(), format!("{from} sent a wrong file"));
                 } else {
-                    match self.store.finish(blob, &path).await {
+                    let result = self.finish(blob, &path).await;
+                    perf_log(&format!(
+                        "settled blob={blob} size={size} hash_ms={} finish_ms={}",
+                        checked.as_millis(),
+                        started.elapsed().saturating_sub(checked).as_millis()
+                    ));
+                    match result {
                         Ok(()) => self.done(blob),
                         Err(error) => {
-                            self.store.abandon(blob).await;
+                            self.abandon(blob).await;
                             self.fail(blob, error);
                         }
                     }
                 }
             }
-            Event::Failed { reason, .. } => {
-                self.store.abandon(blob).await;
-                if let Some(peer) = &peer {
-                    self.sources.member_failed(peer);
+            Event::Failed { failure, .. } => {
+                self.abandon(blob).await;
+                match failure {
+                    // Stopped by someone else (the system): nothing to say.
+                    Failure::Cancelled => {
+                        self.take(blob);
+                    }
+                    Failure::Peer(reason) => {
+                        if let Some(peer) = &peer {
+                            self.sources.member_failed(peer);
+                        }
+                        self.try_elsewhere(blob, peer.as_ref(), reason);
+                    }
+                    Failure::Local(reason) => self.fail(blob, reason),
+                    Failure::NoSpace => self.pause(blob),
                 }
-                self.try_elsewhere(blob, peer.as_ref(), reason);
             }
         }
         self.dispatch().await;
     }
 
-    /// Stop the batch. Running downloads are cancelled; their files and
-    /// rows go when each ends (the downloader may still be writing).
-    fn on_cancel(&mut self) {
-        let running: Vec<BlobId> = self
-            .files
-            .iter()
-            .filter(|(_, tracked)| matches!(tracked.phase, Phase::Running { .. }))
-            .map(|(blob, _)| *blob)
+    fn on_progress(&mut self, bytes: &Progress) {
+        for (blob, received) in bytes {
+            if let Some((shown, size)) = self.state.running.get_mut(blob) {
+                *shown = (*received).min(*size);
+            }
+        }
+    }
+
+    /// Stop these files (`None`: all of them). Running downloads are
+    /// cancelled; their files and rows go when each ends (the downloader
+    /// may still be writing).
+    fn on_cancel(&mut self, blobs: Option<Vec<BlobId>>) {
+        let blobs = blobs.unwrap_or_else(|| self.files.keys().copied().collect());
+        let mut running = Vec::new();
+        for blob in blobs {
+            if let Some(Tracked {
+                phase: Phase::Running { .. },
+                ..
+            }) = self.take(blob)
+            {
+                running.push(blob);
+            }
+        }
+        // Nothing left to pause.
+        if self.files.is_empty() {
+            self.state.paused = None;
+        }
+        if !running.is_empty() {
+            self.stopping.extend(running.iter().copied());
+            // Shown before the downloader is told: a mobile system may take
+            // seconds to stop many downloads.
+            self.publish();
+            self.downloader.cancel(&running);
+        }
+    }
+
+    /// The disk is full: hand nothing more over, and stop what runs; the
+    /// files stay queued, without counting as tried, until the next
+    /// request. `blob` is the file that found the disk full.
+    fn pause(&mut self, blob: BlobId) {
+        self.state.paused = Some(NO_SPACE.to_owned());
+        let running: Vec<(BlobId, bool)> = (self.files.iter())
+            .filter_map(|(running, tracked)| match &tracked.phase {
+                Phase::Running { peer, .. } => Some((*running, peer.is_none())),
+                _ => None,
+            })
             .collect();
-        self.files.clear();
-        self.stopping.extend(running.iter().copied());
-        self.downloader.cancel(&running);
+        let mut others = Vec::new();
+        for (running, adopted) in running {
+            // `blob` has ended; the others end when the downloader says so,
+            // and their rows go then.
+            if running != blob {
+                others.push(running);
+            }
+            if adopted {
+                // Found running at start: its kind is unknown, it cannot be
+                // asked again.
+                self.take(running);
+            } else {
+                self.set_waiting(running);
+            }
+        }
+        if !others.is_empty() {
+            self.downloader.cancel(&others);
+            self.stopping.extend(others);
+        }
     }
 
     /// Ask the next member. A download found running at start has no
@@ -545,47 +661,106 @@ impl<N: Network> Engine<N> {
         if let Some(tracked) = self.files.get_mut(&blob) {
             tracked.tried.push(peer.clone());
             tracked.last_error = Some(reason);
+        }
+        self.set_waiting(blob);
+    }
+
+    // ---- The queue and its counters --------------------------------------
+
+    fn queue(&mut self, wanted: Wanted) {
+        if self.files.is_empty() {
+            self.state.done = 0;
+            self.state.done_bytes = 0;
+        }
+        let before = self.state.failures.len();
+        self.state
+            .failures
+            .retain(|failure| failure.blob != wanted.blob);
+        if self.state.failures.len() != before {
+            self.state.generation += 1;
+        }
+        self.state.remaining_bytes += wanted.size;
+        self.files.insert(
+            wanted.blob,
+            Tracked {
+                wanted,
+                tried: Vec::new(),
+                last_error: None,
+                phase: Phase::Waiting,
+            },
+        );
+        self.waiting.push(wanted.blob);
+    }
+
+    fn set_waiting(&mut self, blob: BlobId) {
+        if let Some(tracked) = self.files.get_mut(&blob) {
             tracked.phase = Phase::Waiting;
+            self.state.running.remove(&blob);
+            self.waiting.push(blob);
         }
     }
 
+    fn set_running(&mut self, blob: BlobId, peer: Option<PeerId>, path: PathBuf) {
+        if let Some(tracked) = self.files.get_mut(&blob) {
+            tracked.phase = Phase::Running { peer, path };
+            self.state.running.insert(blob, (0, tracked.wanted.size));
+        }
+    }
+
+    /// Out of the queue.
+    fn take(&mut self, blob: BlobId) -> Option<Tracked> {
+        let tracked = self.files.remove(&blob)?;
+        self.state.remaining_bytes -= tracked.wanted.size;
+        self.state.running.remove(&blob);
+        Some(tracked)
+    }
+
     fn done(&mut self, blob: BlobId) {
-        if let Some(tracked) = self.files.remove(&blob) {
+        if let Some(tracked) = self.take(blob) {
             self.state.done += 1;
-            self.finished_bytes += tracked.wanted.size;
+            self.state.done_bytes += tracked.wanted.size;
         }
     }
 
     fn fail(&mut self, blob: BlobId, reason: String) {
-        if self.files.remove(&blob).is_none() {
+        if self.take(blob).is_none() {
             return;
         }
-        self.state.failed += 1;
-        self.state.failures.push(Failure { blob, reason });
+        self.state.failures.push(FailedFile { blob, reason });
         let excess = self.state.failures.len().saturating_sub(MAX_FAILURES);
         self.state.failures.drain(..excess);
+        self.state.generation += 1;
     }
 
-    fn publish(&mut self) {
-        let mut waiting = 0;
-        let mut running = 0;
-        let mut running_bytes = 0;
-        for (blob, tracked) in &self.files {
-            match tracked.phase {
-                Phase::Waiting | Phase::Asking { .. } => waiting += 1,
-                Phase::Running { .. } => {
-                    running += 1;
-                    running_bytes += self.running_bytes.get(blob).copied().unwrap_or(0);
-                }
-            }
+    // ---- The store; each change of a row is a new generation -------------
+
+    async fn begin(&mut self, wanted: &Wanted, path: &Path) -> Result<bool, String> {
+        let begun = self.store.begin(wanted, path).await;
+        if begun == Ok(true) {
+            self.state.generation += 1;
         }
-        self.state.waiting = waiting;
-        self.state.running = running;
-        self.state.bytes_done = self.finished_bytes + running_bytes;
-        let state = self.state.clone();
+        begun
+    }
+
+    async fn finish(&mut self, blob: BlobId, path: &Path) -> Result<(), String> {
+        self.state.generation += 1;
+        self.store.finish(blob, path).await
+    }
+
+    async fn abandon(&mut self, blob: BlobId) {
+        self.state.generation += 1;
+        self.store.abandon(blob).await;
+    }
+
+    /// O(running + failures): the counters are kept as files change phase.
+    fn publish(&mut self) {
+        self.state.remaining = self.files.len();
+        let state = &self.state;
         self.published.send_if_modified(|published| {
-            let changed = *published != state;
-            *published = state;
+            let changed = published != state;
+            if changed {
+                *published = state.clone();
+            }
             changed
         });
     }
@@ -603,4 +778,27 @@ async fn changed(progress: &mut Option<watch::Receiver<Progress>>) -> Option<Pro
         },
         None => std::future::pending().await,
     }
+}
+
+/// Transfer timings go to logcat on Android; stderr is discarded by app processes.
+fn perf_log(message: &str) {
+    #[cfg(target_os = "android")]
+    {
+        #[link(name = "log")]
+        unsafe extern "C" {
+            fn __android_log_write(
+                priority: i32,
+                tag: *const std::ffi::c_char,
+                text: *const std::ffi::c_char,
+            ) -> i32;
+        }
+        if let Ok(text) = std::ffi::CString::new(message) {
+            // SAFETY: both pointers are valid NUL-terminated strings for this synchronous call.
+            unsafe {
+                __android_log_write(4, c"TapeTransferPerf".as_ptr(), text.as_ptr());
+            }
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    eprintln!("[tape-download-perf] {message}");
 }

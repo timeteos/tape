@@ -4,18 +4,16 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use tape_app::TapeAppConfig;
 
-use crate::{
-    MobileBridge, MobileBridgeError, MobileBridgeResult, commands::MobileLibraryGroupBy,
-    open_android_app_shell,
-};
+use crate::commands::{MobileLibraryGroupBy, parse_collection_kind, parse_scope};
+use crate::{MobileBridge, MobileBridgeError, MobileBridgeResult, open_android_app_shell};
 
-static BRIDGE: OnceLock<Mutex<Option<MobileBridge>>> = OnceLock::new();
+static BRIDGE: OnceLock<Mutex<Option<Arc<MobileBridge>>>> = OnceLock::new();
 
-fn bridge_slot() -> &'static Mutex<Option<MobileBridge>> {
+fn bridge_slot() -> &'static Mutex<Option<Arc<MobileBridge>>> {
     BRIDGE.get_or_init(|| Mutex::new(None))
 }
 
-fn lock_bridge_slot() -> MutexGuard<'static, Option<MobileBridge>> {
+fn lock_bridge_slot() -> MutexGuard<'static, Option<Arc<MobileBridge>>> {
     match bridge_slot().lock() {
         Ok(slot) => slot,
         Err(error) => {
@@ -57,7 +55,7 @@ pub fn native_open(
             // Needs a Wi-Fi multicast lock held by the Kotlin side to receive
             // announcements on most phones (ADR 0004).
             config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());
-            *slot = Some(open_android_app_shell(config, cache_path)?);
+            *slot = Some(Arc::new(open_android_app_shell(config, cache_path)?));
             eprintln!("[tape-mobile] nativeOpen completed");
         } else {
             eprintln!("[tape-mobile] nativeOpen skipped because bridge is already open");
@@ -130,13 +128,6 @@ pub fn native_show_artist(artist_id: String) -> MobileBridgeResult<()> {
 }
 
 #[uniffi::export]
-pub fn native_refresh_library() -> MobileBridgeResult<()> {
-    run_catching("nativeRefreshLibrary", || {
-        with_bridge(|bridge| bridge.refresh_library())
-    })
-}
-
-#[uniffi::export]
 pub fn native_create_library(name: String) -> MobileBridgeResult<()> {
     run_catching("nativeCreateLibrary", || {
         with_bridge(|bridge| bridge.create_library(name))
@@ -172,13 +163,6 @@ pub fn native_remove_device(device_id: String) -> MobileBridgeResult<()> {
 }
 
 #[uniffi::export]
-pub fn native_select_track(track_id: String) -> MobileBridgeResult<()> {
-    run_catching("nativeSelectTrack", || {
-        with_bridge(|bridge| bridge.select_track(track_id))
-    })
-}
-
-#[uniffi::export]
 pub fn native_play_track(track_id: String) -> MobileBridgeResult<()> {
     run_catching("nativePlayTrack", || {
         with_bridge(|bridge| bridge.play_track(track_id))
@@ -210,18 +194,79 @@ pub fn native_seek_playback(position_ms: f64) -> MobileBridgeResult<()> {
     })
 }
 
+// Downloads. A scope is its kind and an id (see `commands::parse_scope`).
+
 #[uniffi::export]
-pub fn native_download_track(track_id: String) -> MobileBridgeResult<()> {
-    run_catching("nativeDownloadTrack", || {
-        with_bridge(|bridge| bridge.download_track(track_id))
+pub fn native_download(scope: String, id: String) -> MobileBridgeResult<()> {
+    run_catching("nativeDownload", || {
+        let scope = parse_scope(&scope, id)?;
+        with_bridge(|bridge| bridge.download(scope))
     })
 }
 
 #[uniffi::export]
-pub fn native_download_library() -> MobileBridgeResult<()> {
-    run_catching("nativeDownloadLibrary", || {
-        with_bridge(|bridge| bridge.download_library())
+pub fn native_cancel_downloads(scope: String, id: String) -> MobileBridgeResult<()> {
+    run_catching("nativeCancelDownloads", || {
+        let scope = parse_scope(&scope, id)?;
+        with_bridge(|bridge| bridge.cancel_downloads(scope))
     })
+}
+
+#[uniffi::export]
+pub fn native_cancel_all_downloads() -> MobileBridgeResult<()> {
+    run_catching("nativeCancelAllDownloads", || {
+        with_bridge(|bridge| bridge.cancel_all_downloads())
+    })
+}
+
+#[uniffi::export]
+pub fn native_clear_download_failures() -> MobileBridgeResult<()> {
+    run_catching("nativeClearDownloadFailures", || {
+        with_bridge(|bridge| bridge.clear_download_failures())
+    })
+}
+
+#[uniffi::export]
+pub fn native_delete_files(scope: String, id: String) -> MobileBridgeResult<()> {
+    run_catching("nativeDeleteFiles", || {
+        let scope = parse_scope(&scope, id)?;
+        with_bridge(|bridge| bridge.delete_files(scope))
+    })
+}
+
+/// JSON: `DownloadPlanDto`.
+#[uniffi::export]
+pub fn native_plan_download(scope: String, id: String) -> MobileBridgeResult<String> {
+    run_catching("nativePlanDownload", || {
+        let scope = parse_scope(&scope, id)?;
+        let bridge = cloned_bridge()?;
+        to_json(&bridge.plan_download(scope)?)
+    })
+}
+
+/// JSON: `RemovalPlanDto`.
+#[uniffi::export]
+pub fn native_plan_removal(scope: String, id: String) -> MobileBridgeResult<String> {
+    run_catching("nativePlanRemoval", || {
+        let scope = parse_scope(&scope, id)?;
+        let bridge = cloned_bridge()?;
+        to_json(&bridge.plan_removal(scope)?)
+    })
+}
+
+/// JSON: `StorageDto`, by `album`, `artist` or `tag`.
+#[uniffi::export]
+pub fn native_storage(kind: String) -> MobileBridgeResult<String> {
+    run_catching("nativeStorage", || {
+        let kind = parse_collection_kind(&kind)?;
+        let bridge = cloned_bridge()?;
+        to_json(&bridge.storage(kind)?)
+    })
+}
+
+fn to_json(value: &impl serde::Serialize) -> MobileBridgeResult<String> {
+    serde_json::to_string(value)
+        .map_err(|error| MobileBridgeError::new(format!("serialize failed: {error}")))
 }
 
 #[uniffi::export]
@@ -262,13 +307,14 @@ pub fn native_previous_track() -> MobileBridgeResult<()> {
 
 #[uniffi::export(with_foreign)]
 pub trait SnapshotObserver: Send + Sync {
-    fn on_snapshot_changed(&self) -> Result<(), MobileBridgeError>;
+    /// `json`: the whole state, or `{"patch": …}` (see `crate::observer`).
+    fn on_snapshot_changed(&self, json: String) -> Result<(), MobileBridgeError>;
 }
 
 #[uniffi::export]
 pub fn native_start_observing(observer: Arc<dyn SnapshotObserver>) -> MobileBridgeResult<()> {
-    let callback = Arc::new(move || {
-        if let Err(error) = observer.on_snapshot_changed() {
+    let callback = Arc::new(move |json: String| {
+        if let Err(error) = observer.on_snapshot_changed(json) {
             eprintln!("[tape-mobile] snapshot observer failed: {error}");
         }
     });
@@ -288,7 +334,15 @@ pub fn native_stop_observing() -> MobileBridgeResult<()> {
     })
 }
 
-fn with_bridge<T>(f: impl FnOnce(&MobileBridge) -> MobileBridgeResult<T>) -> MobileBridgeResult<T> {
+/// The bridge, for a call that waits for a read: it does not hold the slot
+/// meanwhile.
+fn cloned_bridge() -> MobileBridgeResult<Arc<MobileBridge>> {
+    with_bridge(|bridge| Ok(Arc::clone(bridge)))
+}
+
+fn with_bridge<T>(
+    f: impl FnOnce(&Arc<MobileBridge>) -> MobileBridgeResult<T>,
+) -> MobileBridgeResult<T> {
     let slot = lock_bridge_slot();
     let bridge = slot
         .as_ref()

@@ -46,9 +46,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tape_app::{
-    AppCommand, AppResult, ArtworkThumbnailSpec, CatalogViewModel, DownloadScope,
+    AppCommand, AppResult, ArtworkThumbnailSpec, CatalogViewModel, DownloadScope, FileStatus,
     LibraryStorageFuture, LibraryStorageService, SetupCommand, StateView, TapeApp, TapeAppConfig,
-    TapeAppServices, TapeMode, TrackAvailability,
+    TapeAppServices, TapeMode,
 };
 use tape_core::BlobId;
 use tokio::sync::watch;
@@ -165,7 +165,7 @@ fn join(dir: &Path, code: &str) -> Result<(), String> {
         "the downloads",
         |info| {
             let downloads = &info.downloads;
-            downloads.done + downloads.failed > 0 && downloads.waiting + downloads.running == 0
+            downloads.done + downloads.failures.len() > 0 && downloads.remaining == 0
         },
     )?;
     let downloads = info.downloads;
@@ -173,11 +173,11 @@ fn join(dir: &Path, code: &str) -> Result<(), String> {
     println!(
         "[probe] downloaded {} files, {} failed, {:.1} MB in {seconds:.1}s ({:.1} MB/s)",
         downloads.done,
-        downloads.failed,
-        downloads.bytes_done as f64 / 1e6,
-        downloads.bytes_done as f64 / 1e6 / seconds.max(0.001)
+        downloads.failures.len(),
+        downloads.done_bytes as f64 / 1e6,
+        downloads.done_bytes as f64 / 1e6 / seconds.max(0.001)
     );
-    if downloads.failed > 0 {
+    if !downloads.failures.is_empty() {
         return Err(format!("downloads failed: {:?}", downloads.failures));
     }
 
@@ -192,11 +192,11 @@ fn join(dir: &Path, code: &str) -> Result<(), String> {
         |catalog| {
             rows(catalog)
                 .iter()
-                .all(|availability| matches!(availability, TrackAvailability::Local(_)))
+                .all(|file| matches!(file, FileStatus::Local(_)))
         },
     )?;
-    for availability in rows(&catalog) {
-        let TrackAvailability::Local(path) = availability else {
+    for file in rows(&catalog) {
+        let FileStatus::Local(path) = file else {
             unreachable!()
         };
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -334,13 +334,9 @@ fn serve(app: &TapeApp, duration: Duration) {
     }
 }
 
-fn rows(catalog: &CatalogViewModel) -> Vec<TrackAvailability> {
+fn rows(catalog: &CatalogViewModel) -> Vec<FileStatus> {
     match catalog {
-        CatalogViewModel::Tracks(view) => view
-            .rows
-            .iter()
-            .map(|row| row.availability.clone())
-            .collect(),
+        CatalogViewModel::Tracks(view) => view.rows.iter().map(|row| row.file.clone()).collect(),
         _ => Vec::new(),
     }
 }

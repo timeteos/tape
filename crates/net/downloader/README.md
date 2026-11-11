@@ -6,6 +6,12 @@ The platform's downloader, behind one trait. See [ADR 0005](../../../docs/decisi
 or `Failed` goes to its event channel. It does not pick peers, retry, or check
 hashes: `tape-transfer` does. Only files settled as present may be played.
 
+A `Failed` event carries a `Failure`: `Cancelled`, `Peer` (network, TLS, HTTP,
+a wrong size), `Local` (the file cannot be created or written) or `NoSpace` (a
+full disk); `tape-transfer` asks another device only after `Peer`. `progress()`
+is a lossy watch of the running jobs' bytes, updated every 250 ms per job at
+most, on every platform.
+
 `platform()` selects `mobile::NativeDownloader` on Android and iOS and the Rust HTTPS
 client on desktop (also Android's fallback if its host cannot attach). iOS
 reports failed jobs if its background host cannot attach, without a foreground
@@ -13,18 +19,23 @@ fallback. The desktop
 client runs three files at a time and dies with the process.
 
 The Android Expo package and Kotlin code live alongside the Rust crate.
-The opt-in `uniffi` feature exposes `DownloaderHost`, `DownloadJob` and
-`DownloadOutcome` in `src/mobile.rs`. Kotlin installs the foreign host with
-`installDownloaderHost` and reports acknowledged outcomes through
-`downloaderEvent`. Generated bindings live only in Gradle's build directory.
+The opt-in `uniffi` feature exposes `DownloaderHost`, `DownloadJob`,
+`DownloadOutcome` (with its `DownloadFailureKind`) in `src/mobile.rs`. Kotlin
+installs the foreign host with `installDownloaderHost`, reports acknowledged
+outcomes through `downloaderEvent` and running bytes through
+`downloaderProgress`. Generated bindings live only in Gradle's build directory.
 `TapeDownloaderHost.install(context)` runs before the bridge opens the Rust app.
 WorkManager keeps one connected-network job per blob (`KEEP`), including across
 process restarts. Each foreground worker uses HTTPS/HTTP 1.1, accepts self-signed
 certificates for its own client only, refuses redirects, streams directly to the
 destination and deletes failed files. It never writes beyond the expected size.
 A `dataSync` foreground service and progress notification cover long batches;
-bytes go to WorkManager, and Rust `progress()` returns `None`. The manifest carries
-foreground service, data sync and notification permissions.
+workers publish their bytes to WorkManager every 250 ms at most, and while Rust
+is attached a WorkManager observer passes them to `downloaderProgress`. Errors
+of the destination's stream are the device's (`DeviceOutput`): `nospace` when
+the errno (ENOSPC, EDQUOT) or message says so, else `local`; a cancelled work
+is `cancelled`; everything else is `peer` (`DownloadFailure.kt`). The manifest
+carries foreground service, data sync and notification permissions.
 
 UniFFI submit, attach, `active()`, `cancel()` and detach wait on their calling
 background thread (never the main thread). Submit returns once WorkManager has
@@ -50,9 +61,12 @@ show on Android 13+; the foreground service still runs.
 Tests:
 
 - `tests/desktop.rs`: real ticket routes, download, oversized file, bad ticket,
-  unreachable peer and cancellation.
-- `src/mobile.rs` (feature `uniffi`): typed jobs/outcomes, paths, large sizes, invalid ids.
-- `android/src/test`: exact-size copy, bounds, cancellation and progress.
+  unreachable peer, a file that cannot be written, and cancellation, each with
+  its `Failure`.
+- `src/mobile.rs` (feature `uniffi`): typed jobs/outcomes and failure kinds,
+  host progress, paths, large sizes, invalid ids.
+- `android/src/test`: exact-size copy, bounds, cancellation, progress and
+  failure kinds.
 - `android/src/androidTest`: real WorkManager with a self-signed HTTPS server,
   size errors, cancellation before and during IO, duplicate submit, active jobs,
   retry of a cancelled blob, success/failure replay after host recreation,
@@ -85,7 +99,12 @@ deletes the destination, attempts persistence and delivers to Rust before return
 Removal errors other than not-found are logged; they do not block the cancelled
 outcome. Cancel never waits for URLSession callbacks or acknowledgement persistence.
 Late callbacks for cancelled or unknown attempts only discard temporary files and
-cannot write the destination. In-memory delivery occurs once when Rust accepts it,
+cannot write the destination. A failure keeps its kind in the journal entry
+(`DownloadKind`; absent in older entries, meaning the peer's): a file error
+(reading the downloaded file or moving it into the destination) is `nospace`
+for `NSFileWriteOutOfSpaceError` or POSIX ENOSPC/EDQUOT and `local` otherwise; a URLSession error is the device's for its
+file codes (`NSURLErrorCannotWriteToFile` and the like), the peer's otherwise.
+`didWriteData` passes bytes to `downloaderProgress` every 250 ms per job at most. In-memory delivery occurs once when Rust accepts it,
 even if saving fails; unavailable receivers and journal writes retry every second
 and on host/delegate calls. Replay across process death is at least once.
 

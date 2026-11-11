@@ -1,28 +1,53 @@
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::future::Future;
+use std::sync::Mutex;
 
 use tape_app::{
     AlbumSortAttribute, AppCommand, AppView, CatalogFilter, CatalogGroupSort, CatalogQuery,
-    CatalogViewModel, CommandView, DEFAULT_TRACK_SORT, LibraryInfoViewModel, PlayerViewModel,
-    SearchPaletteViewModel, SetupCommand, StateView, StatusViewModel, TagsViewModel, TapeApp,
-    TracklistViewModel,
+    CatalogViewModel, CollectionKind, CommandView, DEFAULT_TRACK_SORT, DownloadScope, SetupCommand,
+    StateView, TagsViewModel, TapeApp,
 };
 use tape_core::TagId;
-use tokio::sync::watch;
 
-use crate::{MobileBridgeResult, dto::AppStateDto};
+use crate::dto::{AppStateDto, DownloadPlanDto, RemovalPlanDto, StorageDto};
+use crate::observer::{ObserverHandle, SnapshotCallback};
+use crate::{MobileBridgeError, MobileBridgeResult};
 
-pub type SnapshotCallback = Arc<dyn Fn() + Send + Sync>;
-
-pub struct ObserverHandle {
-    stop: Arc<AtomicBool>,
+/// A scope from the UI: its kind (`track`, `file`, `album`, `artist`,
+/// `tag`, `library`) and the id of what it names (none for the library).
+pub fn parse_scope(kind: &str, id: String) -> MobileBridgeResult<DownloadScope> {
+    Ok(match kind {
+        "track" => DownloadScope::Track(id.into()),
+        "file" => DownloadScope::File(tape_core::BlobId(id)),
+        "album" => DownloadScope::Album(id.into()),
+        "artist" => DownloadScope::Artist(id.into()),
+        "tag" => DownloadScope::Tag(id.into()),
+        "library" => DownloadScope::Library,
+        other => return Err(MobileBridgeError::new(format!("unknown scope: {other}"))),
+    })
 }
 
-impl ObserverHandle {
-    pub fn stop(&self) {
-        self.stop.store(true, Ordering::Relaxed);
-    }
+/// How the storage screen groups what is on this device.
+pub fn parse_collection_kind(kind: &str) -> MobileBridgeResult<CollectionKind> {
+    Ok(match kind {
+        "album" => CollectionKind::Album,
+        "artist" => CollectionKind::Artist,
+        "tag" => CollectionKind::Tag,
+        other => {
+            return Err(MobileBridgeError::new(format!(
+                "unknown collection: {other}"
+            )));
+        }
+    })
+}
+
+/// Waits for one of the app's reads on the calling thread, which is never
+/// one of the app's runtime (a native module's background thread).
+fn wait<T>(read: impl Future<Output = T>) -> MobileBridgeResult<T> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .map_err(|error| MobileBridgeError::new(format!("cannot wait for a read: {error}")))?;
+    Ok(runtime.block_on(read))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,10 +149,6 @@ impl MobileBridge {
         }))
     }
 
-    pub fn refresh_library(&self) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::RefreshLibrary)
-    }
-
     /// Setup: create a new library on this device.
     pub fn create_library(&self, name: impl Into<String>) -> MobileBridgeResult<()> {
         self.dispatch_setup(SetupCommand::CreateLibrary { name: name.into() })
@@ -153,12 +174,6 @@ impl MobileBridge {
         })
     }
 
-    pub fn select_track(&self, _track_id: impl Into<String>) -> MobileBridgeResult<()> {
-        // The current app model has no persistent selected-track state. Keep
-        // this call as a no-op for the existing mobile long-press gesture.
-        Ok(())
-    }
-
     pub fn play_track(&self, track_id: impl Into<String>) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::PlayTrack(track_id.into().into()))
     }
@@ -176,14 +191,41 @@ impl MobileBridge {
         })
     }
 
-    pub fn download_track(&self, track_id: impl Into<String>) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Download(tape_app::DownloadScope::Track(
-            track_id.into().into(),
-        )))
+    /// Download what the scope lacks; refused when it does not fit (the UI
+    /// asks `plan_download` first, to say so).
+    pub fn download(&self, scope: DownloadScope) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Download(scope))
     }
 
-    pub fn download_library(&self) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Download(tape_app::DownloadScope::Library))
+    pub fn cancel_downloads(&self, scope: DownloadScope) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::CancelDownloads(scope))
+    }
+
+    pub fn cancel_all_downloads(&self) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::CancelAllDownloads)
+    }
+
+    /// The user saw the failures (the downloads' overview closed).
+    pub fn clear_download_failures(&self) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::ClearDownloadFailures)
+    }
+
+    /// Delete the scope's audio files from this device; the outcome is the
+    /// downloads' message, or the status' last error.
+    pub fn delete_files(&self, scope: DownloadScope) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::DeleteFiles(scope))
+    }
+
+    pub fn plan_download(&self, scope: DownloadScope) -> MobileBridgeResult<DownloadPlanDto> {
+        Ok(wait(self.shell.plan_download(scope))??.into())
+    }
+
+    pub fn plan_removal(&self, scope: DownloadScope) -> MobileBridgeResult<RemovalPlanDto> {
+        Ok(wait(self.shell.plan_removal(scope))??.into())
+    }
+
+    pub fn storage(&self, kind: CollectionKind) -> MobileBridgeResult<StorageDto> {
+        Ok(wait(self.shell.storage(kind))??.into())
     }
 
     pub fn next_track(&self) -> MobileBridgeResult<()> {
@@ -201,73 +243,11 @@ impl MobileBridge {
         self.dispatch_app(AppCommand::Seek(position_ms))
     }
 
-    /// Start watching all view model channels and call the provided callback whenever any changes.
-    /// The callback just notifies; the caller should fetch the snapshot separately.
+    /// Push the state to `callback` as it changes (see `crate::observer`):
+    /// the whole state first.
     pub fn start_observing(&self, callback: SnapshotCallback) {
         self.stop_observing();
-
-        let stop = Arc::new(AtomicBool::new(false));
-        let handle = ObserverHandle {
-            stop: Arc::clone(&stop),
-        };
-
-        let shell = self.shell.clone();
-        let mut current_mode = self.shell.mode();
-        let mut receivers = SnapshotReceivers::from_state(self.shell.view_state());
-
-        std::thread::Builder::new()
-            .name("snapshot-observer".into())
-            .spawn(move || {
-                let rt = match tokio::runtime::Builder::new_current_thread()
-                    .enable_time()
-                    .build()
-                {
-                    Ok(rt) => rt,
-                    Err(err) => {
-                        eprintln!("[tape-mobile] failed to create observer runtime: {err}");
-                        return;
-                    }
-                };
-
-                rt.block_on(async {
-                    loop {
-                        if stop.load(Ordering::Relaxed) {
-                            break;
-                        }
-
-                        let changed = tokio::select! {
-                            _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {
-                                let next_mode = shell.mode();
-                                if next_mode != current_mode {
-                                    current_mode = next_mode;
-                                    receivers = SnapshotReceivers::from_state(shell.view_state());
-                                    true
-                                } else {
-                                    false
-                                }
-                            },
-                            r = wait_changed(&mut receivers.catalog) => r,
-                            r = wait_changed(&mut receivers.player) => r,
-                            r = wait_changed(&mut receivers.tracklist) => r,
-                            r = wait_changed(&mut receivers.status) => r,
-                            r = wait_changed(&mut receivers.library_info) => r,
-                            r = wait_changed(&mut receivers.tags) => r,
-                            r = wait_changed(&mut receivers.search) => r,
-                        };
-
-                        if !changed {
-                            continue;
-                        }
-
-                        callback();
-                        tokio::time::sleep(std::time::Duration::from_millis(16)).await;
-                    }
-                });
-
-                eprintln!("[tape-mobile] observer thread exiting");
-            })
-            .expect("failed to spawn observer thread");
-
+        let handle = crate::observer::start(self.shell.clone(), callback);
         *self.observer.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
     }
 
@@ -302,55 +282,6 @@ impl MobileBridge {
                 "app commands are not available in the active mode",
             )),
         }
-    }
-}
-
-struct SnapshotReceivers {
-    catalog: Option<watch::Receiver<CatalogViewModel>>,
-    player: Option<watch::Receiver<Option<PlayerViewModel>>>,
-    tracklist: Option<watch::Receiver<TracklistViewModel>>,
-    status: Option<watch::Receiver<StatusViewModel>>,
-    library_info: Option<watch::Receiver<LibraryInfoViewModel>>,
-    tags: Option<watch::Receiver<TagsViewModel>>,
-    search: Option<watch::Receiver<SearchPaletteViewModel>>,
-}
-
-impl SnapshotReceivers {
-    fn from_state(state: StateView) -> Self {
-        let mut receivers = Self {
-            catalog: None,
-            player: None,
-            tracklist: None,
-            status: None,
-            library_info: None,
-            tags: None,
-            search: None,
-        };
-
-        match state {
-            StateView::Loading(_) | StateView::Error(_) => {}
-            StateView::Setup(setup) => {
-                receivers.status = Some(setup.views.status.updates);
-            }
-            StateView::App(app) => {
-                receivers.catalog = Some(app.views.catalog.updates);
-                receivers.player = Some(app.views.player.updates);
-                receivers.tracklist = Some(app.views.tracklist.updates);
-                receivers.status = Some(app.views.status.updates);
-                receivers.library_info = Some(app.views.library_info.updates);
-                receivers.tags = Some(app.views.tags.updates);
-                receivers.search = Some(app.views.search_palette.updates);
-            }
-        }
-
-        receivers
-    }
-}
-
-async fn wait_changed<T>(receiver: &mut Option<watch::Receiver<T>>) -> bool {
-    match receiver {
-        Some(receiver) => receiver.changed().await.is_ok(),
-        None => std::future::pending().await,
     }
 }
 
@@ -392,7 +323,7 @@ fn tag_filter(tags: &TagsViewModel) -> CatalogFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dto::AppStateDto;
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     #[test]
@@ -424,8 +355,10 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(bridge.download_track("1:1").is_err());
-        assert!(bridge.download_library().is_err());
+        assert!(bridge.download(DownloadScope::Track("1:1".into())).is_err());
+        assert!(bridge.download(DownloadScope::Library).is_err());
+        assert!(bridge.plan_download(DownloadScope::Library).is_err());
+        assert!(bridge.storage(CollectionKind::Album).is_err());
         assert!(bridge.play_track("1:1").is_err());
         assert!(bridge.next_track().is_err());
         assert!(bridge.previous_track().is_err());
@@ -575,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn a_search_answer_reaches_the_snapshot_and_wakes_the_observer() {
+    fn the_observer_pushes_the_state_then_only_what_changed() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = tape_app::TapeAppConfig::new("bridge-test", dir.path().join("app.db"));
         config.files_path = dir.path().join("files");
@@ -585,28 +518,59 @@ mod tests {
             matches!(snapshot, AppStateDto::Home(_))
         });
 
-        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = Arc::clone(&wakes);
-        bridge.start_observing(Arc::new(move || {
-            counter.fetch_add(1, Ordering::Relaxed);
+        let messages = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+        let pushed = Arc::clone(&messages);
+        bridge.start_observing(Arc::new(move |json: String| {
+            pushed
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str(&json).unwrap());
         }));
-        bridge.search("nothing here").unwrap();
-        let snapshot = wait_for_snapshot(
-            &bridge,
-            "the search answer",
-            |snapshot| matches!(snapshot, AppStateDto::Home(app) if app.search.query == "nothing here"),
-        );
-        let AppStateDto::Home(app) = snapshot else {
-            unreachable!()
+        let received = |what: &str, found: &dyn Fn(&serde_json::Value) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(message) = messages.lock().unwrap().iter().find(|m| found(m)) {
+                    return message.clone();
+                }
+                assert!(Instant::now() < deadline, "{what} was never pushed");
+                std::thread::sleep(Duration::from_millis(10));
+            }
         };
-        assert!(app.search.artists.is_empty());
-        assert!(app.search.albums.is_empty());
-        assert!(app.search.tracks.is_empty());
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while wakes.load(Ordering::Relaxed) == 0 {
-            assert!(Instant::now() < deadline, "the observer missed the answer");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        // The whole state first, the downloads included.
+        let full = received("the state", &|m| m["state"] == "home");
+        assert_eq!(full["app"]["downloads"]["active"], false);
+
+        bridge.search("nothing here").unwrap();
+        let patch = received("the answer", &|m| {
+            m["patch"]["search"]["query"] == "nothing here"
+        });
+        let fields: Vec<&String> = patch["patch"].as_object().unwrap().keys().collect();
+        assert_eq!(fields, ["search"]);
+        assert!(
+            patch["patch"]["search"]["tracks"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
         bridge.stop_observing();
+    }
+
+    #[test]
+    fn scopes_and_storage_kinds_come_from_the_ui_by_name() {
+        assert_eq!(
+            parse_scope("album", "a".into()).unwrap(),
+            DownloadScope::Album("a".into())
+        );
+        assert_eq!(
+            parse_scope("file", "b".into()).unwrap(),
+            DownloadScope::File(tape_core::BlobId("b".into()))
+        );
+        assert_eq!(
+            parse_scope("library", String::new()).unwrap(),
+            DownloadScope::Library
+        );
+        assert!(parse_scope("disk", String::new()).is_err());
+        assert_eq!(parse_collection_kind("tag").unwrap(), CollectionKind::Tag);
+        assert!(parse_collection_kind("track").is_err());
     }
 }

@@ -1,5 +1,5 @@
 //! Typed mobile transport. WorkManager or URLSession owns persisted jobs and outcomes.
-use crate::{Downloader, Event, EventSender, Job};
+use crate::{Downloader, Event, EventSender, Failure, Job, Progress};
 use std::{
     collections::HashMap,
     sync::{
@@ -8,6 +8,7 @@ use std::{
     },
 };
 use tape_core::ops::BlobId;
+use tokio::sync::watch;
 
 #[derive(Debug, uniffi::Error)]
 pub enum HostError {
@@ -46,23 +47,41 @@ impl From<&Job> for DownloadJob {
         }
     }
 }
+
+/// Whose side a failed job failed on ([`Failure`]); the host classifies its
+/// errors. Ignored when the job succeeded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum DownloadFailureKind {
+    /// Unreachable, timeout, HTTP status, wrong size, TLS: another device may
+    /// have the file.
+    Peer,
+    /// The file cannot be created or written on this device.
+    Local,
+    /// This device's disk is full.
+    NoSpace,
+    Cancelled,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct DownloadOutcome {
     pub id: String,
     pub success: bool,
     pub reason: String,
+    pub kind: DownloadFailureKind,
 }
 impl DownloadOutcome {
     fn event(self) -> Result<Event, String> {
         let id = BlobId::parse_text(&self.id).map_err(|e| e.to_string())?;
-        Ok(if self.success {
-            Event::Finished(id)
-        } else {
-            Event::Failed {
-                id,
-                reason: self.reason,
-            }
-        })
+        if self.success {
+            return Ok(Event::Finished(id));
+        }
+        let failure = match self.kind {
+            DownloadFailureKind::Peer => Failure::Peer(self.reason),
+            DownloadFailureKind::Local => Failure::Local(self.reason),
+            DownloadFailureKind::NoSpace => Failure::NoSpace,
+            DownloadFailureKind::Cancelled => Failure::Cancelled,
+        };
+        Ok(Event::Failed { id, failure })
     }
 }
 #[uniffi::export(with_foreign)]
@@ -74,11 +93,18 @@ pub trait DownloaderHost: Send + Sync {
     fn active(&self, token: i64) -> Result<Option<Vec<String>>, HostError>;
     fn detach(&self, token: i64) -> Result<(), HostError>;
 }
+
+/// Where an attached host's outcomes and bytes go.
+struct Receivers {
+    events: EventSender,
+    progress: watch::Sender<Progress>,
+}
+
 static HOST: OnceLock<Arc<dyn DownloaderHost>> = OnceLock::new();
-static EVENTS: OnceLock<Mutex<HashMap<i64, EventSender>>> = OnceLock::new();
+static RECEIVERS: OnceLock<Mutex<HashMap<i64, Receivers>>> = OnceLock::new();
 static NEXT: AtomicI64 = AtomicI64::new(1);
-fn senders() -> std::sync::MutexGuard<'static, HashMap<i64, EventSender>> {
-    EVENTS
+fn receivers() -> std::sync::MutexGuard<'static, HashMap<i64, Receivers>> {
+    RECEIVERS
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -92,19 +118,44 @@ pub fn downloader_event(token: i64, outcome: DownloadOutcome) -> bool {
     let Ok(event) = outcome.event() else {
         return false;
     };
-    senders()
-        .get(&token)
-        .is_some_and(|sender| sender.send(event).is_ok())
+    let receivers = receivers();
+    let Some(receiver) = receivers.get(&token) else {
+        return false;
+    };
+    let (Event::Finished(id) | Event::Failed { id, .. }) = &event;
+    receiver
+        .progress
+        .send_if_modified(|progress| progress.remove(id).is_some());
+    receiver.events.send(event).is_ok()
+}
+/// Bytes a running job has received so far. Hosts call it while attached, a
+/// few times a second per job at most.
+#[uniffi::export]
+pub fn downloader_progress(token: i64, id: String, bytes: u64) {
+    let Ok(id) = BlobId::parse_text(&id) else {
+        return;
+    };
+    if let Some(receiver) = receivers().get(&token) {
+        receiver.progress.send_modify(|progress| {
+            progress.insert(id, bytes);
+        });
+    }
 }
 fn attach(host: &dyn DownloaderHost, events: EventSender) -> Result<i64, String> {
     let token = NEXT.fetch_add(1, Ordering::Relaxed);
-    senders().insert(token, events);
+    receivers().insert(
+        token,
+        Receivers {
+            events,
+            progress: watch::Sender::new(Progress::new()),
+        },
+    );
     if let Err(error) = host.attach(token) {
         // The host may have installed its receiver before failing: detach
         // it, or it would keep settling WorkManager jobs (and deleting
         // their files) while the desktop fallback downloads.
         let _ = host.detach(token);
-        senders().remove(&token);
+        receivers().remove(&token);
         return Err(error.to_string());
     }
     Ok(token)
@@ -121,9 +172,9 @@ impl NativeDownloader {
             token: attach(host.as_ref(), events)?,
         })
     }
-    fn failed(&self, id: BlobId, reason: String) {
-        if let Some(sender) = senders().get(&self.token) {
-            let _ = sender.send(Event::Failed { id, reason });
+    fn failed(&self, id: BlobId, failure: Failure) {
+        if let Some(receiver) = receivers().get(&self.token) {
+            let _ = receiver.events.send(Event::Failed { id, failure });
         }
     }
 }
@@ -144,7 +195,7 @@ impl Downloader for NativeDownloader {
             }
             Err(error) => {
                 for job in jobs {
-                    self.failed(job.id, error.to_string());
+                    self.failed(job.id, Failure::Local(error.to_string()));
                 }
             }
         }
@@ -157,7 +208,7 @@ impl Downloader for NativeDownloader {
         {
             eprintln!("Mobile downloader cancellation failed: {error}");
             for id in ids {
-                self.failed(*id, "cancelled".into());
+                self.failed(*id, Failure::Cancelled);
             }
         }
     }
@@ -169,11 +220,14 @@ impl Downloader for NativeDownloader {
             .map(|id| BlobId::parse_text(id).ok())
             .collect()
     }
+    fn progress(&self) -> Option<watch::Receiver<Progress>> {
+        Some(receivers().get(&self.token)?.progress.subscribe())
+    }
 }
 impl Drop for NativeDownloader {
     fn drop(&mut self) {
         let _ = HOST.get().expect("installed host").detach(self.token);
-        senders().remove(&self.token);
+        receivers().remove(&self.token);
     }
 }
 
@@ -206,6 +260,20 @@ mod tests {
         }
     }
 
+    fn outcome(
+        id: BlobId,
+        success: bool,
+        reason: &str,
+        kind: DownloadFailureKind,
+    ) -> DownloadOutcome {
+        DownloadOutcome {
+            id: id.to_text(),
+            success,
+            reason: reason.into(),
+            kind,
+        }
+    }
+
     #[test]
     fn host_failures_settle_submissions_but_leave_active_unknown() {
         install_downloader_host(Arc::new(FailingHost));
@@ -222,7 +290,7 @@ mod tests {
             receiver.try_recv().unwrap(),
             Event::Failed {
                 id,
-                reason: "host threw".into()
+                failure: Failure::Local("host threw".into())
             }
         );
         assert_eq!(adapter.active(), None);
@@ -231,7 +299,7 @@ mod tests {
             receiver.try_recv().unwrap(),
             Event::Failed {
                 id,
-                reason: "cancelled".into()
+                failure: Failure::Cancelled
             }
         );
         drop(adapter);
@@ -278,19 +346,13 @@ mod tests {
     fn outcome_ids_include_algorithm_and_reject_invalid_ids() {
         let id = BlobId([7; 32]);
         assert_eq!(
-            DownloadOutcome {
-                id: id.to_text(),
-                success: true,
-                reason: String::new()
-            }
-            .event(),
+            outcome(id, true, "", DownloadFailureKind::Peer).event(),
             Ok(Event::Finished(id))
         );
         assert!(
             DownloadOutcome {
                 id: "bad".into(),
-                success: true,
-                reason: String::new()
+                ..outcome(id, true, "", DownloadFailureKind::Peer)
             }
             .event()
             .is_err()
@@ -298,46 +360,83 @@ mod tests {
     }
 
     #[test]
-    fn submit_failures_become_failed_events() {
+    fn failure_kinds_become_typed_failures() {
         let id = BlobId([1; 32]);
+        let failure = |kind| match outcome(id, false, "why", kind).event() {
+            Ok(Event::Failed { failure, .. }) => failure,
+            other => panic!("{other:?}"),
+        };
         assert_eq!(
-            DownloadOutcome {
-                id: id.to_text(),
-                success: false,
-                reason: "no space".into()
-            }
-            .event(),
-            Ok(Event::Failed {
-                id,
-                reason: "no space".into()
-            })
+            failure(DownloadFailureKind::Peer),
+            Failure::Peer("why".into())
         );
+        assert_eq!(
+            failure(DownloadFailureKind::Local),
+            Failure::Local("why".into())
+        );
+        assert_eq!(failure(DownloadFailureKind::NoSpace), Failure::NoSpace);
+        assert_eq!(failure(DownloadFailureKind::Cancelled), Failure::Cancelled);
+    }
+
+    #[test]
+    fn host_progress_feeds_the_watch_until_the_outcome() {
+        let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let adapter = NativeDownloader { token: -2 };
+        receivers().insert(
+            adapter.token,
+            Receivers {
+                events: sender,
+                progress: watch::Sender::new(Progress::new()),
+            },
+        );
+        let progress = adapter.progress().unwrap();
+        let id = BlobId([4; 32]);
+        downloader_progress(adapter.token, id.to_text(), 1_000);
+        assert_eq!(progress.borrow().get(&id), Some(&1_000));
+        // Unknown tokens and ids are ignored.
+        downloader_progress(-3, id.to_text(), 5);
+        downloader_progress(adapter.token, "bad".into(), 5);
+        assert_eq!(progress.borrow().len(), 1);
+        assert!(downloader_event(
+            adapter.token,
+            outcome(id, true, "", DownloadFailureKind::Peer)
+        ));
+        assert!(progress.borrow().is_empty());
+        receivers().remove(&adapter.token);
+        // This manually constructed adapter has no host to detach.
+        std::mem::forget(adapter);
     }
 
     #[test]
     fn wholesale_failures_cover_every_job_and_id() {
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let adapter = NativeDownloader { token: -1 };
-        senders().insert(adapter.token, sender);
+        receivers().insert(
+            adapter.token,
+            Receivers {
+                events: sender,
+                progress: watch::Sender::new(Progress::new()),
+            },
+        );
         for id in [BlobId([1; 32]), BlobId([2; 32])] {
-            adapter.failed(id, "host missing".into());
+            adapter.failed(id, Failure::Local("host missing".into()));
             assert_eq!(
                 receiver.try_recv().unwrap(),
                 Event::Failed {
                     id,
-                    reason: "host missing".into()
+                    failure: Failure::Local("host missing".into())
                 }
             );
         }
-        adapter.failed(BlobId([1; 32]), "cancelled".into());
+        adapter.failed(BlobId([1; 32]), Failure::Cancelled);
         assert_eq!(
             receiver.try_recv().unwrap(),
             Event::Failed {
                 id: BlobId([1; 32]),
-                reason: "cancelled".into()
+                failure: Failure::Cancelled
             }
         );
-        senders().remove(&adapter.token);
+        receivers().remove(&adapter.token);
         // This manually constructed adapter has no host to detach.
         std::mem::forget(adapter);
     }

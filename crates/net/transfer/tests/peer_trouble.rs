@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tape_core::ops::BlobId;
-use tape_downloader::{Downloader, Event, EventSender, Job};
+use tape_downloader::{Downloader, Event, EventSender, Failure, Job};
 use tape_network::PeerId;
 use tape_network::sim::{SimConfig, SimNetwork, SimNode};
 use tape_transfer::tickets::TicketDesk;
@@ -115,7 +115,7 @@ impl Downloader for FakeDownloader {
                     }
                     None => Event::Failed {
                         id: job.id,
-                        reason: "cut short".to_owned(),
+                        failure: Failure::Peer("cut short".to_owned()),
                     },
                 };
                 let _ = events.send(event);
@@ -180,6 +180,10 @@ impl Store for MemoryStore {
 
     fn in_progress(&self) -> TransferFuture<'_, Vec<InProgress>> {
         Box::pin(async { Vec::new() })
+    }
+
+    fn downloading(&self, _blob: BlobId) -> TransferFuture<'_, Option<InProgress>> {
+        Box::pin(async { None })
     }
 }
 
@@ -264,7 +268,7 @@ async fn idle(downloads: &Downloads) -> DownloadState {
     let mut state = downloads.state();
     tokio::time::timeout(Duration::from_secs(10), async {
         state
-            .wait_for(|state| state.batch > 0 && state.is_idle())
+            .wait_for(|state| state.is_idle())
             .await
             .unwrap()
             .clone()
@@ -296,7 +300,12 @@ async fn an_unreachable_member_is_reported_even_if_the_next_one_serves_the_file(
 
     phone.downloads.request(vec![wanted(&song)]).await;
     let state = idle(&phone.downloads).await;
-    assert_eq!((state.done, state.failed), (1, 0), "{:?}", state.failures);
+    assert_eq!(
+        (state.done, state.failures.len()),
+        (1, 0),
+        "{:?}",
+        state.failures
+    );
     assert_eq!(*phone.failed.lock().unwrap(), [PeerId::from("desktop")]);
 }
 
@@ -314,7 +323,12 @@ async fn a_transfer_that_fails_is_reported() {
 
     phone.downloads.request(vec![wanted(&song)]).await;
     let state = idle(&phone.downloads).await;
-    assert_eq!((state.done, state.failed), (1, 0), "{:?}", state.failures);
+    assert_eq!(
+        (state.done, state.failures.len()),
+        (1, 0),
+        "{:?}",
+        state.failures
+    );
     assert_eq!(*phone.failed.lock().unwrap(), [PeerId::from("laptop")]);
 }
 
@@ -327,6 +341,6 @@ async fn a_member_without_the_file_is_not_reported() {
 
     phone.downloads.request(vec![wanted(&song)]).await;
     let state = idle(&phone.downloads).await;
-    assert_eq!((state.done, state.failed), (0, 1));
+    assert_eq!((state.done, state.failures.len()), (0, 1));
     assert!(phone.failed.lock().unwrap().is_empty());
 }

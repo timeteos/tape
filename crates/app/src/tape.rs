@@ -17,7 +17,8 @@ pub use crate::player::PlayerFactory;
 use crate::runtime::{RuntimeNode, close_deadline, run_on_runtime, wait_for_shutdown};
 use crate::sync::{AppNetwork, refresh_members, start_library_sync};
 use crate::{
-    AppCommand, AppError, AppView, CommandSender, CommandView, Library, SetupCommand, SetupView,
+    AppCommand, AppError, AppResult, AppView, CollectionKind, CommandSender, CommandView,
+    DownloadPlan, DownloadScope, Library, RemovalPlan, SetupCommand, SetupView, StorageViewModel,
 };
 use tape_core::ops::DeviceId;
 
@@ -365,6 +366,50 @@ impl TapeApp {
         let _ = self.set_state(TapeState::Error(message.into()));
     }
 
+    /// What `Download(scope)` would fetch, for a button or a warning. Reads
+    /// only; an error outside a library. Runs on the app's runtime: any
+    /// executor may await it.
+    pub async fn plan_download(&self, scope: DownloadScope) -> AppResult<DownloadPlan> {
+        let state = self.app_state()?;
+        let plan = async move { crate::downloads::plan_download(&state, &scope).await };
+        self.inner
+            .runtime
+            .spawn(plan)
+            .await
+            .map_err(|error| AppError::new(error.to_string()))?
+    }
+
+    /// What `DeleteFiles(scope)` would delete, to confirm it first: the same,
+    /// with the files no other member has.
+    pub async fn plan_removal(&self, scope: DownloadScope) -> AppResult<RemovalPlan> {
+        let state = self.app_state()?;
+        let plan = async move { crate::downloads::plan_removal(&state, &scope).await };
+        self.inner
+            .runtime
+            .spawn(plan)
+            .await
+            .map_err(|error| AppError::new(error.to_string()))?
+    }
+
+    /// What the library has on this device, by album, artist or tag, and the
+    /// disk's space: to choose what to remove.
+    pub async fn storage(&self, kind: CollectionKind) -> AppResult<StorageViewModel> {
+        let state = self.app_state()?;
+        let storage = async move { crate::downloads::storage(&state, kind).await };
+        self.inner
+            .runtime
+            .spawn(storage)
+            .await
+            .map_err(|error| AppError::new(error.to_string()))?
+    }
+
+    fn app_state(&self) -> AppResult<AppState> {
+        match self.inner.state.current() {
+            TapeState::App(state) => Ok(state),
+            _ => Err(AppError::new("no library is open")),
+        }
+    }
+
     pub(crate) async fn enter_app_async(&self, library: Library) -> Result<(), AppError> {
         eprintln!(
             "[tape-app] entering app mode library_id={} name={} db={}",
@@ -376,7 +421,9 @@ impl TapeApp {
         let audio = Arc::new(crate::player::AppPlayer::new(
             self.inner.services.player.clone(),
         ));
-        let initial_catalog = catalog::catalog_view(&library, &CatalogState::default())
+        crate::downloads::open_downloading(&library, &self.inner.network.open_catalog).await;
+        let failures = crate::downloads::Failures::new();
+        let initial_catalog = catalog::catalog_view(&library, &CatalogState::default(), &failures)
             .await
             .map_err(|error| {
                 AppError::new(format!(

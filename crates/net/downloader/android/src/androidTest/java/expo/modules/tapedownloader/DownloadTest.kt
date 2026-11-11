@@ -50,6 +50,72 @@ class DownloadTest {
             Thread.sleep(20)
         }
     }
+    @Test fun batchProgressIncludesQueuedFilesAndOutlivesTheRustHost() {
+        val size = 64 * 1024L
+        val jobs = List(6) { job(size) }
+        repeat(jobs.size) {
+            server.enqueue(MockResponse().setBody("x".repeat(size.toInt()))
+                .throttleBody(4096, 100, TimeUnit.MILLISECONDS))
+        }
+        assertTrue(controller.submit(jobs).isEmpty())
+        val notifications = DownloadNotifications.get(context)
+        waitFor { notifications.snapshot().bytes > 0 }
+        val snapshot = notifications.snapshot()
+        assertEquals(6, snapshot.total)
+        assertEquals(6 * size, snapshot.expected)
+        val manager = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE)
+            as android.app.NotificationManager
+        waitFor {
+            manager.activeNotifications.any { it.id == DownloadNotifications.ID &&
+                it.notification.extras.getCharSequence("android.text").toString().contains("/ 6 files") }
+        }
+        assertEquals(1, manager.activeNotifications.count { it.id == DownloadNotifications.ID })
+        val stored = org.json.JSONArray(notifications.storedSnapshot())
+        assertEquals(6, stored.length())
+        controller.close()
+        controller = DownloadController(context)
+        controller.attach { outcomes.add(it); true }
+        val ended = List(6) { outcome() }
+        assertEquals(jobs.map { it.id }.toSet(), ended.map { it.id }.toSet())
+        assertTrue(ended.all { it.success })
+        waitFor { notifications.snapshot().running == 0 }
+        assertEquals(6, notifications.snapshot().completed)
+        assertEquals(6 * size, notifications.snapshot().bytes)
+        // Foreground cleanup must not leave a permanent aggregate notification.
+        waitFor { manager.activeNotifications.none { it.id == DownloadNotifications.ID } }
+    }
+    @Test fun batchFailuresDoNotResetTheTotalOrCountAsCompletedFiles() {
+        server.enqueue(MockResponse().setBody("music"))
+        server.enqueue(MockResponse().setBody("too long"))
+        val jobs = listOf(job(5), job(5))
+        controller.submit(jobs)
+        val ended = List(2) { outcome() }
+        assertEquals(1, ended.count { it.success })
+        val snapshot = DownloadNotifications.get(context).snapshot()
+        assertEquals(2, snapshot.total)
+        assertEquals(1, snapshot.completed)
+        assertEquals(1, snapshot.failed)
+        assertEquals(0, snapshot.running)
+    }
+    @Test fun everyOutcomeOfABatchIsDelivered() {
+        // Works ending while a delivered one is being pruned must not be
+        // pruned with it: their outcome would never reach Rust. A race: the
+        // bodies take a while, so that workers report progress (queued on
+        // WorkManager's serial executor, ahead of a prune) as others end.
+        val size = 16 * 1024L
+        repeat(3) {
+            val jobs = List(40) { job(size) }
+            repeat(jobs.size) { index ->
+                server.enqueue(MockResponse().setBody("x".repeat(size.toInt()))
+                    .throttleBody(1024L * (1 + index % 4), 20, TimeUnit.MILLISECONDS))
+            }
+            assertTrue(controller.submit(jobs).isEmpty())
+            val ended = List(jobs.size) { outcome() }
+            assertEquals(jobs.map { it.id }.toSet(), ended.map { it.id }.toSet())
+            assertTrue(ended.all { it.success })
+            waitFor { DownloadNotifications.get(context).snapshot().running == 0 }
+        }
+    }
     @Test fun selfSignedHttpsSuccessAndHttp11() {
         server.enqueue(MockResponse().setBody("music"))
         val job = job(5)
@@ -86,6 +152,50 @@ class DownloadTest {
         Thread.sleep(200)
         assertFalse(File(job.destination).exists())
         assertNull(outcomes.poll())
+    }
+    @Test fun cancellingEveryDownloadStopsThemAllAndStartsNoOther() {
+        val size = 64 * 1024L
+        val jobs = List(60) { job(size) }
+        repeat(jobs.size) {
+            server.enqueue(MockResponse().setBody("x".repeat(size.toInt()))
+                .throttleBody(1024, 100, TimeUnit.MILLISECONDS))
+        }
+        assertTrue(controller.submit(jobs).isEmpty())
+        waitFor { jobs.any { File(it.destination).length() > 0 } }
+        val started = System.nanoTime()
+        controller.cancel(jobs.map { it.id })
+        android.util.Log.i("TapeDownloadTest",
+            "cancel_all count=${jobs.size} elapsed_ms=${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)}")
+        val requests = server.requestCount
+        val ended = List(jobs.size) { outcomes.poll() ?: error("cancel returned before every Failed") }
+        assertEquals(jobs.map { it.id }.toSet(), ended.map { it.id }.toSet())
+        assertTrue(ended.none { it.success })
+        assertTrue(controller.active().isEmpty())
+        Thread.sleep(300)
+        assertEquals(requests, server.requestCount)
+        assertTrue(jobs.none { File(it.destination).exists() })
+    }
+    @Test fun cancellingSomeDownloadsLeavesTheOthers() {
+        // Those to cancel are slow, so that none ends before the cancel (a
+        // submit takes a while, and workers start meanwhile).
+        val slow = 64 * 1024L
+        val fast = 16 * 1024L
+        fun named(size: Long) = job(size).let { it.copy(url = server.url("/t/token/${it.id}").toString()) }
+        val jobs = List(12) { index -> named(if (index % 2 == 1) slow else fast) }
+        val (cancelled, kept) = jobs.partition { it.size == slow }
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val job = jobs.first { request.path!!.endsWith(it.id) }
+                return MockResponse().setBody("x".repeat(job.size.toInt()))
+                    .throttleBody(1024, if (job.size == slow) 100 else 5, TimeUnit.MILLISECONDS)
+            }
+        }
+        assertTrue(controller.submit(jobs).isEmpty())
+        controller.cancel(cancelled.map { it.id })
+        val ended = List(jobs.size) { outcome() }.associateBy { it.id }
+        assertTrue(cancelled.none { ended.getValue(it.id).success })
+        assertTrue(kept.all { ended.getValue(it.id).success })
+        assertTrue(cancelled.none { File(it.destination).exists() })
     }
     @Test fun duplicateSubmitKeepsOriginalAndActiveListsIt() {
         server.enqueue(MockResponse().setBody("x".repeat(4096)).throttleBody(1024, 100, TimeUnit.MILLISECONDS))
@@ -183,6 +293,8 @@ class DownloadTest {
             // The broken row is never acknowledged, so prune it directly or
             // it would poison every later test in this process.
             work.cancelWorkById(broken.id).result.get()
+            // Once the progress journal saw it end: a pruned work is never seen.
+            waitFor { DownloadNotifications.get(context).snapshot().running == 0 }
             work.pruneWork().result.get()
         }
     }

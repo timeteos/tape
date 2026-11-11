@@ -403,79 +403,36 @@ impl TapeRoot {
         section.into_any_element()
     }
 
-    /// Downloading the files of the whole library from the other devices.
-    /// (Albums and tags: `AppCommand::Download`, not in the UI yet.)
+    /// The library's files on this device: downloading, cancelling or
+    /// removing them all, and what came of the last request.
     fn render_downloads_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
-        let downloads = &self.library_info_view.downloads;
-        let busy = downloads.waiting + downloads.running > 0;
-        let total = downloads.done + downloads.failed + downloads.waiting + downloads.running;
-        let status = if busy {
-            format!(
-                "Downloading: {} of {} files, {} of {} MB",
-                downloads.done,
-                total,
-                downloads.bytes_done >> 20,
-                downloads.bytes_total >> 20
-            )
-        } else if total > 0 {
-            let mut status = format!("Downloaded {} files", downloads.done);
-            if downloads.failed > 0 {
-                status.push_str(&format!(", {} failed", downloads.failed));
-                if let Some(reason) = downloads.failures.last() {
-                    status.push_str(&format!(" ({reason})"));
-                }
-            }
-            status
-        } else {
-            downloads.message.clone().unwrap_or_default()
-        };
-        let (id, label, command): (&'static str, &'static str, fn() -> AppCommand) = if busy {
-            ("cancel-downloads", "Cancel", || AppCommand::CancelDownloads)
-        } else {
-            ("download-library", "Download all files", || {
-                AppCommand::Download(tape_app::DownloadScope::Library)
-            })
+        let muted = |text: String| {
+            div()
+                .w_full()
+                .truncate()
+                .text_size(px(12.))
+                .text_color(t.text_muted)
+                .child(text)
         };
         div()
             .px(px(10.))
             .pb_1()
             .flex()
             .flex_col()
+            .gap_1()
             .child(Self::modal_section_title("Files", None))
-            .child(
-                div()
-                    .w_full()
-                    .truncate()
-                    .text_size(px(12.))
-                    .text_color(t.text_muted)
-                    .child(self.library_info_view.files_path.display().to_string()),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .h(px(28.))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(t.text_muted)
-                            .child(status),
-                    )
-                    .child(Self::ghost_text_button(
-                        id,
-                        label,
-                        cx.listener(move |this, _, _, cx| {
-                            this.dispatch(command());
-                            cx.notify();
-                        }),
-                    )),
-            )
+            .child(muted(
+                self.library_info_view.files_path.display().to_string(),
+            ))
+            .children(self.render_collection_files(
+                "library-files",
+                tape_app::DownloadScope::Library,
+                "this library's files".to_owned(),
+                &self.tags_view.library_files,
+                cx,
+            ))
+            .children(self.library_info_view.downloads.message.clone().map(muted))
             .into_any_element()
     }
 

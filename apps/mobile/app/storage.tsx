@@ -1,0 +1,209 @@
+import { useCallback, useEffect, useState } from "react";
+import { useFocusEffect, useRouter } from "expo-router";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import Svg, { Path } from "react-native-svg";
+
+import { act, Icon } from "@/src/components/Downloads";
+import { tapeMobileClient, type StorageKind } from "@/src/tape/client";
+import { confirmRemoval, formatBytes, tracksText } from "@/src/tape/downloads";
+import type { StorageDto } from "@/src/tape/types";
+import { errorMessage, useApp } from "@/src/tape/useAppSnapshot";
+
+const KINDS: { kind: StorageKind; label: string }[] = [
+  { kind: "album", label: "Albums" },
+  { kind: "artist", label: "Artists" },
+  { kind: "tag", label: "Tags" },
+];
+
+/**
+ * What is on this phone, to free space: Tape's share of the disk, then the
+ * albums, artists or tags here, the largest first, each removable.
+ */
+export default function StorageScreen() {
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const app = useApp();
+  const [kind, setKind] = useState<StorageKind>("album");
+  const [storage, setStorage] = useState<StorageDto | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  // Read again when the files here change (a removal, a download).
+  const localBytes = app?.tags.libraryFiles.localBytes;
+  const [focused, setFocused] = useState(false);
+  useFocusEffect(useCallback(() => {
+    setFocused(true);
+    return () => setFocused(false);
+  }, []));
+  useEffect(() => {
+    if (!focused) return;
+    let current = true;
+    tapeMobileClient.storage(kind).then(
+      (next) => current && (setStorage(next), setError(null)),
+      (failure) => current && setError(errorMessage(failure)),
+    );
+    return () => {
+      current = false;
+    };
+  }, [focused, kind, localBytes]);
+
+  const tape = storage?.library.localBytes ?? 0;
+  const total = storage?.totalBytes ?? null;
+  const free = storage?.freeBytes ?? null;
+  const share = (bytes: number) => (total ? `${(100 * bytes) / total}%` : "0%") as `${number}%`;
+
+  return (
+    <View style={styles.screen}>
+      <View style={styles.topBar}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Back to Settings"
+          hitSlop={8}
+          onPress={() => router.back()}
+          style={({ pressed }) => [styles.back, pressed && styles.pressed]}
+        >
+          <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
+            <Path d="M15 5l-7 7 7 7" stroke="#F4F7F5" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+          </Svg>
+          <Text style={styles.backText}>Settings</Text>
+        </Pressable>
+      </View>
+      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: 40 + insets.bottom }]}>
+        <Text style={styles.title}>Storage</Text>
+        {storage == null ? (
+          error ? <Text style={styles.error}>{error}</Text> : <ActivityIndicator color="#F4F7F5" />
+        ) : (
+          <>
+            {total != null && free != null ? (
+              <>
+                <View style={styles.bar}>
+                  <View style={[styles.tape, { width: share(tape) }]} />
+                  <View style={[styles.other, { width: share(Math.max(0, total - free - tape)) }]} />
+                </View>
+                <View style={styles.legend}>
+                  <Legend color="#82AAFF" text={`Tape ${formatBytes(tape)}`} />
+                  <Legend color="#5B667A" text="Other" />
+                  <Legend color="#2B3546" text={`${formatBytes(free)} free`} />
+                </View>
+              </>
+            ) : (
+              <Text style={styles.muted}>{`Tape uses ${formatBytes(tape)} on this phone.`}</Text>
+            )}
+            <View style={styles.segments}>
+              {KINDS.map((option) => (
+                <Pressable
+                  key={option.kind}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: option.kind === kind }}
+                  onPress={() => setKind(option.kind)}
+                  style={[styles.segment, option.kind === kind && styles.segmentOn]}
+                >
+                  <Text style={[styles.segmentText, option.kind === kind && styles.text]}>{option.label}</Text>
+                </Pressable>
+              ))}
+            </View>
+            <Text style={styles.section}>Largest on this phone</Text>
+            {storage.collections.length === 0 ? (
+              <Text style={styles.muted}>
+                {kind === "tag" ? "No tagged track is on this phone." : "Nothing is on this phone."}
+              </Text>
+            ) : (
+              storage.collections.map((collection) => {
+                const { files } = collection;
+                const count =
+                  files.local === files.tracks
+                    ? tracksText(files.tracks)
+                    : `${files.local} of ${tracksText(files.tracks)}`;
+                return (
+                  <View key={collection.id} style={styles.row}>
+                    <View style={styles.rowText}>
+                      <Text numberOfLines={1} style={styles.text}>{collection.name || "Unknown"}</Text>
+                      <Text style={styles.small}>{`${count} · ${formatBytes(files.localBytes)}`}</Text>
+                    </View>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Remove ${collection.name} from this phone`}
+                      hitSlop={8}
+                      onPress={() =>
+                        act(() => confirmRemoval({ kind, id: collection.id }, collection.name))
+                      }
+                      style={({ pressed }) => [styles.minus, pressed && styles.pressed]}
+                    >
+                      <Icon name="minus" color="#EF8080" />
+                    </Pressable>
+                  </View>
+                );
+              })
+            )}
+            {app?.downloads.message ? <Text style={styles.small}>{app.downloads.message}</Text> : null}
+            {tape > 0 ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => act(() => confirmRemoval({ kind: "library", id: "" }, "all downloads"))}
+                style={({ pressed }) => [styles.removeAll, pressed && styles.pressed]}
+              >
+                <Icon name="trash" color="#EF8080" />
+                <Text style={styles.removeAllText}>Remove all downloads…</Text>
+                <Text style={styles.small}>{formatBytes(tape)}</Text>
+              </Pressable>
+            ) : null}
+          </>
+        )}
+      </ScrollView>
+    </View>
+  );
+}
+
+function Legend({ color, text }: { color: string; text: string }) {
+  return (
+    <View style={styles.legendItem}>
+      <View style={[styles.swatch, { backgroundColor: color }]} />
+      <Text style={styles.small}>{text}</Text>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: "#101214" },
+  topBar: { borderBottomColor: "#2C3440", borderBottomWidth: 1, paddingHorizontal: 10, paddingVertical: 8 },
+  back: { alignSelf: "flex-start", alignItems: "center", flexDirection: "row", gap: 4, padding: 6 },
+  backText: { color: "#F4F7F5", fontSize: 15, fontWeight: "600" },
+  content: { gap: 12, padding: 16 },
+  title: { color: "#F4F7F5", fontSize: 28, fontWeight: "700" },
+  bar: { backgroundColor: "#2B3546", borderRadius: 5, flexDirection: "row", height: 10, overflow: "hidden" },
+  tape: { backgroundColor: "#82AAFF" },
+  other: { backgroundColor: "#5B667A" },
+  legend: { flexDirection: "row", flexWrap: "wrap", gap: 14 },
+  legendItem: { alignItems: "center", flexDirection: "row", gap: 5 },
+  swatch: { borderRadius: 2, height: 9, width: 9 },
+  segments: { borderColor: "#33405A", borderRadius: 8, borderWidth: 1, flexDirection: "row", overflow: "hidden" },
+  segment: { alignItems: "center", flex: 1, paddingVertical: 8 },
+  segmentOn: { backgroundColor: "#2B3A57" },
+  segmentText: { color: "#8A95A8", fontSize: 14 },
+  section: { color: "#8A95A8", fontSize: 12, letterSpacing: 0.6, textTransform: "uppercase" },
+  row: { alignItems: "center", flexDirection: "row", gap: 12, minHeight: 48 },
+  rowText: { flex: 1, gap: 2, minWidth: 0 },
+  text: { color: "#F4F7F5", fontSize: 15 },
+  small: { color: "#8A95A8", fontSize: 12 },
+  muted: { color: "#A8B0BA", fontSize: 14 },
+  error: { color: "#FF9A9A", fontSize: 14 },
+  minus: {
+    alignItems: "center",
+    borderColor: "#6A3A40",
+    borderRadius: 14,
+    borderWidth: 1.3,
+    height: 28,
+    justifyContent: "center",
+    width: 28,
+  },
+  removeAll: {
+    alignItems: "center",
+    borderTopColor: "#262E3C",
+    borderTopWidth: 1,
+    flexDirection: "row",
+    gap: 10,
+    marginTop: 8,
+    paddingTop: 14,
+  },
+  removeAllText: { color: "#EF8080", flex: 1, fontSize: 15 },
+  pressed: { opacity: 0.6 },
+});

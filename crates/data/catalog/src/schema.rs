@@ -2,6 +2,11 @@
 //!
 //! - `operations` is the replicated truth; `library_info` and `schema_meta`
 //!   are written once, when the catalog is created.
+//! - `downloading` is the one table neither the log nor the projection
+//!   gives: the audio files this device is downloading, a cache of the
+//!   device storage's `downloading` rows (ADR 0005), so that a collection's
+//!   files are counted in one query. The app fills it when the library
+//!   opens and keeps it while it is open; a rebuild leaves it alone.
 //! - Every other table is the projection of the log, written by
 //!   [`crate::projection`] alone: `observed` (each author's latest
 //!   `Observed` clock, which untags need), `tracks`, `tags`,
@@ -49,6 +54,11 @@ CREATE TABLE operations (
     body BLOB NOT NULL,
     UNIQUE (device, sequence)
 );
+"#;
+
+// Made when a catalog opens if missing: it holds nothing to keep.
+const DOWNLOADING_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS downloading (blob_id TEXT PRIMARY KEY);
 "#;
 
 const PROJECTION_SQL: &str = r#"
@@ -235,6 +245,7 @@ const REQUIRED_TABLES: &[&str] = &[
 
 pub async fn initialize(connection: &Connection) -> Result<(), CatalogError> {
     connection.execute_batch(KEPT_SQL).await?;
+    create_downloading(connection).await?;
     create_projection(connection).await?;
     create_search_index(connection).await?;
     connection
@@ -252,6 +263,11 @@ async fn create_projection(connection: &Connection) -> Result<(), CatalogError> 
     connection.execute_batch(PROJECTION_SQL).await?;
     connection.execute_batch(ALBUMS_SQL).await?;
     connection.execute_batch(ARTISTS_SQL).await?;
+    Ok(())
+}
+
+pub(crate) async fn create_downloading(connection: &Connection) -> Result<(), CatalogError> {
+    connection.execute_batch(DOWNLOADING_SQL).await?;
     Ok(())
 }
 

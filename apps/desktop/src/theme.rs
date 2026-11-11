@@ -44,6 +44,10 @@ pub(crate) struct Theme {
     pub text_muted: Rgba,
     pub text_faint: Rgba,
     pub text_error: Rgba,
+    /// A problem that is not an error: a file gone missing.
+    pub warning: Rgba,
+    /// Tint behind a warning box.
+    pub warning_bg: Rgba,
 
     // -- Destructive actions (built around `text_error`) --
     /// Label of the idle button.
@@ -122,6 +126,8 @@ impl Theme {
             text_muted: rgb(0xb2a892),
             text_faint: rgb(0xb9b39f),
             text_error: rgb(0xe67b6f),
+            warning: rgb(0xe8b35c),
+            warning_bg: rgba(0xe8b35c1f),
 
             // Destructive actions
             danger_text: rgb(0xe67b6f),

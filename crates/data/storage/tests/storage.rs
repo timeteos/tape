@@ -258,3 +258,55 @@ async fn imported_sources_are_remembered_by_path() {
     assert_eq!(found[&a.path], changed);
     assert_eq!(found[&b.path], b);
 }
+
+#[tokio::test]
+async fn paths_inside_the_root_are_stored_relative_and_the_others_are_not() {
+    let database = turso::Builder::new_local(":memory:").build().await.unwrap();
+    let connection = std::sync::Arc::new(tokio::sync::Mutex::new(database.connect().unwrap()));
+    let root = Path::new("/data_%root");
+    // Rows from before paths were relative: one inside the root, two out.
+    connection
+        .lock()
+        .await
+        .execute_batch(
+            "CREATE TABLE storage (blob_id TEXT PRIMARY KEY, path TEXT NOT NULL, \
+             status TEXT NOT NULL, size INTEGER NOT NULL);
+             INSERT INTO storage VALUES ('in', '/data_%root/files/a', 'present', 1);
+             INSERT INTO storage VALUES ('near', '/data_%root-other/b', 'present', 1);
+             INSERT INTO storage VALUES ('out', '/music/c', 'present', 1);",
+        )
+        .await
+        .unwrap();
+    let storage = Storage::new(connection.clone(), root.to_owned())
+        .await
+        .unwrap();
+    let new = BlobId([1; 32]);
+    let new_path = root.join("files/new");
+    storage
+        .record(&[row(new, &new_path, Status::Downloading, 1)])
+        .await
+        .unwrap();
+    assert!(storage.finish_download(new, &new_path).await.unwrap());
+
+    let stored = |blob: String| {
+        let connection = connection.clone();
+        async move {
+            let connection = connection.lock().await;
+            let mut rows = connection
+                .query("SELECT path FROM storage WHERE blob_id = ?1", [blob])
+                .await
+                .unwrap();
+            rows.next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<String>(0)
+                .unwrap()
+        }
+    };
+    assert_eq!(stored("in".into()).await, "files/a");
+    assert_eq!(stored("near".into()).await, "/data_%root-other/b");
+    assert_eq!(stored("out".into()).await, "/music/c");
+    assert_eq!(stored(new.to_text()).await, "files/new");
+    assert_eq!(storage.get(new).await.unwrap().unwrap().path, new_path);
+}

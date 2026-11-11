@@ -7,6 +7,7 @@ use tape_core::{
     TrackFilter, TrackQuery, TrackSort, TrackSortOrder,
 };
 
+use crate::downloads::Failures;
 use crate::managers::Library;
 use crate::managers::library::LocalFiles;
 use crate::modes::app::AppState;
@@ -30,7 +31,8 @@ pub(crate) async fn set_query(state: &AppState, query: CatalogQuery) -> Result<(
     let known_totals = same_listing(&before, &after)
         .then(|| listing_totals_of(&state.current_catalog()))
         .flatten();
-    let view = catalog_view_with(&state.library, &after, known_totals).await?;
+    let failures = crate::downloads::failures(state);
+    let view = catalog_view_with(&state.library, &after, &failures, known_totals).await?;
     state.publish_catalog_for(&after, view);
     Ok(())
 }
@@ -56,7 +58,8 @@ fn listing_totals_of(view: &CatalogViewModel) -> Option<ListingTotals> {
 /// Recompute the catalog view from the stored catalog state and publish it.
 pub(crate) async fn reload(state: &AppState) -> Result<(), AppError> {
     let catalog_state = state.catalog_state();
-    let view = catalog_view(&state.library, &catalog_state).await?;
+    let failures = crate::downloads::failures(state);
+    let view = catalog_view(&state.library, &catalog_state, &failures).await?;
     state.publish_catalog_for(&catalog_state, view);
     Ok(())
 }
@@ -70,17 +73,20 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
     super::tags::refresh_tags_and_catalog(state).await
 }
 
+/// `failures`: the files whose download failed in this session, by blob.
 pub(crate) async fn catalog_view(
     library: &Library,
     catalog_state: &CatalogState,
+    failures: &Failures,
 ) -> AppResult<CatalogViewModel> {
-    catalog_view_with(library, catalog_state, None).await
+    catalog_view_with(library, catalog_state, failures, None).await
 }
 
 /// `known_totals`: the listing's totals, when they are known to be current.
 async fn catalog_view_with(
     library: &Library,
     catalog_state: &CatalogState,
+    failures: &Failures,
     known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
     let query = catalog_state.query();
@@ -91,14 +97,17 @@ async fn catalog_view_with(
     );
 
     let view = match &query.filter {
-        CatalogFilter::Album(id) => album_view(library, id.clone(), query.requested_range).await?,
+        CatalogFilter::Album(id) => {
+            album_view(library, failures, id.clone(), query.requested_range).await?
+        }
         CatalogFilter::Artist(id) => {
-            artist_view(library, id.clone(), query.requested_range).await?
+            artist_view(library, failures, id.clone(), query.requested_range).await?
         }
         CatalogFilter::Tags(_) => match query.group_and_sort_by {
             CatalogGroupSort::Track(sort) => {
                 track_list_view(
                     library,
+                    failures,
                     &query.filter,
                     local_only,
                     sort,
@@ -133,6 +142,7 @@ async fn catalog_view_with(
 
 async fn track_list_view(
     library: &Library,
+    failures: &Failures,
     filter: &CatalogFilter,
     local_only: bool,
     sort: TrackSortSpec,
@@ -164,7 +174,7 @@ async fn track_list_view(
     let reported = reported_on(library, &rows).await;
     let rows = rows
         .into_iter()
-        .map(|track| track_row_view(library, &local, &reported, track, TRACK_ARTWORK_EDGE_PX))
+        .map(|track| track_row_view(library, &local, failures, &reported, track))
         .collect();
 
     Ok(CatalogViewModel::Tracks(TracksViewModel {
@@ -216,11 +226,19 @@ async fn album_list_view(
     let local = library
         .local_files(groups.iter().filter_map(|album| album.cover_art.as_ref()))
         .await?;
+    let ids: Vec<AlbumId> = groups.iter().filter_map(|a| a.album_id.clone()).collect();
+    let files = library
+        .catalog
+        .album_files(&ids)
+        .await
+        .map_err(catalog_error)?;
     let rows: Vec<AlbumRowViewModel> = groups
         .into_iter()
         .filter_map(|album| {
+            let id = album.album_id?;
             Some(AlbumRowViewModel {
-                id: album.album_id?,
+                files: files.get(&id).copied().unwrap_or_default(),
+                id,
                 title: album.title,
                 artist: album.artist_name.unwrap_or_default(),
                 artwork_path: library.artwork_path_for_view(
@@ -276,9 +294,16 @@ async fn artist_list_view(
         })
         .await
         .map_err(catalog_error)?;
+    let ids: Vec<ArtistId> = artists.iter().map(|artist| artist.id.clone()).collect();
+    let files = library
+        .catalog
+        .artist_files(&ids)
+        .await
+        .map_err(catalog_error)?;
     let rows: Vec<ArtistRowViewModel> = artists
         .into_iter()
         .map(|artist| ArtistRowViewModel {
+            files: files.get(&artist.id).copied().unwrap_or_default(),
             id: artist.id,
             name: artist.name,
         })
@@ -294,6 +319,7 @@ async fn artist_list_view(
 
 async fn album_view(
     library: &Library,
+    failures: &Failures,
     album_id: AlbumId,
     requested_range: Range<usize>,
 ) -> AppResult<CatalogViewModel> {
@@ -339,10 +365,16 @@ async fn album_view(
     });
     let tracks = track_rows
         .into_iter()
-        .map(|track| track_row_view(library, &local, &reported, track, TRACK_ARTWORK_EDGE_PX))
+        .map(|track| track_row_view(library, &local, failures, &reported, track))
         .collect();
+    let files = library
+        .catalog
+        .album_files(std::slice::from_ref(&album_id))
+        .await
+        .map_err(catalog_error)?;
 
     Ok(CatalogViewModel::Album(AlbumViewModel {
+        files: files.get(&album_id).copied().unwrap_or_default(),
         id: album_id,
         name,
         artist_name,
@@ -353,6 +385,7 @@ async fn album_view(
 
 async fn artist_view(
     library: &Library,
+    failures: &Failures,
     artist_id: ArtistId,
     requested_range: Range<usize>,
 ) -> AppResult<CatalogViewModel> {
@@ -385,6 +418,17 @@ async fn artist_view(
         .map_err(catalog_error)?;
     let local = local_files(library, &tracks).await?;
     let reported = reported_on(library, &tracks).await;
+    let album_ids: Vec<AlbumId> = tracks.iter().filter_map(|t| t.album_id.clone()).collect();
+    let album_files = library
+        .catalog
+        .album_files(&album_ids)
+        .await
+        .map_err(catalog_error)?;
+    let files = library
+        .catalog
+        .artist_files(std::slice::from_ref(&artist_id))
+        .await
+        .map_err(catalog_error)?;
     let mut albums = Vec::<AlbumViewModel>::new();
 
     for track in tracks {
@@ -408,20 +452,18 @@ async fn artist_view(
                         local.path(track.artwork_blob_id.as_ref()),
                         ALBUM_ARTWORK_EDGE_PX,
                     ),
+                    files: album_files.get(&album_id).copied().unwrap_or_default(),
                     tracks: Vec::new(),
                 });
                 albums.len() - 1
             });
-        albums[album_index].tracks.push(track_row_view(
-            library,
-            &local,
-            &reported,
-            track,
-            TRACK_ARTWORK_EDGE_PX,
-        ));
+        albums[album_index]
+            .tracks
+            .push(track_row_view(library, &local, failures, &reported, track));
     }
 
     Ok(CatalogViewModel::Artist(ArtistViewModel {
+        files: files.get(&artist_id).copied().unwrap_or_default(),
         id: artist_id,
         name,
         albums,
@@ -492,7 +534,6 @@ fn album_sorts(sort: [AlbumSortAttribute; 2]) -> Vec<AlbumSort> {
         .collect()
 }
 
-/// What this device has of the rows' audio and covers.
 /// Which tracks a listing's totals cover.
 enum TotalsOf {
     Tracks,
@@ -501,7 +542,9 @@ enum TotalsOf {
 }
 
 /// The length of the tracks matching `filter`, and the size of those whose
-/// audio file is on this device (`TrackAvailability::Local`).
+/// audio file this device reported having. From the library alone: reading
+/// the device storage for every track would be too slow to do each time
+/// files arrive.
 async fn listing_totals(
     library: &Library,
     filter: &TrackFilter,
@@ -512,9 +555,6 @@ async fn listing_totals(
         TotalsOf::AlbumTracks => library.catalog.album_track_files(filter).await,
     }
     .map_err(catalog_error)?;
-    let local = library
-        .local_files(files.iter().filter_map(|file| file.blob_id.as_ref()))
-        .await?;
     Ok(ListingTotals {
         duration_seconds: files
             .iter()
@@ -523,12 +563,13 @@ async fn listing_totals(
             .sum(),
         downloaded_bytes: files
             .iter()
-            .filter(|file| local.path(file.blob_id.as_ref()).is_some())
+            .filter(|file| file.local)
             .map(|file| file.size_bytes)
             .sum(),
     })
 }
 
+/// What this device has of the rows' audio and covers.
 async fn local_files(library: &Library, rows: &[CatalogTrackRow]) -> AppResult<LocalFiles> {
     library
         .local_files(
@@ -574,9 +615,9 @@ async fn reported_on(
 fn track_row_view(
     library: &Library,
     local: &LocalFiles,
+    failures: &Failures,
     reported: &HashMap<BlobId, Vec<FileHolder>>,
     track: CatalogTrackRow,
-    artwork_edge_px: u32,
 ) -> TrackRowViewModel {
     let reported_on = track
         .blob_id
@@ -584,11 +625,11 @@ fn track_row_view(
         .and_then(|blob| reported.get(blob))
         .cloned()
         .unwrap_or_default();
-    let availability = local.availability(track.blob_id.as_ref());
+    let file = local.file_status(track.blob_id.as_ref(), failures);
     let artwork_path = library.artwork_path_for_view(
         track.artwork_blob_id.as_ref(),
         local.path(track.artwork_blob_id.as_ref()),
-        artwork_edge_px,
+        TRACK_ARTWORK_EDGE_PX,
     );
     TrackRowViewModel {
         id: track.track_id,
@@ -600,7 +641,8 @@ fn track_row_view(
             .duration_seconds
             .map(u64::from)
             .map(|seconds| seconds * 1_000),
-        availability,
+        blob: track.blob_id,
+        file,
         reported_on,
     }
 }

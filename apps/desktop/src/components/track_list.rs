@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{Context, ObjectFit, div, img, px, relative};
 use tape_app::{CatalogViewModel, TrackRowViewModel, TracksViewModel};
-use tape_core::TagId;
+use tape_core::{TagId, TrackId};
 
 use crate::components::scrollbar::render_scrollbar;
 use crate::components::uniform_list::uniform_list;
@@ -29,7 +29,7 @@ impl TapeRoot {
         let tag_menu_track_id = track.id.clone();
         let tag_menu_track_title = track.title.clone();
         // Only a track whose file is on this device can be played.
-        let playable = matches!(track.availability, tape_app::TrackAvailability::Local(_));
+        let playable = matches!(track.file, tape_app::FileStatus::Local(_));
         let tag_button_active = self
             .track_tag_menu
             .as_ref()
@@ -38,6 +38,7 @@ impl TapeRoot {
             .duration_ms
             .map(format_millis)
             .unwrap_or_else(|| "--:--".to_owned());
+        let selected = self.selected_tracks.contains(&track.id);
 
         div()
             .id(("track-row", index))
@@ -46,6 +47,8 @@ impl TapeRoot {
             .relative()
             .px_3()
             .py_1()
+            .when(selected, |row| row.bg(t.ghost_selected))
+            .when(!playable, |row| row.text_color(t.text_muted))
             .hover(|style| style.bg(theme().track_bg_hover))
             .border_b_1()
             .border_color(t.border)
@@ -104,9 +107,23 @@ impl TapeRoot {
                 gpui::MouseButton::Right,
                 Self::track_context_menu_opener(track, cx),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if playable {
-                    this.activate_track_from_view(track_id.clone());
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                let modifiers = event.modifiers();
+                if modifiers.secondary() || modifiers.shift {
+                    let rows = this.track_data().map_or(&[][..], |data| &data.rows);
+                    (this.selected_tracks, this.selection_anchor) = select(
+                        rows,
+                        &this.selected_tracks,
+                        this.selection_anchor,
+                        index,
+                        modifiers.shift,
+                    );
+                } else {
+                    this.selected_tracks.clear();
+                    this.selection_anchor = None;
+                    if playable {
+                        this.activate_track_from_view(track_id.clone());
+                    }
                 }
                 cx.notify();
             }))
@@ -330,6 +347,38 @@ impl TapeRoot {
     }
 }
 
+/// The selection after a Ctrl/Cmd-click on row `index` (toggles it, and
+/// anchors there) or a Shift-click (`extend`: the rows from the anchor to
+/// it). Returns the selection and its anchor.
+fn select(
+    rows: &[TrackRowViewModel],
+    selected: &[TrackId],
+    anchor: Option<usize>,
+    index: usize,
+    extend: bool,
+) -> (Vec<TrackId>, Option<usize>) {
+    let Some(row) = rows.get(index) else {
+        return (selected.to_vec(), anchor);
+    };
+    match anchor.filter(|_| extend) {
+        Some(anchor) => {
+            let range = anchor.min(index)..=anchor.max(index);
+            let ids = rows.get(range).unwrap_or_default();
+            (ids.iter().map(|row| row.id.clone()).collect(), Some(anchor))
+        }
+        None => {
+            let mut selected = selected.to_vec();
+            match selected.iter().position(|id| *id == row.id) {
+                Some(at) => {
+                    selected.remove(at);
+                }
+                None => selected.push(row.id.clone()),
+            }
+            (selected, Some(index))
+        }
+    }
+}
+
 /// A square artwork thumbnail of `size` pixels, with a note as fallback.
 pub(crate) fn track_artwork(path: Option<std::path::PathBuf>, size: f32) -> gpui::AnyElement {
     let t = theme();
@@ -364,5 +413,43 @@ pub(crate) fn track_artwork(path: Option<std::path::PathBuf>, size: f32) -> gpui
             )
             .into_any_element(),
         None => fallback(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(count: usize) -> Vec<TrackRowViewModel> {
+        (0..count)
+            .map(|index| TrackRowViewModel {
+                id: TrackId(index.to_string()),
+                title: String::new(),
+                artist: String::new(),
+                album: None,
+                artwork_path: None,
+                duration_ms: None,
+                blob: None,
+                file: tape_app::FileStatus::Remote,
+                reported_on: Vec::new(),
+            })
+            .collect()
+    }
+
+    fn ids(ids: &[&str]) -> Vec<TrackId> {
+        ids.iter().map(|id| TrackId((*id).to_owned())).collect()
+    }
+
+    #[test]
+    fn a_secondary_click_toggles_a_row_and_a_shift_click_selects_a_range() {
+        let rows = rows(5);
+        let (selected, anchor) = select(&rows, &[], None, 1, false);
+        assert_eq!((selected.clone(), anchor), (ids(&["1"]), Some(1)));
+        let (selected, anchor) = select(&rows, &selected, anchor, 3, true);
+        assert_eq!((selected.clone(), anchor), (ids(&["1", "2", "3"]), Some(1)));
+        let (selected, anchor) = select(&rows, &selected, anchor, 2, false);
+        assert_eq!((selected, anchor), (ids(&["1", "3"]), Some(2)));
+        // Shift without an anchor toggles.
+        assert_eq!(select(&rows, &[], None, 4, true), (ids(&["4"]), Some(4)));
     }
 }

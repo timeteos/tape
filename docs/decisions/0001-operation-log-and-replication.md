@@ -623,10 +623,10 @@ Written only when the app deletes the file itself, before deleting it: a crash i
 between leaves the file `present` and unreported, and the next opening reports it
 again. Never when a file is found `missing`, since looking at a file must not write
 to the log, and never by `DeleteTrack`: another track or another library can use
-the blob. The one writer is the user's command to delete a track's file from the
-device (`DeleteTrackFile`; [0005](0005-downloads.md), Consequences), which writes it
-after its checks and before deleting. If the deletion then fails, the file is
-reported again.
+the blob. The writer is the user's command to delete the files of some tracks
+from the device (`DeleteFiles`: a track's, an album's, …, the library's;
+[0005](0005-downloads.md), Consequences), which writes it after its checks and
+before deleting. If a deletion then fails, the file is reported again.
 
 - Deletes the row `(blob, author)` from `remote_storage`.
 - If the author is this copy's own device, sets `availability` to `remote` on every
@@ -1168,7 +1168,8 @@ are refused all the same, since trust is checked on each one.
 - `crates/app/src/sync.rs` and `replication.rs`: the adapter `CatalogLog`
   (section 6), who to sync with and when (section 5).
 - `crates/app/src/file_reports.rs`: the one place that writes `AcquiredFile`.
-  `ReleasedFile` is written by `file_cleanup::delete_track_file` (section 4).
+  `ReleasedFile` is written by `file_cleanup::delete_track_file` and
+  `delete_all_track_files` (section 4).
 
 Known differences between this record and the code:
 

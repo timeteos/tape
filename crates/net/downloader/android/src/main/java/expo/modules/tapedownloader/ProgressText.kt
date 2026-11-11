@@ -4,7 +4,7 @@ import java.util.Locale
 
 /** Percent done, for the notification's progress bar (0 when the size is unknown or 0). */
 internal fun percentDone(bytes: Long, size: Long): Int =
-    if (size > 0) (bytes.coerceIn(0, size) * 100 / size).toInt() else 0
+    if (size > 0) (bytes.coerceIn(0, size).toDouble() / size * 100).toInt() else 0
 
 /** The notification's text, such as "12.3 MB / 80.1 MB · 15%". */
 internal fun progressText(bytes: Long, size: Long, locale: Locale = Locale.getDefault()): String =
@@ -21,4 +21,11 @@ internal fun readableSize(bytes: Long, locale: Locale): String {
         unit++
     }
     return String.format(locale, "%.1f %s", value, units[unit])
+}
+
+/** Rounded estimates avoid second-by-second noise in the notification. */
+internal fun remainingTime(seconds: Long): String = when {
+    seconds < 60 -> "less than a minute"
+    seconds < 3_600 -> "${(seconds + 59) / 60} min"
+    else -> "${seconds / 3_600} h ${((seconds % 3_600) + 59) / 60} min"
 }

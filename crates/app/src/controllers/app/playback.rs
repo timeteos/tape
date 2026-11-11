@@ -5,14 +5,15 @@
 //! nor queued. Lists are filtered to the tracks that are here before they
 //! reach `Playback`, and a single track is checked.
 
+use std::collections::HashMap;
+
 use tape_core::{TrackId, ops};
 use tape_player::{Command, Playback, PlaybackState};
 
 use crate::modes::app::AppState;
 use crate::playback_source::LibraryTracks;
 use crate::{
-    AppError, CatalogViewModel, PlayerViewModel, TrackAvailability, TrackRowViewModel,
-    TracklistViewModel,
+    AppError, CatalogViewModel, FileStatus, PlayerViewModel, TrackRowViewModel, TracklistViewModel,
 };
 
 const PLAYER_ARTWORK_EDGE_PX: u32 = 256;
@@ -139,7 +140,7 @@ fn tracks_here_in_view(state: &AppState) -> Vec<ops::TrackId> {
         CatalogViewModel::Albums(_) | CatalogViewModel::Artists(_) => Vec::new(),
     };
     rows.into_iter()
-        .filter(|row| matches!(row.availability, TrackAvailability::Local(_)))
+        .filter(|row| matches!(row.file, FileStatus::Local(_)))
         .filter_map(|row| op_id(&row.id).ok())
         .collect()
 }
@@ -295,7 +296,8 @@ async fn track_rows_for_queue(
                     .library
                     .artwork_path_for_view(Some(blob_id), local.path(Some(blob_id)), 64)
             });
-            let availability = local.availability(Some(&track.blob_id));
+            // The tape holds tracks that were here: no failure to show.
+            let file = local.file_status(Some(&track.blob_id), &HashMap::new());
             TrackRowViewModel {
                 id: track.id,
                 title: track.title,
@@ -306,7 +308,8 @@ async fn track_rows_for_queue(
                     .duration_seconds
                     .map(u64::from)
                     .map(|seconds| seconds * 1_000),
-                availability,
+                blob: Some(track.blob_id),
+                file,
                 // The tape holds tracks that are here: nothing to report.
                 reported_on: Vec::new(),
             }

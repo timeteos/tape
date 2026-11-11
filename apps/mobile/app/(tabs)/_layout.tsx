@@ -43,6 +43,16 @@ function SearchIcon({ color, size }: { color: ColorValue; size: number }) {
   );
 }
 
+function SettingsIcon({ color, size }: { color: ColorValue; size: number }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path d="M4 7h16M4 17h16" stroke={color} strokeWidth={2} strokeLinecap="round" />
+      <Circle cx={9} cy={7} r={3} fill="#101214" stroke={color} strokeWidth={2} />
+      <Circle cx={15} cy={17} r={3} fill="#101214" stroke={color} strokeWidth={2} />
+    </Svg>
+  );
+}
+
 export const unstable_settings = { initialRouteName: "index" };
 
 export default function TabLayout() {
@@ -82,7 +92,13 @@ export default function TabLayout() {
           tabBarIcon: ({ color }) => <LibraryIcon color={color} size={22} />,
         }}
       />
-      <Tabs.Screen name="settings" options={{ href: null }} />
+      <Tabs.Screen
+        name="settings"
+        options={{
+          title: "Settings",
+          tabBarIcon: ({ color }) => <SettingsIcon color={color} size={22} />,
+        }}
+      />
       <Tabs.Screen
         name="search"
         options={{
