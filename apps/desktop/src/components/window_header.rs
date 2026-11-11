@@ -142,6 +142,8 @@ impl TapeRoot {
         // Only a device with an importer can import, into an open library
         // (ADR 0006).
         let can_import = self.app_mode == TapeMode::App && self.status_view.can_import;
+        let downloads = self.library_info_view.downloads.active;
+        let macos = cfg!(target_os = "macos");
 
         div()
             .id("header-actions")
@@ -149,7 +151,9 @@ impl TapeRoot {
             .flex()
             .items_center()
             .gap_1()
-            .when(self.library_info_view.downloads.active, |d| {
+            // On the outer side of the actions (right-aligned on macOS, left
+            // elsewhere), so that its coming and going moves no other button.
+            .when(downloads && macos, |d| {
                 d.child(self.render_downloads_button(cx))
             })
             .child(Self::ghost_icon_button(
@@ -197,6 +201,9 @@ impl TapeRoot {
                     .child(self.library_info_view.library_name.clone())
                     .child(Self::icon_image_colored(Icon::ChevronDown, 12., t.icon)),
             )
+            .when(downloads && !macos, |d| {
+                d.child(self.render_downloads_button(cx))
+            })
             .into_any_element()
     }
 }
