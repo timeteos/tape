@@ -37,6 +37,8 @@ internal class DownloadController(context: Context) {
         .build()
     private val runningQuery = WorkQuery.Builder.fromTags(listOf(DownloadWorker.TAG))
         .addStates(listOf(WorkInfo.State.RUNNING)).build()
+    private val unfinishedQuery = WorkQuery.Builder.fromTags(listOf(DownloadWorker.TAG))
+        .addStates(listOf(WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED)).build()
 
     init {
         scope.launch {
@@ -173,10 +175,14 @@ internal class DownloadController(context: Context) {
             acknowledged.add(info.id.toString())
             check(preferences.edit().putStringSet("acknowledged", acknowledged.toSet()).commit())
         }
-        // pruneWork is global. Do not discard another feature's retained outcomes.
+        // pruneWork deletes every finished work when it runs, not the ones
+        // checked here: a download ending meanwhile would go undelivered. So
+        // prune only once none of ours can end (submit and cancel run on this
+        // thread), and never another feature's retained outcomes.
+        val unfinished = work.getWorkInfos(unfinishedQuery).get()
         val terminal = work.getWorkInfos(WorkQuery.Builder.fromStates(listOf(
             WorkInfo.State.SUCCEEDED, WorkInfo.State.FAILED, WorkInfo.State.CANCELLED)).build()).get()
-        if (terminal.isNotEmpty() && terminal.all { it.id.toString() in acknowledged }) {
+        if (unfinished.isEmpty() && terminal.isNotEmpty() && terminal.all { it.id.toString() in acknowledged }) {
             work.pruneWork().result.get()
         }
         // Only terminal works are ever acknowledged.

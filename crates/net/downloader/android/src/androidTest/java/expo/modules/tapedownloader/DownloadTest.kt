@@ -97,6 +97,25 @@ class DownloadTest {
         assertEquals(1, snapshot.failed)
         assertEquals(0, snapshot.running)
     }
+    @Test fun everyOutcomeOfABatchIsDelivered() {
+        // Works ending while a delivered one is being pruned must not be
+        // pruned with it: their outcome would never reach Rust. A race: the
+        // bodies take a while, so that workers report progress (queued on
+        // WorkManager's serial executor, ahead of a prune) as others end.
+        val size = 16 * 1024L
+        repeat(3) {
+            val jobs = List(40) { job(size) }
+            repeat(jobs.size) { index ->
+                server.enqueue(MockResponse().setBody("x".repeat(size.toInt()))
+                    .throttleBody(1024L * (1 + index % 4), 20, TimeUnit.MILLISECONDS))
+            }
+            assertTrue(controller.submit(jobs).isEmpty())
+            val ended = List(jobs.size) { outcome() }
+            assertEquals(jobs.map { it.id }.toSet(), ended.map { it.id }.toSet())
+            assertTrue(ended.all { it.success })
+            waitFor { DownloadNotifications.get(context).snapshot().running == 0 }
+        }
+    }
     @Test fun selfSignedHttpsSuccessAndHttp11() {
         server.enqueue(MockResponse().setBody("music"))
         val job = job(5)
@@ -230,6 +249,8 @@ class DownloadTest {
             // The broken row is never acknowledged, so prune it directly or
             // it would poison every later test in this process.
             work.cancelWorkById(broken.id).result.get()
+            // Once the progress journal saw it end: a pruned work is never seen.
+            waitFor { DownloadNotifications.get(context).snapshot().running == 0 }
             work.pruneWork().result.get()
         }
     }
