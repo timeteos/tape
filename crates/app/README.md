@@ -159,8 +159,9 @@ The current public surface centers on:
 
 `src/downloads.rs`, see [ADR 0005](../../docs/decisions/0005-downloads.md):
 
-- `AppCommand::Download(DownloadScope)` (a track, an album, an artist, a
-  tag or the library) downloads the audio and cover files this device
+- `AppCommand::Download(DownloadScope)` (a track, a selection of tracks,
+  the track of a file shown in the downloads, an album, an artist, a tag or
+  the library) downloads the audio and cover files this device
   lacks (a track alone: its missing file too); `CancelDownloads(scope)` and
   `CancelAllDownloads` stop them; `DeleteFiles(scope)`
   (`src/file_cleanup.rs`) deletes the scope's audio files;

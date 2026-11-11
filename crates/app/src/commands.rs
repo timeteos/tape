@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
 
-use tape_core::{AlbumId, ArtistId, TagId, TrackId};
+use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackId};
 
 use crate::CatalogGroupSort;
 
@@ -150,6 +150,11 @@ pub enum AppCommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DownloadScope {
     Track(TrackId),
+    /// A selection of tracks.
+    Tracks(Vec<TrackId>),
+    /// The tracks whose audio file this is: a download shown running or
+    /// failed. A cover's file is no track's audio: nothing.
+    File(BlobId),
     Album(AlbumId),
     Artist(ArtistId),
     Tag(TagId),

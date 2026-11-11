@@ -3819,6 +3819,58 @@ fn deleting_an_albums_files_keeps_the_others_and_plans_say_so_first() {
 }
 
 #[test]
+fn a_selection_of_tracks_or_a_file_is_planned_and_deleted_across_albums() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let (a, b) = two_albums(&app, &view);
+    let library = open_library(&app);
+    let first_of = |album: &tape_core::AlbumId| {
+        let query = tape_core::TrackQuery {
+            filter: tape_core::TrackFilter::album(album.clone()),
+            ..tape_core::TrackQuery::new()
+        };
+        let rows = app
+            .inner
+            .runtime
+            .block_on(library.catalog.track_view_rows(query))
+            .unwrap();
+        rows[0].track_id.clone()
+    };
+    let scope = || crate::DownloadScope::Tracks(vec![first_of(&a), first_of(&b)]);
+    let plan = app
+        .inner
+        .runtime
+        .block_on(app.plan_removal(scope()))
+        .unwrap();
+    assert_eq!((plan.tracks, plan.bytes, plan.last_copies), (2, 20, 2));
+    // A file, as the downloads list shows it: its track.
+    let plan = app
+        .inner
+        .runtime
+        .block_on(app.plan_removal(crate::DownloadScope::File(blob_text(3))))
+        .unwrap();
+    assert_eq!((plan.tracks, plan.bytes), (1, 10));
+
+    view.commands
+        .dispatch(crate::AppCommand::DeleteFiles(scope()))
+        .unwrap();
+    let message = deletion_message(&view);
+    assert!(
+        message.starts_with("Deleted 2 downloaded files"),
+        "{message}"
+    );
+    // One of album A's two tracks stays, album B's only one goes.
+    assert!(has_row(&app, 1) != has_row(&app, 2) && !has_row(&app, 3));
+    let plan = app
+        .inner
+        .runtime
+        .block_on(app.plan_download(scope()))
+        .unwrap();
+    assert_eq!((plan.tracks, plan.bytes), (2, 20));
+}
+
+#[test]
 fn the_files_being_downloaded_are_read_again_when_the_library_opens() {
     let dir = tempfile::tempdir().unwrap();
     let app = open_with_storage(dir.path());

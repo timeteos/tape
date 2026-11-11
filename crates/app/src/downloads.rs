@@ -531,6 +531,8 @@ pub(crate) fn failures(state: &AppState) -> Failures {
 pub(crate) fn scope_filter(scope: &DownloadScope) -> TrackFilter {
     match scope {
         DownloadScope::Track(track) => TrackFilter::id(track.clone()),
+        DownloadScope::Tracks(tracks) => TrackFilter::Ids(tracks.clone()),
+        DownloadScope::File(blob) => TrackFilter::Files(vec![blob.clone()]),
         DownloadScope::Album(album) => TrackFilter::album(album.clone()),
         DownloadScope::Artist(artist) => TrackFilter::artist(artist.clone()),
         DownloadScope::Tag(tag) => TrackFilter::HasTag(tag.clone()),
