@@ -27,6 +27,24 @@ opt-level = 2
 [profile.dev.package.blake3]
 opt-level = 3
 
+# Cover thumbnails are decoded and encoded when a cover arrives; unoptimized,
+# the Android build spends about a second on each and settles covers one per
+# second.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.zune-core]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.image-webp]
+opt-level = 3
+[profile.dev.package.moxcms]
+opt-level = 3
+
 [workspace.package]
 edition = "2024"
 rust-version = "1.99.1"
