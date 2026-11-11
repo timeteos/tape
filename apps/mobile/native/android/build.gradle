@@ -96,8 +96,10 @@ tasks.register("buildRustBridge") {
         throw new GradleException("Android NDK linker not found: ${linker}")
       }
 
+      // Always optimized, as on iOS: what runs on a phone performs as it
+      // will for real, whatever the app's variant.
       def processBuilder = new ProcessBuilder(
-        "cargo", "build", "--locked", "-p", "tape-mobile", "--features", "uniffi", "--target", target.triple
+        "cargo", "build", "--locked", "--release", "-p", "tape-mobile", "--features", "uniffi", "--target", target.triple
       )
       processBuilder.directory(repoRoot)
       processBuilder.inheritIO()
@@ -121,7 +123,7 @@ tasks.register("buildRustBridge") {
       def outputDir = file("${generatedJniLibsDir}/${target.abi}")
       outputDir.mkdirs()
       java.nio.file.Files.copy(
-        file("${cargoTargetDir}/${target.triple}/debug/libtape_mobile.so").toPath(),
+        file("${cargoTargetDir}/${target.triple}/release/libtape_mobile.so").toPath(),
         file("${outputDir}/libtape_mobile.so").toPath(),
         java.nio.file.StandardCopyOption.REPLACE_EXISTING
       )
@@ -143,7 +145,7 @@ tasks.register("generateUniffiBindings") {
   outputs.dir(generatedBindingsDir)
   doLast {
     delete(generatedBindingsDir)
-    def library = file("${cargoTargetDir}/${androidTargets.first().triple}/debug/libtape_mobile.so")
+    def library = file("${cargoTargetDir}/${androidTargets.first().triple}/release/libtape_mobile.so")
     def command = ["cargo", "run", "--locked", "-p", "tape-uniffi-bindgen", "--",
       "generate", "--library", library.absolutePath, "--language", "kotlin",
       "--out-dir", generatedBindingsDir.absolutePath]

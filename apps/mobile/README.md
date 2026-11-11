@@ -130,7 +130,9 @@ Native filesystem APIs:
    mobile storage service and player factory, and stores the bridge in a process slot.
 
 Platform code lives with its feature, beside the Rust crate (ADR 0002, rule 9).
-The bridge Gradle task builds Rust into one shared library. Set
+The bridge Gradle task builds Rust into one shared library, always with
+`--release` (as on iOS), whatever the app's variant: a phone runs Rust as it
+will in production. Set
 `-PreactNativeArchitectures=arm64-v8a` to build only the connected phone's ABI.
 React Native 0.88 includes foojay 1.0.0, so no Bun patch is needed.
 Prebuild selects Gradle 9.4.1; there is no custom wrapper override.

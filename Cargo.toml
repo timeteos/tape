@@ -22,14 +22,12 @@ opt-level = 2
 [profile.dev.package.tantivy]
 opt-level = 2
 
-# Download verification hashes entire audio files. Portable BLAKE3 in an
-# unoptimized Android build is slower than the LAN and stalls settlement.
+# Mobile builds always use the release profile. In dev builds (`cargo run`,
+# tests), imports and downloads still hash whole audio files and make cover
+# thumbnails: unoptimized, BLAKE3 is slower than the LAN, and each cover's
+# thumbnails take hundreds of milliseconds instead of tens.
 [profile.dev.package.blake3]
 opt-level = 3
-
-# Cover thumbnails are decoded and encoded when a cover arrives; unoptimized,
-# the Android build spends about a second on each and settles covers one per
-# second.
 [profile.dev.package.image]
 opt-level = 3
 [profile.dev.package.zune-jpeg]
