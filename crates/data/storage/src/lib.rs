@@ -13,6 +13,12 @@
 //! Every file is in the app's own folders: downloads, the copies made at
 //! import, covers (ADR 0006).
 //!
+//! The data root is the folder of the device database. A path inside it is
+//! stored relative to it, so that the data folder can move (iOS moves it
+//! when the app is installed over itself); any other path is stored
+//! absolute. Callers only see absolute paths. Rows written absolute inside
+//! the root are made relative when the storage is opened.
+//!
 //! The device database also remembers the sources imported on this device
 //! ([`ImportedSource`]), so that importing a folder again skips the files
 //! already imported without opening them.
@@ -127,19 +133,39 @@ const CHUNK: usize = 500;
 #[derive(Clone)]
 pub struct Storage {
     connection: SharedConnection,
+    /// The data root: the folder of the device database.
+    root: PathBuf,
 }
 
 impl Storage {
-    /// On the device database's connection; makes the table if needed.
-    pub async fn new(connection: SharedConnection) -> StorageResult<Self> {
-        connection.lock().await.execute_batch(SCHEMA).await?;
-        Ok(Self { connection })
+    /// On the device database's connection, whose folder is `root`; makes
+    /// the table if needed, and stores relative the absolute paths of rows
+    /// that are inside `root` (made before paths were relative).
+    pub async fn new(connection: SharedConnection, root: PathBuf) -> StorageResult<Self> {
+        {
+            let connection = connection.lock().await;
+            connection.execute_batch(SCHEMA).await?;
+            if let Some(root) = root.to_str().filter(|root| !root.is_empty()) {
+                connection
+                    .execute(
+                        "UPDATE storage SET path = substr(path, ?2 + 2) \
+                         WHERE substr(path, 1, ?2 + 1) = ?1 || '/'",
+                        params![root, root.chars().count() as i64],
+                    )
+                    .await?;
+            }
+        }
+        Ok(Self { connection, root })
     }
 
     /// A storage of its own, in memory (tests).
     pub async fn in_memory() -> StorageResult<Self> {
         let database = turso::Builder::new_local(":memory:").build().await?;
-        Self::new(Arc::new(Mutex::new(database.connect()?))).await
+        Self::new(
+            Arc::new(Mutex::new(database.connect()?)),
+            PathBuf::from("/data-root"),
+        )
+        .await
     }
 
     pub async fn get(&self, blob: BlobId) -> StorageResult<Option<StoredFile>> {
@@ -159,7 +185,7 @@ impl Storage {
             let ids: Vec<String> = chunk.iter().map(|blob| blob.to_text()).collect();
             let mut rows = connection.query(&sql, turso::params_from_iter(ids)).await?;
             while let Some(row) = rows.next().await? {
-                let file = read_row(&row)?;
+                let file = read_row(&self.root, &row)?;
                 found.insert(file.blob, file);
             }
         }
@@ -178,7 +204,7 @@ impl Storage {
             .await?;
         let mut files = Vec::new();
         while let Some(row) = rows.next().await? {
-            files.push(read_row(&row)?);
+            files.push(read_row(&self.root, &row)?);
         }
         Ok(files)
     }
@@ -200,7 +226,7 @@ impl Storage {
                        size = excluded.size"#,
                 params![
                     file.blob.to_text(),
-                    path_text(&file.path)?,
+                    stored_text(&self.root, &file.path)?,
                     file.status.as_str(),
                     size_sql(file.size)?
                 ],
@@ -233,7 +259,7 @@ impl Storage {
             .execute(
                 "UPDATE storage SET status = 'present' \
                  WHERE blob_id = ?1 AND status = 'downloading' AND path = ?2",
-                params![blob.to_text(), path_text(path)?],
+                params![blob.to_text(), stored_text(&self.root, path)?],
             )
             .await?;
         Ok(changed > 0)
@@ -251,7 +277,7 @@ impl Storage {
             )
             .await?;
         let path = match rows.next().await? {
-            Some(row) => Some(PathBuf::from(row.get::<String>(0)?)),
+            Some(row) => Some(self.root.join(row.get::<String>(0)?)),
             None => None,
         };
         drop(rows);
@@ -338,7 +364,7 @@ impl Storage {
                     status.as_str(),
                     file.blob.to_text(),
                     file.status.as_str(),
-                    path_text(&file.path)?
+                    stored_text(&self.root, &file.path)?
                 ],
             )
             .await?;
@@ -358,7 +384,7 @@ impl Storage {
                    ON CONFLICT (blob_id) DO NOTHING"#,
                 params![
                     file.blob.to_text(),
-                    path_text(&file.path)?,
+                    stored_text(&self.root, &file.path)?,
                     file.status.as_str(),
                     size_sql(file.size)?
                 ],
@@ -383,7 +409,7 @@ impl Storage {
                    WHERE storage.status = 'missing'"#,
                 params![
                     file.blob.to_text(),
-                    path_text(&file.path)?,
+                    stored_text(&self.root, &file.path)?,
                     file.status.as_str(),
                     size_sql(file.size)?
                 ],
@@ -465,14 +491,21 @@ pub async fn is_file_of(path: &Path, blob: BlobId, size: u64) -> bool {
         .unwrap_or(false)
 }
 
-fn read_row(row: &turso::Row) -> StorageResult<StoredFile> {
+fn read_row(root: &Path, row: &turso::Row) -> StorageResult<StoredFile> {
     let blob: String = row.get(0)?;
     Ok(StoredFile {
         blob: BlobId::parse_text(&blob).map_err(|_| StorageError(format!("bad blob id {blob}")))?,
-        path: PathBuf::from(row.get::<String>(1)?),
+        path: root.join(row.get::<String>(1)?),
         status: Status::parse(&row.get::<String>(2)?)?,
         size: row.get::<i64>(3)?.max(0) as u64,
     })
+}
+
+/// What is stored of `path`: relative to `root` if it is inside, as is
+/// otherwise. A stored text is read back with `root.join(text)`, which
+/// keeps an absolute text as it is.
+pub fn stored_text(root: &Path, path: &Path) -> StorageResult<String> {
+    path_text(path.strip_prefix(root).unwrap_or(path)).map(str::to_owned)
 }
 
 fn path_text(path: &Path) -> StorageResult<&str> {

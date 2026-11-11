@@ -1612,9 +1612,12 @@ fn files_left_being_written_are_settled_at_start_without_network() {
             .unwrap();
         let connection = database.connect().unwrap();
         connection.busy_timeout(Duration::from_secs(5)).unwrap();
-        tape_storage::Storage::new(Arc::new(tokio::sync::Mutex::new(connection)))
-            .await
-            .unwrap()
+        tape_storage::Storage::new(
+            Arc::new(tokio::sync::Mutex::new(connection)),
+            app_dir.clone(),
+        )
+        .await
+        .unwrap()
     });
     let present = runtime
         .block_on(files.with_status(tape_storage::Status::Present))
@@ -2324,6 +2327,32 @@ fn reopened_with(
 }
 
 #[test]
+fn a_library_and_its_files_survive_the_data_folder_moving() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("old");
+    let new = dir.path().join("new");
+    let app = open_with_storage(&old);
+    app_with_library(&app);
+    let before = put(&app, 1, present(), false);
+    drop(app);
+    std::fs::rename(&old, &new).unwrap();
+
+    let app = open_with_storage(&new);
+    app_view(&app);
+    let after = app
+        .inner
+        .runtime
+        .block_on(
+            app.inner
+                .config_store
+                .files
+                .locate(tape_core::ops::BlobId([1; 32])),
+        )
+        .unwrap();
+    assert_eq!(after, Some(new.join(before.strip_prefix(&old).unwrap())));
+}
+
+#[test]
 fn an_imported_file_is_reported() {
     let dir = tempfile::tempdir().unwrap();
     let music = music(dir.path(), SIMPLE);
@@ -3025,31 +3054,15 @@ fn a_file_another_recorded_library_uses_stays() {
 
 #[test]
 fn nothing_is_deleted_when_a_recorded_library_cannot_be_read() {
-    for database in [Some(&b"not a database"[..]), None] {
-        let dir = tempfile::tempdir().unwrap();
-        let app = open_with_storage(dir.path());
-        let view = app_with_library(&app);
-        let file = put(&app, 1, present(), false);
-        let other = record_other_library(&app, &[], database);
-        if database.is_none() {
-            // Recorded, but its database is gone.
-            let path = app
-                .inner
-                .runtime
-                .block_on(app.inner.config_store.libraries())
-                .unwrap()
-                .into_iter()
-                .find(|library| library.name == "Other")
-                .unwrap()
-                .db_path;
-            drop(other);
-            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-        }
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let file = put(&app, 1, present(), false);
+    let _other = record_other_library(&app, &[], Some(b"not a database"));
 
-        leave(&app, &view);
-        assert_eq!(app.mode(), TapeMode::Setup);
-        assert!(file.exists() && has_row(&app, 1));
-    }
+    leave(&app, &view);
+    assert_eq!(app.mode(), TapeMode::Setup);
+    assert!(file.exists() && has_row(&app, 1));
 }
 
 #[test]
@@ -3369,32 +3382,43 @@ fn a_file_another_recorded_library_uses_is_not_deleted() {
 
 #[test]
 fn a_file_is_not_deleted_when_a_recorded_library_cannot_be_read() {
-    for database in [Some(&b"not a database"[..]), None] {
-        let dir = tempfile::tempdir().unwrap();
-        let app = open_with_storage(dir.path());
-        let view = app_with_library(&app);
-        let file = local_track(&app, &view, 1, None);
-        let other = record_other_library(&app, &[], database);
-        if database.is_none() {
-            let path = app
-                .inner
-                .runtime
-                .block_on(app.inner.config_store.libraries())
-                .unwrap()
-                .into_iter()
-                .find(|library| library.name == "Other")
-                .unwrap()
-                .db_path;
-            drop(other);
-            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-        }
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let file = local_track(&app, &view, 1, None);
+    let _other = record_other_library(&app, &[], Some(b"not a database"));
 
-        delete_file(&view, &rows(&view)[0]);
-        until("the refusal", || {
-            last_error(&view).is_some_and(|error| error.contains("Cannot check"))
-        });
-        assert_untouched(&app, &view, &file);
-    }
+    delete_file(&view, &rows(&view)[0]);
+    until("the refusal", || {
+        last_error(&view).is_some_and(|error| error.contains("Cannot check"))
+    });
+    assert_untouched(&app, &view, &file);
+}
+
+/// A record whose catalog was never written (an interrupted join) uses no
+/// file: it must not block deleting forever.
+#[test]
+fn a_recorded_library_without_a_catalog_does_not_block_deleting() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let file = local_track(&app, &view, 1, None);
+    let other = record_other_library(&app, &[], None).unwrap();
+    let path = app
+        .inner
+        .runtime
+        .block_on(app.inner.config_store.libraries())
+        .unwrap()
+        .into_iter()
+        .find(|library| library.name == "Other")
+        .unwrap()
+        .db_path;
+    drop(other);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+
+    delete_file(&view, &rows(&view)[0]);
+    until("the file deleted", || !file.exists());
+    assert_eq!(last_error(&view), None);
 }
 
 #[test]

@@ -77,15 +77,19 @@ async fn used_by_libraries(
         if except == Some(library.library_id.as_str()) {
             continue;
         }
-        let catalog = Catalog::open(library.db_path.clone())
-            .await
-            .map_err(|error| {
-                format!(
-                    "cannot open the library {} ({}): {error:?}",
-                    library.name,
-                    library.db_path.display()
-                )
-            })?;
+        // A record whose catalog was never written (an interrupted join or
+        // creation) uses no file.
+        let catalog = match Catalog::open(library.db_path.clone()).await {
+            Err(tape_catalog::CatalogError::NotFound(_)) => continue,
+            opened => opened,
+        }
+        .map_err(|error| {
+            format!(
+                "cannot open the library {} ({}): {error:?}",
+                library.name,
+                library.db_path.display()
+            )
+        })?;
         let among = catalog
             .used_among(blobs)
             .await

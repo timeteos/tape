@@ -47,6 +47,34 @@ Deleting is rare, and a count kept next to the libraries would drift (a
 library starts using a file through sync, without importing it). If a
 library cannot be read, nothing is deleted.
 
+### Where the data folder is
+
+The data root is the folder of the device database. The device database
+stores the paths of its libraries (`libraries.db_path`) and of its files
+(`storage.path`), and iOS gives the app a new data folder, with a new
+name, when it is installed over itself, keeping the data. Absolute paths
+would then all point to a folder that no longer exists.
+
+- A path inside the data root is stored relative to it
+  (`libraries/<id>/<device>/catalog.db`, `files/ab/cd...`); any other path
+  stays absolute (a desktop `files_path` configured elsewhere). A relative
+  text is joined to the root when read, an absolute one is read as it is.
+  The conversion is done by `Storage` and the config store; the rest of
+  the app only sees absolute paths. `imported_sources` is not converted:
+  it records where the user's files were, outside the app.
+- Every time the device database is opened, the rows of both tables whose
+  absolute path is inside the current root are rewritten relative (one
+  `UPDATE` each). It converts the rows written before this rule, and does
+  nothing afterwards. A path left stale by an earlier move is not guessed
+  at.
+- Right after, the records of libraries whose database file does not exist
+  are forgotten, with the active choice and the pending cover request if
+  they pointed to it. Such a record is left by an interrupted creation or
+  join (the record is written before the database) or by a stale path;
+  the app could never open it, and would fall back to setup at every start
+  with the record still there. As a safety net, the sweep of unused files
+  also skips a library whose database file does not exist: it uses no file.
+
 ### Why storage and network are abstracted
 
 Both are traits, owned by the crates that use them, with one implementation

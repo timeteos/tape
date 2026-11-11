@@ -27,6 +27,9 @@ pub struct CreateLibraryInput {
 #[derive(Clone)]
 pub(crate) struct ConfigStore {
     pub db_path: PathBuf,
+    /// The data root: the folder of the device database. A path inside it
+    /// is stored relative to it (see `tape_storage`).
+    root: PathBuf,
     /// Shared with the device storage, and behind a lock for every read and
     /// write: a Turso connection serves one task at a time. A method holds
     /// the lock while it runs its statements, and must not call another
@@ -65,14 +68,61 @@ impl ConfigStore {
         }
 
         let connection = Arc::new(tokio::sync::Mutex::new(connection));
-        let files = tape_storage::Storage::new(Arc::clone(&connection))
+        let root = db_path.parent().map(Path::to_owned).unwrap_or_default();
+        let files = tape_storage::Storage::new(Arc::clone(&connection), root.clone())
             .await
             .map_err(|error| AppError::new(error.to_string()))?;
-        Ok(Self {
+        let store = Self {
             db_path,
+            root,
             connection,
             files,
-        })
+        };
+        store.forget_dead_libraries().await?;
+        Ok(store)
+    }
+
+    /// At open: library paths written absolute inside the data root become
+    /// relative (as `tape_storage` does for files), and the records of a
+    /// library whose database file is not there are forgotten: left by a
+    /// creation or a join that did not end, or by a data folder that moved
+    /// before paths were relative.
+    async fn forget_dead_libraries(&self) -> AppResult<()> {
+        if let Some(root) = self.root.to_str().filter(|root| !root.is_empty()) {
+            self.write(
+                "UPDATE libraries SET db_path = substr(db_path, ?2 + 2) \
+                 WHERE substr(db_path, 1, ?2 + 1) = ?1 || '/'",
+                params![root, root.chars().count() as i64],
+            )
+            .await?;
+        }
+        for library in self.libraries().await? {
+            if library.db_path.exists() {
+                continue;
+            }
+            eprintln!(
+                "[tape-app] forgetting library record {}: no database at {}",
+                library.library_id,
+                library.db_path.display()
+            );
+            self.write("DELETE FROM libraries WHERE id = ?1", [library.id as i64])
+                .await?;
+            self.write(
+                "DELETE FROM config_store_meta \
+                 WHERE key = 'active_library_id' AND value = ?1",
+                [library.id.to_string()],
+            )
+            .await?;
+            if !self
+                .libraries()
+                .await?
+                .iter()
+                .any(|other| other.library_id == library.library_id)
+            {
+                self.set_covers_wanted(&library.library_id, false).await?;
+            }
+        }
+        Ok(())
     }
 
     /// A write statement, alone.
@@ -95,7 +145,7 @@ impl ConfigStore {
 
         let mut libraries = Vec::new();
         while let Some(row) = rows.next().await? {
-            libraries.push(library_info_from_row(row)?);
+            libraries.push(library_info_from_row(&self.root, row)?);
         }
         Ok(libraries)
     }
@@ -117,7 +167,7 @@ impl ConfigStore {
                 .await?;
 
             if let Some(row) = rows.next().await? {
-                return Ok(Some(library_info_from_row(row)?));
+                return Ok(Some(library_info_from_row(&self.root, row)?));
             }
         }
 
@@ -252,7 +302,8 @@ impl ConfigStore {
         }
 
         let now = system_time_to_ms(SystemTime::now())?;
-        let db_path_text = db_path.to_string_lossy().to_string();
+        let db_path_text = tape_storage::stored_text(&self.root, &db_path)
+            .map_err(|error| AppError::new(error.to_string()))?;
         let library_id = input
             .library_id
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -473,7 +524,10 @@ impl ConfigStore {
             )
             .await?;
 
-        rows.next().await?.map(library_info_from_row).transpose()
+        rows.next()
+            .await?
+            .map(|row| library_info_from_row(&self.root, row))
+            .transpose()
     }
 }
 
@@ -598,10 +652,10 @@ fn hex_decode(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-fn library_info_from_row(row: turso::Row) -> AppResult<LibraryInfo> {
+fn library_info_from_row(root: &Path, row: turso::Row) -> AppResult<LibraryInfo> {
     let id: i64 = row.get(0)?;
     let name = row.get(1)?;
-    let db_path = PathBuf::from(row.get::<String>(2)?);
+    let db_path = root.join(row.get::<String>(2)?);
     let created_at_ms = row.get(3)?;
     let last_synced_ms = row.get::<Option<i64>>(4)?;
     let library_id = row.get(5)?;
@@ -664,7 +718,7 @@ pub(crate) fn remove_copy(db_path: &Path, kept: Option<&Path>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConfigStore, CreateLibraryInput, PeerId, SocketAddr};
+    use super::{ConfigStore, CreateLibraryInput, PeerId, SocketAddr, params};
     use tape_core::ops::DeviceId;
 
     async fn library(store: &ConfigStore, id: &str, device: u64) -> super::LibraryInfo {
@@ -680,6 +734,96 @@ mod tests {
     }
 
     const ID: &str = "0b5b9d1e-6f2c-4a57-9a1e-3c7b2d8f4e10";
+
+    async fn raw_db_path(store: &ConfigStore) -> String {
+        let connection = store.connection.lock().await;
+        let mut rows = connection
+            .query("SELECT db_path FROM libraries", ())
+            .await
+            .unwrap();
+        rows.next().await.unwrap().unwrap().get(0).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_library_record_follows_the_data_folder_when_it_moves() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let old = tempdir.path().join("old");
+        let new = tempdir.path().join("new");
+        let store = ConfigStore::open(old.join("device.db")).await.unwrap();
+        let created = library(&store, ID, 1).await;
+        std::fs::write(&created.db_path, b"catalog").unwrap();
+        assert_eq!(
+            raw_db_path(&store).await,
+            format!("libraries/{ID}/0000000000000001/catalog.db")
+        );
+        drop(store);
+        std::fs::rename(&old, &new).unwrap();
+
+        let store = ConfigStore::open(new.join("device.db")).await.unwrap();
+        let active = store.active_library().await.unwrap().unwrap();
+        assert_eq!(
+            active.db_path,
+            new.join(format!("libraries/{ID}/0000000000000001/catalog.db"))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_absolute_path_inside_the_root_becomes_relative_at_open() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let db_path = tempdir.path().join("device.db");
+        let store = ConfigStore::open(db_path.clone()).await.unwrap();
+        let inside = store.library_db_path(ID, DeviceId(1)).unwrap();
+        std::fs::create_dir_all(inside.parent().unwrap()).unwrap();
+        std::fs::write(&inside, b"catalog").unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let outside = elsewhere.path().join("catalog.db");
+        std::fs::write(&outside, b"catalog").unwrap();
+        for (path, name) in [(&inside, "inside"), (&outside, "outside")] {
+            store
+                .write(
+                    "INSERT INTO libraries (name, db_path, created_at_ms, library_id) \
+                     VALUES (?1, ?2, 0, ?3)",
+                    params![name, path.to_str().unwrap(), ID],
+                )
+                .await
+                .unwrap();
+        }
+        drop(store);
+
+        let store = ConfigStore::open(db_path).await.unwrap();
+        let connection = store.connection.lock().await;
+        let mut rows = connection
+            .query("SELECT db_path FROM libraries ORDER BY id", ())
+            .await
+            .unwrap();
+        let mut stored = Vec::new();
+        while let Some(row) = rows.next().await.unwrap() {
+            stored.push(row.get::<String>(0).unwrap());
+        }
+        assert_eq!(
+            stored,
+            [
+                format!("libraries/{ID}/0000000000000001/catalog.db"),
+                outside.to_str().unwrap().to_owned()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_library_whose_database_is_missing_is_forgotten_at_open() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let db_path = tempdir.path().join("device.db");
+        let store = ConfigStore::open(db_path.clone()).await.unwrap();
+        library(&store, ID, 1).await;
+        store.set_covers_wanted(ID, true).await.unwrap();
+        assert!(store.active_library().await.unwrap().is_some());
+        drop(store);
+
+        let store = ConfigStore::open(db_path).await.unwrap();
+        assert!(store.libraries().await.unwrap().is_empty());
+        assert!(store.active_library().await.unwrap().is_none());
+        assert!(!store.covers_wanted(ID).await.unwrap());
+    }
 
     #[tokio::test]
     async fn a_data_directory_copied_to_another_machine_is_a_member_of_nothing() {
