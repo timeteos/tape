@@ -606,13 +606,16 @@ impl<N: Network> Engine<N> {
                 running.push(blob);
             }
         }
-        if !running.is_empty() {
-            self.stopping.extend(running.iter().copied());
-            self.downloader.cancel(&running);
-        }
         // Nothing left to pause.
         if self.files.is_empty() {
             self.state.paused = None;
+        }
+        if !running.is_empty() {
+            self.stopping.extend(running.iter().copied());
+            // Shown before the downloader is told: a mobile system may take
+            // seconds to stop many downloads.
+            self.publish();
+            self.downloader.cancel(&running);
         }
     }
 

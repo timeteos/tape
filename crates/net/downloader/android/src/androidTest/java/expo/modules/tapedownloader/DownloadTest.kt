@@ -153,6 +153,50 @@ class DownloadTest {
         assertFalse(File(job.destination).exists())
         assertNull(outcomes.poll())
     }
+    @Test fun cancellingEveryDownloadStopsThemAllAndStartsNoOther() {
+        val size = 64 * 1024L
+        val jobs = List(60) { job(size) }
+        repeat(jobs.size) {
+            server.enqueue(MockResponse().setBody("x".repeat(size.toInt()))
+                .throttleBody(1024, 100, TimeUnit.MILLISECONDS))
+        }
+        assertTrue(controller.submit(jobs).isEmpty())
+        waitFor { jobs.any { File(it.destination).length() > 0 } }
+        val started = System.nanoTime()
+        controller.cancel(jobs.map { it.id })
+        android.util.Log.i("TapeDownloadTest",
+            "cancel_all count=${jobs.size} elapsed_ms=${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)}")
+        val requests = server.requestCount
+        val ended = List(jobs.size) { outcomes.poll() ?: error("cancel returned before every Failed") }
+        assertEquals(jobs.map { it.id }.toSet(), ended.map { it.id }.toSet())
+        assertTrue(ended.none { it.success })
+        assertTrue(controller.active().isEmpty())
+        Thread.sleep(300)
+        assertEquals(requests, server.requestCount)
+        assertTrue(jobs.none { File(it.destination).exists() })
+    }
+    @Test fun cancellingSomeDownloadsLeavesTheOthers() {
+        // Those to cancel are slow, so that none ends before the cancel (a
+        // submit takes a while, and workers start meanwhile).
+        val slow = 64 * 1024L
+        val fast = 16 * 1024L
+        fun named(size: Long) = job(size).let { it.copy(url = server.url("/t/token/${it.id}").toString()) }
+        val jobs = List(12) { index -> named(if (index % 2 == 1) slow else fast) }
+        val (cancelled, kept) = jobs.partition { it.size == slow }
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val job = jobs.first { request.path!!.endsWith(it.id) }
+                return MockResponse().setBody("x".repeat(job.size.toInt()))
+                    .throttleBody(1024, if (job.size == slow) 100 else 5, TimeUnit.MILLISECONDS)
+            }
+        }
+        assertTrue(controller.submit(jobs).isEmpty())
+        controller.cancel(cancelled.map { it.id })
+        val ended = List(jobs.size) { outcome() }.associateBy { it.id }
+        assertTrue(cancelled.none { ended.getValue(it.id).success })
+        assertTrue(kept.all { ended.getValue(it.id).success })
+        assertTrue(cancelled.none { File(it.destination).exists() })
+    }
     @Test fun duplicateSubmitKeepsOriginalAndActiveListsIt() {
         server.enqueue(MockResponse().setBody("x".repeat(4096)).throttleBody(1024, 100, TimeUnit.MILLISECONDS))
         val job = job(4096)

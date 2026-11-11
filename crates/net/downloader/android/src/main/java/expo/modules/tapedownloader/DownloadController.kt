@@ -120,13 +120,27 @@ internal class DownloadController(context: Context) {
     }
 
     fun cancel(ids: List<String>) = blocking {
+        val wanted = ids.toSet()
+        // Submit runs on this thread too: no work of ours starts meanwhile.
+        val unfinished = work.getWorkInfos(unfinishedQuery).get()
         // A work whose blob tag cannot be read cannot match an id, so it
         // cannot block cancelling the others.
-        val cancelled = infos().filter { !it.state.isFinished && blobOrNull(it) in ids }
-        for (info in cancelled) {
-            try {
-                work.cancelWorkById(info.id).result.get()
-            } finally {
+        val cancelled = unfinished.filter { blobOrNull(it) in wanted }
+        try {
+            if (cancelled.isNotEmpty() && cancelled.size == unfinished.size) {
+                // All of ours: one transaction and one reschedule. Each
+                // cancelWorkById reschedules every queued work (hundreds of
+                // milliseconds each, with a library queued).
+                work.cancelAllWorkByTag(DownloadWorker.TAG).result.get()
+            } else {
+                // Queued works first: cancelling a running one frees its slot,
+                // which WorkManager would fill with the next queued work.
+                for (info in cancelled.sortedBy { it.state == WorkInfo.State.RUNNING }) {
+                    work.cancelWorkById(info.id).result.get()
+                }
+            }
+        } finally {
+            for (info in cancelled) {
                 // Cancellation in WorkManager's database is earlier than IO stopping.
                 // The worker checks that database under this same lock before opening a file.
                 try {
