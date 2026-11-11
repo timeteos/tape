@@ -77,5 +77,8 @@ pub(crate) async fn handle(
         AppCommand::DeleteTrackFile(track_id) => {
             crate::file_cleanup::delete_track_file(&state, &track_id).await
         }
+        AppCommand::DeleteAllTrackFiles => {
+            crate::file_cleanup::delete_all_track_files(&state).await
+        }
     }
 }

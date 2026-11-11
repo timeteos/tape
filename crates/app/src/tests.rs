@@ -766,6 +766,24 @@ fn open_networked_services(
     discovery: Option<tape_network::discovery::DiscoveryConfig>,
     notifications: Arc<dyn crate::Notifications>,
 ) -> TapeApp {
+    open_networked_app(
+        dir,
+        name,
+        discovery,
+        TapeAppServices {
+            notifications,
+            ..storage_services(dir, Some(Arc::default()))
+        },
+    )
+}
+
+/// A simulated machine with these services (its name is set here).
+fn open_networked_app(
+    dir: &Path,
+    name: &str,
+    discovery: Option<tape_network::discovery::DiscoveryConfig>,
+    services: TapeAppServices,
+) -> TapeApp {
     let mut config = TapeAppConfig::new(format!("machine of {name}"), dir.join("tape.db"));
     config.device_name = name.to_owned();
     config.network_port = Some(0);
@@ -781,8 +799,7 @@ fn open_networked_services(
         config,
         TapeAppServices {
             device_name: Arc::new(FixedName(name.to_owned())),
-            notifications,
-            ..storage_services(dir, Some(Arc::default()))
+            ..services
         },
     )
     .unwrap()
@@ -3480,5 +3497,178 @@ fn the_next_track_deleted_is_not_played() {
         sim.windows()
             .last()
             .is_some_and(|(tracks, _)| !tracks.contains(&op(&all[1])))
+    );
+}
+
+// Deleting the files of every track (`DeleteAllTrackFiles`).
+
+fn delete_all_files(view: &AppCommandView) {
+    view.commands
+        .dispatch(crate::AppCommand::DeleteAllTrackFiles)
+        .unwrap();
+}
+
+/// Waits for the outcome of `DeleteAllTrackFiles`, and returns it.
+fn deletion_message(view: &AppCommandView) -> String {
+    wait_for(view.views.library_info.updates.clone(), |info| {
+        info.downloads
+            .message
+            .as_ref()
+            .is_some_and(|message| !message.starts_with("Deleting"))
+    })
+    .downloads
+    .message
+    .unwrap()
+}
+
+fn local_path(row: &crate::TrackRowViewModel) -> PathBuf {
+    match &row.availability {
+        crate::TrackAvailability::Local(path) => path.clone(),
+        other => panic!("{} is not here: {other:?}", row.title),
+    }
+}
+
+#[test]
+fn deleting_every_file_stops_the_player_and_they_can_be_downloaded_again() {
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let album = music(laptop_dir.path(), SIMPLE);
+    let phone_dir = tempfile::tempdir().unwrap();
+    let laptop = open_networked(laptop_dir.path(), "Laptop");
+    let players = Arc::new(SimPlayers::default());
+    let phone = open_networked_app(
+        phone_dir.path(),
+        "Phone",
+        None,
+        TapeAppServices {
+            player: players.clone(),
+            ..storage_services(phone_dir.path(), Some(Arc::default()))
+        },
+    );
+    let (laptop_view, phone_view) = create_and_join(&laptop, &phone);
+    import(&laptop_view, &album, |import| import.imported == 2);
+    let phone_id = open_library(&phone).catalog.device_id();
+    until_reported("the laptop on the phone's rows", &phone_view, |rows| {
+        rows.len() == 2 && rows.iter().all(|row| !row.reported_on.is_empty())
+    });
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
+        .unwrap();
+    until_reported("the downloads", &phone_view, |rows| {
+        rows.len() == 2
+            && rows
+                .iter()
+                .all(|row| matches!(row.availability, crate::TrackAvailability::Local(_)))
+    });
+    let downloaded: Vec<PathBuf> = rows(&phone_view).iter().map(local_path).collect();
+    let originals: Vec<PathBuf> = rows(&laptop_view).iter().map(local_path).collect();
+    play(&phone_view, &rows(&phone_view)[0]);
+    until("the player", || players.made() == 1);
+    let sim = players.handle(0);
+    until("the track playing", || sim.current().is_some());
+
+    delete_all_files(&phone_view);
+    let message = deletion_message(&phone_view);
+    assert!(
+        message.starts_with("Deleted 2 downloaded files"),
+        "{message}"
+    );
+    assert_eq!(last_error(&phone_view), None);
+    assert!(downloaded.iter().all(|path| !path.exists()));
+    assert!(originals.iter().all(|path| path.exists()));
+    assert!(sim.current().is_none());
+    assert!(phone_view.views.player.updates.borrow().is_none());
+    assert_eq!(phone_view.views.tracklist.updates.borrow().total_count, 0);
+    // The tracks stay, on the laptop only.
+    until_reported("the release on the phone", &phone_view, |rows| {
+        rows.len() == 2
+            && rows
+                .iter()
+                .all(|row| row.availability == crate::TrackAvailability::Remote)
+    });
+    until_reported("the release on the laptop", &laptop_view, |rows| {
+        rows.len() == 2 && rows.iter().all(|row| !reported_by(row, phone_id))
+    });
+
+    phone_view
+        .commands
+        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
+        .unwrap();
+    until_reported("the files back on the phone", &phone_view, |rows| {
+        rows.len() == 2
+            && rows
+                .iter()
+                .all(|row| matches!(row.availability, crate::TrackAvailability::Local(_)))
+    });
+}
+
+#[test]
+fn deleting_every_file_keeps_shared_and_external_files_but_ignores_peer_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    // 1: no other device has it; 2: another library uses it; 3: the user's.
+    let only = put(&app, 1, present(), false);
+    let shared = put(&app, 2, present(), false);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let theirs = elsewhere.path().join("song.flac");
+    std::fs::write(&theirs, b"mine").unwrap();
+    let files = app.inner.config_store.files.clone();
+    app.inner
+        .runtime
+        .block_on(files.record(&[tape_storage::StoredFile {
+            blob: tape_core::ops::BlobId([3; 32]),
+            path: theirs.clone(),
+            status: present(),
+            size: 4,
+        }]))
+        .unwrap();
+    let library = open_library(&app);
+    app.inner.runtime.block_on(async {
+        let catalog = &library.catalog;
+        catalog
+            .register_tracks((1u8..=3).map(plain_track).collect())
+            .await
+            .unwrap();
+        catalog
+            .acquired_files((1u8..=3).map(blob_text).collect())
+            .await
+            .unwrap();
+    });
+    let other = record_other_library(&app, &[2], None).unwrap();
+
+    delete_all_files(&view);
+    assert_eq!(
+        deletion_message(&view),
+        "Deleted 1 downloaded files (0.0 MB). Kept 1: another library on this device uses. \
+         Kept 1: outside the app's folders."
+    );
+    assert_eq!(last_error(&view), None);
+    let own = library.catalog.device_id();
+    assert!(!only.exists() && !has_row(&app, 1));
+    assert!(holders(&app, &blob_text(1)).is_empty());
+    for (blob, path) in [(2, &shared), (3, &theirs)] {
+        assert!(path.exists() && has_row(&app, blob));
+        assert_eq!(holders(&app, &blob_text(blob)), [own]);
+    }
+    drop(other);
+}
+
+#[test]
+fn deleting_every_file_refuses_when_a_recorded_library_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let file = local_track(&app, &view, 1, None);
+    let _other = record_other_library(&app, &[], Some(b"not a database"));
+
+    delete_all_files(&view);
+    until("the refusal", || {
+        last_error(&view).is_some_and(|error| error.contains("Cannot check"))
+    });
+    assert_untouched(&app, &view, &file);
+    assert_eq!(
+        view.views.library_info.updates.borrow().downloads.message,
+        None
     );
 }

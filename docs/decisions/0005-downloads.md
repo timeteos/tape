@@ -392,8 +392,9 @@ challenge.
 - **Hashing files found again**: a disk of 100,000 tracks plugged back
   means hashing them all. Done anyway for now; may be relaxed (size and
   modification time) later.
-- **The UI** has track and whole-library download actions on mobile; albums
-  and tags are commands without buttons yet.
+- **The UI** has track and whole-library download actions on mobile, and
+  "Delete downloaded music" in its settings; albums and tags are commands
+  without buttons yet.
 - **iOS real-device validation**: the Swift delegate, persisted attempts/outcomes,
   cancellation and local-network permission support are implemented. Suspension,
   background wake/relaunch, TLS challenges and permission behavior need a real
@@ -418,7 +419,8 @@ challenge.
   that did not end `present`, a file no library of the device uses
   any more (asked of every library just before; if one cannot be read,
   nothing is deleted), and the user's explicit deletion of a track's file
-  (`DeleteTrackFile`). It never touches the user's own files. The second
+  (`DeleteTrackFile`) or of every track's (`DeleteAllTrackFiles`). It
+  never touches the user's own files. The second
   case runs when the device leaves a library, after the downloads were
   cancelled, and skips the `downloading` rows
   ([0003](0003-device-storage.md)). The third refuses, with nothing
@@ -428,6 +430,21 @@ challenge.
   `ReleasedFile` ([0001](0001-operation-log-and-replication.md)), deletes
   the file and removes the row (the file is not downloaded, which is not
   a `missing` file), and makes the player forget the track. Covers stay.
+- `DeleteAllTrackFiles` (the mobile settings' "Delete downloaded music",
+  to download the library again) does the same for the audio of every
+  track of the open library, in batches: one read of the `present` rows,
+  one check of the other libraries, `ReleasedFile` in batches of 500,
+  the files deleted off the async runtime, the rows removed in one
+  transaction. It first cancels the downloads and waits up to five
+  seconds for them to stop (else it refuses, nothing changed), so no
+  file becomes `present` meanwhile; then, holding the player's command
+  guard, it clears the player (every track goes) if anything is to be
+  deleted. It keeps, and counts in its message, the files outside the
+  app's folders and those another recorded library uses. The confirmation
+  explains that a file with no other copy cannot be downloaded again. A library
+  that cannot be read refuses it all. A file that cannot be deleted keeps
+  its row, is reported again and fails the command; the others are gone.
+  The outcome is the downloads' message.
 - One server, one port; connections without a client certificate reach
   only `/t/`.
 - Tests: the common part against a fake downloader (jobs that finish,

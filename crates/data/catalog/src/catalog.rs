@@ -449,10 +449,21 @@ impl Catalog {
 
     /// This device no longer has the audio file `blob`.
     pub async fn released_file(&self, blob: &BlobId) -> Result<(), CatalogError> {
-        let blob = blob_op_id(blob)?;
-        self.write(vec![OperationKind::ReleasedFile { blob }])
-            .await
-            .map(drop)
+        self.released_files(vec![blob.clone()]).await
+    }
+
+    /// This device no longer has the audio files `blobs`, in one write.
+    pub async fn released_files(&self, blobs: Vec<BlobId>) -> Result<(), CatalogError> {
+        if blobs.is_empty() {
+            return Ok(());
+        }
+        let mut kinds = Vec::with_capacity(blobs.len());
+        for blob in &blobs {
+            kinds.push(OperationKind::ReleasedFile {
+                blob: blob_op_id(blob)?,
+            });
+        }
+        self.write(kinds).await.map(drop)
     }
 
     /// Blobs of tracks this device has not reported having.

@@ -309,6 +309,20 @@ export default function TapeMobileScreen() {
     );
   }
 
+  if (snapshot == null && bridgeError) {
+    return (
+      <View style={styles.screen}>
+        <View style={styles.centered}>
+          <Text style={styles.errorTitle}>Unable to start Tape</Text>
+          <Text accessibilityRole="alert" style={styles.bridgeError}>{bridgeError}</Text>
+          <Pressable accessibilityRole="button" onPress={() => void refreshSnapshot()}>
+            <Text style={styles.mutedText}>Try again</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
+
   if (data?.kind === "error") {
     return (
       <View style={styles.screen}>

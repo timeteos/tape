@@ -76,6 +76,7 @@ export async function joinLibrary(code: string): Promise<void> {
   await TapeMobileBridgeModule.joinLibrary(code);
 }
 export async function downloadLibrary(): Promise<void> { await TapeMobileBridgeModule.downloadLibrary(); }
+export async function deleteDownloadedFiles(): Promise<void> { await TapeMobileBridgeModule.deleteDownloadedFiles(); }
 export async function nextTrack(): Promise<void> { await TapeMobileBridgeModule.nextTrack(); }
 export async function previousTrack(): Promise<void> { await TapeMobileBridgeModule.previousTrack(); }
 

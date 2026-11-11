@@ -277,6 +277,21 @@ impl Storage {
         Ok(())
     }
 
+    /// Forget these blobs, in one transaction.
+    pub async fn remove_many(&self, blobs: &[BlobId]) -> StorageResult<()> {
+        if blobs.is_empty() {
+            return Ok(());
+        }
+        let connection = self.connection.lock().await;
+        let tx = connection.unchecked_transaction().await?;
+        for blob in blobs {
+            tx.execute("DELETE FROM storage WHERE blob_id = ?1", [blob.to_text()])
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Where the file of `blob` is, if this device has it: its row says
     /// `Present` and the file is there. Keeps the row true on the way:
     ///

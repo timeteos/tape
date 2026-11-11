@@ -116,6 +116,9 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("downloadLibrary") { () throws in
       try self.bridge { try nativeDownloadLibrary() }
     }
+    AsyncFunction("deleteDownloadedFiles") { () throws in
+      try self.bridge { try nativeDeleteDownloadedFiles() }
+    }
     AsyncFunction("requestNotificationPermission") { () throws in
       try self.bridge { try nativeRequestNotificationPermission() }
     }

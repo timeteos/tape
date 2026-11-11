@@ -1,16 +1,19 @@
 //! Deleting the files no library on the device uses, when the device has
-//! left a library (ADR 0003, "Removing a library from a device"; ADR 0005).
+//! left a library (ADR 0003, "Removing a library from a device"; ADR 0005),
+//! and the audio files the user deletes (one track's, or every track's).
 //!
 //! Irreversible, so it is careful: it deletes nothing unless every library
-//! still recorded can be read, never touches a `Downloading` row, and only
+//! still recorded can be read (one whose catalog file does not exist uses
+//! nothing), never touches a `Downloading` row, and only
 //! deletes files directly inside the app's own folders.
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::time::Duration;
 
-use tape_catalog::Catalog;
+use tape_catalog::{Catalog, FileRole};
 use tape_core::ops::BlobId as OpBlobId;
-use tape_core::{BlobId as BlobText, TrackId};
+use tape_core::{BlobId as BlobText, TrackFilter, TrackId};
 use tape_storage::{Status, Storage, StoredFile};
 
 use crate::library_storage::LibraryStorageService;
@@ -188,6 +191,186 @@ pub(crate) async fn delete_track_file(state: &AppState, track_id: &TrackId) -> A
     }
     drop(guard);
     crate::controllers::app::catalog::reload(state).await
+}
+
+/// How long to wait for cancelled downloads to stop before deleting.
+const DOWNLOADS_STOP: Duration = Duration::from_secs(5);
+/// `ReleasedFile` operations written in one batch, at most.
+const RELEASE_BATCH: usize = 500;
+
+/// The user deletes the audio files of every track of the open library from
+/// this device, to download them again (`DeleteTrackFile` for them all, in
+/// batches). Downloads are cancelled and the player cleared first. A file is
+/// kept, and counted, when another library on the device uses it, when it is
+/// not in the app's folders.
+/// Refuses, with nothing changed, if the downloads do not stop or a library
+/// cannot be read. The outcome is the downloads' message; files that could
+/// not be deleted keep their row and report, and fail the command.
+pub(crate) async fn delete_all_track_files(state: &AppState) -> AppResult<()> {
+    state.update_status(|status| status.last_error = None);
+    state.publish_downloads(|view| view.message = Some("Deleting downloaded files…".into()));
+    let result = delete_all(state).await;
+    let message = result.as_ref().ok().map(|removal| removal.message());
+    state.publish_downloads(|view| view.message = message);
+    let removal = result?;
+    match removal.failed.first() {
+        None => Ok(()),
+        Some(first) => Err(AppError::new(format!(
+            "{} files could not be deleted: {first}",
+            removal.failed.len()
+        ))),
+    }
+}
+
+/// What `delete_all_track_files` did.
+#[derive(Debug, Default)]
+struct Removal {
+    deleted: usize,
+    bytes: u64,
+    shared: usize,
+    outside: usize,
+    failed: Vec<String>,
+}
+
+impl Removal {
+    fn message(&self) -> String {
+        let mut message = match self.deleted {
+            0 => "No downloaded file to delete.".to_owned(),
+            deleted => format!(
+                "Deleted {deleted} downloaded files ({:.1} MB).",
+                self.bytes as f64 / 1_000_000.0
+            ),
+        };
+        for (count, why) in [
+            (self.shared, "another library on this device uses"),
+            (self.outside, "outside the app's folders"),
+        ] {
+            if count > 0 {
+                message.push_str(&format!(" Kept {count}: {why}."));
+            }
+        }
+        message
+    }
+}
+
+async fn delete_all(state: &AppState) -> AppResult<Removal> {
+    let library = &state.library;
+    let catalog_error = |error| AppError::new(format!("catalog error: {error:?}"));
+    let storage_error = |error| AppError::new(format!("storage error: {error}"));
+
+    // Nothing may become `present` (and reported) while it deletes.
+    crate::downloads::cancel(state)?;
+    if let Some(downloads) = &state.network.downloads {
+        let mut progress = downloads.state();
+        let stopped = tokio::time::timeout(DOWNLOADS_STOP, progress.wait_for(|d| d.is_idle()));
+        if stopped.await.is_err() {
+            return Err(AppError::new(
+                "Downloads are still stopping; nothing was deleted. Try again in a moment.",
+            ));
+        }
+    }
+    // The command guard keeps the player still until the end.
+    let guard = state.audio.command_guard().await?;
+
+    let audio: HashSet<BlobText> = library
+        .catalog
+        .files(TrackFilter::All)
+        .await
+        .map_err(catalog_error)?
+        .into_iter()
+        .filter(|file| file.role == FileRole::Audio)
+        .map(|file| file.blob_id)
+        .collect();
+    let mut removal = Removal::default();
+    let mut rows: Vec<(StoredFile, BlobText)> = Vec::new();
+    for row in library
+        .files
+        .with_status(Status::Present)
+        .await
+        .map_err(storage_error)?
+    {
+        let blob = BlobText::from(row.blob);
+        if !audio.contains(&blob) {
+            continue;
+        }
+        if in_app_folders(&row.path, &blob, library.storage.as_ref()) {
+            rows.push((row, blob));
+        } else {
+            removal.outside += 1;
+        }
+    }
+    let blobs: Vec<BlobText> = rows.iter().map(|(_, blob)| blob.clone()).collect();
+    let shared = used_by_libraries(
+        &state.network.config_store,
+        &blobs,
+        Some(&library.info.library_id),
+    )
+    .await
+    .map_err(|reason| AppError::new(format!("Cannot check the other libraries: {reason}")))?;
+    rows.retain(|(_, blob)| {
+        if shared.contains(blob) {
+            removal.shared += 1;
+            return false;
+        }
+        true
+    });
+    if rows.is_empty() {
+        return Ok(removal);
+    }
+
+    // Every track of the player is about to go.
+    if let Some(playback) = guard.live().await {
+        playback.command(tape_player::Command::Clear).await;
+        crate::controllers::app::playback::publish(state).await?;
+    }
+
+    // Before deleting, as for one file. A failed batch is reported again.
+    let blobs: Vec<BlobText> = rows.iter().map(|(_, blob)| blob.clone()).collect();
+    for batch in blobs.chunks(RELEASE_BATCH) {
+        if let Err(error) = library.catalog.released_files(batch.to_vec()).await {
+            crate::file_reports::report_present(library, blobs.clone()).await;
+            return Err(catalog_error(error));
+        }
+    }
+    let files: Vec<StoredFile> = rows.into_iter().map(|(row, _)| row).collect();
+    let (deleted, failed) = tokio::task::spawn_blocking(move || {
+        let mut deleted = Vec::new();
+        let mut failed = Vec::new();
+        for file in files {
+            match std::fs::remove_file(&file.path) {
+                Ok(()) => deleted.push(file),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => deleted.push(file),
+                Err(error) => failed.push((file, error.to_string())),
+            }
+        }
+        (deleted, failed)
+    })
+    .await
+    .map_err(|error| AppError::new(format!("cannot delete the files: {error}")))?;
+
+    if !failed.is_empty() {
+        let blobs = failed
+            .iter()
+            .map(|(file, _)| BlobText::from(file.blob))
+            .collect();
+        crate::file_reports::report_present(library, blobs).await;
+    }
+    removal.failed = failed
+        .iter()
+        .map(|(file, error)| format!("{}: {error}", file.path.display()))
+        .collect();
+    removal.deleted = deleted.len();
+    removal.bytes = deleted.iter().map(|file| file.size).sum();
+    // Not `Missing`: the files are not downloaded, which is no problem.
+    let removed: Vec<OpBlobId> = deleted.iter().map(|file| file.blob).collect();
+    library
+        .files
+        .remove_many(&removed)
+        .await
+        .map_err(storage_error)?;
+    drop(guard);
+    crate::controllers::app::catalog::reload(state).await?;
+    Ok(removal)
 }
 
 async fn sweep(

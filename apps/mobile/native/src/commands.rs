@@ -186,6 +186,12 @@ impl MobileBridge {
         self.dispatch_app(AppCommand::Download(tape_app::DownloadScope::Library))
     }
 
+    /// Delete the open library's audio files from this device; the outcome
+    /// is the snapshot's download message, or its last error.
+    pub fn delete_downloaded_files(&self) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::DeleteAllTrackFiles)
+    }
+
     pub fn next_track(&self) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::Skip)
     }

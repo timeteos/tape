@@ -57,6 +57,7 @@ class TapeMobileBridgeModule : Module() {
         AsyncFunction("downloadTrack") { trackId: String -> bridge { ensureOpen(); nativeDownloadTrack(trackId) } }
         AsyncFunction("joinLibrary") { code: String -> bridge { ensureOpen(); nativeJoinLibrary(code) } }
         AsyncFunction("downloadLibrary") { bridge { ensureOpen(); nativeDownloadLibrary() } }
+        AsyncFunction("deleteDownloadedFiles") { bridge { ensureOpen(); nativeDeleteDownloadedFiles() } }
         AsyncFunction("requestNotificationPermission") { bridge { ensureOpen(); nativeRequestNotificationPermission() } }
         AsyncFunction("refreshNotificationPermission") { bridge { ensureOpen(); nativeRefreshNotificationPermission() } }
         AsyncFunction("setNotificationPreferences") { downloadErrors: Boolean?, nowPlaying: Boolean? ->

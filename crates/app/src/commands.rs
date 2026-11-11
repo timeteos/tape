@@ -135,6 +135,12 @@ pub enum AppCommand {
     /// library on the device uses the file, or when the file is not in the
     /// app's folders.
     DeleteTrackFile(TrackId),
+    /// Delete from this device the audio files of the open library's
+    /// tracks, to download them again: the tracks, covers and the user's
+    /// own files stay. Cancels the downloads and clears the player first.
+    /// Keeps, and counts, the files another library on the device uses,
+    /// and those outside the app's folders.
+    DeleteAllTrackFiles,
 }
 
 /// What to download: the typical batches.

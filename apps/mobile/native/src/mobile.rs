@@ -225,6 +225,13 @@ pub fn native_download_library() -> MobileBridgeResult<()> {
 }
 
 #[uniffi::export]
+pub fn native_delete_downloaded_files() -> MobileBridgeResult<()> {
+    run_catching("nativeDeleteDownloadedFiles", || {
+        with_bridge(|bridge| bridge.delete_downloaded_files())
+    })
+}
+
+#[uniffi::export]
 pub fn native_request_notification_permission() -> MobileBridgeResult<()> {
     run_catching("nativeRequestNotificationPermission", || {
         with_bridge(|bridge| bridge.request_notification_permission())
