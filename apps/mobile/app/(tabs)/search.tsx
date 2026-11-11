@@ -62,7 +62,6 @@ export default function SearchScreen() {
   });
   const [page, setPage] = useState<CatalogPageTarget | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
-  const [pendingDownloads, setPendingDownloads] = useState<ReadonlySet<string>>(new Set());
   const [focused, setFocused] = useState(false);
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
 
@@ -203,14 +202,14 @@ export default function SearchScreen() {
 
   const playTrack = useCallback((track: TrackRowDto) => {
     // Rows that are not on this phone have no play action (never streams).
-    if (track.availability !== "readyLocal") return;
+    if (track.file !== "local") return;
     tapeMobileClient.playTrack(track.id).catch((error) => setPageError(errorMessage(error)));
   }, []);
 
   const pageView = page == null ? null : pageData(page, app?.library.data);
   const playAll = useCallback(
     (shuffled: boolean) => {
-      const first = pageTracks(pageView).find((track) => track.availability === "readyLocal");
+      const first = pageTracks(pageView).find((track) => track.file === "local");
       if (first == null) return;
       tapeMobileClient
         .activateTrackFromView(first.id, shuffled)
@@ -218,21 +217,6 @@ export default function SearchScreen() {
     },
     [pageView],
   );
-
-  const downloadTrack = useCallback((track: TrackRowDto) => {
-    setPendingDownloads((ids) => new Set(ids).add(track.id));
-    tapeMobileClient
-      .downloadTrack(track.id)
-      .then(() => tapeMobileClient.refreshLibrary())
-      .catch((error) => setPageError(errorMessage(error)))
-      .finally(() =>
-        setPendingDownloads((ids) => {
-          const next = new Set(ids);
-          next.delete(track.id);
-          return next;
-        }),
-      );
-  }, []);
 
   // --- Rendering -----------------------------------------------------------
   if (app == null) {
@@ -263,12 +247,11 @@ export default function SearchScreen() {
         data={app.library.data}
         currentTrackId={app.player?.trackId ?? null}
         isPlaying={app.player?.status === "playing"}
-        pendingDownloads={pendingDownloads}
         error={pageError}
+        backLabel="Search"
         onBack={closePage}
         onPlay={playTrack}
         onPlayAll={playAll}
-        onDownload={downloadTrack}
       />
     );
   }

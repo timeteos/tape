@@ -2,11 +2,11 @@ import React, {
   createContext,
   useCallback,
   useContext,
+  useLayoutEffect,
   useMemo,
   useRef,
 } from "react";
 import {
-  ActivityIndicator,
   Pressable,
   StyleSheet,
   Text,
@@ -14,6 +14,8 @@ import {
 } from "react-native";
 import Svg, { Path } from "react-native-svg";
 import { FlashList } from "@shopify/flash-list";
+import { act, fileLabel, TrackFileIcon } from "@/src/components/Downloads";
+import { pressFile } from "@/src/tape/downloads";
 import type { TrackDataDto, TrackRowDto } from "@/src/tape/types";
 
 const TRACK_ROW_HEIGHT = 64;
@@ -28,10 +30,9 @@ type ListItem = TrackRowDto | PlaceholderItem;
 
 type VirtualizedTrackListProps = {
   trackData: TrackDataDto;
-  pendingAction: string | null;
+  currentTrackId: string | null;
   onPlay: (track: TrackRowDto) => void;
-  onDownload: (track: TrackRowDto) => void;
-  onSelect: (trackId: string) => void;
+  onLongPress: (track: TrackRowDto) => void;
   onVisibleRangeChange: (start: number, end: number) => void;
 };
 
@@ -39,12 +40,10 @@ function isPlaceholder(item: ListItem): item is PlaceholderItem {
   return "placeholder" in item && item.placeholder === true;
 }
 
-// --- Track list context (refs to avoid re-renders) ---
+// --- Track list context: the rows' actions (stable callbacks) ---
 type TrackListContextValue = {
-  pendingActionRef: React.RefObject<string | null>;
-  onPlayRef: React.RefObject<(track: TrackRowDto) => void>;
-  onDownloadRef: React.RefObject<(track: TrackRowDto) => void>;
-  onSelectRef: React.RefObject<(trackId: string) => void>;
+  onPlay: (track: TrackRowDto) => void;
+  onLongPress: (track: TrackRowDto) => void;
 };
 
 const TrackListContext = createContext<TrackListContextValue | null>(null);
@@ -58,27 +57,21 @@ const PlaceholderRow = React.memo<{ index: number }>(({ index }) => (
 PlaceholderRow.displayName = "PlaceholderRow";
 
 // --- MemoizedTrackRow ---
-const MemoizedTrackRow = React.memo<{ track: TrackRowDto }>(
-  ({ track }) => {
+const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean }>(
+  ({ track, current }) => {
     const ctx = useContext(TrackListContext)!;
-    const isCurrent = track.isCurrent;
-    const isSelected = track.isSelected;
-    const isPending = ctx.pendingActionRef.current === `download:${track.id}` || track.availability === "downloading";
-
-    const rowStyle = [
-      styles.trackRow,
-      isSelected && styles.trackRowSelected,
-      isCurrent && styles.trackRowCurrent,
-    ];
+    const local = track.file === "local";
 
     return (
       <Pressable
-        style={rowStyle}
-        onPress={track.availability === "readyLocal" ? () => ctx.onPlayRef.current(track) : undefined}
-        onLongPress={track.availability === "readyLocal" ? () => ctx.onSelectRef.current(track.id) : undefined}
+        style={[styles.trackRow, current && styles.trackRowCurrent]}
+        // What is on this phone plays; a tap on another row acts on its file.
+        accessibilityLabel={`${track.title}. ${local ? "Play" : fileLabel(track)}`}
+        onPress={() => (local ? ctx.onPlay(track) : act(() => pressFile(track)))}
+        onLongPress={() => ctx.onLongPress(track)}
       >
         <View style={styles.playButton}>
-          {track.availability !== "readyLocal" ? null : isCurrent ? (
+          {!local ? null : current ? (
             <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
               <Path d="M6 4h4v16H6zM14 4h4v16h-4z" fill="#4ADE80" />
             </Svg>
@@ -90,7 +83,7 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto }>(
         </View>
 
         <View style={styles.trackInfo}>
-          <Text style={styles.trackTitle} numberOfLines={1}>
+          <Text style={[styles.trackTitle, !local && styles.remoteText]} numberOfLines={1}>
             {track.title ?? "Unknown Title"}
           </Text>
           <Text style={styles.trackSubtitle} numberOfLines={1}>
@@ -101,62 +94,40 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto }>(
 
         <View style={styles.trackRight}>
           <Text style={styles.trackDuration}>{track.durationLabel}</Text>
-          {isPending ? (
-            <ActivityIndicator size="small" color={styles.mutedText.color} />
-          ) : track.availability === "readyLocal" ? (
-            <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
-              <Path
-                d="M5 12l5 5L20 7"
-                stroke="#4ADE80"
-                strokeWidth={2.5}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </Svg>
-          ) : (
-            <Pressable
-              accessibilityLabel={`Download ${track.title}`}
-              style={styles.downloadButton}
-              onPress={(event) => { event.stopPropagation(); ctx.onDownloadRef.current(track); }}
-            >
-              <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
-                <Path
-                  d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"
-                  stroke="#F4F7F5"
-                  strokeWidth={2}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </Svg>
-            </Pressable>
-          )}
+          <View style={styles.fileIcon}>
+            <TrackFileIcon track={track} />
+          </View>
         </View>
       </Pressable>
     );
   },
   (prev, next) =>
+    prev.current === next.current &&
     prev.track.id === next.track.id &&
     prev.track.title === next.track.title &&
     prev.track.artist === next.track.artist &&
     prev.track.album === next.track.album &&
     prev.track.durationLabel === next.track.durationLabel &&
-    prev.track.availability === next.track.availability &&
-    prev.track.isCurrent === next.track.isCurrent &&
-    prev.track.isSelected === next.track.isSelected,
+    prev.track.blob === next.track.blob &&
+    prev.track.file === next.track.file &&
+    prev.track.failure === next.track.failure &&
+    prev.track.reportedOn.join() === next.track.reportedOn.join(),
 );
 MemoizedTrackRow.displayName = "MemoizedTrackRow";
 
 // --- VirtualizedTrackList ---
 function VirtualizedTrackList({
   trackData,
-  pendingAction,
+  currentTrackId,
   onPlay,
-  onDownload,
-  onSelect,
+  onLongPress,
   onVisibleRangeChange,
 }: VirtualizedTrackListProps) {
+  // The list does not take a new viewability callback: it reads the latest.
   const onVisibleRangeChangeRef = useRef(onVisibleRangeChange);
-  onVisibleRangeChangeRef.current = onVisibleRangeChange;
+  useLayoutEffect(() => {
+    onVisibleRangeChangeRef.current = onVisibleRangeChange;
+  });
 
   // Build flat data array: real rows + placeholders for out-of-window indices
   const listData: ListItem[] = useMemo(() => {
@@ -175,14 +146,14 @@ function VirtualizedTrackList({
     if (isPlaceholder(item)) {
       return <PlaceholderRow index={item.index} />;
     }
-    return <MemoizedTrackRow track={item} />;
-  }, []);
+    return <MemoizedTrackRow track={item} current={item.id === currentTrackId} />;
+  }, [currentTrackId]);
 
   const keyExtractor = useCallback((item: ListItem) => item.id, []);
 
   const lastViewableReport = useRef(0);
   const onViewableItemsChanged = useCallback(
-    ({ viewableItems }: { viewableItems: Array<{ index: number | null }> }) => {
+    ({ viewableItems }: { viewableItems: { index: number | null }[] }) => {
       const now = Date.now();
       if (viewableItems.length === 0) return;
       const indices = viewableItems
@@ -207,17 +178,7 @@ function VirtualizedTrackList({
     [],
   );
 
-  const contextValue = useRef<TrackListContextValue>({
-    pendingActionRef: { current: pendingAction },
-    onPlayRef: { current: onPlay },
-    onDownloadRef: { current: onDownload },
-    onSelectRef: { current: onSelect },
-  }).current;
-
-  contextValue.pendingActionRef.current = pendingAction;
-  contextValue.onPlayRef.current = onPlay;
-  contextValue.onDownloadRef.current = onDownload;
-  contextValue.onSelectRef.current = onSelect;
+  const contextValue = useMemo(() => ({ onPlay, onLongPress }), [onPlay, onLongPress]);
 
   const overrideItemLayout = useCallback(
     (layout: { size?: number; span?: number }) => {
@@ -253,9 +214,6 @@ const styles = StyleSheet.create({
     height: TRACK_ROW_HEIGHT,
     paddingHorizontal: 12,
     backgroundColor: "#1A1D1B",
-  },
-  trackRowSelected: {
-    backgroundColor: "#2A3A2E",
   },
   trackRowCurrent: {
     backgroundColor: "#1E2E22",
@@ -295,20 +253,12 @@ const styles = StyleSheet.create({
     color: "#8A9B8E",
     fontSize: 12,
   },
-  downloadButton: {
-    backgroundColor: "#3A5A3E",
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    justifyContent: "center",
+  remoteText: {
+    color: "#7E8895",
+  },
+  fileIcon: {
+    width: 20,
     alignItems: "center",
-  },
-  downloadButtonText: {
-    color: "#F4F7F5",
-    fontSize: 14,
-  },
-  mutedText: {
-    color: "#8A9B8E",
   },
   placeholderRow: {
     height: TRACK_ROW_HEIGHT,

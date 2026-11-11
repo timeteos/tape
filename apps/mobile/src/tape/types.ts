@@ -30,11 +30,8 @@ export type LibraryErrorDto = {
   message: string;
 };
 
-export type TrackAvailabilityDto =
-  | "readyLocal"
-  | "downloading"
-  | "remoteOnly"
-  | "missing";
+/** A track's audio file on this device; the desktop's vocabulary. */
+export type FileStatusDto = "local" | "downloading" | "failed" | "remote" | "missing";
 
 export type TrackSortAttributeDto = "title" | "album" | "artist" | "duration";
 
@@ -44,11 +41,22 @@ export type TrackRowDto = {
   album: string;
   artist: string;
   durationLabel: string;
-  discNumber: number | null;
-  trackNumber: number | null;
-  availability: TrackAvailabilityDto;
-  isSelected: boolean;
-  isCurrent: boolean;
+  /** The audio file: `DownloadsDto.running` is keyed by it. */
+  blob: string | null;
+  file: FileStatusDto;
+  /** Why its download failed, when `file` is "failed". */
+  failure: string | null;
+  /** The other members that reported having the file (`DeviceDto.id`). */
+  reportedOn: string[];
+};
+
+/** A collection's audio files, counted per track. */
+export type CollectionFilesDto = {
+  tracks: number;
+  local: number;
+  downloading: number;
+  bytes: number;
+  localBytes: number;
 };
 
 export type TrackDataDto = {
@@ -62,21 +70,12 @@ export type TrackDataDto = {
 
 export type AlbumSortAttributeDto = "name" | "artist";
 
-export type AlbumDownloadStatusDto =
-  | "downloaded"
-  | "downloading"
-  | "partial"
-  | "notDownloaded"
-  | "empty";
-
 export type AlbumRowDto = {
   albumId: string | null;
   albumTitle: string;
   artistName: string;
   artworkPath: string | null;
-  trackCount: number;
-  trackIds: string[];
-  downloadStatus: AlbumDownloadStatusDto;
+  files: CollectionFilesDto;
 };
 
 export type AlbumDataDto = {
@@ -98,7 +97,7 @@ export type ArtistRowDto = {
   artistId: string;
   artistName: string;
   albumCount: number;
-  trackCount: number;
+  files: CollectionFilesDto;
 };
 
 export type ArtistDataDto = {
@@ -149,10 +148,59 @@ export type LibraryInfoDto = {
   libraryName: string;
   databasePath: string;
   filesPath: string;
-  devices: { id: string; name: string; thisDevice: boolean; sync: unknown }[];
+  devices: DeviceDto[];
   invitationCode: string | null;
   devicesMessage: string | null;
-  downloads: { waiting: number; running: number; done: number; failed: number; message: string | null; lastError: string | null };
+};
+
+export type DeviceDto = {
+  id: string;
+  name: string;
+  thisDevice: boolean;
+  sync: {
+    progress: unknown | null;
+    lastSyncedAtMs: number | null;
+    /** "unreachable", "interrupted", "libraryNotOpen", "clockAhead" or "failed". */
+    problem: string | null;
+    message: string | null;
+  };
+};
+
+/** The downloads, for the top bars and their overview. */
+export type DownloadsDto = {
+  /** Files remain, or failures not dismissed: the top bars show the button. */
+  active: boolean;
+  remaining: number;
+  remainingBytes: number;
+  done: number;
+  doneBytes: number;
+  running: { blob: string; title: string; received: number; size: number }[];
+  failures: { blob: string; title: string; reason: string }[];
+  /** Why nothing downloads any more (a full disk). */
+  paused: string | null;
+  /** About the last request or removal. */
+  message: string | null;
+};
+
+/** What downloading a scope would fetch. */
+export type DownloadPlanDto = { tracks: number; bytes: number; freeBytes: number | null };
+
+/** What removing a scope's files would delete. */
+export type RemovalPlanDto = {
+  tracks: number;
+  bytes: number;
+  /** Files no other device reported having: deleted all the same. */
+  lastCopies: number;
+  /** The track playing, kept. */
+  playing: string | null;
+};
+
+/** What is on this device, the largest first. */
+export type StorageDto = {
+  library: CollectionFilesDto;
+  freeBytes: number | null;
+  totalBytes: number | null;
+  collections: { id: string; name: string; files: CollectionFilesDto }[];
 };
 
 export type TracklistEntryKindDto =
@@ -185,14 +233,15 @@ export type TracklistDto = {
 export type TagDto = {
   id: string;
   name: string;
-  lastUsed: number;
-  trackCount: number;
   selected: boolean;
+  files: CollectionFilesDto;
 };
 
 export type TagsDto = {
   tags: TagDto[];
   hasActiveFilter: boolean;
+  /** The whole library's. */
+  libraryFiles: CollectionFilesDto;
 };
 
 export type NotificationSettingsDto = {
@@ -240,6 +289,7 @@ export type AppDto = {
   search: SearchDto;
   tags: TagsDto;
   libraryInfo: LibraryInfoDto;
+  downloads: DownloadsDto;
   status: StatusDto;
 };
 

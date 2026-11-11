@@ -2,7 +2,10 @@ import { requireNativeModule } from "expo";
 
 const TapeMobileBridgeModule = requireNativeModule("TapeMobileBridge");
 
-/** The native module instance — use with `useEvent` to subscribe to events. */
+/**
+ * The native module instance. Its `onSnapshotChanged` event carries `json`:
+ * the whole state, or `{"patch": {...}}` of the views that changed.
+ */
 export const TapeMobileBridgeNativeModule = TapeMobileBridgeModule;
 
 export async function getSnapshotJson(): Promise<string> {
@@ -41,14 +44,6 @@ export async function showArtist(artistId: string): Promise<void> {
   await TapeMobileBridgeModule.showArtist(artistId);
 }
 
-export async function refreshLibrary(): Promise<void> {
-  await TapeMobileBridgeModule.refreshLibrary();
-}
-
-export async function selectTrack(trackId: string): Promise<void> {
-  await TapeMobileBridgeModule.selectTrack(trackId);
-}
-
 export async function playTrack(trackId: string): Promise<void> {
   await TapeMobileBridgeModule.playTrack(trackId);
 }
@@ -68,15 +63,40 @@ export async function seekPlayback(positionMs: number): Promise<void> {
   await TapeMobileBridgeModule.seekPlayback(positionMs);
 }
 
-export async function downloadTrack(trackId: string): Promise<void> {
-  await TapeMobileBridgeModule.downloadTrack(trackId);
-}
-
 export async function joinLibrary(code: string): Promise<void> {
   await TapeMobileBridgeModule.joinLibrary(code);
 }
-export async function downloadLibrary(): Promise<void> { await TapeMobileBridgeModule.downloadLibrary(); }
-export async function deleteDownloadedFiles(): Promise<void> { await TapeMobileBridgeModule.deleteDownloadedFiles(); }
+
+// Downloads. A scope is a kind ("track", "file", "album", "artist", "tag",
+// "library") and the id of what it names ("" for the library).
+export async function download(scope: string, id: string): Promise<void> {
+  await TapeMobileBridgeModule.download(scope, id);
+}
+export async function cancelDownloads(scope: string, id: string): Promise<void> {
+  await TapeMobileBridgeModule.cancelDownloads(scope, id);
+}
+export async function cancelAllDownloads(): Promise<void> {
+  await TapeMobileBridgeModule.cancelAllDownloads();
+}
+export async function clearDownloadFailures(): Promise<void> {
+  await TapeMobileBridgeModule.clearDownloadFailures();
+}
+export async function deleteFiles(scope: string, id: string): Promise<void> {
+  await TapeMobileBridgeModule.deleteFiles(scope, id);
+}
+/** JSON of what downloading the scope would fetch, and the free space. */
+export async function planDownloadJson(scope: string, id: string): Promise<string> {
+  return TapeMobileBridgeModule.planDownload(scope, id);
+}
+/** JSON of what removing the scope's files would delete. */
+export async function planRemovalJson(scope: string, id: string): Promise<string> {
+  return TapeMobileBridgeModule.planRemoval(scope, id);
+}
+/** JSON of what is on this device by "album", "artist" or "tag". */
+export async function storageJson(kind: string): Promise<string> {
+  return TapeMobileBridgeModule.storage(kind);
+}
+
 export async function nextTrack(): Promise<void> { await TapeMobileBridgeModule.nextTrack(); }
 export async function previousTrack(): Promise<void> { await TapeMobileBridgeModule.previousTrack(); }
 

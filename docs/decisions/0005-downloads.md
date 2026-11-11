@@ -2,8 +2,8 @@
 
 - Status: Accepted; desktop, Android and iOS implemented (mobile uses UniFFI).
   iOS uses a background URLSession host through UniFFI. Per-row and
-  per-collection state, scoped cancel and removal (2026-11-11): backend
-  done, UI pending
+  per-collection state, scoped cancel and removal (2026-11-11): backend,
+  desktop and mobile UI done (mobile checked on Android only)
 - Date: 2026-11-04, revised 2026-11-11
 
 ## Context
@@ -613,11 +613,14 @@ challenge.
 - **Hashing files found again**: a disk of 100,000 tracks plugged back
   means hashing them all. Done anyway for now; may be relaxed (size and
   modification time) later.
-- **The UI** has track and whole-library download actions on mobile, and
-  "Delete downloaded music" in its settings. The desktop app draws rows'
-  file states, collections' headers and badges, a top-bar icon with an
-  overview of the downloads, scoped cancel and removal with their
-  confirmations; mobile does not yet.
+- **The UI**: both apps draw rows' file states, collections' buttons and
+  badges, a top-bar icon with an overview of the downloads, scoped cancel
+  and removal with their confirmations. Mobile also has a storage screen:
+  the collections with files here, largest first
+  (`TapeApp::storage`, one `GROUP BY … HAVING` query), and the disk's
+  space. The mobile bridge pushes the views as they change (the whole
+  state per session, then the changed `AppDto` fields), so the downloads'
+  progress sends the downloads alone.
 - **iOS real-device validation**: the Swift delegate, persisted attempts/outcomes,
   cancellation and local-network permission support are implemented. Suspension,
   background wake/relaunch, TLS challenges and permission behavior need a real

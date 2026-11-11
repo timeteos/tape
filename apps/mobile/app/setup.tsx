@@ -1,7 +1,8 @@
-import { type ComponentRef, useCallback, useEffect, useRef, useState } from "react";
+import { type ComponentRef, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
 import { tapeMobileClient } from "@/src/tape/client";
+import { useAppSnapshot } from "@/src/tape/useAppSnapshot";
 
 export default function SetupScreen() {
   const router = useRouter();
@@ -24,36 +25,29 @@ export default function SetupScreen() {
       inputs.current[Math.min(index + Math.floor(value.length / 4), 2)]?.focus();
     }
   };
-  const [joining, setJoining] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const refresh = useCallback(async () => {
-    try {
-      const snapshot = await tapeMobileClient.getSnapshot();
-      if (snapshot.state === "home") { router.replace("/(tabs)/library"); return; }
-      const message = snapshot.state === "setup" ? snapshot.app.status.lastError : snapshot.app.lastError;
-      if (message) { setError(message); setJoining(false); }
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-      setJoining(false);
-    }
-  }, [router]);
-
+  // Joining finishes asynchronously in tape-app: its outcome is pushed. A
+  // status error other than the one shown when joining was asked is its failure.
+  const snapshot = useAppSnapshot();
+  const state = snapshot.state;
+  const pushed = state == null ? snapshot.error
+    : state.state === "setup" ? state.app.status.lastError
+    : state.state === "error" ? state.app.lastError : null;
+  const [asked, setAsked] = useState<{ before: string | null } | null>(null);
+  const joining = asked != null && pushed === asked.before;
+  const shownError = error ?? (joining ? null : pushed);
   useEffect(() => {
-    refresh();
-    // Joining finishes asynchronously in tape-app; this also observes errors
-    // before a native event subscription is created on the library screen.
-    const timer = setInterval(refresh, 700);
-    return () => clearInterval(timer);
-  }, [refresh]);
+    if (state?.state === "home") router.replace("/(tabs)/library");
+  }, [router, state]);
 
   const join = async () => {
     if (!codeComplete || joining) return;
-    setError(null); setJoining(true);
+    setError(null); setAsked({ before: pushed });
     try { await tapeMobileClient.joinLibrary(code.trim()); }
     catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
-      setJoining(false);
+      setAsked(null);
     }
   };
 
@@ -82,7 +76,7 @@ export default function SetupScreen() {
         <Text style={styles.buttonText}>{joining ? "Joining…" : "Join library"}</Text>
       </Pressable>
       {joining && <ActivityIndicator color="#F4F7F5" />}
-      {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+      {shownError && <Text accessibilityRole="alert" style={styles.error}>{shownError}</Text>}
     </ScrollView>
     </KeyboardAvoidingView>
   );
