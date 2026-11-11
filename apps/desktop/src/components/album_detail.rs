@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, ObjectFit, div, img, px};
-use tape_app::{CatalogGroupSort, CatalogViewModel, DEFAULT_ALBUM_SORT};
+use tape_app::{CatalogGroupSort, CatalogViewModel, DEFAULT_ALBUM_SORT, DownloadScope};
 
 use crate::helpers::format_millis;
 use crate::root::TapeRoot;
@@ -67,7 +67,14 @@ impl TapeRoot {
                         .text_sm()
                         .text_color(t.text_muted)
                         .child(format!("{} tracks", album.tracks.len())),
-                ),
+                )
+                .children(self.render_collection_files(
+                    "album-files",
+                    DownloadScope::Album(album.id.clone()),
+                    format!("\"{}\"", album.name),
+                    &album.files,
+                    cx,
+                )),
         );
 
         let tracks =
@@ -97,6 +104,7 @@ impl TapeRoot {
                         .px_3()
                         .py_1()
                         .bg(t.track_bg)
+                        .when(!playable, |row| row.text_color(t.text_muted))
                         .hover(|style| style.bg(theme().track_bg_hover))
                         .border_b_1()
                         .border_color(t.border)

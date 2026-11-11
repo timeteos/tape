@@ -8,6 +8,8 @@ use tape_app::{
 use tape_core::TagId;
 
 use crate::components::content::{group_label, same_group};
+use crate::components::file_status::fraction;
+use crate::components::progress_ring::progress_ring;
 use crate::helpers::{format_bytes, format_total_duration};
 use crate::icons::Icon;
 use crate::root::TapeRoot;
@@ -188,6 +190,8 @@ impl TapeRoot {
                                         let tag_id = tag.id.clone();
                                         let point_tag_id = tag.id.clone();
                                         let is_selected = selected.contains(&tag.id);
+                                        let open_menu = Self::tag_context_menu_opener(&tag, cx);
+                                        let files = tag.files;
                                         Self::sidebar_row(
                                             ("tag-panel-row", index),
                                             is_selected,
@@ -205,7 +209,15 @@ impl TapeRoot {
                                             }
                                             cx.notify();
                                         }))
+                                        .on_mouse_down(gpui::MouseButton::Right, open_menu)
                                         .child(div().flex_1().min_w_0().truncate().child(tag.name))
+                                        .when(files.downloading > 0, |row| {
+                                            row.child(progress_ring(
+                                                12.,
+                                                Some(fraction(files.local_bytes, files.bytes)),
+                                                t.accent,
+                                            ))
+                                        })
                                         .child(
                                             div()
                                                 .id(("tag-panel-point", index))

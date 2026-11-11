@@ -5,6 +5,7 @@ use tape_app::{
     SortOrder,
 };
 
+use crate::components::downloads::collection_badge;
 use crate::components::uniform_grid::uniform_grid;
 use crate::root::TapeRoot;
 use crate::theme::theme;
@@ -154,10 +155,19 @@ impl TapeRoot {
                                         .gap_1()
                                         .child(
                                             div()
-                                                .text_color(t.text_primary)
-                                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                .truncate()
-                                                .child(title),
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .text_color(t.text_primary)
+                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                        .truncate()
+                                                        .child(title),
+                                                )
+                                                .children(collection_badge(&album.files)),
                                         )
                                         .child(
                                             div()

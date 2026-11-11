@@ -21,11 +21,13 @@ macro_rules! icons {
 }
 
 icons! {
+    ArrowDown => "arrow_down",
     AudioOn => "audio_on",
     BookCopy => "book_copy",
     Check => "check",
     ChevronDown => "chevron_down",
     ChevronRight => "chevron_right",
+    CircleAlert => "circle_alert",
     Close => "close",
     CloudDownload => "cloud_download",
     Disconnected => "disconnected",
@@ -46,6 +48,7 @@ icons! {
     Plus => "plus",
     Settings => "settings",
     Tag => "tag",
+    Warning => "warning",
 }
 
 #[cfg(test)]

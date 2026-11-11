@@ -497,8 +497,10 @@ is that of the screen, not of the queue.
 
 **Commands and plans.**
 
-- `Download(scope)`, scope a track, an album, an artist, a tag or the
-  library (item 1).
+- `Download(scope)`, scope a track, a selection of tracks, a file (the
+  tracks whose audio it is: a running or failed download, cancelled or
+  retried from the overview), an album, an artist, a tag or the library
+  (item 1).
 - `CancelDownloads(scope)`: `cancel` of the scope's files (audio and
   covers). `CancelAllDownloads`: `cancel_all`. `ClearDownloadFailures`.
 - `DeleteFiles(scope)` (Consequences).
@@ -612,10 +614,10 @@ challenge.
   means hashing them all. Done anyway for now; may be relaxed (size and
   modification time) later.
 - **The UI** has track and whole-library download actions on mobile, and
-  "Delete downloaded music" in its settings. Rows' file states,
-  collections' badges, a top-bar icon with an overview of the downloads,
-  scoped cancel and removal with their confirmations are in the view
-  models and commands, not drawn yet.
+  "Delete downloaded music" in its settings. The desktop app draws rows'
+  file states, collections' headers and badges, a top-bar icon with an
+  overview of the downloads, scoped cancel and removal with their
+  confirmations; mobile does not yet.
 - **iOS real-device validation**: the Swift delegate, persisted attempts/outcomes,
   cancellation and local-network permission support are implemented. Suspension,
   background wake/relaunch, TLS challenges and permission behavior need a real

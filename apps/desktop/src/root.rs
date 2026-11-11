@@ -11,11 +11,13 @@ use gpui::{
 };
 use tape_app::{
     AppCommand, AppView, CatalogFilter, CatalogGroupSort, CatalogQuery, CatalogViewModel,
-    CommandSender, DEFAULT_ALBUM_SORT, FALLBACK_TRACK_SORT, LibraryInfoViewModel, PlayerViewModel,
-    SearchPaletteViewModel, Session, SetupCommand, SetupView, StateView, StatusViewModel,
-    TagsViewModel, TapeApp, TapeMode, TrackSortAttribute, TrackSortSpec, TrackTagsViewModel,
-    TracklistViewModel,
+    CommandSender, DEFAULT_ALBUM_SORT, DownloadPlan, FALLBACK_TRACK_SORT, LibraryInfoViewModel,
+    PlayerViewModel, RemovalPlan, SearchPaletteViewModel, Session, SetupCommand, SetupView,
+    StateView, StatusViewModel, TagViewModel, TagsViewModel, TapeApp, TapeMode, TrackSortAttribute,
+    TrackSortSpec, TrackTagsViewModel, TracklistViewModel,
 };
+
+pub(crate) use crate::components::removal_modal::RemovalModal;
 use tape_core::{TagId, TrackId};
 
 use crate::search_list::{self, Row, Section};
@@ -107,10 +109,19 @@ pub(crate) struct TapeRoot {
     pub(crate) is_leaving_library: bool,
     pub(crate) library_setup_modal: Option<LibrarySetupModal>,
     pub(crate) new_tag_modal: Option<NewTagContext>,
-    pub(crate) delete_file_modal: Option<DeleteFileModal>,
+    pub(crate) removal_modal: Option<RemovalModal>,
+    /// A download refused for the space it needs.
+    pub(crate) no_space: Option<DownloadPlan>,
+    pub(crate) is_downloads_modal_open: bool,
     pub(crate) new_tag_draft: String,
     pub(crate) track_tag_menu: Option<TrackTagMenuContext>,
     pub(crate) track_context_menu: Option<TrackContextMenuContext>,
+    pub(crate) tag_context_menu: Option<TagContextMenu>,
+    /// The tracks selected in the track list (Ctrl/Cmd- or Shift-click),
+    /// for its context menu.
+    pub(crate) selected_tracks: Vec<TrackId>,
+    /// The row a Shift-click extends the selection from.
+    pub(crate) selection_anchor: Option<usize>,
     pub(crate) create_library_name: String,
     /// The pairing code being typed in the "Join a library" modal.
     pub(crate) join_code: String,
@@ -143,15 +154,6 @@ pub(crate) enum LibrarySetupModal {
     ImportMusic,
 }
 
-/// Asking to delete the audio file of a track from this device.
-#[derive(Debug, Clone)]
-pub(crate) struct DeleteFileModal {
-    pub(crate) track_id: TrackId,
-    pub(crate) title: String,
-    /// Names of the other devices that reported the file.
-    pub(crate) holders: Vec<String>,
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct NewTagContext {
     pub(crate) track_id: Option<TrackId>,
@@ -169,9 +171,22 @@ pub(crate) struct TrackTagMenuContext {
 pub(crate) struct TrackContextMenuContext {
     pub(crate) track_id: TrackId,
     pub(crate) track_title: String,
+    /// What downloading and removing act on: the selection, if the row is
+    /// in it, else the track.
+    pub(crate) tracks: Vec<TrackId>,
     /// Whether the track's file is on this device: play and queue are
     /// offered only then.
     pub(crate) playable: bool,
+    pub(crate) position: gpui::Point<Pixels>,
+    /// What downloading and removing `tracks` would do, once counted.
+    pub(crate) download: Option<DownloadPlan>,
+    pub(crate) removal: Option<RemovalPlan>,
+}
+
+/// The context menu of a tag in the sidebar (right-click).
+#[derive(Debug, Clone)]
+pub(crate) struct TagContextMenu {
+    pub(crate) tag: TagViewModel,
     pub(crate) position: gpui::Point<Pixels>,
 }
 
@@ -307,10 +322,15 @@ impl TapeRoot {
             is_leaving_library: false,
             library_setup_modal: None,
             new_tag_modal: None,
-            delete_file_modal: None,
+            removal_modal: None,
+            no_space: None,
+            is_downloads_modal_open: false,
             new_tag_draft: String::new(),
             track_tag_menu: None,
             track_context_menu: None,
+            tag_context_menu: None,
+            selected_tracks: Vec::new(),
+            selection_anchor: None,
             create_library_name: String::new(),
             join_code: String::new(),
             is_filter_panel_open: true,
@@ -570,9 +590,14 @@ impl TapeRoot {
         self.setup_commands = setup_commands;
         self.is_filter_panel_open = true;
         self.is_tracklist_panel_open = false;
-        self.delete_file_modal = None;
+        self.removal_modal = None;
+        self.no_space = None;
+        self.is_downloads_modal_open = false;
         self.track_tag_menu = None;
         self.track_context_menu = None;
+        self.tag_context_menu = None;
+        self.selected_tracks.clear();
+        self.selection_anchor = None;
     }
 
     pub(crate) fn dispatch(&mut self, command: AppCommand) {
@@ -767,27 +792,18 @@ impl TapeRoot {
         self.new_tag_draft.clear();
     }
 
-    pub(crate) fn open_delete_file_modal(
-        &mut self,
-        track_id: TrackId,
-        title: String,
-        holders: Vec<String>,
-    ) {
-        self.delete_file_modal = Some(DeleteFileModal {
-            track_id,
-            title,
-            holders,
-        });
+    /// Before another modal opens.
+    pub(crate) fn close_menus_and_modals(&mut self) {
         self.close_new_tag_modal();
-        self.is_search_modal_open = false;
+        self.close_search_modal();
         self.is_settings_modal_open = false;
         self.close_library_info_modal();
+        self.close_downloads_modal();
+        self.removal_modal = None;
+        self.no_space = None;
         self.track_tag_menu = None;
         self.track_context_menu = None;
-    }
-
-    pub(crate) fn close_delete_file_modal(&mut self) {
-        self.delete_file_modal = None;
+        self.tag_context_menu = None;
     }
 
     pub(crate) fn open_track_tag_menu(
@@ -1050,12 +1066,15 @@ impl TapeRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Escape closes the track menus.
+        // Escape closes the menus.
         if event.keystroke.key.as_str() == "escape"
-            && (self.track_context_menu.is_some() || self.track_tag_menu.is_some())
+            && (self.track_context_menu.is_some()
+                || self.track_tag_menu.is_some()
+                || self.tag_context_menu.is_some())
         {
             self.track_context_menu = None;
             self.track_tag_menu = None;
+            self.tag_context_menu = None;
             cx.stop_propagation();
             cx.notify();
             return;
@@ -1063,12 +1082,24 @@ impl TapeRoot {
 
         // Destructive: Escape cancels, nothing confirms from the keyboard.
         // Other keys are swallowed so that Space does not toggle playback.
-        if self.delete_file_modal.is_some() {
+        // The downloads' modals likewise.
+        if self.removal_modal.is_some() || self.no_space.is_some() || self.is_downloads_modal_open {
             if event.keystroke.key.as_str() == "escape" {
-                self.close_delete_file_modal();
+                self.removal_modal = None;
+                self.no_space = None;
+                self.close_downloads_modal();
                 cx.notify();
             }
             cx.stop_propagation();
+            return;
+        }
+
+        // Escape clears the track selection.
+        if event.keystroke.key.as_str() == "escape" && !self.selected_tracks.is_empty() {
+            self.selected_tracks.clear();
+            self.selection_anchor = None;
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
 
@@ -1445,7 +1476,9 @@ impl Render for TapeRoot {
                 if self.is_search_modal_open
                     || self.library_setup_modal.is_some()
                     || self.new_tag_modal.is_some()
-                    || self.delete_file_modal.is_some()
+                    || self.removal_modal.is_some()
+                    || self.no_space.is_some()
+                    || self.is_downloads_modal_open
                 {
                     "TapeSearch"
                 } else if self.is_settings_modal_open || self.is_library_info_modal_open {
@@ -1584,11 +1617,14 @@ impl Render for TapeRoot {
             .child(self.render_search_modal(cx))
             .child(self.render_track_tag_menu_overlay(cx))
             .child(self.render_track_context_menu_overlay(cx))
+            .child(self.render_tag_context_menu_overlay(cx))
             .child(self.render_library_setup_modal(cx))
             .child(self.render_settings_modal(cx))
             .child(self.render_library_info_modal(cx))
             .child(self.render_new_tag_modal(cx))
-            .child(self.render_delete_file_modal(cx));
+            .child(self.render_downloads_modal(cx))
+            .child(self.render_removal_modal(cx))
+            .child(self.render_no_space_modal(cx));
 
         let frame_elapsed = frame_start.elapsed();
         if frame_elapsed.as_millis() > 2 {

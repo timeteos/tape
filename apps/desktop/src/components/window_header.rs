@@ -149,6 +149,9 @@ impl TapeRoot {
             .flex()
             .items_center()
             .gap_1()
+            .when(self.library_info_view.downloads.active, |d| {
+                d.child(self.render_downloads_button(cx))
+            })
             .child(Self::ghost_icon_button(
                 "header-app-settings",
                 Icon::Settings,

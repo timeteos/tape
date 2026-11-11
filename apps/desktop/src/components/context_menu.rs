@@ -5,9 +5,15 @@ use gpui::{
     Anchor, App, ClickEvent, Context, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
     Window, anchored, div, px,
 };
-use tape_app::{AppCommand, FileStatus, TrackRowViewModel};
+use tape_app::{
+    AppCommand, DownloadPlan, DownloadScope, FileStatus, RemovalPlan, TagViewModel,
+    TrackRowViewModel,
+};
+use tape_core::TrackId;
 
-use crate::root::{TapeRoot, TrackContextMenuContext};
+use crate::components::downloads::tracks_text;
+use crate::helpers::format_bytes;
+use crate::root::{TagContextMenu, TapeRoot, TrackContextMenuContext};
 use crate::theme::theme;
 
 type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -130,9 +136,43 @@ pub(crate) fn render_context_menu(
         .into_any_element()
 }
 
+/// The scope of a few tracks: one track alone is `Track` (a missing file
+/// is downloaded again).
+pub(crate) fn tracks_scope(tracks: &[TrackId]) -> DownloadScope {
+    match tracks {
+        [track] => DownloadScope::Track(track.clone()),
+        tracks => DownloadScope::Tracks(tracks.to_vec()),
+    }
+}
+
+/// The download entry of a menu: its label, and whether it acts.
+fn download_entry(plan: Option<&DownloadPlan>) -> (String, bool) {
+    match plan {
+        Some(plan) if plan.tracks > 0 => (
+            format!(
+                "Download {} · {}",
+                tracks_text(plan.tracks),
+                format_bytes(plan.bytes)
+            ),
+            true,
+        ),
+        _ => ("Download".to_owned(), false),
+    }
+}
+
+/// The removal entry of a menu: its label, and whether it acts.
+fn removal_entry(plan: Option<&RemovalPlan>) -> (String, bool) {
+    match plan {
+        Some(plan) if plan.tracks > 0 => {
+            (format!("Remove from this device ({})", plan.tracks), true)
+        }
+        _ => ("Remove from this device".to_owned(), false),
+    }
+}
+
 impl TapeRoot {
-    /// The right-click handler of a track row: opens the track's menu at the
-    /// pointer.
+    /// The right-click handler of a track row: opens the menu at the
+    /// pointer, for the selection if the row is in it, else for the track.
     pub(crate) fn track_context_menu_opener(
         track: &TrackRowViewModel,
         cx: &mut Context<Self>,
@@ -143,15 +183,104 @@ impl TapeRoot {
         let playable = matches!(track.file, FileStatus::Local(_));
         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
             this.track_tag_menu = None;
+            this.tag_context_menu = None;
+            let tracks = if this.selected_tracks.contains(&track_id) {
+                this.selected_tracks.clone()
+            } else {
+                this.selected_tracks.clear();
+                this.selection_anchor = None;
+                vec![track_id.clone()]
+            };
             this.track_context_menu = Some(TrackContextMenuContext {
                 track_id: track_id.clone(),
                 track_title: track_title.clone(),
+                tracks: tracks.clone(),
                 playable,
+                position: event.position,
+                download: None,
+                removal: None,
+            });
+            this.count_menu_tracks(tracks, cx);
+            cx.stop_propagation();
+            cx.notify();
+        })
+    }
+
+    /// Counts what downloading and removing the menu's tracks would do.
+    fn count_menu_tracks(&self, tracks: Vec<TrackId>, cx: &mut Context<Self>) {
+        let app = self.app_shell.clone();
+        cx.spawn(async move |this, cx| {
+            let scope = tracks_scope(&tracks);
+            let download = app.plan_download(scope.clone()).await.ok();
+            let removal = app.plan_removal(scope).await.ok();
+            let _ = this.update(cx, |this, cx| {
+                if let Some(menu) =
+                    (this.track_context_menu.as_mut()).filter(|m| m.tracks == tracks)
+                {
+                    menu.download = download;
+                    menu.removal = removal;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The right-click handler of a tag in the sidebar.
+    pub(crate) fn tag_context_menu_opener(
+        tag: &TagViewModel,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+        let tag = tag.clone();
+        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+            this.track_tag_menu = None;
+            this.track_context_menu = None;
+            this.tag_context_menu = Some(TagContextMenu {
+                tag: tag.clone(),
                 position: event.position,
             });
             cx.stop_propagation();
             cx.notify();
         })
+    }
+
+    pub(crate) fn render_tag_context_menu_overlay(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let Some(menu) = self.tag_context_menu.clone() else {
+            return div().into_any_element();
+        };
+        let files = menu.tag.files;
+        let scope = DownloadScope::Tag(menu.tag.id.clone());
+        let download = {
+            let scope = scope.clone();
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.tag_context_menu = None;
+                this.request_download(scope.clone(), cx);
+                cx.notify();
+            })
+        };
+        let remove = {
+            let name = format!("\"{}\"", menu.tag.name);
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.open_removal_modal(scope.clone(), name.clone(), cx);
+                cx.notify();
+            })
+        };
+        let missing = files.tracks > files.local + files.downloading;
+        render_context_menu(
+            "tag-context-menu",
+            menu.position,
+            vec![
+                Entry::item("Download tag", missing, download),
+                Entry::item("Remove from this device", files.local > 0, remove),
+            ],
+            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.tag_context_menu = None;
+                cx.notify();
+            }),
+        )
     }
 
     pub(crate) fn render_track_context_menu_overlay(
@@ -200,20 +329,99 @@ impl TapeRoot {
             })
         };
 
-        render_context_menu(
-            "track-context-menu",
-            menu.position,
+        let scope = tracks_scope(&menu.tracks);
+        let (download_label, can_download) = download_entry(menu.download.as_ref());
+        let download = {
+            let scope = scope.clone();
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.track_context_menu = None;
+                this.request_download(scope.clone(), cx);
+                cx.notify();
+            })
+        };
+        let (removal_label, can_remove) = removal_entry(menu.removal.as_ref());
+        let remove = {
+            let name = match menu.tracks.len() {
+                1 => format!("\"{}\"", menu.track_title),
+                count => format!("{count} tracks"),
+            };
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.open_removal_modal(scope.clone(), name.clone(), cx);
+                cx.notify();
+            })
+        };
+        let files = [
+            Entry::item(download_label, can_download, download),
+            Entry::item(removal_label, can_remove, remove),
+        ];
+        let entries: Vec<Entry> = if menu.tracks.len() > 1 {
+            let header = format!("{} tracks selected", menu.tracks.len());
+            std::iter::once(Entry::item(header, false, |_, _, _| {}))
+                .chain(files)
+                .collect()
+        } else {
             vec![
                 Entry::item("Play", playable, play),
                 Entry::item("Play next", playable, play_next),
                 Entry::item("Add to queue", playable, add_to_queue),
                 Entry::Separator,
-                Entry::item("Tags…", true, tags),
-            ],
+            ]
+            .into_iter()
+            .chain(files)
+            .chain([Entry::Separator, Entry::item("Tags…", true, tags)])
+            .collect()
+        };
+
+        render_context_menu(
+            "track-context-menu",
+            menu.position,
+            entries,
             cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.track_context_menu = None;
                 cx.notify();
             }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_track_alone_is_its_own_scope() {
+        let id = |text: &str| TrackId(text.to_owned());
+        assert_eq!(tracks_scope(&[id("a")]), DownloadScope::Track(id("a")));
+        assert_eq!(
+            tracks_scope(&[id("a"), id("b")]),
+            DownloadScope::Tracks(vec![id("a"), id("b")])
+        );
+    }
+
+    #[test]
+    fn the_entries_count_and_weigh_the_tracks() {
+        assert_eq!(download_entry(None), ("Download".to_owned(), false));
+        let plan = DownloadPlan {
+            tracks: 2,
+            bytes: 9_100_000,
+            free_bytes: None,
+        };
+        assert_eq!(
+            download_entry(Some(&plan)),
+            ("Download 2 tracks · 9.1 MB".to_owned(), true)
+        );
+        let nothing = RemovalPlan::default();
+        assert_eq!(
+            removal_entry(Some(&nothing)),
+            ("Remove from this device".to_owned(), false)
+        );
+        let removal = RemovalPlan {
+            tracks: 3,
+            ..RemovalPlan::default()
+        };
+        assert_eq!(
+            removal_entry(Some(&removal)),
+            ("Remove from this device (3)".to_owned(), true)
+        );
     }
 }
