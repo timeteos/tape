@@ -12,8 +12,8 @@ private final class BridgeException: Exception, @unchecked Sendable {
 private final class BridgeObserver: SnapshotObserver, @unchecked Sendable {
   weak var module: TapeMobileBridgeModule?
   init(_ module: TapeMobileBridgeModule) { self.module = module }
-  func onSnapshotChanged() throws {
-    module?.sendEvent("onSnapshotChanged", [:])
+  func onSnapshotChanged(json: String) throws {
+    module?.sendEvent("onSnapshotChanged", ["json": json])
   }
 }
 
@@ -89,12 +89,6 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("showArtist") { (artistId: String) throws in
       try self.bridge { try nativeShowArtist(artistId: artistId) }
     }
-    AsyncFunction("refreshLibrary") { () throws in
-      try self.bridge { try nativeRefreshLibrary() }
-    }
-    AsyncFunction("selectTrack") { (trackId: String) throws in
-      try self.bridge { try nativeSelectTrack(trackId: trackId) }
-    }
     AsyncFunction("playTrack") { (trackId: String) throws in
       try self.bridge { try nativePlayTrack(trackId: trackId) }
     }
@@ -107,17 +101,32 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("seekPlayback") { (positionMs: Double) throws in
       try self.bridge { try nativeSeekPlayback(positionMs: positionMs) }
     }
-    AsyncFunction("downloadTrack") { (trackId: String) throws in
-      try self.bridge { try nativeDownloadTrack(trackId: trackId) }
-    }
     AsyncFunction("joinLibrary") { (code: String) throws in
       try self.bridge { try nativeJoinLibrary(code: code) }
     }
-    AsyncFunction("downloadLibrary") { () throws in
-      try self.bridge { try nativeDownloadLibrary() }
+    AsyncFunction("download") { (scope: String, id: String) throws in
+      try self.bridge { try nativeDownload(scope: scope, id: id) }
     }
-    AsyncFunction("deleteDownloadedFiles") { () throws in
-      try self.bridge { try nativeDeleteDownloadedFiles() }
+    AsyncFunction("cancelDownloads") { (scope: String, id: String) throws in
+      try self.bridge { try nativeCancelDownloads(scope: scope, id: id) }
+    }
+    AsyncFunction("cancelAllDownloads") { () throws in
+      try self.bridge { try nativeCancelAllDownloads() }
+    }
+    AsyncFunction("clearDownloadFailures") { () throws in
+      try self.bridge { try nativeClearDownloadFailures() }
+    }
+    AsyncFunction("deleteFiles") { (scope: String, id: String) throws in
+      try self.bridge { try nativeDeleteFiles(scope: scope, id: id) }
+    }
+    AsyncFunction("planDownload") { (scope: String, id: String) throws -> String in
+      try self.bridge { try nativePlanDownload(scope: scope, id: id) }
+    }
+    AsyncFunction("planRemoval") { (scope: String, id: String) throws -> String in
+      try self.bridge { try nativePlanRemoval(scope: scope, id: id) }
+    }
+    AsyncFunction("storage") { (kind: String) throws -> String in
+      try self.bridge { try nativeStorage(kind: kind) }
     }
     AsyncFunction("requestNotificationPermission") { () throws in
       try self.bridge { try nativeRequestNotificationPermission() }

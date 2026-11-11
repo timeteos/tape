@@ -7,6 +7,7 @@ uniffi::setup_scaffolding!();
 pub mod commands;
 pub mod dto;
 mod notification_service;
+pub mod observer;
 
 use std::num::TryFromIntError;
 use std::path::{Path, PathBuf};

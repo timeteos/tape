@@ -26,7 +26,9 @@ class TapeMobileBridgeModule : Module() {
             bridge {
                 ensureOpen()
                 nativeStartObserving(object : SnapshotObserver {
-                    override fun onSnapshotChanged() { this@TapeMobileBridgeModule.onSnapshotChanged() }
+                    override fun onSnapshotChanged(json: String) {
+                        this@TapeMobileBridgeModule.sendEvent("onSnapshotChanged", bundleOf("json" to json))
+                    }
                 })
             }
         }
@@ -46,18 +48,21 @@ class TapeMobileBridgeModule : Module() {
         AsyncFunction("search") { text: String -> bridge { ensureOpen(); nativeSearch(text) } }
         AsyncFunction("showAlbum") { albumId: String -> bridge { ensureOpen(); nativeShowAlbum(albumId) } }
         AsyncFunction("showArtist") { artistId: String -> bridge { ensureOpen(); nativeShowArtist(artistId) } }
-        AsyncFunction("refreshLibrary") { bridge { ensureOpen(); nativeRefreshLibrary() } }
-        AsyncFunction("selectTrack") { trackId: String -> bridge { ensureOpen(); nativeSelectTrack(trackId) } }
         AsyncFunction("playTrack") { trackId: String -> bridge { ensureOpen(); nativePlayTrack(trackId) } }
         AsyncFunction("activateTrackFromView") { trackId: String, shuffling: Boolean ->
             bridge { ensureOpen(); nativeActivateTrackFromView(trackId, shuffling) }
         }
         AsyncFunction("togglePlayback") { bridge { ensureOpen(); nativeTogglePlayback() } }
         AsyncFunction("seekPlayback") { positionMs: Double -> bridge { ensureOpen(); nativeSeekPlayback(positionMs) } }
-        AsyncFunction("downloadTrack") { trackId: String -> bridge { ensureOpen(); nativeDownloadTrack(trackId) } }
         AsyncFunction("joinLibrary") { code: String -> bridge { ensureOpen(); nativeJoinLibrary(code) } }
-        AsyncFunction("downloadLibrary") { bridge { ensureOpen(); nativeDownloadLibrary() } }
-        AsyncFunction("deleteDownloadedFiles") { bridge { ensureOpen(); nativeDeleteDownloadedFiles() } }
+        AsyncFunction("download") { scope: String, id: String -> bridge { ensureOpen(); nativeDownload(scope, id) } }
+        AsyncFunction("cancelDownloads") { scope: String, id: String -> bridge { ensureOpen(); nativeCancelDownloads(scope, id) } }
+        AsyncFunction("cancelAllDownloads") { bridge { ensureOpen(); nativeCancelAllDownloads() } }
+        AsyncFunction("clearDownloadFailures") { bridge { ensureOpen(); nativeClearDownloadFailures() } }
+        AsyncFunction("deleteFiles") { scope: String, id: String -> bridge { ensureOpen(); nativeDeleteFiles(scope, id) } }
+        AsyncFunction("planDownload") { scope: String, id: String -> bridge { ensureOpen(); nativePlanDownload(scope, id) } }
+        AsyncFunction("planRemoval") { scope: String, id: String -> bridge { ensureOpen(); nativePlanRemoval(scope, id) } }
+        AsyncFunction("storage") { kind: String -> bridge { ensureOpen(); nativeStorage(kind) } }
         AsyncFunction("requestNotificationPermission") { bridge { ensureOpen(); nativeRequestNotificationPermission() } }
         AsyncFunction("refreshNotificationPermission") { bridge { ensureOpen(); nativeRefreshNotificationPermission() } }
         AsyncFunction("setNotificationPreferences") { downloadErrors: Boolean?, nowPlaying: Boolean? ->
@@ -97,11 +102,6 @@ class TapeMobileBridgeModule : Module() {
         nativeOpen(deviceId, deviceName, dbPath, filesDir.absolutePath, cacheDir.absolutePath)
         isOpen = true
     }
-
-    fun onSnapshotChanged() {
-        sendEvent("onSnapshotChanged", bundleOf())
-    }
-
 
     companion object {
         private var isOpen = false
