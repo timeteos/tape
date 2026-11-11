@@ -17,8 +17,8 @@ pub use crate::player::PlayerFactory;
 use crate::runtime::{RuntimeNode, close_deadline, run_on_runtime, wait_for_shutdown};
 use crate::sync::{AppNetwork, refresh_members, start_library_sync};
 use crate::{
-    AppCommand, AppError, AppResult, AppView, CommandSender, CommandView, DownloadPlan,
-    DownloadScope, Library, RemovalPlan, SetupCommand, SetupView,
+    AppCommand, AppError, AppResult, AppView, CollectionKind, CommandSender, CommandView,
+    DownloadPlan, DownloadScope, Library, RemovalPlan, SetupCommand, SetupView, StorageViewModel,
 };
 use tape_core::ops::DeviceId;
 
@@ -387,6 +387,18 @@ impl TapeApp {
         self.inner
             .runtime
             .spawn(plan)
+            .await
+            .map_err(|error| AppError::new(error.to_string()))?
+    }
+
+    /// What the library has on this device, by album, artist or tag, and the
+    /// disk's space: to choose what to remove.
+    pub async fn storage(&self, kind: CollectionKind) -> AppResult<StorageViewModel> {
+        let state = self.app_state()?;
+        let storage = async move { crate::downloads::storage(&state, kind).await };
+        self.inner
+            .runtime
+            .spawn(storage)
             .await
             .map_err(|error| AppError::new(error.to_string()))?
     }

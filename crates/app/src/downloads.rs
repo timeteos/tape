@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tape_catalog::{Catalog, FileRole};
+use tape_catalog::{Catalog, CollectionKind, FileRole};
 use tape_core::ops::BlobId;
 use tape_core::{BlobId as BlobText, TrackFilter};
 use tape_downloader::Downloader;
@@ -40,6 +40,7 @@ use crate::sync::AppPeers;
 use crate::{
     AppCommand, AppError, AppResult, CommandSender, DownloadPlan, DownloadScope,
     DownloadsViewModel, FailedFile, Library, LibraryStorageService, RemovalPlan, RunningFile,
+    StorageViewModel,
 };
 
 /// Covers larger than this get no thumbnails (they would be read whole
@@ -626,9 +627,14 @@ async fn forget_missing(files: &Storage, blobs: &[BlobText]) {
 
 /// The space left where downloaded files go, if it can be read.
 fn free_space(library: &Library) -> Option<u64> {
+    fs4::available_space(files_folder(library)?).ok()
+}
+
+/// The nearest existing folder of where downloaded audio files go.
+fn files_folder(library: &Library) -> Option<PathBuf> {
     let probe = library.storage.audio_path(&BlobText("probe".into()), None);
     let folder = probe.ancestors().skip(1).find(|folder| folder.exists())?;
-    fs4::available_space(folder).ok()
+    Some(folder.to_owned())
 }
 
 fn wanted_files(files: Vec<tape_catalog::NeededFile>) -> Vec<Wanted> {
@@ -744,6 +750,20 @@ pub(crate) async fn plan_removal(
         bytes: files.local_bytes,
         last_copies,
         playing,
+    })
+}
+
+/// What the library has on this device, by `kind`, and the disk's space.
+pub(crate) async fn storage(state: &AppState, kind: CollectionKind) -> AppResult<StorageViewModel> {
+    let catalog = &state.library.catalog;
+    let library = (catalog.collection_files(&TrackFilter::All).await).map_err(catalog_error)?;
+    let collections = (catalog.stored_collections(kind).await).map_err(catalog_error)?;
+    let folder = files_folder(&state.library);
+    Ok(StorageViewModel {
+        library,
+        free_bytes: folder.as_ref().and_then(|f| fs4::available_space(f).ok()),
+        total_bytes: folder.as_ref().and_then(|f| fs4::total_space(f).ok()),
+        collections,
     })
 }
 

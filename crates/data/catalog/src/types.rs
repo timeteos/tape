@@ -122,6 +122,24 @@ pub struct CollectionFiles {
     pub local_bytes: u64,
 }
 
+/// How collections are grouped, for [`Catalog::stored_collections`](crate::Catalog::stored_collections).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollectionKind {
+    Album,
+    /// By track artist, as `TrackFilter::Artist`.
+    Artist,
+    Tag,
+}
+
+/// A collection some of whose audio files are on this device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredCollection {
+    /// An `AlbumId`, `ArtistId` or `TagId`, as its kind says.
+    pub id: String,
+    pub name: String,
+    pub files: CollectionFiles,
+}
+
 /// A track's audio file and length, for totals over a listing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackFile {

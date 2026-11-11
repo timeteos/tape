@@ -1055,6 +1055,36 @@ async fn collections_count_their_files_here_and_being_downloaded() {
     // What is neither here nor coming: "Two".
     assert_eq!(laptop.to_download(&in_album).await.unwrap(), (1, 4_000));
 
+    // What is on this device, the largest first; only collections with
+    // files here.
+    use tape_catalog::CollectionKind;
+    let stored = |kind| {
+        let laptop = laptop.clone();
+        async move {
+            let found = laptop.stored_collections(kind).await.unwrap();
+            found
+                .into_iter()
+                .map(|c| (c.id, c.name, c.files))
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(
+        stored(CollectionKind::Album).await,
+        [
+            (album.0.clone(), "Album".to_owned(), files(3, 1, 1)),
+            (other.0.clone(), "Other".to_owned(), files(1, 1, 0)),
+        ]
+    );
+    assert_eq!(
+        stored(CollectionKind::Artist).await,
+        [(artist.0.clone(), "Daft Punk".to_owned(), files(4, 2, 1))]
+    );
+    assert_eq!(
+        stored(CollectionKind::Tag).await,
+        // "Three" is being downloaded now.
+        [(tag.0.clone(), "Mix".to_owned(), files(2, 1, 1))]
+    );
+
     // The phone has "Four" too: only "One" has its last copy here.
     phone.acquired_files(vec![blob(4)]).await.unwrap();
     sync(&phone, &laptop).await;

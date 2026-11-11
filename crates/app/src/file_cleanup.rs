@@ -324,7 +324,8 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
         crate::controllers::app::playback::publish(state).await?;
     }
     drop(guard);
-    crate::controllers::app::catalog::reload(state).await?;
+    // The rows, and the counts of the tags and the library.
+    crate::controllers::app::catalog::refresh(state).await?;
     Ok(removal)
 }
 

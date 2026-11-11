@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
-pub use tape_catalog::CollectionFiles;
+pub use tape_catalog::{CollectionFiles, CollectionKind, StoredCollection};
 use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackId};
 
 pub type TrackSortSpec = [TrackSortAttribute; 4];
@@ -426,6 +426,18 @@ pub struct RemovalPlan {
     pub last_copies: u32,
     /// The track playing, if it is in the scope: its file is kept.
     pub playing: Option<TrackId>,
+}
+
+/// What the library has on this device (`TapeApp::storage`), to free space.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StorageViewModel {
+    /// The library's audio files; those here are what removing all frees.
+    pub library: CollectionFiles,
+    /// The disk files go to, if its space can be read.
+    pub free_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
+    /// The albums, artists or tags with files here, the largest first.
+    pub collections: Vec<StoredCollection>,
 }
 
 /// A member of the library.

@@ -3792,6 +3792,10 @@ fn deleting_an_albums_files_keeps_the_others_and_plans_say_so_first() {
         "{message}"
     );
     assert!(!has_row(&app, 1) && !has_row(&app, 2) && has_row(&app, 3));
+    // The library's counts follow, not only the rows.
+    wait_for(view.views.tags.updates.clone(), |tags| {
+        tags.library_files.local == 1
+    });
     let own = open_library(&app).catalog.device_id();
     assert!(holders(&app, &blob_text(1)).is_empty());
     assert_eq!(holders(&app, &blob_text(3)), [own]);
@@ -3816,6 +3820,28 @@ fn deleting_an_albums_files_keeps_the_others_and_plans_say_so_first() {
         .unwrap();
     assert_eq!((plan.tracks, plan.bytes), (2, 20));
     assert!(plan.free_bytes.is_some());
+
+    // What is left here, for the storage screen: album B only.
+    let storage = app
+        .inner
+        .runtime
+        .block_on(app.storage(crate::CollectionKind::Album))
+        .unwrap();
+    let albums: Vec<_> = (storage.collections.iter())
+        .map(|album| {
+            (
+                album.id.clone(),
+                album.name.clone(),
+                album.files.local_bytes,
+            )
+        })
+        .collect();
+    assert_eq!(albums, [(b.0.clone(), "B".to_owned(), 10)]);
+    assert_eq!(
+        (storage.library.local, storage.library.local_bytes),
+        (1, 10)
+    );
+    assert!(storage.free_bytes.is_some() && storage.total_bytes >= storage.free_bytes);
 }
 
 #[test]

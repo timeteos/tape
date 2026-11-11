@@ -12,7 +12,7 @@ use turso::params_from_iter;
 use crate::CatalogError;
 use crate::catalog::Catalog;
 use crate::query_sql::{self, FILES_COLUMNS, WITH_DOWNLOADING};
-use crate::types::{CollectionFiles, FileRole, NeededFile};
+use crate::types::{CollectionFiles, CollectionKind, FileRole, NeededFile, StoredCollection};
 
 impl Catalog {
     /// The audio files of the tracks matching `filter` (`All`: the library).
@@ -97,6 +97,42 @@ impl Catalog {
             while let Some(row) = rows.next().await? {
                 found.insert(row.get(0)?, files_from(&row, 1)?);
             }
+        }
+        Ok(found)
+    }
+
+    /// The albums, artists or tags with audio files on this device, the
+    /// largest first: what can be removed to free space.
+    pub async fn stored_collections(
+        &self,
+        kind: CollectionKind,
+    ) -> Result<Vec<StoredCollection>, CatalogError> {
+        let (key, name, from) = match kind {
+            CollectionKind::Album => ("tracks.album_id", "MIN(tracks.album)", "tracks"),
+            CollectionKind::Artist => ("tracks.artist_id", "MIN(tracks.artist)", "tracks"),
+            CollectionKind::Tag => (
+                "track_tags.tag_id",
+                "MIN(tags.display_name)",
+                "track_tags JOIN tracks ON tracks.id = track_tags.track_id \
+                 JOIN tags ON tags.id = track_tags.tag_id",
+            ),
+        };
+        // Columns: the key, the name, then `FILES_COLUMNS`; the 7th is the
+        // bytes here.
+        let sql = format!(
+            "SELECT {key}, {name}, {FILES_COLUMNS} FROM {from} {WITH_DOWNLOADING} \
+             WHERE {key} IS NOT NULL GROUP BY {key} \
+             HAVING SUM(CASE WHEN tracks.availability = 'local' THEN tracks.size ELSE 0 END) > 0 \
+             ORDER BY 7 DESC, 2"
+        );
+        let mut rows = self.inner.readers.query(&sql, ()).await?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next().await? {
+            found.push(StoredCollection {
+                id: row.get(0)?,
+                name: row.get::<Option<String>>(1)?.unwrap_or_default(),
+                files: files_from(&row, 2)?,
+            });
         }
         Ok(found)
     }
