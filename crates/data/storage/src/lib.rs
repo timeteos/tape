@@ -303,6 +303,22 @@ impl Storage {
         Ok(())
     }
 
+    /// Forget a blob whose file went missing, so that it can be downloaded
+    /// again (the user asked for it: ADR 0005, section 3). Returns whether
+    /// the row said `Missing`; any other row stays.
+    pub async fn forget_missing(&self, blob: BlobId) -> StorageResult<bool> {
+        let changed = self
+            .connection
+            .lock()
+            .await
+            .execute(
+                "DELETE FROM storage WHERE blob_id = ?1 AND status = 'missing'",
+                [blob.to_text()],
+            )
+            .await?;
+        Ok(changed > 0)
+    }
+
     /// Forget these blobs, in one transaction.
     pub async fn remove_many(&self, blobs: &[BlobId]) -> StorageResult<()> {
         if blobs.is_empty() {

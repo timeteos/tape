@@ -103,11 +103,19 @@ mod tests {
     fn library_info_exposes_download_progress_and_failure() {
         let info = tape_app::LibraryInfoViewModel {
             downloads: tape_app::DownloadsViewModel {
-                waiting: 2,
-                running: 1,
+                remaining: 3,
+                running: vec![tape_app::RunningFile {
+                    blob: tape_core::BlobId("blake3:00".into()),
+                    title: "Song".into(),
+                    received: 10,
+                    size: 20,
+                }],
                 done: 4,
-                failed: 1,
-                failures: vec!["peer unavailable".into()],
+                failures: vec![tape_app::FailedFile {
+                    blob: tape_core::BlobId("blake3:01".into()),
+                    title: "Other".into(),
+                    reason: "peer unavailable".into(),
+                }],
                 ..Default::default()
             },
             ..Default::default()
@@ -123,19 +131,28 @@ mod tests {
     fn downloaded_files_have_the_mobile_playable_availability() {
         use crate::dto::TrackAvailabilityDto;
         assert_eq!(
-            serde_json::to_value(TrackAvailabilityDto::from(
-                tape_app::TrackAvailability::Local("/files/a.wav".into())
-            ))
+            serde_json::to_value(TrackAvailabilityDto::from(tape_app::FileStatus::Local(
+                "/files/a.wav".into()
+            )))
             .unwrap(),
             "readyLocal"
         );
-        assert_ne!(
-            TrackAvailabilityDto::from(tape_app::TrackAvailability::Remote),
-            TrackAvailabilityDto::ReadyLocal
+        assert_eq!(
+            serde_json::to_value(TrackAvailabilityDto::from(
+                tape_app::FileStatus::Downloading
+            ))
+            .unwrap(),
+            "downloading"
         );
-        assert_ne!(
-            TrackAvailabilityDto::from(tape_app::TrackAvailability::Missing),
-            TrackAvailabilityDto::ReadyLocal
-        );
+        for other in [
+            tape_app::FileStatus::Remote,
+            tape_app::FileStatus::Missing,
+            tape_app::FileStatus::Failed("cut".into()),
+        ] {
+            assert_ne!(
+                TrackAvailabilityDto::from(other),
+                TrackAvailabilityDto::ReadyLocal
+            );
+        }
     }
 }

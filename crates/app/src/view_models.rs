@@ -1,7 +1,8 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
-use tape_core::{AlbumId, ArtistId, TagId, TrackId};
+pub use tape_catalog::CollectionFiles;
+use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackId};
 
 pub type TrackSortSpec = [TrackSortAttribute; 4];
 
@@ -128,7 +129,10 @@ pub struct TrackRowViewModel {
     pub album: Option<String>,
     pub artwork_path: Option<PathBuf>,
     pub duration_ms: Option<u64>,
-    pub availability: TrackAvailability,
+    /// The audio file: [`DownloadsViewModel::running`] has its bytes while it
+    /// downloads (rows are not published again for each byte).
+    pub blob: Option<BlobId>,
+    pub file: FileStatus,
     /// The other members that reported having the audio file. A report says
     /// what a member has, not that it can be downloaded.
     pub reported_on: Vec<FileHolder>,
@@ -160,6 +164,8 @@ pub struct AlbumViewModel {
     pub name: String,
     pub artist_name: String,
     pub artwork_path: Option<PathBuf>,
+    /// All its tracks', not only the rows loaded.
+    pub files: CollectionFiles,
     pub tracks: Vec<TrackRowViewModel>,
 }
 
@@ -175,25 +181,34 @@ pub struct ArtistsViewModel {
 pub struct ArtistRowViewModel {
     pub id: ArtistId,
     pub name: String,
+    /// The audio files of the tracks it is the artist of.
+    pub files: CollectionFiles,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtistViewModel {
     pub id: ArtistId,
     pub name: String,
+    /// All its tracks', not only the rows loaded.
+    pub files: CollectionFiles,
     pub albums: Vec<AlbumViewModel>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum TrackAvailability {
+/// A track's audio file on this device (ADR 0005). The same for both apps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileStatus {
     /// The audio file is on this device.
     Local(PathBuf),
-    /// The track is in the catalog, but its audio file is not on this
-    /// device: it can be downloaded.
+    /// Being downloaded (or queued for it): [`DownloadsViewModel::running`]
+    /// has its bytes once it runs.
+    Downloading,
+    /// Its download failed in this session; why.
+    Failed(String),
+    /// Not on this device: it can be downloaded (from a member that has it).
     Remote,
     /// Its audio file was on this device and is not any more (deleted,
-    /// moved, a disk unplugged): a problem to show.
-    #[default]
+    /// moved, a disk unplugged): a problem to show. Downloading the track
+    /// fetches it again.
     Missing,
 }
 
@@ -203,6 +218,8 @@ pub struct AlbumRowViewModel {
     pub title: String,
     pub artist: String,
     pub artwork_path: Option<PathBuf>,
+    /// All its tracks', whatever the listing's filter.
+    pub files: CollectionFiles,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -271,12 +288,16 @@ pub struct TagsViewModel {
     pub selected_tags: Option<Vec<TagId>>,
     /// Whether the catalog shows only what is on this device.
     pub local_only: bool,
+    /// The audio files of the whole library.
+    pub library_files: CollectionFiles,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagViewModel {
     pub id: TagId,
     pub name: String,
+    /// The audio files of the tracks carrying it.
+    pub files: CollectionFiles,
 }
 
 /// General, user-facing status. `last_error` is where failures of commands,
@@ -344,22 +365,67 @@ pub struct LibraryInfoViewModel {
     pub downloads: DownloadsViewModel,
 }
 
-/// The current batch of downloads: "12 of 40 files". Counts files of the
-/// batch (audio and covers); a new batch starts when files are requested
-/// while nothing is downloading.
+/// The device's downloads, for the top bar and its overview: files (audio
+/// and covers) left and done since the queue was last empty, the running
+/// ones, this session's failures. Published a few times a second at most.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DownloadsViewModel {
-    pub waiting: usize,
-    pub running: usize,
-    /// Downloaded, or already here.
+    /// Files remain, or failures the user has not dismissed
+    /// (`ClearDownloadFailures`): the top bar shows the downloads.
+    pub active: bool,
+    pub remaining: usize,
+    pub remaining_bytes: u64,
     pub done: usize,
-    pub failed: usize,
-    pub bytes_total: u64,
-    pub bytes_done: u64,
-    /// Why the latest failed files failed, the most recent last.
-    pub failures: Vec<String>,
-    /// About the last request ("Nothing to download").
+    pub done_bytes: u64,
+    pub running: Vec<RunningFile>,
+    /// The latest failures, the most recent last.
+    pub failures: Vec<FailedFile>,
+    /// Why nothing is downloaded any more (a full disk); downloading again
+    /// resumes.
+    pub paused: Option<String>,
+    /// About the last request ("Nothing to download"), or the last removal.
     pub message: Option<String>,
+}
+
+/// A file being downloaded: bytes received of its size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningFile {
+    pub blob: BlobId,
+    /// Its track's title (a cover: its album's).
+    pub title: String,
+    pub received: u64,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedFile {
+    pub blob: BlobId,
+    pub title: String,
+    pub reason: String,
+}
+
+/// What `Download` of a scope would fetch (`TapeApp::plan_download`): the
+/// tracks whose audio file is neither here nor being downloaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DownloadPlan {
+    pub tracks: u32,
+    pub bytes: u64,
+    /// The space left where files go, if it can be read. A download that
+    /// does not fit is refused.
+    pub free_bytes: Option<u64>,
+}
+
+/// What `DeleteFiles` of a scope would delete (`TapeApp::plan_removal`), to
+/// confirm it: the tracks whose file this device reported having.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RemovalPlan {
+    pub tracks: u32,
+    pub bytes: u64,
+    /// Of them, those no other member reported having: their file may not
+    /// be downloaded again. Deleted all the same.
+    pub last_copies: u32,
+    /// The track playing, if it is in the scope: its file is kept.
+    pub playing: Option<TrackId>,
 }
 
 /// A member of the library.

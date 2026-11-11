@@ -29,7 +29,7 @@ impl TapeRoot {
         let tag_menu_track_id = track.id.clone();
         let tag_menu_track_title = track.title.clone();
         // Only a track whose file is on this device can be played.
-        let playable = matches!(track.availability, tape_app::TrackAvailability::Local(_));
+        let playable = matches!(track.file, tape_app::FileStatus::Local(_));
         let tag_button_active = self
             .track_tag_menu
             .as_ref()

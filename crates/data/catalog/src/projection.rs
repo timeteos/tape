@@ -1,6 +1,7 @@
 //! Operations become tables here, and only here: the rules of
 //! ADR 0001, one function per kind. Every table but `operations`,
-//! `library_info` and `schema_meta` is written by this module alone, and
+//! `library_info`, `schema_meta` and `downloading` (a cache of the device
+//! storage, see [`crate::schema`]) is written by this module alone, and
 //! holds nothing a replay of the log would not give back
 //! ([`crate::Catalog::rebuild`]). `tape-catalog-model` implements the same
 //! rules in memory; `tests/model.rs` checks that both always agree.

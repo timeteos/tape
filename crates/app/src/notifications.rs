@@ -176,41 +176,45 @@ impl AppNotifications {
     }
 }
 
-/// Failures are grouped by batch, updated at most once per five seconds,
-/// and always summarized at completion. Progress ticks never repeat alerts.
+/// New failures are alerted at most once per five seconds while files
+/// remain, and always summarized when none remains. Progress ticks never
+/// repeat alerts. The count is that of the failures listed (capped).
 #[derive(Default)]
 pub(crate) struct DownloadAlerts {
-    notified: (u64, usize),
+    /// The latest failure alerted, and how many were listed then.
+    notified: Option<(tape_transfer::FailedFile, usize)>,
     last: Option<Instant>,
 }
 impl DownloadAlerts {
     pub(crate) fn existing(state: &tape_transfer::DownloadState) -> Self {
         Self {
-            notified: (state.batch, state.failed),
+            notified: Self::key(state),
             last: None,
         }
+    }
+    fn key(state: &tape_transfer::DownloadState) -> Option<(tape_transfer::FailedFile, usize)> {
+        Some((state.failures.last()?.clone(), state.failures.len()))
     }
     pub(crate) fn observe(
         &mut self,
         state: &tape_transfer::DownloadState,
         now: Instant,
     ) -> Option<(String, usize)> {
-        let key = (state.batch, state.failed);
-        if state.failed == 0 || key == self.notified {
+        let key = Self::key(state);
+        if key.is_none() || key == self.notified {
             return None;
         }
-        if state.batch == self.notified.0
-            && !state.is_idle()
+        if !state.is_idle()
             && self
                 .last
                 .is_some_and(|last| now.duration_since(last) < Duration::from_secs(5))
         {
             return None;
         }
-        let reason = state.failures.last()?.reason.clone();
+        let (latest, count) = key.clone()?;
         self.notified = key;
         self.last = Some(now);
-        Some((reason, state.failed))
+        Some((latest.reason, count))
     }
 }
 
@@ -429,35 +433,34 @@ mod tests {
     }
     #[test]
     fn download_alerts_ignore_history_rate_limit_a_batch_and_summarize_at_completion() {
-        use tape_transfer::{DownloadState, Failure};
+        use tape_transfer::{DownloadState, FailedFile};
+        let failure = |n: u8| FailedFile {
+            blob: tape_core::ops::BlobId([n; 32]),
+            reason: "Network unavailable".into(),
+        };
         let mut state = DownloadState {
-            batch: 1,
-            running: 10,
+            remaining: 10,
             ..DownloadState::default()
         };
         let now = Instant::now();
         let mut alerts = DownloadAlerts::existing(&state);
-        state.failed = 1;
-        state.failures.push(Failure {
-            blob: tape_core::ops::BlobId([1; 32]),
-            reason: "Network unavailable".into(),
-        });
+        state.failures.push(failure(1));
         assert_eq!(
             alerts.observe(&state, now),
             Some(("Network unavailable".into(), 1))
         );
         assert_eq!(alerts.observe(&state, now), None);
-        state.failed = 5;
+        state.failures.extend((2..=5).map(failure));
         assert_eq!(alerts.observe(&state, now + Duration::from_secs(1)), None);
-        state.running = 0;
+        state.remaining = 0;
         assert_eq!(
             alerts.observe(&state, now + Duration::from_secs(2)),
             Some(("Network unavailable".into(), 5))
         );
         assert_eq!(alerts.observe(&state, now + Duration::from_secs(3)), None);
         assert_eq!(DownloadAlerts::existing(&state).observe(&state, now), None);
-        state.batch = 2;
-        state.failed = 1;
+        // Dismissed, then a new one.
+        state.failures = vec![failure(6)];
         assert!(
             alerts
                 .observe(&state, now + Duration::from_secs(4))

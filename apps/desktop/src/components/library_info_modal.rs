@@ -408,30 +408,31 @@ impl TapeRoot {
     fn render_downloads_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
         let downloads = &self.library_info_view.downloads;
-        let busy = downloads.waiting + downloads.running > 0;
-        let total = downloads.done + downloads.failed + downloads.waiting + downloads.running;
-        let status = if busy {
+        let busy = downloads.remaining > 0;
+        let failed = downloads.failures.len();
+        let status = if let Some(paused) = &downloads.paused {
+            paused.clone()
+        } else if busy {
             format!(
                 "Downloading: {} of {} files, {} of {} MB",
                 downloads.done,
-                total,
-                downloads.bytes_done >> 20,
-                downloads.bytes_total >> 20
+                downloads.done + downloads.remaining,
+                downloads.done_bytes >> 20,
+                (downloads.done_bytes + downloads.remaining_bytes) >> 20
             )
-        } else if total > 0 {
+        } else if downloads.done + failed > 0 {
             let mut status = format!("Downloaded {} files", downloads.done);
-            if downloads.failed > 0 {
-                status.push_str(&format!(", {} failed", downloads.failed));
-                if let Some(reason) = downloads.failures.last() {
-                    status.push_str(&format!(" ({reason})"));
-                }
+            if let Some(failure) = downloads.failures.last() {
+                status.push_str(&format!(", {failed} failed ({})", failure.reason));
             }
             status
         } else {
             downloads.message.clone().unwrap_or_default()
         };
         let (id, label, command): (&'static str, &'static str, fn() -> AppCommand) = if busy {
-            ("cancel-downloads", "Cancel", || AppCommand::CancelDownloads)
+            ("cancel-downloads", "Cancel", || {
+                AppCommand::CancelAllDownloads
+            })
         } else {
             ("download-library", "Download all files", || {
                 AppCommand::Download(tape_app::DownloadScope::Library)

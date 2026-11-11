@@ -973,6 +973,126 @@ async fn unreported_blobs_are_the_remote_ones_once_each() {
 }
 
 #[tokio::test]
+async fn collections_count_their_files_here_and_being_downloaded() {
+    use tape_catalog::CollectionFiles;
+    use tape_core::{AlbumId, TagId};
+
+    let laptop = memory_catalog(LAPTOP).await;
+    let phone = memory_catalog(PHONE).await;
+    let tracks = laptop
+        .register_tracks(vec![
+            new_track("One", "Album", 1),   // here
+            new_track("Two", "Album", 2),   // being downloaded
+            new_track("Three", "Album", 3), // elsewhere
+            new_track("Four", "Other", 4),  // here, and on the phone
+        ])
+        .await
+        .unwrap();
+    laptop.acquired_files(vec![blob(1), blob(4)]).await.unwrap();
+    // A blob no track uses counts for nothing.
+    laptop.set_downloading(&[blob(2), blob(9)]).await.unwrap();
+    let tag = laptop.create_tag("Mix").await.unwrap();
+    laptop
+        .add_tag_to_tracks(&tag, &[tracks[0].clone(), tracks[2].clone()])
+        .await
+        .unwrap();
+    let album_of = |track: usize| {
+        let laptop = laptop.clone();
+        let track = tracks[track].clone();
+        async move {
+            laptop
+                .track(&track)
+                .await
+                .unwrap()
+                .unwrap()
+                .album_id
+                .unwrap()
+        }
+    };
+    let (album, other) = (album_of(0).await, album_of(3).await);
+    let files = |tracks, local, downloading| CollectionFiles {
+        tracks,
+        local,
+        downloading,
+        bytes: u64::from(tracks) * 4_000,
+        local_bytes: u64::from(local) * 4_000,
+    };
+
+    let albums = laptop
+        .album_files(&[album.clone(), other.clone(), AlbumId("none".into())])
+        .await
+        .unwrap();
+    assert_eq!(albums.len(), 2);
+    assert_eq!(albums[&album], files(3, 1, 1));
+    assert_eq!(albums[&other], files(1, 1, 0));
+    let artist = ArtistId("artist:Daft Punk".into());
+    let artists = laptop
+        .artist_files(std::slice::from_ref(&artist))
+        .await
+        .unwrap();
+    assert_eq!(artists[&artist], files(4, 2, 1));
+    let tags = laptop
+        .tag_files(&[tag.clone(), TagId("tag:none".into())])
+        .await
+        .unwrap();
+    assert_eq!(tags.len(), 1);
+    assert_eq!(tags[&tag], files(2, 1, 0));
+    assert_eq!(
+        laptop.collection_files(&TrackFilter::All).await.unwrap(),
+        files(4, 2, 1)
+    );
+
+    // One download ends, another begins.
+    laptop.mark_downloading(&blob(2), false).await.unwrap();
+    laptop.mark_downloading(&blob(3), true).await.unwrap();
+    // Asked twice: no harm.
+    laptop.mark_downloading(&blob(3), true).await.unwrap();
+    let in_album = TrackFilter::album(album.clone());
+    assert_eq!(
+        laptop.collection_files(&in_album).await.unwrap(),
+        files(3, 1, 1)
+    );
+    // What is neither here nor coming: "Two".
+    assert_eq!(laptop.to_download(&in_album).await.unwrap(), (1, 4_000));
+
+    // The phone has "Four" too: only "One" has its last copy here.
+    phone.acquired_files(vec![blob(4)]).await.unwrap();
+    sync(&phone, &laptop).await;
+    assert_eq!(laptop.last_copies(&TrackFilter::All).await.unwrap(), 1);
+    assert_eq!(laptop.last_copies(&in_album).await.unwrap(), 1);
+    assert_eq!(
+        laptop
+            .last_copies(&TrackFilter::album(other.clone()))
+            .await
+            .unwrap(),
+        0
+    );
+
+    // Titles, for the files the downloads show.
+    let titles = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        laptop.file_titles(&[blob(1), blob(9)]),
+    )
+    .await
+    .expect("file_titles hangs")
+    .unwrap();
+    assert_eq!(titles.len(), 1);
+    assert_eq!(titles[&blob(1)], "One");
+
+    // Not the log's: a rebuild keeps it; setting it again replaces it.
+    laptop.rebuild().await.unwrap();
+    assert_eq!(
+        laptop.collection_files(&in_album).await.unwrap(),
+        files(3, 1, 1)
+    );
+    laptop.set_downloading(&[]).await.unwrap();
+    assert_eq!(
+        laptop.collection_files(&in_album).await.unwrap(),
+        files(3, 1, 0)
+    );
+}
+
+#[tokio::test]
 async fn file_holders_are_the_members_that_reported_the_file() {
     let laptop = memory_catalog(LAPTOP).await;
     let phone = memory_catalog(PHONE).await;

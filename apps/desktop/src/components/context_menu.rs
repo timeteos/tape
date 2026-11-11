@@ -5,7 +5,7 @@ use gpui::{
     Anchor, App, ClickEvent, Context, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
     Window, anchored, div, px,
 };
-use tape_app::{AppCommand, TrackAvailability, TrackRowViewModel};
+use tape_app::{AppCommand, FileStatus, TrackRowViewModel};
 
 use crate::root::{TapeRoot, TrackContextMenuContext};
 use crate::theme::theme;
@@ -140,7 +140,7 @@ impl TapeRoot {
         let track_id = track.id.clone();
         let track_title = track.title.clone();
         // Only a track whose file is on this device can be played or queued.
-        let playable = matches!(track.availability, TrackAvailability::Local(_));
+        let playable = matches!(track.file, FileStatus::Local(_));
         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
             this.track_tag_menu = None;
             this.track_context_menu = Some(TrackContextMenuContext {

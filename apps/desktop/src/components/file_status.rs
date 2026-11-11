@@ -1,7 +1,8 @@
 use gpui::prelude::*;
 use gpui::{Context, SharedString, div, px};
 use tape_app::{
-    AppCommand, DeviceViewModel, DownloadScope, SyncProblem, TrackAvailability, TrackRowViewModel,
+    AppCommand, DeviceViewModel, DownloadScope, FileStatus as TrackFile, SyncProblem,
+    TrackRowViewModel,
 };
 
 use crate::components::tooltip::Tooltip;
@@ -30,13 +31,15 @@ fn can_provide(device: &DeviceViewModel) -> bool {
 
 pub(crate) fn file_status(track: &TrackRowViewModel, devices: &[DeviceViewModel]) -> FileStatus {
     let names = || track.reported_on.iter().map(|h| h.name.clone()).collect();
-    match &track.availability {
-        TrackAvailability::Local(_) => FileStatus::Local,
-        TrackAvailability::Missing => FileStatus::Unavailable {
+    match &track.file {
+        TrackFile::Local(_) => FileStatus::Local,
+        TrackFile::Missing => FileStatus::Unavailable {
             holders: names(),
             gone: true,
         },
-        TrackAvailability::Remote => {
+        // Downloading and failed files get their own look later; until then
+        // they show as not here.
+        TrackFile::Remote | TrackFile::Downloading | TrackFile::Failed(_) => {
             let from: Vec<String> = track
                 .reported_on
                 .iter()
@@ -156,7 +159,7 @@ mod tests {
     use tape_app::{DeviceSyncViewModel, FileHolder, SyncProgressViewModel};
     use tape_core::TrackId;
 
-    fn track(availability: TrackAvailability, holders: &[(&str, &str)]) -> TrackRowViewModel {
+    fn track(file: TrackFile, holders: &[(&str, &str)]) -> TrackRowViewModel {
         TrackRowViewModel {
             id: TrackId("t".to_owned()),
             title: String::new(),
@@ -164,7 +167,8 @@ mod tests {
             album: None,
             artwork_path: None,
             duration_ms: None,
-            availability,
+            blob: None,
+            file,
             reported_on: holders
                 .iter()
                 .map(|(id, name)| FileHolder {
@@ -209,7 +213,7 @@ mod tests {
 
     #[test]
     fn a_local_file_is_local_whatever_the_holders() {
-        let local = TrackAvailability::Local(std::path::PathBuf::from("/a.mp3"));
+        let local = TrackFile::Local(std::path::PathBuf::from("/a.mp3"));
         let track = track(local, &[("1", "Laptop")]);
         let devices = [device("1", "Laptop", synced())];
         assert_eq!(file_status(&track, &devices), FileStatus::Local);
@@ -217,16 +221,13 @@ mod tests {
 
     #[test]
     fn a_remote_file_nobody_reported_is_unavailable() {
-        let track = track(TrackAvailability::Remote, &[]);
+        let track = track(TrackFile::Remote, &[]);
         assert_eq!(file_status(&track, &[]), unavailable(&[], false));
     }
 
     #[test]
     fn only_the_reachable_holders_are_listed() {
-        let track = track(
-            TrackAvailability::Remote,
-            &[("1", "Laptop"), ("2", "Phone")],
-        );
+        let track = track(TrackFile::Remote, &[("1", "Laptop"), ("2", "Phone")]);
         let devices = [
             device("1", "Laptop", synced()),
             device("2", "Phone", with_problem(SyncProblem::Unreachable)),
@@ -252,7 +253,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let track = track(TrackAvailability::Remote, &[("1", "Laptop")]);
+        let track = track(TrackFile::Remote, &[("1", "Laptop")]);
         for sync in cannot {
             let devices = [device("1", "Laptop", sync.clone())];
             assert_eq!(
@@ -267,7 +268,7 @@ mod tests {
 
     #[test]
     fn a_clock_ahead_still_comes_from_a_connection() {
-        let track = track(TrackAvailability::Remote, &[("1", "Laptop")]);
+        let track = track(TrackFile::Remote, &[("1", "Laptop")]);
         let devices = [device("1", "Laptop", with_problem(SyncProblem::ClockAhead))];
         assert_eq!(
             file_status(&track, &devices),
@@ -279,10 +280,7 @@ mod tests {
 
     #[test]
     fn holders_are_matched_by_id_not_by_name() {
-        let track = track(
-            TrackAvailability::Remote,
-            &[("1", "iPhone"), ("2", "iPhone")],
-        );
+        let track = track(TrackFile::Remote, &[("1", "iPhone"), ("2", "iPhone")]);
         let devices = [
             device("1", "iPhone", with_problem(SyncProblem::Unreachable)),
             device("2", "iPhone", synced()),
@@ -297,7 +295,7 @@ mod tests {
 
     #[test]
     fn a_missing_file_is_gone_even_with_a_reachable_holder() {
-        let track = track(TrackAvailability::Missing, &[("1", "Laptop")]);
+        let track = track(TrackFile::Missing, &[("1", "Laptop")]);
         let devices = [device("1", "Laptop", synced())];
         assert_eq!(
             file_status(&track, &devices),

@@ -8,6 +8,7 @@ version.workspace = true
 tape-device-name.workspace = true
 tape-notifications.workspace = true
 blake3.workspace = true
+fs4.workspace = true
 image.workspace = true
 turso.workspace = true
 rand.workspace = true

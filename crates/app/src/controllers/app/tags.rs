@@ -147,18 +147,33 @@ pub(crate) async fn set_filter(
     catalog::reload(state).await
 }
 
+/// The tags, and the files of each and of the library.
 pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
     let tags = library.catalog.list_tags().await.map_err(catalog_error)?;
+    let ids: Vec<TagId> = tags.iter().map(|tag| tag.id.clone()).collect();
+    let files = library
+        .catalog
+        .tag_files(&ids)
+        .await
+        .map_err(catalog_error)?;
+    let all = tape_core::TrackFilter::All;
+    let library_files = library
+        .catalog
+        .collection_files(&all)
+        .await
+        .map_err(catalog_error)?;
     Ok(TagsViewModel {
         tags: tags
             .into_iter()
             .map(|tag| TagViewModel {
+                files: files.get(&tag.id).copied().unwrap_or_default(),
                 id: tag.id,
                 name: tag.display_name,
             })
             .collect(),
         selected_tags: None,
         local_only: false,
+        library_files,
     })
 }
 
@@ -169,7 +184,10 @@ async fn refresh_tags(state: &AppState) -> Result<(), AppError> {
     state.update_catalog_state(|catalog| {
         catalog.retain_tags(|selected| fresh.tags.iter().any(|tag| tag.id == *selected))
     });
-    state.update_tags(|tags| tags.tags = fresh.tags);
+    state.update_tags(|tags| {
+        tags.tags = fresh.tags;
+        tags.library_files = fresh.library_files;
+    });
     Ok(())
 }
 

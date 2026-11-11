@@ -108,12 +108,28 @@ pub struct CatalogTrackRow {
     pub duration_seconds: Option<u32>,
 }
 
+/// The audio files of a collection (an album, an artist, a tag, the
+/// library), as this device has them. Counted per track: a file two tracks
+/// share counts twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CollectionFiles {
+    pub tracks: u32,
+    /// Tracks whose file this device reported having (`availability`).
+    pub local: u32,
+    /// Tracks whose file is being downloaded (the `downloading` table).
+    pub downloading: u32,
+    pub bytes: u64,
+    pub local_bytes: u64,
+}
+
 /// A track's audio file and length, for totals over a listing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackFile {
     pub blob_id: Option<BlobId>,
     pub size_bytes: u64,
     pub duration_seconds: Option<u32>,
+    /// This device reported having the file (`availability`).
+    pub local: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -126,28 +126,33 @@ pub enum AppCommand {
 
     // downloads
     /// Download from other devices the files of these tracks that this
-    /// device does not have (audio and covers).
+    /// device does not have (audio and covers). Refused when they do not
+    /// fit in the free space. A file that went missing is skipped, except
+    /// for one track asked for alone: it is downloaded again.
     Download(DownloadScope),
-    /// Forget the downloads still waiting.
-    CancelDownloads,
-    /// Delete the audio file of this track from this device; the track
-    /// stays in the library. Refused while the track plays, when another
-    /// library on the device uses the file, or when the file is not in the
-    /// app's folders.
-    DeleteTrackFile(TrackId),
-    /// Delete from this device the audio files of the open library's
-    /// tracks, to download them again: the tracks, covers and the user's
-    /// own files stay. Cancels the downloads and clears the player first.
-    /// Keeps, and counts, the files another library on the device uses,
-    /// and those outside the app's folders.
-    DeleteAllTrackFiles,
+    /// Stop downloading the files of these tracks; what was started is
+    /// deleted.
+    CancelDownloads(DownloadScope),
+    CancelAllDownloads,
+    /// The user saw the downloads' failures: forget them.
+    ClearDownloadFailures,
+    /// Delete from this device the audio files of these tracks, to free
+    /// space or download them again: the tracks, covers and the user's own
+    /// files stay, even a file no other device has (`plan_removal` counts
+    /// them, to warn first). Cancels the scope's downloads first (refused,
+    /// nothing changed, if they do not stop in time). Keeps, and counts, the
+    /// file of the track playing, those another library on the device uses,
+    /// and those outside the app's folders; for one track, keeping it is
+    /// refused with the reason.
+    DeleteFiles(DownloadScope),
 }
 
-/// What to download: the typical batches.
+/// Which tracks a download or a removal is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DownloadScope {
     Track(TrackId),
     Album(AlbumId),
+    Artist(ArtistId),
     Tag(TagId),
     /// The whole library.
     Library,

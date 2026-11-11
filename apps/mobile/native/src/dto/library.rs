@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use tape_app::{
     AlbumRowViewModel, AlbumSortAttribute, AlbumViewModel, ArtistRowViewModel, ArtistViewModel,
-    CatalogGroupSort, CatalogViewModel, LibraryInfoViewModel, SortOrder, StatusViewModel,
-    TrackAvailability, TrackRowViewModel, TrackSortAttribute, TracklistViewModel,
+    CatalogGroupSort, CatalogViewModel, FileStatus, LibraryInfoViewModel, SortOrder,
+    StatusViewModel, TrackRowViewModel, TrackSortAttribute, TracklistViewModel,
 };
 
 use crate::MobileBridgeResult;
@@ -53,6 +53,7 @@ pub struct LibraryViewDto {
 #[serde(rename_all = "camelCase")]
 pub enum TrackAvailabilityDto {
     ReadyLocal,
+    Downloading,
     RemoteOnly,
     Missing,
 }
@@ -341,19 +342,21 @@ impl From<TrackRowViewModel> for TrackRowDto {
             duration_label: duration_label(value.duration_ms),
             disc_number: None,
             track_number: None,
-            availability: value.availability.into(),
+            availability: value.file.into(),
             is_selected: false,
             is_current: false,
         }
     }
 }
 
-impl From<TrackAvailability> for TrackAvailabilityDto {
-    fn from(value: TrackAvailability) -> Self {
+impl From<FileStatus> for TrackAvailabilityDto {
+    fn from(value: FileStatus) -> Self {
         match value {
-            TrackAvailability::Local(_) => Self::ReadyLocal,
-            TrackAvailability::Remote => Self::RemoteOnly,
-            TrackAvailability::Missing => Self::Missing,
+            FileStatus::Local(_) => Self::ReadyLocal,
+            FileStatus::Downloading => Self::Downloading,
+            // Downloading it again retries; its reason is not shown yet.
+            FileStatus::Remote | FileStatus::Failed(_) => Self::RemoteOnly,
+            FileStatus::Missing => Self::Missing,
         }
     }
 }
@@ -582,12 +585,12 @@ impl TryFrom<LibraryInfoViewModel> for LibraryInfoDto {
             invitation_code: value.invitation_code,
             devices_message: value.devices_message,
             downloads: DownloadsDto {
-                waiting: value.downloads.waiting,
-                running: value.downloads.running,
+                waiting: (value.downloads.remaining).saturating_sub(value.downloads.running.len()),
+                running: value.downloads.running.len(),
                 done: value.downloads.done,
-                failed: value.downloads.failed,
+                failed: value.downloads.failures.len(),
                 message: value.downloads.message,
-                last_error: value.downloads.failures.last().cloned(),
+                last_error: (value.downloads.failures.last()).map(|failure| failure.reason.clone()),
             },
         })
     }

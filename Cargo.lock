@@ -7126,6 +7126,7 @@ name = "tape-app"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "fs4",
  "image",
  "rand 0.10.3",
  "tape-catalog",

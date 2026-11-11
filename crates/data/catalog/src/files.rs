@@ -1,16 +1,152 @@
 //! Which files a library needs. Where they are on this device is the
-//! device storage's business (ADR 0003), not the library's.
+//! device storage's business (ADR 0003), not the library's; what the
+//! library knows of it is what this device reported (`availability`) and
+//! what it is downloading (the `downloading` table), which is enough to
+//! count a collection's files in one query.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use tape_core::{BlobId, TrackFilter, TrackQuery};
+use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackFilter, TrackQuery};
 use turso::params_from_iter;
 
 use crate::CatalogError;
 use crate::catalog::Catalog;
-use crate::types::{FileRole, NeededFile};
+use crate::query_sql::{self, FILES_COLUMNS, WITH_DOWNLOADING};
+use crate::types::{CollectionFiles, FileRole, NeededFile};
 
 impl Catalog {
+    /// The audio files of the tracks matching `filter` (`All`: the library).
+    pub async fn collection_files(
+        &self,
+        filter: &TrackFilter,
+    ) -> Result<CollectionFiles, CatalogError> {
+        let query = query_sql::tracks_where(
+            &format!("SELECT {FILES_COLUMNS} FROM tracks {WITH_DOWNLOADING}"),
+            filter,
+            &[],
+        )?;
+        let mut rows = self
+            .inner
+            .readers
+            .query(&query.sql, params_from_iter(query.params))
+            .await?;
+        match rows.next().await? {
+            Some(row) => files_from(&row, 0),
+            None => Ok(CollectionFiles::default()),
+        }
+    }
+
+    /// The audio files of each of these albums that has tracks.
+    pub async fn album_files(
+        &self,
+        albums: &[AlbumId],
+    ) -> Result<HashMap<AlbumId, CollectionFiles>, CatalogError> {
+        let ids = albums.iter().map(|album| album.0.clone()).collect();
+        let files = self.files_by("tracks.album_id", "tracks", ids).await?;
+        Ok(files.into_iter().map(|(id, f)| (AlbumId(id), f)).collect())
+    }
+
+    /// The audio files of each of these artists' tracks (as `TrackFilter::Artist`).
+    pub async fn artist_files(
+        &self,
+        artists: &[ArtistId],
+    ) -> Result<HashMap<ArtistId, CollectionFiles>, CatalogError> {
+        let ids = artists.iter().map(|artist| artist.0.clone()).collect();
+        let files = self.files_by("tracks.artist_id", "tracks", ids).await?;
+        Ok(files.into_iter().map(|(id, f)| (ArtistId(id), f)).collect())
+    }
+
+    /// The audio files of the tracks carrying each of these tags.
+    pub async fn tag_files(
+        &self,
+        tags: &[TagId],
+    ) -> Result<HashMap<TagId, CollectionFiles>, CatalogError> {
+        let ids = tags.iter().map(|tag| tag.0.clone()).collect();
+        let files = self
+            .files_by(
+                "track_tags.tag_id",
+                "track_tags JOIN tracks ON tracks.id = track_tags.track_id",
+                ids,
+            )
+            .await?;
+        Ok(files.into_iter().map(|(id, f)| (TagId(id), f)).collect())
+    }
+
+    /// `CollectionFiles` of the tracks of `from` whose `key` is one of `ids`,
+    /// grouped by it: one query per few hundred ids.
+    async fn files_by(
+        &self,
+        key: &str,
+        from: &str,
+        mut ids: Vec<String>,
+    ) -> Result<HashMap<String, CollectionFiles>, CatalogError> {
+        ids.sort_unstable();
+        ids.dedup();
+        let mut found = HashMap::new();
+        for chunk in ids.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT {key}, {FILES_COLUMNS} FROM {from} {WITH_DOWNLOADING} \
+                 WHERE {key} IN ({placeholders}) GROUP BY {key}"
+            );
+            let mut rows = self
+                .inner
+                .readers
+                .query(&sql, params_from_iter(chunk.to_vec()))
+                .await?;
+            while let Some(row) = rows.next().await? {
+                found.insert(row.get(0)?, files_from(&row, 1)?);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Of the tracks matching `filter`, those whose audio file this device
+    /// neither has nor downloads: how many, and their bytes.
+    pub async fn to_download(&self, filter: &TrackFilter) -> Result<(u32, u64), CatalogError> {
+        let query = query_sql::tracks_where(
+            &format!("SELECT COUNT(*), SUM(tracks.size) FROM tracks {WITH_DOWNLOADING}"),
+            filter,
+            &[
+                "tracks.availability <> 'local'",
+                "downloading.blob_id IS NULL",
+            ],
+        )?;
+        let mut rows = self
+            .inner
+            .readers
+            .query(&query.sql, params_from_iter(query.params))
+            .await?;
+        let Some(row) = rows.next().await? else {
+            return Ok((0, 0));
+        };
+        Ok((count(&row, 0)?, bytes(&row, 1)?))
+    }
+
+    /// Of the tracks matching `filter` whose audio file this device has, those
+    /// no other member reported having: their only known copy is here.
+    pub async fn last_copies(&self, filter: &TrackFilter) -> Result<u32, CatalogError> {
+        let query = query_sql::tracks_where(
+            "SELECT COUNT(*) FROM tracks",
+            filter,
+            &[
+                "tracks.availability = 'local'",
+                "NOT EXISTS (SELECT 1 FROM remote_storage \
+                 JOIN devices ON devices.id = remote_storage.device \
+                 WHERE remote_storage.blob_id = tracks.blob_id \
+                 AND devices.local = 0 AND devices.removed = 0)",
+            ],
+        )?;
+        let mut rows = self
+            .inner
+            .readers
+            .query(&query.sql, params_from_iter(query.params))
+            .await?;
+        match rows.next().await? {
+            Some(row) => count(&row, 0),
+            None => Ok(0),
+        }
+    }
     /// The files of the tracks matching `filter`: their audio, then the
     /// covers they show (their own, or their album's), each once, in the
     /// tracks' order.
@@ -47,6 +183,36 @@ impl Catalog {
             .collect())
     }
 
+    /// What to call each of these files: its track's title, or for a cover
+    /// its album's. A blob no track uses has none.
+    pub async fn file_titles(
+        &self,
+        blobs: &[BlobId],
+    ) -> Result<HashMap<BlobId, String>, CatalogError> {
+        let mut titles = HashMap::new();
+        for (column, title) in [
+            ("blob_id", "title"),
+            ("cover_blob_id", "COALESCE(album, title)"),
+        ] {
+            for chunk in blobs.chunks(400) {
+                let placeholders = vec!["?"; chunk.len()].join(", ");
+                let sql = format!(
+                    "SELECT {column}, {title} FROM tracks WHERE {column} IN ({placeholders})"
+                );
+                let ids: Vec<String> = chunk.iter().map(|blob| blob.0.clone()).collect();
+                let mut rows = self
+                    .inner
+                    .readers
+                    .query(&sql, params_from_iter(ids))
+                    .await?;
+                while let Some(row) = rows.next().await? {
+                    titles.entry(BlobId(row.get(0)?)).or_insert(row.get(1)?);
+                }
+            }
+        }
+        Ok(titles)
+    }
+
     /// Of these blobs, those a live track uses, as its audio or its cover.
     pub async fn used_among(&self, blobs: &[BlobId]) -> Result<HashSet<BlobId>, CatalogError> {
         let mut used = HashSet::new();
@@ -72,4 +238,26 @@ impl Catalog {
         }
         Ok(used)
     }
+}
+
+/// `CollectionFiles` from the columns `FILES_COLUMNS`, from `first` on. Sums
+/// over no row are NULL.
+fn files_from(row: &turso::Row, first: usize) -> Result<CollectionFiles, CatalogError> {
+    Ok(CollectionFiles {
+        tracks: count(row, first)?,
+        local: count(row, first + 1)?,
+        downloading: count(row, first + 2)?,
+        bytes: bytes(row, first + 3)?,
+        local_bytes: bytes(row, first + 4)?,
+    })
+}
+
+fn count(row: &turso::Row, column: usize) -> Result<u32, CatalogError> {
+    let value: Option<i64> = row.get(column)?;
+    Ok(u32::try_from(value.unwrap_or(0).max(0)).unwrap_or(u32::MAX))
+}
+
+fn bytes(row: &turso::Row, column: usize) -> Result<u64, CatalogError> {
+    let value: Option<i64> = row.get(column)?;
+    Ok(value.unwrap_or(0).max(0) as u64)
 }

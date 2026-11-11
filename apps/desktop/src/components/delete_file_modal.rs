@@ -61,7 +61,9 @@ impl TapeRoot {
                     this.cursor_pointer()
                         .hover(|style| style.bg(theme().danger_fill_hover))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.dispatch(AppCommand::DeleteTrackFile(track_id.clone()));
+                            this.dispatch(AppCommand::DeleteFiles(tape_app::DownloadScope::Track(
+                                track_id.clone(),
+                            )));
                             this.close_delete_file_modal();
                             cx.notify();
                         }))
