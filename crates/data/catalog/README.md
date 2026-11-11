@@ -22,7 +22,12 @@ from it. See [ADR 0001](../../../docs/decisions/0001-operation-log-and-replicati
 
 It does not know where files are: `files(filter)` says which blobs a scope
 needs, and the device storage (`tape-storage`, [ADR 0003](../../../docs/decisions/0003-device-storage.md))
-says which of them this device has.
+says which of them this device has. What it knows is what this device
+reported (`availability`) and, for the open library, what it is downloading
+(`downloading`, kept by the app: `set_downloading`, `mark_downloading`);
+from them it counts a collection's files in one query (`CollectionFiles`:
+`collection_files`, `album_files`, `artist_files`, `tag_files`), and what a
+download or a removal would involve (`to_download`, `last_copies`).
 
 ## Tables
 
@@ -36,6 +41,7 @@ says which of them this device has.
 | `devices` | every membership ever added: device id, key, name; `removed` ones never come back (the device may be paired again under a new id); `local` marks this copy's own |
 | `discovery_secret` | the secret members recognize each other with |
 | `remote_storage` | per (blob, device), a device that reported having the audio file (`AcquiredFile`); rows of removed devices stay, readers ignore them |
+| `downloading` | the blobs this device is downloading: a cache of the device storage, not the log's; filled by the app when the library opens, kept while it is open, left alone by a rebuild (ADR 0005) |
 | `albums`, `artists` | materialized views over `tracks`, kept by the database as tracks change; `tracks.album_id` and `tracks.artist_id` are plain columns, computed by SQL with the names they derive from. An album's cover is not in the view: it is looked up for the albums a read returns |
 | `tracks_search` | the full-text index (trigrams) over `tracks.search_title`, `search_artist`, `search_album`, `search_credit`: the names folded (no accents or case) and padded, see `src/search.rs` |
 

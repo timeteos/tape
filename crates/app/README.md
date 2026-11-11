@@ -159,10 +159,18 @@ The current public surface centers on:
 
 `src/downloads.rs`, see [ADR 0005](../../docs/decisions/0005-downloads.md):
 
-- `AppCommand::Download(DownloadScope)` (a track, an album, a tag or the
-  library) downloads the audio and cover files this device lacks;
-  `CancelDownloads` stops the batch; progress is in
-  `LibraryInfoViewModel::downloads`;
+- `AppCommand::Download(DownloadScope)` (a track, an album, an artist, a
+  tag or the library) downloads the audio and cover files this device
+  lacks (a track alone: its missing file too); `CancelDownloads(scope)` and
+  `CancelAllDownloads` stop them; `DeleteFiles(scope)`
+  (`src/file_cleanup.rs`) deletes the scope's audio files;
+  `TapeApp::plan_download` / `plan_removal` give the numbers to confirm
+  first;
+- the downloads are in `LibraryInfoViewModel::downloads`
+  (`DownloadsViewModel`, published 4 times a second at most), each track
+  row's file in `TrackRowViewModel::file` (`FileStatus`), and each album's,
+  artist's, tag's and the library's in `CollectionFiles`; when a file's row
+  changes (`DownloadState::generation`) the visible views are read again;
 - `AppShelf` is what this device serves to ticket holders (the files the
   open library uses that it has), `AppStore` puts downloads in the app's
   folders and records them in the device storage (`tape-storage`),

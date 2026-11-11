@@ -15,11 +15,16 @@ sections 4 and 5.
 - `Downloads`: one task that reacts to requests, ticket answers and the
   downloader's events. For each file: a ticket from the next member not
   asked yet; a `downloading` row, then a job for the downloader; when it
-  ends, the size and BLAKE3 check, then the store takes it in. Any failure
-  moves to the next member; with none left, the file failed. At start,
-  `downloading` rows the downloader no longer runs are settled by their
-  content. `state()` is a `watch` of the batch: waiting, running, done,
-  failed, bytes, the latest failures. `cancel()` stops the batch.
+  ends, the size and BLAKE3 check, then the store takes it in. A failure on
+  the peer's side moves to the next member (with none left, the file
+  failed); this device's fails it at once; a full disk pauses the queue
+  until the next request; a cancellation drops it. At start, `downloading`
+  rows the downloader no longer runs are settled by their content.
+  `state()` is a `watch` of a small `DownloadState`: a generation bumped at
+  each row change, files remaining and done with their bytes, the running
+  files' bytes, this session's failures, the pause; counters kept as files
+  change phase, so publishing never walks the queue. `cancel(blobs)` and
+  `cancel_all()` stop files; `clear_failures()` forgets the failures.
 - The traits the app implements: `Store` (the device storage and where
   files go), `Sources` (the members and their addresses), `Shelf` (what
   this device serves).
@@ -30,9 +35,11 @@ sections 4 and 5.
   fake downloader and an in-memory storage: a batch downloaded and checked
   with one ticket, files here or downloading not asked again, members asked
   in turn (one unreachable), a wrong file never kept, no members, cancelling
-  and a new batch, leftovers settled at start, a download that ended while
-  the app was away, tickets limited to the library and checked at every
-  download, expiry.
+  some files then all, each failure kind (`Local`, `Cancelled`, `Peer`), a
+  full disk pausing then resuming, the counters and bytes, a file asked
+  again leaving the failures, leftovers settled at start, a download that
+  ended while the app was away, tickets limited to the library and checked
+  at every download, expiry.
 - `src/tickets.rs`: the messages, and what they refuse.
 
 ## Does not

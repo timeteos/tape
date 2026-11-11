@@ -1,8 +1,10 @@
 # 0005: Downloading files from other devices
 
 - Status: Accepted; desktop, Android and iOS implemented (mobile uses UniFFI).
-  iOS uses a background URLSession host through UniFFI; live progress UI pending
-- Date: 2026-11-04
+  iOS uses a background URLSession host through UniFFI. Per-row and
+  per-collection state, scoped cancel and removal (2026-11-11): backend
+  done, UI pending
+- Date: 2026-11-04, revised 2026-11-11
 
 ## Context
 
@@ -53,8 +55,9 @@ crates/net/downloader/   tape-downloader   the Downloader trait, one implementat
 crates/net/transfer/     tape-transfer     the common part: tickets (both sides), peers in turn, checking, the batch's state
 crates/net/network/      tape-network      the transport: routes /t/<token>/<blob> to tape-transfer
 crates/data/storage/     tape-storage      the storage table, in the device database
-crates/data/catalog/     tape-catalog      which blobs a track, an album, a tag, the library need
-crates/app/src/downloads.rs                wiring, and the commands Download / CancelDownloads
+crates/data/catalog/     tape-catalog      which blobs a track, an album, a tag, the library need; their counts
+crates/app/src/downloads.rs                wiring, the downloads' view model, Download / CancelDownloads, the plans
+crates/app/src/file_cleanup.rs             DeleteFiles
 ```
 
 The catalog says what a library needs, the storage what the device has,
@@ -124,9 +127,10 @@ Android uses WorkManager 2.12.0 with one unique work per blob id and `KEEP`:
 submitting an active blob again does not replace its job or destination.
 Requests require a connected network. A foreground `CoroutineWorker` streams
 over HTTPS/HTTP 1.1 with a per-client certificate and hostname verifier (section
-6); redirects are refused. It reports bytes to WorkManager and a progress
-notification, with the `dataSync` foreground service type and permissions.
-The Rust progress watch is optional and is not supplied on Android.
+6); redirects are refused. It reports bytes to WorkManager (every 250 ms at
+most) and a progress notification, with the `dataSync` foreground service type
+and permissions. While Rust is attached, a WorkManager observer passes each
+running work's bytes to `downloader_progress`.
 
 UniFFI submit, attach, `active()`, `cancel()` and detach wait on their calling
 background thread (never the main thread; Kotlin asserts that) until the
@@ -162,7 +166,18 @@ pub struct Job {
 
 pub enum Event {
     Finished(BlobId),
-    Failed { id: BlobId, reason: String },
+    Failed { id: BlobId, failure: Failure },
+}
+
+/// Whose side failed: section 4 acts on it.
+pub enum Failure {
+    Cancelled,
+    /// Unreachable, timeout, HTTP status, wrong size, TLS.
+    Peer(String),
+    /// This device cannot create or write the file.
+    Local(String),
+    /// This device's disk is full.
+    NoSpace,
 }
 
 /// Every job has one outcome, sent to the channel given to `platform(events)`:
@@ -181,8 +196,8 @@ pub trait Downloader: Send + Sync {
     /// The jobs this downloader still runs (on desktop, after a restart:
     /// none). `None` means unknown: settle nothing from it.
     fn active(&self) -> Option<Vec<BlobId>>;
-    /// Bytes received by the running jobs, if this platform reports them
-    /// (it may show them itself, in a notification).
+    /// Bytes received by each running job, every 250 ms per job at most:
+    /// a lossy watch of the latest counts.
     fn progress(&self) -> Option<watch::Receiver<Progress>> { None }
 }
 
@@ -192,6 +207,27 @@ pub fn platform(events: EventSender) -> Arc<dyn Downloader>;
 A downloader carries bytes and nothing else: it does not check files, pick
 peers or retry. A failed job deletes what it wrote. The desktop one runs 3
 jobs at a time.
+
+**Whose side failed.** Each implementation sorts its errors into a
+`Failure`. Desktop: a stop is `Cancelled`; creating the folder or the file,
+writing or flushing it is `Local`, or `NoSpace` when the error is
+`StorageFull` or `QuotaExceeded` (ENOSPC, EDQUOT); everything else (the URL,
+connecting, TLS, HTTP, a size above or below the job's) is `Peer`. The hosts
+send the same four as UniFFI `DownloadOutcome.kind`
+(`DownloadFailureKind`): Android marks every error of the destination's
+stream as the device's and tells a full disk by its errno (ENOSPC, EDQUOT)
+or message, a cancelled work is `Cancelled`, a job WorkManager could not
+record is `Local`; iOS keeps the kind in its journal entry (absent in older
+entries: the peer's), sorts a failed move into the destination by
+`NSFileWriteOutOfSpaceError` or POSIX ENOSPC/EDQUOT, and a URLSession error
+by its file codes (`NSURLErrorCannotWriteToFile` and the like) as the
+device's, the rest as the peer's.
+
+**Bytes.** Desktop sends its own. The hosts call the UniFFI export
+`downloader_progress(token, id, bytes)` while attached, every 250 ms per job
+at most (Android: a WorkManager observer of the workers' progress; iOS:
+`didWriteData`); it feeds the `NativeDownloader`'s watch, and an outcome
+removes the job from it.
 
 ### 3. The device storage: the `storage` table
 
@@ -221,7 +257,11 @@ CREATE TABLE storage (
     hashed before it is `present` again, since the app does not trust a
     file it lost sight of;
   - the user imports the file again: its copy is put back in place,
-    `present` ([0006](0006-importing-files.md), section 4).
+    `present` ([0006](0006-importing-files.md), section 4);
+  - the user downloads that track alone (`Download(Track)`, a click on
+    its row): unless the file is back at its place, the row is removed
+    (`Storage::forget_missing`, only a `missing` row) and the file is
+    downloaded like one never seen.
 - **`size`**: checked before the hash, which is slower.
 
 Every file is in the app's folders ([0006](0006-importing-files.md)).
@@ -250,15 +290,43 @@ ignores the filter, so that what is missing there can be seen and downloaded. Th
 filter can show a `missing` file (same section of 0001). For each track, the UI can
 list the members reported in `remote_storage`.
 
+**The `downloading` table.** Counting a collection's files being downloaded
+needs `storage` joined with the library's tracks, two databases. So the
+library database has one table that is neither the log nor its projection,
+listed with `library_info` and `schema_meta` as not given by a replay:
+
+```sql
+CREATE TABLE downloading (blob_id TEXT PRIMARY KEY);  -- a cache of storage
+```
+
+- When a library opens (before its first view): emptied, then filled with
+  the blobs whose `storage` row says `downloading`. That covers a kill, a
+  library closed while another one downloaded, and a rebuild, which leaves
+  the table alone. A catalog opened without it makes it, empty.
+- While it is open: the store's `begin` inserts the blob once the row is
+  claimed, `finish` and `abandon` delete it (no condition: nothing else
+  writes the table). The open library's catalog is shared with the store
+  (`OpenCatalog`), set before the table is filled so that no change is
+  missed, cleared when the session ends.
+- Only the open library's table is kept; the others are filled when they
+  open. `storage` stays the truth.
+
+A download that ends between the read of `storage` and the fill keeps its
+blob in the table until the library opens again: accepted, rare.
+
 ### 4. Downloading: the common part
 
 In `tape-transfer`, the same on every platform, around the `Downloader`:
 
-1. **Asked** for an album, a tag, the library: the catalog lists the
-   blobs, with their kind (audio, cover) and size; the storage keeps those
-   neither `present` nor already `downloading` (one job per blob on the
-   device, whoever asked). Those already `present` are reported
-   ([0001](0001-operation-log-and-replication.md), `AcquiredFile`).
+1. **Asked** for a track, an album, an artist, a tag, the library: the
+   catalog lists the blobs, with their kind (audio, cover) and size; the
+   storage keeps those neither `present` nor already `downloading` (one
+   job per blob on the device, whoever asked). Those already `present` are
+   reported ([0001](0001-operation-log-and-replication.md),
+   `AcquiredFile`). The app refuses the request, with nothing queued, when
+   the audio bytes neither here nor coming exceed the free space of the
+   folder files go to (section 4, "Commands and plans"). A file asked for
+   again leaves this session's failures.
 2. **Tickets**: the first member of the open library is asked, over the
    authenticated connection, for a ticket for all of them (section 5). It
    answers which it has, with their extension.
@@ -269,14 +337,27 @@ In `tape-transfer`, the same on every platform, around the `Downloader`:
    `present` (thumbnails for a cover). A file that does not match is
    deleted and counts as failed. The open session is told, to report it
    ([0001](0001-operation-log-and-replication.md), `AcquiredFile`).
-5. **Failed** (unreachable, ticket expired or refused, wrong file), or
-   files the member did not have: the next member is asked, once each;
-   when none is left, the file is failed and its row removed. Nothing is
-   retried on its own after that: the user asks again. Each time a member
-   does not answer or a transfer from it fails (not when it merely lacks
-   the file), the app is told (`Sources::member_failed`) and starts a sync
-   at once, so that the UI learns the member is gone
+5. **Failed**: the file and its row go (`abandon`) whatever the failure;
+   what comes next depends on whose side failed (section 2):
+
+   | Failure | Next member? | `member_failed`? | Shown |
+   |---|---|---|---|
+   | `Peer`, a ticket refused or not answered, a wrong file | yes, once each | yes (not for a wrong file) | a failure when none is left |
+   | the member does not have it | yes, once each | no | a failure when none is left |
+   | `Local` (or the store cannot take the file in) | no | no | a failure at once |
+   | `NoSpace` | no | no | `paused` (below) |
+   | `Cancelled` (by the system, not by `cancel`) | no | no | nothing; it leaves the queue |
+
+   Nothing is retried on its own after a failure: the user asks again.
+   `member_failed` makes the app start a sync at once, so that the UI
+   learns the member is gone
    ([0001](0001-operation-log-and-replication.md), "Who starts a sync").
+   **A full disk** pauses: every running job is cancelled (its file and
+   row go when it ends) and goes back to waiting, without counting a
+   member as tried; nothing more is handed over, and ticket answers that
+   arrive put their files back to waiting. The queue stays, `paused` says
+   why, and the next request (any scope) resumes it. A file found running
+   at start (item 6) has no kind to ask again with: it leaves the queue.
 6. **At start**, and whenever the downloader's events were missed: every
    `downloading` row the downloader no longer runs (`active()`) is settled
    by its file: there and matching its size and hash, it becomes
@@ -306,12 +387,121 @@ the file's name, says whether it can be read. The extension a peer sends
 is used only if it is short, lowercase letters and digits; otherwise the
 file has none.
 
-The batch's state (`DownloadState`: files downloading, done, failed, the
-latest failures, and bytes when the platform reports them) is a `watch`,
-shown in the UI as today. It is not persisted: after a restart, what is
-still `downloading` is shown, and what failed while the app was away is
-simply not downloaded. `cancel` cancels every job still running and
-removes their rows.
+**Cancelling.** `cancel(blobs)` takes these files out of the queue; those
+running are cancelled in the downloader and kept aside until their event
+comes, then their file and row go (`abandon`), whatever the event says. It
+returns once the engine has done so: none of these files becomes `present`
+after that. A file asked for again before its cancelled job has ended waits
+for that end. `cancel_all` does the same for the whole queue. A pause ends
+when the queue is empty.
+
+**Where each piece of state lives.** The databases hold the state; memory
+holds only what a dead process loses anyway:
+
+| State | Where | After a kill |
+|---|---|---|
+| A file present, downloading, missing | `device.db` `storage` (section 3) | kept |
+| A track's file reported here | library `tracks.availability` (projection) | kept |
+| A file being downloaded, for the open library | library `downloading` (section 3) | filled again at open |
+| A collection's counts and bytes | SQL over `tracks` and `downloading` | derived |
+| Bytes received by the running files | the engine, memory | start at 0 when jobs restart |
+| This session's failures, `done` counters, `paused` | the engine, memory | empty |
+
+The engine publishes a `watch<DownloadState>`, small whatever the queue's
+size:
+
+```rust
+pub struct DownloadState {
+    /// Bumped when a row changes in the store (begin, finish, abandon) or
+    /// the failures change: the app reads its views again.
+    pub generation: u64,
+    /// Queued, waiting for a ticket or running; and their bytes.
+    pub remaining: usize,
+    pub remaining_bytes: u64,
+    /// Done since the queue was last empty.
+    pub done: usize,
+    pub done_bytes: u64,
+    /// The running files: (bytes received, size). A handful.
+    pub running: HashMap<BlobId, (u64, u64)>,
+    /// This session's failures, the latest last, at most 20.
+    pub failures: Vec<FailedFile>, // { blob, reason }
+    pub paused: Option<String>,
+}
+```
+
+Its counters change as each file changes phase (queued, running, done,
+failed, cancelled), never counted again from the queue, so publishing costs
+O(running + failures). The waiting files are kept in a list of their own,
+so asking tickets walks them only. `clear_failures` empties the failures
+(the user saw them).
+
+**How the views follow.**
+
+```mermaid
+sequenceDiagram
+    participant D as Downloader
+    participant E as Engine
+    participant S as storage + downloading
+    participant A as App loop
+    participant U as UI
+    D->>E: Event, Progress (bytes, lossy)
+    E->>S: begin / finish / abandon
+    E->>A: watch DownloadState
+    A->>A: at most every 250 ms
+    A->>U: DownloadsViewModel
+    alt generation changed
+        A->>A: RefreshLibrary
+        A->>U: rows, collections, tags, library counts
+    end
+    U->>U: a running row's ring from DownloadsViewModel.running
+```
+
+The app's loop wakes on the watch, publishes the downloads' view model,
+then sleeps 250 ms: changes meanwhile are coalesced by the watch. When the
+generation changed, it dispatches `RefreshLibrary`, which runs the visible
+queries again: the page of rows, the visible collections' counts, the tags'
+and the library's, and the listing's totals (from `availability` in SQL,
+not from the device storage file by file). A file's report
+([0001](0001-operation-log-and-replication.md), `AcquiredFile`) is written
+after it is `present`, and the reports' own refresh shows it local. The cost
+is that of the screen, not of the queue.
+
+**What the UI reads.**
+
+- Each track row has `blob` and `file: FileStatus`: `Local(path)`;
+  `Downloading` (the row says `downloading`: the ring's bytes are in
+  `DownloadsViewModel::running` by blob, so rows are not published per
+  byte; no entry draws a queued file); `Failed(reason)` (this session's
+  failures); `Missing`; `Remote` (whether a member can provide it is the
+  UI's to tell, from the devices).
+- Albums (rows and page), artists (rows and page), tags, and the library
+  (`TagsViewModel::library_files`) have `CollectionFiles { tracks, local,
+  downloading, bytes, local_bytes }`, from one `GROUP BY` query over the
+  visible ids, `downloading` joined. Counted per track. The UI shows none,
+  some or all from the counts, and while `downloading > 0` a ring at
+  `local_bytes / bytes`: it moves per file, not per byte (a track's ring
+  moves per byte, from `running`).
+- `DownloadsViewModel`: `active` (files remain, or failures not dismissed),
+  `remaining`, `remaining_bytes`, `done`, `done_bytes`, `running` (blob,
+  title, received, size), `failures` (blob, title, reason, device names for
+  peer ids), `paused`, and `message` (the last request's or removal's
+  outcome). Titles are looked up once per file shown (a cover: its album's).
+
+**Commands and plans.**
+
+- `Download(scope)`, scope a track, an album, an artist, a tag or the
+  library (item 1).
+- `CancelDownloads(scope)`: `cancel` of the scope's files (audio and
+  covers). `CancelAllDownloads`: `cancel_all`. `ClearDownloadFailures`.
+- `DeleteFiles(scope)` (Consequences).
+- Read only, for labels and confirmations, one SQL aggregate each:
+  `TapeApp::plan_download(scope) -> { tracks, bytes, free_bytes }`, the
+  tracks whose file is neither reported here nor being downloaded, and the
+  space left (`fs4::available_space` of the nearest existing folder of the
+  audio path; `None` if it cannot be read);
+  `TapeApp::plan_removal(scope) -> { tracks, bytes, last_copies, playing }`,
+  the tracks whose file is reported here, those no other member (not
+  removed) reported having, and the track playing if it is one of them.
 
 ### 5. The protocol: tickets
 
@@ -377,24 +567,47 @@ challenge.
   who would see a track become "not downloaded" without knowing why.
 - **Asking peers which files they have** before downloading. The ticket
   answer says it, for the batch, at no extra cost.
+- **A `downloading` value in `tracks.availability`.** Every table but the
+  log's and `library_info`/`schema_meta` is the projection's alone and is
+  given back by a replay; a rebuild would erase the value, and the app and
+  the projection would race on one column. Hence the separate table.
+- **A per-file map of the queue in the published state** (the first
+  `DownloadState` counted waiting and running files from it at every event
+  and progress tick): O(queue) per tick, too slow with 10,000 files queued.
+- **The albums' `local`, `bytes`, `local_bytes` in the `albums`
+  materialized view.** Turso 0.9.0-pre.2 keeps `SUM(CASE …)` right through
+  inserts, availability changes and deletes (checked by a probe), but the
+  grid needs a per-page query anyway for `downloading`, which the same
+  query counts with the rest; a view change would also change the schema
+  version.
+- **Refreshing the whole library on a timer while files arrive** (the
+  first version: every second, and at the end of a batch). The generation
+  says when something changed; the visible queries cost the screen.
 
 ## Open questions
 
 - **Which member to ask first**: in member order; the members reported in
   `remote_storage` would answer more often. A report may only change the order,
   never prevent asking a member.
-- **What the user can do about a `missing` file** from the UI: download
-  it again, or forget it (remove the row, the track becomes "not
-  downloaded"). Neither exists yet: putting the file back or importing it
-  again are the only ways.
+- **Forgetting a `missing` file** without downloading it (the track
+  becomes "not downloaded"): not offered; downloading the track again,
+  putting the file back or importing it again are the ways.
+- **Removing a track whose last copy is deleted** (`DeleteTrack`,
+  replicated to every member): not decided. `DeleteFiles` deletes the file
+  and keeps the track; `plan_removal` counts these last copies so that the
+  confirmation warns.
+- **Automatic downloads** (a tag kept on the device, new tracks fetched by
+  themselves): out of scope for now.
 - **Detecting `missing` without use**: a scan at start, or when the
   library opens? For now only when a file is looked for.
 - **Hashing files found again**: a disk of 100,000 tracks plugged back
   means hashing them all. Done anyway for now; may be relaxed (size and
   modification time) later.
 - **The UI** has track and whole-library download actions on mobile, and
-  "Delete downloaded music" in its settings; albums and tags are commands
-  without buttons yet.
+  "Delete downloaded music" in its settings. Rows' file states,
+  collections' badges, a top-bar icon with an overview of the downloads,
+  scoped cancel and removal with their confirmations are in the view
+  models and commands, not drawn yet.
 - **iOS real-device validation**: the Swift delegate, persisted attempts/outcomes,
   cancellation and local-network permission support are implemented. Suspension,
   background wake/relaunch, TLS challenges and permission behavior need a real
@@ -418,37 +631,47 @@ challenge.
 - The app deletes a file of its folders in three cases only: a download
   that did not end `present`, a file no library of the device uses
   any more (asked of every library just before; if one cannot be read,
-  nothing is deleted), and the user's explicit deletion of a track's file
-  (`DeleteTrackFile`) or of every track's (`DeleteAllTrackFiles`). It
-  never touches the user's own files. The second
+  nothing is deleted), and the user's explicit deletion of a scope's audio
+  files (`DeleteFiles`). It never touches the user's own files. The second
   case runs when the device leaves a library, after the downloads were
   cancelled, and skips the `downloading` rows
-  ([0003](0003-device-storage.md)). The third refuses, with nothing
-  changed, unless the row is `present`, the track is not playing, the path
-  is in the app's folders and no other library recorded on the device uses
-  the file (if one cannot be read, it refuses). It then writes
-  `ReleasedFile` ([0001](0001-operation-log-and-replication.md)), deletes
-  the file and removes the row (the file is not downloaded, which is not
-  a `missing` file), and makes the player forget the track. Covers stay.
-- `DeleteAllTrackFiles` (the mobile settings' "Delete downloaded music",
-  to download the library again) does the same for the audio of every
-  track of the open library, in batches: one read of the `present` rows,
-  one check of the other libraries, `ReleasedFile` in batches of 500,
-  the files deleted off the async runtime, the rows removed in one
-  transaction. It first cancels the downloads and waits up to five
-  seconds for them to stop (else it refuses, nothing changed), so no
-  file becomes `present` meanwhile; then, holding the player's command
-  guard, it clears the player (every track goes) if anything is to be
-  deleted. It keeps, and counts in its message, the files outside the
-  app's folders and those another recorded library uses. The confirmation
-  explains that a file with no other copy cannot be downloaded again. A library
-  that cannot be read refuses it all. A file that cannot be deleted keeps
-  its row, is reported again and fails the command; the others are gone.
-  The outcome is the downloads' message.
+  ([0003](0003-device-storage.md)).
+- `DeleteFiles(scope)` (a track's file from its row, an album's, an
+  artist's, a tag's, the library's: the mobile settings' "Delete
+  downloaded music"), in this order:
+  1. It reads the scope's tracks and their audio blobs (one query), and
+     cancels the scope's downloads (`cancel`, above); if the engine has not
+     taken them out of the queue within five seconds (it is busy, hashing a
+     large file), it refuses and deletes nothing (the cancel still applies
+     when the engine gets to it). No file of the scope becomes `present`
+     after that.
+  2. Holding the player's command guard until the end, it reads the
+     blobs' `present` rows (one read) and keeps, counting each: the file
+     of the track playing, files outside the app's folders, and those
+     another library recorded on the device uses (one check of the other
+     libraries; one that cannot be read refuses it all).
+  3. It writes `ReleasedFile` ([0001](0001-operation-log-and-replication.md))
+     in batches of 500, before deleting (a crash between leaves a file
+     reported absent while it is there, reported again at the next
+     opening; a failed batch is reported again); deletes the files off the
+     async runtime; removes their rows in one transaction (the files are
+     not downloaded, which is not `missing`); and makes the player forget
+     their tracks, so that a window prepared before does not play them.
+     Covers stay.
+  4. A file that cannot be deleted keeps its row, is reported again and
+     fails the command; the others are gone. The outcome is the downloads'
+     message ("Deleted 12 downloaded files (80.0 MB). Kept 1: playing.");
+     for one track, a file kept is refused with its reason instead.
+
+  A file no other member reported having (a last copy) is deleted too;
+  the confirmation warns first, from `plan_removal`. The track stays.
 - One server, one port; connections without a client certificate reach
   only `/t/`.
 - Tests: the common part against a fake downloader (jobs that finish,
-  fail, send a wrong file, end while the app is away, are leftovers at
-  start); the desktop downloader and the ticket routes over localhost;
-  the app end to end with two devices; and the two-machine probe
+  fail on either side or with a full disk, are cancelled, send a wrong
+  file, end while the app is away, are leftovers at start; the counters);
+  the desktop downloader and the ticket routes over localhost; the
+  catalog's collection counts and `downloading` table; the app end to end
+  with two devices (a missing track downloaded again, scoped removal, the
+  table filled at open); and the two-machine probe
   (`crates/app/examples/lan_probe.rs`).
