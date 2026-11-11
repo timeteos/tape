@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http::{Request, StatusCode, Uri};
@@ -25,13 +25,15 @@ use tokio::runtime::Handle;
 use tokio::sync::{Semaphore, watch};
 use tokio_rustls::TlsConnector;
 
-use crate::{Downloader, Event, EventSender, Job, Progress};
+use crate::{Downloader, Event, EventSender, Failure, Job, Progress};
 
 /// Files downloaded at once.
 pub const PARALLEL: usize = 3;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// A download that receives nothing for this long fails.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// A job's bytes are reported at most this often.
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 
 pub struct DesktopDownloader {
     shared: Arc<Shared>,
@@ -54,8 +56,6 @@ struct Running {
     /// two writes, never in the middle of a file operation.
     stop: watch::Sender<bool>,
 }
-
-const CANCELLED: &str = "cancelled";
 
 impl DesktopDownloader {
     /// Must be called within a Tokio runtime, which runs the downloads.
@@ -111,7 +111,7 @@ async fn run(shared: Arc<Shared>, job: Job, mut stopped: watch::Receiver<bool>) 
     let result = async {
         let _turn = or_stop(&mut stopped, shared.turns.acquire())
             .await?
-            .map_err(|_| "the downloader stopped".to_owned())?;
+            .map_err(|_| Failure::Cancelled)?;
         fetch(&shared, &job, &mut stopped).await
     }
     .await;
@@ -123,7 +123,10 @@ async fn run(shared: Arc<Shared>, job: Job, mut stopped: watch::Receiver<bool>) 
     });
     let event = match result {
         Ok(()) => Event::Finished(job.id),
-        Err(reason) => Event::Failed { id: job.id, reason },
+        Err(failure) => Event::Failed {
+            id: job.id,
+            failure,
+        },
     };
     let mut jobs = lock(&shared.jobs);
     jobs.remove(&job.id);
@@ -134,30 +137,33 @@ async fn run(shared: Arc<Shared>, job: Job, mut stopped: watch::Receiver<bool>) 
 async fn or_stop<T>(
     stopped: &mut watch::Receiver<bool>,
     future: impl std::future::Future<Output = T>,
-) -> Result<T, String> {
+) -> Result<T, Failure> {
     tokio::select! {
         biased;
-        _ = stopped.wait_for(|stop| *stop) => Err(CANCELLED.to_owned()),
+        _ = stopped.wait_for(|stop| *stop) => Err(Failure::Cancelled),
         value = future => Ok(value),
     }
 }
 
-/// Download `job.url` into `job.destination`, all of it.
+/// Download `job.url` into `job.destination`, all of it. A network, HTTP or
+/// size problem is the peer's; creating or writing the file is this
+/// device's.
 async fn fetch(
     shared: &Shared,
     job: &Job,
     stopped: &mut watch::Receiver<bool>,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
+    let peer = Failure::Peer;
     let uri: Uri = job
         .url
         .parse()
-        .map_err(|_| format!("not a URL: {}", job.url))?;
+        .map_err(|_| peer(format!("not a URL: {}", job.url)))?;
     if uri.scheme_str() != Some("https") {
-        return Err(format!("not an https URL: {}", job.url));
+        return Err(peer(format!("not an https URL: {}", job.url)));
     }
     let authority = uri
         .authority()
-        .ok_or_else(|| format!("no address in {}", job.url))?
+        .ok_or_else(|| peer(format!("no address in {}", job.url)))?
         .clone();
     let path = uri
         .path_and_query()
@@ -169,10 +175,10 @@ async fn fetch(
         tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(authority.as_str())),
     )
     .await?
-    .map_err(|_| format!("{authority} did not answer"))?
-    .map_err(|error| format!("cannot reach {authority}: {error}"))?;
+    .map_err(|_| peer(format!("{authority} did not answer")))?
+    .map_err(|error| peer(format!("cannot reach {authority}: {error}")))?;
     let _ = tcp.set_nodelay(true);
-    let name = server_name(authority.host())?;
+    let name = server_name(authority.host()).map_err(peer)?;
     let tls = or_stop(
         stopped,
         tokio::time::timeout(
@@ -181,68 +187,78 @@ async fn fetch(
         ),
     )
     .await?
-    .map_err(|_| format!("{authority} did not finish the handshake"))?
-    .map_err(|error| format!("TLS with {authority}: {error}"))?;
+    .map_err(|_| peer(format!("{authority} did not finish the handshake")))?
+    .map_err(|error| peer(format!("TLS with {authority}: {error}")))?;
     let (mut sender, connection) = or_stop(
         stopped,
         hyper::client::conn::http1::handshake(TokioIo::new(tls)),
     )
     .await?
-    .map_err(|error| format!("HTTP with {authority}: {error}"))?;
+    .map_err(|error| peer(format!("HTTP with {authority}: {error}")))?;
     tokio::spawn(connection);
 
     let request = Request::get(path)
         .header(http::header::HOST, authority.as_str())
         .body(Empty::<Bytes>::new())
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| peer(error.to_string()))?;
     let response = or_stop(
         stopped,
         tokio::time::timeout(IDLE_TIMEOUT, sender.send_request(request)),
     )
     .await?
-    .map_err(|_| format!("{authority} did not answer"))?
-    .map_err(|error| format!("{authority}: {error}"))?;
+    .map_err(|_| peer(format!("{authority} did not answer")))?
+    .map_err(|error| peer(format!("{authority}: {error}")))?;
     match response.status() {
         StatusCode::OK => {}
         StatusCode::NOT_FOUND => {
-            return Err("the device does not have the file, or the ticket is not valid".to_owned());
+            return Err(peer(
+                "the device does not have the file, or the ticket is not valid".to_owned(),
+            ));
         }
-        status => return Err(format!("{authority} answered {status}")),
+        status => return Err(peer(format!("{authority} answered {status}"))),
     }
 
     let mut file = create(&job.destination).await?;
     let mut body = response.into_body();
     let mut received: u64 = 0;
+    let mut reported = Instant::now();
     loop {
         let frame = or_stop(stopped, tokio::time::timeout(IDLE_TIMEOUT, body.frame()))
             .await?
-            .map_err(|_| format!("nothing received from {authority} for {IDLE_TIMEOUT:?}"))?;
+            .map_err(|_| {
+                peer(format!(
+                    "nothing received from {authority} for {IDLE_TIMEOUT:?}"
+                ))
+            })?;
         let Some(frame) = frame else {
             break;
         };
-        let frame = frame.map_err(|error| format!("{authority}: {error}"))?;
+        let frame = frame.map_err(|error| peer(format!("{authority}: {error}")))?;
         let Ok(data) = frame.into_data() else {
             continue;
         };
         received += data.len() as u64;
         if received > job.size {
-            return Err("the file is larger than expected".to_owned());
+            return Err(peer("the file is larger than expected".to_owned()));
         }
         file.write_all(&data)
             .await
-            .map_err(|error| format!("cannot write {}: {error}", job.destination.display()))?;
-        shared.progress.send_modify(|progress| {
-            progress.insert(job.id, received);
-        });
+            .map_err(|error| local(&job.destination, error))?;
+        if reported.elapsed() >= PROGRESS_EVERY {
+            reported = Instant::now();
+            shared.progress.send_modify(|progress| {
+                progress.insert(job.id, received);
+            });
+        }
     }
     file.flush()
         .await
-        .map_err(|error| format!("cannot write {}: {error}", job.destination.display()))?;
+        .map_err(|error| local(&job.destination, error))?;
     if received < job.size {
-        return Err(format!(
+        return Err(peer(format!(
             "the transfer stopped after {received} of {} bytes",
             job.size
-        ));
+        )));
     }
     Ok(())
 }
@@ -257,15 +273,24 @@ fn server_name(host: &str) -> Result<ServerName<'static>, String> {
     }
 }
 
-async fn create(path: &Path) -> Result<tokio::fs::File, String> {
+async fn create(path: &Path) -> Result<tokio::fs::File, Failure> {
     if let Some(folder) = path.parent() {
         tokio::fs::create_dir_all(folder)
             .await
-            .map_err(|error| format!("cannot make {}: {error}", folder.display()))?;
+            .map_err(|error| local(folder, error))?;
     }
     tokio::fs::File::create(path)
         .await
-        .map_err(|error| format!("cannot write {}: {error}", path.display()))
+        .map_err(|error| local(path, error))
+}
+
+/// A failure to make or write `path`: this device's side, a full disk
+/// told apart.
+fn local(path: &Path, error: std::io::Error) -> Failure {
+    match error.kind() {
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => Failure::NoSpace,
+        _ => Failure::Local(format!("cannot write {}: {error}", path.display())),
+    }
 }
 
 fn client_config() -> ClientConfig {

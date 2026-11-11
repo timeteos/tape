@@ -12,7 +12,9 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 
 internal data class DownloadJob(val id: String, val url: String, val destination: String, val size: Long)
-internal data class Outcome(val id: String, val success: Boolean, val reason: String)
+/** `kind` (a [FailureKind]) says whose side a failure was on; unused on success. */
+internal data class Outcome(val id: String, val success: Boolean, val reason: String,
+                            val kind: String = FailureKind.PEER)
 
 /** All enqueue, cancel and outcome handling is ordered on one control thread.
  * WorkManager and its persisted inputs outlive this observer and the Rust app. */
@@ -23,6 +25,8 @@ internal class DownloadController(context: Context) {
     private val control = Executors.newSingleThreadExecutor()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var sink: ((Outcome) -> Boolean)? = null
+    /** Told the bytes of each running work (blob, bytes) while attached. */
+    @Volatile private var progressSink: ((String, Long) -> Unit)? = null
     private val acknowledged = preferences.getStringSet("acknowledged", emptySet())!!.toMutableSet()
 
     init {
@@ -31,13 +35,26 @@ internal class DownloadController(context: Context) {
                 .distinctUntilChangedBy { infos -> infos.map { it.id to it.state } }
                 .collect { control.execute { deliver() } }
         }
+        // The workers publish their bytes every PROGRESS_EVERY_MS at most.
+        scope.launch {
+            work.getWorkInfosByTagFlow(DownloadWorker.TAG).collect { infos ->
+                val receiver = progressSink ?: return@collect
+                for (info in infos) {
+                    if (info.state != WorkInfo.State.RUNNING) continue
+                    val bytes = info.progress.getLong(DownloadWorker.BYTES, -1)
+                    val blob = blobOrNull(info) ?: continue
+                    if (bytes >= 0) receiver(blob, bytes)
+                }
+            }
+        }
     }
 
     fun attach(receiver: ((Outcome) -> Boolean)?) { control.execute { sink = receiver; deliver() } }
 
     /** Attach and deliver pending outcomes before returning, so a failed
      * attach is reported to the caller instead of leaving a deaf adapter. */
-    fun attachBlocking(receiver: ((Outcome) -> Boolean)?) = blocking { sink = receiver; deliver() }
+    fun attachBlocking(receiver: ((Outcome) -> Boolean)?, progress: ((String, Long) -> Unit)? = null) =
+        blocking { sink = receiver; progressSink = progress; deliver() }
 
     /** Record every job in WorkManager before returning (never on the main
      * thread). Returns the outcome of each job that was not recorded;
@@ -61,7 +78,7 @@ internal class DownloadController(context: Context) {
                     .build()
                 job to request
             } catch (error: Exception) {
-                failures.add(Outcome(job.id, false, error.message ?: "invalid download job"))
+                failures.add(Outcome(job.id, false, error.message ?: "invalid download job", FailureKind.LOCAL))
                 null
             }
         }
@@ -73,7 +90,7 @@ internal class DownloadController(context: Context) {
                 work.enqueueUniqueWork(job.id, ExistingWorkPolicy.KEEP, request).result.get()
             } catch (error: Exception) {
                 notifications.failed(request.id.toString())
-                failures.add(Outcome(job.id, false, error.message ?: "could not enqueue download"))
+                failures.add(Outcome(job.id, false, error.message ?: "could not enqueue download", FailureKind.LOCAL))
             }
         }
         Log.i("TapeDownloadPerf", "submit_end count=${jobs.size} failed=${failures.size} elapsed_ms=${SystemClock.elapsedRealtime() - started}")
@@ -130,9 +147,13 @@ internal class DownloadController(context: Context) {
             val path = pathOrNull(info) ?: continue
             val success = info.state == WorkInfo.State.SUCCEEDED
             DownloadIo.locked(info.id) { if (!success) File(path).delete() }
-            val reason = if (info.state == WorkInfo.State.CANCELLED) "cancelled"
+            val cancelled = info.state == WorkInfo.State.CANCELLED
+            val reason = if (cancelled) "cancelled"
                 else info.outputData.getString(DownloadWorker.REASON) ?: "download failed"
-            if (!receiver(Outcome(blob, success, if (success) "" else reason))) return
+            val kind = if (cancelled) FailureKind.CANCELLED
+                else info.outputData.getString(DownloadWorker.KIND) ?: FailureKind.PEER
+            val outcome = if (success) Outcome(blob, true, "") else Outcome(blob, false, reason, kind)
+            if (!receiver(outcome)) return
             // Save before another attempt can be enqueued. Otherwise an older
             // terminal WorkInfo could be replayed against that newer attempt.
             delivered += 1
@@ -159,7 +180,7 @@ internal class DownloadController(context: Context) {
     }
 
     /** Detach the host, leaving persisted jobs running. Used when Rust closes. */
-    fun detach() = blocking { sink = null }
+    fun detach() = blocking { sink = null; progressSink = null }
 
     fun close() {
         scope.cancel()

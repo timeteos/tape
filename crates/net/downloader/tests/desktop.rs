@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use tape_core::ops::BlobId;
 use tape_downloader::desktop::DesktopDownloader;
-use tape_downloader::{Downloader, Event, Job};
+use tape_downloader::{Downloader, Event, Failure, Job};
 use tape_network::files::{FilesFuture, Tickets, ticket_path};
 use tape_network::identity::Identity;
 use tape_network::lan::{LanConfig, LanNetwork, MemoryPeers};
@@ -111,7 +111,10 @@ async fn a_bad_ticket_fails_and_leaves_no_file() {
     let downloader = DesktopDownloader::new(sender);
     let job = server.job("forged", "song.flac");
     downloader.submit(vec![job.clone()]);
-    assert!(matches!(next(&mut events).await, Event::Failed { id, .. } if id == server.blob));
+    assert!(matches!(
+        next(&mut events).await,
+        Event::Failed { id, failure: Failure::Peer(_) } if id == server.blob
+    ));
     assert!(!job.destination.exists());
 }
 
@@ -125,7 +128,11 @@ async fn a_file_larger_than_expected_is_cut_and_fails() {
         ..server.job("good", "song.flac")
     };
     downloader.submit(vec![job.clone()]);
-    let Event::Failed { reason, .. } = next(&mut events).await else {
+    let Event::Failed {
+        failure: Failure::Peer(reason),
+        ..
+    } = next(&mut events).await
+    else {
         panic!("a file too large was kept");
     };
     assert!(reason.contains("larger"), "{reason}");
@@ -143,7 +150,35 @@ async fn an_unreachable_device_fails() {
         ..server.job("good", "song.flac")
     };
     downloader.submit(vec![job]);
-    assert!(matches!(next(&mut events).await, Event::Failed { .. }));
+    assert!(matches!(
+        next(&mut events).await,
+        Event::Failed {
+            failure: Failure::Peer(_),
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_written_is_this_devices_failure() {
+    let server = server().await;
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let downloader = DesktopDownloader::new(sender);
+    // Its folder would be under a file.
+    let blocker = server.dir.path().join("a-file");
+    std::fs::write(&blocker, b"").unwrap();
+    let job = Job {
+        destination: blocker.join("song.flac"),
+        ..server.job("good", "song.flac")
+    };
+    downloader.submit(vec![job]);
+    assert!(matches!(
+        next(&mut events).await,
+        Event::Failed {
+            failure: Failure::Local(_),
+            ..
+        }
+    ));
 }
 
 #[tokio::test]
@@ -160,7 +195,7 @@ async fn a_cancelled_job_ends_once_and_leaves_no_file() {
         next(&mut events).await,
         Event::Failed {
             id: server.blob,
-            reason: "cancelled".to_owned()
+            failure: Failure::Cancelled
         }
     );
     assert_eq!(downloader.active(), Some(vec![]));
@@ -182,7 +217,11 @@ async fn a_ticket_connection_reaches_nothing_else() {
             ..server.job("good", "other")
         };
         downloader.submit(vec![job]);
-        let Event::Failed { reason, .. } = next(&mut events).await else {
+        let Event::Failed {
+            failure: Failure::Peer(reason),
+            ..
+        } = next(&mut events).await
+        else {
             panic!("{path} answered");
         };
         assert!(reason.contains("does not have"), "{path}: {reason}");

@@ -21,6 +21,7 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
   private var progress = DownloadProgress()
   private var idleSince: Date?
   private var progressDirty = false
+  private var lastProgress: [String: TimeInterval] = [:]
   private var retry: DispatchSourceTimer?
 
   private override init() {
@@ -101,7 +102,8 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
           try FileManager.default.moveItem(atPath: temporary, toPath: path)
           failures += execute(state.moved(attempt, error: nil))
         } catch {
-          failures += execute(state.moved(attempt, temporary: temporary, error: error.localizedDescription))
+          failures += execute(state.moved(attempt, temporary: temporary, error: error.localizedDescription,
+                                          kind: DownloadKind.file(error)))
         }
       case .persist(let data, let submitted):
         do {
@@ -117,16 +119,23 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
           else { progress.complete(entry.attempt, success: entry.success == true) }
           progressDirty = true
         }
+        lastProgress.removeValue(forKey: entry.attempt)
         if state.needsDelivery(entry.attempt), let token, downloaderEvent(token: token, outcome: DownloadOutcome(
-          id: entry.id, success: entry.success == true, reason: entry.reason)) {
+          id: entry.id, success: entry.success == true, reason: entry.reason, kind: Self.kind(entry))) {
           state.acknowledge(entry.attempt)
 
         }
       case .rejected(let entry, let reason):
-        failures.append(DownloadOutcome(id: entry.id, success: false, reason: reason))
+        failures.append(DownloadOutcome(id: entry.id, success: false, reason: reason, kind: .local))
       }
     }
     return failures
+  }
+  private static func kind(_ entry: DownloadJournal.Entry) -> DownloadFailureKind {
+    if entry.reason == "cancelled" { return .cancelled }
+    if entry.kind == DownloadKind.local { return .local }
+    if entry.kind == DownloadKind.noSpace { return .noSpace }
+    return .peer
   }
   private func publishProgress(completion: (() -> Void)? = nil) {
     guard progress.total > 0 else {
@@ -173,7 +182,7 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
       var failures: [DownloadOutcome] = []
       for job in jobs {
         guard let url = URL(string: job.url), url.scheme == "https", url.host != nil else {
-          failures.append(DownloadOutcome(id: job.id, success: false, reason: "Invalid download URL"))
+          failures.append(DownloadOutcome(id: job.id, success: false, reason: "Invalid download URL", kind: .peer))
           continue
         }
         failures += execute(state.submit(id: job.id, destination: job.destination, size: job.size, url: job.url))
@@ -201,7 +210,8 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
   public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
     control.sync {
       knownTasks.removeValue(forKey: tag(task))
-      execute(state.complete(task.taskDescription, error: error?.localizedDescription))
+      execute(state.complete(task.taskDescription, error: error?.localizedDescription,
+                             kind: error.flatMap(DownloadKind.session)))
       flush()
     }
   }
@@ -211,6 +221,13 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
     control.sync {
       if let attempt = downloadTask.taskDescription {
         progress.progress(attempt, bytes: totalBytesWritten); progressDirty = true
+        // Rust's progress watch, every 250 ms per job at most, while attached.
+        let now = ProcessInfo.processInfo.systemUptime
+        if let token, let entry = state.entry(attempt), entry.phase == .running,
+           now - (lastProgress[attempt] ?? 0) >= 0.25 {
+          lastProgress[attempt] = now
+          downloaderProgress(token: token, id: entry.id, bytes: UInt64(max(totalBytesWritten, 0)))
+        }
       }
       execute(state.progress(downloadTask.taskDescription, bytes: totalBytesWritten))
       flush()

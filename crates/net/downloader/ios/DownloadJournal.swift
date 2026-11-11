@@ -13,6 +13,8 @@ struct DownloadJournal {
     var phase: Phase = .running
     var success: Bool?
     var reason = ""
+    // Whose side a failure was on (DownloadKind); nil: the peer's, or "cancelled" by reason.
+    var kind: String? = nil
   }
   enum Effect {
     case create(Entry), resume(String), cancel(String)
@@ -100,10 +102,10 @@ struct DownloadJournal {
     }
     return effects + retry()
   }
-  mutating func finish(_ attempt: String?, temporary: String, error: String?) -> [Effect] {
+  mutating func finish(_ attempt: String?, temporary: String, error: String?, kind: String? = nil) -> [Effect] {
     guard let entry = entry(attempt), entry.phase == .running else { return [.delete(temporary)] }
     if let error {
-      return [.delete(temporary)] + complete(entry.attempt, error: error)
+      return [.delete(temporary)] + complete(entry.attempt, error: error, kind: kind)
     }
     return [.move(entry.attempt, temporary, entry.destination)]
   }
@@ -116,22 +118,22 @@ struct DownloadJournal {
     else if !Self.sameResource(entry.url, response) { error = "Download redirected" }
     else if bytes == nil || bytes! < 0 || UInt64(bytes!) != entry.size { error = "Download size mismatch" }
     else { error = nil }
-    return finish(attempt, temporary: temporary, error: error)
+    return finish(attempt, temporary: temporary, error: error, kind: fileError != nil ? DownloadKind.local : nil)
   }
   mutating func progress(_ attempt: String?, bytes: Int64) -> [Effect] {
     guard let entry = entry(attempt), entry.phase == .running,
           bytes > 0, UInt64(bytes) > entry.size else { return [] }
     return [.cancel(entry.attempt)] + complete(entry.attempt, error: "Download size mismatch")
   }
-  mutating func moved(_ attempt: String, temporary: String? = nil, error: String?) -> [Effect] {
+  mutating func moved(_ attempt: String, temporary: String? = nil, error: String?, kind: String? = nil) -> [Effect] {
     guard entries[attempt]?.phase == .running else { return [] }
     entries[attempt]?.success = error == nil
     let discard: [Effect] = error != nil ? temporary.map { [.delete($0)] } ?? [] : []
-    return discard + complete(attempt, error: error)
+    return discard + complete(attempt, error: error, kind: kind)
   }
-  mutating func complete(_ attempt: String?, error: String?) -> [Effect] {
+  mutating func complete(_ attempt: String?, error: String?, kind: String? = nil) -> [Effect] {
     guard var entry = entry(attempt), entry.phase == .running else { return [] }
-    if let error { entry.success = false; entry.reason = error }
+    if let error { entry.success = false; entry.reason = error; entry.kind = kind }
     else if entry.success == nil { entry.success = false; entry.reason = "Download completed without a file" }
     entry.phase = .terminal
     entries[entry.attempt] = entry
@@ -178,5 +180,30 @@ struct DownloadJournal {
   static func routeBackground(_ identifier: String, own: String,
                               completion: @escaping () -> Void, handle: (@escaping () -> Void) -> Void) {
     if identifier == own { handle(completion) } else { completion() }
+  }
+}
+
+// Whose side a failure was on, as Rust's DownloadFailureKind (ADR 0005): only the
+// peer's makes Rust ask another device. Stored in Entry.kind; nil is the peer's.
+enum DownloadKind {
+  static let local = "local"
+  static let noSpace = "nospace"
+  // A file operation failed: a full disk, or another write failure.
+  static func file(_ error: Error) -> String {
+    let error = error as NSError
+    let chain = [error] + [error.userInfo[NSUnderlyingErrorKey] as? NSError].compactMap { $0 }
+    let full = chain.contains {
+      ($0.domain == NSCocoaErrorDomain && $0.code == NSFileWriteOutOfSpaceError)
+        || ($0.domain == NSPOSIXErrorDomain && ($0.code == Int(ENOSPC) || $0.code == Int(EDQUOT)))
+    }
+    return full ? noSpace : local
+  }
+  // A URLSession error: this device's when it could not write the file, else the peer's (nil).
+  static func session(_ error: Error) -> String? {
+    let ns = error as NSError
+    let fileCodes = [NSURLErrorCannotCreateFile, NSURLErrorCannotOpenFile, NSURLErrorCannotWriteToFile,
+                     NSURLErrorCannotMoveFile, NSURLErrorCannotCloseFile, NSURLErrorCannotRemoveFile]
+    if ns.domain == NSURLErrorDomain && fileCodes.contains(ns.code) { return file(error) }
+    return file(error) == noSpace ? noSpace : nil
   }
 }

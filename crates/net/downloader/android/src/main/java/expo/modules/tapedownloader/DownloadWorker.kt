@@ -63,10 +63,11 @@ class DownloadWorker(context: Context, parameters: WorkerParameters) : Coroutine
                                 val body = requireNotNull(response.body) { "empty response" }
                                 var lastProgress = 0L
                                 body.byteStream().use { input ->
-                                    destination.outputStream().use { output ->
+                                    DeviceOutput(onDevice { destination.outputStream() }).use { output ->
                                         copyExact(input, output, size, { isStopped || transfer.isCanceled() }) { bytes ->
                                             val now = android.os.SystemClock.elapsedRealtime()
-                                            if (now - lastProgress >= 500 || bytes == size) {
+                                            // Rust reads these bytes while attached (DownloadController).
+                                            if (now - lastProgress >= PROGRESS_EVERY_MS || bytes == size) {
                                                 lastProgress = now
                                                 setProgressAsync(workDataOf(BYTES to bytes))
                                                 notifications.bytes(id.toString(), bytes)
@@ -82,7 +83,7 @@ class DownloadWorker(context: Context, parameters: WorkerParameters) : Coroutine
                             // A cancelled task that starts late never owns this
                             // path: a later attempt might already be writing it.
                             if (ownsFile) destination.delete()
-                            Result.failure(workDataOf(REASON to (error.message ?: "download failed").take(1000)))
+                            failure(error)
                         }
                     }
                     continuation.resume(result)
@@ -90,11 +91,15 @@ class DownloadWorker(context: Context, parameters: WorkerParameters) : Coroutine
             }
         } catch (error: Exception) {
             call?.cancel()
-            Result.failure(workDataOf(REASON to (error.message ?: "download failed").take(1000)))
+            failure(error)
         } finally {
             DownloadNotifications.get(applicationContext).leave(id.toString())
         }
     }
+
+    private fun failure(error: Exception) = Result.failure(workDataOf(
+        REASON to (error.message ?: "download failed").take(1000),
+        KIND to failureKind(error, isStopped)))
 
     companion object {
         const val TAG = "tape-download"
@@ -104,6 +109,8 @@ class DownloadWorker(context: Context, parameters: WorkerParameters) : Coroutine
         const val SIZE = "size"
         const val BYTES = "bytes"
         const val REASON = "reason"
+        const val KIND = "kind"
+        const val PROGRESS_EVERY_MS = 250L
         const val BLOB_TAG = "tape-blob:"
         const val PATH_TAG = "tape-path:"
 
