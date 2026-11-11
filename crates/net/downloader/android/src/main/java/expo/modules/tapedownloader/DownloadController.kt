@@ -10,6 +10,7 @@ import java.util.concurrent.Executors
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal data class DownloadJob(val id: String, val url: String, val destination: String, val size: Long)
 /** `kind` (a [FailureKind]) says whose side a failure was on; unused on success. */
@@ -29,18 +30,25 @@ internal class DownloadController(context: Context) {
     @Volatile private var progressSink: ((String, Long) -> Unit)? = null
     private val acknowledged = preferences.getStringSet("acknowledged", emptySet())!!.toMutableSet()
 
+    // Each observer reads only the works it needs, whatever the queue's size:
+    // the terminal ones to deliver, the running ones for their bytes.
+    private val terminalQuery = WorkQuery.Builder.fromTags(listOf(DownloadWorker.TAG))
+        .addStates(listOf(WorkInfo.State.SUCCEEDED, WorkInfo.State.FAILED, WorkInfo.State.CANCELLED))
+        .build()
+    private val runningQuery = WorkQuery.Builder.fromTags(listOf(DownloadWorker.TAG))
+        .addStates(listOf(WorkInfo.State.RUNNING)).build()
+
     init {
         scope.launch {
-            work.getWorkInfosByTagFlow(DownloadWorker.TAG)
-                .distinctUntilChangedBy { infos -> infos.map { it.id to it.state } }
+            work.getWorkInfosFlow(terminalQuery)
+                .distinctUntilChangedBy { infos -> infos.map { it.id } }
                 .collect { control.execute { deliver() } }
         }
         // The workers publish their bytes every PROGRESS_EVERY_MS at most.
         scope.launch {
-            work.getWorkInfosByTagFlow(DownloadWorker.TAG).collect { infos ->
+            work.getWorkInfosFlow(runningQuery).collect { infos ->
                 val receiver = progressSink ?: return@collect
                 for (info in infos) {
-                    if (info.state != WorkInfo.State.RUNNING) continue
                     val bytes = info.progress.getLong(DownloadWorker.BYTES, -1)
                     val blob = blobOrNull(info) ?: continue
                     if (bytes >= 0) receiver(blob, bytes)
@@ -67,6 +75,11 @@ internal class DownloadController(context: Context) {
         val active = infos().filter { !it.state.isFinished }.mapNotNull { blobOrNull(it) }.toSet()
         val failures = mutableListOf<Outcome>()
         val requests = jobs.distinctBy { it.id }.filter { it.id !in active }.mapNotNull { job ->
+            // The URL is the peer's address and ticket: a bad one is the peer's side (as on iOS).
+            if (job.url.toHttpUrlOrNull()?.isHttps != true) {
+                failures.add(Outcome(job.id, false, "Invalid download URL", FailureKind.PEER))
+                return@mapNotNull null
+            }
             try {
                 require(job.size >= 0 && File(job.destination).isAbsolute)
                 val request = OneTimeWorkRequestBuilder<DownloadWorker>()
@@ -136,11 +149,11 @@ internal class DownloadController(context: Context) {
     private fun deliver() {
         val started = SystemClock.elapsedRealtime()
         var delivered = 0
-        val infos = infos()
+        val infos = work.getWorkInfos(terminalQuery).get()
         notifications.reconcile(infos)
         val receiver = sink ?: return
         for (info in infos) {
-            if (!info.state.isFinished || info.id.toString() in acknowledged) continue
+            if (info.id.toString() in acknowledged) continue
             // A work we cannot identify has no outcome to deliver; it must
             // not block the others (and is never acknowledged or pruned here).
             val blob = blobOrNull(info) ?: continue
@@ -166,7 +179,8 @@ internal class DownloadController(context: Context) {
         if (terminal.isNotEmpty() && terminal.all { it.id.toString() in acknowledged }) {
             work.pruneWork().result.get()
         }
-        val remaining = infos().map { it.id.toString() }.toSet()
+        // Only terminal works are ever acknowledged.
+        val remaining = work.getWorkInfos(terminalQuery).get().map { it.id.toString() }.toSet()
         if (acknowledged.retainAll(remaining)) {
             check(preferences.edit().putStringSet("acknowledged", acknowledged.toSet()).commit())
         }

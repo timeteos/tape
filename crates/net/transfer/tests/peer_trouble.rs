@@ -181,6 +181,10 @@ impl Store for MemoryStore {
     fn in_progress(&self) -> TransferFuture<'_, Vec<InProgress>> {
         Box::pin(async { Vec::new() })
     }
+
+    fn downloading(&self, _blob: BlobId) -> TransferFuture<'_, Option<InProgress>> {
+        Box::pin(async { None })
+    }
 }
 
 /// The members to ask, in order; records whom it was told failed.

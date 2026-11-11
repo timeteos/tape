@@ -139,8 +139,7 @@ pub enum AppCommand {
     /// Delete from this device the audio files of these tracks, to free
     /// space or download them again: the tracks, covers and the user's own
     /// files stay, even a file no other device has (`plan_removal` counts
-    /// them, to warn first). Cancels the scope's downloads first (refused,
-    /// nothing changed, if they do not stop in time). Keeps, and counts, the
+    /// them, to warn first). Cancels the scope's downloads first. Keeps, and counts, the
     /// file of the track playing, those another library on the device uses,
     /// and those outside the app's folders; for one track, keeping it is
     /// refused with the reason.

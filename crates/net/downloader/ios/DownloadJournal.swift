@@ -110,15 +110,15 @@ struct DownloadJournal {
     return [.move(entry.attempt, temporary, entry.destination)]
   }
   mutating func received(_ attempt: String?, temporary: String, status: Int?,
-                         response: URL?, bytes: Int?, fileError: String?) -> [Effect] {
+                         response: URL?, bytes: Int?, fileError: Error?) -> [Effect] {
     guard let entry = entry(attempt), entry.phase == .running else { return [.delete(temporary)] }
     let error: String?
-    if let fileError { error = fileError }
+    if let fileError { error = fileError.localizedDescription }
     else if status != 200 { error = "Download HTTP error" }
     else if !Self.sameResource(entry.url, response) { error = "Download redirected" }
     else if bytes == nil || bytes! < 0 || UInt64(bytes!) != entry.size { error = "Download size mismatch" }
     else { error = nil }
-    return finish(attempt, temporary: temporary, error: error, kind: fileError != nil ? DownloadKind.local : nil)
+    return finish(attempt, temporary: temporary, error: error, kind: fileError.map(DownloadKind.file))
   }
   mutating func progress(_ attempt: String?, bytes: Int64) -> [Effect] {
     guard let entry = entry(attempt), entry.phase == .running,

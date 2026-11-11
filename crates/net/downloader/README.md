@@ -100,9 +100,9 @@ Removal errors other than not-found are logged; they do not block the cancelled
 outcome. Cancel never waits for URLSession callbacks or acknowledgement persistence.
 Late callbacks for cancelled or unknown attempts only discard temporary files and
 cannot write the destination. A failure keeps its kind in the journal entry
-(`DownloadKind`; absent in older entries, meaning the peer's): a failed move into
-the destination is `nospace` for `NSFileWriteOutOfSpaceError` or POSIX
-ENOSPC/EDQUOT and `local` otherwise; a URLSession error is the device's for its
+(`DownloadKind`; absent in older entries, meaning the peer's): a file error
+(reading the downloaded file or moving it into the destination) is `nospace`
+for `NSFileWriteOutOfSpaceError` or POSIX ENOSPC/EDQUOT and `local` otherwise; a URLSession error is the device's for its
 file codes (`NSURLErrorCannotWriteToFile` and the like), the peer's otherwise.
 `didWriteData` passes bytes to `downloaderProgress` every 250 ms per job at most. In-memory delivery occurs once when Rust accepts it,
 even if saving fails; unavailable receivers and journal writes retry every second

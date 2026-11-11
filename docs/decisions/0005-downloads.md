@@ -216,12 +216,15 @@ connecting, TLS, HTTP, a size above or below the job's) is `Peer`. The hosts
 send the same four as UniFFI `DownloadOutcome.kind`
 (`DownloadFailureKind`): Android marks every error of the destination's
 stream as the device's and tells a full disk by its errno (ENOSPC, EDQUOT)
-or message, a cancelled work is `Cancelled`, a job WorkManager could not
-record is `Local`; iOS keeps the kind in its journal entry (absent in older
-entries: the peer's), sorts a failed move into the destination by
-`NSFileWriteOutOfSpaceError` or POSIX ENOSPC/EDQUOT, and a URLSession error
-by its file codes (`NSURLErrorCannotWriteToFile` and the like) as the
-device's, the rest as the peer's.
+or message (ENOSPC, "No space left", EDQUOT, "quota exceeded"), a
+cancelled work is `Cancelled`, a job WorkManager could not record is
+`Local`; iOS keeps the kind in its journal entry (absent in older entries:
+the peer's), sorts a file error (reading the downloaded file, moving it
+into the destination) by `NSFileWriteOutOfSpaceError` or POSIX
+ENOSPC/EDQUOT as `NoSpace`, else `Local`, and a URLSession error by its
+file codes (`NSURLErrorCannotWriteToFile` and the like) as the device's,
+the rest as the peer's. On both, a job whose URL is not https is refused
+as the peer's: the URL is its address and ticket.
 
 **Bytes.** Desktop sends its own. The hosts call the UniFFI export
 `downloader_progress(token, id, bytes)` while attached, every 250 ms per job
@@ -311,8 +314,12 @@ CREATE TABLE downloading (blob_id TEXT PRIMARY KEY);  -- a cache of storage
 - Only the open library's table is kept; the others are filled when they
   open. `storage` stays the truth.
 
-A download that ends between the read of `storage` and the fill keeps its
-blob in the table until the library opens again: accepted, rare.
+The fill is a read of `storage`, then, in one transaction, a delete and an
+insert; it does not lock `storage`. A `begin`, `finish` or `abandon` that
+marks the table between the read and that transaction is lost: a download
+that started then is not counted as downloading, one that ended then stays
+counted. A mark that fails (a database error) is only logged, with the same
+effect. Both are rare, and heal when the library opens again: accepted.
 
 ### 4. Downloading: the common part
 
@@ -356,7 +363,8 @@ In `tape-transfer`, the same on every platform, around the `Downloader`:
    row go when it ends) and goes back to waiting, without counting a
    member as tried; nothing more is handed over, and ticket answers that
    arrive put their files back to waiting. The queue stays, `paused` says
-   why, and the next request (any scope) resumes it. A file found running
+   why, and the next request that queues a file (any scope) resumes it; a
+   request that queues nothing new leaves it paused. A file found running
    at start (item 6) has no kind to ask again with: it leaves the queue.
 6. **At start**, and whenever the downloader's events were missed: every
    `downloading` row the downloader no longer runs (`active()`) is settled
@@ -640,11 +648,10 @@ challenge.
   artist's, a tag's, the library's: the mobile settings' "Delete
   downloaded music"), in this order:
   1. It reads the scope's tracks and their audio blobs (one query), and
-     cancels the scope's downloads (`cancel`, above); if the engine has not
-     taken them out of the queue within five seconds (it is busy, hashing a
-     large file), it refuses and deletes nothing (the cancel still applies
-     when the engine gets to it). No file of the scope becomes `present`
-     after that.
+     cancels the scope's downloads (`cancel`, above), without waiting for
+     the downloader to stop writing: a cancelled download is abandoned
+     however it ends, so no file of the scope becomes `present` after
+     that, and only `present` rows are deleted.
   2. Holding the player's command guard until the end, it reads the
      blobs' `present` rows (one read) and keeps, counting each: the file
      of the track playing, files outside the app's folders, and those

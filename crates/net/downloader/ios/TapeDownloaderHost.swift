@@ -198,9 +198,9 @@ public final class TapeDownloaderHost: NSObject, DownloaderHost, URLSessionDownl
                          didFinishDownloadingTo location: URL) {
     control.sync {
       var bytes: Int?
-      var fileError: String?
+      var fileError: Error?
       do { bytes = try location.resourceValues(forKeys: [.fileSizeKey]).fileSize }
-      catch { fileError = error.localizedDescription }
+      catch { fileError = error }
       execute(state.received(downloadTask.taskDescription, temporary: location.path,
         status: (downloadTask.response as? HTTPURLResponse)?.statusCode,
         response: downloadTask.response?.url, bytes: bytes, fileError: fileError))

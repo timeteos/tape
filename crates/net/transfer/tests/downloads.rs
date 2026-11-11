@@ -234,6 +234,8 @@ fn parse(url: &str) -> (SocketAddr, String, BlobId) {
 struct MemoryStore {
     dir: PathBuf,
     rows: Mutex<HashMap<BlobId, (Row, PathBuf, u64)>>,
+    /// How many times every `downloading` row was listed.
+    listed: Mutex<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,7 +308,20 @@ impl Store for MemoryStore {
         Box::pin(async {})
     }
 
+    fn downloading(&self, blob: BlobId) -> TransferFuture<'_, Option<InProgress>> {
+        let row = match self.rows.lock().unwrap().get(&blob) {
+            Some((Row::Downloading, path, size)) => Some(InProgress {
+                blob,
+                path: path.clone(),
+                size: *size,
+            }),
+            _ => None,
+        };
+        Box::pin(async move { row })
+    }
+
     fn in_progress(&self) -> TransferFuture<'_, Vec<InProgress>> {
+        *self.listed.lock().unwrap() += 1;
         let rows = self
             .rows
             .lock()
@@ -422,6 +437,7 @@ impl Setup<'_> {
                     .map(|(blob, row, path, size)| (blob, (row, path, size)))
                     .collect(),
             ),
+            listed: Mutex::default(),
         });
         let members = Arc::new(Members {
             peers,
@@ -750,6 +766,53 @@ async fn a_download_that_ended_while_the_app_was_away_is_taken_in() {
         assert!(started.elapsed() < Duration::from_secs(5), "never taken in");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+#[tokio::test]
+async fn a_replayed_event_settles_its_own_file_only() {
+    // A mobile system replays outcomes after a crash: one for a file still
+    // recorded downloading (nothing was settled at start: the downloader
+    // could not be asked), one for a file the device never had.
+    let network = network();
+    let dir = tempfile::tempdir().unwrap();
+    let (done, other) = (song(4), song(5));
+    let done_path = dir.path().join("done.flac");
+    let other_path = dir.path().join("other.flac");
+    std::fs::write(&done_path, &done).unwrap();
+    std::fs::write(&other_path, b"part of it").unwrap();
+    let mut phone = setup(&network, vec![]);
+    phone.active_unknown = true;
+    phone.rows = vec![
+        (
+            blob_of(&done),
+            Row::Downloading,
+            done_path,
+            done.len() as u64,
+        ),
+        (
+            blob_of(&other),
+            Row::Downloading,
+            other_path.clone(),
+            other.len() as u64,
+        ),
+    ];
+    phone.events = vec![
+        Event::Failed {
+            id: blob_of(&song(6)),
+            failure: Failure::Cancelled,
+        },
+        Event::Finished(blob_of(&done)),
+    ];
+    let phone = phone.start(dir);
+    eventually("never taken in", || {
+        phone.store.row(blob_of(&done)) == Some(Row::Present)
+    })
+    .await;
+    // The other row is left as it was, and no event listed every row.
+    assert_eq!(phone.store.row(blob_of(&other)), Some(Row::Downloading));
+    assert!(other_path.exists());
+    assert_eq!(*phone.store.listed.lock().unwrap(), 0);
+    assert!(phone.downloads.state().borrow().failures.is_empty());
 }
 
 // ---- The ticket desk ----------------------------------------------------
@@ -1083,8 +1146,12 @@ async fn a_failure_leads_to_another_member_only_when_the_peer_failed() {
 #[tokio::test]
 async fn a_full_disk_pauses_the_queue_until_the_next_request() {
     let network = network();
-    let (full, two, three) = (song(1), song(2), song(3));
-    let laptop = server(&network.add_node("laptop"), &[&full, &two, &three], MEMBERS);
+    let (full, two, three, four) = (song(1), song(2), song(3), song(4));
+    let laptop = server(
+        &network.add_node("laptop"),
+        &[&full, &two, &three, &four],
+        MEMBERS,
+    );
     let mut phone = setup(&network, vec![("laptop", &laptop)]);
     let gate = Arc::new(Semaphore::new(0));
     phone.gate = Some(gate.clone());
@@ -1114,12 +1181,18 @@ async fn a_full_disk_pauses_the_queue_until_the_next_request() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(phone.downloader.submitted.lock().unwrap().len(), 3);
 
-    // Space freed, asked again: resumed.
+    // Space freed. Asked for what is queued already: still paused.
     phone.downloader.failures.lock().unwrap().clear();
     gate.add_permits(10);
     assert_eq!(phone.downloads.request(songs()).await, 0);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let state = phone.downloads.state().borrow().clone();
+    assert!(state.paused.is_some());
+    assert_eq!(phone.downloader.submitted.lock().unwrap().len(), 3);
+    // Asked for one more file: resumed, all of them.
+    assert_eq!(phone.downloads.request(vec![wanted(&four)]).await, 1);
     let state = idle(&phone.downloads).await;
-    assert_eq!((state.done, state.paused), (3, None));
+    assert_eq!((state.done, state.paused), (4, None));
     assert_eq!(phone.store.row(blob_of(&full)), Some(Row::Present));
 }
 

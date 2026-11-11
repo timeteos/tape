@@ -44,5 +44,8 @@ internal fun failureKind(error: Throwable, stopped: Boolean): String = when {
 /** ENOSPC or EDQUOT, by errno when Android gives it, else by its message. */
 internal fun isNoSpace(error: Throwable): Boolean = generateSequence(error) { it.cause }.any {
     (it is ErrnoException && (it.errno == OsConstants.ENOSPC || it.errno == OsConstants.EDQUOT)) ||
-        it.message?.let { message -> "ENOSPC" in message || "No space left" in message } == true
+        it.message?.let { message ->
+            listOf("ENOSPC", "No space left", "EDQUOT", "quota exceeded")
+                .any { sign -> message.contains(sign, ignoreCase = true) }
+        } == true
 }

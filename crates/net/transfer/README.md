@@ -18,7 +18,7 @@ sections 4 and 5.
   ends, the size and BLAKE3 check, then the store takes it in. A failure on
   the peer's side moves to the next member (with none left, the file
   failed); this device's fails it at once; a full disk pauses the queue
-  until the next request; a cancellation drops it. At start, `downloading`
+  until a request queues a file; a cancellation drops it. At start, `downloading`
   rows the downloader no longer runs are settled by their content.
   `state()` is a `watch` of a small `DownloadState`: a generation bumped at
   each row change, files remaining and done with their bytes, the running

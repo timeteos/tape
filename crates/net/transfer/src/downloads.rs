@@ -133,7 +133,7 @@ impl Downloads {
 
     /// Download these files, those this device neither has nor downloads
     /// already. Returns how many that is, once they are queued (and the
-    /// state shows them). Resumes paused downloads.
+    /// state shows them). Resumes paused downloads if it queues a file.
     pub async fn request(&self, files: Vec<Wanted>) -> usize {
         let (reply, queued) = oneshot::channel();
         if self.commands.send(Command::Request(files, reply)).is_err() {
@@ -337,8 +337,10 @@ impl<N: Network> Engine<N> {
             self.queue(wanted);
             queued += 1;
         }
-        // Asked again: resumed.
-        self.state.paused = None;
+        // A file queued: resumed.
+        if queued > 0 {
+            self.state.paused = None;
+        }
         self.dispatch().await;
         queued
     }
@@ -527,12 +529,7 @@ impl<N: Network> Engine<N> {
             // Not one of ours (it ended while the app was away): its file
             // says how it ended.
             if !self.files.contains_key(&blob)
-                && let Some(row) = self
-                    .store
-                    .in_progress()
-                    .await
-                    .into_iter()
-                    .find(|row| row.blob == blob)
+                && let Some(row) = self.store.downloading(blob).await
             {
                 self.settle(row).await;
             }
@@ -624,27 +621,30 @@ impl<N: Network> Engine<N> {
     /// request. `blob` is the file that found the disk full.
     fn pause(&mut self, blob: BlobId) {
         self.state.paused = Some(NO_SPACE.to_owned());
-        // `blob` has ended; the others end when the downloader says so, and
-        // their rows go then.
-        let others: Vec<BlobId> = (self.state.running.keys().copied())
-            .filter(|running| *running != blob)
+        let running: Vec<(BlobId, bool)> = (self.files.iter())
+            .filter_map(|(running, tracked)| match &tracked.phase {
+                Phase::Running { peer, .. } => Some((*running, peer.is_none())),
+                _ => None,
+            })
             .collect();
-        if !others.is_empty() {
-            self.downloader.cancel(&others);
-            self.stopping.extend(others.iter().copied());
-        }
-        for blob in others.into_iter().chain([blob]) {
-            let adopted = matches!(
-                self.files.get(&blob).map(|tracked| &tracked.phase),
-                Some(Phase::Running { peer: None, .. })
-            );
+        let mut others = Vec::new();
+        for (running, adopted) in running {
+            // `blob` has ended; the others end when the downloader says so,
+            // and their rows go then.
+            if running != blob {
+                others.push(running);
+            }
             if adopted {
                 // Found running at start: its kind is unknown, it cannot be
                 // asked again.
-                self.take(blob);
+                self.take(running);
             } else {
-                self.set_waiting(blob);
+                self.set_waiting(running);
             }
+        }
+        if !others.is_empty() {
+            self.downloader.cancel(&others);
+            self.stopping.extend(others);
         }
     }
 

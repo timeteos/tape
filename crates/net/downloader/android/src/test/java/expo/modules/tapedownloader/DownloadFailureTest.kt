@@ -18,6 +18,8 @@ class DownloadFailureTest {
             DeviceOutput(Full()).write(ByteArray(4), 0, 4)
         }
         assertEquals(FailureKind.NO_SPACE, failureKind(error, stopped = false))
+        val quota = LocalFileException(IOException("write failed: EDQUOT (Disk quota exceeded)"))
+        assertEquals(FailureKind.NO_SPACE, failureKind(quota, stopped = false))
         val denied = LocalFileException(IOException("EACCES (Permission denied)"))
         assertEquals(FailureKind.LOCAL, failureKind(denied, stopped = false))
     }

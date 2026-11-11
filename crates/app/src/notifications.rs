@@ -181,8 +181,8 @@ impl AppNotifications {
 /// repeat alerts. The count is that of the failures listed (capped).
 #[derive(Default)]
 pub(crate) struct DownloadAlerts {
-    /// The latest failure alerted, and how many were listed then.
-    notified: Option<(tape_transfer::FailedFile, usize)>,
+    /// The file of the latest failure alerted, and how many were listed then.
+    notified: Option<(tape_core::ops::BlobId, usize)>,
     last: Option<Instant>,
 }
 impl DownloadAlerts {
@@ -192,8 +192,8 @@ impl DownloadAlerts {
             last: None,
         }
     }
-    fn key(state: &tape_transfer::DownloadState) -> Option<(tape_transfer::FailedFile, usize)> {
-        Some((state.failures.last()?.clone(), state.failures.len()))
+    fn key(state: &tape_transfer::DownloadState) -> Option<(tape_core::ops::BlobId, usize)> {
+        Some((state.failures.last()?.blob, state.failures.len()))
     }
     pub(crate) fn observe(
         &mut self,
@@ -211,10 +211,10 @@ impl DownloadAlerts {
         {
             return None;
         }
-        let (latest, count) = key.clone()?;
         self.notified = key;
         self.last = Some(now);
-        Some((latest.reason, count))
+        let latest = state.failures.last()?;
+        Some((latest.reason.clone(), state.failures.len()))
     }
 }
 

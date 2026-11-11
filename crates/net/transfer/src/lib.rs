@@ -82,6 +82,8 @@ pub trait Store: Send + Sync + 'static {
     fn abandon(&self, blob: BlobId) -> TransferFuture<'_, ()>;
     /// Every row that says `downloading`.
     fn in_progress(&self) -> TransferFuture<'_, Vec<InProgress>>;
+    /// This file's row, if it says `downloading`.
+    fn downloading(&self, blob: BlobId) -> TransferFuture<'_, Option<InProgress>>;
 }
 
 /// Whom to ask for files.

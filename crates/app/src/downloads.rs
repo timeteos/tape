@@ -265,6 +265,17 @@ impl Store for AppStore {
         })
     }
 
+    fn downloading(&self, blob: BlobId) -> TransferFuture<'_, Option<InProgress>> {
+        Box::pin(async move {
+            let file = self.files.get(blob).await.ok()??;
+            (file.status == Status::Downloading).then_some(InProgress {
+                blob: file.blob,
+                path: file.path,
+                size: file.size,
+            })
+        })
+    }
+
     fn in_progress(&self) -> TransferFuture<'_, Vec<InProgress>> {
         Box::pin(async move {
             self.files

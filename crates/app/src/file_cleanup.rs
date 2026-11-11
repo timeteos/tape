@@ -10,7 +10,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::time::Duration;
 
 use tape_catalog::Catalog;
 use tape_core::ops::BlobId as OpBlobId;
@@ -100,8 +99,6 @@ async fn used_by_libraries(
     Ok(used)
 }
 
-/// How long to wait for cancelled downloads to stop before deleting.
-const DOWNLOADS_STOP: Duration = Duration::from_secs(5);
 /// `ReleasedFile` operations written in one batch, at most.
 const RELEASE_BATCH: usize = 500;
 
@@ -117,7 +114,7 @@ pub(crate) fn playing(state: &AppState) -> Option<TrackId> {
 /// stay, on the members that have their files. A file no other member has
 /// is deleted too: the UI warned first (`plan_removal`).
 ///
-/// Refuses, with nothing changed, if the scope's downloads do not stop or a
+/// Cancels the scope's downloads first. Refuses, with nothing changed, if a
 /// library cannot be read. Keeps, and counts, the file of the track playing,
 /// those another library on the device uses, and those outside the app's
 /// folders. The outcome is the downloads' message; for one track, a file
@@ -217,14 +214,10 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
         .filter_map(|blob| OpBlobId::try_from(blob).ok())
         .collect();
 
-    // None of them may become `present` (and reported) while it deletes.
+    // None of them becomes `present` (and reported) after this: a cancelled
+    // download is abandoned however it ends, and only `present` rows go.
     if let Some(downloads) = &state.network.downloads {
-        let stopped = tokio::time::timeout(DOWNLOADS_STOP, downloads.cancel(blobs.clone()));
-        if stopped.await.is_err() {
-            return Err(AppError::new(
-                "Downloads are still stopping; nothing was deleted. Try again in a moment.",
-            ));
-        }
+        downloads.cancel(blobs.clone()).await;
     }
     // The command guard keeps the player still until the end.
     let guard = state.audio.command_guard().await?;
@@ -237,12 +230,10 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
 
     let mut removal = Removal::default();
     let mut files: Vec<(StoredFile, BlobText)> = Vec::new();
-    let mut present: Vec<StoredFile> = (library.files.get_many(&blobs).await)
+    let present = (library.files.get_many(&blobs).await)
         .map_err(storage_error)?
         .into_values()
-        .filter(|row| row.status == Status::Present)
-        .collect();
-    present.sort_by_key(|row| row.blob.0);
+        .filter(|row| row.status == Status::Present);
     for row in present {
         let blob = BlobText::from(row.blob);
         if playing_blob.as_ref() == Some(&blob) {
