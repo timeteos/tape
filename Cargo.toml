@@ -22,6 +22,11 @@ opt-level = 2
 [profile.dev.package.tantivy]
 opt-level = 2
 
+# Download verification hashes entire audio files. Portable BLAKE3 in an
+# unoptimized Android build is slower than the LAN and stalls settlement.
+[profile.dev.package.blake3]
+opt-level = 3
+
 [workspace.package]
 edition = "2024"
 rust-version = "1.99.1"

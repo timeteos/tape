@@ -201,7 +201,13 @@ impl<N: Network> Engine<N> {
         mut answers: mpsc::UnboundedReceiver<Answer>,
         mut progress: Option<watch::Receiver<Progress>>,
     ) {
+        let started = std::time::Instant::now();
+        perf_log("startup_settle_start");
         self.settle_leftovers().await;
+        perf_log(&format!(
+            "startup_settle_end elapsed_ms={}",
+            started.elapsed().as_millis()
+        ));
         self.publish();
         loop {
             tokio::select! {
@@ -270,9 +276,17 @@ impl<N: Network> Engine<N> {
 
     /// Keep a downloaded file if it is the right one; otherwise delete it.
     async fn settle(&mut self, row: InProgress) {
-        if is_file_of(&row.path, row.blob, row.size).await
-            && self.store.finish(row.blob, &row.path).await.is_ok()
-        {
+        let started = std::time::Instant::now();
+        let valid = is_file_of(&row.path, row.blob, row.size).await;
+        let checked = started.elapsed();
+        let finished = valid && self.store.finish(row.blob, &row.path).await.is_ok();
+        perf_log(&format!(
+            "startup_settle_file size={} hash_ms={} finish_ms={}",
+            row.size,
+            checked.as_millis(),
+            started.elapsed().saturating_sub(checked).as_millis()
+        ));
+        if finished {
             return;
         }
         self.store.abandon(row.blob).await;
@@ -452,7 +466,13 @@ impl<N: Network> Engine<N> {
             }
         }
         if !jobs.is_empty() {
+            let started = std::time::Instant::now();
+            let count = jobs.len();
             self.downloader.submit(jobs);
+            perf_log(&format!(
+                "submit count={count} elapsed_ms={}",
+                started.elapsed().as_millis()
+            ));
         }
         self.dispatch().await;
     }
@@ -494,14 +514,23 @@ impl<N: Network> Engine<N> {
         };
         match event {
             Event::Finished(_) => {
-                if !is_file_of(&path, blob, size).await {
+                let started = std::time::Instant::now();
+                let valid = is_file_of(&path, blob, size).await;
+                let checked = started.elapsed();
+                if !valid {
                     self.store.abandon(blob).await;
                     let from = peer
                         .as_ref()
                         .map_or("the device".to_owned(), |p| p.to_string());
                     self.try_elsewhere(blob, peer.as_ref(), format!("{from} sent a wrong file"));
                 } else {
-                    match self.store.finish(blob, &path).await {
+                    let result = self.store.finish(blob, &path).await;
+                    perf_log(&format!(
+                        "settled blob={blob} size={size} hash_ms={} finish_ms={}",
+                        checked.as_millis(),
+                        started.elapsed().saturating_sub(checked).as_millis()
+                    ));
+                    match result {
                         Ok(()) => self.done(blob),
                         Err(error) => {
                             self.store.abandon(blob).await;
@@ -603,4 +632,27 @@ async fn changed(progress: &mut Option<watch::Receiver<Progress>>) -> Option<Pro
         },
         None => std::future::pending().await,
     }
+}
+
+/// Transfer timings go to logcat on Android; stderr is discarded by app processes.
+fn perf_log(message: &str) {
+    #[cfg(target_os = "android")]
+    {
+        #[link(name = "log")]
+        unsafe extern "C" {
+            fn __android_log_write(
+                priority: i32,
+                tag: *const std::ffi::c_char,
+                text: *const std::ffi::c_char,
+            ) -> i32;
+        }
+        if let Ok(text) = std::ffi::CString::new(message) {
+            // SAFETY: both pointers are valid NUL-terminated strings for this synchronous call.
+            unsafe {
+                __android_log_write(4, c"TapeTransferPerf".as_ptr(), text.as_ptr());
+            }
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    eprintln!("[tape-download-perf] {message}");
 }

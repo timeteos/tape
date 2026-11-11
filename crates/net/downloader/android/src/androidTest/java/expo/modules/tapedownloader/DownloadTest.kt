@@ -50,6 +50,53 @@ class DownloadTest {
             Thread.sleep(20)
         }
     }
+    @Test fun batchProgressIncludesQueuedFilesAndOutlivesTheRustHost() {
+        val size = 64 * 1024L
+        val jobs = List(6) { job(size) }
+        repeat(jobs.size) {
+            server.enqueue(MockResponse().setBody("x".repeat(size.toInt()))
+                .throttleBody(4096, 100, TimeUnit.MILLISECONDS))
+        }
+        assertTrue(controller.submit(jobs).isEmpty())
+        val notifications = DownloadNotifications.get(context)
+        waitFor { notifications.snapshot().bytes > 0 }
+        val snapshot = notifications.snapshot()
+        assertEquals(6, snapshot.total)
+        assertEquals(6 * size, snapshot.expected)
+        val manager = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE)
+            as android.app.NotificationManager
+        waitFor {
+            manager.activeNotifications.any { it.id == DownloadNotifications.ID &&
+                it.notification.extras.getCharSequence("android.text").toString().contains("/ 6 files") }
+        }
+        assertEquals(1, manager.activeNotifications.count { it.id == DownloadNotifications.ID })
+        val stored = org.json.JSONArray(notifications.storedSnapshot())
+        assertEquals(6, stored.length())
+        controller.close()
+        controller = DownloadController(context)
+        controller.attach { outcomes.add(it); true }
+        val ended = List(6) { outcome() }
+        assertEquals(jobs.map { it.id }.toSet(), ended.map { it.id }.toSet())
+        assertTrue(ended.all { it.success })
+        waitFor { notifications.snapshot().running == 0 }
+        assertEquals(6, notifications.snapshot().completed)
+        assertEquals(6 * size, notifications.snapshot().bytes)
+        // Foreground cleanup must not leave a permanent aggregate notification.
+        waitFor { manager.activeNotifications.none { it.id == DownloadNotifications.ID } }
+    }
+    @Test fun batchFailuresDoNotResetTheTotalOrCountAsCompletedFiles() {
+        server.enqueue(MockResponse().setBody("music"))
+        server.enqueue(MockResponse().setBody("too long"))
+        val jobs = listOf(job(5), job(5))
+        controller.submit(jobs)
+        val ended = List(2) { outcome() }
+        assertEquals(1, ended.count { it.success })
+        val snapshot = DownloadNotifications.get(context).snapshot()
+        assertEquals(2, snapshot.total)
+        assertEquals(1, snapshot.completed)
+        assertEquals(1, snapshot.failed)
+        assertEquals(0, snapshot.running)
+    }
     @Test fun selfSignedHttpsSuccessAndHttp11() {
         server.enqueue(MockResponse().setBody("music"))
         val job = job(5)

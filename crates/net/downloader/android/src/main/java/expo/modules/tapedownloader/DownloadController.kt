@@ -2,6 +2,8 @@ package expo.modules.tapedownloader
 
 import android.content.Context
 import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
 import androidx.work.*
 import java.io.File
 import java.util.concurrent.Executors
@@ -16,6 +18,7 @@ internal data class Outcome(val id: String, val success: Boolean, val reason: St
  * WorkManager and its persisted inputs outlive this observer and the Rust app. */
 internal class DownloadController(context: Context) {
     private val work = WorkManager.getInstance(context.applicationContext)
+    private val notifications by lazy { DownloadNotifications.get(context) }
     private val preferences = context.getSharedPreferences("tape-download-outcomes", Context.MODE_PRIVATE)
     private val control = Executors.newSingleThreadExecutor()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -40,9 +43,13 @@ internal class DownloadController(context: Context) {
      * thread). Returns the outcome of each job that was not recorded;
      * accepted jobs report through the sink like any other download. */
     fun submit(jobs: List<DownloadJob>): List<Outcome> = blocking {
+        val started = SystemClock.elapsedRealtime()
+        Log.i("TapeDownloadPerf", "submit_start count=${jobs.size}")
         // Deliver a previous attempt before allowing the same blob to run again.
         deliver()
-        jobs.mapNotNull { job ->
+        val active = infos().filter { !it.state.isFinished }.mapNotNull { blobOrNull(it) }.toSet()
+        val failures = mutableListOf<Outcome>()
+        val requests = jobs.distinctBy { it.id }.filter { it.id !in active }.mapNotNull { job ->
             try {
                 require(job.size >= 0 && File(job.destination).isAbsolute)
                 val request = OneTimeWorkRequestBuilder<DownloadWorker>()
@@ -52,12 +59,25 @@ internal class DownloadController(context: Context) {
                     .addTag(DownloadWorker.PATH_TAG + job.destination)
                     .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                     .build()
-                work.enqueueUniqueWork(job.id, ExistingWorkPolicy.KEEP, request).result.get()
-                null
+                job to request
             } catch (error: Exception) {
-                Outcome(job.id, false, error.message ?: "could not enqueue download")
+                failures.add(Outcome(job.id, false, error.message ?: "invalid download job"))
+                null
             }
         }
+        // Register the entire submission before any worker starts: queued files
+        // contribute to the denominator, not only the three currently copying.
+        notifications.register(requests.map { (job, request) -> request.id.toString() to job.size })
+        for ((job, request) in requests) {
+            try {
+                work.enqueueUniqueWork(job.id, ExistingWorkPolicy.KEEP, request).result.get()
+            } catch (error: Exception) {
+                notifications.failed(request.id.toString())
+                failures.add(Outcome(job.id, false, error.message ?: "could not enqueue download"))
+            }
+        }
+        Log.i("TapeDownloadPerf", "submit_end count=${jobs.size} failed=${failures.size} elapsed_ms=${SystemClock.elapsedRealtime() - started}")
+        failures
     }
 
     /** The blobs still running. Fails the whole call if any of our works
@@ -97,8 +117,11 @@ internal class DownloadController(context: Context) {
         ?.removePrefix(DownloadWorker.PATH_TAG)
 
     private fun deliver() {
-        val receiver = sink ?: return
+        val started = SystemClock.elapsedRealtime()
+        var delivered = 0
         val infos = infos()
+        notifications.reconcile(infos)
+        val receiver = sink ?: return
         for (info in infos) {
             if (!info.state.isFinished || info.id.toString() in acknowledged) continue
             // A work we cannot identify has no outcome to deliver; it must
@@ -112,6 +135,7 @@ internal class DownloadController(context: Context) {
             if (!receiver(Outcome(blob, success, if (success) "" else reason))) return
             // Save before another attempt can be enqueued. Otherwise an older
             // terminal WorkInfo could be replayed against that newer attempt.
+            delivered += 1
             acknowledged.add(info.id.toString())
             check(preferences.edit().putStringSet("acknowledged", acknowledged.toSet()).commit())
         }
@@ -125,6 +149,8 @@ internal class DownloadController(context: Context) {
         if (acknowledged.retainAll(remaining)) {
             check(preferences.edit().putStringSet("acknowledged", acknowledged.toSet()).commit())
         }
+        val elapsed = SystemClock.elapsedRealtime() - started
+        if (delivered > 0 || elapsed > 1000) Log.i("TapeDownloadPerf", "deliver count=$delivered rows=${infos.size} elapsed_ms=$elapsed")
     }
 
     private fun <T> blocking(body: () -> T): T {

@@ -138,7 +138,8 @@ tasks.register("generateUniffiBindings") {
     // Binding configuration: a change here alone must regenerate the Kotlin.
     file("${repoRoot}/apps/mobile/native/uniffi.toml"),
     file("${repoRoot}/crates/media/player/uniffi.toml"),
-    file("${repoRoot}/crates/net/downloader/uniffi.toml"))
+    file("${repoRoot}/crates/net/downloader/uniffi.toml"),
+    file("${repoRoot}/crates/platform/notifications/uniffi.toml"))
   outputs.dir(generatedBindingsDir)
   doLast {
     delete(generatedBindingsDir)
