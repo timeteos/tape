@@ -1,42 +1,25 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::ops::Range;
 
 use tape_catalog::CatalogTrackRow;
 use tape_core::{
     AlbumGroupQuery, AlbumId, AlbumQuery, AlbumSort, ArtistId, ArtistQuery, ArtistSort, BlobId,
-    TrackFilter, TrackQuery, TrackSort, TrackSortOrder,
+    TagId, TrackFilter, TrackQuery, TrackSort, TrackSortOrder,
 };
 
 use crate::downloads::Failures;
 use crate::managers::Library;
 use crate::managers::library::LocalFiles;
-use crate::modes::app::AppState;
-use crate::modes::catalog_state::CatalogState;
+use crate::modes::catalog_state::{CatalogScope, CatalogState};
 use crate::{
     AlbumRowViewModel, AlbumSortAttribute, AlbumViewModel, AlbumsViewModel, AppResult,
-    ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogFilter, CatalogGroupSort,
-    CatalogQuery, CatalogViewModel, FileHolder, ListingTotals, SortOrder, TrackRowViewModel,
-    TrackSortAttribute, TrackSortSpec, TracksViewModel,
+    ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogGroupSort, CatalogViewModel,
+    FileHolder, ListingTotals, SortOrder, TrackRowViewModel, TrackSortAttribute, TrackSortSpec,
+    TracksViewModel, duration_ms,
 };
 
 pub(super) const TRACK_ARTWORK_EDGE_PX: u32 = 64;
 const ALBUM_ARTWORK_EDGE_PX: u32 = 256;
-
-/// What the catalog shows changes; its view follows (`crate::projection`).
-pub(crate) fn set_query(state: &AppState, query: CatalogQuery) {
-    state.update_catalog_state(|catalog| catalog.apply_query(query));
-}
-
-/// The catalog view for `catalog_state`, as the library is now.
-/// `known_totals`: the listing's totals, when they are known to be current.
-pub(crate) async fn view(
-    state: &AppState,
-    catalog_state: &CatalogState,
-    known_totals: Option<ListingTotals>,
-) -> AppResult<CatalogViewModel> {
-    let failures = crate::downloads::failures(state);
-    catalog_view_with(&state.library, catalog_state, &failures, known_totals).await
-}
 
 /// The same tracks, whatever their order and the loaded page.
 pub(crate) fn same_listing(before: &CatalogState, after: &CatalogState) -> bool {
@@ -56,17 +39,10 @@ pub(crate) fn listing_totals_of(view: &CatalogViewModel) -> Option<ListingTotals
     }
 }
 
+/// The catalog view for `catalog_state`, as the library is now.
 /// `failures`: the files whose download failed in this session, by blob.
-pub(crate) async fn catalog_view(
-    library: &Library,
-    catalog_state: &CatalogState,
-    failures: &Failures,
-) -> AppResult<CatalogViewModel> {
-    catalog_view_with(library, catalog_state, failures, None).await
-}
-
 /// `known_totals`: the listing's totals, when they are known to be current.
-async fn catalog_view_with(
+pub(crate) async fn catalog_view(
     library: &Library,
     catalog_state: &CatalogState,
     failures: &Failures,
@@ -82,19 +58,19 @@ async fn catalog_view_with(
         query.requested_range
     );
 
-    let view = match &query.filter {
-        CatalogFilter::Album(id) => {
+    let view = match &catalog_state.scope {
+        CatalogScope::Album(id) => {
             album_view(library, failures, id.clone(), query.requested_range).await?
         }
-        CatalogFilter::Artist(id) => {
+        CatalogScope::Artist(id) => {
             artist_view(library, failures, id.clone(), query.requested_range).await?
         }
-        CatalogFilter::Tags(_) => match query.group_and_sort_by {
+        CatalogScope::Library => match catalog_state.group_and_sort_by {
             CatalogGroupSort::Track(sort) => {
                 track_list_view(
                     library,
                     failures,
-                    &query.filter,
+                    &catalog_state.selected_tags,
                     local_only,
                     sort,
                     query.requested_range,
@@ -105,7 +81,7 @@ async fn catalog_view_with(
             CatalogGroupSort::Album(sort) => {
                 album_list_view(
                     library,
-                    &query.filter,
+                    &catalog_state.selected_tags,
                     local_only,
                     sort,
                     query.requested_range,
@@ -126,13 +102,13 @@ async fn catalog_view_with(
 async fn track_list_view(
     library: &Library,
     failures: &Failures,
-    filter: &CatalogFilter,
+    selected_tags: &Option<Vec<TagId>>,
     local_only: bool,
     sort: TrackSortSpec,
     requested_range: Range<usize>,
     known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
-    let track_filter = track_filter(filter, local_only);
+    let track_filter = track_filter(selected_tags, local_only);
     let total_count = library.catalog.count_tracks(track_filter.clone()).await?;
     let totals = match known_totals {
         Some(totals) => totals,
@@ -166,13 +142,13 @@ async fn track_list_view(
 
 async fn album_list_view(
     library: &Library,
-    filter: &CatalogFilter,
+    selected_tags: &Option<Vec<TagId>>,
     local_only: bool,
     sort: [AlbumSortAttribute; 2],
     requested_range: Range<usize>,
     known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
-    let album_filter = track_filter(filter, local_only);
+    let album_filter = track_filter(selected_tags, local_only);
     let total_count = library.catalog.count_album_groups(&album_filter).await?;
     let library_is_empty =
         total_count == 0 && library.catalog.count_tracks(TrackFilter::All).await? == 0;
@@ -414,8 +390,13 @@ async fn artist_view(
 
 /// The tracks of a library listing: the tag selection, narrowed by what is
 /// on this device.
-fn track_filter(filter: &CatalogFilter, local_only: bool) -> TrackFilter {
-    let mut parts = vec![scope_track_filter(filter)];
+fn track_filter(selected_tags: &Option<Vec<TagId>>, local_only: bool) -> TrackFilter {
+    // The selection is kept sorted and de-duplicated.
+    let mut parts = vec![match selected_tags {
+        None => TrackFilter::All,
+        Some(tags) if tags.is_empty() => TrackFilter::has_no_tags(),
+        Some(tags) => TrackFilter::has_all_tags(tags.clone()),
+    }];
     if local_only {
         parts.push(TrackFilter::local());
     }
@@ -424,22 +405,6 @@ fn track_filter(filter: &CatalogFilter, local_only: bool) -> TrackFilter {
         0 => TrackFilter::All,
         1 => parts.remove(0),
         _ => TrackFilter::and(parts),
-    }
-}
-
-fn scope_track_filter(filter: &CatalogFilter) -> TrackFilter {
-    match filter {
-        CatalogFilter::Tags(None) => TrackFilter::All,
-        CatalogFilter::Tags(Some(tags)) if tags.is_empty() => TrackFilter::has_no_tags(),
-        CatalogFilter::Tags(Some(tags)) => TrackFilter::has_all_tags(
-            tags.iter()
-                .cloned()
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect(),
-        ),
-        CatalogFilter::Album(album_id) => TrackFilter::album(album_id.clone()),
-        CatalogFilter::Artist(artist_id) => TrackFilter::artist(artist_id.clone()),
     }
 }
 
@@ -578,10 +543,7 @@ fn track_row_view(
         artist: track.artist_name,
         album: track.album_title,
         artwork_path,
-        duration_ms: track
-            .duration_seconds
-            .map(u64::from)
-            .map(|seconds| seconds * 1_000),
+        duration_ms: duration_ms(track.duration_seconds),
         blob: track.blob_id,
         file,
         reported_on,
@@ -612,19 +574,12 @@ fn catalog_view_summary(view: &CatalogViewModel) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tape_core::TagId;
 
     #[test]
     fn local_only_combines_with_tags() {
-        assert_eq!(
-            track_filter(&CatalogFilter::Tags(None), false),
-            TrackFilter::All
-        );
-        assert_eq!(
-            track_filter(&CatalogFilter::Tags(None), true),
-            TrackFilter::local()
-        );
-        let tags = CatalogFilter::Tags(Some([TagId::from("tag:jazz")].into()));
+        assert_eq!(track_filter(&None, false), TrackFilter::All);
+        assert_eq!(track_filter(&None, true), TrackFilter::local());
+        let tags = Some(vec![TagId::from("tag:jazz")]);
         assert_eq!(
             track_filter(&tags, true),
             TrackFilter::and(vec![

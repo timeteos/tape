@@ -7,7 +7,7 @@ use std::pin::Pin;
 use tape_core::ops::{self, BlobId};
 use tape_player::{Item, Tracks};
 
-use crate::Library;
+use crate::{Library, duration_ms};
 
 const COVER_EDGE_PX: u32 = 256;
 
@@ -45,9 +45,7 @@ impl LibraryTracks {
             artist: row.artist,
             album: row.album,
             cover,
-            duration_ms: row
-                .duration_seconds
-                .map(|seconds| u64::from(seconds) * 1_000),
+            duration_ms: duration_ms(row.duration_seconds),
         })
     }
 }

@@ -5,9 +5,8 @@ async fn library(store: &ConfigStore, id: &str, device: u64) -> super::LibraryIn
     store
         .create(CreateLibraryInput {
             name: "Music".to_owned(),
-            db_path: Some(store.library_db_path(id, DeviceId(device)).unwrap()),
-            files_path: None,
-            library_id: Some(id.to_owned()),
+            db_path: store.library_db_path(id, DeviceId(device)).unwrap(),
+            library_id: id.to_owned(),
         })
         .await
         .unwrap()
@@ -198,9 +197,8 @@ async fn an_old_copy_in_a_parent_folder_goes_without_the_new_one() {
     store
         .create(CreateLibraryInput {
             name: "Music".to_owned(),
-            db_path: Some(old_path.clone()),
-            files_path: None,
-            library_id: Some(ID.to_owned()),
+            db_path: old_path.clone(),
+            library_id: ID.to_owned(),
         })
         .await
         .unwrap();
@@ -239,9 +237,8 @@ async fn create_library_sets_active_library() {
     let created = store
         .create(CreateLibraryInput {
             name: "Tape Library".to_owned(),
-            db_path: Some(library_db.clone()),
-            files_path: None,
-            library_id: None,
+            db_path: library_db.clone(),
+            library_id: uuid::Uuid::new_v4().to_string(),
         })
         .await
         .unwrap();

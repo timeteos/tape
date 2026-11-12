@@ -45,9 +45,9 @@ pub(crate) async fn invite(state: &AppState) -> AppResult<()> {
     let mut invitation = lan.invite(library, &network.device_name.current(), address)?;
     state.publish_invitation(Some(invitation.code.to_display()), None);
 
-    let state = state.clone();
+    let task_state = state.clone();
     let runtime = tokio::runtime::Handle::current();
-    state.clone().spawn_session_task(&runtime, async move {
+    state.spawn_session_task(&runtime, async move {
         // Closed if the session ends first (another library opened).
         let _close = CloseInvitation {
             lan: lan.clone(),
@@ -61,27 +61,27 @@ pub(crate) async fn invite(state: &AppState) -> AppResult<()> {
             // Expired, or replaced by a newer invitation (which shows its
             // own code).
             if lan.close_invitation(invitation.id) {
-                state.publish_invitation(None, None);
+                task_state.publish_invitation(None, None);
             }
             return;
         };
         let name = request.name.clone();
         let device = crate::sync::new_device_id();
-        match state
+        match task_state
             .library
             .catalog
             .add_device(device, request.key, &name)
             .await
         {
             Ok(()) => {
-                refresh_members(&state, &state.library, &network).await;
+                refresh_members(&task_state, &task_state.library, &network).await;
                 request.accept(device);
-                state.publish_invitation(None, Some(format!("{name} joined the library")));
+                task_state.publish_invitation(None, Some(format!("{name} joined the library")));
             }
             Err(error) => {
                 request.decline();
                 let reason = format!("{name} could not join: {error:?}");
-                state.publish_invitation(None, Some(reason));
+                task_state.publish_invitation(None, Some(reason));
             }
         }
     });
@@ -99,12 +99,11 @@ impl Drop for CloseInvitation {
     }
 }
 
-pub(crate) fn cancel_invitation(state: &AppState) -> AppResult<()> {
+pub(crate) fn cancel_invitation(state: &AppState) {
     if let Some(lan) = &state.network.lan {
         lan.cancel_invitation();
     }
     state.publish_invitation(None, None);
-    Ok(())
 }
 
 pub(crate) async fn remove(state: &AppState, device_id: &str) -> AppResult<()> {

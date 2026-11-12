@@ -62,31 +62,20 @@ impl AppNotifications {
     pub(crate) fn set_preferences(&self, preferences: NotificationPreferences) {
         *self.preferences.lock().unwrap_or_else(|e| e.into_inner()) = preferences;
         if !preferences.now_playing {
-            self.dismiss(0);
+            self.set_slot(0, None);
         }
         if !preferences.download_errors {
-            self.dismiss(1);
+            self.set_slot(1, None);
         }
     }
-    fn enqueue(&self, index: usize, notification: Notification) {
+    fn set_slot(&self, index: usize, notification: Option<Notification>) {
         self.pending.send_modify(|pending| {
             let revision = pending[index]
                 .as_ref()
                 .map_or(1, |previous| previous.revision.wrapping_add(1));
             pending[index] = Some(Pending {
                 revision,
-                notification: Some(notification),
-            });
-        });
-    }
-    fn dismiss(&self, index: usize) {
-        self.pending.send_modify(|pending| {
-            let revision = pending[index]
-                .as_ref()
-                .map_or(1, |previous| previous.revision.wrapping_add(1));
-            pending[index] = Some(Pending {
-                revision,
-                notification: None,
+                notification,
             });
         });
     }
@@ -105,22 +94,22 @@ impl AppNotifications {
         }
         *previous = player.track_id.clone();
         if self.preferences().now_playing {
-            self.enqueue(
+            self.set_slot(
                 0,
-                Notification {
+                Some(Notification {
                     id: NOW_PLAYING.into(),
                     title: player.title.clone(),
                     body: player.artist.clone(),
                     image: player.artwork_path.clone(),
-                },
+                }),
             );
         }
     }
     pub(crate) fn download_error(&self, reason: String, count: usize) {
         if self.preferences().download_errors {
-            self.enqueue(
+            self.set_slot(
                 1,
-                Notification {
+                Some(Notification {
                     id: DOWNLOAD_ERRORS.into(),
                     title: if count == 1 {
                         "Download failed".into()
@@ -130,7 +119,7 @@ impl AppNotifications {
                     },
                     body: reason,
                     image: None,
-                },
+                }),
             );
         }
     }
@@ -145,23 +134,16 @@ impl AppNotifications {
                 };
                 sent[index] = item.revision;
                 let preferences = self.preferences();
-                if item.notification.is_some()
-                    && !(if index == 0 {
-                        preferences.now_playing
-                    } else {
-                        preferences.download_errors
-                    })
-                {
+                let enabled = [preferences.now_playing, preferences.download_errors][index];
+                if item.notification.is_some() && !enabled {
                     continue;
                 }
                 // Delivery problems are diagnostics, never another user notification.
                 let delivery = match item.notification {
                     Some(notification) => self.backend.show(notification),
-                    None => self.backend.dismiss(if index == 0 {
-                        NOW_PLAYING.into()
-                    } else {
-                        DOWNLOAD_ERRORS.into()
-                    }),
+                    None => self
+                        .backend
+                        .dismiss([NOW_PLAYING, DOWNLOAD_ERRORS][index].into()),
                 };
                 match tokio::time::timeout(Duration::from_secs(5), delivery).await {
                     Ok(Ok(())) => {}

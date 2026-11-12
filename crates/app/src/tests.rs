@@ -2995,9 +2995,8 @@ fn record_other_library(
         .runtime
         .block_on(store.create(crate::CreateLibraryInput {
             name: "Other".to_owned(),
-            db_path: Some(path.clone()),
-            files_path: None,
-            library_id: Some(id),
+            db_path: path.clone(),
+            library_id: id,
         }))
         .unwrap();
     if let Some(garbage) = database {

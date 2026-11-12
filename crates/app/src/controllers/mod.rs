@@ -12,46 +12,36 @@ use crate::AppError;
 use crate::commands::{RuntimeCommand, SessionCommand};
 use crate::tape::{TapeApp, TapeAppInner, TapeState};
 
-pub(crate) struct TapeController<'a> {
-    app: &'a TapeApp,
-}
-
-impl<'a> TapeController<'a> {
-    pub(crate) fn new(app: &'a TapeApp) -> Self {
-        Self { app }
+/// Handle one command. Errors are reported into the status of the state the
+/// command ran against (not whatever state is current once it finishes).
+pub(crate) async fn handle(app: &TapeApp, command: SessionCommand) {
+    let (session, state) = app.current_session_state();
+    if session.generation != command.generation {
+        // Queued for a session that has since been replaced (e.g. a click
+        // on the old library right before switching libraries). Applying
+        // it to the new state would act on the wrong data, so drop it.
+        log::debug!(
+            "dropping command for stale session generation={} current={}",
+            command.generation,
+            session.generation
+        );
+        return;
     }
 
-    /// Handle one command. Errors are reported into the status of the state the
-    /// command ran against (not whatever state is current once it finishes).
-    pub(crate) async fn handle(&self, command: SessionCommand) {
-        let (session, state) = self.app.current_session_state();
-        if session.generation != command.generation {
-            // Queued for a session that has since been replaced (e.g. a click
-            // on the old library right before switching libraries). Applying
-            // it to the new state would act on the wrong data, so drop it.
-            log::debug!(
-                "dropping command for stale session generation={} current={}",
-                command.generation,
-                session.generation
-            );
-            return;
+    let result = match (state.clone(), command.command) {
+        (TapeState::Setup(state), RuntimeCommand::Setup(command)) => {
+            setup::handle(app, state, command).await
         }
-
-        let result = match (state.clone(), command.command) {
-            (TapeState::Setup(state), RuntimeCommand::Setup(command)) => {
-                setup::handle(self.app, state, command).await
-            }
-            (TapeState::App(state), RuntimeCommand::App(command)) => {
-                app::handle(self.app, state, command).await
-            }
-            _ => Err(AppError::Stale(
-                "command does not match the active app state",
-            )),
-        };
-        if let Err(error) = result {
-            log::warn!("command failed: {error}");
-            state.report_error(error);
+        (TapeState::App(state), RuntimeCommand::App(command)) => {
+            self::app::handle(app, state, command).await
         }
+        _ => Err(AppError::Stale(
+            "command does not match the active app state",
+        )),
+    };
+    if let Err(error) = result {
+        log::warn!("command failed: {error}");
+        state.report_error(error);
     }
 }
 
@@ -75,7 +65,7 @@ pub(crate) async fn run_controller(
             break;
         };
         let app = TapeApp { inner };
-        TapeController::new(&app).handle(command).await;
+        handle(&app, command).await;
     }
     log::info!("controller stopped");
 }

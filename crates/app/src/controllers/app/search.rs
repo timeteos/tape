@@ -61,11 +61,6 @@ pub(crate) async fn palette(state: &AppState, text: String) -> Result<(), AppErr
             })
             .collect(),
     };
-    state.publish_search_palette(view);
+    state.search_palette.publish(view);
     Ok(())
-}
-
-/// Show only what is on this device, in the library listings.
-pub(crate) fn set_local_only(state: &AppState, local_only: bool) {
-    state.update_catalog_state(|catalog| catalog.set_local_only(local_only));
 }

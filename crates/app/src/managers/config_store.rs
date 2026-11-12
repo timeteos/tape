@@ -17,11 +17,10 @@ use crate::{AppError, AppResult, LibraryStorageService};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateLibraryInput {
     pub name: String,
-    pub db_path: Option<PathBuf>,
-    pub files_path: Option<PathBuf>,
-    /// The library's id on every device: `None` for a new library (one is
-    /// drawn), the inviter's for a library joined with a pairing code.
-    pub library_id: Option<String>,
+    pub db_path: PathBuf,
+    /// The library's id on every device: drawn by the caller for a new
+    /// library, the inviter's for a library joined with a pairing code.
+    pub library_id: String,
 }
 
 #[derive(Clone)]
@@ -125,19 +124,14 @@ impl ConfigStore {
         Ok(self.connection.lock().await.execute(sql, params).await?)
     }
 
-    pub async fn libraries(&self) -> AppResult<Vec<LibraryInfo>> {
+    /// Libraries for a query returning the libraries' columns.
+    async fn query_libraries(
+        &self,
+        sql: &str,
+        params: impl IntoParams,
+    ) -> AppResult<Vec<LibraryInfo>> {
         let connection = self.connection.lock().await;
-        let mut rows = connection
-            .query(
-                r#"
-                SELECT id, name, db_path, created_at_ms, last_synced_ms, library_id
-                FROM libraries
-                ORDER BY created_at_ms ASC, id ASC
-                "#,
-                (),
-            )
-            .await?;
-
+        let mut rows = connection.query(sql, params).await?;
         let mut libraries = Vec::new();
         while let Some(row) = rows.next().await? {
             libraries.push(library_info_from_row(&self.root, row)?);
@@ -145,25 +139,35 @@ impl ConfigStore {
         Ok(libraries)
     }
 
-    pub async fn active_library(&self) -> AppResult<Option<LibraryInfo>> {
-        {
-            let connection = self.connection.lock().await;
-            let mut rows = connection
-                .query(
-                    r#"
-                    SELECT libraries.id, libraries.name, libraries.db_path, libraries.created_at_ms, libraries.last_synced_ms, libraries.library_id
-                    FROM libraries
-                    JOIN config_store_meta ON config_store_meta.key = 'active_library_id'
-                        AND config_store_meta.value = CAST(libraries.id AS TEXT)
-                    LIMIT 1
-                    "#,
-                    (),
-                )
-                .await?;
+    pub async fn libraries(&self) -> AppResult<Vec<LibraryInfo>> {
+        self.query_libraries(
+            r#"
+            SELECT id, name, db_path, created_at_ms, last_synced_ms, library_id
+            FROM libraries
+            ORDER BY created_at_ms ASC, id ASC
+            "#,
+            (),
+        )
+        .await
+    }
 
-            if let Some(row) = rows.next().await? {
-                return Ok(Some(library_info_from_row(&self.root, row)?));
-            }
+    pub async fn active_library(&self) -> AppResult<Option<LibraryInfo>> {
+        if let Some(library) = self
+            .query_libraries(
+                r#"
+                SELECT libraries.id, libraries.name, libraries.db_path, libraries.created_at_ms, libraries.last_synced_ms, libraries.library_id
+                FROM libraries
+                JOIN config_store_meta ON config_store_meta.key = 'active_library_id'
+                    AND config_store_meta.value = CAST(libraries.id AS TEXT)
+                LIMIT 1
+                "#,
+                (),
+            )
+            .await?
+            .into_iter()
+            .next()
+        {
+            return Ok(Some(library));
         }
 
         let libraries = self.libraries().await?;
@@ -223,22 +227,18 @@ impl ConfigStore {
     /// previous membership), and delete their folders as far as possible:
     /// a file still open elsewhere may stay behind, harmlessly.
     pub(crate) async fn forget_other_copies(&self, library_id: &str, keep: u64) -> AppResult<()> {
-        let others: Vec<LibraryInfo> = self
-            .libraries()
-            .await?
-            .into_iter()
-            .filter(|library| library.library_id == library_id && library.id != keep)
-            .collect();
-        let kept = self
-            .libraries()
-            .await?
-            .into_iter()
+        let libraries = self.libraries().await?;
+        let kept = libraries
+            .iter()
             .find(|library| library.id == keep)
-            .map(|library| library.db_path);
-        for library in others {
+            .map(|library| library.db_path.as_path());
+        for library in libraries
+            .iter()
+            .filter(|library| library.library_id == library_id && library.id != keep)
+        {
             self.write("DELETE FROM libraries WHERE id = ?1", [library.id as i64])
                 .await?;
-            remove_copy(&library.db_path, kept.as_deref());
+            remove_copy(&library.db_path, kept);
         }
         Ok(())
     }
@@ -252,11 +252,7 @@ impl ConfigStore {
             params![library_id],
         )
         .await?;
-        self.write(
-            "DELETE FROM config_store_meta WHERE key = 'active_library_id'",
-            (),
-        )
-        .await?;
+        self.clear_active_library().await?;
         self.set_covers_wanted(library_id, false).await?;
         Ok(())
     }
@@ -279,12 +275,12 @@ impl ConfigStore {
     }
 
     pub async fn create(&self, input: CreateLibraryInput) -> AppResult<LibraryInfo> {
-        let Some(db_path) = input.db_path else {
-            return Err(AppError::Invalid(
-                "library database path is required".to_owned(),
-            ));
-        };
-        let name = input.name.trim().to_owned();
+        let CreateLibraryInput {
+            name,
+            db_path,
+            library_id,
+        } = input;
+        let name = name.trim().to_owned();
         if name.is_empty() {
             return Err(AppError::Invalid("library name is required".to_owned()));
         }
@@ -300,9 +296,6 @@ impl ConfigStore {
 
         let now = system_time_to_ms(SystemTime::now())?;
         let db_path_text = tape_storage::stored_text(&self.root, &db_path)?;
-        let library_id = input
-            .library_id
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         log::info!(
             "adding library record name={} db={}",
             name,
@@ -364,11 +357,7 @@ impl ConfigStore {
                 identity.peer_id()
             );
             self.write("DELETE FROM libraries", ()).await?;
-            self.write(
-                "DELETE FROM config_store_meta WHERE key = 'active_library_id'",
-                (),
-            )
-            .await?;
+            self.clear_active_library().await?;
         }
         self.set_meta("device_key", &hex_encode(identity.pkcs8()))
             .await?;
@@ -391,23 +380,19 @@ impl ConfigStore {
     pub(crate) async fn notification_preferences(
         &self,
     ) -> AppResult<crate::NotificationPreferences> {
-        Ok(
+        let default = crate::NotificationPreferences::default();
+        let (download_errors, now_playing) =
             match self.meta("notification_preferences").await?.as_deref() {
-                Some("00") => crate::NotificationPreferences {
-                    download_errors: false,
-                    now_playing: false,
-                },
-                Some("01") => crate::NotificationPreferences {
-                    download_errors: false,
-                    now_playing: true,
-                },
-                Some("11") => crate::NotificationPreferences {
-                    download_errors: true,
-                    now_playing: true,
-                },
-                _ => crate::NotificationPreferences::default(),
-            },
-        )
+                Some("00") => (false, false),
+                Some("01") => (false, true),
+                Some("11") => (true, true),
+                // Never set, "10", or anything unexpected.
+                _ => (default.download_errors, default.now_playing),
+            };
+        Ok(crate::NotificationPreferences {
+            download_errors,
+            now_playing,
+        })
     }
     pub(crate) async fn set_notification_preferences(
         &self,
@@ -495,6 +480,15 @@ impl ConfigStore {
         Ok(())
     }
 
+    async fn clear_active_library(&self) -> AppResult<()> {
+        self.write(
+            "DELETE FROM config_store_meta WHERE key = 'active_library_id'",
+            (),
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn set_active_library(&self, library_id: u64) -> AppResult<()> {
         self.write(
             r#"
@@ -509,9 +503,8 @@ impl ConfigStore {
     }
 
     async fn library_by_db_path(&self, db_path: &str) -> AppResult<Option<LibraryInfo>> {
-        let connection = self.connection.lock().await;
-        let mut rows = connection
-            .query(
+        Ok(self
+            .query_libraries(
                 r#"
                 SELECT id, name, db_path, created_at_ms, last_synced_ms, library_id
                 FROM libraries
@@ -520,12 +513,9 @@ impl ConfigStore {
                 "#,
                 params![db_path],
             )
-            .await?;
-
-        rows.next()
             .await?
-            .map(|row| library_info_from_row(&self.root, row))
-            .transpose()
+            .into_iter()
+            .next())
     }
 }
 

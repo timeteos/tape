@@ -20,13 +20,11 @@ pub(crate) async fn handle(
         .config_store
         .create(CreateLibraryInput {
             name,
-            db_path: Some(
-                app.inner
-                    .config_store
-                    .library_db_path(&library_id, device)?,
-            ),
-            files_path: Some(app.config().files_path.clone()),
-            library_id: Some(library_id),
+            db_path: app
+                .inner
+                .config_store
+                .library_db_path(&library_id, device)?,
+            library_id,
         })
         .await?;
     let identity = &app.inner.network.identity;

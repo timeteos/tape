@@ -143,7 +143,6 @@ async fn run(
     log::debug!("importing {}", root.display());
     let mut import = Import {
         state: state.clone(),
-        library: state.library.clone(),
         progress: ImportProgressViewModel {
             path: root.clone(),
             phase: ImportProgressPhase::Listing,
@@ -192,7 +191,6 @@ struct Pending {
 
 struct Import {
     state: AppState,
-    library: Library,
     progress: ImportProgressViewModel,
     shown: Instant,
     batch: Vec<Pending>,
@@ -269,7 +267,7 @@ impl Import {
     /// has, are counted as already there; the others are returned.
     async fn skip_unchanged(&mut self, sources: Vec<Source>) -> AppResult<Vec<Source>> {
         let paths: Vec<PathBuf> = sources.iter().map(|source| source.path.clone()).collect();
-        let remembered = self.library.files.imported_sources(&paths).await?;
+        let remembered = self.state.library.files.imported_sources(&paths).await?;
         let unchanged: HashMap<PathBuf, BlobId> = sources
             .iter()
             .filter_map(|source| {
@@ -280,8 +278,8 @@ impl Import {
             .collect();
         let blobs: Vec<BlobId> = unchanged.values().copied().collect();
         let texts: Vec<BlobText> = blobs.iter().map(|blob| BlobText::from(*blob)).collect();
-        let used = self.library.catalog.used_among(&texts).await?;
-        let here = self.library.files.get_many(&blobs).await?;
+        let used = self.state.library.catalog.used_among(&texts).await?;
+        let here = self.state.library.files.get_many(&blobs).await?;
         let skipped = |blob: &BlobId| {
             used.contains(&BlobText::from(*blob))
                 && here
@@ -300,9 +298,9 @@ impl Import {
     /// batch unless the library has it already.
     async fn take(&mut self, source: &Source, prepared: Prepared) -> AppResult<()> {
         let blob = prepared.audio.blob;
+        let library = &self.state.library;
         let known = self.in_batch.contains(&blob)
-            || !self
-                .library
+            || !library
                 .catalog
                 .tracks_with_blob(&BlobText::from(blob))
                 .await?
@@ -310,7 +308,7 @@ impl Import {
         // Even for a known track: the file may not be here (imported by
         // another device, or missing), and the import then serves as a
         // download.
-        if let Err(error) = place(&self.library, &prepared.audio, Kind::Audio).await {
+        if let Err(error) = place(library, &prepared.audio, Kind::Audio).await {
             if let Some(cover) = &prepared.cover {
                 discard(cover).await;
             }
@@ -332,7 +330,7 @@ impl Import {
             return Ok(());
         }
         let cover = match &prepared.cover {
-            Some(cover) => match place(&self.library, cover, Kind::Cover).await {
+            Some(cover) => match place(library, cover, Kind::Cover).await {
                 Ok(()) => Some((BlobText::from(cover.blob), cover.size)),
                 Err(error) => {
                     log::warn!("import: cover not kept: {error}");
@@ -355,6 +353,7 @@ impl Import {
         let batch = std::mem::take(&mut self.batch);
         let sources = std::mem::take(&mut self.sources);
         self.in_batch.clear();
+        let library = &self.state.library;
         if !batch.is_empty() {
             let audio: Vec<BlobText> = batch
                 .iter()
@@ -363,8 +362,7 @@ impl Import {
             // A track and its cover in one transaction: a crash between the
             // two would lose the cover for good, since the track would be
             // known at the next import.
-            let ids = self
-                .library
+            let ids = library
                 .catalog
                 .register_tracks_with_covers(
                     batch
@@ -376,10 +374,10 @@ impl Import {
             self.progress.imported += ids.len();
             // A file another job is still downloading is reported when that
             // download ends.
-            crate::file_reports::report_present(&self.library, audio).await;
+            crate::file_reports::report_present(library, audio).await;
             self.state.data_changed();
         }
-        self.library.files.record_imported_sources(&sources).await?;
+        library.files.record_imported_sources(&sources).await?;
         Ok(())
     }
 

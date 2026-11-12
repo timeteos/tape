@@ -7,13 +7,16 @@
 
 use std::collections::HashMap;
 
-use tape_core::{TrackId, ops};
+use tape_catalog::Track;
+use tape_core::{TrackFilter, TrackId, TrackQuery, ops};
 use tape_player::{Command, Playback, PlaybackState};
 
+use super::catalog::TRACK_ARTWORK_EDGE_PX;
 use crate::modes::app::AppState;
 use crate::playback_source::LibraryTracks;
 use crate::{
     AppError, CatalogViewModel, FileStatus, PlayerViewModel, TrackRowViewModel, TracklistViewModel,
+    duration_ms,
 };
 
 const PLAYER_ARTWORK_EDGE_PX: u32 = 256;
@@ -69,22 +72,6 @@ pub(crate) async fn add_to_queue(state: &AppState, track_id: TrackId) -> Result<
     send(state, &guard, Command::AddToQueue(vec![track])).await
 }
 
-pub(crate) async fn toggle(state: &AppState) -> Result<(), AppError> {
-    transport(state, Command::Toggle).await
-}
-
-pub(crate) async fn seek(state: &AppState, position_ms: u64) -> Result<(), AppError> {
-    transport(state, Command::Seek(position_ms)).await
-}
-
-pub(crate) async fn previous(state: &AppState) -> Result<(), AppError> {
-    transport(state, Command::Previous).await
-}
-
-pub(crate) async fn skip(state: &AppState) -> Result<(), AppError> {
-    transport(state, Command::Next).await
-}
-
 /// Shows the position again (the ticker asks for it while playing).
 pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
     state.playback_refreshed();
@@ -129,20 +116,22 @@ async fn ensure_here(state: &AppState, track: ops::TrackId) -> Result<(), AppErr
 
 /// The tracks of the catalog view that are on this device.
 fn tracks_here_in_view(state: &AppState) -> Vec<ops::TrackId> {
-    let rows: Vec<TrackRowViewModel> = match state.current_catalog() {
-        CatalogViewModel::Tracks(view) => view.rows,
-        CatalogViewModel::Album(view) => view.tracks,
-        CatalogViewModel::Artist(view) => view
-            .albums
-            .into_iter()
-            .flat_map(|album| album.tracks)
-            .collect(),
-        CatalogViewModel::Albums(_) | CatalogViewModel::Artists(_) => Vec::new(),
-    };
-    rows.into_iter()
-        .filter(|row| matches!(row.file, FileStatus::Local(_)))
-        .filter_map(|row| op_id(&row.id).ok())
-        .collect()
+    state.catalog.read(|view| {
+        let rows: Vec<&TrackRowViewModel> = match view {
+            CatalogViewModel::Tracks(view) => view.rows.iter().collect(),
+            CatalogViewModel::Album(view) => view.tracks.iter().collect(),
+            CatalogViewModel::Artist(view) => view
+                .albums
+                .iter()
+                .flat_map(|album| album.tracks.iter())
+                .collect(),
+            CatalogViewModel::Albums(_) | CatalogViewModel::Artists(_) => Vec::new(),
+        };
+        rows.into_iter()
+            .filter(|row| matches!(row.file, FileStatus::Local(_)))
+            .filter_map(|row| op_id(&row.id).ok())
+            .collect()
+    })
 }
 
 /// Publishes the player and, if it changed, the tracklist, from what
@@ -159,7 +148,7 @@ pub(crate) async fn publish(state: &AppState) -> Result<(), AppError> {
     state.publish_player(player);
     if *version != snapshot.version {
         let tracklist = tracklist_view_model(state, &playback).await?;
-        state.publish_tracklist(tracklist);
+        state.tracklist.publish(tracklist);
         *version = snapshot.version;
     }
     Ok(())
@@ -201,10 +190,7 @@ async fn player_view_model(
         album: track.album,
         state: playback_state(snapshot.status),
         position_ms,
-        duration_ms: track
-            .duration_seconds
-            .map(u64::from)
-            .map(|seconds| seconds * 1_000),
+        duration_ms: duration_ms(track.duration_seconds),
         artwork_path,
     }))
 }
@@ -260,12 +246,20 @@ async fn track_rows_for_queue(
     state: &AppState,
     queue: &[TrackId],
 ) -> Result<Vec<TrackRowViewModel>, AppError> {
-    let mut tracks = Vec::with_capacity(queue.len());
-    for track_id in queue {
-        if let Some(track) = state.library.catalog.track(track_id).await? {
-            tracks.push(track);
-        }
+    if queue.is_empty() {
+        return Ok(Vec::new());
     }
+    let tracks = state
+        .library
+        .catalog
+        .tracks(TrackQuery::new().filter(TrackFilter::Ids(queue.to_vec())))
+        .await?;
+    let by_id: HashMap<&TrackId, &Track> = tracks.iter().map(|track| (&track.id, track)).collect();
+    // Back in queue order; a track queued twice shows twice.
+    let tracks: Vec<&Track> = queue
+        .iter()
+        .filter_map(|id| by_id.get(id).copied())
+        .collect();
     // What the device has of their files, in one look.
     let local = state
         .library
@@ -280,27 +274,39 @@ async fn track_rows_for_queue(
         .into_iter()
         .map(|track| {
             let artwork_path = track.cover_art.as_ref().and_then(|blob_id| {
-                state
-                    .library
-                    .artwork_path_for_view(Some(blob_id), local.path(Some(blob_id)), 64)
+                state.library.artwork_path_for_view(
+                    Some(blob_id),
+                    local.path(Some(blob_id)),
+                    TRACK_ARTWORK_EDGE_PX,
+                )
             });
             // The tape holds tracks that were here: no failure to show.
             let file = local.file_status(Some(&track.blob_id), &HashMap::new());
             TrackRowViewModel {
-                id: track.id,
-                title: track.title,
-                artist: track.artist,
-                album: track.album,
+                id: track.id.clone(),
+                title: track.title.clone(),
+                artist: track.artist.clone(),
+                album: track.album.clone(),
                 artwork_path,
-                duration_ms: track
-                    .duration_seconds
-                    .map(u64::from)
-                    .map(|seconds| seconds * 1_000),
-                blob: Some(track.blob_id),
+                duration_ms: duration_ms(track.duration_seconds),
+                blob: Some(track.blob_id.clone()),
                 file,
                 // The tape holds tracks that are here: nothing to report.
                 reported_on: Vec::new(),
             }
         })
         .collect())
+}
+
+/// Jumping to the head starts the current track over.
+pub(crate) async fn restart_current(state: &AppState) -> Result<(), AppError> {
+    let guard = state.audio.command_guard().await?;
+    let Some(playback) = guard.live().await else {
+        return Ok(());
+    };
+    if let Some(head) = playback.tracklist(|tracklist| tracklist.head()).await {
+        playback.command(Command::Jump(head)).await;
+        publish(state).await?;
+    }
+    Ok(())
 }

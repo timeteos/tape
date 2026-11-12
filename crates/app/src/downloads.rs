@@ -265,11 +265,7 @@ impl Store for AppStore {
     fn downloading(&self, blob: BlobId) -> TransferFuture<'_, Option<InProgress>> {
         Box::pin(async move {
             let file = self.files.get(blob).await.ok()??;
-            (file.status == Status::Downloading).then_some(InProgress {
-                blob: file.blob,
-                path: file.path,
-                size: file.size,
-            })
+            (file.status == Status::Downloading).then(|| in_progress(file))
         })
     }
 
@@ -280,13 +276,17 @@ impl Store for AppStore {
                 .await
                 .unwrap_or_default()
                 .into_iter()
-                .map(|file| InProgress {
-                    blob: file.blob,
-                    path: file.path,
-                    size: file.size,
-                })
+                .map(in_progress)
                 .collect()
         })
+    }
+}
+
+fn in_progress(file: StoredFile) -> InProgress {
+    InProgress {
+        blob: file.blob,
+        path: file.path,
+        size: file.size,
     }
 }
 
@@ -453,24 +453,25 @@ impl Titles {
             .chain(state.failures.iter().map(|failure| failure.blob))
             .collect();
         self.0.retain(|blob, _| shown.contains(blob));
-        let unknown: Vec<BlobText> = (shown.iter())
+        let unknown: Vec<BlobId> = (shown.iter())
             .filter(|blob| !self.0.contains_key(blob))
-            .map(|blob| BlobText::from(*blob))
+            .copied()
             .collect();
         if unknown.is_empty() {
             return;
         }
+        let texts: Vec<BlobText> = unknown.iter().map(|blob| BlobText::from(*blob)).collect();
         let found = library
             .catalog
-            .file_titles(&unknown)
+            .file_titles(&texts)
             .await
             .unwrap_or_default();
-        for blob in unknown {
-            let title = found.get(&blob).cloned();
-            if let Ok(blob) = BlobId::try_from(&blob) {
-                self.0
-                    .insert(blob, title.unwrap_or_else(|| "Unknown file".to_owned()));
-            }
+        for (blob, text) in unknown.iter().zip(&texts) {
+            let title = found
+                .get(text)
+                .cloned()
+                .unwrap_or_else(|| "Unknown file".to_owned());
+            self.0.insert(*blob, title);
         }
     }
 

@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use tokio::runtime::{Builder, Handle, Runtime};
@@ -159,7 +159,7 @@ pub(crate) struct TapeAppInner {
 #[derive(Default)]
 struct Transitions {
     quitting: bool,
-    closing: Vec<(u64, AppState)>,
+    closing: Vec<AppState>,
 }
 
 impl TapeAppInner {
@@ -170,12 +170,8 @@ impl TapeAppInner {
             transitions.quitting = true;
             transitions
                 .closing
-                .retain(|(_, state)| !state.shutdown_finished());
-            let mut states: Vec<_> = transitions
-                .closing
-                .iter()
-                .map(|(_, state)| state.clone())
-                .collect();
+                .retain(|state| !state.shutdown_finished());
+            let mut states = transitions.closing.to_vec();
             if let TapeState::App(state) = self.state.current() {
                 states.push(state);
             }
@@ -300,10 +296,6 @@ impl TapeApp {
         &self.inner.config
     }
 
-    pub fn db_path(&self) -> &Path {
-        &self.inner.config.db_path
-    }
-
     pub fn show_error(&self, message: impl Into<String>) {
         let _ = self.set_state(TapeState::Error(message.into()));
     }
@@ -365,11 +357,12 @@ impl TapeApp {
         ));
         crate::downloads::open_downloading(&library, &self.inner.network.open_catalog).await;
         let failures = crate::downloads::Failures::new();
-        let initial_catalog = catalog::catalog_view(&library, &CatalogState::default(), &failures)
-            .await
-            .map_err(|error| {
-                AppError::Failed(format!("failed to load initial catalog view: {error}"))
-            })?;
+        let initial_catalog =
+            catalog::catalog_view(&library, &CatalogState::default(), &failures, None)
+                .await
+                .map_err(|error| {
+                    AppError::Failed(format!("failed to load initial catalog view: {error}"))
+                })?;
         let initial_tags = tags::tags_view(&library)
             .await
             .map_err(|error| AppError::Failed(format!("failed to load initial tags: {error}")))?;
@@ -447,7 +440,7 @@ impl TapeApp {
             }
             transitions
                 .closing
-                .retain(|(_, state)| !state.shutdown_finished());
+                .retain(|state| !state.shutdown_finished());
             let previous_session = *self.inner.session.borrow();
             let session = Session {
                 generation: previous_session.generation + 1,
@@ -455,9 +448,7 @@ impl TapeApp {
             };
             let previous = match self.inner.state.current() {
                 TapeState::App(previous) => {
-                    transitions
-                        .closing
-                        .push((previous_session.generation, previous.clone()));
+                    transitions.closing.push(previous.clone());
                     Some(previous)
                 }
                 _ => None,
@@ -483,7 +474,7 @@ impl TapeApp {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .closing
-                .retain(|(_, state)| !state.shutdown_finished());
+                .retain(|state| !state.shutdown_finished());
         }
         Some(session)
     }

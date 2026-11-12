@@ -44,9 +44,8 @@ pub(crate) async fn join_at(
         .config_store
         .create(CreateLibraryInput {
             name: joined.library.name,
-            db_path: Some(db_path),
-            files_path: Some(app.config().files_path.clone()),
-            library_id: Some(joined.library.id),
+            db_path,
+            library_id: joined.library.id,
         })
         .await?;
     // A library under the device id the inviter drew, with only this

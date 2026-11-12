@@ -31,13 +31,13 @@ pub(crate) struct AppState {
     pub(crate) notifications: Arc<crate::notifications::AppNotifications>,
     /// What the catalog should show. Source of truth for the catalog query
     /// and the tag selection; never exposed directly to frontends.
-    catalog_state: RuntimeNode<CatalogState>,
+    pub(crate) catalog_state: RuntimeNode<CatalogState>,
     player: RuntimeNode<Option<PlayerViewModel>>,
-    catalog: RuntimeNode<CatalogViewModel>,
-    tracklist: RuntimeNode<TracklistViewModel>,
-    search_palette: RuntimeNode<SearchPaletteViewModel>,
-    tags: RuntimeNode<TagsViewModel>,
-    track_tags: RuntimeNode<TrackTagsViewModel>,
+    pub(crate) catalog: RuntimeNode<CatalogViewModel>,
+    pub(crate) tracklist: RuntimeNode<TracklistViewModel>,
+    pub(crate) search_palette: RuntimeNode<SearchPaletteViewModel>,
+    pub(crate) tags: RuntimeNode<TagsViewModel>,
+    pub(crate) track_tags: RuntimeNode<TrackTagsViewModel>,
     status: RuntimeNode<StatusViewModel>,
     library_info: RuntimeNode<LibraryInfoViewModel>,
     session_tasks: Arc<SessionTasks>,
@@ -249,10 +249,6 @@ impl AppState {
         });
     }
 
-    pub(crate) fn catalog_state(&self) -> CatalogState {
-        self.catalog_state.current()
-    }
-
     /// Change what the catalog shows; its view follows.
     pub(crate) fn update_catalog_state(&self, f: impl FnOnce(&mut CatalogState)) {
         self.catalog_state.update(f);
@@ -304,37 +300,9 @@ impl AppState {
         })
     }
 
-    pub(crate) fn publish_search_palette(&self, results: SearchPaletteViewModel) {
-        self.search_palette.publish(results);
-    }
-
-    pub(crate) fn update_tags(&self, f: impl FnOnce(&mut TagsViewModel)) {
-        self.tags.update(f);
-    }
-
-    pub(crate) fn publish_track_tags(&self, tags: TrackTagsViewModel) {
-        self.track_tags.publish(tags);
-    }
-
-    pub(crate) fn current_track_tags(&self) -> TrackTagsViewModel {
-        self.track_tags.current()
-    }
-
-    pub(crate) fn current_tags(&self) -> TagsViewModel {
-        self.tags.current()
-    }
-
     pub(crate) fn publish_player(&self, player: Option<PlayerViewModel>) {
         self.notifications.player(player.as_ref());
         self.player.publish(player);
-    }
-
-    pub(crate) fn publish_tracklist(&self, tracklist: TracklistViewModel) {
-        self.tracklist.publish(tracklist);
-    }
-
-    pub(crate) fn current_catalog(&self) -> CatalogViewModel {
-        self.catalog.current()
     }
 }
 

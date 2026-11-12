@@ -69,6 +69,11 @@ pub const DEFAULT_ALBUM_SORT: [AlbumSortAttribute; 2] = [
     AlbumSortAttribute::Title(SortOrder::Down),
 ];
 
+/// A catalog length in seconds, as view models show it: milliseconds.
+pub(crate) fn duration_ms(duration_seconds: Option<u32>) -> Option<u64> {
+    duration_seconds.map(|seconds| u64::from(seconds) * 1_000)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PlaybackState {
     #[default]

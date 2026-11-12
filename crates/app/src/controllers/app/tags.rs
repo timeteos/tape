@@ -12,33 +12,23 @@ pub(crate) async fn toggle_track_tag(
     tag_id: TagId,
 ) -> Result<(), AppError> {
     // todo : lots of awaiting in this function, could be better
-    (async {
-        let tag = state.library.catalog.tag(&tag_id).await?;
-        if tag.is_none() {
-            return Err(AppError::Invalid(format!(
-                "tag {} does not exist",
-                tag_id.0
-            )));
-        }
+    ensure_tag_exists(state, &tag_id).await?;
 
-        let track_tags = state.library.catalog.track_tags(&track_id).await?;
+    let track_tags = state.library.catalog.track_tags(&track_id).await?;
 
-        if track_tags.contains(&tag_id) {
-            state
-                .library
-                .catalog
-                .remove_tag_from_track(&tag_id, &track_id)
-                .await?;
-        } else {
-            state
-                .library
-                .catalog
-                .add_tag_to_tracks(&tag_id, &[track_id])
-                .await?;
-        }
-        Ok::<(), AppError>(())
-    })
-    .await?;
+    if track_tags.contains(&tag_id) {
+        state
+            .library
+            .catalog
+            .remove_tag_from_track(&tag_id, &track_id)
+            .await?;
+    } else {
+        state
+            .library
+            .catalog
+            .add_tag_to_tracks(&tag_id, &[track_id])
+            .await?;
+    }
     state.data_changed();
     Ok(())
 }
@@ -50,20 +40,16 @@ pub(crate) async fn create(
 ) -> Result<(), AppError> {
     let name = tag_name(name)?;
 
-    (async {
-        let tag_id = state.library.catalog.create_tag(name).await?;
+    let tag_id = state.library.catalog.create_tag(name).await?;
 
-        if let Some(track_id) = track_id {
-            state
-                .library
-                .catalog
-                .add_tag_to_tracks(&tag_id, &[track_id])
-                .await?;
-        }
+    if let Some(track_id) = track_id {
+        state
+            .library
+            .catalog
+            .add_tag_to_tracks(&tag_id, &[track_id])
+            .await?;
+    }
 
-        Ok::<(), AppError>(())
-    })
-    .await?;
     state.data_changed();
     Ok(())
 }
@@ -106,7 +92,8 @@ pub(crate) async fn add_tracks(
 
 pub(crate) fn set_filter(state: &AppState, tag_ids: Option<Vec<TagId>>) {
     let known_tags: HashSet<_> = state
-        .current_tags()
+        .tags
+        .current()
         .tags
         .into_iter()
         .map(|tag| tag.id)
@@ -152,12 +139,12 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
     state.update_catalog_state(|catalog| {
         catalog.retain_tags(|selected| fresh.tags.iter().any(|tag| tag.id == *selected))
     });
-    state.update_tags(|tags| {
+    state.tags.update(|tags| {
         tags.tags = fresh.tags;
         tags.library_files = fresh.library_files;
     });
     // A menu may be open on a track whose tags just changed.
-    if let Some(track_id) = state.current_track_tags().track_id {
+    if let Some(track_id) = state.track_tags.current().track_id {
         load_track_tags(state, track_id).await?;
     }
     Ok(())
@@ -165,7 +152,7 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
 
 pub(crate) async fn load_track_tags(state: &AppState, track_id: TrackId) -> Result<(), AppError> {
     let tag_ids = state.library.catalog.track_tags(&track_id).await?;
-    state.publish_track_tags(TrackTagsViewModel {
+    state.track_tags.publish(TrackTagsViewModel {
         track_id: Some(track_id),
         tag_ids,
     });

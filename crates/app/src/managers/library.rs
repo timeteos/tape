@@ -68,12 +68,14 @@ impl Library {
         storage: Arc<dyn LibraryStorageService>,
         files: Storage,
     ) -> AppResult<Self> {
-        let catalog = Catalog::create(catalog_config(
-            &info,
+        let catalog = Catalog::create(CatalogConfig {
+            db_path: info.db_path.clone(),
             device_id,
             device_key,
-            device_name.into(),
-        ))
+            device_name: device_name.into(),
+            library_id: info.library_id.clone(),
+            library_name: info.name.clone(),
+        })
         .await?;
         Ok(Self::new(info, catalog, storage, files))
     }
@@ -134,22 +136,6 @@ impl Library {
             .map(|spec| self.storage.artwork_thumbnail_path(blob_id, spec))
             .find(|path| path.exists())
             .or(original_path)
-    }
-}
-
-fn catalog_config(
-    info: &LibraryInfo,
-    device_id: DeviceId,
-    device_key: DeviceKey,
-    device_name: String,
-) -> CatalogConfig {
-    CatalogConfig {
-        db_path: info.db_path.clone(),
-        device_id,
-        device_key,
-        device_name,
-        library_id: info.library_id.clone(),
-        library_name: info.name.clone(),
     }
 }
 
