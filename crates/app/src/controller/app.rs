@@ -5,6 +5,7 @@ use crate::commands::AppCommand;
 use crate::devices::{self, leave};
 use crate::playback;
 use crate::state::app::AppState;
+use crate::state::catalog_state::{CatalogState, Page, Shown};
 use crate::{AppError, TapeApp};
 
 pub(crate) async fn handle(
@@ -25,18 +26,42 @@ pub(crate) async fn handle(
             crate::notifications::request_permission(&state);
             Ok(())
         }
-        // These four only say what to show: the views follow, computed by
-        // the session's projections, and the next command does not wait.
+        // These only say what to show: the views follow, computed by the
+        // session's projections, and the next command does not wait.
         AppCommand::SearchPalette(text) => {
             state.projections().search(text);
             Ok(())
         }
-        AppCommand::SetLocalOnly(local_only) => {
-            state.update_catalog_state(|catalog| catalog.set_local_only(local_only));
+        AppCommand::ShowTracks { sort, range } => {
+            state.update_catalog_state(|catalog| catalog.show(Shown::Tracks { sort, range }));
             Ok(())
         }
-        AppCommand::SetCatalogQuery(query) => {
-            state.update_catalog_state(|catalog| catalog.apply_query(query));
+        AppCommand::ShowAlbums { sort } => {
+            state.update_catalog_state(|catalog| catalog.show(Shown::Albums { sort }));
+            Ok(())
+        }
+        AppCommand::ShowArtists => {
+            state.update_catalog_state(|catalog| catalog.show(Shown::Artists));
+            Ok(())
+        }
+        AppCommand::OpenAlbum(id) => {
+            state.update_catalog_state(|catalog| catalog.open(Page::Album(id)));
+            Ok(())
+        }
+        AppCommand::OpenArtist(id) => {
+            state.update_catalog_state(|catalog| catalog.open(Page::Artist(id)));
+            Ok(())
+        }
+        AppCommand::ClosePage => {
+            state.update_catalog_state(CatalogState::close_page);
+            Ok(())
+        }
+        AppCommand::SetTrackRange(range) => {
+            state.update_catalog_state(|catalog| catalog.set_track_range(range));
+            Ok(())
+        }
+        AppCommand::SetLocalOnly(local_only) => {
+            state.update_catalog_state(|catalog| catalog.set_local_only(local_only));
             Ok(())
         }
         AppCommand::RefreshLibrary => {

@@ -8,19 +8,13 @@ use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackId};
 pub use tape_player::Position;
 
 pub type TrackSortSpec = [TrackSortAttribute; 4];
+pub type AlbumSortSpec = [AlbumSortAttribute; 2];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SortOrder {
     Up,
     #[default]
     Down,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CatalogGroupSort {
-    Track(TrackSortSpec),
-    Album([AlbumSortAttribute; 2]),
-    Artist,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,7 +61,7 @@ impl Default for AlbumSortAttribute {
 }
 
 /// Same value as `[AlbumSortAttribute::default(); 2]`.
-pub const DEFAULT_ALBUM_SORT: [AlbumSortAttribute; 2] = [
+pub const DEFAULT_ALBUM_SORT: AlbumSortSpec = [
     AlbumSortAttribute::Title(SortOrder::Down),
     AlbumSortAttribute::Title(SortOrder::Down),
 ];
@@ -162,7 +156,7 @@ pub struct AlbumsViewModel {
     /// this listing leaves out the tracks without an album.
     pub library_is_empty: bool,
     pub totals: ListingTotals,
-    pub sort: [AlbumSortAttribute; 2],
+    pub sort: AlbumSortSpec,
     pub rows: Vec<AlbumRowViewModel>,
     pub visible_range: Range<usize>,
 }

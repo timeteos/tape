@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use tape_app::{
     AlbumRowViewModel, AlbumSortAttribute, AlbumViewModel, ArtistRowViewModel, ArtistViewModel,
-    CatalogGroupSort, CatalogViewModel, FileStatus, LibraryInfoViewModel, SortOrder,
-    StatusViewModel, TrackRowViewModel, TrackSortAttribute, TracklistViewModel,
+    CatalogViewModel, FileStatus, LibraryInfoViewModel, SortOrder, StatusViewModel,
+    TrackRowViewModel, TrackSortAttribute, TracklistViewModel,
 };
 
 use crate::MobileBridgeResult;
@@ -795,14 +795,5 @@ fn album_sort_is_up(sort: AlbumSortAttribute) -> bool {
         AlbumSortAttribute::Title(order)
         | AlbumSortAttribute::Artist(order)
         | AlbumSortAttribute::Year(order) => order == SortOrder::Up,
-    }
-}
-
-#[allow(dead_code)]
-fn group_from_catalog_group(group: CatalogGroupSort) -> LibraryGroupByDto {
-    match group {
-        CatalogGroupSort::Track(_) => LibraryGroupByDto::Track,
-        CatalogGroupSort::Album(_) => LibraryGroupByDto::Album,
-        CatalogGroupSort::Artist => LibraryGroupByDto::Artist,
     }
 }

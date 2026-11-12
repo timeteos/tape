@@ -1,5 +1,12 @@
 use super::*;
-use crate::{AlbumSortAttribute, SortOrder, TrackSortAttribute};
+use crate::{AlbumSortAttribute, DEFAULT_TRACK_SORT, SortOrder, TrackSortAttribute};
+
+fn tracks(range: Range<usize>) -> Shown {
+    Shown::Tracks {
+        sort: DEFAULT_TRACK_SORT,
+        range,
+    }
+}
 
 #[test]
 fn browsing_an_album_keeps_sort_page_and_tag_selection() {
@@ -10,43 +17,66 @@ fn browsing_an_album_keeps_sort_page_and_tag_selection() {
         TrackSortAttribute::Duration(SortOrder::Down),
     ];
     let mut state = CatalogState::default();
-    state.apply_query(CatalogQuery {
-        group_and_sort_by: CatalogGroupSort::Track(sort),
-        filter: CatalogFilter::Tags(Some([TagId::from("tag:b")].into())),
-        requested_range: 400..600,
+    state.set_selected_tags(Some(vec![TagId::from("tag:b")]));
+    state.show(Shown::Tracks {
+        sort,
+        range: 400..600,
     });
+    let listing = state.library.clone();
 
-    let album_sort = [AlbumSortAttribute::Year(SortOrder::Up); 2];
-    state.apply_query(CatalogQuery {
-        group_and_sort_by: CatalogGroupSort::Album(album_sort),
-        filter: CatalogFilter::Album(AlbumId::from("album:1")),
-        requested_range: FIRST_PAGE,
+    state.open(Page::Album(AlbumId::from("album:1")));
+    assert_eq!(state.page, Some(Page::Album(AlbumId::from("album:1"))));
+    assert_eq!(state.library, listing);
+}
+
+#[test]
+fn closing_a_page_restores_the_listing_untouched() {
+    let mut state = CatalogState::default();
+    state.show(Shown::Albums {
+        sort: [AlbumSortAttribute::Year(SortOrder::Up); 2],
     });
+    state.set_local_only(true);
+    let before = state.clone();
 
-    // The album query re-derived from state is exactly what was requested...
-    assert_eq!(
-        state.query().filter,
-        CatalogFilter::Album(AlbumId::from("album:1"))
-    );
-    assert_eq!(
-        state.query().group_and_sort_by,
-        CatalogGroupSort::Album(album_sort)
-    );
-    // ...and the tag selection survives while browsing the album.
-    assert_eq!(state.selected_tags, Some(vec![TagId::from("tag:b")]));
+    state.open(Page::Artist(ArtistId::from("artist:1")));
+    state.close_page();
+    assert_eq!(state, before);
+}
+
+#[test]
+fn showing_a_listing_closes_the_page() {
+    let mut state = CatalogState::default();
+    state.open(Page::Album(AlbumId::from("album:1")));
+    state.show(Shown::Artists);
+    assert_eq!(state.page, None);
+    assert_eq!(state.library.shown, Shown::Artists);
+}
+
+#[test]
+fn a_track_range_applies_only_while_tracks_are_shown() {
+    let mut state = CatalogState::default();
+    let albums = state.clone();
+    state.set_track_range(0..50);
+    assert_eq!(state, albums);
+
+    state.show(tracks(0..200));
+    state.open(Page::Album(AlbumId::from("album:1")));
+    let page = state.clone();
+    state.set_track_range(200..400);
+    assert_eq!(state, page);
+
+    state.close_page();
+    state.set_track_range(200..400);
+    assert_eq!(state.library.shown, tracks(200..400));
 }
 
 #[test]
 fn a_tag_change_keeps_the_number_of_rows_asked_for() {
     let mut state = CatalogState::default();
     for (asked, kept) in [(400..600, 0..200), (0..usize::MAX, 0..usize::MAX)] {
-        state.apply_query(CatalogQuery {
-            group_and_sort_by: CatalogGroupSort::Track(crate::DEFAULT_TRACK_SORT),
-            filter: CatalogFilter::Tags(None),
-            requested_range: asked,
-        });
+        state.show(tracks(asked));
         state.set_selected_tags(None);
-        assert_eq!(state.requested_range, kept);
+        assert_eq!(state.library.shown, tracks(kept));
     }
 }
 
@@ -55,5 +85,8 @@ fn deleting_a_selected_tag_only_drops_that_tag() {
     let mut state = CatalogState::default();
     state.set_selected_tags(Some(vec![TagId::from("tag:b"), TagId::from("tag:a")]));
     state.retain_tags(|tag| tag.0 != "tag:a");
-    assert_eq!(state.selected_tags, Some(vec![TagId::from("tag:b")]));
+    assert_eq!(
+        state.library.selected_tags,
+        Some(vec![TagId::from("tag:b")])
+    );
 }

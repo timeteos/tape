@@ -311,8 +311,8 @@ impl AppState {
                 return false;
             }
             self.catalog.publish(view);
-            let selected_tags = current.selected_tags.clone();
-            let local_only = current.local_only;
+            let selected_tags = current.library.selected_tags.clone();
+            let local_only = current.library.local_only;
             self.tags.update(|tags| {
                 tags.selected_tags = selected_tags;
                 tags.local_only = local_only;

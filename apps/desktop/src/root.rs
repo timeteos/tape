@@ -22,7 +22,7 @@ use crate::components::scrollbar::{ScrollbarDrag, new_scrollbar_drag};
 use crate::theme::theme;
 use crate::{ImportMusic, Minimize, OpenSettings, Zoom};
 
-mod catalog;
+pub(crate) mod catalog;
 mod commands;
 mod input;
 mod progress;

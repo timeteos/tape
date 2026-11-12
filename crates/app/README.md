@@ -92,12 +92,32 @@ work that changes the data (sync, downloads, imports, file reports) calls `data_
 Search and catalog are different projections:
 
 - `SearchPalette` answers the palette on its own node; it changes no listing.
-- `SetCatalogQuery` drives the catalog view projection.
-- `SetLocalOnly` narrows the track, album and artist lists to what is on this device, together
-  with the tag selection. Album and artist pages ignore it.
+- The catalog commands change `CatalogState` (`src/state/catalog_state.rs`), which the catalog
+  view projection follows.
 
-Catalog queries use one focus/filter at a time. Album and artist views intentionally show the full
-discography for that item rather than combining tag filters with detail views.
+`CatalogState` can only hold what makes sense:
+
+```rust
+struct CatalogState { library: Listing, page: Option<Page> }
+struct Listing { shown: Shown, selected_tags: Option<Vec<TagId>>, local_only: bool }
+enum Shown { Tracks { sort, range }, Albums { sort }, Artists }
+enum Page { Album(AlbumId), Artist(ArtistId) }
+```
+
+Only the track listing comes by ranges of rows; albums and artists come whole. A page opens over
+the listing, which it leaves untouched. The UI sends only what changes:
+
+- `ShowTracks { sort, range }`, `ShowAlbums { sort }`, `ShowArtists` replace what the listing
+  shows and close any page.
+- `OpenAlbum`, `OpenArtist` open a page; `ClosePage` goes back to the listing as it was.
+- `SetTagFilter` and `SetLocalOnly` (only what is on this device) narrow the listing, close any
+  page and restart the track rows at the first. Album and artist pages ignore both and show the
+  whole album or artist.
+- `SetTrackRange` asks for other rows of the tracks listed. Sent from a screen that is gone (no
+  track listing shown), it is dropped.
+
+The catalog view and "play this track" read the tracks shown from the same function,
+`catalog::listing_tracks_query`.
 
 ## Controllers
 
@@ -141,7 +161,7 @@ operations are intentionally placeholders while the controller shape is being va
 The current public surface centers on:
 
 - `TapeApp`, `TapeAppConfig`, `StateView`, `TapeMode`
-- `SetupCommand`, `AppCommand`, `CatalogQuery`, `CatalogFilter`
+- `SetupCommand`, `AppCommand`
 - `SetupView`, `AppView`, `ViewNode`, `CommandView`
 - `LibraryInfo`, `Library`
 - view models in `src/view_models.rs`

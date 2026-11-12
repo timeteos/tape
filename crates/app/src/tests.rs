@@ -804,11 +804,10 @@ fn app_view(app: &TapeApp) -> AppCommandView {
 /// The catalog opens grouped by albums; these tests read track rows.
 fn show_tracks(view: &AppCommandView) {
     view.commands
-        .dispatch(crate::AppCommand::SetCatalogQuery(crate::CatalogQuery {
-            group_and_sort_by: crate::CatalogGroupSort::Track(crate::DEFAULT_TRACK_SORT),
-            filter: crate::CatalogFilter::Tags(None),
-            requested_range: 0..200,
-        }))
+        .dispatch(crate::AppCommand::ShowTracks {
+            sort: crate::DEFAULT_TRACK_SORT,
+            range: 0..200,
+        })
         .unwrap();
 }
 
@@ -1783,11 +1782,7 @@ fn playing_from_a_window_queues_the_whole_listing_in_its_order() {
 
     // The view model holds only a window of the listing.
     view.commands
-        .dispatch(crate::AppCommand::SetCatalogQuery(crate::CatalogQuery {
-            group_and_sort_by: crate::CatalogGroupSort::Track(crate::DEFAULT_TRACK_SORT),
-            filter: crate::CatalogFilter::Tags(None),
-            requested_range: 0..2,
-        }))
+        .dispatch(crate::AppCommand::SetTrackRange(0..2))
         .unwrap();
     let window = wait_for(view.views.catalog.updates.clone(), |catalog| {
         track_rows(catalog).len() == 2
@@ -2729,13 +2724,6 @@ fn the_album_listing_tells_an_empty_library_from_tracks_without_albums() {
 fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
     let (_dir, app, view) = app_with_two_local_tracks();
     let catalog = view.views.catalog.updates.clone();
-    let query = |group_and_sort_by, filter| {
-        crate::AppCommand::SetCatalogQuery(crate::CatalogQuery {
-            group_and_sort_by,
-            filter,
-            requested_range: 0..200,
-        })
-    };
     let albums = |shown: &crate::CatalogViewModel| match shown {
         crate::CatalogViewModel::Albums(view) => Some(view.total_count),
         _ => None,
@@ -2744,14 +2732,16 @@ fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
         crate::CatalogViewModel::Artists(view) => Some(view.total_count),
         _ => None,
     };
-    let tags = crate::CatalogFilter::Tags(None);
 
     dispatch(&view, crate::AppCommand::SetLocalOnly(true));
-    let by_album = crate::CatalogGroupSort::Album(crate::DEFAULT_ALBUM_SORT);
-    dispatch(&view, query(by_album, tags.clone()));
+    let by_album = || crate::AppCommand::ShowAlbums {
+        sort: crate::DEFAULT_ALBUM_SORT,
+    };
+    dispatch(&view, by_album());
     wait_for(catalog.clone(), |shown| albums(shown) == Some(1));
-    dispatch(&view, query(crate::CatalogGroupSort::Artist, tags.clone()));
+    dispatch(&view, crate::AppCommand::ShowArtists);
     wait_for(catalog.clone(), |shown| artists(shown) == Some(1));
+    dispatch(&view, by_album());
 
     // The pages list what is missing too.
     let library = open_library(&app);
@@ -2764,10 +2754,7 @@ fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
         .find(|track| track.title == "Blue")
         .and_then(|track| track.album_id)
         .unwrap();
-    dispatch(
-        &view,
-        query(by_album, crate::CatalogFilter::Album(disc.clone())),
-    );
+    dispatch(&view, crate::AppCommand::OpenAlbum(disc.clone()));
     let shown = wait_for(
         catalog.clone(),
         |shown| matches!(shown, crate::CatalogViewModel::Album(page) if page.id == disc),
@@ -2780,10 +2767,7 @@ fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
     assert_eq!(page_titles, ["Blue", "Green"]);
 
     let other = tape_core::ArtistId::from("artist:Other");
-    dispatch(
-        &view,
-        query(by_album, crate::CatalogFilter::Artist(other.clone())),
-    );
+    dispatch(&view, crate::AppCommand::OpenArtist(other.clone()));
     let shown = wait_for(
         catalog.clone(),
         |shown| matches!(shown, crate::CatalogViewModel::Artist(page) if page.id == other),
@@ -2800,7 +2784,7 @@ fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
     );
 
     // Back in the library the filter still holds; off, the lists grow.
-    dispatch(&view, query(by_album, tags.clone()));
+    dispatch(&view, crate::AppCommand::ClosePage);
     wait_for(catalog.clone(), |shown| albums(shown) == Some(1));
     dispatch(&view, crate::AppCommand::SetLocalOnly(false));
     wait_for(catalog, |shown| albums(shown) == Some(2));

@@ -1,9 +1,7 @@
 use gpui::prelude::*;
 use gpui::{Context, div, px, relative};
 
-use tape_app::{
-    CatalogGroupSort, CatalogViewModel, FALLBACK_TRACK_SORT, SortOrder, TrackSortAttribute,
-};
+use tape_app::{CatalogViewModel, FALLBACK_TRACK_SORT, SortOrder, TrackSortAttribute};
 
 use crate::root::TapeRoot;
 use crate::theme::theme;
@@ -142,23 +140,6 @@ enum TrackSortKey {
     Album,
     Artist,
     Duration,
-}
-
-pub(crate) fn group_label(group: CatalogGroupSort) -> &'static str {
-    match group {
-        CatalogGroupSort::Track(_) => "Tracks",
-        CatalogGroupSort::Album(_) => "Albums",
-        CatalogGroupSort::Artist => "Artists",
-    }
-}
-
-pub(crate) fn same_group(left: CatalogGroupSort, right: CatalogGroupSort) -> bool {
-    matches!(
-        (left, right),
-        (CatalogGroupSort::Track(_), CatalogGroupSort::Track(_))
-            | (CatalogGroupSort::Album(_), CatalogGroupSort::Album(_))
-            | (CatalogGroupSort::Artist, CatalogGroupSort::Artist)
-    )
 }
 
 fn track_sort_label(attribute: TrackSortAttribute) -> &'static str {

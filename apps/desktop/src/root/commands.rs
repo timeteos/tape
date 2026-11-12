@@ -15,7 +15,12 @@ impl TapeRoot {
         // A new listing starts at its top; a refresh of the same one stays put.
         if matches!(
             command,
-            AppCommand::SetCatalogQuery(_)
+            AppCommand::ShowTracks { .. }
+                | AppCommand::ShowAlbums { .. }
+                | AppCommand::ShowArtists
+                | AppCommand::OpenAlbum(_)
+                | AppCommand::OpenArtist(_)
+                | AppCommand::ClosePage
                 | AppCommand::SetTagFilter { .. }
                 | AppCommand::SetLocalOnly(_)
         ) {

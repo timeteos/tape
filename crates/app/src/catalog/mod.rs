@@ -11,13 +11,13 @@ use tape_core::{
 };
 
 use crate::files::downloads::Failures;
-use crate::state::catalog_state::{CatalogScope, CatalogState};
+use crate::state::catalog_state::{CatalogState, Listing, Page, Shown};
 use crate::store::Library;
 use crate::store::library::LocalFiles;
 use crate::{
-    AlbumRowViewModel, AlbumSortAttribute, AlbumViewModel, AlbumsViewModel, AppResult,
-    ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogGroupSort, CatalogViewModel,
-    FileHolder, ListingTotals, SortOrder, TrackRowViewModel, TrackSortAttribute, TrackSortSpec,
+    AlbumRowViewModel, AlbumSortAttribute, AlbumSortSpec, AlbumViewModel, AlbumsViewModel,
+    AppResult, ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogViewModel, FileHolder,
+    ListingTotals, SortOrder, TrackRowViewModel, TrackSortAttribute, TrackSortSpec,
     TracksViewModel, duration_ms,
 };
 
@@ -26,11 +26,11 @@ const ALBUM_ARTWORK_EDGE_PX: u32 = 256;
 
 /// The same tracks, whatever their order and the loaded page.
 pub(crate) fn same_listing(before: &CatalogState, after: &CatalogState) -> bool {
-    before.scope == after.scope
-        && before.selected_tags == after.selected_tags
-        && before.local_only == after.local_only
-        && std::mem::discriminant(&before.group_and_sort_by)
-            == std::mem::discriminant(&after.group_and_sort_by)
+    let (left, right) = (&before.library, &after.library);
+    before.page == after.page
+        && left.selected_tags == right.selected_tags
+        && left.local_only == right.local_only
+        && std::mem::discriminant(&left.shown) == std::mem::discriminant(&right.shown)
 }
 
 pub(crate) fn listing_totals_of(view: &CatalogViewModel) -> Option<ListingTotals> {
@@ -42,32 +42,34 @@ pub(crate) fn listing_totals_of(view: &CatalogViewModel) -> Option<ListingTotals
     }
 }
 
-/// The tracks of the listing `state` shows, in its order, without a page.
-/// `None` for the albums and artists listings, which have no track list.
-/// The catalog view adds the requested range; playback adds `local()`.
+/// The tracks the catalog shows for `state`, all of them, in their order.
+/// `None` for the albums and artists listings, which list no tracks. The
+/// track listing takes the rows asked for; playback adds `local()`.
 pub(crate) fn listing_tracks_query(state: &CatalogState) -> Option<TrackQuery> {
-    match &state.scope {
-        CatalogScope::Album(id) => Some(
-            TrackQuery::new()
-                .filter(TrackFilter::album(id.clone()))
-                .sort([TrackSort::TrackNumber, TrackSort::Title])
-                .sort_ascending(true),
-        ),
-        CatalogScope::Artist(id) => Some(
-            TrackQuery::new()
-                .filter(TrackFilter::artist(id.clone()))
-                .sort([TrackSort::Album, TrackSort::TrackNumber, TrackSort::Title])
-                .sort_ascending(true),
-        ),
-        CatalogScope::Library => match state.group_and_sort_by {
-            CatalogGroupSort::Track(sort) => Some(
-                TrackQuery::new()
-                    .filter(track_filter(&state.selected_tags, state.local_only))
-                    .sort_orders(track_sort_orders(sort)),
-            ),
-            CatalogGroupSort::Album(_) | CatalogGroupSort::Artist => None,
-        },
+    match (&state.page, &state.library.shown) {
+        (Some(Page::Album(id)), _) => Some(album_tracks(id)),
+        (Some(Page::Artist(id)), _) => Some(artist_tracks(id)),
+        (None, Shown::Tracks { sort, .. }) => Some(library_tracks(&state.library, *sort)),
+        (None, Shown::Albums { .. } | Shown::Artists) => None,
     }
+}
+
+fn album_tracks(id: &AlbumId) -> TrackQuery {
+    TrackQuery::new()
+        .filter(TrackFilter::album(id.clone()))
+        .sort([TrackSort::TrackNumber, TrackSort::Title])
+}
+
+fn artist_tracks(id: &ArtistId) -> TrackQuery {
+    TrackQuery::new()
+        .filter(TrackFilter::artist(id.clone()))
+        .sort([TrackSort::Album, TrackSort::TrackNumber, TrackSort::Title])
+}
+
+fn library_tracks(listing: &Listing, sort: TrackSortSpec) -> TrackQuery {
+    TrackQuery::new()
+        .filter(track_filter(&listing.selected_tags, listing.local_only))
+        .sort_orders(track_sort_orders(sort))
 }
 
 /// `filter`, narrowed to what is on this device.
@@ -79,47 +81,30 @@ pub(crate) fn with_local(filter: TrackFilter) -> TrackFilter {
     }
 }
 
-/// The catalog view for `catalog_state`, as the library is now.
+/// The catalog view for `state`, as the library is now.
 /// `failures`: the files whose download failed in this session, by blob.
 /// `known_totals`: the listing's totals, when they are known to be current.
 pub(crate) async fn catalog_view(
     library: &Library,
-    catalog_state: &CatalogState,
+    state: &CatalogState,
     failures: &Failures,
     known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
-    let query = catalog_state.query();
-    let local_only = catalog_state.local_only;
-    log::debug!(
-        "loading catalog view group={:?} filter={:?} local_only={} range={:?}",
-        query.group_and_sort_by,
-        query.filter,
-        local_only,
-        query.requested_range
-    );
-
-    let view = match &catalog_state.scope {
-        CatalogScope::Album(_) => album_view(library, failures, catalog_state).await?,
-        CatalogScope::Artist(_) => artist_view(library, failures, catalog_state).await?,
-        CatalogScope::Library => match catalog_state.group_and_sort_by {
-            CatalogGroupSort::Track(_) => {
-                track_list_view(library, failures, catalog_state, known_totals).await?
-            }
-            CatalogGroupSort::Album(sort) => {
-                album_list_view(
-                    library,
-                    &catalog_state.selected_tags,
-                    local_only,
-                    sort,
-                    known_totals,
-                )
-                .await?
-            }
-            // Albums and artists come whole: only the track listing has pages.
-            CatalogGroupSort::Artist => artist_list_view(library, local_only, known_totals).await?,
-        },
+    log::debug!("loading catalog view {state:?}");
+    let listing = &state.library;
+    let view = match (&state.page, &listing.shown) {
+        (Some(Page::Album(id)), _) => album_view(library, failures, id).await?,
+        (Some(Page::Artist(id)), _) => artist_view(library, failures, id).await?,
+        (None, Shown::Tracks { sort, range }) => {
+            track_list_view(library, failures, listing, *sort, range, known_totals).await?
+        }
+        (None, Shown::Albums { sort }) => {
+            album_list_view(library, listing, *sort, known_totals).await?
+        }
+        (None, Shown::Artists) => {
+            artist_list_view(library, listing.local_only, known_totals).await?
+        }
     };
-
     log::debug!("catalog view loaded {}", catalog_view_summary(&view));
     Ok(view)
 }
@@ -127,29 +112,20 @@ pub(crate) async fn catalog_view(
 async fn track_list_view(
     library: &Library,
     failures: &Failures,
-    catalog_state: &CatalogState,
+    listing: &Listing,
+    sort: TrackSortSpec,
+    range: &Range<usize>,
     known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
-    let CatalogGroupSort::Track(sort) = catalog_state.group_and_sort_by else {
-        unreachable!("a track listing");
-    };
-    let requested_range = catalog_state.requested_range.clone();
-    let base = listing_tracks_query(catalog_state).expect("a track listing");
-    let track_filter = base.filter.clone();
-    let total_count = library.catalog.count_tracks(track_filter.clone()).await?;
+    let query = library_tracks(listing, sort);
+    let total_count = library.catalog.count_tracks(query.filter.clone()).await?;
     let totals = match known_totals {
         Some(totals) => totals,
-        None => listing_totals(library, &track_filter, TotalsOf::Tracks).await?,
+        None => listing_totals(library, &query.filter, TotalsOf::Tracks).await?,
     };
     let rows = library
         .catalog
-        .track_view_rows(
-            TrackQuery::new()
-                .filter(track_filter)
-                .sort_orders(base.sort)
-                .limit(range_limit(&requested_range))
-                .offset(range_offset(&requested_range)),
-        )
+        .track_view_rows(query.limit(range_limit(range)).offset(range_offset(range)))
         .await?;
     let local = local_files(library, &rows).await?;
     let reported = reported_on(library, &rows).await;
@@ -162,19 +138,18 @@ async fn track_list_view(
         total_count,
         totals,
         sort,
-        visible_range: requested_range.start..requested_range.start + rows.len(),
+        visible_range: range.start..range.start + rows.len(),
         rows,
     }))
 }
 
 async fn album_list_view(
     library: &Library,
-    selected_tags: &Option<Vec<TagId>>,
-    local_only: bool,
-    sort: [AlbumSortAttribute; 2],
+    listing: &Listing,
+    sort: AlbumSortSpec,
     known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
-    let album_filter = track_filter(selected_tags, local_only);
+    let album_filter = track_filter(&listing.selected_tags, listing.local_only);
     let total_count = library.catalog.count_album_groups(&album_filter).await?;
     let library_is_empty =
         total_count == 0 && library.catalog.count_tracks(TrackFilter::All).await? == 0;
@@ -274,24 +249,13 @@ async fn artist_list_view(
 async fn album_view(
     library: &Library,
     failures: &Failures,
-    catalog_state: &CatalogState,
+    album_id: &AlbumId,
 ) -> AppResult<CatalogViewModel> {
-    let CatalogScope::Album(album_id) = catalog_state.scope.clone() else {
-        unreachable!("an album page");
-    };
-    let requested_range = catalog_state.requested_range.clone();
-    let base = listing_tracks_query(catalog_state).expect("an album page");
     let track_rows = library
         .catalog
-        .track_view_rows(
-            TrackQuery::new()
-                .filter(base.filter)
-                .sort_orders(base.sort)
-                .limit(range_limit(&requested_range))
-                .offset(range_offset(&requested_range)),
-        )
+        .track_view_rows(album_tracks(album_id))
         .await?;
-    let album = library.catalog.album(&album_id).await?;
+    let album = library.catalog.album(album_id).await?;
     let name = album
         .as_ref()
         .map(|album| album.title.clone())
@@ -320,12 +284,12 @@ async fn album_view(
         .collect();
     let files = library
         .catalog
-        .album_files(std::slice::from_ref(&album_id))
+        .album_files(std::slice::from_ref(album_id))
         .await?;
 
     Ok(CatalogViewModel::Album(AlbumViewModel {
-        files: files.get(&album_id).copied().unwrap_or_default(),
-        id: album_id,
+        files: files.get(album_id).copied().unwrap_or_default(),
+        id: album_id.clone(),
         name,
         artist_name,
         artwork_path,
@@ -336,28 +300,17 @@ async fn album_view(
 async fn artist_view(
     library: &Library,
     failures: &Failures,
-    catalog_state: &CatalogState,
+    artist_id: &ArtistId,
 ) -> AppResult<CatalogViewModel> {
-    let CatalogScope::Artist(artist_id) = catalog_state.scope.clone() else {
-        unreachable!("an artist page");
-    };
-    let requested_range = catalog_state.requested_range.clone();
-    let base = listing_tracks_query(catalog_state).expect("an artist page");
     let name = library
         .catalog
-        .artist(&artist_id)
+        .artist(artist_id)
         .await?
         .map(|artist| artist.name)
         .unwrap_or_else(|| "Unknown artist".to_owned());
     let tracks = library
         .catalog
-        .track_view_rows(
-            TrackQuery::new()
-                .filter(base.filter)
-                .sort_orders(base.sort)
-                .limit(range_limit(&requested_range))
-                .offset(range_offset(&requested_range)),
-        )
+        .track_view_rows(artist_tracks(artist_id))
         .await?;
     let local = local_files(library, &tracks).await?;
     let reported = reported_on(library, &tracks).await;
@@ -365,7 +318,7 @@ async fn artist_view(
     let album_files = library.catalog.album_files(&album_ids).await?;
     let files = library
         .catalog
-        .artist_files(std::slice::from_ref(&artist_id))
+        .artist_files(std::slice::from_ref(artist_id))
         .await?;
     let mut albums = Vec::<AlbumViewModel>::new();
 
@@ -401,8 +354,8 @@ async fn artist_view(
     }
 
     Ok(CatalogViewModel::Artist(ArtistViewModel {
-        files: files.get(&artist_id).copied().unwrap_or_default(),
-        id: artist_id,
+        files: files.get(artist_id).copied().unwrap_or_default(),
+        id: artist_id.clone(),
         name,
         albums,
     }))
@@ -451,7 +404,7 @@ fn is_up(order: SortOrder) -> bool {
     order == SortOrder::Up
 }
 
-fn album_sorts(sort: [AlbumSortAttribute; 2]) -> Vec<AlbumSort> {
+fn album_sorts(sort: AlbumSortSpec) -> Vec<AlbumSort> {
     sort.into_iter()
         .map(|sort| match sort {
             AlbumSortAttribute::Title(_) => AlbumSort::Title,
@@ -513,7 +466,7 @@ async fn reported_on(
     library: &Library,
     rows: &[CatalogTrackRow],
 ) -> HashMap<BlobId, Vec<FileHolder>> {
-    let blobs: Vec<BlobId> = rows.iter().filter_map(|row| row.blob_id.clone()).collect();
+    let blobs: Vec<BlobId> = rows.iter().filter_map(|row| row.blob_id).collect();
     let holders = match library.catalog.file_holders_among(&blobs).await {
         Ok(holders) => holders,
         Err(error) => {

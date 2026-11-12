@@ -2,17 +2,15 @@ use std::collections::HashSet;
 
 use gpui::prelude::*;
 use gpui::{Context, div, px};
-use tape_app::{
-    AppCommand, CatalogGroupSort, CatalogViewModel, DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT,
-};
+use tape_app::{AppCommand, CatalogViewModel, DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT};
 use tape_core::TagId;
 
-use crate::components::content::{group_label, same_group};
 use crate::components::file_status::fraction;
 use crate::components::progress_ring::progress_ring;
 use crate::helpers::{format_bytes, format_total_duration};
 use crate::icons::Icon;
 use crate::root::TapeRoot;
+use crate::root::catalog::ALL;
 use crate::theme::theme;
 
 impl TapeRoot {
@@ -31,12 +29,38 @@ impl TapeRoot {
 
         let library_collapsed = self.is_library_section_collapsed;
         let tags_collapsed = self.is_tags_section_collapsed;
-        let current_group = self.library_group_by();
-
-        let library_rows = [
-            (CatalogGroupSort::Track(DEFAULT_TRACK_SORT), Icon::AudioOn),
-            (CatalogGroupSort::Album(DEFAULT_ALBUM_SORT), Icon::BookCopy),
-            (CatalogGroupSort::Artist, Icon::Person),
+        // A page counts as the listing of its kind.
+        let view = &self.catalog_view;
+        let library_rows: [(&str, Icon, bool, fn() -> AppCommand); 3] = [
+            (
+                "Tracks",
+                Icon::AudioOn,
+                matches!(view, CatalogViewModel::Tracks(_)),
+                || AppCommand::ShowTracks {
+                    sort: DEFAULT_TRACK_SORT,
+                    range: ALL,
+                },
+            ),
+            (
+                "Albums",
+                Icon::BookCopy,
+                matches!(
+                    view,
+                    CatalogViewModel::Albums(_) | CatalogViewModel::Album(_)
+                ),
+                || AppCommand::ShowAlbums {
+                    sort: DEFAULT_ALBUM_SORT,
+                },
+            ),
+            (
+                "Artists",
+                Icon::Person,
+                matches!(
+                    view,
+                    CatalogViewModel::Artists(_) | CatalogViewModel::Artist(_)
+                ),
+                || AppCommand::ShowArtists,
+            ),
         ];
 
         let search_header = Self::sidebar_section_header(
@@ -104,38 +128,28 @@ impl TapeRoot {
                 }),
             ))
             .when(!library_collapsed, |this| {
-                this.child(
-                    div().flex().flex_col().px_1().children(
-                        library_rows
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, (group_by, icon))| {
-                                let is_selected = same_group(current_group, group_by);
-                                Self::sidebar_row(
-                                    ("library-row", index),
-                                    is_selected,
-                                    Self::icon_image_colored(
-                                        icon,
-                                        14.,
-                                        if is_selected { t.icon } else { t.icon_muted },
-                                    ),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(group_label(group_by)),
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.set_catalog_query(group_by);
-                                        cx.notify();
-                                    },
-                                ))
-                            }),
+                this.child(div().flex().flex_col().px_1().children(
+                    library_rows.into_iter().enumerate().map(
+                        |(index, (label, icon, is_selected, show))| {
+                            Self::sidebar_row(
+                                ("library-row", index),
+                                is_selected,
+                                Self::icon_image_colored(
+                                    icon,
+                                    14.,
+                                    if is_selected { t.icon } else { t.icon_muted },
+                                ),
+                            )
+                            .child(div().flex_1().min_w_0().truncate().child(label))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.dispatch(show());
+                                    cx.notify();
+                                },
+                            ))
+                        },
                     ),
-                )
+                ))
             })
             .child(Self::sidebar_divider())
             .child(

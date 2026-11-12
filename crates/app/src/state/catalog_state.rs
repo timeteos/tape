@@ -1,118 +1,120 @@
-use std::collections::HashSet;
 use std::ops::Range;
 
 use tape_core::{AlbumId, ArtistId, TagId};
 
-use crate::{CatalogFilter, CatalogGroupSort, CatalogQuery, DEFAULT_ALBUM_SORT};
+use crate::{AlbumSortSpec, DEFAULT_ALBUM_SORT, TrackSortSpec};
 
-/// The page requested when a new result set is shown.
-pub(crate) const FIRST_PAGE: Range<usize> = 0..200;
+/// Source of truth for what the catalog should show. Each method is one
+/// command (`AppCommand`); none can make a meaningless state.
+///
+/// View models (`CatalogViewModel`, `TagsViewModel::selected_tags`) are
+/// derived from this state; controllers never reconstruct it from them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct CatalogState {
+    /// What the library shows, and what a closed page returns to.
+    pub(crate) library: Listing,
+    /// An album or artist page opened over it.
+    pub(crate) page: Option<Page>,
+}
 
-/// What part of the library the catalog is showing.
+/// A listing of the library.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CatalogScope {
-    /// The whole library, narrowed by the tag selection.
-    Library,
+pub(crate) struct Listing {
+    pub(crate) shown: Shown,
+    /// `None`: no tag filter. `Some(empty)`: tracks without tags.
+    /// Kept sorted and de-duplicated.
+    pub(crate) selected_tags: Option<Vec<TagId>>,
+    /// Only what is on this device. Pages ignore it.
+    pub(crate) local_only: bool,
+}
+
+impl Default for Listing {
+    fn default() -> Self {
+        Self {
+            shown: Shown::Albums {
+                sort: DEFAULT_ALBUM_SORT,
+            },
+            selected_tags: None,
+            local_only: false,
+        }
+    }
+}
+
+/// What a listing lists. Only tracks come by pages; albums and artists come
+/// whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Shown {
+    Tracks {
+        sort: TrackSortSpec,
+        range: Range<usize>,
+    },
+    Albums {
+        sort: AlbumSortSpec,
+    },
+    Artists,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Page {
     Album(AlbumId),
     Artist(ArtistId),
 }
 
-/// Source of truth for what the catalog should show.
-///
-/// View models (`CatalogViewModel`, `TagsViewModel::selected_tags`) are
-/// derived from this state; controllers never reconstruct it from them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CatalogState {
-    pub(crate) group_and_sort_by: CatalogGroupSort,
-    pub(crate) scope: CatalogScope,
-    /// `None`: no tag filter. `Some(empty)`: tracks without tags.
-    /// Kept sorted and de-duplicated. Preserved while browsing an album or
-    /// artist, so going back to the library restores it.
-    pub(crate) selected_tags: Option<Vec<TagId>>,
-    /// Only what is on this device, in library listings. Pages of an album
-    /// or an artist ignore it.
-    pub(crate) local_only: bool,
-    pub(crate) requested_range: Range<usize>,
-}
-
-impl Default for CatalogState {
-    fn default() -> Self {
-        Self {
-            group_and_sort_by: CatalogGroupSort::Album(DEFAULT_ALBUM_SORT),
-            scope: CatalogScope::Library,
-            selected_tags: None,
-            local_only: false,
-            requested_range: FIRST_PAGE,
-        }
-    }
-}
-
 impl CatalogState {
-    /// Apply a query sent by a frontend.
-    pub(crate) fn apply_query(&mut self, query: CatalogQuery) {
-        self.group_and_sort_by = query.group_and_sort_by;
-        self.requested_range = query.requested_range;
-        match query.filter {
-            CatalogFilter::Tags(tags) => {
-                self.scope = CatalogScope::Library;
-                self.selected_tags = normalize(tags.map(|tags| tags.into_iter().collect()));
-            }
-            CatalogFilter::Album(id) => self.scope = CatalogScope::Album(id),
-            CatalogFilter::Artist(id) => self.scope = CatalogScope::Artist(id),
+    /// `ShowTracks`, `ShowAlbums`, `ShowArtists`.
+    pub(crate) fn show(&mut self, shown: Shown) {
+        self.library.shown = shown;
+        self.page = None;
+    }
+
+    /// `OpenAlbum`, `OpenArtist`.
+    pub(crate) fn open(&mut self, page: Page) {
+        self.page = Some(page);
+    }
+
+    /// `ClosePage`: back to the listing under it.
+    pub(crate) fn close_page(&mut self) {
+        self.page = None;
+    }
+
+    /// `SetTrackRange`: dropped unless tracks are shown, as it comes from a
+    /// screen that is gone.
+    pub(crate) fn set_track_range(&mut self, range: Range<usize>) {
+        if let (None, Shown::Tracks { range: shown, .. }) = (&self.page, &mut self.library.shown) {
+            *shown = range;
         }
     }
 
-    /// Change the tag selection; shows the (filtered) library from its start.
+    /// `SetTagFilter`.
     pub(crate) fn set_selected_tags(&mut self, tags: Option<Vec<TagId>>) {
-        self.selected_tags = normalize(tags);
-        self.show_library_from_start();
+        self.library.selected_tags = tags.map(|mut tags| {
+            tags.sort();
+            tags.dedup();
+            tags
+        });
+        self.show_listing_from_start();
     }
 
-    /// As many rows as were asked for last, from the first.
-    fn show_library_from_start(&mut self) {
-        self.scope = CatalogScope::Library;
-        self.requested_range = 0..self.requested_range.len();
-    }
-
-    /// Show only what is on this device; shows the (filtered) library from
-    /// its start.
+    /// `SetLocalOnly`.
     pub(crate) fn set_local_only(&mut self, local_only: bool) {
-        self.local_only = local_only;
-        self.show_library_from_start();
+        self.library.local_only = local_only;
+        self.show_listing_from_start();
+    }
+
+    /// The listing, as many rows as were asked for last, from the first.
+    fn show_listing_from_start(&mut self) {
+        self.page = None;
+        if let Shown::Tracks { range, .. } = &mut self.library.shown {
+            *range = 0..range.len();
+        }
     }
 
     /// Drop selected tags that no longer exist.
     pub(crate) fn retain_tags(&mut self, exists: impl Fn(&TagId) -> bool) {
-        if let Some(tags) = self.selected_tags.as_mut() {
+        if let Some(tags) = self.library.selected_tags.as_mut() {
             tags.retain(|tag| exists(tag));
         }
     }
-
-    /// The catalog query this state corresponds to.
-    pub(crate) fn query(&self) -> CatalogQuery {
-        let filter = match &self.scope {
-            CatalogScope::Library => CatalogFilter::Tags(
-                self.selected_tags
-                    .as_ref()
-                    .map(|tags| tags.iter().cloned().collect::<HashSet<_>>()),
-            ),
-            CatalogScope::Album(id) => CatalogFilter::Album(id.clone()),
-            CatalogScope::Artist(id) => CatalogFilter::Artist(id.clone()),
-        };
-        CatalogQuery {
-            group_and_sort_by: self.group_and_sort_by,
-            filter,
-            requested_range: self.requested_range.clone(),
-        }
-    }
-}
-
-fn normalize(tags: Option<Vec<TagId>>) -> Option<Vec<TagId>> {
-    tags.map(|mut tags| {
-        tags.sort();
-        tags.dedup();
-        tags
-    })
 }
 
 #[cfg(test)]
