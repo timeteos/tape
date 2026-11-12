@@ -25,7 +25,7 @@ impl TapeRoot {
             .hover(|style| style.text_color(theme().text_primary))
             .child("← Artists")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.set_catalog_query(CatalogGroupSort::Artist, 0..200);
+                this.set_catalog_query(CatalogGroupSort::Artist);
                 cx.notify();
             }));
 

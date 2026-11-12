@@ -12,6 +12,17 @@ impl TapeRoot {
             return;
         };
 
+        // A new listing starts at its top; a refresh of the same one stays put.
+        if matches!(
+            command,
+            AppCommand::SetCatalogQuery(_)
+                | AppCommand::SetTagFilter { .. }
+                | AppCommand::SetLocalOnly(_)
+        ) {
+            self.track_scroll_handle
+                .scroll_to_item(0, ScrollStrategy::Top);
+        }
+
         // Dispatch only enqueues: the command runs on the app's controller task,
         // results arrive through the view-model subscriptions and failures are
         // reported in `status_view.last_error`.

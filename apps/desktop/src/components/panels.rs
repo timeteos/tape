@@ -129,7 +129,7 @@ impl TapeRoot {
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
-                                        this.set_catalog_query(group_by, 0..200);
+                                        this.set_catalog_query(group_by);
                                         cx.notify();
                                     },
                                 ))

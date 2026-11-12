@@ -37,6 +37,20 @@ fn browsing_an_album_keeps_sort_page_and_tag_selection() {
 }
 
 #[test]
+fn a_tag_change_keeps_the_number_of_rows_asked_for() {
+    let mut state = CatalogState::default();
+    for (asked, kept) in [(400..600, 0..200), (0..usize::MAX, 0..usize::MAX)] {
+        state.apply_query(CatalogQuery {
+            group_and_sort_by: CatalogGroupSort::Track(crate::DEFAULT_TRACK_SORT),
+            filter: CatalogFilter::Tags(None),
+            requested_range: asked,
+        });
+        state.set_selected_tags(None);
+        assert_eq!(state.requested_range, kept);
+    }
+}
+
+#[test]
 fn deleting_a_selected_tag_only_drops_that_tag() {
     let mut state = CatalogState::default();
     state.set_selected_tags(Some(vec![TagId::from("tag:b"), TagId::from("tag:a")]));

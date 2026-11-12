@@ -1,7 +1,7 @@
 //! Subscriptions of the root view to the core session, and the reset of its state when the session changes.
 
-use gpui::{Context, ScrollStrategy};
-use tape_app::{AppView, CatalogViewModel, Session, SetupView, StateView, TapeMode};
+use gpui::Context;
+use tape_app::{AppView, Session, SetupView, StateView, TapeMode};
 use tokio::sync::watch;
 
 use super::{TapeRoot, command_facades, initial_views};
@@ -98,16 +98,8 @@ impl TapeRoot {
 
                 let next_view = catalog_updates.borrow().clone();
                 let _ = this.update(cx, |this, cx| {
-                    let should_keep_scroll = matches!(
-                        &next_view,
-                        CatalogViewModel::Tracks(data) if data.visible_range.start > 0
-                    );
                     this.catalog_view = next_view;
                     this.local_error = None;
-                    if !should_keep_scroll {
-                        this.track_scroll_handle
-                            .scroll_to_item(0, ScrollStrategy::Top);
-                    }
 
                     cx.notify();
                 });

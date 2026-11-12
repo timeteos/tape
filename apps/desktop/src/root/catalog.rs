@@ -9,6 +9,9 @@ use tape_app::{
 
 use super::TapeRoot;
 
+/// The lists hold every row: they draw only the visible ones.
+const ALL: Range<usize> = 0..usize::MAX;
+
 impl TapeRoot {
     pub(crate) fn update_sort(&mut self, attribute: TrackSortAttribute) {
         let sort = match &self.catalog_view {
@@ -17,7 +20,7 @@ impl TapeRoot {
             }
             _ => prepend_track_sort(attribute, FALLBACK_TRACK_SORT),
         };
-        self.set_catalog_query(CatalogGroupSort::Track(sort), 0..200);
+        self.set_catalog_query(CatalogGroupSort::Track(sort));
     }
 
     pub(crate) fn library_group_by(&self) -> CatalogGroupSort {
@@ -29,15 +32,11 @@ impl TapeRoot {
         }
     }
 
-    pub(crate) fn set_catalog_query(
-        &mut self,
-        group_and_sort_by: CatalogGroupSort,
-        requested_range: Range<usize>,
-    ) {
+    pub(crate) fn set_catalog_query(&mut self, group_and_sort_by: CatalogGroupSort) {
         self.dispatch(AppCommand::SetCatalogQuery(CatalogQuery {
             group_and_sort_by,
             filter: self.tag_filter(),
-            requested_range,
+            requested_range: ALL,
         }));
     }
 
@@ -45,7 +44,7 @@ impl TapeRoot {
         self.dispatch(AppCommand::SetCatalogQuery(CatalogQuery {
             group_and_sort_by: self.library_group_by(),
             filter: CatalogFilter::Album(album_id),
-            requested_range: 0..200,
+            requested_range: ALL,
         }));
     }
 
@@ -53,7 +52,7 @@ impl TapeRoot {
         self.dispatch(AppCommand::SetCatalogQuery(CatalogQuery {
             group_and_sort_by: CatalogGroupSort::Artist,
             filter: CatalogFilter::Artist(artist_id),
-            requested_range: 0..200,
+            requested_range: ALL,
         }));
     }
 

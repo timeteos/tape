@@ -59,10 +59,7 @@ impl TapeRoot {
                             .cursor_pointer()
                             .child(format!("{}{}", album_sort_label(next), suffix))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set_catalog_query(
-                                    CatalogGroupSort::Album([next, current]),
-                                    0..200,
-                                );
+                                this.set_catalog_query(CatalogGroupSort::Album([next, current]));
                                 cx.notify();
                             }))
                     }),

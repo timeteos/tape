@@ -87,14 +87,12 @@ pub(crate) async fn catalog_view(
                     &catalog_state.selected_tags,
                     local_only,
                     sort,
-                    query.requested_range,
                     known_totals,
                 )
                 .await?
             }
-            CatalogGroupSort::Artist => {
-                artist_list_view(library, local_only, query.requested_range, known_totals).await?
-            }
+            // Albums and artists come whole: only the track listing has pages.
+            CatalogGroupSort::Artist => artist_list_view(library, local_only, known_totals).await?,
         },
     };
 
@@ -132,14 +130,14 @@ async fn track_list_view(
     let rows = rows
         .into_iter()
         .map(|track| track_row_view(library, &local, failures, &reported, track))
-        .collect();
+        .collect::<Vec<_>>();
 
     Ok(CatalogViewModel::Tracks(TracksViewModel {
         total_count,
         totals,
         sort,
+        visible_range: requested_range.start..requested_range.start + rows.len(),
         rows,
-        visible_range: requested_range,
     }))
 }
 
@@ -148,7 +146,6 @@ async fn album_list_view(
     selected_tags: &Option<Vec<TagId>>,
     local_only: bool,
     sort: [AlbumSortAttribute; 2],
-    requested_range: Range<usize>,
     known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
     let album_filter = track_filter(selected_tags, local_only);
@@ -164,9 +161,7 @@ async fn album_list_view(
         .album_groups(
             AlbumGroupQuery::new()
                 .tracks_matching(album_filter)
-                .sort(album_sorts(sort))
-                .limit(range_limit(&requested_range))
-                .offset(range_offset(&requested_range)),
+                .sort(album_sorts(sort)),
         )
         .await?;
     // The originals of the page's covers, for those without thumbnails.
@@ -198,15 +193,14 @@ async fn album_list_view(
         library_is_empty,
         totals,
         sort,
+        visible_range: 0..rows.len(),
         rows,
-        visible_range: requested_range,
     }))
 }
 
 async fn artist_list_view(
     library: &Library,
     local_only: bool,
-    requested_range: Range<usize>,
     known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
     let total_count = library.catalog.count_artists(local_only).await?;
@@ -228,8 +222,8 @@ async fn artist_list_view(
         .artists(ArtistQuery {
             sort: vec![ArtistSort::Name],
             local_only,
-            limit: Some(range_limit(&requested_range)),
-            offset: Some(range_offset(&requested_range)),
+            limit: None,
+            offset: None,
         })
         .await?;
     let ids: Vec<ArtistId> = artists.iter().map(|artist| artist.id.clone()).collect();
@@ -246,8 +240,8 @@ async fn artist_list_view(
     Ok(CatalogViewModel::Artists(ArtistsViewModel {
         total_count,
         totals,
+        visible_range: 0..rows.len(),
         rows,
-        visible_range: requested_range,
     }))
 }
 

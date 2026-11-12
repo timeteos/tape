@@ -65,16 +65,20 @@ impl CatalogState {
     /// Change the tag selection; shows the (filtered) library from its start.
     pub(crate) fn set_selected_tags(&mut self, tags: Option<Vec<TagId>>) {
         self.selected_tags = normalize(tags);
+        self.show_library_from_start();
+    }
+
+    /// As many rows as were asked for last, from the first.
+    fn show_library_from_start(&mut self) {
         self.scope = CatalogScope::Library;
-        self.requested_range = FIRST_PAGE;
+        self.requested_range = 0..self.requested_range.len();
     }
 
     /// Show only what is on this device; shows the (filtered) library from
     /// its start.
     pub(crate) fn set_local_only(&mut self, local_only: bool) {
         self.local_only = local_only;
-        self.scope = CatalogScope::Library;
-        self.requested_range = FIRST_PAGE;
+        self.show_library_from_start();
     }
 
     /// Drop selected tags that no longer exist.

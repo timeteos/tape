@@ -22,7 +22,7 @@ impl TapeRoot {
             .hover(|style| style.text_color(theme().text_primary))
             .child("← Albums")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.set_catalog_query(CatalogGroupSort::Album(DEFAULT_ALBUM_SORT), 0..200);
+                this.set_catalog_query(CatalogGroupSort::Album(DEFAULT_ALBUM_SORT));
                 cx.notify();
             }));
 
