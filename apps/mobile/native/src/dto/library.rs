@@ -268,7 +268,7 @@ impl From<tape_app::DownloadsViewModel> for DownloadsDto {
             done_bytes: value.done_bytes,
             running: (value.running.into_iter())
                 .map(|file| RunningFileDto {
-                    blob: file.blob.0,
+                    blob: file.blob.to_text(),
                     title: file.title,
                     received: file.received,
                     size: file.size,
@@ -276,7 +276,7 @@ impl From<tape_app::DownloadsViewModel> for DownloadsDto {
                 .collect(),
             failures: (value.failures.into_iter())
                 .map(|file| FailedFileDto {
-                    blob: file.blob.0,
+                    blob: file.blob.to_text(),
                     title: file.title,
                     reason: file.reason,
                 })
@@ -503,7 +503,7 @@ impl From<TrackRowViewModel> for TrackRowDto {
             album: value.album.unwrap_or_default(),
             artist: value.artist,
             duration_label: duration_label(value.duration_ms),
-            blob: value.blob.map(|blob| blob.0),
+            blob: value.blob.map(|blob| blob.to_text()),
             failure: match &value.file {
                 FileStatus::Failed(reason) => Some(reason.clone()),
                 _ => None,

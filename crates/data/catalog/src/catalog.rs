@@ -18,7 +18,9 @@ use crate::types::{
     CatalogConfig, CatalogTrackRow, Device, FoundAlbum, FoundArtist, FoundTrack, LibraryInfo,
     SearchResults, Tag, TagUsage, Track, TrackFile,
 };
-use crate::util::{append_limit_offset, create_parent_dir, i64_to_u32, now_ms, option_id};
+use crate::util::{
+    append_limit_offset, create_parent_dir, i64_to_u32, invalid_id, now_ms, option_blob, option_id,
+};
 use crate::{CatalogError, log, projection, query_sql, schema, search};
 
 /// A search section keeps what scores at least this share of its best.
@@ -55,20 +57,12 @@ pub(crate) struct CatalogInner {
     events: broadcast::Sender<CatalogOperationEvent>,
 }
 
-fn invalid_id(error: ops::ParseIdError) -> CatalogError {
-    CatalogError::InvalidInput(error.to_string())
-}
-
 fn track_op_id(id: &TrackId) -> Result<ops::TrackId, CatalogError> {
     ops::TrackId::try_from(id).map_err(invalid_id)
 }
 
 fn tag_op_id(id: &TagId) -> Result<ops::TagId, CatalogError> {
     ops::TagId::try_from(id).map_err(invalid_id)
-}
-
-fn blob_op_id(id: &BlobId) -> Result<ops::BlobId, CatalogError> {
-    ops::BlobId::try_from(id).map_err(invalid_id)
 }
 
 impl Catalog {
@@ -350,9 +344,6 @@ impl Catalog {
         let mut written = Vec::new();
         let mut ids = Vec::with_capacity(tracks.len());
         for (track, cover) in tracks {
-            let cover = cover
-                .map(|(blob, size)| blob_op_id(&blob).map(|blob| (blob, size)))
-                .transpose()?;
             let start = written.len();
             self.write_one(
                 &tx,
@@ -396,10 +387,7 @@ impl Catalog {
         for (track, blob, size) in covers {
             kinds.push(OperationKind::SetTrackField {
                 track: track_op_id(&track)?,
-                value: TrackValue::Cover {
-                    blob: blob_op_id(&blob)?,
-                    size,
-                },
+                value: TrackValue::Cover { blob, size },
             });
         }
         self.write(kinds).await.map(drop)
@@ -440,17 +428,15 @@ impl Catalog {
             return Ok(());
         }
         let mut kinds = Vec::with_capacity(blobs.len());
-        for blob in &blobs {
-            kinds.push(OperationKind::AcquiredFile {
-                blob: blob_op_id(blob)?,
-            });
+        for blob in blobs {
+            kinds.push(OperationKind::AcquiredFile { blob });
         }
         self.write(kinds).await.map(drop)
     }
 
     /// This device no longer has the audio file `blob`.
     pub async fn released_file(&self, blob: &BlobId) -> Result<(), CatalogError> {
-        self.released_files(vec![blob.clone()]).await
+        self.released_files(vec![*blob]).await
     }
 
     /// This device no longer has the audio files `blobs`, in one write.
@@ -459,10 +445,8 @@ impl Catalog {
             return Ok(());
         }
         let mut kinds = Vec::with_capacity(blobs.len());
-        for blob in &blobs {
-            kinds.push(OperationKind::ReleasedFile {
-                blob: blob_op_id(blob)?,
-            });
+        for blob in blobs {
+            kinds.push(OperationKind::ReleasedFile { blob });
         }
         self.write(kinds).await.map(drop)
     }
@@ -479,7 +463,8 @@ impl Catalog {
             .await?;
         let mut blobs = Vec::new();
         while let Some(row) = rows.next().await? {
-            blobs.push(BlobId(row.get(0)?));
+            let blob: String = row.get(0)?;
+            blobs.push(BlobId::parse_text(&blob).map_err(invalid_id)?);
         }
         Ok(blobs)
     }
@@ -493,14 +478,15 @@ impl Catalog {
                 "SELECT DISTINCT blob_id FROM tracks \
                  WHERE availability = 'remote' AND blob_id IN ({placeholders}) ORDER BY blob_id"
             );
-            let ids: Vec<String> = chunk.iter().map(|blob| blob.0.clone()).collect();
+            let ids: Vec<String> = chunk.iter().map(|blob| blob.to_text()).collect();
             let mut rows = self
                 .inner
                 .readers
                 .query(&sql, params_from_iter(ids))
                 .await?;
             while let Some(row) = rows.next().await? {
-                unreported.push(BlobId(row.get(0)?));
+                let blob: String = row.get(0)?;
+                unreported.push(BlobId::parse_text(&blob).map_err(invalid_id)?);
             }
         }
         Ok(unreported)
@@ -527,14 +513,15 @@ impl Catalog {
                  WHERE remote_storage.blob_id IN ({placeholders}) AND devices.removed = 0 \
                  ORDER BY devices.name COLLATE NOCASE, devices.id"
             );
-            let ids: Vec<String> = chunk.iter().map(|blob| blob.0.clone()).collect();
+            let ids: Vec<String> = chunk.iter().map(|blob| blob.to_text()).collect();
             let mut rows = self
                 .inner
                 .readers
                 .query(&sql, params_from_iter(ids))
                 .await?;
             while let Some(row) = rows.next().await? {
-                let blob = BlobId(row.get(3)?);
+                let blob: String = row.get(3)?;
+                let blob = BlobId::parse_text(&blob).map_err(invalid_id)?;
                 holders
                     .entry(blob)
                     .or_default()
@@ -653,7 +640,7 @@ impl Catalog {
             let values = vec!["(?)"; chunk.len()].join(", ");
             // A Vec, not a mapped iterator: a closure held across the await
             // would keep callers' futures from being provably `Send`.
-            let ids: Vec<String> = chunk.iter().map(|blob| blob.0.clone()).collect();
+            let ids: Vec<String> = chunk.iter().map(|blob| blob.to_text()).collect();
             tx.execute(
                 &format!("INSERT OR IGNORE INTO downloading (blob_id) VALUES {values}"),
                 params_from_iter(ids),
@@ -676,10 +663,7 @@ impl Catalog {
             "DELETE FROM downloading WHERE blob_id = ?1"
         };
         let _author = self.inner.author.lock().await;
-        self.inner
-            .connection
-            .execute(sql, [blob.0.as_str()])
-            .await?;
+        self.inner.connection.execute(sql, [blob.to_text()]).await?;
         Ok(())
     }
 
@@ -693,9 +677,10 @@ impl Catalog {
             .await?;
         let mut tracks = Vec::new();
         while let Some(row) = rows.next().await? {
+            let blob: String = row.get(1)?;
             tracks.push(Track {
                 id: TrackId(row.get(0)?),
-                blob_id: BlobId(row.get(1)?),
+                blob_id: BlobId::parse_text(&blob).map_err(invalid_id)?,
                 size_bytes: row.get::<i64>(2)? as u64,
                 duration_seconds: row.get::<Option<i64>>(3)?.map(|value| value as u32),
                 title: row.get(4)?,
@@ -707,7 +692,7 @@ impl Catalog {
                 track_number: row.get::<Option<i64>>(10)?.map(|value| value as u32),
                 disc_number: row.get::<Option<i64>>(11)?.map(|value| value as u32),
                 year: row.get::<Option<i64>>(12)?.map(|value| value as u32),
-                cover_art: option_id(row.get::<Option<String>>(13)?),
+                cover_art: option_blob(row.get(13)?)?,
                 cover_art_size_bytes: row.get::<Option<i64>>(14)?.map(|value| value as u64),
                 listen_count: row.get::<i64>(15)? as u64,
                 listening_seconds: row.get::<i64>(16)? as u64,
@@ -747,7 +732,7 @@ impl Catalog {
             .readers
             .query(
                 "SELECT id FROM tracks WHERE blob_id = ?1 ORDER BY id",
-                [blob.0.as_str()],
+                [blob.to_text()],
             )
             .await?;
         let mut ids = Vec::new();
@@ -772,14 +757,14 @@ impl Catalog {
         while let Some(row) = rows.next().await? {
             tracks.push(CatalogTrackRow {
                 track_id: TrackId(row.get(0)?),
-                blob_id: option_id(row.get::<Option<String>>(1)?),
+                blob_id: option_blob(row.get(1)?)?,
                 blob_size_bytes: row.get::<Option<i64>>(2)?.map(|value| value as u64),
                 title: row.get(3)?,
                 artist_id: option_id(row.get::<Option<String>>(4)?),
                 artist_name: row.get(5)?,
                 album_id: option_id(row.get::<Option<String>>(6)?),
                 album_title: row.get(7)?,
-                artwork_blob_id: option_id(row.get::<Option<String>>(8)?),
+                artwork_blob_id: option_blob(row.get(8)?)?,
                 artwork_size_bytes: row.get::<Option<i64>>(9)?.map(|value| value as u64),
                 duration_seconds: row
                     .get::<Option<i64>>(10)?
@@ -803,7 +788,7 @@ impl Catalog {
                 continue;
             };
             if track.artwork_blob_id.is_none() {
-                track.artwork_blob_id = Some(BlobId(blob.clone()));
+                track.artwork_blob_id = Some(*blob);
             }
             if track.artwork_size_bytes.is_none() {
                 track.artwork_size_bytes = *size;
@@ -819,7 +804,7 @@ impl Catalog {
     pub(crate) async fn album_covers(
         &self,
         mut album_ids: Vec<String>,
-    ) -> Result<HashMap<String, (String, Option<u64>)>, CatalogError> {
+    ) -> Result<HashMap<String, (BlobId, Option<u64>)>, CatalogError> {
         let mut covers = HashMap::new();
         album_ids.sort_unstable();
         album_ids.dedup();
@@ -838,6 +823,7 @@ impl Catalog {
             while let Some(row) = rows.next().await? {
                 let album: String = row.get(0)?;
                 let blob: String = row.get(1)?;
+                let blob = BlobId::parse_text(&blob).map_err(invalid_id)?;
                 let size = row.get::<Option<i64>>(2)?.map(|size| size.max(0) as u64);
                 covers.entry(album).or_insert((blob, size));
             }
@@ -868,7 +854,7 @@ impl Catalog {
                     artist: row.get(2)?,
                     artist_id: ArtistId(row.get(3)?),
                     album_id: option_id(row.get::<Option<String>>(4)?),
-                    cover_art: option_id(row.get::<Option<String>>(5)?),
+                    cover_art: option_blob(row.get(5)?)?,
                 })
             ),
             self.search_section(
@@ -880,7 +866,7 @@ impl Catalog {
                     id: AlbumId(row.get(0)?),
                     title: row.get(1)?,
                     artist: row.get(2)?,
-                    cover_art: option_id(row.get::<Option<String>>(3)?),
+                    cover_art: option_blob(row.get(3)?)?,
                 })
             ),
             self.search_section(
@@ -1002,7 +988,7 @@ impl Catalog {
         let mut files = Vec::new();
         while let Some(row) = rows.next().await? {
             files.push(TrackFile {
-                blob_id: option_id(row.get::<Option<String>>(0)?),
+                blob_id: option_blob(row.get(0)?)?,
                 size_bytes: row.get::<i64>(1)?.max(0) as u64,
                 duration_seconds: row
                     .get::<Option<i64>>(2)?
@@ -1090,7 +1076,7 @@ impl Catalog {
         let ids: Vec<String> = albums.iter().map(|album| album.id.0.clone()).collect();
         let mut covers = self.album_covers(ids).await?;
         for album in &mut albums {
-            album.cover_art = covers.remove(&album.id.0).map(|(blob, _)| BlobId(blob));
+            album.cover_art = covers.remove(&album.id.0).map(|(blob, _)| blob);
         }
         Ok(albums)
     }
@@ -1137,7 +1123,7 @@ impl Catalog {
                 .album_id
                 .as_ref()
                 .and_then(|id| covers.remove(&id.0))
-                .map(|(blob, _)| BlobId(blob));
+                .map(|(blob, _)| blob);
         }
         Ok(groups)
     }

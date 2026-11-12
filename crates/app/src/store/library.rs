@@ -98,10 +98,7 @@ impl Library {
         &self,
         blobs: impl IntoIterator<Item = &'a BlobId>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = AppResult<LocalFiles>> + Send>> {
-        let blobs: Vec<ops::BlobId> = blobs
-            .into_iter()
-            .filter_map(|blob| ops::BlobId::try_from(blob).ok())
-            .collect();
+        let blobs: Vec<ops::BlobId> = blobs.into_iter().copied().collect();
         let files = self.files.clone();
         Box::pin(async move {
             let mut rows = files.get_many(&blobs).await?;
@@ -196,7 +193,7 @@ pub(crate) struct LocalFiles(HashMap<ops::BlobId, StoredFile>);
 
 impl LocalFiles {
     fn row(&self, blob: &BlobId) -> Option<&StoredFile> {
-        self.0.get(&ops::BlobId::try_from(blob).ok()?)
+        self.0.get(blob)
     }
 
     /// Where the file is, if it is here: present, and on the disk.

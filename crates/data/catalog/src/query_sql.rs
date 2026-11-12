@@ -241,7 +241,7 @@ impl SqlBuilder {
                 if blobs.is_empty() {
                     return Ok(Some("0 = 1".to_owned()));
                 }
-                let placeholders = self.push_texts(blobs.iter().map(|blob| blob.0.clone()));
+                let placeholders = self.push_texts(blobs.iter().map(|blob| blob.to_text()));
                 Ok(Some(format!("{track_alias}.blob_id IN ({placeholders})")))
             }
             TrackFilter::HasTag(tag_id) => {

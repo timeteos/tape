@@ -307,7 +307,7 @@ async fn blob_ids_round_trip_between_views_and_operations() {
         .unwrap()
         .remove(0);
     let stored = catalog.track(&track).await.unwrap().unwrap();
-    assert_eq!(stored.blob_id, BlobId::from(ops::BlobId([9; 32])));
+    assert_eq!(stored.blob_id, BlobId([9; 32]));
     assert_eq!(
         catalog.tracks_with_blob(&stored.blob_id).await.unwrap(),
         vec![track]
@@ -500,8 +500,8 @@ async fn the_files_of_an_album_a_tag_or_the_library_are_listed_once_each() {
     let cover = ops::BlobId([9; 32]);
     catalog
         .set_cover_arts(vec![
-            (tracks[0].clone(), cover.into(), 700),
-            (tracks[1].clone(), cover.into(), 700),
+            (tracks[0].clone(), cover, 700),
+            (tracks[1].clone(), cover, 700),
         ])
         .await
         .unwrap();
@@ -514,7 +514,7 @@ async fn the_files_of_an_album_a_tag_or_the_library_are_listed_once_each() {
             .map(|file| (file.blob_id, file.role, file.size_bytes))
             .collect()
     };
-    let blob = |n: u8| -> BlobId { ops::BlobId([n; 32]).into() };
+    let blob = |n: u8| -> BlobId { BlobId([n; 32]) };
     let discovery = catalog
         .tracks(TrackQuery::new())
         .await
@@ -552,7 +552,7 @@ async fn the_files_of_an_album_a_tag_or_the_library_are_listed_once_each() {
         .unwrap();
     let covered = ops::BlobId([8; 32]);
     catalog
-        .set_cover_arts(vec![(homework[0].clone(), covered.into(), 600)])
+        .set_cover_arts(vec![(homework[0].clone(), covered, 600)])
         .await
         .unwrap();
     assert_eq!(
@@ -760,7 +760,7 @@ async fn a_member_renamed_while_removed_ends_the_same_everywhere() {
 #[tokio::test]
 async fn imported_tracks_are_written_with_their_covers() {
     let catalog = memory_catalog(LAPTOP).await;
-    let cover = BlobId::from(ops::BlobId([9; 32]));
+    let cover = BlobId([9; 32]);
     let tracks = catalog
         .register_tracks_with_covers(vec![
             (
@@ -799,7 +799,7 @@ async fn imported_tracks_and_covers_after_an_observed_or_a_failure() {
     phone.create_tag("from the phone").await.unwrap();
     sync(&phone, &laptop).await;
 
-    let cover = BlobId::from(ops::BlobId([9; 32]));
+    let cover = BlobId([9; 32]);
     let mut events = laptop.subscribe_operations();
     let tracks = laptop
         .register_tracks_with_covers(vec![
@@ -845,7 +845,7 @@ async fn imported_tracks_and_covers_after_an_observed_or_a_failure() {
 }
 
 fn blob(n: u8) -> BlobId {
-    BlobId::from(ops::BlobId([n; 32]))
+    BlobId([n; 32])
 }
 
 /// Whether each track of `catalog` is `local`, in the order of `tracks`.
@@ -1170,7 +1170,11 @@ async fn file_holders_among_lists_each_blob_once_in_one_order() {
 
     // More blobs than one chunk holds: the ones reported are all found.
     let mut asked: Vec<BlobId> = (0..=255u8).map(blob).collect();
-    asked.extend((0..=255u8).map(|n| BlobId(format!("other-{n}"))));
+    asked.extend((0..=255u8).map(|n| {
+        let mut bytes = [n; 32];
+        bytes[0] = n.wrapping_add(1);
+        BlobId(bytes)
+    }));
     let holders = laptop.file_holders_among(&asked).await.unwrap();
     let ids = |holders: &std::collections::HashMap<BlobId, Vec<tape_catalog::Device>>,
                blob: &BlobId|
@@ -1333,7 +1337,7 @@ async fn catalog_with_albums_and_artists() -> Catalog {
         .await
         .unwrap();
     catalog
-        .set_cover_arts(vec![(tracks[0].clone(), ops::BlobId([9; 32]).into(), 700)])
+        .set_cover_arts(vec![(tracks[0].clone(), ops::BlobId([9; 32]), 700)])
         .await
         .unwrap();
     catalog

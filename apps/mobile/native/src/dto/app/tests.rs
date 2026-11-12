@@ -7,14 +7,14 @@ fn downloads_carry_the_running_files_and_the_failures() {
         remaining: 3,
         remaining_bytes: 30,
         running: vec![tape_app::RunningFile {
-            blob: tape_core::BlobId("blake3:00".into()),
+            blob: tape_core::BlobId([0; 32]),
             title: "Song".into(),
             received: 10,
             size: 20,
         }],
         done: 4,
         failures: vec![tape_app::FailedFile {
-            blob: tape_core::BlobId("blake3:01".into()),
+            blob: tape_core::BlobId([1; 32]),
             title: "Other".into(),
             reason: "peer unavailable".into(),
         }],
@@ -23,7 +23,10 @@ fn downloads_carry_the_running_files_and_the_failures() {
     let json = serde_json::to_value(DownloadsDto::from(downloads)).unwrap();
     assert_eq!(json["active"], true);
     assert_eq!(json["remainingBytes"], 30);
-    assert_eq!(json["running"][0]["blob"], "blake3:00");
+    assert_eq!(
+        json["running"][0]["blob"],
+        "blake3:0000000000000000000000000000000000000000000000000000000000000000"
+    );
     assert_eq!(json["running"][0]["received"], 10);
     assert_eq!(json["failures"][0]["title"], "Other");
     assert_eq!(json["failures"][0]["reason"], "peer unavailable");
@@ -52,7 +55,7 @@ fn rows_say_where_their_file_is_with_the_desktop_vocabulary() {
         album: None,
         artwork_path: None,
         duration_ms: None,
-        blob: Some(tape_core::BlobId("b".into())),
+        blob: Some(tape_core::BlobId([2; 32])),
         file: tape_app::FileStatus::Failed("Laptop did not answer".into()),
         reported_on: vec![tape_app::FileHolder {
             device_id: "1".into(),
@@ -62,6 +65,9 @@ fn rows_say_where_their_file_is_with_the_desktop_vocabulary() {
     let json = serde_json::to_value(row).unwrap();
     assert_eq!(json["file"], "failed");
     assert_eq!(json["failure"], "Laptop did not answer");
-    assert_eq!(json["blob"], "b");
+    assert_eq!(
+        json["blob"],
+        "blake3:0202020202020202020202020202020202020202020202020202020202020202"
+    );
     assert_eq!(json["reportedOn"][0], "1");
 }

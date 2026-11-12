@@ -417,7 +417,9 @@ struct TempLibraryStorage {
 
 impl TempLibraryStorage {
     fn path(&self, kind: &str, blob_id: &BlobId) -> PathBuf {
-        self.root.join(kind).join(blob_id.0.replace(':', "_"))
+        self.root
+            .join(kind)
+            .join(blob_id.to_text().replace(':', "_"))
     }
 }
 
@@ -1201,7 +1203,7 @@ fn a_joined_device_downloads_the_library_on_demand() {
         let bytes = std::fs::read(&item.path).unwrap();
         assert_eq!(
             tape_core::ops::BlobId(*blake3::hash(&bytes).as_bytes()),
-            tape_core::ops::BlobId::try_from(&track.blob_id).unwrap()
+            track.blob_id
         );
     }
 
@@ -1266,9 +1268,9 @@ fn real_file(app: &TapeApp, bytes: &[u8], cover: bool) -> tape_core::ops::BlobId
     let blob = tape_core::ops::BlobId(*blake3::hash(bytes).as_bytes());
     let paths = app.inner.services.library_storage.as_ref();
     let path = if cover {
-        paths.artwork_original_path(&BlobId::from(blob), None)
+        paths.artwork_original_path(&blob, None)
     } else {
-        paths.audio_path(&BlobId::from(blob), None)
+        paths.audio_path(&blob, None)
     };
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, bytes).unwrap();
@@ -1299,10 +1301,11 @@ fn track_with_cover(app: &TapeApp) -> (tape_core::ops::BlobId, tape_core::ops::B
     let library = open_library(app);
     app.inner
         .runtime
-        .block_on(library.catalog.register_tracks_with_covers(vec![(
-            track,
-            Some((BlobId::from(cover), picture.len() as u64)),
-        )]))
+        .block_on(
+            library
+                .catalog
+                .register_tracks_with_covers(vec![(track, Some((cover, picture.len() as u64)))]),
+        )
         .unwrap();
     (audio, cover)
 }
@@ -2249,7 +2252,7 @@ fn plain_track(blob: u8) -> tape_core::ops::NewTrack {
 }
 
 fn blob_text(blob: u8) -> BlobId {
-    BlobId::from(tape_core::ops::BlobId([blob; 32]))
+    BlobId([blob; 32])
 }
 
 /// A storage row for `blob`, whose file exists (a row for a file that is

@@ -12,8 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use tape_catalog::Catalog;
-use tape_core::ops::BlobId as OpBlobId;
-use tape_core::{BlobId as BlobText, TrackId, TrackQuery};
+use tape_core::{BlobId, TrackId, TrackQuery};
 use tape_storage::{Status, Storage, StoredFile};
 
 use crate::state::app::AppState;
@@ -68,14 +67,14 @@ fn refuse(reason: String) -> Cleanup {
 /// then nothing can be said.
 async fn used_by_libraries(
     config: &ConfigStore,
-    blobs: &[BlobText],
+    blobs: &[BlobId],
     except: Option<&str>,
-) -> Result<HashSet<BlobText>, String> {
+) -> Result<HashSet<BlobId>, String> {
     let libraries = config
         .libraries()
         .await
         .map_err(|error| format!("cannot list the libraries: {error}"))?;
-    let mut used: HashSet<BlobText> = HashSet::new();
+    let mut used: HashSet<BlobId> = HashSet::new();
     for library in libraries {
         if except == Some(library.library_id.as_str()) {
             continue;
@@ -205,15 +204,13 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
             ..TrackQuery::new()
         })
         .await?;
-    let mut tracks_of: HashMap<BlobText, Vec<TrackId>> = HashMap::new();
+    let mut tracks_of: HashMap<BlobId, Vec<TrackId>> = HashMap::new();
     for row in rows {
         if let Some(blob) = row.blob_id {
             tracks_of.entry(blob).or_default().push(row.track_id);
         }
     }
-    let blobs: Vec<OpBlobId> = (tracks_of.keys())
-        .filter_map(|blob| OpBlobId::try_from(blob).ok())
-        .collect();
+    let blobs: Vec<BlobId> = tracks_of.keys().copied().collect();
 
     // None of them becomes `present` (and reported) after this: a cancelled
     // download is abandoned however it ends, and only `present` rows go.
@@ -232,13 +229,13 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
     };
 
     let mut removal = Removal::default();
-    let mut files: Vec<(StoredFile, BlobText)> = Vec::new();
+    let mut files: Vec<(StoredFile, BlobId)> = Vec::new();
     let present = (library.files.get_many(&blobs).await)
         .map_err(storage_error)?
         .into_values()
         .filter(|row| row.status == Status::Present);
     for row in present {
-        let blob = BlobText::from(row.blob);
+        let blob = row.blob;
         if playing_blob.as_ref() == Some(&blob) {
             removal.playing += 1;
         } else if !in_app_folders(&row.path, &blob, library.storage.as_ref()) {
@@ -247,7 +244,7 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
             files.push((row, blob));
         }
     }
-    let candidates: Vec<BlobText> = files.iter().map(|(_, blob)| blob.clone()).collect();
+    let candidates: Vec<BlobId> = files.iter().map(|(_, blob)| *blob).collect();
     let shared = used_by_libraries(
         &state.network.config_store,
         &candidates,
@@ -269,7 +266,7 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
     // Before deleting: a crash in between leaves a file reported absent
     // while it is there, and the next opening reports it again. A failed
     // batch is reported again.
-    let released: Vec<BlobText> = files.iter().map(|(_, blob)| blob.clone()).collect();
+    let released: Vec<BlobId> = files.iter().map(|(_, blob)| *blob).collect();
     for batch in released.chunks(RELEASE_BATCH) {
         if let Err(error) = library.catalog.released_files(batch.to_vec()).await {
             crate::files::reports::report_present(library, released.clone()).await;
@@ -293,10 +290,7 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
     .map_err(|error| AppError::Failed(format!("cannot delete the files: {error}")))?;
 
     if !failed.is_empty() {
-        let blobs = failed
-            .iter()
-            .map(|(file, _)| BlobText::from(file.blob))
-            .collect();
+        let blobs = failed.iter().map(|(file, _)| file.blob).collect();
         crate::files::reports::report_present(library, blobs).await;
     }
     removal.failed = failed
@@ -306,7 +300,7 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
     removal.deleted = deleted.len();
     removal.bytes = deleted.iter().map(|file| file.size).sum();
     // Not `Missing`: the files are not downloaded, which is no problem.
-    let removed: Vec<OpBlobId> = deleted.iter().map(|file| file.blob).collect();
+    let removed: Vec<BlobId> = deleted.iter().map(|file| file.blob).collect();
     library
         .files
         .remove_many(&removed)
@@ -318,7 +312,7 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
     // found missing.
     if let Some(playback) = guard.live().await {
         for file in &deleted {
-            for track in &tracks_of[&BlobText::from(file.blob)] {
+            for track in &tracks_of[&file.blob] {
                 if let Ok(track) = tape_core::ops::TrackId::try_from(track) {
                     playback.command(tape_player::Command::Forget(track)).await;
                 }
@@ -347,10 +341,7 @@ async fn sweep(
     if candidates.is_empty() {
         return Cleanup::default();
     }
-    let blobs: Vec<BlobText> = candidates
-        .iter()
-        .map(|file| BlobText::from(file.blob))
-        .collect();
+    let blobs: Vec<BlobId> = candidates.iter().map(|file| file.blob).collect();
 
     let used = match used_by_libraries(config, &blobs, None).await {
         Ok(used) => used,
@@ -359,7 +350,7 @@ async fn sweep(
 
     let mut cleanup = Cleanup::default();
     for file in candidates {
-        let blob = BlobText::from(file.blob);
+        let blob = file.blob;
         if used.contains(&blob) {
             continue;
         }
@@ -405,7 +396,7 @@ async fn sweep(
 /// Whether `path` is directly inside the folder the app puts the audio, or
 /// the cover, of `blob` in. Compared as written, not resolved: anything
 /// else (a user's file, a path with `..`) is not the app's.
-fn in_app_folders(path: &Path, blob: &BlobText, paths: &dyn LibraryStorageService) -> bool {
+fn in_app_folders(path: &Path, blob: &BlobId, paths: &dyn LibraryStorageService) -> bool {
     let Some(parent) = path.parent() else {
         return false;
     };

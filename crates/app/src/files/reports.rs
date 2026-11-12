@@ -12,7 +12,6 @@
 //! Reporting never fails what triggered it: errors are logged.
 
 use tape_core::BlobId;
-use tape_core::ops::BlobId as OpBlobId;
 use tape_storage::Status;
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
@@ -44,23 +43,17 @@ async fn write_reports(library: &Library, blobs: Vec<BlobId>) -> Result<usize, S
         .unreported_among(&blobs)
         .await
         .map_err(|error| format!("{error:?}"))?;
-    let ids: Vec<(OpBlobId, BlobId)> = unreported
-        .into_iter()
-        .filter_map(|blob| Some((OpBlobId::try_from(&blob).ok()?, blob)))
-        .collect();
-    let ops_ids: Vec<OpBlobId> = ids.iter().map(|(id, _)| *id).collect();
     let rows = library
         .files
-        .get_many(&ops_ids)
+        .get_many(&unreported)
         .await
         .map_err(|error| error.to_string())?;
-    let present: Vec<BlobId> = ids
+    let present: Vec<BlobId> = unreported
         .into_iter()
-        .filter(|(id, _)| {
-            rows.get(id)
+        .filter(|blob| {
+            rows.get(blob)
                 .is_some_and(|row| row.status == Status::Present)
         })
-        .map(|(_, blob)| blob)
         .collect();
     let mut written = 0;
     for batch in present.chunks(REPORT_BATCH) {
@@ -101,12 +94,12 @@ pub(crate) fn start_file_reports(state: &AppState, runtime: &Handle) {
             }
             written = match finished.recv().await {
                 Ok(first) => {
-                    let mut batch = vec![BlobId::from(first)];
+                    let mut batch = vec![first];
                     // What is already there goes in the same write.
                     let mut lagged = false;
                     loop {
                         match finished.try_recv() {
-                            Ok(blob) => batch.push(BlobId::from(blob)),
+                            Ok(blob) => batch.push(blob),
                             Err(TryRecvError::Lagged(_)) => lagged = true,
                             Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                         }

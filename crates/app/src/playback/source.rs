@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use tape_core::ops::{self, BlobId};
+use tape_core::ops;
 use tape_player::{Item, Tracks};
 
 use crate::{Library, duration_ms};
@@ -20,10 +20,9 @@ impl LibraryTracks {
     /// ever played: a track not downloaded has no item.
     pub(crate) async fn item(&self, track: ops::TrackId) -> Option<Item> {
         let row = self.library.catalog.track(&track.into()).await.ok()??;
-        let blob = BlobId::try_from(&row.blob_id).ok()?;
         // Locating it keeps the storage true: a file gone is marked
         // missing (ADR 0005, section 3).
-        let path = self.library.files.locate(blob).await.ok()??;
+        let path = self.library.files.locate(row.blob_id).await.ok()??;
         let cover = match &row.cover_art {
             Some(cover) => {
                 let original = self

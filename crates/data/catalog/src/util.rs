@@ -1,6 +1,9 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use tape_core::BlobId;
+use tape_core::ops::ParseIdError;
+
 use crate::CatalogError;
 
 pub(crate) fn option_id<T>(value: Option<String>) -> Option<T>
@@ -8,6 +11,18 @@ where
     T: From<String>,
 {
     value.filter(|value| !value.is_empty()).map(T::from)
+}
+
+pub(crate) fn invalid_id(error: ParseIdError) -> CatalogError {
+    CatalogError::InvalidInput(error.to_string())
+}
+
+/// A blob id column that may be NULL (or empty): parsed, or an error.
+pub(crate) fn option_blob(value: Option<String>) -> Result<Option<BlobId>, CatalogError> {
+    value
+        .filter(|value| !value.is_empty())
+        .map(|value| BlobId::parse_text(&value).map_err(invalid_id))
+        .transpose()
 }
 
 pub(crate) fn i64_to_u32(value: i64, column: &str) -> Result<u32, CatalogError> {

@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use tape_core::BlobId as BlobText;
 use tape_core::ops::{BlobId, NewTrack};
 use tape_storage::{ImportedSource, Status, StoredFile};
 use tokio::runtime::Handle;
@@ -185,7 +184,7 @@ async fn run(
 struct Pending {
     track: NewTrack,
     /// Its cover, placed.
-    cover: Option<(BlobText, u64)>,
+    cover: Option<(BlobId, u64)>,
 }
 
 struct Import {
@@ -276,11 +275,10 @@ impl Import {
             })
             .collect();
         let blobs: Vec<BlobId> = unchanged.values().copied().collect();
-        let texts: Vec<BlobText> = blobs.iter().map(|blob| BlobText::from(*blob)).collect();
-        let used = self.state.library.catalog.used_among(&texts).await?;
+        let used = self.state.library.catalog.used_among(&blobs).await?;
         let here = self.state.library.files.get_many(&blobs).await?;
         let skipped = |blob: &BlobId| {
-            used.contains(&BlobText::from(*blob))
+            used.contains(blob)
                 && here
                     .get(blob)
                     .is_some_and(|file| file.status == Status::Present && file.path.exists())
@@ -299,11 +297,7 @@ impl Import {
         let blob = prepared.audio.blob;
         let library = &self.state.library;
         let known = self.in_batch.contains(&blob)
-            || !library
-                .catalog
-                .tracks_with_blob(&BlobText::from(blob))
-                .await?
-                .is_empty();
+            || !library.catalog.tracks_with_blob(&blob).await?.is_empty();
         // Even for a known track: the file may not be here (imported by
         // another device, or missing), and the import then serves as a
         // download.
@@ -330,7 +324,7 @@ impl Import {
         }
         let cover = match &prepared.cover {
             Some(cover) => match place(library, cover, Kind::Cover).await {
-                Ok(()) => Some((BlobText::from(cover.blob), cover.size)),
+                Ok(()) => Some((cover.blob, cover.size)),
                 Err(error) => {
                     log::warn!("import: cover not kept: {error}");
                     None
@@ -354,10 +348,7 @@ impl Import {
         self.in_batch.clear();
         let library = &self.state.library;
         if !batch.is_empty() {
-            let audio: Vec<BlobText> = batch
-                .iter()
-                .map(|pending| BlobText::from(pending.track.blob))
-                .collect();
+            let audio: Vec<BlobId> = batch.iter().map(|pending| pending.track.blob).collect();
             // A track and its cover in one transaction: a crash between the
             // two would lose the cover for good, since the track would be
             // known at the next import.
@@ -424,12 +415,12 @@ async fn place(library: &Library, file: &PreparedFile, kind: Kind) -> AppResult<
 }
 
 async fn place_now(library: &Library, file: &PreparedFile, kind: Kind) -> AppResult<()> {
-    let text = BlobText::from(file.blob);
+    let blob = file.blob;
     let destination = match kind {
-        Kind::Audio => library.storage.audio_path(&text, Some(file.extension)),
+        Kind::Audio => library.storage.audio_path(&blob, Some(file.extension)),
         Kind::Cover => library
             .storage
-            .artwork_original_path(&text, Some(file.extension)),
+            .artwork_original_path(&blob, Some(file.extension)),
     };
     if library.files.locate(file.blob).await?.is_some() {
         discard(file).await;
@@ -465,14 +456,14 @@ async fn place_now(library: &Library, file: &PreparedFile, kind: Kind) -> AppRes
         .finish_download(file.blob, &destination)
         .await?;
     if kind == Kind::Cover {
-        thumbnails(&*library.storage, &text, &destination).await;
+        thumbnails(&*library.storage, &blob, &destination).await;
     }
     Ok(())
 }
 
 /// Thumbnails make covers quick to show; the original is enough without
 /// them.
-async fn thumbnails(storage: &dyn LibraryStorageService, blob: &BlobText, path: &Path) {
+async fn thumbnails(storage: &dyn LibraryStorageService, blob: &BlobId, path: &Path) {
     let Ok(bytes) = tokio::fs::read(path).await else {
         return;
     };

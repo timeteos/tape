@@ -393,7 +393,7 @@ struct FolderStorage {
 
 impl FolderStorage {
     fn path(&self, kind: &str, blob_id: &BlobId, extension: Option<&str>) -> PathBuf {
-        let stem = blob_id.0.strip_prefix("blake3:").unwrap_or(&blob_id.0);
+        let stem = blob_id.to_string();
         let name = match extension {
             Some(extension) => format!("{stem}.{extension}"),
             None => stem.to_owned(),

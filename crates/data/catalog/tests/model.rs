@@ -44,7 +44,8 @@ async fn remote_storage(connection: &Connection) -> BTreeSet<(ops::BlobId, Devic
         .unwrap();
     let mut set = BTreeSet::new();
     while let Some(row) = rows.next().await.unwrap() {
-        let blob = ops::BlobId::try_from(&tape_core::BlobId(row.get(0).unwrap())).unwrap();
+        let blob: String = row.get(0).unwrap();
+        let blob = ops::BlobId::parse_text(&blob).unwrap();
         set.insert((blob, DeviceId(row.get::<i64>(1).unwrap() as u64)));
     }
     set

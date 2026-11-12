@@ -63,7 +63,7 @@ pub async fn snapshot(catalog: &Catalog) -> Snapshot {
     for track in catalog.tracks(TrackQuery::new()).await.unwrap() {
         let id = ops::TrackId::try_from(&track.id).unwrap();
         let cover = match (&track.cover_art, track.cover_art_size_bytes) {
-            (Some(blob), Some(size)) => Some((ops::BlobId::try_from(blob).unwrap(), size)),
+            (Some(blob), Some(size)) => Some((*blob, size)),
             _ => None,
         };
         let tags: BTreeSet<ops::TagId> = catalog
@@ -76,7 +76,7 @@ pub async fn snapshot(catalog: &Catalog) -> Snapshot {
         tracks.insert(
             id,
             TrackView {
-                blob: ops::BlobId::try_from(&track.blob_id).unwrap(),
+                blob: track.blob_id,
                 size: track.size_bytes,
                 duration_seconds: track.duration_seconds,
                 title: track.title,

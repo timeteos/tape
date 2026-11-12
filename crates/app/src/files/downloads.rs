@@ -21,8 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tape_catalog::{Catalog, CollectionKind, FileRole};
+use tape_core::TrackFilter;
 use tape_core::ops::BlobId;
-use tape_core::{BlobId as BlobText, TrackFilter};
 use tape_downloader::Downloader;
 use tape_network::PeerId;
 use tape_network::lan::LanNetwork;
@@ -50,7 +50,7 @@ const MAX_THUMBNAIL_SOURCE: u64 = 32 << 20;
 const PUBLISH_EVERY: Duration = Duration::from_millis(250);
 
 /// This session's failed downloads, by blob: rows show them.
-pub(crate) type Failures = HashMap<BlobText, String>;
+pub(crate) type Failures = HashMap<BlobId, String>;
 
 /// What this device serves: the files of the open library it has.
 pub(crate) struct AppShelf {
@@ -67,18 +67,17 @@ impl Shelf for AppShelf {
     /// is not offered until something checks it again.
     fn offer(&self, blobs: Vec<BlobId>) -> TransferFuture<'_, Vec<(BlobId, Option<String>)>> {
         Box::pin(async move {
-            let texts: Vec<BlobText> = blobs.iter().map(|blob| BlobText::from(*blob)).collect();
-            let Ok(used) = self.library.catalog.used_among(&texts).await else {
+            let Ok(used) = self.library.catalog.used_among(&blobs).await else {
                 return Vec::new();
             };
-            let Ok(local) = self.library.local_files(texts.iter()).await else {
+            let Ok(local) = self.library.local_files(blobs.iter()).await else {
                 return Vec::new();
             };
             blobs
                 .into_iter()
-                .filter(|blob| used.contains(&BlobText::from(*blob)))
+                .filter(|blob| used.contains(blob))
                 .filter_map(|blob| {
-                    let path = local.path(Some(&BlobText::from(blob)))?;
+                    let path = local.path(Some(&blob))?;
                     let extension = path
                         .extension()
                         .and_then(|extension| extension.to_str())
@@ -127,7 +126,6 @@ pub(crate) struct AppStore {
 
 impl AppStore {
     fn path(&self, blob: BlobId, kind: FileKind, extension: Option<&str>) -> PathBuf {
-        let blob = BlobText::from(blob);
         match kind {
             FileKind::Audio => self.paths.audio_path(&blob, extension),
             FileKind::Artwork => self.paths.artwork_original_path(&blob, extension),
@@ -148,8 +146,7 @@ impl AppStore {
             return;
         }
         if let Ok(bytes) = tokio::fs::read(path).await
-            && let Err(error) =
-                write_artwork_thumbnails(&*self.paths, &BlobText::from(blob), &bytes).await
+            && let Err(error) = write_artwork_thumbnails(&*self.paths, &blob, &bytes).await
         {
             log::warn!("no thumbnails for a downloaded cover: {error}");
         }
@@ -160,10 +157,7 @@ impl AppStore {
         let Some(catalog) = self.open.get() else {
             return;
         };
-        if let Err(error) = catalog
-            .mark_downloading(&BlobText::from(blob), downloading)
-            .await
-        {
+        if let Err(error) = catalog.mark_downloading(&blob, downloading).await {
             log::warn!("cannot record a download in the library: {error:?}");
         }
     }
@@ -351,11 +345,8 @@ pub(crate) fn start_device_downloads(
 /// no change is missed in between.
 pub(crate) async fn open_downloading(library: &Library, open: &OpenCatalog) {
     open.set(Some(library.catalog.clone()));
-    let downloading: Vec<BlobText> = match library.files.with_status(Status::Downloading).await {
-        Ok(rows) => rows
-            .into_iter()
-            .map(|row| BlobText::from(row.blob))
-            .collect(),
+    let downloading: Vec<BlobId> = match library.files.with_status(Status::Downloading).await {
+        Ok(rows) => rows.into_iter().map(|row| row.blob).collect(),
         Err(error) => {
             log::warn!("cannot read the downloads: {error}");
             Vec::new()
@@ -460,15 +451,14 @@ impl Titles {
         if unknown.is_empty() {
             return;
         }
-        let texts: Vec<BlobText> = unknown.iter().map(|blob| BlobText::from(*blob)).collect();
         let found = library
             .catalog
-            .file_titles(&texts)
+            .file_titles(&unknown)
             .await
             .unwrap_or_default();
-        for (blob, text) in unknown.iter().zip(&texts) {
+        for blob in &unknown {
             let title = found
-                .get(text)
+                .get(blob)
                 .cloned()
                 .unwrap_or_else(|| "Unknown file".to_owned());
             self.0.insert(*blob, title);
@@ -488,17 +478,17 @@ fn show(view: &mut DownloadsViewModel, state: &DownloadState, titles: &Titles) {
     view.done_bytes = state.done_bytes;
     view.running = (state.running.iter())
         .map(|(blob, (received, size))| RunningFile {
-            blob: BlobText::from(*blob),
+            blob: *blob,
             title: titles.of(blob),
             received: *received,
             size: *size,
         })
         .collect();
     view.running
-        .sort_by(|a, b| (&a.title, &a.blob.0).cmp(&(&b.title, &b.blob.0)));
+        .sort_by(|a, b| (&a.title, &a.blob).cmp(&(&b.title, &b.blob)));
     view.failures = (state.failures.iter())
         .map(|failure| FailedFile {
-            blob: BlobText::from(failure.blob),
+            blob: failure.blob,
             title: titles.of(&failure.blob),
             reason: failure.reason.clone(),
         })
@@ -516,7 +506,7 @@ pub(crate) fn failures(state: &AppState) -> Failures {
         .into_iter()
         .map(|failure| {
             let reason = state.with_device_names(&failure.reason);
-            (BlobText::from(failure.blob), reason)
+            (failure.blob, reason)
         })
         .collect()
 }
@@ -546,7 +536,7 @@ pub(crate) async fn download(state: &AppState, scope: DownloadScope) -> AppResul
 async fn download_inner(state: &AppState, scope: DownloadScope) -> AppResult<()> {
     let filter = scope_filter(&scope);
     let needed = state.library.catalog.files(filter.clone()).await?;
-    let audio: Vec<BlobText> = needed
+    let audio: Vec<BlobId> = needed
         .iter()
         .filter(|file| file.role == FileRole::Audio)
         .map(|file| file.blob_id.clone())
@@ -585,11 +575,8 @@ async fn download_inner(state: &AppState, scope: DownloadScope) -> AppResult<()>
 
 /// The rows of these files that say `Missing`, unless the file is back:
 /// forgotten, so that they are downloaded.
-async fn forget_missing(files: &Storage, blobs: &[BlobText]) {
-    for blob in blobs {
-        let Ok(blob) = BlobId::try_from(blob) else {
-            continue;
-        };
+async fn forget_missing(files: &Storage, blobs: &[BlobId]) {
+    for &blob in blobs {
         let missing = matches!(
             files.get(blob).await,
             Ok(Some(StoredFile {
@@ -614,7 +601,7 @@ fn free_space(library: &Library) -> Option<u64> {
 
 /// The nearest existing folder of where downloaded audio files go.
 fn files_folder(library: &Library) -> Option<PathBuf> {
-    let probe = library.storage.audio_path(&BlobText("probe".into()), None);
+    let probe = library.storage.audio_path(&BlobId([0; 32]), None);
     let folder = probe.ancestors().skip(1).find(|folder| folder.exists())?;
     Some(folder.to_owned())
 }
@@ -622,17 +609,16 @@ fn files_folder(library: &Library) -> Option<PathBuf> {
 fn wanted_files(files: Vec<tape_catalog::NeededFile>) -> Vec<Wanted> {
     files
         .into_iter()
-        .filter_map(|file| {
-            let blob = BlobId::try_from(&file.blob_id).ok()?;
+        .map(|file| {
             let kind = match file.role {
                 FileRole::Audio => FileKind::Audio,
                 FileRole::Cover => FileKind::Artwork,
             };
-            Some(Wanted {
-                blob,
+            Wanted {
+                blob: file.blob_id,
                 kind,
                 size: file.size_bytes,
-            })
+            }
         })
         .collect()
 }
@@ -662,9 +648,7 @@ pub(crate) async fn cancel(state: &AppState, scope: &DownloadScope) -> AppResult
         return Ok(());
     };
     let files = state.library.catalog.files(scope_filter(scope)).await?;
-    let blobs = (files.iter())
-        .filter_map(|file| BlobId::try_from(&file.blob_id).ok())
-        .collect();
+    let blobs = (files.iter()).map(|file| file.blob_id).collect();
     downloads.cancel(blobs).await;
     Ok(())
 }

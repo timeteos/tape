@@ -13,6 +13,7 @@ use crate::CatalogError;
 use crate::catalog::Catalog;
 use crate::query_sql::{self, FILES_COLUMNS, WITH_DOWNLOADING};
 use crate::types::{CollectionFiles, CollectionKind, FileRole, NeededFile, StoredCollection};
+use crate::util::invalid_id;
 
 impl Catalog {
     /// The audio files of the tracks matching `filter` (`All`: the library).
@@ -235,14 +236,16 @@ impl Catalog {
                 let sql = format!(
                     "SELECT {column}, {title} FROM tracks WHERE {column} IN ({placeholders})"
                 );
-                let ids: Vec<String> = chunk.iter().map(|blob| blob.0.clone()).collect();
+                let ids: Vec<String> = chunk.iter().map(|blob| blob.to_text()).collect();
                 let mut rows = self
                     .inner
                     .readers
                     .query(&sql, params_from_iter(ids))
                     .await?;
                 while let Some(row) = rows.next().await? {
-                    titles.entry(BlobId(row.get(0)?)).or_insert(row.get(1)?);
+                    let blob: String = row.get(0)?;
+                    let blob = BlobId::parse_text(&blob).map_err(invalid_id)?;
+                    titles.entry(blob).or_insert(row.get(1)?);
                 }
             }
         }
@@ -261,7 +264,7 @@ impl Catalog {
             let ids: Vec<String> = chunk
                 .iter()
                 .chain(chunk.iter())
-                .map(|blob| blob.0.clone())
+                .map(|blob| blob.to_text())
                 .collect();
             let mut rows = self
                 .inner
@@ -269,7 +272,8 @@ impl Catalog {
                 .query(&sql, params_from_iter(ids))
                 .await?;
             while let Some(row) = rows.next().await? {
-                used.insert(BlobId(row.get(0)?));
+                let blob: String = row.get(0)?;
+                used.insert(BlobId::parse_text(&blob).map_err(invalid_id)?);
             }
         }
         Ok(used)

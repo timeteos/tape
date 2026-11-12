@@ -18,7 +18,10 @@ use crate::{MobileBridgeError, MobileBridgeResult};
 pub fn parse_scope(kind: &str, id: String) -> MobileBridgeResult<DownloadScope> {
     Ok(match kind {
         "track" => DownloadScope::Track(id.into()),
-        "file" => DownloadScope::File(tape_core::BlobId(id)),
+        "file" => DownloadScope::File(
+            tape_core::BlobId::parse_text(&id)
+                .map_err(|error| MobileBridgeError::new(error.to_string()))?,
+        ),
         "album" => DownloadScope::Album(id.into()),
         "artist" => DownloadScope::Artist(id.into()),
         "tag" => DownloadScope::Tag(id.into()),

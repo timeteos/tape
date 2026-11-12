@@ -75,21 +75,7 @@ fn blob_path(root: &Path, blob_id: &BlobId, file_extension: Option<&str>) -> Pat
 }
 
 fn blob_stem(blob_id: &BlobId) -> String {
-    let stem = blob_id
-        .0
-        .strip_prefix("blake3:")
-        .unwrap_or(blob_id.0.as_str())
-        .chars()
-        .filter(|character| {
-            character.is_ascii_alphanumeric() || *character == '-' || *character == '_'
-        })
-        .collect::<String>();
-
-    if stem.is_empty() {
-        "blob".to_owned()
-    } else {
-        stem
-    }
+    blob_id.to_string()
 }
 
 fn prefix_dir(stem: &str) -> String {
