@@ -17,8 +17,8 @@ use crate::{AppError, AppResult};
 /// Only this device publishes its system name; repeat reads do not append
 /// redundant operations. RenameDevice already travels with normal replication.
 pub(crate) async fn refresh_name(state: &AppState) -> AppResult<()> {
-    let name = state.network.device_name.current();
-    state.network.config_store.device_name(&name).await?;
+    let name = state.device.name.current();
+    state.device.store.device_name(&name).await?;
     let device = state.library.device_id();
     let devices = state.library.catalog.devices().await?;
     if devices
@@ -27,7 +27,7 @@ pub(crate) async fn refresh_name(state: &AppState) -> AppResult<()> {
     {
         state.library.catalog.rename_device(device, name).await?;
     }
-    refresh_members(state, &state.library, &state.network).await;
+    refresh_members(state).await;
     Ok(())
 }
 
@@ -36,20 +36,21 @@ pub(crate) async fn refresh_name(state: &AppState) -> AppResult<()> {
 /// accepted. A device that was a member before (removed, or reset) comes
 /// back under the new id.
 pub(crate) async fn invite(state: &AppState) -> AppResult<()> {
-    let network = state.network.clone();
-    let lan = network
-        .lan
-        .clone()
-        .ok_or_else(|| AppError::Unavailable("syncing is unavailable on this device"))?;
-    let address = *private_addresses()
-        .first()
-        .ok_or_else(|| AppError::Unavailable("this device is not on a local network"))?;
+    let Some(network) = &state.device.network else {
+        return Err(AppError::Unavailable(
+            "syncing is unavailable on this device",
+        ));
+    };
+    let lan = network.lan.clone();
+    let address = *private_addresses().first().ok_or(AppError::Unavailable(
+        "this device is not on a local network",
+    ))?;
     let library = InvitedLibrary {
         id: state.library.info.library_id.clone(),
         name: state.library.info.name.clone(),
         inviter: state.library.device_id(),
     };
-    let mut invitation = lan.invite(library, &network.device_name.current(), address)?;
+    let mut invitation = lan.invite(library, &state.device.name.current(), address)?;
     state.publish_invitation(Some(invitation.code.to_display()), None);
 
     let task_state = state.clone();
@@ -81,7 +82,7 @@ pub(crate) async fn invite(state: &AppState) -> AppResult<()> {
             .await
         {
             Ok(()) => {
-                refresh_members(&task_state, &task_state.library, &network).await;
+                refresh_members(&task_state).await;
                 request.accept(device);
                 task_state.publish_invitation(None, Some(format!("{name} joined the library")));
             }
@@ -107,8 +108,8 @@ impl Drop for CloseInvitation {
 }
 
 pub(crate) fn cancel_invitation(state: &AppState) {
-    if let Some(lan) = &state.network.lan {
-        lan.cancel_invitation();
+    if let Some(network) = &state.device.network {
+        network.lan.cancel_invitation();
     }
     state.publish_invitation(None, None);
 }
@@ -127,6 +128,6 @@ pub(crate) async fn remove(state: &AppState, device_id: &str) -> AppResult<()> {
         .catalog
         .remove_device(device, crate::devices::sync::new_discovery_secret())
         .await?;
-    refresh_members(state, &state.library, &state.network).await;
+    refresh_members(state).await;
     Ok(())
 }

@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::Notify;
 
+use crate::AppResult;
 use crate::catalog::{self, search, tags};
 use crate::state::app::AppState;
 use crate::state::catalog_state::CatalogState;
@@ -22,6 +23,9 @@ pub(crate) struct Projections {
     library: Notify,
     /// How many times the library's data changed.
     data: AtomicU64,
+    /// What the tags and catalog views show; `None` until first computed.
+    /// Only [`compute_library`] reads and writes it, one call at a time.
+    shown: Mutex<Option<Shown>>,
     search: Notify,
     /// The text to search, until the search task takes it.
     wanted: Mutex<Option<String>>,
@@ -46,43 +50,60 @@ impl Projections {
     }
 }
 
-/// Keeps the tags and the catalog views current. `shown` is the state the
-/// catalog view was last computed for: the one the library opened with.
-pub(crate) async fn library(state: AppState, mut shown: CatalogState) {
-    let mut seen = 0;
+/// The data and the catalog state the views were computed for.
+#[derive(Clone)]
+struct Shown {
+    data: u64,
+    catalog: CatalogState,
+}
+
+/// Keeps the tags and the catalog views current.
+pub(crate) async fn library(state: AppState) {
     loop {
         state.projections().library.notified().await;
-        let data = state.projections().data.load(Ordering::Acquire);
-        let data_changed = data != seen;
-        if data_changed {
-            // First: it drops from the catalog state the tags that are gone.
-            if let Err(error) = tags::refresh(&state).await {
-                state.publish_last_error(error);
-                continue;
-            }
-        }
-        let wanted = state.catalog_state.current();
-        if !data_changed && wanted == shown {
-            continue;
-        }
-        // Paging or sorting the same listing does not change its totals:
-        // they are not read again on each scroll.
-        let known_totals = (!data_changed && catalog::same_listing(&shown, &wanted))
-            .then(|| state.catalog.read(catalog::listing_totals_of))
-            .flatten();
-        let failures = crate::files::downloads::failures(&state);
-        match catalog::catalog_view(&state.library, &wanted, &failures, known_totals).await {
-            // Not published if the state changed meanwhile: that change woke
-            // this task, which computes for it next.
-            Ok(view) => {
-                if state.publish_catalog_for(&wanted, view) {
-                    shown = wanted;
-                    seen = data;
-                }
-            }
-            Err(error) => state.publish_last_error(error),
+        if let Err(error) = compute_library(&state).await {
+            state.publish_last_error(error);
         }
     }
+}
+
+/// Compute and publish the tags and the catalog views for the library's
+/// data and the catalog state as they are now, unless they show them
+/// already.
+pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
+    let projections = state.projections();
+    let shown = lock(&projections.shown).clone();
+    let data = projections.data.load(Ordering::Acquire);
+    // The views shown, if computed for the same data.
+    let shown = shown.filter(|shown| shown.data == data);
+    if shown.is_none() {
+        // First: it drops from the catalog state the tags that are gone.
+        tags::refresh(state).await?;
+    }
+    let wanted = state.catalog_state.current();
+    if shown.as_ref().is_some_and(|shown| shown.catalog == wanted) {
+        return Ok(());
+    }
+    // Paging or sorting the same listing does not change its totals: they
+    // are not read again on each scroll.
+    let known_totals = shown
+        .filter(|shown| catalog::same_listing(&shown.catalog, &wanted))
+        .and_then(|_| state.catalog.read(catalog::listing_totals_of));
+    let failures = crate::files::downloads::failures(state);
+    let view = catalog::catalog_view(&state.library, &wanted, &failures, known_totals).await?;
+    // Not published if the state changed meanwhile: that change woke the
+    // projection, which computes for it next.
+    if state.publish_catalog_for(&wanted, view) {
+        *lock(&projections.shown) = Some(Shown {
+            data,
+            catalog: wanted,
+        });
+    }
+    Ok(())
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Answers the search palette, the latest text only.

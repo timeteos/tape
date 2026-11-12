@@ -1,8 +1,6 @@
-//! Syncing with other devices (ADR 0004).
+//! Syncing with other devices (ADR 0004), over the device's network
+//! (`crate::device::Network`).
 //!
-//! - [`AppNetwork`]: one per app. This device's identity, the real network
-//!   (absent when disabled, or when the port is taken), discovery on the
-//!   local network (finds members whose address changed), and [`AppPeers`].
 //! - [`AppPeers`]: what the network trusts. The members of the open library
 //!   (its `devices` table), plus the device a library is being joined from
 //!   until its first sync brings the member list; addresses are remembered
@@ -22,9 +20,9 @@ use tape_catalog::{CatalogOperationEvent, Device};
 use tape_core::ops::{DeviceId, DeviceKey, DiscoverySecret};
 use tape_network::NetworkError;
 use tape_network::PeerId;
-use tape_network::discovery::{Discovery, DiscoveryConfig};
-use tape_network::identity::{Identity, peer_id_of};
-use tape_network::lan::{LanConfig, LanNetwork, Peers};
+use tape_network::discovery::Discovery;
+use tape_network::identity::peer_id_of;
+use tape_network::lan::{LanNetwork, Peers};
 use tape_replication::{Activity, LibraryId, RemoteError, ReplicationError, Replicator};
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, broadcast, mpsc};
@@ -32,9 +30,7 @@ use tokio::task::JoinHandle;
 
 use crate::state::app::AppState;
 use crate::store::ConfigStore;
-use crate::{
-    CatalogLog, DeviceSyncViewModel, DeviceViewModel, Library, SyncProblem, SyncProgressViewModel,
-};
+use crate::{CatalogLog, DeviceSyncViewModel, DeviceViewModel, SyncProblem, SyncProgressViewModel};
 
 pub(crate) const SYNC_INTERVAL: Duration = Duration::from_secs(30);
 /// Wait this long after a local change before syncing, so that a burst of
@@ -57,103 +53,6 @@ pub(crate) fn new_discovery_secret() -> DiscoverySecret {
 /// id"). Never reused.
 pub(crate) fn new_device_id() -> DeviceId {
     DeviceId(rand::random())
-}
-
-pub(crate) struct AppNetwork {
-    pub(crate) identity: Identity,
-    pub(crate) config_store: ConfigStore,
-    /// This device's name, shown to the others.
-    pub(crate) device_name: crate::devices::device_name::DeviceName,
-    pub(crate) peers: Arc<AppPeers>,
-    pub(crate) lan: Option<Arc<LanNetwork>>,
-    pub(crate) discovery: Option<Discovery>,
-    /// The device's downloads (ADR 0005): one downloader for the device,
-    /// whichever library asked, since the files and their rows are the
-    /// device's. Nothing without a network.
-    pub(crate) downloads: Option<tape_transfer::Downloads>,
-    /// Each change of a `downloading` row of the device storage (ADR 0005):
-    /// the open library's table and its file reports (ADR 0001, section 4,
-    /// `AcquiredFile`) follow them. Exists without a network too.
-    pub(crate) changes: crate::files::downloads::RowChanges,
-}
-
-impl AppNetwork {
-    /// Start listening on `port`; `None` disables the network. Discovery
-    /// runs alongside it when configured.
-    pub(crate) async fn start(
-        identity: Identity,
-        device_name: crate::devices::device_name::DeviceName,
-        store: ConfigStore,
-        port: Option<u16>,
-        discovery: Option<DiscoveryConfig>,
-        runtime: Handle,
-        paths: Arc<dyn crate::LibraryStorageService>,
-    ) -> Self {
-        let files = store.files.clone();
-        let mut addresses = store.peer_addresses().await.unwrap_or_else(|error| {
-            log::warn!("cannot read known addresses: {error}");
-            HashMap::new()
-        });
-        for known in addresses.values_mut() {
-            known.truncate(MAX_ADDRESSES);
-        }
-        let peers = Arc::new(AppPeers::new(
-            identity.key(),
-            addresses,
-            store.clone(),
-            &runtime,
-        ));
-        let lan = match port {
-            None => None,
-            Some(port) => {
-                let config = LanConfig {
-                    port,
-                    ..LanConfig::default()
-                };
-                match LanNetwork::start(identity.clone(), peers.clone(), config).await {
-                    Ok(lan) => {
-                        log::info!(
-                            "listening for other devices on port {}",
-                            lan.local_addr().port()
-                        );
-                        Some(Arc::new(lan))
-                    }
-                    Err(error) => {
-                        log::warn!("syncing is unavailable: {error}");
-                        None
-                    }
-                }
-            }
-        };
-        let discovery = match (&lan, discovery) {
-            (Some(lan), Some(config)) => {
-                let port = lan.local_addr().port();
-                let peers: Arc<dyn Peers> = peers.clone();
-                match Discovery::start(identity.peer_id(), port, peers, config) {
-                    Ok(discovery) => Some(discovery),
-                    Err(error) => {
-                        log::warn!("{error}; members are only found at known addresses");
-                        None
-                    }
-                }
-            }
-            _ => None,
-        };
-        let (changes, _) = broadcast::channel(1024);
-        let downloads = lan.as_ref().map(|lan| {
-            crate::files::downloads::start_device_downloads(lan, files, paths, changes.clone())
-        });
-        Self {
-            identity,
-            config_store: store,
-            device_name,
-            peers,
-            lan,
-            discovery,
-            downloads,
-            changes,
-        }
-    }
 }
 
 pub(crate) struct AppPeers {
@@ -180,7 +79,7 @@ struct Trust {
 }
 
 impl AppPeers {
-    fn new(
+    pub(crate) fn new(
         own: DeviceKey,
         addresses: HashMap<PeerId, Vec<SocketAddr>>,
         store: ConfigStore,
@@ -291,15 +190,14 @@ impl Drop for AbortOnDrop {
 }
 
 /// Serve and sync the open library, for as long as its session lives.
-pub(crate) fn start_library_sync(state: &AppState, network: &Arc<AppNetwork>, runtime: &Handle) {
-    let Some(lan) = network.lan.clone() else {
+pub(crate) fn start_library_sync(state: &AppState, runtime: &Handle) {
+    let Some(network) = &state.device.network else {
         return;
     };
-    let library = state.library.clone();
     let replicator = Arc::new(Replicator::new(
-        LibraryId(library.info.library_id.clone()),
-        Arc::new(library.replication_log()),
-        lan,
+        LibraryId(state.library.info.library_id.clone()),
+        Arc::new(state.library.replication_log()),
+        network.lan.clone(),
     ));
     let server = AbortOnDrop(replicator.start_server());
     let mut activity = replicator.activity();
@@ -312,25 +210,28 @@ pub(crate) fn start_library_sync(state: &AppState, network: &Arc<AppNetwork>, ru
         }
     });
     let state_for_task = state.clone();
-    let network = Arc::clone(network);
+    let peers = Arc::clone(&network.peers);
+    let found = network.discovery.as_ref().map(Discovery::found);
     state.spawn_session_task(runtime, async move {
         let _server = server;
-        run_sync_loop(state_for_task, library, network, replicator).await;
+        run_sync_loop(state_for_task, peers, found, replicator).await;
     });
 }
 
+/// `found`: the members discovery finds, when it runs.
 async fn run_sync_loop(
     state: AppState,
-    library: Library,
-    network: Arc<AppNetwork>,
+    peers: Arc<AppPeers>,
+    mut found: Option<broadcast::Receiver<PeerId>>,
     replicator: Arc<Replicator<CatalogLog, LanNetwork>>,
 ) {
+    let library = &state.library;
+    let store = &state.device.store;
     let own = library.device_id();
     let mut events = library.catalog.subscribe_operations();
-    let mut found = network.discovery.as_ref().map(Discovery::found);
     let library_id = library.info.library_id.clone();
     // A joined library asks for its covers once, after its first sync.
-    let mut covers_wanted = match network.config_store.covers_wanted(&library_id).await {
+    let mut covers_wanted = match store.covers_wanted(&library_id).await {
         Ok(wanted) => wanted,
         Err(error) => {
             log::warn!("cannot read the covers request: {error}");
@@ -338,17 +239,13 @@ async fn run_sync_loop(
         }
     };
     loop {
-        let synced = sync_round(&state, &library, &network, &replicator).await;
+        let synced = sync_round(&state, &peers, &replicator).await;
         if synced && covers_wanted {
             // Kept for a later round if the catalog could not be read.
             match crate::files::downloads::download_covers(&state).await {
                 Ok(()) => {
                     covers_wanted = false;
-                    if let Err(error) = network
-                        .config_store
-                        .set_covers_wanted(&library_id, false)
-                        .await
-                    {
+                    if let Err(error) = store.set_covers_wanted(&library_id, false).await {
                         log::warn!("cannot clear the covers request: {error}");
                     }
                 }
@@ -364,7 +261,7 @@ async fn run_sync_loop(
             let change = tokio::select! {
                 _ = tokio::time::sleep_until(next_round) => break,
                 () = next_found(&mut found) => break,
-                () = network.peers.sync_wanted.notified() => break,
+                () = peers.sync_wanted.notified() => break,
                 change = next_change(&mut events, own) => change,
             };
             let Some(mut change) = change else {
@@ -375,7 +272,7 @@ async fn run_sync_loop(
                 change.add(&event, own);
             }
             if change.remote {
-                refresh_members(&state, &library, &network).await;
+                refresh_members(&state).await;
                 state.data_changed();
             }
             if change.local {
@@ -387,13 +284,12 @@ async fn run_sync_loop(
 
 async fn sync_round(
     state: &AppState,
-    library: &Library,
-    network: &AppNetwork,
+    peers: &AppPeers,
     replicator: &Replicator<CatalogLog, LanNetwork>,
 ) -> bool {
-    refresh_members(state, library, network).await;
+    refresh_members(state).await;
     let mut synced = false;
-    for peer in network.peers.sync_targets() {
+    for peer in peers.sync_targets() {
         let result = tokio::time::timeout(SYNC_TIMEOUT, replicator.sync_with(&peer)).await;
         match result {
             Err(_) => log::warn!("sync with {peer} timed out"),
@@ -420,16 +316,12 @@ async fn sync_round(
 ///
 /// It uses a replicator of its own (the session's belongs to the sync loop,
 /// which keeps running meanwhile: syncs may overlap, ADR 0001).
-pub(crate) async fn final_round(
-    state: &AppState,
-    network: &AppNetwork,
-    deadline: Duration,
-) -> usize {
-    let Some(lan) = network.lan.clone() else {
+pub(crate) async fn final_round(state: &AppState, deadline: Duration) -> usize {
+    let Some(network) = &state.device.network else {
         return 0;
     };
     // The members after the removal: this device is no longer one of them.
-    refresh_members(state, &state.library, network).await;
+    refresh_members(state).await;
     let targets = network.peers.sync_targets();
     if targets.is_empty() {
         return 0;
@@ -437,7 +329,7 @@ pub(crate) async fn final_round(
     let replicator = Arc::new(Replicator::new(
         LibraryId(state.library.info.library_id.clone()),
         Arc::new(state.library.replication_log()),
-        lan,
+        network.lan.clone(),
     ));
     let mut syncs = tokio::task::JoinSet::new();
     for peer in targets {
@@ -565,24 +457,27 @@ async fn next_change(
     Some(change)
 }
 
-/// Reload the member list into the network's trust, into discovery (with
-/// the library's secret) and into the view.
-pub(crate) async fn refresh_members(state: &AppState, library: &Library, network: &AppNetwork) {
+/// Reload the open library's member list into the network's trust, into
+/// discovery (with the library's secret) and into the view.
+pub(crate) async fn refresh_members(state: &AppState) {
+    let library = &state.library;
     match library.catalog.devices().await {
         Ok(devices) => {
-            network.peers.set_members(&devices);
-            if let Some(discovery) = &network.discovery {
-                match library.catalog.discovery_secret().await {
-                    Ok(secret) => {
-                        let members = devices.iter().map(|device| peer_id_of(&device.key));
-                        discovery.set_library(secret, members.collect());
-                    }
-                    Err(error) => {
-                        log::warn!("cannot read the discovery secret: {error:?}");
+            if let Some(network) = &state.device.network {
+                network.peers.set_members(&devices);
+                if let Some(discovery) = &network.discovery {
+                    match library.catalog.discovery_secret().await {
+                        Ok(secret) => {
+                            let members = devices.iter().map(|device| peer_id_of(&device.key));
+                            discovery.set_library(secret, members.collect());
+                        }
+                        Err(error) => {
+                            log::warn!("cannot read the discovery secret: {error:?}");
+                        }
                     }
                 }
             }
-            let own = network.identity.key();
+            let own = state.device.identity.key();
             let views = devices
                 .into_iter()
                 .map(|device| DeviceViewModel {

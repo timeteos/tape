@@ -23,6 +23,7 @@ impl TapeRoot {
         let t = theme();
 
         let (title, body, actions) = match self.app_mode {
+            TapeMode::Loading => ("Opening…", "", div().flex()),
             TapeMode::Setup => (
                 "Set up a library",
                 "Create a new library on this device, or join one from another device.",

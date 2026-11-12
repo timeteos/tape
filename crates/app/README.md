@@ -12,20 +12,27 @@ controller logic stay inside `tape-app`.
 
 ```rust
 enum TapeState {
-    Loading(RuntimeNode<String>),
+    Loading,
     Error(String),
-    Setup(SetupState),
-    App(AppState),
+    Setup(SetupState), // holds the Device
+    App(AppState),     // holds the Device
 }
 ```
 
 There is no second stored mode field. `TapeMode` is derived from `TapeState`.
 
-The UI reads the current state through `TapeApp::view_state()`:
+`TapeApp::open` builds the app's runtime and returns at once, in `Loading`. A task on that runtime
+opens the device (`Device::open`) and its active library, then installs `Setup` (no library, or one
+that does not open), `App`, or `Error` (the device database cannot be opened, or the library's first
+views cannot be read). `open` itself fails only when the runtime cannot be built. Once quitting has
+begun, the task installs nothing.
+
+The UI reads the current state through `TapeApp::view_state()`, and reads it again each time
+`TapeApp::watch_session()` changes:
 
 ```rust
 enum StateView {
-    Loading(ViewNode<String>),
+    Loading,
     Error(String),
     Setup(CommandView<SetupCommand, SetupView>),
     App(CommandView<AppCommand, AppView>),
@@ -42,25 +49,38 @@ App-wide and mode-local DB ownership are separated.
 
 ```text
 TapeAppInner
-  ConfigStore       app/config DB connection
-  AppNetwork        the device's: listener, trusted peers, downloads
+  TapeAppConfig, TapeAppServices   what the app was opened with
   TapeState
+  the runtime, the command queue, the session watch
+
+Device (src/device.rs), one per app, Arc-shared by SetupState and AppState
+  identity          this device's key pair
+  name              its name, read again from the platform
+  store             ConfigStore: the device database, and the device storage
+  row_changes       each change of a downloading row
+  network           Option<Network>: None when syncing is off
+    lan, peers, discovery, downloads
 
 AppState
+  Device
   Library           active library catalog connection
   RuntimeNode       player, catalog, tracklist, search, tags, status,
                     library info
   SessionTasks      the session's background tasks
 
 SetupState
+  Device
   RuntimeNode       setup status
 ```
 
-Two lifetimes. The device's services (`AppNetwork`: the network listener, the trusted peers, the
-device storage, the downloads) start once, before any library opens, and hold nothing of a
-session. A session (`AppState`, one open library) listens to them: it follows the downloads'
-published state and the device storage's row changes, and gives its library with each download it
-asks for. Never the reverse.
+Two lifetimes. The device (`Device`: its database, the device storage, the network listener, the
+trusted peers, the downloads) opens once, before any library, and holds nothing of a session.
+Only the states that use it hold it: `Loading` and `Error` have none. A session (`AppState`, one
+open library) listens to it: it follows the downloads' published state and the device storage's
+row changes, and gives its library with each download it asks for. Never the reverse.
+
+`Network` is present or absent as a whole: syncing is off when no port is configured or the port
+cannot be taken, and then there is no listener, no trusted peers, no discovery and no downloads.
 
 A transition is strictly sequential: the open library is closed completely (playback closed,
 listens written, tasks aborted, within three seconds) before the next state is installed. A task
@@ -100,6 +120,11 @@ One task per session computes the catalog and tags views, another the search, ea
 request only; a change made while one computes makes it compute again. So a slow query never holds
 up the next command, and the view published last is never older than the last change. Background
 work that changes the data (sync, downloads, imports, file reports) calls `data_changed` too.
+
+One function, `projection::compute_library`, computes the catalog and tags views for the data and
+the `CatalogState` as they are, unless they already show them. Opening a library calls it once
+before the `App` state is installed, so the library first appears with its content; the session's
+task then calls it on each change. A failure of that first call is a failure to open the library.
 
 Search and catalog are different projections:
 
@@ -142,6 +167,7 @@ tasks:
 
 ```text
 controller/   the gate (mod.rs) and the two routers: app.rs, setup.rs
+device.rs     Device and Network: what exists once per device
 state/        TapeState's modes: app.rs (AppState), setup.rs, catalog_state.rs
 store/        config_store.rs (the device database), library.rs, library_storage.rs
 catalog/      the catalog views (mod.rs), search.rs, tags.rs
@@ -225,7 +251,7 @@ The current public surface centers on:
   with each request, says which library tickets are asked for and gives
   the trusted members and their addresses;
 - `AppStore` tells each change of a `downloading` row (`RowChange`:
-  began, finished, abandoned) on one broadcast, `AppNetwork::changes`; the
+  began, finished, abandoned) on one broadcast, `Device::row_changes`; the
   open library's `downloading` table is its session's to keep:
   `open_downloading` subscribes, then sets the table from the device
   storage, and `start_marks` applies each change (`mark_downloading`),
@@ -240,7 +266,7 @@ The current public surface centers on:
 this device has. `report_present` writes those the library uses, the device
 storage has as `present`, and are not reported yet. It is called after an
 import, when a download finishes (`start_file_reports` listens to the
-`Finished` changes of `AppNetwork::changes`), when a download is asked, and by `catch_up` when
+`Finished` changes of `Device::row_changes`), when a download is asked, and by `catch_up` when
 the library opens.
 
 ## Playback

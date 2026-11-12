@@ -1,4 +1,4 @@
-use crate::devices::sync::AppNetwork;
+use crate::device::Device;
 use crate::runtime::{RuntimeNode, SessionTasks, bounded_drain};
 use crate::state::catalog_state::CatalogState;
 use crate::{
@@ -45,7 +45,8 @@ pub(crate) struct AppState {
     /// Whether the accounting writer ended. True until playback starts, so
     /// a state whose tasks never started shuts down at once.
     accounting_done: watch::Sender<bool>,
-    pub(crate) network: Arc<AppNetwork>,
+    /// The device the library is open on.
+    pub(crate) device: Arc<Device>,
     /// The imports asked for in this session.
     pub(crate) imports: Arc<crate::files::imports::ImportQueue>,
     /// What tells the catalog, tags and search views to be computed again.
@@ -53,16 +54,16 @@ pub(crate) struct AppState {
 }
 
 impl AppState {
-    pub(crate) fn new_with_catalog(
+    /// With empty views: the catalog and tags views are the projections'
+    /// (`crate::projection`) to compute.
+    pub(crate) fn new(
         active_library: Library,
         playback: tape_player::Playback,
-        initial_catalog: CatalogViewModel,
-        initial_tags: TagsViewModel,
-        network: Arc<AppNetwork>,
+        device: Arc<Device>,
         notifications: Arc<crate::notifications::AppNotifications>,
     ) -> Self {
         let library_info = LibraryInfoViewModel {
-            device_name: network.device_name.current(),
+            device_name: device.name.current(),
             device_id: crate::tape::device_text(active_library.device_id()),
             library_name: active_library.info.name.clone(),
             database_path: active_library.info.db_path.clone(),
@@ -74,13 +75,13 @@ impl AppState {
             playback,
             catalog_state: RuntimeNode::named("app.catalog_state", CatalogState::default()),
             player: RuntimeNode::named("app.player", None),
-            catalog: RuntimeNode::named("app.catalog", initial_catalog),
+            catalog: RuntimeNode::named("app.catalog", CatalogViewModel::default()),
             tracklist: RuntimeNode::named("app.tracklist", TracklistViewModel::default()),
             search_palette: RuntimeNode::named(
                 "app.search_palette",
                 SearchPaletteViewModel::default(),
             ),
-            tags: RuntimeNode::named("app.tags", initial_tags),
+            tags: RuntimeNode::named("app.tags", TagsViewModel::default()),
             track_tags: RuntimeNode::named("app.track_tags", TrackTagsViewModel::default()),
             status: RuntimeNode::named(
                 "app.status",
@@ -94,7 +95,7 @@ impl AppState {
             downloads: RuntimeNode::named("app.downloads", DownloadsViewModel::default()),
             session_tasks: Arc::new(SessionTasks::default()),
             accounting_done: watch::channel(true).0,
-            network,
+            device,
             imports: Arc::default(),
             projections: Arc::default(),
         }
@@ -287,9 +288,8 @@ impl AppState {
     }
 
     /// Start the tasks that keep the catalog, tags and search views current.
-    /// `shown`: the catalog state the first catalog view was computed for.
-    pub(crate) fn start_projections(&self, runtime: &Handle, shown: CatalogState) {
-        self.spawn_session_task(runtime, crate::projection::library(self.clone(), shown));
+    pub(crate) fn start_projections(&self, runtime: &Handle) {
+        self.spawn_session_task(runtime, crate::projection::library(self.clone()));
         self.spawn_session_task(runtime, crate::projection::search(self.clone()));
     }
 

@@ -12,6 +12,8 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "state", content = "app")]
 pub enum AppStateDto {
+    /// The app is opening: `{"state": "loading"}`.
+    Loading,
     Error(StatusDto),
     Setup(SetupDto),
     Home(Box<AppDto>),
@@ -55,9 +57,7 @@ impl TryFrom<StateView> for AppStateDto {
 
     fn try_from(value: StateView) -> MobileBridgeResult<Self> {
         match value {
-            StateView::Loading(message) => Ok(Self::Error(StatusDto {
-                last_error: Some(message),
-            })),
+            StateView::Loading => Ok(Self::Loading),
             StateView::Error(error) => Ok(Self::Error(StatusDto {
                 last_error: Some(error),
             })),

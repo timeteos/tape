@@ -71,14 +71,13 @@ fn unanswered_notification_permission_does_not_block_app_commands_or_duplicate_p
     }
     let dir = tempfile::tempdir().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
-    let app = TapeApp::open_with_services(
+    let app = open_app(
         TapeAppConfig::new("notification-device", dir.path().join("device.db")),
         TapeAppServices {
             notifications: Arc::new(Waiting(tx)),
             ..storage_services(dir.path(), None)
         },
-    )
-    .unwrap();
+    );
     let view = app_with_library(&app);
     for _ in 0..2 {
         view.commands
@@ -103,7 +102,7 @@ fn unanswered_notification_permission_does_not_block_app_commands_or_duplicate_p
         rx.try_recv().is_err(),
         "duplicate native requests must be suppressed"
     );
-    app.enter_setup(); // Aborts both unanswered session tasks.
+    app.enter_setup(app.device()); // Aborts both unanswered session tasks.
     assert_eq!(app.session().mode, TapeMode::Setup);
 }
 
@@ -145,7 +144,7 @@ fn a_peer_gone_after_the_click_notifies_by_its_name() {
     until_reported("the laptop on the phone's rows", &phone_view, |rows| {
         rows.len() == 2 && rows.iter().all(|row| !row.reported_on.is_empty())
     });
-    let laptop_peer = laptop.inner.network.identity.peer_id();
+    let laptop_peer = laptop.device().identity.peer_id();
 
     // The icon still offers the download: the peer went away since the last sync.
     laptop.shutdown();
@@ -191,7 +190,7 @@ fn download_command_failures_notify_and_notification_preferences_survive_restart
         notifications: Arc::new(Recorder(tx)),
         ..storage_services(dir.path(), None)
     };
-    let app = TapeApp::open_with_services(config.clone(), services.clone()).unwrap();
+    let app = open_app(config.clone(), services.clone());
     let view = app_with_library(&app);
     view.commands
         .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
@@ -219,7 +218,7 @@ fn download_command_failures_notify_and_notification_preferences_survive_restart
     app.shutdown();
     drop(view);
     drop(app);
-    let reopened = TapeApp::open_with_services(config, services).unwrap();
+    let reopened = open_app(config, services);
     let StateView::App(view) = reopened.view_state() else {
         panic!("expected library");
     };
@@ -240,14 +239,13 @@ fn system_rename_updates_library_info_and_membership_once() {
 
     let dir = tempfile::tempdir().unwrap();
     let native = Arc::new(NativeName(Mutex::new(Some("Portable de Zoé".into()))));
-    let app = TapeApp::open_with_services(
+    let app = open_app(
         TapeAppConfig::new("test-device", dir.path().join("tape.db")),
         TapeAppServices {
             device_name: native.clone(),
             ..storage_services(dir.path(), None)
         },
-    )
-    .unwrap();
+    );
     let view = app_with_library(&app);
     assert_eq!(view.views.library_info.view.device_name, "Portable de Zoé");
     let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
@@ -290,7 +288,7 @@ fn system_rename_updates_library_info_and_membership_once() {
             before + 1
         );
         assert_eq!(
-            app.inner.config_store.device_name("").await.unwrap(),
+            state.device.store.device_name("").await.unwrap(),
             "Nouveau nom éè"
         );
     });
@@ -300,23 +298,189 @@ fn system_rename_updates_library_info_and_membership_once() {
 fn fresh_native_name_replaces_saved_name_at_next_launch() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = TapeAppConfig::new("test-device", dir.path().join("tape.db"));
+    let saved_name = |app: &TapeApp| {
+        let device = app.device();
+        app.inner
+            .runtime
+            .block_on(device.store.device_name(""))
+            .unwrap()
+    };
     config.device_name = "Ancien iPhone".into();
-    let app = TapeApp::open(config.clone()).unwrap();
-    assert_eq!(app.config().device_name, "Ancien iPhone");
+    let app = open_app(config.clone(), TapeAppServices::default());
+    assert_eq!(saved_name(&app), "Ancien iPhone");
     drop(app);
     config.device_name = "Nouvel iPhone".into();
-    let app = TapeApp::open(config).unwrap();
-    assert_eq!(app.config().device_name, "Nouvel iPhone");
+    let app = open_app(config, TapeAppServices::default());
+    assert_eq!(saved_name(&app), "Nouvel iPhone");
+}
+
+/// Open the app and wait until it has left `Loading`.
+pub(crate) fn open_app(config: TapeAppConfig, services: TapeAppServices) -> TapeApp {
+    let app = TapeApp::open_with_services(config, services).unwrap();
+    wait_for(app.watch_session(), |session| {
+        session.mode != TapeMode::Loading
+    });
+    app
+}
+
+impl TapeApp {
+    /// The device of the setup or app state.
+    pub(crate) fn device(&self) -> Arc<crate::device::Device> {
+        match self.inner.state.current() {
+            crate::tape::TapeState::Setup(state) => state.device,
+            crate::tape::TapeState::App(state) => state.device.clone(),
+            _ => panic!("no device in this state"),
+        }
+    }
 }
 
 pub(crate) fn open_test_app() -> (TempDir, TapeApp) {
     let dir = tempfile::tempdir().unwrap();
-    let app = TapeApp::open(TapeAppConfig::new(
-        "test-device",
-        dir.path().join("tape.db"),
-    ))
-    .unwrap();
+    let app = open_app(
+        TapeAppConfig::new("test-device", dir.path().join("tape.db")),
+        TapeAppServices::default(),
+    );
     (dir, app)
+}
+
+/// Holds opening in `Loading`: the device's name is read just before the
+/// first state is installed, and this one answers only once released.
+struct NameGate {
+    asked: std::sync::Mutex<std::sync::mpsc::Sender<()>>,
+    released: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl NameGate {
+    /// The gate, told when the name is first asked for; dropping the
+    /// sender releases it for good.
+    fn new() -> (
+        Arc<Self>,
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (asked, asked_rx) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let gate = Arc::new(Self {
+            asked: std::sync::Mutex::new(asked),
+            released: std::sync::Mutex::new(released),
+        });
+        (gate, asked_rx, release)
+    }
+}
+
+impl crate::DeviceNameProvider for NameGate {
+    fn device_name(&self) -> Option<String> {
+        let _ = self.asked.lock().unwrap().send(());
+        let _ = self.released.lock().unwrap().recv();
+        None
+    }
+}
+
+#[test]
+fn opening_returns_in_loading_then_shows_setup() {
+    let dir = tempfile::tempdir().unwrap();
+    let (gate, asked, release) = NameGate::new();
+    let app = TapeApp::open_with_services(
+        TapeAppConfig::new("test-device", dir.path().join("tape.db")),
+        TapeAppServices {
+            device_name: gate,
+            ..TapeAppServices::default()
+        },
+    )
+    .unwrap();
+    let sessions = app.watch_session();
+    assert!(matches!(app.view_state(), StateView::Loading));
+    asked.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(app.mode(), TapeMode::Loading);
+
+    drop(release);
+    wait_for(sessions, |session| session.mode == TapeMode::Setup);
+    assert!(matches!(app.view_state(), StateView::Setup(_)));
+}
+
+/// The first thing shown of a library is what it holds, not an empty view
+/// waiting for the projections.
+#[test]
+fn opening_shows_the_library_with_its_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let album = music(dir.path(), SIMPLE);
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    import(&view, &album, |import| import.imported == 2);
+    app.shutdown();
+    drop(view);
+    drop(app);
+
+    let (gate, asked, release) = NameGate::new();
+    let app = TapeApp::open_with_services(
+        TapeAppConfig::new("test-device", dir.path().join("tape.db")),
+        TapeAppServices {
+            device_name: gate,
+            ..storage_services(dir.path(), None)
+        },
+    )
+    .unwrap();
+    let sessions = app.watch_session();
+    asked.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(app.mode(), TapeMode::Loading);
+
+    drop(release);
+    wait_for(sessions, |session| session.mode == TapeMode::App);
+    let StateView::App(view) = app.view_state() else {
+        panic!("expected the library");
+    };
+    let crate::CatalogViewModel::Albums(albums) = &view.views.catalog.view else {
+        panic!("a library opens on its albums");
+    };
+    assert!(!albums.library_is_empty);
+    assert_eq!(view.views.tags.view.library_files.tracks, 2);
+}
+
+#[test]
+fn a_device_database_that_cannot_be_opened_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    // Its folder would be a file.
+    let file = dir.path().join("file");
+    std::fs::write(&file, b"").unwrap();
+    let app = TapeApp::open(TapeAppConfig::new("test-device", file.join("tape.db"))).unwrap();
+    wait_for(app.watch_session(), |session| {
+        session.mode != TapeMode::Loading
+    });
+    let StateView::Error(message) = app.view_state() else {
+        panic!("expected an error");
+    };
+    assert!(message.contains("config store"), "{message}");
+}
+
+#[test]
+fn quitting_while_loading_is_prompt_and_installs_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (gate, asked, release) = NameGate::new();
+    let app = TapeApp::open_with_services(
+        TapeAppConfig::new("test-device", dir.path().join("tape.db")),
+        TapeAppServices {
+            device_name: gate,
+            ..TapeAppServices::default()
+        },
+    )
+    .unwrap();
+    let mut sessions = app.watch_session();
+    // Opening is about to install setup.
+    asked.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    let quitting = std::time::Instant::now();
+    app.shutdown();
+    assert!(quitting.elapsed() < Duration::from_secs(1));
+
+    drop(release);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let changed = runtime
+        .block_on(async { tokio::time::timeout(Duration::from_secs(1), sessions.changed()).await });
+    assert!(changed.is_err(), "a state was installed after quitting");
+    assert_eq!(app.mode(), TapeMode::Loading);
 }
 
 /// Block the test thread until `receiver` holds a value matching `predicate`.
@@ -372,7 +536,7 @@ fn state_transitions_are_observable_from_another_thread() {
     // A transition made by background work (here: another thread) must wake
     // subscribers without anything else having to happen in the UI.
     let background = app.clone();
-    std::thread::spawn(move || background.enter_setup())
+    std::thread::spawn(move || background.enter_setup(background.device()))
         .join()
         .unwrap();
 
@@ -389,7 +553,7 @@ fn commands_from_a_previous_session_are_rejected_even_in_the_same_mode() {
         panic!("a fresh app should start in setup mode");
     };
 
-    app.enter_setup();
+    app.enter_setup(app.device());
 
     let error = old
         .commands
@@ -478,11 +642,10 @@ fn open_with_storage(dir: &Path) -> TapeApp {
 }
 
 fn open_with_importer(dir: &Path, importer: Arc<TestImporter>) -> TapeApp {
-    TapeApp::open_with_services(
+    open_app(
         TapeAppConfig::new("test-device", dir.join("tape.db")),
         storage_services(dir, Some(importer)),
     )
-    .unwrap()
 }
 
 #[test]
@@ -781,14 +944,13 @@ fn open_networked_app(
             Some(self.0.clone())
         }
     }
-    TapeApp::open_with_services(
+    open_app(
         config,
         TapeAppServices {
             device_name: Arc::new(FixedName(name.to_owned())),
             ..services
         },
     )
-    .unwrap()
 }
 
 type AppCommandView = crate::CommandView<crate::AppCommand, crate::AppView>;
@@ -866,11 +1028,11 @@ fn invite_and_join(
     // The phone joins. Its code carries the laptop's LAN address; the test
     // reaches the laptop on localhost instead.
     let port = laptop
-        .inner
+        .device()
         .network
-        .lan
         .as_ref()
         .unwrap()
+        .lan
         .local_addr()
         .port();
     assert_eq!(code.port(), port);
@@ -1030,7 +1192,7 @@ fn a_removed_device_paired_again_syncs_under_a_new_device_id() {
     drop(phone_view);
 
     // Paired again, from the setup screen.
-    phone.enter_setup();
+    phone.enter_setup(phone.device());
     let phone_view = invite_and_join(&laptop, &laptop_view, &phone);
     wait_for(laptop_view.views.library_info.updates.clone(), |info| {
         members(info) == ["Laptop", "Phone"]
@@ -1053,12 +1215,12 @@ fn a_removed_device_paired_again_syncs_under_a_new_device_id() {
     let records = phone
         .inner
         .runtime
-        .block_on(phone.inner.config_store.libraries())
+        .block_on(phone.device().store.libraries())
         .unwrap();
     assert_eq!(records.len(), 1);
     let old_folder = phone
-        .inner
-        .config_store
+        .device()
+        .store
         .library_db_path(&records[0].library_id, old_id)
         .unwrap();
     assert!(!old_folder.parent().unwrap().exists());
@@ -1106,7 +1268,15 @@ fn members_whose_addresses_all_changed_find_each_other_again() {
     wait_for(laptop_view.views.library_info.updates.clone(), |info| {
         members(info) == ["Laptop", "Phone"]
     });
-    let port = |app: &TapeApp| app.inner.network.lan.as_ref().unwrap().local_addr().port();
+    let port = |app: &TapeApp| {
+        app.device()
+            .network
+            .as_ref()
+            .unwrap()
+            .lan
+            .local_addr()
+            .port()
+    };
     let old_ports = (port(&laptop), port(&phone));
     drop((laptop_view, phone_view));
     drop(laptop);
@@ -1132,8 +1302,11 @@ fn members_whose_addresses_all_changed_find_each_other_again() {
         tag_names(tags) == ["jazz", "rock"]
     });
     // The laptop now knows the phone at its new port.
-    let phone_peer = phone.inner.network.identity.peer_id();
-    let known = tape_network::lan::Peers::addresses(&*laptop.inner.network.peers, &phone_peer);
+    let phone_peer = phone.device().identity.peer_id();
+    let known = tape_network::lan::Peers::addresses(
+        &*laptop.device().network.as_ref().unwrap().peers,
+        &phone_peer,
+    );
     assert_eq!(
         known.first().map(|address| address.port()),
         Some(port(&phone))
@@ -1281,7 +1454,7 @@ fn real_file(app: &TapeApp, bytes: &[u8], cover: bool) -> tape_core::ops::BlobId
     };
     app.inner
         .runtime
-        .block_on(app.inner.config_store.files.record(&[row]))
+        .block_on(app.device().store.files.record(&[row]))
         .unwrap();
     blob
 }
@@ -1312,7 +1485,7 @@ fn track_with_cover(app: &TapeApp) -> (tape_core::ops::BlobId, tape_core::ops::B
 fn file_row(app: &TapeApp, blob: tape_core::ops::BlobId) -> Option<tape_storage::StoredFile> {
     app.inner
         .runtime
-        .block_on(app.inner.config_store.files.get(blob))
+        .block_on(app.device().store.files.get(blob))
         .unwrap()
 }
 
@@ -1320,14 +1493,14 @@ fn covers_wanted(app: &TapeApp) -> bool {
     let id = open_library(app).info.library_id;
     app.inner
         .runtime
-        .block_on(app.inner.config_store.covers_wanted(&id))
+        .block_on(app.device().store.covers_wanted(&id))
         .unwrap()
 }
 
 /// The files the device's downloads did, and their generation (which any
 /// file begun, ended or failed changes).
 fn downloaded(app: &TapeApp) -> (usize, u64) {
-    let state = app.inner.network.downloads.as_ref().unwrap().state();
+    let state = app.device().network.as_ref().unwrap().downloads.state();
     let state = state.borrow();
     (state.done, state.generation)
 }
@@ -1371,7 +1544,7 @@ fn joining_a_library_downloads_its_covers_and_nothing_else() {
     phone
         .inner
         .runtime
-        .block_on(phone.inner.config_store.files.remove(cover))
+        .block_on(phone.device().store.files.remove(cover))
         .unwrap();
     phone_view
         .commands
@@ -1411,8 +1584,8 @@ fn the_request_for_covers_survives_a_restart() {
         .inner
         .runtime
         .block_on(async {
-            phone.inner.config_store.files.remove(cover).await.unwrap();
-            phone.inner.config_store.set_covers_wanted(&id, true).await
+            phone.device().store.files.remove(cover).await.unwrap();
+            phone.device().store.set_covers_wanted(&id, true).await
         })
         .unwrap();
     std::fs::remove_file(path).unwrap();
@@ -1434,7 +1607,7 @@ fn the_request_for_covers_is_kept_until_done_and_forgotten_with_the_library() {
     let app = open_with_storage(dir.path());
     app_with_library(&app);
     let id = open_library(&app).info.library_id;
-    let store = app.inner.config_store.clone();
+    let store = app.device().store.clone();
     assert!(
         !app.inner
             .runtime
@@ -1448,7 +1621,7 @@ fn the_request_for_covers_is_kept_until_done_and_forgotten_with_the_library() {
     drop(app);
 
     let app = open_with_storage(dir.path());
-    let store = app.inner.config_store.clone();
+    let store = app.device().store.clone();
     assert!(
         app.inner
             .runtime
@@ -1561,11 +1734,10 @@ fn files_that_cannot_be_imported_are_reported() {
 fn a_device_without_an_importer_cannot_import() {
     let dir = tempfile::tempdir().unwrap();
     let music = music(dir.path(), SIMPLE);
-    let app = TapeApp::open_with_services(
+    let app = open_app(
         TapeAppConfig::new("test-device", dir.path().join("app/tape.db")),
         storage_services(&dir.path().join("app"), None),
-    )
-    .unwrap();
+    );
     let view = app_with_library(&app);
     assert!(!view.views.status.updates.borrow().can_import);
 
@@ -1695,14 +1867,13 @@ fn until(what: &str, mut condition: impl FnMut() -> bool) {
 /// An app with the library of the three files, played by simulated players.
 fn app_with_players(dir: &Path) -> (TapeApp, AppCommandView, Arc<SimPlayers>) {
     let players = Arc::new(SimPlayers::default());
-    let app = TapeApp::open_with_services(
+    let app = open_app(
         TapeAppConfig::new("test-device", dir.join("tape.db")),
         TapeAppServices {
             player: players.clone(),
             ..storage_services(dir, Some(Arc::default()))
         },
-    )
-    .unwrap();
+    );
     let view = app_with_library(&app);
     let music = music(dir, &["sine.flac", "sine.mp3", "sine.wav"]);
     import(&view, &music, |import| import.imported == 3);
@@ -2111,7 +2282,7 @@ fn closing_a_library_flushes_the_current_listen_before_aborting_tasks() {
         players.made() == 1 && players.handle(0).state() == tape_player::PlayerState::Playing
     });
     std::thread::sleep(Duration::from_millis(700));
-    app.enter_setup();
+    app.enter_setup(app.device());
     let track = app
         .inner
         .runtime
@@ -2170,7 +2341,8 @@ fn quit_during_a_library_transition_waits_for_the_old_library() {
     std::thread::sleep(Duration::from_millis(700));
 
     let transition_app = app.clone();
-    let transition = std::thread::spawn(move || transition_app.enter_setup());
+    let transition =
+        std::thread::spawn(move || transition_app.enter_setup(transition_app.device()));
     // The old library is closing: its playback stopped first.
     until("the old library closing", || {
         players.handle(0).state() == tape_player::PlayerState::Stopped
@@ -2187,7 +2359,7 @@ fn quit_during_a_library_transition_waits_for_the_old_library() {
 
     // Once quitting, no session is installed any more.
     let (session, _) = app.current_session_state();
-    app.enter_setup();
+    app.enter_setup(app.device());
     assert_eq!(app.current_session_state().0, session);
 }
 
@@ -2339,8 +2511,8 @@ fn a_library_and_its_files_survive_the_data_folder_moving() {
         .inner
         .runtime
         .block_on(
-            app.inner
-                .config_store
+            app.device()
+                .store
                 .files
                 .locate(tape_core::ops::BlobId([1; 32])),
         )
@@ -2874,7 +3046,7 @@ fn the_other_device_sees_the_one_that_left_as_removed() {
     let records = phone
         .inner
         .runtime
-        .block_on(phone.inner.config_store.libraries())
+        .block_on(phone.device().store.libraries())
         .unwrap();
     assert!(records.is_empty());
 }
@@ -2893,13 +3065,19 @@ fn leaving_with_a_member_that_cannot_be_reached_ends_within_the_deadline() {
     });
     // The phone goes away, and the laptop only knows an address that does
     // not answer.
-    let phone_peer = phone.inner.network.identity.peer_id();
+    let phone_peer = phone.device().identity.peer_id();
     drop(phone_view);
     drop(phone);
-    laptop.inner.network.peers.remember_address(
-        &phone_peer,
-        std::net::SocketAddr::from(([10, 255, 255, 1], 9)),
-    );
+    laptop
+        .device()
+        .network
+        .as_ref()
+        .unwrap()
+        .peers
+        .remember_address(
+            &phone_peer,
+            std::net::SocketAddr::from(([10, 255, 255, 1], 9)),
+        );
 
     let started = std::time::Instant::now();
     leave(&laptop, &laptop_view);
@@ -2928,7 +3106,7 @@ fn put(app: &TapeApp, blob: u8, status: tape_storage::Status, cover: bool) -> Pa
     };
     app.inner
         .runtime
-        .block_on(app.inner.config_store.files.record(&[row]))
+        .block_on(app.device().store.files.record(&[row]))
         .unwrap();
     path
 }
@@ -2937,8 +3115,8 @@ fn has_row(app: &TapeApp, blob: u8) -> bool {
     app.inner
         .runtime
         .block_on(
-            app.inner
-                .config_store
+            app.device()
+                .store
                 .files
                 .get(tape_core::ops::BlobId([blob; 32])),
         )
@@ -2953,7 +3131,7 @@ fn record_other_library(
     blobs: &[u8],
     database: Option<&[u8]>,
 ) -> Option<crate::Library> {
-    let store = &app.inner.config_store;
+    let store = &app.device().store;
     let id = uuid::Uuid::new_v4().to_string();
     let device = tape_core::ops::DeviceId(7);
     let path = store.library_db_path(&id, device).unwrap();
@@ -2974,7 +3152,7 @@ fn record_other_library(
         let library = crate::Library::create(
             info,
             device,
-            app.inner.network.identity.key(),
+            app.device().identity.key(),
             "Other",
             app.inner.services.library_storage.clone(),
             store.files.clone(),
@@ -3065,7 +3243,7 @@ fn a_file_outside_the_apps_folders_is_never_deleted() {
     };
     app.inner
         .runtime
-        .block_on(app.inner.config_store.files.record(&[row]))
+        .block_on(app.device().store.files.record(&[row]))
         .unwrap();
 
     leave(&app, &view);
@@ -3082,7 +3260,7 @@ fn the_imported_sources_stay_and_importing_again_brings_the_files_back() {
     let rows = |app: &TapeApp| {
         app.inner
             .runtime
-            .block_on(app.inner.config_store.files.with_status(present()))
+            .block_on(app.device().store.files.with_status(present()))
             .unwrap()
     };
     let copies: Vec<PathBuf> = rows(&app).into_iter().map(|file| file.path).collect();
@@ -3156,8 +3334,8 @@ fn the_cleanup_deletes_thumbnails_and_leaves_downloads_alone() {
         .inner
         .runtime
         .block_on(crate::files::cleanup::delete_unreferenced(
-            &app.inner.config_store,
-            &app.inner.config_store.files,
+            &app.device().store,
+            &app.device().store.files,
             &paths,
         ));
     assert_eq!(cleanup.deleted, 1);
@@ -3216,7 +3394,7 @@ fn deleting_a_file_keeps_the_track_and_the_cover() {
     let app = open_with_storage(dir.path());
     let view = app_with_library(&app);
     let audio = local_track(&app, &view, 1, Some(2));
-    let cover = app.inner.config_store.files.clone();
+    let cover = app.device().store.files.clone();
     let cover = app
         .inner
         .runtime
@@ -3385,7 +3563,7 @@ fn a_recorded_library_without_a_catalog_does_not_block_deleting() {
     let path = app
         .inner
         .runtime
-        .block_on(app.inner.config_store.libraries())
+        .block_on(app.device().store.libraries())
         .unwrap()
         .into_iter()
         .find(|library| library.name == "Other")
@@ -3409,17 +3587,12 @@ fn a_file_outside_the_apps_folders_is_not_deleted_by_the_user_either() {
     std::fs::write(&theirs, b"mine").unwrap();
     app.inner
         .runtime
-        .block_on(
-            app.inner
-                .config_store
-                .files
-                .record(&[tape_storage::StoredFile {
-                    blob: tape_core::ops::BlobId([1; 32]),
-                    path: theirs.clone(),
-                    status: present(),
-                    size: 4,
-                }]),
-        )
+        .block_on(app.device().store.files.record(&[tape_storage::StoredFile {
+            blob: tape_core::ops::BlobId([1; 32]),
+            path: theirs.clone(),
+            status: present(),
+            size: 4,
+        }]))
         .unwrap();
     let library = open_library(&app);
     app.inner.runtime.block_on(async {
@@ -3625,7 +3798,7 @@ fn deleting_every_file_keeps_shared_and_external_files_but_ignores_peer_reports(
     let elsewhere = tempfile::tempdir().unwrap();
     let theirs = elsewhere.path().join("song.flac");
     std::fs::write(&theirs, b"mine").unwrap();
-    let files = app.inner.config_store.files.clone();
+    let files = app.device().store.files.clone();
     app.inner
         .runtime
         .block_on(files.record(&[tape_storage::StoredFile {
@@ -3868,7 +4041,7 @@ fn the_files_being_downloaded_are_read_again_when_the_library_opens() {
     // that was killed.
     app.inner
         .runtime
-        .block_on(app.inner.config_store.files.set_status(
+        .block_on(app.device().store.files.set_status(
             tape_core::ops::BlobId([1; 32]),
             tape_storage::Status::Downloading,
         ))
@@ -3885,7 +4058,7 @@ fn the_files_being_downloaded_are_read_again_when_the_library_opens() {
         .runtime
         .block_on(crate::files::downloads::open_downloading(
             &library,
-            &app.inner.network.changes,
+            &app.device().row_changes,
         ));
     let (a_files, b_files) = {
         let files = app
@@ -3923,7 +4096,7 @@ fn the_files_being_downloaded_are_read_again_when_the_library_opens() {
 
 /// The device's store tells that a download changed `blob`'s row.
 fn row_change(app: &TapeApp, blob: u8, change: crate::files::downloads::RowChange) {
-    let _ = app.inner.network.changes.send((blob_text(blob), change));
+    let _ = app.device().row_changes.send((blob_text(blob), change));
 }
 
 /// How many tracks of the library its table says are being downloaded.
@@ -3986,8 +4159,7 @@ fn changes_missed_set_the_table_from_the_storage_again() {
     app.inner
         .runtime
         .block_on(
-            (app.inner.config_store.files)
-                .set_status(blob_text(3), tape_storage::Status::Downloading),
+            (app.device().store.files).set_status(blob_text(3), tape_storage::Status::Downloading),
         )
         .unwrap();
     for (blob, change) in [
@@ -4021,7 +4193,7 @@ fn a_closed_library_does_not_touch_the_next_one() {
     let (_, crate::tape::TapeState::App(closing)) = app.current_session_state() else {
         panic!("expected the app");
     };
-    app.enter_setup();
+    app.enter_setup(app.device());
     assert!(closing.shutdown_finished());
     let sessions = app.watch_session();
     let StateView::Setup(setup) = app.view_state() else {

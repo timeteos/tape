@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use crate::device::Device;
 use crate::runtime::RuntimeNode;
 use crate::{CommandSender, CommandView, SetupCommand, StatusViewModel, ViewNode};
 
@@ -10,16 +13,17 @@ pub struct SetupView {
 
 #[derive(Clone)]
 pub(crate) struct SetupState {
+    /// The device a library is created or joined on.
+    pub(crate) device: Arc<Device>,
     device_name: String,
-    device_id: String,
     status: RuntimeNode<StatusViewModel>,
 }
 
 impl SetupState {
-    pub(crate) fn new(device_name: impl Into<String>, device_id: impl Into<String>) -> Self {
+    pub(crate) fn new(device: Arc<Device>) -> Self {
         Self {
-            device_name: device_name.into(),
-            device_id: device_id.into(),
+            device_name: device.name.current(),
+            device,
             status: RuntimeNode::named("setup.status", StatusViewModel::default()),
         }
     }
@@ -27,7 +31,7 @@ impl SetupState {
     pub(crate) fn to_view(&self) -> SetupView {
         SetupView {
             device_name: self.device_name.clone(),
-            device_id: self.device_id.clone(),
+            device_id: self.device.identity.peer_id().0,
             status: self.status.view_node(),
         }
     }

@@ -1,4 +1,5 @@
 use super::*;
+use tape_network::identity::Identity;
 
 /// Rapid updates (discovery reports several addresses at once) are
 /// stored in the order they happened, and found again after a restart.

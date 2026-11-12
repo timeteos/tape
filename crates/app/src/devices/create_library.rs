@@ -14,38 +14,33 @@ pub(crate) async fn handle(
 
     log::debug!("setup create library requested name={name}");
     let library_id = uuid::Uuid::new_v4().to_string();
+    let this_device = &state.device;
     let device = crate::devices::sync::new_device_id();
-    let info = app
-        .inner
-        .config_store
+    let info = this_device
+        .store
         .create(CreateLibraryInput {
             name,
-            db_path: app
-                .inner
-                .config_store
-                .library_db_path(&library_id, device)?,
+            db_path: this_device.store.library_db_path(&library_id, device)?,
             library_id,
         })
         .await?;
-    let identity = &app.inner.network.identity;
-    let device_name = app.inner.network.device_name.current();
     // The creator is the library's first member (its catalog starts with
     // its `AddDevice`, ADR 0001), and draws the secret members
     // find each other with.
     let library = Library::create(
         info,
         device,
-        identity.key(),
-        device_name,
+        this_device.identity.key(),
+        this_device.name.current(),
         app.inner.services.library_storage.clone(),
-        app.inner.config_store.files.clone(),
+        this_device.store.files.clone(),
     )
     .await?;
     library
         .catalog
         .set_discovery_secret(crate::devices::sync::new_discovery_secret())
         .await?;
-    if let Err(error) = app.enter_app_async(library).await {
+    if let Err(error) = app.enter_app_async(this_device.clone(), library).await {
         app.show_error(error.to_string());
     }
     Ok(())

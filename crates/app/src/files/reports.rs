@@ -85,7 +85,7 @@ pub(crate) async fn catch_up(library: &Library) -> usize {
 pub(crate) fn start_file_reports(state: &AppState, runtime: &Handle) {
     let shown = state.clone();
     // Subscribed before the task starts: no file finishing meanwhile is lost.
-    let mut changes = state.network.changes.subscribe();
+    let mut changes = state.device.row_changes.subscribe();
     let library = state.library.clone();
     state.spawn_session_task(runtime, async move {
         let mut written = catch_up(&library).await;

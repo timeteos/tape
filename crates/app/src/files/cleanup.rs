@@ -213,8 +213,8 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
 
     // None of them becomes `present` (and reported) after this: a cancelled
     // download is abandoned however it ends, and only `present` rows go.
-    if let Some(downloads) = &state.network.downloads {
-        downloads.cancel(blobs.clone()).await;
+    if let Some(network) = &state.device.network {
+        network.downloads.cancel(blobs.clone()).await;
     }
     let playing_blob = match playing(state) {
         Some(track) => library
@@ -243,7 +243,7 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
     }
     let candidates: Vec<BlobId> = files.iter().map(|(_, blob)| *blob).collect();
     let shared = used_by_libraries(
-        &state.network.config_store,
+        &state.device.store,
         &candidates,
         Some(&library.info.library_id),
     )

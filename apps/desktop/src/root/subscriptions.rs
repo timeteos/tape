@@ -39,7 +39,7 @@ impl TapeRoot {
         self.session_tasks.clear();
         match state {
             // Static per session: a new message is a new session.
-            StateView::Loading(_) | StateView::Error(_) => {}
+            StateView::Loading | StateView::Error(_) => {}
             StateView::Setup(setup) => self.spawn_setup_subscriptions(setup.views, cx),
             StateView::App(app) => {
                 self.spawn_app_subscriptions(app.views, cx);

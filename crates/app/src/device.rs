@@ -1,0 +1,160 @@
+//! What exists once per device, whichever library is open, and for as long
+//! as the app runs: who this device is, its database, and its network.
+//!
+//! The device is loaded when the app opens (`crate::tape`), before any
+//! state that can use it: the setup and app states hold it, the loading and
+//! error states do not.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use tape_network::discovery::{Discovery, DiscoveryConfig};
+use tape_network::identity::Identity;
+use tape_network::lan::{LanConfig, LanNetwork, Peers};
+use tokio::runtime::Handle;
+use tokio::sync::broadcast;
+
+use crate::devices::device_name::DeviceName;
+use crate::devices::sync::{AppPeers, MAX_ADDRESSES};
+use crate::files::downloads::RowChanges;
+use crate::store::ConfigStore;
+use crate::{AppError, AppResult, LibraryStorageService, TapeAppConfig, TapeAppServices};
+
+pub(crate) struct Device {
+    /// This device's key pair: who it is to the other devices.
+    pub(crate) identity: Identity,
+    /// Its name, shown to the other devices.
+    pub(crate) name: DeviceName,
+    /// The device database: the libraries, the settings, the addresses of
+    /// other devices, and the device storage (`store.files`).
+    pub(crate) store: ConfigStore,
+    /// Each change of a `downloading` row of the device storage (ADR 0005):
+    /// the open library's table and its file reports (ADR 0001, section 4,
+    /// `AcquiredFile`) follow them.
+    pub(crate) row_changes: RowChanges,
+    /// `None`: syncing is off (not configured, or the port is taken).
+    pub(crate) network: Option<Network>,
+}
+
+/// The device on the network (ADR 0004), present or absent as a whole.
+pub(crate) struct Network {
+    pub(crate) lan: Arc<LanNetwork>,
+    /// Whom the network trusts, and where they listen.
+    pub(crate) peers: Arc<AppPeers>,
+    /// Finds members whose address changed; `None` when not configured, or
+    /// when it cannot start.
+    pub(crate) discovery: Option<Discovery>,
+    /// The device's downloads (ADR 0005): one downloader whichever library
+    /// asked, since the files and their rows are the device's.
+    pub(crate) downloads: tape_transfer::Downloads,
+}
+
+impl Device {
+    /// Open the device database, read this device's key and name, and start
+    /// the network if `config` asks for it.
+    pub(crate) async fn open(
+        config: &TapeAppConfig,
+        services: &TapeAppServices,
+    ) -> AppResult<Self> {
+        log::info!("opening config store {}", config.db_path.display());
+        let store = ConfigStore::open(config.db_path.clone())
+            .await
+            .map_err(|error| AppError::Failed(format!("failed to open config store: {error}")))?;
+        let name = store
+            .device_name(&config.device_name)
+            .await
+            .map_err(|error| {
+                AppError::Failed(format!("failed to read the device name: {error}"))
+            })?;
+        let identity = store
+            .device_identity(&config.machine_id)
+            .await
+            .map_err(|error| AppError::Failed(format!("failed to read the device key: {error}")))?;
+        let (row_changes, _) = broadcast::channel(1024);
+        let network = match config.network_port {
+            None => None,
+            Some(port) => {
+                Network::start(
+                    &identity,
+                    &store,
+                    port,
+                    config.discovery.clone(),
+                    &row_changes,
+                    services.library_storage.clone(),
+                )
+                .await
+            }
+        };
+        if network.is_none() {
+            // Nothing else settles the files a stopped run was writing.
+            crate::files::imports::settle_leftovers(&store.files).await;
+        }
+        Ok(Self {
+            identity,
+            name: DeviceName::new(name, services.device_name.clone()),
+            store,
+            row_changes,
+            network,
+        })
+    }
+}
+
+impl Network {
+    /// Listen on `port`, with discovery alongside when configured. `None`
+    /// when the port cannot be taken.
+    async fn start(
+        identity: &Identity,
+        store: &ConfigStore,
+        port: u16,
+        discovery: Option<DiscoveryConfig>,
+        row_changes: &RowChanges,
+        paths: Arc<dyn LibraryStorageService>,
+    ) -> Option<Self> {
+        let mut addresses = store.peer_addresses().await.unwrap_or_else(|error| {
+            log::warn!("cannot read known addresses: {error}");
+            HashMap::new()
+        });
+        for known in addresses.values_mut() {
+            known.truncate(MAX_ADDRESSES);
+        }
+        let peers = Arc::new(AppPeers::new(
+            identity.key(),
+            addresses,
+            store.clone(),
+            &Handle::current(),
+        ));
+        let config = LanConfig {
+            port,
+            ..LanConfig::default()
+        };
+        let lan = match LanNetwork::start(identity.clone(), peers.clone(), config).await {
+            Ok(lan) => Arc::new(lan),
+            Err(error) => {
+                log::warn!("syncing is unavailable: {error}");
+                return None;
+            }
+        };
+        let port = lan.local_addr().port();
+        log::info!("listening for other devices on port {port}");
+        let discovery = discovery.and_then(|config| {
+            let trusted: Arc<dyn Peers> = peers.clone();
+            Discovery::start(identity.peer_id(), port, trusted, config)
+                .inspect_err(|error| {
+                    log::warn!("{error}; members are only found at known addresses");
+                })
+                .ok()
+        });
+        let downloads = crate::files::downloads::start_device_downloads(
+            &lan,
+            store.files.clone(),
+            paths,
+            row_changes.clone(),
+        );
+        Some(Self {
+            lan,
+            peers,
+            discovery,
+            downloads,
+        })
+    }
+}

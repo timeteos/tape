@@ -1,6 +1,7 @@
 mod catalog;
 mod commands;
 mod controller;
+mod device;
 mod devices;
 mod error;
 mod files;

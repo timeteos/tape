@@ -22,26 +22,25 @@ pub(crate) async fn join_at(
     address: SocketAddr,
 ) -> Result<(), AppError> {
     state.publish_status(StatusViewModel::default());
-    let network = &app.inner.network;
-    let lan = network
-        .lan
-        .as_ref()
-        .ok_or_else(|| AppError::Unavailable("syncing is unavailable on this device"))?;
-    let device_name = app.inner.network.device_name.current();
+    let device = &state.device;
+    let Some(network) = &device.network else {
+        return Err(AppError::Unavailable(
+            "syncing is unavailable on this device",
+        ));
+    };
+    let device_name = device.name.current();
     log::debug!("joining a library from {address}");
-    let joined = lan.join_at(code, address, &device_name).await?;
+    let joined = network.lan.join_at(code, address, &device_name).await?;
     network.peers.trust_inviter(joined.inviter, joined.address);
 
     // A new folder for this membership: a copy kept from a previous one
     // (this device was removed, or reset) stays the library's record until
     // the new one is ready, then goes (ADR 0001, RemoveDevice).
-    let db_path = app
-        .inner
-        .config_store
+    let db_path = device
+        .store
         .library_db_path(&joined.library.id, joined.device)?;
-    let info = app
-        .inner
-        .config_store
+    let info = device
+        .store
         .create(CreateLibraryInput {
             name: joined.library.name,
             db_path,
@@ -53,10 +52,10 @@ pub(crate) async fn join_at(
     let library = Library::create(
         info,
         joined.device,
-        network.identity.key(),
+        device.identity.key(),
         device_name,
         app.inner.services.library_storage.clone(),
-        app.inner.config_store.files.clone(),
+        device.store.files.clone(),
     )
     .await?;
     // The inviter is a member: recorded at once, so that this device keeps
@@ -65,21 +64,20 @@ pub(crate) async fn join_at(
         .catalog
         .add_device(joined.library.inviter, joined.inviter, joined.inviter_name)
         .await?;
-    app.inner
-        .config_store
+    device
+        .store
         .forget_other_copies(&library.info.library_id, library.info.id)
         .await?;
     // The covers are requested after the first sync (ADR 0005); kept, so
     // that quitting before it does not lose the request.
-    if let Err(error) = app
-        .inner
-        .config_store
+    if let Err(error) = device
+        .store
         .set_covers_wanted(&library.info.library_id, true)
         .await
     {
         log::warn!("covers will not be downloaded: {error}");
     }
-    if let Err(error) = app.enter_app_async(library).await {
+    if let Err(error) = app.enter_app_async(device.clone(), library).await {
         app.show_error(error.to_string());
     }
     Ok(())

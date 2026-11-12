@@ -304,6 +304,7 @@ export type SetupDto = {
 };
 
 export type AppStateDto =
+  | { state: "loading" }
   | { state: "error"; app: StatusDto }
   | { state: "setup"; app: SetupDto }
   | { state: "home"; app: AppDto };

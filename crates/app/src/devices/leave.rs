@@ -35,7 +35,7 @@ pub(crate) async fn handle(app: &TapeApp, state: &AppState) -> AppResult<()> {
     let info = state.library.info.clone();
     let files = state.library.files.clone();
     let storage = state.library.storage.clone();
-    let network = state.network.clone();
+    let device = state.device.clone();
 
     let own = state.library.device_id();
     // Also writes a new discovery secret, which the members get along with
@@ -45,19 +45,16 @@ pub(crate) async fn handle(app: &TapeApp, state: &AppState) -> AppResult<()> {
         .catalog
         .remove_device(own, crate::devices::sync::new_discovery_secret())
         .await?;
-    crate::devices::sync::final_round(state, &state.network, LAST_SYNC).await;
-    app.inner
-        .config_store
-        .forget_library(&info.library_id)
-        .await?;
-    if let Some(downloads) = &network.downloads {
-        let mut progress = downloads.state();
+    crate::devices::sync::final_round(state, LAST_SYNC).await;
+    device.store.forget_library(&info.library_id).await?;
+    if let Some(network) = &device.network {
+        let mut progress = network.downloads.state();
         let stopped = tokio::time::timeout(DOWNLOADS_STOP, progress.wait_for(|d| d.is_idle()));
         if stopped.await.is_err() {
             log::warn!("leaving: downloads still running");
         }
     }
-    app.enter_setup();
+    app.enter_setup(device.clone());
 
     // The session is closed when its tasks are aborted. If that did not
     // finish in time, an import may still be writing: sweep another time.
@@ -70,7 +67,6 @@ pub(crate) async fn handle(app: &TapeApp, state: &AppState) -> AppResult<()> {
         crate::store::config_store::remove_copy(&db_path, None)
     })
     .await;
-    crate::files::cleanup::delete_unreferenced(&app.inner.config_store, &files, storage.as_ref())
-        .await;
+    crate::files::cleanup::delete_unreferenced(&device.store, &files, storage.as_ref()).await;
     Ok(())
 }

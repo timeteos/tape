@@ -51,7 +51,10 @@ export default function TapeMobileScreen() {
   );
 
   useEffect(() => {
-    if (app.state != null && app.state.state !== "home") router.replace("/setup");
+    // While the app opens, the spinner below stays.
+    if (app.state != null && app.state.state !== "home" && app.state.state !== "loading") {
+      router.replace("/setup");
+    }
   }, [app.state, router]);
 
   const data = snapshot?.library.data;

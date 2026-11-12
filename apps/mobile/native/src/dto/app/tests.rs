@@ -1,6 +1,12 @@
 use super::*;
 
 #[test]
+fn the_app_opening_is_a_state_of_its_own() {
+    let json = serde_json::to_value(AppStateDto::try_from(StateView::Loading).unwrap()).unwrap();
+    assert_eq!(json, serde_json::json!({ "state": "loading" }));
+}
+
+#[test]
 fn downloads_carry_the_running_files_and_the_failures() {
     let downloads = tape_app::DownloadsViewModel {
         active: true,

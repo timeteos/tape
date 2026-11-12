@@ -211,8 +211,8 @@ pub(crate) async fn set_preferences(
         now_playing: now_playing.unwrap_or(current.now_playing),
     };
     state
-        .network
-        .config_store
+        .device
+        .store
         .set_notification_preferences(preferences)
         .await?;
     state.notifications.set_preferences(preferences);

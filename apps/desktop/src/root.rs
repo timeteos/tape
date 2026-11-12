@@ -224,16 +224,13 @@ fn initial_views(
     DownloadsViewModel,
 ) {
     match state {
-        StateView::Loading(message) => (
+        StateView::Loading => (
             TapeMode::Loading,
             None,
             CatalogViewModel::default(),
             TracklistViewModel::default(),
             TagsViewModel::default(),
-            StatusViewModel {
-                last_error: Some(AppError::Failed(message.clone())),
-                ..StatusViewModel::default()
-            },
+            StatusViewModel::default(),
             LibraryInfoViewModel::default(),
             DownloadsViewModel::default(),
         ),
@@ -280,7 +277,7 @@ fn command_facades(
     Option<CommandSender<SetupCommand>>,
 ) {
     match state {
-        StateView::Loading(_) => (None, None),
+        StateView::Loading => (None, None),
         StateView::Error(_) => (None, None),
         StateView::Setup(setup) => (None, Some(setup.commands.clone())),
         StateView::App(app) => (Some(app.commands.clone()), None),

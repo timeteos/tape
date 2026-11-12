@@ -230,7 +230,7 @@ export default function SearchScreen() {
               <Text style={styles.muted}>Try again</Text>
             </Pressable>
           </>
-        ) : snapshot.state == null ? (
+        ) : snapshot.state == null || snapshot.state.state === "loading" ? (
           <ActivityIndicator color="#F4F7F5" />
         ) : (
           <Text style={styles.muted}>Open a library to search it.</Text>

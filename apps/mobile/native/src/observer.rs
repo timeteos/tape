@@ -166,7 +166,7 @@ struct AppViews {
 impl Views {
     fn of(state: &StateView) -> Self {
         match state {
-            StateView::Loading(_) | StateView::Error(_) => Self::None,
+            StateView::Loading | StateView::Error(_) => Self::None,
             StateView::Setup(setup) => Self::Setup(setup.views.status.updates.clone()),
             StateView::App(app) => Self::App(Box::new(AppViews::of(&app.views))),
         }

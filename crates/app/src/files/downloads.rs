@@ -38,6 +38,7 @@ use tokio::runtime::Handle;
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 
+use crate::device::Network;
 use crate::devices::sync::AppPeers;
 use crate::state::app::AppState;
 use crate::store::library::write_artwork_thumbnails;
@@ -284,11 +285,11 @@ pub(crate) struct MemberSources {
 }
 
 impl MemberSources {
-    /// The session's library's.
-    fn of(state: &AppState) -> Arc<dyn Sources> {
+    /// The session's library's, on the device's network.
+    fn of(state: &AppState, network: &Network) -> Arc<dyn Sources> {
         Arc::new(Self {
             library: state.library.info.library_id.clone(),
-            peers: Arc::clone(&state.network.peers),
+            peers: Arc::clone(&network.peers),
         })
     }
 }
@@ -409,16 +410,15 @@ impl Drop for Serving {
 /// The open library's part, for as long as its session lives: serve its
 /// files to ticket holders, and show the device's downloads.
 pub(crate) fn start_downloads(state: &AppState, runtime: &Handle) {
-    let (Some(lan), Some(downloads)) =
-        (state.network.lan.clone(), state.network.downloads.as_ref())
-    else {
+    let Some(network) = &state.device.network else {
         return;
     };
+    let (lan, downloads) = (network.lan.clone(), &network.downloads);
     let serving = {
         let _entered = runtime.enter();
         let desk = TicketDesk::new(Arc::new(AppShelf {
             library: state.library.clone(),
-            peers: Arc::clone(&state.network.peers),
+            peers: Arc::clone(&network.peers),
         }));
         let server = crate::devices::sync::AbortOnDrop(desk.start_server(&*lan));
         let tickets: Arc<dyn tape_network::files::Tickets> = desk;
@@ -525,10 +525,10 @@ fn show(view: &mut DownloadsViewModel, state: &DownloadState, titles: &Titles) {
 
 /// This session's failed downloads, for rows.
 pub(crate) fn failures(state: &AppState) -> Failures {
-    let Some(downloads) = &state.network.downloads else {
+    let Some(network) = &state.device.network else {
         return Failures::new();
     };
-    let current = downloads.state().borrow().failures.clone();
+    let current = network.downloads.state().borrow().failures.clone();
     current
         .into_iter()
         .map(|failure| {
@@ -572,9 +572,7 @@ async fn download_inner(state: &AppState, scope: DownloadScope) -> AppResult<()>
     if crate::files::reports::report_present(&state.library, audio.clone()).await > 0 {
         state.data_changed();
     }
-    let downloads = state
-        .network
-        .downloads
+    let network = (state.device.network)
         .as_ref()
         .ok_or(AppError::Unavailable(
             "downloading needs the network, which is off",
@@ -592,8 +590,8 @@ async fn download_inner(state: &AppState, scope: DownloadScope) -> AppResult<()>
             free_mb: free / 1_000_000,
         });
     }
-    let queued = downloads
-        .request(wanted_files(needed), MemberSources::of(state))
+    let queued = (network.downloads)
+        .request(wanted_files(needed), MemberSources::of(state, network))
         .await;
     let message = (queued == 0).then(|| "Nothing to download".to_owned());
     state.publish_downloads(|view| view.message = message);
@@ -658,7 +656,7 @@ fn wanted_files(files: Vec<tape_catalog::NeededFile>) -> Vec<Wanted> {
 /// joined (ADR 0005, section 1). Not a user command: no message, no error
 /// shown. Only queues; the downloads go on in the background.
 pub(crate) async fn download_covers(state: &AppState) -> AppResult<()> {
-    let Some(downloads) = state.network.downloads.as_ref() else {
+    let Some(network) = &state.device.network else {
         return Ok(());
     };
     let covers = state
@@ -669,32 +667,32 @@ pub(crate) async fn download_covers(state: &AppState) -> AppResult<()> {
         .into_iter()
         .filter(|file| file.role == FileRole::Cover)
         .collect();
-    downloads
-        .request(wanted_files(covers), MemberSources::of(state))
+    (network.downloads)
+        .request(wanted_files(covers), MemberSources::of(state, network))
         .await;
     Ok(())
 }
 
 /// Stop downloading the scope's files, audio and covers.
 pub(crate) async fn cancel(state: &AppState, scope: &DownloadScope) -> AppResult<()> {
-    let Some(downloads) = &state.network.downloads else {
+    let Some(network) = &state.device.network else {
         return Ok(());
     };
     let files = state.library.catalog.files(scope_filter(scope)).await?;
     let blobs = (files.iter()).map(|file| file.blob_id).collect();
-    downloads.cancel(blobs).await;
+    network.downloads.cancel(blobs).await;
     Ok(())
 }
 
 pub(crate) async fn cancel_all(state: &AppState) {
-    if let Some(downloads) = &state.network.downloads {
-        downloads.cancel_all().await;
+    if let Some(network) = &state.device.network {
+        network.downloads.cancel_all().await;
     }
 }
 
 pub(crate) fn clear_failures(state: &AppState) {
-    if let Some(downloads) = &state.network.downloads {
-        downloads.clear_failures();
+    if let Some(network) = &state.device.network {
+        network.downloads.clear_failures();
     }
 }
 

@@ -293,7 +293,7 @@ fn open(dir: &Path, name: &str, port: u16) -> Result<TapeApp, String> {
     config.device_name = name.to_owned();
     config.network_port = Some(port);
     config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());
-    TapeApp::open_with_services(
+    let app = TapeApp::open_with_services(
         config,
         TapeAppServices {
             library_storage: Arc::new(FolderStorage {
@@ -302,7 +302,14 @@ fn open(dir: &Path, name: &str, port: u16) -> Result<TapeApp, String> {
             ..TapeAppServices::default()
         },
     )
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?;
+    wait(
+        app.watch_session(),
+        Duration::from_secs(60),
+        "the app to open",
+        |session| session.mode != TapeMode::Loading,
+    )?;
+    Ok(app)
 }
 
 fn app_view(app: &TapeApp) -> Result<tape_app::CommandView<AppCommand, tape_app::AppView>, String> {
