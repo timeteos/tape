@@ -77,7 +77,7 @@ impl AppPlayer {
             .unwrap_or_else(|e| e.into_inner())
             .closed
         {
-            return Err(AppError::new("playback session is closing"));
+            return Err(AppError::Stale("playback session is closing"));
         }
         Ok(PlayerCommand {
             owner: self,
@@ -164,7 +164,7 @@ impl AppPlayer {
             .unwrap_or_else(|e| e.into_inner())
             .closed
         {
-            return Err(AppError::new("playback session is closing"));
+            return Err(AppError::Stale("playback session is closing"));
         }
         let (player, events) = self.factory.create()?;
         let tracks = Arc::new(crate::playback_source::LibraryTracks {
@@ -176,7 +176,7 @@ impl AppPlayer {
         {
             let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
             if session.closed {
-                return Err(AppError::new("playback session is closing"));
+                return Err(AppError::Stale("playback session is closing"));
             }
             let (states, events) = (playback.state(), playback.events());
             let (stop, stopping) = oneshot::channel();
@@ -237,7 +237,7 @@ async fn follow(state: AppState, mut states: watch::Receiver<PlaybackState>) {
     while states.changed().await.is_ok() {
         states.borrow_and_update();
         if let Err(error) = crate::controllers::app::playback::publish(&state).await {
-            state.publish_last_error(error.message);
+            state.publish_last_error(error);
         }
     }
 }
@@ -381,13 +381,12 @@ async fn write_accounting<F, Fut>(
 async fn write_one(state: &AppState, item: AccountingWrite) {
     match item {
         AccountingWrite::Listen(item) => write(state, vec![item]).await,
-        AccountingWrite::Missing(track) => state.publish_last_error(format!(
+        AccountingWrite::Missing(track) => state.publish_last_error(AppError::Failed(format!(
             "{} is not on this device",
             title(state, track).await
-        )),
-        AccountingWrite::Failed(track, reason) => state.publish_last_error(format!(
-            "cannot play {}: {reason}",
-            title(state, track).await
+        ))),
+        AccountingWrite::Failed(track, reason) => state.publish_last_error(AppError::Failed(
+            format!("cannot play {}: {reason}", title(state, track).await),
         )),
     }
 }

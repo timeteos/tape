@@ -298,7 +298,7 @@ impl<C> CommandSender<C> {
 
     pub fn dispatch(&self, command: C) -> Result<(), AppError> {
         if self.session.borrow().generation != self.generation {
-            return Err(AppError::new(
+            return Err(AppError::Stale(
                 "command is no longer valid for the active app session",
             ));
         }
@@ -308,7 +308,7 @@ impl<C> CommandSender<C> {
                 generation: self.generation,
                 command: (self.map)(command),
             })
-            .map_err(|_| AppError::new("application controller is no longer running"))
+            .map_err(|_| AppError::Stale("application controller is no longer running"))
     }
 }
 

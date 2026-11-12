@@ -44,11 +44,13 @@ impl<'a> TapeController<'a> {
             (TapeState::App(state), RuntimeCommand::App(command)) => {
                 app::handle(self.app, state, command).await
             }
-            _ => Err(AppError::new("command does not match the active app state")),
+            _ => Err(AppError::Stale(
+                "command does not match the active app state",
+            )),
         };
         if let Err(error) = result {
-            log::warn!("command failed: {}", error.message);
-            state.report_error(error.message);
+            log::warn!("command failed: {error}");
+            state.report_error(error);
         }
     }
 }

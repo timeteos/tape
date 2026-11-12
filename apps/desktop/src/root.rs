@@ -8,7 +8,7 @@ use gpui::{
     point, px, relative, transparent_black,
 };
 use tape_app::{
-    AppCommand, CatalogViewModel, CommandSender, DownloadPlan, LibraryInfoViewModel,
+    AppCommand, AppError, CatalogViewModel, CommandSender, DownloadPlan, LibraryInfoViewModel,
     PlayerViewModel, RemovalPlan, SearchPaletteViewModel, SetupCommand, StateView, StatusViewModel,
     TagViewModel, TagsViewModel, TapeApp, TapeMode, TrackTagsViewModel, TracklistViewModel,
 };
@@ -228,7 +228,7 @@ fn initial_views(
             TracklistViewModel::default(),
             TagsViewModel::default(),
             StatusViewModel {
-                last_error: Some(message.clone()),
+                last_error: Some(AppError::Failed(message.clone())),
                 ..StatusViewModel::default()
             },
             LibraryInfoViewModel::default(),
@@ -240,7 +240,7 @@ fn initial_views(
             TracklistViewModel::default(),
             TagsViewModel::default(),
             StatusViewModel {
-                last_error: Some(error.clone()),
+                last_error: Some(AppError::Failed(error.clone())),
                 ..StatusViewModel::default()
             },
             LibraryInfoViewModel::default(),
@@ -548,9 +548,12 @@ impl Render for TapeRoot {
                                 .flex()
                                 .flex_col()
                                 .when_some(
-                                    self.local_error
-                                        .clone()
-                                        .or_else(|| self.status_view.last_error.clone()),
+                                    self.local_error.clone().or_else(|| {
+                                        self.status_view
+                                            .last_error
+                                            .as_ref()
+                                            .map(ToString::to_string)
+                                    }),
                                     |this, error| {
                                         this.child(
                                             div().text_sm().text_color(t.text_error).child(error),
@@ -586,7 +589,10 @@ impl Render for TapeRoot {
                                                 .children(self.render_content_header())
                                                 .when_some(
                                                     self.local_error.clone().or_else(|| {
-                                                        self.status_view.last_error.clone()
+                                                        self.status_view
+                                                            .last_error
+                                                            .as_ref()
+                                                            .map(ToString::to_string)
                                                     }),
                                                     |this, error| {
                                                         this.child(

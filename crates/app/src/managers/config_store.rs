@@ -52,7 +52,7 @@ impl ConfigStore {
 
         let path = db_path
             .to_str()
-            .ok_or_else(|| AppError::new("the config store path is not UTF-8"))?;
+            .ok_or_else(|| AppError::Failed("the config store path is not UTF-8".to_owned()))?;
         let database = turso::Builder::new_local(path).build().await?;
         let connection = database.connect()?;
         // Another connection may be reading or writing (an app closing in
@@ -66,9 +66,7 @@ impl ConfigStore {
 
         let connection = Arc::new(tokio::sync::Mutex::new(connection));
         let root = db_path.parent().map(Path::to_owned).unwrap_or_default();
-        let files = tape_storage::Storage::new(Arc::clone(&connection), root.clone())
-            .await
-            .map_err(|error| AppError::new(error.to_string()))?;
+        let files = tape_storage::Storage::new(Arc::clone(&connection), root.clone()).await?;
         let store = Self {
             db_path,
             root,
@@ -210,7 +208,7 @@ impl ConfigStore {
             .ok()
             .map(|id| id.to_string())
             .filter(|id| id == library_id)
-            .ok_or_else(|| AppError::new(format!("not a library id: {library_id:?}")))?;
+            .ok_or_else(|| AppError::Invalid(format!("not a library id: {library_id:?}")))?;
         let relative = Path::new("libraries")
             .join(canonical)
             .join(device.to_string())
@@ -282,16 +280,18 @@ impl ConfigStore {
 
     pub async fn create(&self, input: CreateLibraryInput) -> AppResult<LibraryInfo> {
         let Some(db_path) = input.db_path else {
-            return Err(AppError::new("library database path is required"));
+            return Err(AppError::Invalid(
+                "library database path is required".to_owned(),
+            ));
         };
         let name = input.name.trim().to_owned();
         if name.is_empty() {
-            return Err(AppError::new("library name is required"));
+            return Err(AppError::Invalid("library name is required".to_owned()));
         }
 
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
-                AppError::new(format!(
+                AppError::Failed(format!(
                     "failed to create library directory {}: {error}",
                     parent.display()
                 ))
@@ -299,8 +299,7 @@ impl ConfigStore {
         }
 
         let now = system_time_to_ms(SystemTime::now())?;
-        let db_path_text = tape_storage::stored_text(&self.root, &db_path)
-            .map_err(|error| AppError::new(error.to_string()))?;
+        let db_path_text = tape_storage::stored_text(&self.root, &db_path)?;
         let library_id = input
             .library_id
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -322,7 +321,9 @@ impl ConfigStore {
         let library = self
             .library_by_db_path(&db_path_text)
             .await?
-            .ok_or_else(|| AppError::new("created library record could not be loaded"))?;
+            .ok_or_else(|| {
+                AppError::Failed("created library record could not be loaded".to_owned())
+            })?;
         self.set_active_library(library.id).await?;
         Ok(library)
     }
@@ -354,7 +355,7 @@ impl ConfigStore {
         {
             return Ok(identity.clone());
         }
-        let identity = Identity::generate().map_err(|error| AppError::new(error.to_string()))?;
+        let identity = Identity::generate().map_err(|error| AppError::Failed(error.to_string()))?;
         if let Some(previous) = stored {
             log::warn!(
                 "this data directory was used on another machine as device {}; \
@@ -545,7 +546,7 @@ fn create_parent_dir(path: &Path) -> AppResult<()> {
     }
 
     std::fs::create_dir_all(parent).map_err(|error| {
-        AppError::new(format!(
+        AppError::Failed(format!(
             "failed to create config store directory {}: {error}",
             parent.display()
         ))
@@ -606,7 +607,7 @@ async fn initialize_config_store(connection: &turso::Connection) -> AppResult<()
     if let Some(version) = version
         && version != CONFIG_SCHEMA_VERSION
     {
-        return Err(AppError::new(format!(
+        return Err(AppError::Failed(format!(
             "this config database comes from an older build (schema {version}, expected \
              {CONFIG_SCHEMA_VERSION}); delete the app's data directory"
         )));
@@ -658,7 +659,7 @@ fn library_info_from_row(root: &Path, row: turso::Row) -> AppResult<LibraryInfo>
     let library_id = row.get(5)?;
 
     Ok(LibraryInfo {
-        id: u64::try_from(id).map_err(|_| AppError::new("library id is negative"))?,
+        id: u64::try_from(id).map_err(|_| AppError::Failed("library id is negative".to_owned()))?,
         library_id,
         name,
         created_at: system_time_from_ms(created_at_ms)?,
@@ -668,15 +669,16 @@ fn library_info_from_row(root: &Path, row: turso::Row) -> AppResult<LibraryInfo>
 }
 
 fn system_time_to_ms(time: SystemTime) -> AppResult<i64> {
-    let duration = time
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| AppError::new(format!("system time is before the Unix epoch: {error}")))?;
-    i64::try_from(duration.as_millis()).map_err(|_| AppError::new("timestamp is too large"))
+    let duration = time.duration_since(UNIX_EPOCH).map_err(|error| {
+        AppError::Failed(format!("system time is before the Unix epoch: {error}"))
+    })?;
+    i64::try_from(duration.as_millis())
+        .map_err(|_| AppError::Failed("timestamp is too large".to_owned()))
 }
 
 fn system_time_from_ms(timestamp_ms: i64) -> AppResult<SystemTime> {
-    let timestamp_ms =
-        u64::try_from(timestamp_ms).map_err(|_| AppError::new("timestamp is negative"))?;
+    let timestamp_ms = u64::try_from(timestamp_ms)
+        .map_err(|_| AppError::Failed("timestamp is negative".to_owned()))?;
     Ok(UNIX_EPOCH + Duration::from_millis(timestamp_ms))
 }
 

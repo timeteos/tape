@@ -269,9 +269,12 @@ pub(crate) fn request_permission(state: &crate::modes::app::AppState) -> AppResu
             }
         });
         match result {
-            Ok(Permission::Denied | Permission::Unsupported) => shown
-                .publish_last_error("Notifications are unavailable or disabled in system settings"),
-            Err(error) => shown.publish_last_error(error.to_string()),
+            Ok(Permission::Denied | Permission::Unsupported) => {
+                shown.publish_last_error(crate::AppError::Unavailable(
+                    "Notifications are unavailable or disabled in system settings",
+                ))
+            }
+            Err(error) => shown.publish_last_error(crate::AppError::Failed(error.to_string())),
             _ => {}
         }
     });

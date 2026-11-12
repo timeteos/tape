@@ -8,7 +8,7 @@ use crate::modes::setup::SetupState;
 use crate::{AppError, CreateLibraryInput, Library, StatusViewModel, TapeApp};
 
 pub(crate) async fn handle(app: &TapeApp, state: &SetupState, code: &str) -> Result<(), AppError> {
-    let code = PairingCode::parse(code).map_err(|error| AppError::new(error.to_string()))?;
+    let code = PairingCode::parse(code)?;
     let address = SocketAddr::from((code.address(), code.port()));
     join_at(app, state, &code, address).await
 }
@@ -26,13 +26,10 @@ pub(crate) async fn join_at(
     let lan = network
         .lan
         .as_ref()
-        .ok_or_else(|| AppError::new("syncing is unavailable on this device"))?;
+        .ok_or_else(|| AppError::Unavailable("syncing is unavailable on this device"))?;
     let device_name = app.inner.network.device_name.current();
     log::debug!("joining a library from {address}");
-    let joined = lan
-        .join_at(code, address, &device_name)
-        .await
-        .map_err(|error| AppError::new(error.to_string()))?;
+    let joined = lan.join_at(code, address, &device_name).await?;
     network.peers.trust_inviter(joined.inviter, joined.address);
 
     // A new folder for this membership: a copy kept from a previous one
@@ -68,8 +65,7 @@ pub(crate) async fn join_at(
     library
         .catalog
         .add_device(joined.library.inviter, joined.inviter, joined.inviter_name)
-        .await
-        .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
+        .await?;
     app.inner
         .config_store
         .forget_other_copies(&library.info.library_id, library.info.id)
@@ -82,10 +78,10 @@ pub(crate) async fn join_at(
         .set_covers_wanted(&library.info.library_id, true)
         .await
     {
-        log::warn!("covers will not be downloaded: {}", error.message);
+        log::warn!("covers will not be downloaded: {error}");
     }
     if let Err(error) = app.enter_app_async(library).await {
-        app.show_error(error.message);
+        app.show_error(error.to_string());
     }
     Ok(())
 }

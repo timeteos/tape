@@ -307,7 +307,7 @@ pub struct StatusViewModel {
     pub notification_preferences: crate::NotificationPreferences,
     pub notification_permission: crate::NotificationPermission,
     pub notification_permission_pending: bool,
-    pub last_error: Option<String>,
+    pub last_error: Option<crate::AppError>,
     /// Whether this device can import (ADR 0006): desktop can, mobile not.
     pub can_import: bool,
     /// The import running, or the last one.

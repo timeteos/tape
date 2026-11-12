@@ -57,7 +57,7 @@ pub(crate) async fn library(state: AppState, mut shown: CatalogState) {
         if data_changed {
             // First: it drops from the catalog state the tags that are gone.
             if let Err(error) = tags::refresh(&state).await {
-                state.publish_last_error(error.message);
+                state.publish_last_error(error);
                 continue;
             }
         }
@@ -79,7 +79,7 @@ pub(crate) async fn library(state: AppState, mut shown: CatalogState) {
                     seen = data;
                 }
             }
-            Err(error) => state.publish_last_error(error.message),
+            Err(error) => state.publish_last_error(error),
         }
     }
 }
@@ -95,7 +95,7 @@ pub(crate) async fn search(state: AppState) {
             continue;
         };
         if let Err(error) = search::palette(&state, text).await {
-            state.publish_last_error(error.message);
+            state.publish_last_error(error);
         }
     }
 }

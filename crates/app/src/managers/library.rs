@@ -56,9 +56,7 @@ impl Library {
         storage: Arc<dyn LibraryStorageService>,
         files: Storage,
     ) -> AppResult<Self> {
-        let catalog = Catalog::open(info.db_path.clone())
-            .await
-            .map_err(catalog_error)?;
+        let catalog = Catalog::open(info.db_path.clone()).await?;
         Ok(Self::new(info, catalog, storage, files))
     }
 
@@ -76,8 +74,7 @@ impl Library {
             device_key,
             device_name.into(),
         ))
-        .await
-        .map_err(catalog_error)?;
+        .await?;
         Ok(Self::new(info, catalog, storage, files))
     }
 
@@ -103,17 +100,14 @@ impl Library {
             .collect();
         let files = self.files.clone();
         Box::pin(async move {
-            let mut rows = files.get_many(&blobs).await.map_err(storage_error)?;
+            let mut rows = files.get_many(&blobs).await?;
             // A present file gone from the disk is recorded missing at once:
             // it may be shown as a problem, and comes back only once hashed
             // (`Storage::locate`), not merely because a file is there again.
             for file in rows.values_mut() {
                 if file.status == Status::Present
                     && !file.path.exists()
-                    && files
-                        .change_status(file, Status::Missing)
-                        .await
-                        .map_err(storage_error)?
+                    && files.change_status(file, Status::Missing).await?
                 {
                     file.status = Status::Missing;
                 }
@@ -188,14 +182,14 @@ pub(crate) async fn write_artwork_thumbnails(
         for (path, spec) in missing {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent).map_err(|error| {
-                    AppError::new(format!("failed to create {}: {error}", parent.display()))
+                    AppError::Failed(format!("failed to create {}: {error}", parent.display()))
                 })?;
             }
             image
                 .thumbnail(spec.edge_px, spec.edge_px)
                 .save_with_format(&path, image_format(spec.format))
                 .map_err(|error| {
-                    AppError::new(format!(
+                    AppError::Failed(format!(
                         "failed to write artwork thumbnail {}: {error}",
                         path.display()
                     ))
@@ -204,11 +198,7 @@ pub(crate) async fn write_artwork_thumbnails(
         Ok(())
     })
     .await
-    .map_err(|error| AppError::new(format!("artwork thumbnails: {error}")))?
-}
-
-fn catalog_error(error: tape_catalog::CatalogError) -> AppError {
-    AppError::new(format!("catalog error: {error:?}"))
+    .map_err(|error| AppError::Failed(format!("artwork thumbnails: {error}")))?
 }
 
 /// What this device has of some files, as the device storage says, for
@@ -254,10 +244,6 @@ impl LocalFiles {
             Some(Status::Downloading) | None => FileStatus::Remote,
         }
     }
-}
-
-pub(crate) fn storage_error(error: tape_storage::StorageError) -> AppError {
-    AppError::new(error.to_string())
 }
 
 fn image_format(format: ArtworkImageFormat) -> image::ImageFormat {

@@ -74,7 +74,7 @@ async fn used_by_libraries(
     let libraries = config
         .libraries()
         .await
-        .map_err(|error| format!("cannot list the libraries: {}", error.message))?;
+        .map_err(|error| format!("cannot list the libraries: {error}"))?;
     let mut used: HashSet<BlobText> = HashSet::new();
     for library in libraries {
         if except == Some(library.library_id.as_str()) {
@@ -136,13 +136,13 @@ pub(crate) async fn delete_files(state: &AppState, scope: DownloadScope) -> AppR
     }
     let removal = result?;
     if let Some(first) = removal.failed.first() {
-        return Err(AppError::new(format!(
+        return Err(AppError::Failed(format!(
             "{} files could not be deleted: {first}",
             removal.failed.len()
         )));
     }
     if one && removal.deleted == 0 {
-        return Err(AppError::new(removal.why_kept()));
+        return Err(AppError::Invalid(removal.why_kept()));
     }
     Ok(())
 }
@@ -195,8 +195,7 @@ impl Removal {
 
 async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
     let library = &state.library;
-    let catalog_error = |error| AppError::new(format!("catalog error: {error:?}"));
-    let storage_error = |error| AppError::new(format!("storage error: {error}"));
+    let storage_error = |error| AppError::Storage(format!("storage error: {error}"));
 
     // The scope's tracks, by audio file.
     let rows = library
@@ -205,8 +204,7 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
             filter: crate::downloads::scope_filter(scope),
             ..TrackQuery::new()
         })
-        .await
-        .map_err(catalog_error)?;
+        .await?;
     let mut tracks_of: HashMap<BlobText, Vec<TrackId>> = HashMap::new();
     for row in rows {
         if let Some(blob) = row.blob_id {
@@ -225,8 +223,10 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
     // The command guard keeps the player still until the end.
     let guard = state.audio.command_guard().await?;
     let playing_blob = match playing(state) {
-        Some(track) => (library.catalog.track(&track).await)
-            .map_err(catalog_error)?
+        Some(track) => library
+            .catalog
+            .track(&track)
+            .await?
             .map(|track| track.blob_id),
         None => None,
     };
@@ -254,7 +254,7 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
         Some(&library.info.library_id),
     )
     .await
-    .map_err(|reason| AppError::new(format!("Cannot check the other libraries: {reason}")))?;
+    .map_err(|reason| AppError::Failed(format!("Cannot check the other libraries: {reason}")))?;
     files.retain(|(_, blob)| {
         if shared.contains(blob) {
             removal.shared += 1;
@@ -273,7 +273,7 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
     for batch in released.chunks(RELEASE_BATCH) {
         if let Err(error) = library.catalog.released_files(batch.to_vec()).await {
             crate::file_reports::report_present(library, released.clone()).await;
-            return Err(catalog_error(error));
+            return Err(error.into());
         }
     }
     let rows: Vec<StoredFile> = files.into_iter().map(|(row, _)| row).collect();
@@ -290,7 +290,7 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
         (deleted, failed)
     })
     .await
-    .map_err(|error| AppError::new(format!("cannot delete the files: {error}")))?;
+    .map_err(|error| AppError::Failed(format!("cannot delete the files: {error}")))?;
 
     if !failed.is_empty() {
         let blobs = failed

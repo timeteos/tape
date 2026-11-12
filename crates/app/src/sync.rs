@@ -33,8 +33,7 @@ use tokio::task::JoinHandle;
 use crate::managers::ConfigStore;
 use crate::modes::app::AppState;
 use crate::{
-    CatalogLog, DeviceSyncViewModel, DeviceViewModel, Library,
-    SyncProblem, SyncProgressViewModel,
+    CatalogLog, DeviceSyncViewModel, DeviceViewModel, Library, SyncProblem, SyncProgressViewModel,
 };
 
 pub(crate) const SYNC_INTERVAL: Duration = Duration::from_secs(30);
@@ -94,7 +93,7 @@ impl AppNetwork {
     ) -> Self {
         let files = store.files.clone();
         let mut addresses = store.peer_addresses().await.unwrap_or_else(|error| {
-            log::warn!("cannot read known addresses: {}", error.message);
+            log::warn!("cannot read known addresses: {error}");
             HashMap::new()
         });
         for known in addresses.values_mut() {
@@ -204,7 +203,7 @@ impl AppPeers {
         runtime.spawn(async move {
             while let Some((peer, addresses)) = changes.recv().await {
                 if let Err(error) = store.set_peer_addresses(&peer, &addresses).await {
-                    log::warn!("cannot remember an address: {}", error.message);
+                    log::warn!("cannot remember an address: {error}");
                 }
             }
         });
@@ -314,11 +313,7 @@ impl Drop for AbortOnDrop {
 }
 
 /// Serve and sync the open library, for as long as its session lives.
-pub(crate) fn start_library_sync(
-    state: &AppState,
-    network: &Arc<AppNetwork>,
-    runtime: &Handle,
-) {
+pub(crate) fn start_library_sync(state: &AppState, network: &Arc<AppNetwork>, runtime: &Handle) {
     let Some(lan) = network.lan.clone() else {
         return;
     };
@@ -360,7 +355,7 @@ async fn run_sync_loop(
     let mut covers_wanted = match network.config_store.covers_wanted(&library_id).await {
         Ok(wanted) => wanted,
         Err(error) => {
-            log::warn!("cannot read the covers request: {}", error.message);
+            log::warn!("cannot read the covers request: {error}");
             false
         }
     };
@@ -376,10 +371,10 @@ async fn run_sync_loop(
                         .set_covers_wanted(&library_id, false)
                         .await
                     {
-                        log::warn!("cannot clear the covers request: {}", error.message);
+                        log::warn!("cannot clear the covers request: {error}");
                     }
                 }
-                Err(error) => log::warn!("cannot request the covers: {}", error.message),
+                Err(error) => log::warn!("cannot request the covers: {error}"),
             }
         }
         let next_round = tokio::time::Instant::now() + SYNC_INTERVAL;

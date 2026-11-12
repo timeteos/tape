@@ -86,7 +86,7 @@ fn host(dir: &Path, music: &Path) -> Result<(), String> {
         .dispatch(SetupCommand::CreateLibrary {
             name: "Probe".to_owned(),
         })
-        .map_err(|error| error.message)?;
+        .map_err(|error| error.to_string())?;
     wait(
         sessions,
         Duration::from_secs(30),
@@ -98,13 +98,13 @@ fn host(dir: &Path, music: &Path) -> Result<(), String> {
         .dispatch(AppCommand::ImportPath(
             music.canonicalize().map_err(|e| e.to_string())?,
         ))
-        .map_err(|error| error.message)?;
+        .map_err(|error| error.to_string())?;
     let tracks = wait_stable_tracks(&view.views.catalog.updates, "the import")?;
     println!("[probe] imported {tracks} tracks");
 
     view.commands
         .dispatch(AppCommand::InviteDevice)
-        .map_err(|error| error.message)?;
+        .map_err(|error| error.to_string())?;
     let info = wait(
         view.views.library_info.updates.clone(),
         Duration::from_secs(10),
@@ -146,7 +146,7 @@ fn join(dir: &Path, code: &str) -> Result<(), String> {
         .dispatch(SetupCommand::JoinLibrary {
             code: code.to_owned(),
         })
-        .map_err(|error| error.message)?;
+        .map_err(|error| error.to_string())?;
     wait(sessions, Duration::from_secs(60), "joining", |session| {
         session.mode == TapeMode::App
     })?;
@@ -158,7 +158,7 @@ fn join(dir: &Path, code: &str) -> Result<(), String> {
     let started = Instant::now();
     view.commands
         .dispatch(AppCommand::Download(DownloadScope::Library))
-        .map_err(|error| error.message)?;
+        .map_err(|error| error.to_string())?;
     let info = wait(
         view.views.library_info.updates.clone(),
         Duration::from_secs(600),
@@ -184,7 +184,7 @@ fn join(dir: &Path, code: &str) -> Result<(), String> {
     // Every track plays from a local file whose content hashes to its name.
     view.commands
         .dispatch(AppCommand::RefreshLibrary)
-        .map_err(|error| error.message)?;
+        .map_err(|error| error.to_string())?;
     let catalog = wait(
         view.views.catalog.updates.clone(),
         Duration::from_secs(10),
@@ -244,7 +244,7 @@ fn tag(dir: &Path, port: u16, name: &str) -> Result<(), String> {
             name: name.to_owned(),
             track_id: None,
         })
-        .map_err(|error| error.message)?;
+        .map_err(|error| error.to_string())?;
     // Synced once the other device shows as synced after the tag.
     let tagged_at = now_ms();
     let info = wait(
@@ -306,7 +306,7 @@ fn open(dir: &Path, name: &str, port: u16) -> Result<TapeApp, String> {
             ..TapeAppServices::default()
         },
     )
-    .map_err(|error| error.message)
+    .map_err(|error| error.to_string())
 }
 
 fn app_view(app: &TapeApp) -> Result<tape_app::CommandView<AppCommand, tape_app::AppView>, String> {
@@ -411,7 +411,7 @@ impl LibraryStorageService for FolderStorage {
         Box::pin(async move {
             for kind in ["audio", "artwork"] {
                 std::fs::create_dir_all(self.root.join(kind))
-                    .map_err(|error| tape_app::AppError::new(error.to_string()))?;
+                    .map_err(|error| tape_app::AppError::Failed(error.to_string()))?;
             }
             Ok(())
         })

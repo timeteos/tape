@@ -13,37 +13,28 @@ pub(crate) async fn toggle_track_tag(
 ) -> Result<(), AppError> {
     // todo : lots of awaiting in this function, could be better
     (async {
-        let tag = state
-            .library
-            .catalog
-            .tag(&tag_id)
-            .await
-            .map_err(catalog_error)?;
+        let tag = state.library.catalog.tag(&tag_id).await?;
         if tag.is_none() {
-            return Err(AppError::new(format!("tag {} does not exist", tag_id.0)));
+            return Err(AppError::Invalid(format!(
+                "tag {} does not exist",
+                tag_id.0
+            )));
         }
 
-        let track_tags = state
-            .library
-            .catalog
-            .track_tags(&track_id)
-            .await
-            .map_err(catalog_error)?;
+        let track_tags = state.library.catalog.track_tags(&track_id).await?;
 
         if track_tags.contains(&tag_id) {
             state
                 .library
                 .catalog
                 .remove_tag_from_track(&tag_id, &track_id)
-                .await
-                .map_err(catalog_error)?;
+                .await?;
         } else {
             state
                 .library
                 .catalog
                 .add_tag_to_tracks(&tag_id, &[track_id])
-                .await
-                .map_err(catalog_error)?;
+                .await?;
         }
         Ok::<(), AppError>(())
     })
@@ -60,20 +51,14 @@ pub(crate) async fn create(
     let name = tag_name(name)?;
 
     (async {
-        let tag_id = state
-            .library
-            .catalog
-            .create_tag(name)
-            .await
-            .map_err(catalog_error)?;
+        let tag_id = state.library.catalog.create_tag(name).await?;
 
         if let Some(track_id) = track_id {
             state
                 .library
                 .catalog
                 .add_tag_to_tracks(&tag_id, &[track_id])
-                .await
-                .map_err(catalog_error)?;
+                .await?;
         }
 
         Ok::<(), AppError>(())
@@ -87,12 +72,7 @@ pub(crate) async fn rename(state: &AppState, tag_id: TagId, name: String) -> Res
     let name = tag_name(name)?;
     ensure_tag_exists(state, &tag_id).await?;
 
-    state
-        .library
-        .catalog
-        .rename_tag(&tag_id, name)
-        .await
-        .map_err(catalog_error)?;
+    state.library.catalog.rename_tag(&tag_id, name).await?;
     state.data_changed();
     Ok(())
 }
@@ -100,12 +80,7 @@ pub(crate) async fn rename(state: &AppState, tag_id: TagId, name: String) -> Res
 pub(crate) async fn delete(state: &AppState, tag_id: TagId) -> Result<(), AppError> {
     ensure_tag_exists(state, &tag_id).await?;
 
-    state
-        .library
-        .catalog
-        .delete_tag(&tag_id)
-        .await
-        .map_err(catalog_error)?;
+    state.library.catalog.delete_tag(&tag_id).await?;
     state.data_changed();
     Ok(())
 }
@@ -124,8 +99,7 @@ pub(crate) async fn add_tracks(
         .library
         .catalog
         .add_tag_to_tracks(&tag_id, &track_ids)
-        .await
-        .map_err(catalog_error)?;
+        .await?;
     state.data_changed();
     Ok(())
 }
@@ -149,19 +123,11 @@ pub(crate) fn set_filter(state: &AppState, tag_ids: Option<Vec<TagId>>) {
 
 /// The tags, and the files of each and of the library.
 pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
-    let tags = library.catalog.list_tags().await.map_err(catalog_error)?;
+    let tags = library.catalog.list_tags().await?;
     let ids: Vec<TagId> = tags.iter().map(|tag| tag.id.clone()).collect();
-    let files = library
-        .catalog
-        .tag_files(&ids)
-        .await
-        .map_err(catalog_error)?;
+    let files = library.catalog.tag_files(&ids).await?;
     let all = tape_core::TrackFilter::All;
-    let library_files = library
-        .catalog
-        .collection_files(&all)
-        .await
-        .map_err(catalog_error)?;
+    let library_files = library.catalog.collection_files(&all).await?;
     Ok(TagsViewModel {
         tags: tags
             .into_iter()
@@ -198,12 +164,7 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
 }
 
 pub(crate) async fn load_track_tags(state: &AppState, track_id: TrackId) -> Result<(), AppError> {
-    let tag_ids = state
-        .library
-        .catalog
-        .track_tags(&track_id)
-        .await
-        .map_err(catalog_error)?;
+    let tag_ids = state.library.catalog.track_tags(&track_id).await?;
     state.publish_track_tags(TrackTagsViewModel {
         track_id: Some(track_id),
         tag_ids,
@@ -212,29 +173,22 @@ pub(crate) async fn load_track_tags(state: &AppState, track_id: TrackId) -> Resu
 }
 
 async fn ensure_tag_exists(state: &AppState, tag_id: &TagId) -> Result<(), AppError> {
-    let exists = state
-        .library
-        .catalog
-        .tag(tag_id)
-        .await
-        .map_err(catalog_error)?
-        .is_some();
+    let exists = state.library.catalog.tag(tag_id).await?.is_some();
     if exists {
         Ok(())
     } else {
-        Err(AppError::new(format!("tag {} does not exist", tag_id.0)))
+        Err(AppError::Invalid(format!(
+            "tag {} does not exist",
+            tag_id.0
+        )))
     }
 }
 
 fn tag_name(name: String) -> Result<String, AppError> {
     let name = name.trim().to_owned();
     if name.is_empty() {
-        Err(AppError::new("tag name cannot be empty"))
+        Err(AppError::Invalid("tag name cannot be empty".to_owned()))
     } else {
         Ok(name)
     }
-}
-
-fn catalog_error(error: tape_catalog::CatalogError) -> AppError {
-    AppError::new(format!("catalog error: {error}"))
 }

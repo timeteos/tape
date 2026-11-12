@@ -17,8 +17,8 @@ use tape_storage::Status;
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
-use crate::modes::app::AppState;
 use crate::Library;
+use crate::modes::app::AppState;
 
 /// Reports written in one operation batch, at most.
 const REPORT_BATCH: usize = 500;

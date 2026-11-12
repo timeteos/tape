@@ -228,7 +228,7 @@ impl TapeApp {
         let runtime = Builder::new_multi_thread()
             .enable_all()
             .build()
-            .map_err(|error| AppError::new(format!("failed to build tokio runtime: {error}")))?;
+            .map_err(|error| AppError::Failed(format!("failed to build tokio runtime: {error}")))?;
         let started = runtime.block_on(start(config, &services, runtime.handle().clone()))?;
         let state = match &started.library {
             Some(library) => TapeState::Loading(format!("Opening {}...", library.info.name)),
@@ -318,7 +318,7 @@ impl TapeApp {
             .runtime
             .spawn(plan)
             .await
-            .map_err(|error| AppError::new(error.to_string()))?
+            .map_err(|error| AppError::Failed(error.to_string()))?
     }
 
     /// What `DeleteFiles(scope)` would delete, to confirm it first: the same,
@@ -330,7 +330,7 @@ impl TapeApp {
             .runtime
             .spawn(plan)
             .await
-            .map_err(|error| AppError::new(error.to_string()))?
+            .map_err(|error| AppError::Failed(error.to_string()))?
     }
 
     /// What the library has on this device, by album, artist or tag, and the
@@ -342,13 +342,13 @@ impl TapeApp {
             .runtime
             .spawn(storage)
             .await
-            .map_err(|error| AppError::new(error.to_string()))?
+            .map_err(|error| AppError::Failed(error.to_string()))?
     }
 
     fn app_state(&self) -> AppResult<AppState> {
         match self.inner.state.current() {
             TapeState::App(state) => Ok(state),
-            _ => Err(AppError::new("no library is open")),
+            _ => Err(AppError::Stale("no library is open")),
         }
     }
 
@@ -368,14 +368,11 @@ impl TapeApp {
         let initial_catalog = catalog::catalog_view(&library, &CatalogState::default(), &failures)
             .await
             .map_err(|error| {
-                AppError::new(format!(
-                    "failed to load initial catalog view: {}",
-                    error.message
-                ))
+                AppError::Failed(format!("failed to load initial catalog view: {error}"))
             })?;
-        let initial_tags = tags::tags_view(&library).await.map_err(|error| {
-            AppError::new(format!("failed to load initial tags: {}", error.message))
-        })?;
+        let initial_tags = tags::tags_view(&library)
+            .await
+            .map_err(|error| AppError::Failed(format!("failed to load initial tags: {error}")))?;
         let state = AppState::new_with_catalog(
             library,
             audio,
@@ -393,13 +390,13 @@ impl TapeApp {
         );
         // Reconcile this membership before publishing the first view.
         if let Err(error) = crate::controllers::app::devices::refresh_name(&state).await {
-            log::warn!("cannot refresh device name: {}", error.message);
-            state.publish_last_error(error.message);
+            log::warn!("cannot refresh device name: {error}");
+            state.publish_last_error(error);
             refresh_members(&state, &state.library, &self.inner.network).await;
         }
         let session = self
             .set_state(TapeState::App(state.clone()))
-            .ok_or_else(|| AppError::new("application is quitting"))?;
+            .ok_or_else(|| AppError::Stale("application is quitting"))?;
         let notification_state = state.clone();
         state.spawn_session_task(&self.inner.runtime, async move {
             notification_state.notifications.run().await;
@@ -553,15 +550,15 @@ async fn start(
 ) -> AppResult<Started> {
     let config_store = ConfigStore::open(config.db_path.clone())
         .await
-        .map_err(|error| AppError::new(format!("failed to open config store: {error}")))?;
+        .map_err(|error| AppError::Failed(format!("failed to open config store: {error}")))?;
     config.device_name = config_store
         .device_name(&config.device_name)
         .await
-        .map_err(|error| AppError::new(format!("failed to read the device name: {error}")))?;
+        .map_err(|error| AppError::Failed(format!("failed to read the device name: {error}")))?;
     let identity = config_store
         .device_identity(&config.machine_id)
         .await
-        .map_err(|error| AppError::new(format!("failed to read the device key: {error}")))?;
+        .map_err(|error| AppError::Failed(format!("failed to read the device key: {error}")))?;
     let network = Arc::new(
         AppNetwork::start(
             identity,
@@ -585,7 +582,7 @@ async fn start(
     let active = config_store
         .active_library()
         .await
-        .map_err(|error| AppError::new(format!("failed to read active library: {error}")))?;
+        .map_err(|error| AppError::Failed(format!("failed to read active library: {error}")))?;
     let library = match active {
         None => {
             log::info!("no active library configured; entering setup");
@@ -623,7 +620,7 @@ struct UnavailableLibraryStorageService;
 impl LibraryStorageService for UnavailableLibraryStorageService {
     fn ensure_roots<'a>(&'a self) -> LibraryStorageFuture<'a, Result<(), AppError>> {
         Box::pin(async move {
-            Err(AppError::new(
+            Err(AppError::Unavailable(
                 "library storage service is not configured for this app",
             ))
         })
@@ -656,10 +653,10 @@ impl LibraryStorageService for UnavailableLibraryStorageService {
 
 impl TapeState {
     /// Surface an error from a command handler in the active mode's status.
-    pub(crate) fn report_error(&self, message: String) {
+    pub(crate) fn report_error(&self, error: AppError) {
         match self {
-            Self::App(state) => state.publish_last_error(message),
-            Self::Setup(state) => state.publish_last_error(message),
+            Self::App(state) => state.publish_last_error(error),
+            Self::Setup(state) => state.publish_last_error(error),
             Self::Loading(_) | Self::Error(_) => {}
         }
     }

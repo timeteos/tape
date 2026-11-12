@@ -361,8 +361,8 @@ fn dispatch_enqueues_and_controller_reports_errors_in_status() {
         status.last_error.is_some()
     });
     assert_eq!(
-        status.last_error.as_deref(),
-        Some("library name cannot be empty")
+        status.last_error.as_ref().map(ToString::to_string),
+        Some("library name cannot be empty".to_owned())
     );
 }
 
@@ -401,11 +401,7 @@ fn commands_from_a_previous_session_are_rejected_even_in_the_same_mode() {
             name: "   ".to_owned(),
         })
         .unwrap_err();
-    assert!(
-        error.message.contains("no longer valid"),
-        "{}",
-        error.message
-    );
+    assert!(error.to_string().contains("no longer valid"), "{error}");
 
     let StateView::Setup(current) = app.view_state() else {
         panic!("expected setup mode");
@@ -433,7 +429,7 @@ impl LibraryStorageService for TempLibraryStorage {
     fn ensure_roots<'a>(&'a self) -> LibraryStorageFuture<'a, AppResult<()>> {
         Box::pin(async move {
             std::fs::create_dir_all(&self.root)
-                .map_err(|error| crate::AppError::new(error.to_string()))
+                .map_err(|error| crate::AppError::Failed(error.to_string()))
         })
     }
 
@@ -1594,7 +1590,9 @@ fn a_device_without_an_importer_cannot_import() {
     assert!(
         status
             .last_error
+            .as_ref()
             .unwrap()
+            .to_string()
             .contains("not available on this device")
     );
 }
@@ -1747,7 +1745,13 @@ fn play(view: &AppCommandView, row: &crate::TrackRowViewModel) {
 }
 
 fn last_error(view: &AppCommandView) -> Option<String> {
-    view.views.status.updates.borrow().last_error.clone()
+    view.views
+        .status
+        .updates
+        .borrow()
+        .last_error
+        .clone()
+        .map(|error| error.to_string())
 }
 
 #[test]

@@ -13,7 +13,7 @@ use crate::managers::library::LocalFiles;
 use crate::modes::app::AppState;
 use crate::modes::catalog_state::CatalogState;
 use crate::{
-    AlbumRowViewModel, AlbumSortAttribute, AlbumViewModel, AlbumsViewModel, AppError, AppResult,
+    AlbumRowViewModel, AlbumSortAttribute, AlbumViewModel, AlbumsViewModel, AppResult,
     ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogFilter, CatalogGroupSort,
     CatalogQuery, CatalogViewModel, FileHolder, ListingTotals, SortOrder, TrackRowViewModel,
     TrackSortAttribute, TrackSortSpec, TracksViewModel,
@@ -133,11 +133,7 @@ async fn track_list_view(
     known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
     let track_filter = track_filter(filter, local_only);
-    let total_count = library
-        .catalog
-        .count_tracks(track_filter.clone())
-        .await
-        .map_err(catalog_error)?;
+    let total_count = library.catalog.count_tracks(track_filter.clone()).await?;
     let totals = match known_totals {
         Some(totals) => totals,
         None => listing_totals(library, &track_filter, TotalsOf::Tracks).await?,
@@ -151,8 +147,7 @@ async fn track_list_view(
                 .limit(range_limit(&requested_range))
                 .offset(range_offset(&requested_range)),
         )
-        .await
-        .map_err(catalog_error)?;
+        .await?;
     let local = local_files(library, &rows).await?;
     let reported = reported_on(library, &rows).await;
     let rows = rows
@@ -178,18 +173,9 @@ async fn album_list_view(
     known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
     let album_filter = track_filter(filter, local_only);
-    let total_count = library
-        .catalog
-        .count_album_groups(&album_filter)
-        .await
-        .map_err(catalog_error)?;
-    let library_is_empty = total_count == 0
-        && library
-            .catalog
-            .count_tracks(TrackFilter::All)
-            .await
-            .map_err(catalog_error)?
-            == 0;
+    let total_count = library.catalog.count_album_groups(&album_filter).await?;
+    let library_is_empty =
+        total_count == 0 && library.catalog.count_tracks(TrackFilter::All).await? == 0;
     let totals = match known_totals {
         Some(totals) => totals,
         None => listing_totals(library, &album_filter, TotalsOf::AlbumTracks).await?,
@@ -203,18 +189,13 @@ async fn album_list_view(
                 .limit(range_limit(&requested_range))
                 .offset(range_offset(&requested_range)),
         )
-        .await
-        .map_err(catalog_error)?;
+        .await?;
     // The originals of the page's covers, for those without thumbnails.
     let local = library
         .local_files(groups.iter().filter_map(|album| album.cover_art.as_ref()))
         .await?;
     let ids: Vec<AlbumId> = groups.iter().filter_map(|a| a.album_id.clone()).collect();
-    let files = library
-        .catalog
-        .album_files(&ids)
-        .await
-        .map_err(catalog_error)?;
+    let files = library.catalog.album_files(&ids).await?;
     let rows: Vec<AlbumRowViewModel> = groups
         .into_iter()
         .filter_map(|album| {
@@ -249,11 +230,7 @@ async fn artist_list_view(
     requested_range: Range<usize>,
     known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
-    let total_count = library
-        .catalog
-        .count_artists(local_only)
-        .await
-        .map_err(catalog_error)?;
+    let total_count = library.catalog.count_artists(local_only).await?;
     // Every track has an artist: the artists listing covers every track
     // (every local track, with `local_only`).
     let totals = match known_totals {
@@ -275,14 +252,9 @@ async fn artist_list_view(
             limit: Some(range_limit(&requested_range)),
             offset: Some(range_offset(&requested_range)),
         })
-        .await
-        .map_err(catalog_error)?;
+        .await?;
     let ids: Vec<ArtistId> = artists.iter().map(|artist| artist.id.clone()).collect();
-    let files = library
-        .catalog
-        .artist_files(&ids)
-        .await
-        .map_err(catalog_error)?;
+    let files = library.catalog.artist_files(&ids).await?;
     let rows: Vec<ArtistRowViewModel> = artists
         .into_iter()
         .map(|artist| ArtistRowViewModel {
@@ -316,13 +288,8 @@ async fn album_view(
                 .limit(range_limit(&requested_range))
                 .offset(range_offset(&requested_range)),
         )
-        .await
-        .map_err(catalog_error)?;
-    let albums = library
-        .catalog
-        .albums(AlbumQuery::new())
-        .await
-        .map_err(catalog_error)?;
+        .await?;
+    let albums = library.catalog.albums(AlbumQuery::new()).await?;
     let album = albums.into_iter().find(|album| album.id == album_id);
     let name = album
         .as_ref()
@@ -353,8 +320,7 @@ async fn album_view(
     let files = library
         .catalog
         .album_files(std::slice::from_ref(&album_id))
-        .await
-        .map_err(catalog_error)?;
+        .await?;
 
     Ok(CatalogViewModel::Album(AlbumViewModel {
         files: files.get(&album_id).copied().unwrap_or_default(),
@@ -380,8 +346,7 @@ async fn artist_view(
             limit: None,
             offset: None,
         })
-        .await
-        .map_err(catalog_error)?;
+        .await?;
     let name = artists
         .into_iter()
         .find(|artist| artist.id == artist_id)
@@ -397,21 +362,15 @@ async fn artist_view(
                 .limit(range_limit(&requested_range))
                 .offset(range_offset(&requested_range)),
         )
-        .await
-        .map_err(catalog_error)?;
+        .await?;
     let local = local_files(library, &tracks).await?;
     let reported = reported_on(library, &tracks).await;
     let album_ids: Vec<AlbumId> = tracks.iter().filter_map(|t| t.album_id.clone()).collect();
-    let album_files = library
-        .catalog
-        .album_files(&album_ids)
-        .await
-        .map_err(catalog_error)?;
+    let album_files = library.catalog.album_files(&album_ids).await?;
     let files = library
         .catalog
         .artist_files(std::slice::from_ref(&artist_id))
-        .await
-        .map_err(catalog_error)?;
+        .await?;
     let mut albums = Vec::<AlbumViewModel>::new();
 
     for track in tracks {
@@ -536,8 +495,7 @@ async fn listing_totals(
     let files = match of {
         TotalsOf::Tracks => library.catalog.track_files(filter).await,
         TotalsOf::AlbumTracks => library.catalog.album_track_files(filter).await,
-    }
-    .map_err(catalog_error)?;
+    }?;
     Ok(ListingTotals {
         duration_seconds: files
             .iter()
@@ -636,10 +594,6 @@ fn range_limit(range: &Range<usize>) -> u32 {
 
 fn range_offset(range: &Range<usize>) -> u32 {
     u32::try_from(range.start).unwrap_or(u32::MAX)
-}
-
-fn catalog_error(error: tape_catalog::CatalogError) -> AppError {
-    AppError::new(format!("catalog error: {error}"))
 }
 
 fn catalog_view_summary(view: &CatalogViewModel) -> String {

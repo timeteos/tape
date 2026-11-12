@@ -8,7 +8,7 @@ pub(crate) async fn handle(
 ) -> Result<(), AppError> {
     let name = name.trim().to_owned();
     if name.is_empty() {
-        return Err(AppError::new("library name cannot be empty"));
+        return Err(AppError::Invalid("library name cannot be empty".to_owned()));
     }
     state.publish_status(StatusViewModel::default());
 
@@ -46,10 +46,9 @@ pub(crate) async fn handle(
     library
         .catalog
         .set_discovery_secret(crate::sync::new_discovery_secret())
-        .await
-        .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
+        .await?;
     if let Err(error) = app.enter_app_async(library).await {
-        app.show_error(error.message);
+        app.show_error(error.to_string());
     }
     Ok(())
 }

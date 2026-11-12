@@ -114,7 +114,7 @@ async fn send(
 }
 
 fn op_id(track_id: &TrackId) -> Result<ops::TrackId, AppError> {
-    ops::TrackId::try_from(track_id).map_err(|_| AppError::new("invalid track id"))
+    ops::TrackId::try_from(track_id).map_err(|_| AppError::Invalid("invalid track id".to_owned()))
 }
 
 async fn ensure_here(state: &AppState, track: ops::TrackId) -> Result<(), AppError> {
@@ -123,7 +123,7 @@ async fn ensure_here(state: &AppState, track: ops::TrackId) -> Result<(), AppErr
     };
     match tracks.item(track).await {
         Some(_) => Ok(()),
-        None => Err(AppError::new("this track is not on this device")),
+        None => Err(AppError::NotOnDevice),
     }
 }
 
@@ -174,13 +174,7 @@ async fn player_view_model(
         return Ok(None);
     };
     let track_id = TrackId::from(current);
-    let Some(track) = state
-        .library
-        .catalog
-        .track(&track_id)
-        .await
-        .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?
-    else {
+    let Some(track) = state.library.catalog.track(&track_id).await? else {
         return Ok(None);
     };
 
@@ -268,13 +262,7 @@ async fn track_rows_for_queue(
 ) -> Result<Vec<TrackRowViewModel>, AppError> {
     let mut tracks = Vec::with_capacity(queue.len());
     for track_id in queue {
-        if let Some(track) = state
-            .library
-            .catalog
-            .track(track_id)
-            .await
-            .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?
-        {
+        if let Some(track) = state.library.catalog.track(track_id).await? {
             tracks.push(track);
         }
     }

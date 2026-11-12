@@ -13,11 +13,7 @@ const PALETTE_LIMIT: usize = 64;
 /// Listings keep their filter.
 pub(crate) async fn palette(state: &AppState, text: String) -> Result<(), AppError> {
     let library = &state.library;
-    let found = library
-        .catalog
-        .search(&text, PALETTE_LIMIT)
-        .await
-        .map_err(|error| AppError::new(format!("catalog error: {error}")))?;
+    let found = library.catalog.search(&text, PALETTE_LIMIT).await?;
     let covers = found
         .albums
         .iter()

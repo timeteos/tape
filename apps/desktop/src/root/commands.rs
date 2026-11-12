@@ -16,7 +16,7 @@ impl TapeRoot {
         // results arrive through the view-model subscriptions and failures are
         // reported in `status_view.last_error`.
         if let Err(error) = commands.dispatch(command) {
-            self.local_error = Some(error.message);
+            self.local_error = Some(error.to_string());
         }
     }
 
@@ -28,7 +28,7 @@ impl TapeRoot {
         };
 
         if let Err(error) = commands.dispatch(command) {
-            self.local_error = Some(error.message);
+            self.local_error = Some(error.to_string());
         }
     }
 

@@ -38,9 +38,8 @@ use crate::managers::library::write_artwork_thumbnails;
 use crate::modes::app::AppState;
 use crate::sync::AppPeers;
 use crate::{
-    AppError, AppResult, DownloadPlan, DownloadScope,
-    DownloadsViewModel, FailedFile, Library, LibraryStorageService, RemovalPlan, RunningFile,
-    StorageViewModel,
+    AppError, AppResult, DownloadPlan, DownloadScope, DownloadsViewModel, FailedFile, Library,
+    LibraryStorageService, RemovalPlan, RunningFile, StorageViewModel,
 };
 
 /// Covers larger than this get no thumbnails (they would be read whole
@@ -152,7 +151,7 @@ impl AppStore {
             && let Err(error) =
                 write_artwork_thumbnails(&*self.paths, &BlobText::from(blob), &bytes).await
         {
-            log::warn!("no thumbnails for a downloaded cover: {}", error.message);
+            log::warn!("no thumbnails for a downloaded cover: {error}");
         }
     }
 
@@ -538,19 +537,14 @@ pub(crate) fn scope_filter(scope: &DownloadScope) -> TrackFilter {
 pub(crate) async fn download(state: &AppState, scope: DownloadScope) -> AppResult<()> {
     let result = download_inner(state, scope).await;
     if let Err(error) = &result {
-        state.notifications.download_error(error.message.clone(), 1);
+        state.notifications.download_error(error.to_string(), 1);
     }
     result
 }
 
 async fn download_inner(state: &AppState, scope: DownloadScope) -> AppResult<()> {
     let filter = scope_filter(&scope);
-    let needed = state
-        .library
-        .catalog
-        .files(filter.clone())
-        .await
-        .map_err(catalog_error)?;
+    let needed = state.library.catalog.files(filter.clone()).await?;
     let audio: Vec<BlobText> = needed
         .iter()
         .filter(|file| file.role == FileRole::Audio)
@@ -564,25 +558,19 @@ async fn download_inner(state: &AppState, scope: DownloadScope) -> AppResult<()>
         .network
         .downloads
         .as_ref()
-        .ok_or_else(|| AppError::new("downloading needs the network, which is off"))?;
+        .ok_or_else(|| AppError::Unavailable("downloading needs the network, which is off"))?;
     // One track asked for alone: its file, gone missing, is fetched again.
     if matches!(scope, DownloadScope::Track(_)) {
         forget_missing(&state.library.files, &audio).await;
     }
-    let (_, needed_bytes) = state
-        .library
-        .catalog
-        .to_download(&filter)
-        .await
-        .map_err(catalog_error)?;
+    let (_, needed_bytes) = state.library.catalog.to_download(&filter).await?;
     if let Some(free) = free_space(&state.library)
         && needed_bytes > free
     {
-        return Err(AppError::new(format!(
-            "Not enough space on this device: {} MB to download, {} MB free",
-            needed_bytes / 1_000_000,
-            free / 1_000_000
-        )));
+        return Err(AppError::NotEnoughSpace {
+            needed_mb: needed_bytes / 1_000_000,
+            free_mb: free / 1_000_000,
+        });
     }
     let queued = downloads.request(wanted_files(needed)).await;
     let message = (queued == 0).then(|| "Nothing to download".to_owned());
@@ -659,8 +647,7 @@ pub(crate) async fn download_covers(state: &AppState) -> AppResult<()> {
         .library
         .catalog
         .files(TrackFilter::All)
-        .await
-        .map_err(catalog_error)?
+        .await?
         .into_iter()
         .filter(|file| file.role == FileRole::Cover)
         .collect();
@@ -673,7 +660,7 @@ pub(crate) async fn cancel(state: &AppState, scope: &DownloadScope) -> AppResult
     let Some(downloads) = &state.network.downloads else {
         return Ok(());
     };
-    let files = (state.library.catalog.files(scope_filter(scope)).await).map_err(catalog_error)?;
+    let files = state.library.catalog.files(scope_filter(scope)).await?;
     let blobs = (files.iter())
         .filter_map(|file| BlobId::try_from(&file.blob_id).ok())
         .collect();
@@ -705,8 +692,7 @@ pub(crate) async fn plan_download(
         .library
         .catalog
         .to_download(&scope_filter(scope))
-        .await
-        .map_err(catalog_error)?;
+        .await?;
     Ok(DownloadPlan {
         tracks,
         bytes,
@@ -722,18 +708,12 @@ pub(crate) async fn plan_removal(
 ) -> AppResult<RemovalPlan> {
     let catalog = &state.library.catalog;
     let filter = scope_filter(scope);
-    let files = catalog
-        .collection_files(&filter)
-        .await
-        .map_err(catalog_error)?;
-    let last_copies = catalog.last_copies(&filter).await.map_err(catalog_error)?;
+    let files = catalog.collection_files(&filter).await?;
+    let last_copies = catalog.last_copies(&filter).await?;
     let mut playing = crate::file_cleanup::playing(state);
     if let Some(track) = &playing {
         let in_scope = TrackFilter::and(vec![filter, TrackFilter::id(track.clone())]);
-        let here = catalog
-            .collection_files(&in_scope)
-            .await
-            .map_err(catalog_error)?;
+        let here = catalog.collection_files(&in_scope).await?;
         if here.local == 0 {
             playing = None;
         }
@@ -749,8 +729,8 @@ pub(crate) async fn plan_removal(
 /// What the library has on this device, by `kind`, and the disk's space.
 pub(crate) async fn storage(state: &AppState, kind: CollectionKind) -> AppResult<StorageViewModel> {
     let catalog = &state.library.catalog;
-    let library = (catalog.collection_files(&TrackFilter::All).await).map_err(catalog_error)?;
-    let collections = (catalog.stored_collections(kind).await).map_err(catalog_error)?;
+    let library = catalog.collection_files(&TrackFilter::All).await?;
+    let collections = catalog.stored_collections(kind).await?;
     let folder = files_folder(&state.library);
     Ok(StorageViewModel {
         library,
@@ -758,8 +738,4 @@ pub(crate) async fn storage(state: &AppState, kind: CollectionKind) -> AppResult
         total_bytes: folder.as_ref().and_then(|f| fs4::total_space(f).ok()),
         collections,
     })
-}
-
-fn catalog_error(error: tape_catalog::CatalogError) -> AppError {
-    AppError::new(format!("catalog error: {error:?}"))
 }

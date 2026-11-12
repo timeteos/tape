@@ -22,12 +22,9 @@ use tokio::task::JoinSet;
 
 use crate::importer::{ImportError, Importer, Prepared, PreparedFile, Source};
 use crate::library_storage::LibraryStorageService;
-use crate::managers::library::{storage_error, write_artwork_thumbnails};
+use crate::managers::library::write_artwork_thumbnails;
 use crate::modes::app::AppState;
-use crate::{
-    AppError, AppResult, ImportProgressPhase, ImportProgressViewModel,
-    Library,
-};
+use crate::{AppError, AppResult, ImportProgressPhase, ImportProgressViewModel, Library};
 
 /// Tracks written at a time.
 const BATCH: usize = 100;
@@ -102,7 +99,9 @@ pub(crate) fn start_imports(
 /// for.
 pub(crate) fn import(state: &AppState, root: PathBuf) -> AppResult<()> {
     if !state.status().can_import {
-        return Err(AppError::new("importing is not available on this device"));
+        return Err(AppError::Unavailable(
+            "importing is not available on this device",
+        ));
     }
     let waiting = {
         let mut waiting = state.imports.lock();
@@ -171,8 +170,8 @@ async fn run(
     };
     import.progress.waiting = state.imports.lock().paths.len();
     if let Err(error) = outcome {
-        log::warn!("import failed: {}", error.message);
-        state.update_status(|status| status.last_error = Some(error.message));
+        log::warn!("import failed: {error}");
+        state.update_status(|status| status.last_error = Some(error));
     }
     import.show(true);
     log::debug!(
@@ -214,8 +213,8 @@ impl Import {
         let importer = Arc::clone(&service.importer);
         let sources = tokio::task::spawn_blocking(move || importer.list(&root))
             .await
-            .map_err(|error| AppError::new(format!("import: {error}")))?
-            .map_err(|error| AppError::new(format!("import: {error}")))?;
+            .map_err(|error| AppError::Failed(format!("import: {error}")))?
+            .map_err(|error| AppError::Failed(format!("import: {error}")))?;
         self.progress.total = Some(sources.len());
         self.progress.phase = ImportProgressPhase::Importing;
         self.show(true);
@@ -223,7 +222,7 @@ impl Import {
         let sources = self.skip_unchanged(sources).await?;
         tokio::fs::create_dir_all(&service.scratch)
             .await
-            .map_err(|error| AppError::new(format!("import: {error}")))?;
+            .map_err(|error| AppError::Failed(format!("import: {error}")))?;
 
         let mut sources = sources.into_iter();
         let mut running = JoinSet::new();
@@ -270,12 +269,7 @@ impl Import {
     /// has, are counted as already there; the others are returned.
     async fn skip_unchanged(&mut self, sources: Vec<Source>) -> AppResult<Vec<Source>> {
         let paths: Vec<PathBuf> = sources.iter().map(|source| source.path.clone()).collect();
-        let remembered = self
-            .library
-            .files
-            .imported_sources(&paths)
-            .await
-            .map_err(storage_error)?;
+        let remembered = self.library.files.imported_sources(&paths).await?;
         let unchanged: HashMap<PathBuf, BlobId> = sources
             .iter()
             .filter_map(|source| {
@@ -286,18 +280,8 @@ impl Import {
             .collect();
         let blobs: Vec<BlobId> = unchanged.values().copied().collect();
         let texts: Vec<BlobText> = blobs.iter().map(|blob| BlobText::from(*blob)).collect();
-        let used = self
-            .library
-            .catalog
-            .used_among(&texts)
-            .await
-            .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
-        let here = self
-            .library
-            .files
-            .get_many(&blobs)
-            .await
-            .map_err(storage_error)?;
+        let used = self.library.catalog.used_among(&texts).await?;
+        let here = self.library.files.get_many(&blobs).await?;
         let skipped = |blob: &BlobId| {
             used.contains(&BlobText::from(*blob))
                 && here
@@ -321,8 +305,7 @@ impl Import {
                 .library
                 .catalog
                 .tracks_with_blob(&BlobText::from(blob))
-                .await
-                .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?
+                .await?
                 .is_empty();
         // Even for a known track: the file may not be here (imported by
         // another device, or missing), and the import then serves as a
@@ -331,7 +314,7 @@ impl Import {
             if let Some(cover) = &prepared.cover {
                 discard(cover).await;
             }
-            self.problem(Some(&source.path), &error.message, false);
+            self.problem(Some(&source.path), &error.to_string(), false);
             return Ok(());
         }
         self.sources.push(ImportedSource {
@@ -352,7 +335,7 @@ impl Import {
             Some(cover) => match place(&self.library, cover, Kind::Cover).await {
                 Ok(()) => Some((BlobText::from(cover.blob), cover.size)),
                 Err(error) => {
-                    log::warn!("import: cover not kept: {}", error.message);
+                    log::warn!("import: cover not kept: {error}");
                     None
                 }
             },
@@ -389,19 +372,14 @@ impl Import {
                         .map(|pending| (pending.track, pending.cover))
                         .collect(),
                 )
-                .await
-                .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
+                .await?;
             self.progress.imported += ids.len();
             // A file another job is still downloading is reported when that
             // download ends.
             crate::file_reports::report_present(&self.library, audio).await;
             self.state.data_changed();
         }
-        self.library
-            .files
-            .record_imported_sources(&sources)
-            .await
-            .map_err(storage_error)?;
+        self.library.files.record_imported_sources(&sources).await?;
         Ok(())
     }
 
@@ -445,7 +423,7 @@ async fn place(library: &Library, file: &PreparedFile, kind: Kind) -> AppResult<
     let (library, file) = (library.clone(), file.clone());
     tokio::spawn(async move { place_now(&library, &file, kind).await })
         .await
-        .map_err(|error| AppError::new(format!("import: {error}")))?
+        .map_err(|error| AppError::Failed(format!("import: {error}")))?
 }
 
 async fn place_now(library: &Library, file: &PreparedFile, kind: Kind) -> AppResult<()> {
@@ -456,13 +434,7 @@ async fn place_now(library: &Library, file: &PreparedFile, kind: Kind) -> AppRes
             .storage
             .artwork_original_path(&text, Some(file.extension)),
     };
-    if library
-        .files
-        .locate(file.blob)
-        .await
-        .map_err(storage_error)?
-        .is_some()
-    {
+    if library.files.locate(file.blob).await?.is_some() {
         discard(file).await;
         return Ok(());
     }
@@ -472,12 +444,7 @@ async fn place_now(library: &Library, file: &PreparedFile, kind: Kind) -> AppRes
         status: Status::Downloading,
         size: file.size,
     };
-    if !library
-        .files
-        .claim_for_import(&row)
-        .await
-        .map_err(storage_error)?
-    {
+    if !library.files.claim_for_import(&row).await? {
         // Being downloaded: the download goes on.
         discard(file).await;
         return Ok(());
@@ -491,7 +458,7 @@ async fn place_now(library: &Library, file: &PreparedFile, kind: Kind) -> AppRes
     if let Err(error) = moved.await {
         let _ = library.files.abandon_download(file.blob).await;
         discard(file).await;
-        return Err(AppError::new(format!(
+        return Err(AppError::Failed(format!(
             "cannot write {}: {error}",
             destination.display()
         )));
@@ -499,8 +466,7 @@ async fn place_now(library: &Library, file: &PreparedFile, kind: Kind) -> AppRes
     library
         .files
         .finish_download(file.blob, &destination)
-        .await
-        .map_err(storage_error)?;
+        .await?;
     if kind == Kind::Cover {
         thumbnails(&*library.storage, &text, &destination).await;
     }
@@ -514,7 +480,7 @@ async fn thumbnails(storage: &dyn LibraryStorageService, blob: &BlobText, path: 
         return;
     };
     if let Err(error) = write_artwork_thumbnails(storage, blob, &bytes).await {
-        log::warn!("no thumbnails for an imported cover: {}", error.message);
+        log::warn!("no thumbnails for an imported cover: {error}");
     }
 }
 

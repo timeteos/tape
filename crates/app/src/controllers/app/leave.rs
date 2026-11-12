@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use crate::modes::app::AppState;
-use crate::{AppError, AppResult, TapeApp};
+use crate::{AppResult, TapeApp};
 
 /// How long the last sync may take, so that leaving never hangs on a member
 /// that is away.
@@ -44,8 +44,7 @@ pub(crate) async fn handle(app: &TapeApp, state: &AppState) -> AppResult<()> {
         .library
         .catalog
         .remove_device(own, crate::sync::new_discovery_secret())
-        .await
-        .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
+        .await?;
     crate::sync::final_round(state, &state.network, LAST_SYNC).await;
     app.inner
         .config_store

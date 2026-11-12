@@ -130,5 +130,5 @@ fn clean_extension(extension: Option<&str>) -> Option<String> {
 }
 
 fn storage_error(error: std::io::Error) -> AppError {
-    AppError::new(format!("failed to prepare library storage: {error}"))
+    AppError::Failed(format!("failed to prepare library storage: {error}"))
 }

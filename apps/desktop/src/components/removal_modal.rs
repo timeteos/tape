@@ -107,7 +107,7 @@ impl TapeRoot {
                     }
                     Err(error) => {
                         this.removal_modal = None;
-                        this.local_error = Some(error.message);
+                        this.local_error = Some(error.to_string());
                     }
                 }
                 cx.notify();

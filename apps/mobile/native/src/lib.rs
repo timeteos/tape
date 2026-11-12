@@ -55,7 +55,7 @@ impl std::error::Error for MobileBridgeError {}
 
 impl From<AppError> for MobileBridgeError {
     fn from(value: AppError) -> Self {
-        Self::new(value.message)
+        Self::new(value.to_string())
     }
 }
 
@@ -97,11 +97,12 @@ impl PlayerFactory for MobilePlayerFactory {
         #[cfg(all(any(target_os = "android", target_os = "ios"), feature = "uniffi"))]
         {
             let (sender, receiver) = mpsc::unbounded_channel();
-            let player = tape_player::mobile::NativePlayer::new(sender).map_err(AppError::new)?;
+            let player =
+                tape_player::mobile::NativePlayer::new(sender).map_err(AppError::Failed)?;
             Ok((Box::new(player), receiver))
         }
         #[cfg(not(all(any(target_os = "android", target_os = "ios"), feature = "uniffi")))]
-        Err(AppError::new("No player on this platform yet"))
+        Err(AppError::Unavailable("No player on this platform yet"))
     }
 }
 
@@ -225,7 +226,7 @@ fn clean_extension(extension: Option<&str>) -> Option<String> {
 }
 
 fn storage_error(error: std::io::Error) -> AppError {
-    AppError::new(format!("failed to prepare mobile library storage: {error}"))
+    AppError::Failed(format!("failed to prepare mobile library storage: {error}"))
 }
 
 #[cfg(feature = "uniffi")]

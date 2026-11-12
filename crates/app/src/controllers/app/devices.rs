@@ -13,22 +13,12 @@ pub(crate) async fn refresh_name(state: &AppState) -> AppResult<()> {
     let name = state.network.device_name.current();
     state.network.config_store.device_name(&name).await?;
     let device = state.library.device_id();
-    let devices = state
-        .library
-        .catalog
-        .devices()
-        .await
-        .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
+    let devices = state.library.catalog.devices().await?;
     if devices
         .iter()
         .any(|member| member.id == device && member.name != name)
     {
-        state
-            .library
-            .catalog
-            .rename_device(device, name)
-            .await
-            .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
+        state.library.catalog.rename_device(device, name).await?;
     }
     refresh_members(state, &state.library, &state.network).await;
     Ok(())
@@ -43,18 +33,16 @@ pub(crate) async fn invite(state: &AppState) -> AppResult<()> {
     let lan = network
         .lan
         .clone()
-        .ok_or_else(|| AppError::new("syncing is unavailable on this device"))?;
+        .ok_or_else(|| AppError::Unavailable("syncing is unavailable on this device"))?;
     let address = *private_addresses()
         .first()
-        .ok_or_else(|| AppError::new("this device is not on a local network"))?;
+        .ok_or_else(|| AppError::Unavailable("this device is not on a local network"))?;
     let library = InvitedLibrary {
         id: state.library.info.library_id.clone(),
         name: state.library.info.name.clone(),
         inviter: state.library.device_id(),
     };
-    let mut invitation = lan
-        .invite(library, &network.device_name.current(), address)
-        .map_err(|error| AppError::new(error.to_string()))?;
+    let mut invitation = lan.invite(library, &network.device_name.current(), address)?;
     state.publish_invitation(Some(invitation.code.to_display()), None);
 
     let state = state.clone();
@@ -122,16 +110,17 @@ pub(crate) fn cancel_invitation(state: &AppState) -> AppResult<()> {
 pub(crate) async fn remove(state: &AppState, device_id: &str) -> AppResult<()> {
     let device = u64::from_str_radix(device_id, 16)
         .map(DeviceId)
-        .map_err(|_| AppError::new(format!("not a device id: {device_id}")))?;
+        .map_err(|_| AppError::Invalid(format!("not a device id: {device_id}")))?;
     if device == state.library.device_id() {
-        return Err(AppError::new("this device cannot remove itself"));
+        return Err(AppError::Invalid(
+            "this device cannot remove itself".to_owned(),
+        ));
     }
     state
         .library
         .catalog
         .remove_device(device, crate::sync::new_discovery_secret())
-        .await
-        .map_err(|error| AppError::new(format!("catalog error: {error:?}")))?;
+        .await?;
     refresh_members(state, &state.library, &state.network).await;
     Ok(())
 }

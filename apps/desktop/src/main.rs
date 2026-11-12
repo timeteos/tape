@@ -130,7 +130,7 @@ impl PlayerFactory for DesktopPlayerFactory {
     fn create(&self) -> Result<(Box<dyn Player>, mpsc::UnboundedReceiver<PlayerEvent>), AppError> {
         let (events, receiver) = mpsc::unbounded_channel();
         let player = DesktopPlayer::new(events)
-            .map_err(|error| AppError::new(format!("audio output error: {error}")))?;
+            .map_err(|error| AppError::Failed(format!("audio output error: {error}")))?;
         Ok((Box::new(player), receiver))
     }
 }

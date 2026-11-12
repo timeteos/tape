@@ -46,9 +46,7 @@ impl SetupState {
         self.status.publish(status);
     }
 
-    pub(crate) fn publish_last_error(&self, message: impl Into<String>) {
-        let message = message.into();
-        self.status
-            .update(|status| status.last_error = Some(message));
+    pub(crate) fn publish_last_error(&self, error: crate::AppError) {
+        self.status.update(|status| status.last_error = Some(error));
     }
 }

@@ -689,7 +689,7 @@ impl TryFrom<ArtistViewModel> for ArtistDetailDto {
 impl From<StatusViewModel> for StatusDto {
     fn from(value: StatusViewModel) -> Self {
         Self {
-            last_error: value.last_error,
+            last_error: value.last_error.map(|error| error.to_string()),
         }
     }
 }

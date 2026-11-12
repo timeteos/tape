@@ -40,7 +40,7 @@ impl std::error::Error for UiError {}
 
 impl From<AppError> for UiError {
     fn from(error: AppError) -> Self {
-        Self::new(error.message)
+        Self::new(error.to_string())
     }
 }
 
