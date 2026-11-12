@@ -106,8 +106,7 @@ const RELEASE_BATCH: usize = 500;
 
 /// The track playing, if any.
 pub(crate) fn playing(state: &AppState) -> Option<TrackId> {
-    let playback = state.audio.current()?;
-    let current = playback.state().borrow().current?;
+    let current = state.playback.state().borrow().current?;
     Some(TrackId::from(current))
 }
 
@@ -217,8 +216,6 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
     if let Some(downloads) = &state.network.downloads {
         downloads.cancel(blobs.clone()).await;
     }
-    // The command guard keeps the player still until the end.
-    let guard = state.audio.command_guard().await?;
     let playing_blob = match playing(state) {
         Some(track) => library
             .catalog
@@ -310,17 +307,16 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
     // The player may hold the path of an upcoming item prepared before:
     // forgetting the tracks rebuilds its window without them, as for a file
     // found missing.
-    if let Some(playback) = guard.live().await {
-        for file in &deleted {
-            for track in &tracks_of[&file.blob] {
-                if let Ok(track) = tape_core::ops::TrackId::try_from(track) {
-                    playback.command(tape_player::Command::Forget(track)).await;
-                }
+    for file in &deleted {
+        for track in &tracks_of[&file.blob] {
+            if let Ok(track) = tape_core::ops::TrackId::try_from(track) {
+                state
+                    .playback
+                    .command(tape_player::Command::Forget(track))
+                    .await;
             }
         }
-        crate::playback::publish(state).await?;
     }
-    drop(guard);
     // The rows, and the counts of the tags and the library.
     state.data_changed();
     Ok(removal)

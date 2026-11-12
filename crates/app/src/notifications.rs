@@ -85,7 +85,7 @@ impl AppNotifications {
             *previous = None;
             return;
         };
-        // Pausing or resuming and the 500ms position ticker are not track changes.
+        // Pausing, resuming or a move of the position are not track changes.
         if player.state != PlaybackState::Playing
             || player.track_id.is_none()
             || *previous == player.track_id

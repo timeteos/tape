@@ -9,7 +9,6 @@ use crate::commands::{RuntimeCommand, SessionCommand};
 use crate::controller::run_controller;
 use crate::devices::sync::{AppNetwork, refresh_members, start_library_sync};
 use crate::files::importer::Importer;
-pub use crate::playback::player::PlayerFactory;
 use crate::runtime::{RuntimeNode, close_deadline, run_on_runtime, wait_for_shutdown};
 use crate::state::app::AppState;
 use crate::state::catalog_state::CatalogState;
@@ -21,6 +20,7 @@ use crate::{
     DownloadPlan, DownloadScope, Library, RemovalPlan, SetupCommand, SetupView, StorageViewModel,
 };
 use tape_core::ops::DeviceId;
+pub use tape_player::PlayerFactory;
 
 /// How the UI shows a device id: 16 hex digits, as in track ids.
 pub(crate) fn device_text(id: DeviceId) -> String {
@@ -68,7 +68,7 @@ impl Default for TapeAppServices {
             library_storage: Arc::new(UnavailableLibraryStorageService),
             device_name: Arc::new(tape_device_name::SystemDeviceName),
             notifications: Arc::new(tape_notifications::Unavailable),
-            player: Arc::new(crate::playback::player::SimPlayerFactory),
+            player: Arc::new(tape_player::SimPlayerFactory),
             importer: None,
         }
     }
@@ -351,10 +351,14 @@ impl TapeApp {
             library.info.name,
             library.info.db_path.display()
         );
-        // The player is made when something is first played.
-        let audio = Arc::new(crate::playback::player::AppPlayer::new(
+        // The platform's player is made when something is first played or
+        // queued.
+        let playback = tape_player::Playback::new(
             self.inner.services.player.clone(),
-        ));
+            Arc::new(crate::playback::source::LibraryTracks {
+                library: library.clone(),
+            }),
+        );
         crate::files::downloads::open_downloading(&library, &self.inner.network.open_catalog).await;
         let failures = crate::files::downloads::Failures::new();
         let initial_catalog =
@@ -368,7 +372,7 @@ impl TapeApp {
             .map_err(|error| AppError::Failed(format!("failed to load initial tags: {error}")))?;
         let state = AppState::new_with_catalog(
             library,
-            audio,
+            playback,
             initial_catalog,
             initial_tags,
             self.inner.network.clone(),
@@ -387,17 +391,13 @@ impl TapeApp {
             state.publish_last_error(error);
             refresh_members(&state, &state.library, &self.inner.network).await;
         }
-        let session = self
-            .set_state(TapeState::App(state.clone()))
-            .ok_or_else(|| AppError::Stale("application is quitting"))?;
+        self.set_state(TapeState::App(state.clone()))
+            .ok_or(AppError::Stale("application is quitting"))?;
         let notification_state = state.clone();
         state.spawn_session_task(&self.inner.runtime, async move {
             notification_state.notifications.run().await;
         });
-        state.start_playback_ticker(
-            &self.inner.runtime,
-            self.command_sender(session, RuntimeCommand::App),
-        );
+        state.start_playback(&self.inner.runtime);
         state.start_projections(&self.inner.runtime, CatalogState::default());
         start_library_sync(&state, &self.inner.network, &self.inner.runtime);
         crate::files::downloads::start_downloads(&state, &self.inner.runtime);

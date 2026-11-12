@@ -1,5 +1,5 @@
 use crate::devices::sync::AppNetwork;
-use crate::runtime::{RuntimeNode, SessionTasks};
+use crate::runtime::{RuntimeNode, SessionTasks, bounded_drain};
 use crate::state::catalog_state::CatalogState;
 use crate::{
     AppCommand, CatalogViewModel, CommandSender, CommandView, DeviceSyncViewModel, DeviceViewModel,
@@ -8,9 +8,8 @@ use crate::{
 };
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 use tokio::runtime::Handle;
+use tokio::sync::watch;
 
 #[derive(Clone)]
 pub struct AppView {
@@ -28,7 +27,7 @@ pub struct AppView {
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) library: Library,
-    pub(crate) audio: Arc<crate::playback::player::AppPlayer>,
+    pub(crate) playback: tape_player::Playback,
     pub(crate) notifications: Arc<crate::notifications::AppNotifications>,
     /// What the catalog should show. Source of truth for the catalog query
     /// and the tag selection; never exposed directly to frontends.
@@ -43,23 +42,20 @@ pub(crate) struct AppState {
     library_info: RuntimeNode<LibraryInfoViewModel>,
     downloads: RuntimeNode<DownloadsViewModel>,
     session_tasks: Arc<SessionTasks>,
+    /// Whether the accounting writer ended. True until playback starts, so
+    /// a state whose tasks never started shuts down at once.
+    accounting_done: watch::Sender<bool>,
     pub(crate) network: Arc<AppNetwork>,
     /// The imports asked for in this session.
     pub(crate) imports: Arc<crate::files::imports::ImportQueue>,
-    /// Set while a ticker-issued `RefreshPlayback` is queued, so a busy
-    /// controller doesn't accumulate a backlog of identical refreshes.
-    playback_refresh_pending: Arc<AtomicBool>,
     /// What tells the catalog, tags and search views to be computed again.
     projections: Arc<crate::projection::Projections>,
 }
 
-/// How often the player position is refreshed while something is playing.
-const PLAYBACK_TICK: Duration = Duration::from_millis(500);
-
 impl AppState {
     pub(crate) fn new_with_catalog(
         active_library: Library,
-        audio: Arc<crate::playback::player::AppPlayer>,
+        playback: tape_player::Playback,
         initial_catalog: CatalogViewModel,
         initial_tags: TagsViewModel,
         network: Arc<AppNetwork>,
@@ -75,7 +71,7 @@ impl AppState {
 
         Self {
             library: active_library,
-            audio,
+            playback,
             catalog_state: RuntimeNode::named("app.catalog_state", CatalogState::default()),
             player: RuntimeNode::named("app.player", None),
             catalog: RuntimeNode::named("app.catalog", initial_catalog),
@@ -97,53 +93,74 @@ impl AppState {
             library_info: RuntimeNode::named("app.library_info", library_info),
             downloads: RuntimeNode::named("app.downloads", DownloadsViewModel::default()),
             session_tasks: Arc::new(SessionTasks::default()),
+            accounting_done: watch::channel(true).0,
             network,
             imports: Arc::default(),
-            playback_refresh_pending: Arc::new(AtomicBool::new(false)),
             projections: Arc::default(),
         }
     }
 
-    /// Keep the position in the player view up to date while playing,
-    /// independently of any frontend. Nothing else needs it: the player
-    /// tells when tracks change (ADR 0007), and the position is read from
-    /// it only to be shown.
-    ///
-    /// The tick goes through the controller queue as `RefreshPlayback`, so it
-    /// is serialized with play/pause/seek commands.
-    pub(crate) fn start_playback_ticker(
-        &self,
-        runtime: &Handle,
-        commands: CommandSender<AppCommand>,
-    ) {
-        self.session_tasks.spawn(
+    /// One task publishes the player and tracklist views from the state,
+    /// one reads the events for accounting, one writes the listens, one
+    /// shows problems. The writer's completion is waited for on shutdown.
+    pub(crate) fn start_playback(&self, runtime: &Handle) {
+        use tokio::sync::mpsc;
+        let (writes, receiver) = mpsc::unbounded_channel();
+        self.accounting_done.send_replace(false);
+        let writer_done = self.accounting_done.clone();
+        let writer_state = self.clone();
+        self.spawn_session_task(runtime, async move {
+            crate::playback::accounting::write_accounting(receiver, |item| {
+                crate::playback::accounting::write_one(&writer_state, item)
+            })
+            .await;
+            writer_done.send_replace(true);
+        });
+        let states = self.playback.state();
+        self.spawn_session_task(
             runtime,
-            run_playback_ticker(
-                self.player.clone(),
-                self.playback_refresh_pending.clone(),
-                commands,
-                PLAYBACK_TICK,
+            crate::playback::accounting::account_loop(
+                self.playback.events(),
+                states.clone(),
+                writes,
+                std::time::Instant::now,
             ),
+        );
+        let problems_state = self.clone();
+        self.spawn_session_task(
+            runtime,
+            crate::playback::problems_loop(problems_state, self.playback.events()),
+        );
+        let publisher_state = self.clone();
+        self.spawn_session_task(
+            runtime,
+            crate::playback::publish_loop(publisher_state, states),
         );
     }
 
-    /// Called by the `RefreshPlayback` handler once the refresh has run.
-    pub(crate) fn playback_refreshed(&self) {
-        self.playback_refresh_pending
-            .store(false, Ordering::Release);
-    }
-
     /// Stop the long-lived tasks owned by this session. Called when the app
-    /// transitions away from this state.
+    /// transitions away from this state. Closes playback, then waits for
+    /// accounting to flush, within the deadline.
     pub(crate) fn start_shutdown(
         &self,
         runtime: &Handle,
         deadline: std::time::Instant,
     ) -> tokio::sync::watch::Receiver<bool> {
-        self.audio.reject_new_commands();
-        let audio = self.audio.clone();
-        self.session_tasks
-            .start_shutdown(runtime, async move { audio.shutdown(deadline).await })
+        let playback = self.playback.clone();
+        let mut done = self.accounting_done.subscribe();
+        self.session_tasks.start_shutdown(runtime, async move {
+            playback.close().await;
+            bounded_drain(deadline, async {
+                match done.wait_for(|done| *done).await {
+                    Ok(_) => true,
+                    Err(_) => {
+                        log::warn!("accounting writer was cancelled before its drain completed");
+                        false
+                    }
+                }
+            })
+            .await
+        })
     }
 
     pub(crate) fn shutdown_finished(&self) -> bool {
@@ -309,31 +326,3 @@ impl AppState {
         self.player.publish(player);
     }
 }
-
-async fn run_playback_ticker(
-    player: RuntimeNode<Option<PlayerViewModel>>,
-    pending: Arc<AtomicBool>,
-    commands: CommandSender<AppCommand>,
-    period: Duration,
-) {
-    let mut interval = tokio::time::interval(period);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        interval.tick().await;
-        let playing = player.read(|player| {
-            player
-                .as_ref()
-                .is_some_and(|player| player.state == crate::PlaybackState::Playing)
-        });
-        if !playing || pending.swap(true, Ordering::AcqRel) {
-            continue;
-        }
-        if commands.dispatch(AppCommand::RefreshPlayback).is_err() {
-            // The session is over.
-            break;
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests;

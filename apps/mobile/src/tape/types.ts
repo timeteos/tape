@@ -7,6 +7,10 @@ export type PlayerDto = {
   album: string | null;
   status: PlaybackStatusDto;
   positionMs: number;
+  /** When `positionMs` was true, in ms since the Unix epoch. */
+  positionAtMs: number;
+  /** Whether the position moves (playing and not interrupted). */
+  positionMoving: boolean;
   durationMs: number | null;
   artworkPath: string | null;
 };

@@ -59,7 +59,6 @@ pub enum AppCommand {
     Seek(u64),
     Previous,
     Skip,
-    RefreshPlayback,
 
     // tracklist
     /// Play the track at this position of the tracklist's tape.

@@ -42,6 +42,43 @@ pub(crate) fn listing_totals_of(view: &CatalogViewModel) -> Option<ListingTotals
     }
 }
 
+/// The tracks of the listing `state` shows, in its order, without a page.
+/// `None` for the albums and artists listings, which have no track list.
+/// The catalog view adds the requested range; playback adds `local()`.
+pub(crate) fn listing_tracks_query(state: &CatalogState) -> Option<TrackQuery> {
+    match &state.scope {
+        CatalogScope::Album(id) => Some(
+            TrackQuery::new()
+                .filter(TrackFilter::album(id.clone()))
+                .sort([TrackSort::TrackNumber, TrackSort::Title])
+                .sort_ascending(true),
+        ),
+        CatalogScope::Artist(id) => Some(
+            TrackQuery::new()
+                .filter(TrackFilter::artist(id.clone()))
+                .sort([TrackSort::Album, TrackSort::TrackNumber, TrackSort::Title])
+                .sort_ascending(true),
+        ),
+        CatalogScope::Library => match state.group_and_sort_by {
+            CatalogGroupSort::Track(sort) => Some(
+                TrackQuery::new()
+                    .filter(track_filter(&state.selected_tags, state.local_only))
+                    .sort_orders(track_sort_orders(sort)),
+            ),
+            CatalogGroupSort::Album(_) | CatalogGroupSort::Artist => None,
+        },
+    }
+}
+
+/// `filter`, narrowed to what is on this device.
+pub(crate) fn with_local(filter: TrackFilter) -> TrackFilter {
+    if filter == TrackFilter::All {
+        TrackFilter::local()
+    } else {
+        TrackFilter::and(vec![filter, TrackFilter::local()])
+    }
+}
+
 /// The catalog view for `catalog_state`, as the library is now.
 /// `failures`: the files whose download failed in this session, by blob.
 /// `known_totals`: the listing's totals, when they are known to be current.
@@ -62,24 +99,11 @@ pub(crate) async fn catalog_view(
     );
 
     let view = match &catalog_state.scope {
-        CatalogScope::Album(id) => {
-            album_view(library, failures, id.clone(), query.requested_range).await?
-        }
-        CatalogScope::Artist(id) => {
-            artist_view(library, failures, id.clone(), query.requested_range).await?
-        }
+        CatalogScope::Album(_) => album_view(library, failures, catalog_state).await?,
+        CatalogScope::Artist(_) => artist_view(library, failures, catalog_state).await?,
         CatalogScope::Library => match catalog_state.group_and_sort_by {
-            CatalogGroupSort::Track(sort) => {
-                track_list_view(
-                    library,
-                    failures,
-                    &catalog_state.selected_tags,
-                    local_only,
-                    sort,
-                    query.requested_range,
-                    known_totals,
-                )
-                .await?
+            CatalogGroupSort::Track(_) => {
+                track_list_view(library, failures, catalog_state, known_totals).await?
             }
             CatalogGroupSort::Album(sort) => {
                 album_list_view(
@@ -103,13 +127,15 @@ pub(crate) async fn catalog_view(
 async fn track_list_view(
     library: &Library,
     failures: &Failures,
-    selected_tags: &Option<Vec<TagId>>,
-    local_only: bool,
-    sort: TrackSortSpec,
-    requested_range: Range<usize>,
+    catalog_state: &CatalogState,
     known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
-    let track_filter = track_filter(selected_tags, local_only);
+    let CatalogGroupSort::Track(sort) = catalog_state.group_and_sort_by else {
+        unreachable!("a track listing");
+    };
+    let requested_range = catalog_state.requested_range.clone();
+    let base = listing_tracks_query(catalog_state).expect("a track listing");
+    let track_filter = base.filter.clone();
     let total_count = library.catalog.count_tracks(track_filter.clone()).await?;
     let totals = match known_totals {
         Some(totals) => totals,
@@ -120,7 +146,7 @@ async fn track_list_view(
         .track_view_rows(
             TrackQuery::new()
                 .filter(track_filter)
-                .sort_orders(track_sort_orders(sort))
+                .sort_orders(base.sort)
                 .limit(range_limit(&requested_range))
                 .offset(range_offset(&requested_range)),
         )
@@ -248,16 +274,19 @@ async fn artist_list_view(
 async fn album_view(
     library: &Library,
     failures: &Failures,
-    album_id: AlbumId,
-    requested_range: Range<usize>,
+    catalog_state: &CatalogState,
 ) -> AppResult<CatalogViewModel> {
+    let CatalogScope::Album(album_id) = catalog_state.scope.clone() else {
+        unreachable!("an album page");
+    };
+    let requested_range = catalog_state.requested_range.clone();
+    let base = listing_tracks_query(catalog_state).expect("an album page");
     let track_rows = library
         .catalog
         .track_view_rows(
             TrackQuery::new()
-                .filter(TrackFilter::album(album_id.clone()))
-                .sort([TrackSort::TrackNumber, TrackSort::Title])
-                .sort_ascending(true)
+                .filter(base.filter)
+                .sort_orders(base.sort)
                 .limit(range_limit(&requested_range))
                 .offset(range_offset(&requested_range)),
         )
@@ -307,9 +336,13 @@ async fn album_view(
 async fn artist_view(
     library: &Library,
     failures: &Failures,
-    artist_id: ArtistId,
-    requested_range: Range<usize>,
+    catalog_state: &CatalogState,
 ) -> AppResult<CatalogViewModel> {
+    let CatalogScope::Artist(artist_id) = catalog_state.scope.clone() else {
+        unreachable!("an artist page");
+    };
+    let requested_range = catalog_state.requested_range.clone();
+    let base = listing_tracks_query(catalog_state).expect("an artist page");
     let name = library
         .catalog
         .artist(&artist_id)
@@ -320,9 +353,8 @@ async fn artist_view(
         .catalog
         .track_view_rows(
             TrackQuery::new()
-                .filter(TrackFilter::artist(artist_id.clone()))
-                .sort([TrackSort::Album, TrackSort::TrackNumber, TrackSort::Title])
-                .sort_ascending(true)
+                .filter(base.filter)
+                .sort_orders(base.sort)
                 .limit(range_limit(&requested_range))
                 .offset(range_offset(&requested_range)),
         )

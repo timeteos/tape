@@ -3,12 +3,15 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use tape_core::ops::{DeviceId, OpId, TrackId};
 use tape_player::{
-    Command, Item, Occurrence, Playback, PlaybackEvent, PlayerState, Repeat, SimHandle, SimPlayer,
-    Tracks,
+    Command, Item, NewPlayer, Occurrence, Playback, PlaybackEvent, PlayerFactory, PlayerState,
+    Repeat, SimHandle, SimPlayer, Tracks,
 };
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -64,9 +67,96 @@ impl Tracks for Files {
     }
 }
 
+struct TestPlayers {
+    handles: Mutex<Vec<SimHandle>>,
+    /// Set before the player exists: the next one made queues from the start.
+    queueing: AtomicBool,
+}
+
+impl PlayerFactory for TestPlayers {
+    fn create(&self) -> Result<NewPlayer, String> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let (player, handle) = SimPlayer::new(sender);
+        if self.queueing.load(Ordering::SeqCst) {
+            handle.queue_commands(true);
+        }
+        self.handles.lock().unwrap().push(handle);
+        Ok((Box::new(player), receiver))
+    }
+}
+
+/// The test's hand on the latest player made. `queue_commands` before any
+/// play applies to the player made next.
+struct SimProxy {
+    players: Arc<TestPlayers>,
+}
+
+impl SimProxy {
+    fn handle(&self) -> SimHandle {
+        self.players
+            .handles
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .expect("a player was made")
+    }
+
+    fn advance(&self, ms: u64) {
+        self.handle().advance(ms);
+    }
+
+    fn queue_commands(&self, queueing: bool) {
+        self.players.queueing.store(queueing, Ordering::SeqCst);
+        if let Some(handle) = self.players.handles.lock().unwrap().last().cloned() {
+            handle.queue_commands(queueing);
+        }
+    }
+
+    fn close_events(&self) {
+        self.handle().close_events();
+    }
+
+    fn apply_queued(&self) {
+        self.handle().apply_queued();
+    }
+
+    fn set_interrupted(&self, interrupted: bool) {
+        self.handle().set_interrupted(interrupted);
+    }
+
+    fn press(&self, command: Command) {
+        self.handle().press(command);
+    }
+
+    fn windows(&self) -> Vec<(Vec<TrackId>, usize)> {
+        self.handle().windows()
+    }
+
+    fn dropped_windows(&self) -> usize {
+        self.handle().dropped_windows()
+    }
+
+    fn items_given(&self) -> Vec<Item> {
+        self.handle().items_given()
+    }
+
+    fn current(&self) -> Option<TrackId> {
+        self.handle().current()
+    }
+
+    fn state(&self) -> PlayerState {
+        self.handle().state()
+    }
+
+    fn position_ms(&self) -> u64 {
+        self.handle().position_ms()
+    }
+}
+
 struct Rig {
     playback: Playback,
-    sim: SimHandle,
+    sim: SimProxy,
     files: Arc<Files>,
     events: broadcast::Receiver<PlaybackEvent>,
 }
@@ -80,13 +170,15 @@ fn rig() -> Rig {
     for n in 1..=30 {
         files.add(n, &format!("{n}.mp3"));
     }
-    let (sender, receiver) = mpsc::unbounded_channel();
-    let (player, sim) = SimPlayer::new(sender);
-    let playback = Playback::start(Box::new(player), receiver, files.clone());
+    let players = Arc::new(TestPlayers {
+        handles: Mutex::default(),
+        queueing: AtomicBool::new(false),
+    });
+    let playback = Playback::new(players.clone(), files.clone());
     let events = playback.events();
     Rig {
         playback,
-        sim,
+        sim: SimProxy { players },
         files,
         events,
     }
@@ -715,8 +807,8 @@ async fn a_list_of_broken_files_stops() {
     for n in 1..=3 {
         rig.files.add(n, &format!("broken{n}.mp3"));
     }
-    rig.command(Command::SetRepeat(Repeat::All)).await;
     rig.play_list(ts(1..=3), 0).await;
+    rig.command(Command::SetRepeat(Repeat::All)).await;
     rig.settle().await;
     assert_eq!(rig.playback.state().borrow().status, PlayerState::Stopped);
     let windows = rig.sim.windows().len();
@@ -852,7 +944,9 @@ async fn an_insert_while_a_refill_waits_does_not_confuse_the_tracklist() {
 async fn repeat_one_with_a_broken_file_fails_once_and_stops() {
     let mut rig = rig();
     rig.files.add(1, "broken.mp3");
+    rig.play_list(ts(1..=3), 0).await;
     rig.command(Command::SetRepeat(Repeat::One)).await;
+    rig.track_events();
     rig.play_list(ts(1..=3), 0).await;
     rig.settle().await;
     let windows = rig.sim.windows().len();
@@ -874,8 +968,8 @@ async fn failures_between_refills_still_reach_the_budget() {
     for n in 1..=4 {
         rig.files.add(n, &format!("broken{n}.mp3"));
     }
-    rig.command(Command::SetRepeat(Repeat::All)).await;
     rig.play_list(ts(1..=4), 0).await;
+    rig.command(Command::SetRepeat(Repeat::All)).await;
     // Each step lets the task run: the player's news come one at a time.
     for _ in 0..10 {
         rig.advance(1000).await;
@@ -1102,6 +1196,8 @@ async fn one_refill_at_a_time_is_in_flight() {
 async fn a_dead_player_leaves_nothing_playing() {
     let rig = started(4).await;
     assert_eq!(rig.playback.state().borrow().status, PlayerState::Playing);
+    let mut states = rig.playback.state();
+    let mut events = rig.playback.events();
     rig.sim.close_events();
     // The player's only sender is gone: the channel closes.
     rig.settle().await;
@@ -1109,24 +1205,34 @@ async fn a_dead_player_leaves_nothing_playing() {
     assert_eq!(state.status, PlayerState::Stopped);
     assert_eq!(rig.playback.retained().await, (0, 0));
 
-    // Nothing brings it back to playing: no window goes to the dead player.
-    let windows = rig.sim.windows().len();
-    for command in [
-        Command::Play,
-        Command::Toggle,
-        Command::Next,
-        Command::PlayList {
-            tracks: ts(1..=3),
-            start: 0,
-            shuffle: None,
-        },
-    ] {
+    // A transport command with no live player does nothing.
+    for command in [Command::Play, Command::Toggle, Command::Next] {
         rig.command(command).await;
         rig.settle().await;
         assert_eq!(rig.playback.state().borrow().status, PlayerState::Stopped);
         assert_eq!(rig.playback.retained().await, (0, 0));
-        assert_eq!(rig.sim.windows().len(), windows);
     }
+
+    // The next play makes a new player, on the same channels.
+    while events.try_recv().is_ok() {}
+    rig.play_list(ts(1..=3), 0).await;
+    assert_eq!(rig.playback.state().borrow().status, PlayerState::Playing);
+    assert_eq!(rig.sim.current(), Some(t(1)));
+    assert_eq!(rig.sim.state(), PlayerState::Playing);
+    states.changed().await.unwrap();
+    assert_eq!(states.borrow().current, Some(t(1)));
+    let mut saw_started = false;
+    while let Ok(event) = events.try_recv() {
+        if event
+            == (PlaybackEvent::Started {
+                track: t(1),
+                duration_ms: Some(1000),
+            })
+        {
+            saw_started = true;
+        }
+    }
+    assert!(saw_started);
 }
 
 #[tokio::test]
@@ -1313,11 +1419,176 @@ async fn closing_a_session_rejects_commands_from_clones_and_system_controls() {
     let clone = rig.playback.clone();
     rig.playback.close().await;
     clone.command(Command::Play).await;
+    clone
+        .command(Command::PlayList {
+            tracks: ts(1..=3),
+            start: 0,
+            shuffle: None,
+        })
+        .await;
     rig.sim.press(Command::Play);
     rig.sim.set_interrupted(true);
     rig.settle().await;
-    assert!(clone.is_dead().await);
     assert_eq!(clone.state().borrow().status, PlayerState::Stopped);
     assert!(!clone.state().borrow().interrupted);
     assert_eq!(rig.sim.state(), PlayerState::Stopped);
+}
+
+#[tokio::test]
+async fn the_event_stream_ends_after_close() {
+    let mut rig = rig();
+    rig.play_list(ts(1..=3), 0).await;
+    rig.track_events();
+    while rig.events.try_recv().is_ok() {}
+    rig.playback.close().await;
+    rig.settle().await;
+    // What was queued, then a final Stopped, then the stream ends.
+    let mut events = Vec::new();
+    loop {
+        match rig.events.recv().await {
+            Ok(event) => events.push(event),
+            Err(broadcast::error::RecvError::Closed) => break,
+            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+        }
+    }
+    assert!(events.contains(&PlaybackEvent::Status(PlayerState::Stopped)));
+    // A subscriber after close ends at once.
+    let mut late = rig.playback.events();
+    assert!(matches!(
+        late.recv().await,
+        Err(broadcast::error::RecvError::Closed)
+    ));
+}
+
+#[tokio::test]
+async fn the_position_is_anchored_on_play_pause_seek_and_started() {
+    let rig = rig();
+    // Nothing yet: 0.
+    assert_eq!(rig.playback.state().borrow().position.ms, 0);
+    rig.play_list(ts(1..=3), 0).await;
+    let state = rig.playback.state().borrow().clone();
+    assert_eq!(state.position.ms, 0);
+    assert!(state.position.at.elapsed().as_secs() < 5);
+
+    // Playing moves the player; the anchor follows on the next publish.
+    rig.advance(400).await;
+    rig.command(Command::Pause).await;
+    let state = rig.playback.state().borrow().clone();
+    assert_eq!(state.status, PlayerState::Paused);
+    assert_eq!(state.position.ms, 400);
+
+    // A seek anchors at once, without waiting for the player.
+    rig.command(Command::Seek(700)).await;
+    let state = rig.playback.state().borrow().clone();
+    assert_eq!(state.position.ms, 700);
+
+    // Playing on, the next track starts anchored at its beginning.
+    rig.command(Command::Play).await;
+    rig.advance(200).await;
+    rig.command(Command::Next).await;
+    rig.settle().await;
+    let state = rig.playback.state().borrow().clone();
+    assert_eq!(state.current, Some(t(2)));
+    assert_eq!(state.position.ms, 0);
+}
+
+#[tokio::test]
+async fn an_explicit_move_anchors_at_zero_before_the_player_applies_it() {
+    let rig = rig();
+    rig.play_list(ts(1..=3), 0).await;
+    rig.advance(400).await;
+    // An asynchronous player: the window waits for `apply_queued`, so the
+    // snapshot the publish reads still holds the old item's position.
+    rig.sim.queue_commands(true);
+    rig.playback.command(Command::Next).await;
+    let state = rig.playback.state().borrow().clone();
+    assert_eq!(state.current, Some(t(2)));
+    assert_eq!(state.position.ms, 0);
+    assert_eq!(rig.sim.position_ms(), 400);
+    rig.sim.queue_commands(false);
+    rig.settle().await;
+    let state = rig.playback.state().borrow().clone();
+    assert_eq!(state.current, Some(t(2)));
+    assert_eq!(state.position.ms, 0);
+}
+
+#[tokio::test]
+async fn close_returns_promptly_while_a_command_awaits_tracks() {
+    use std::future::Future;
+    use tokio::sync::Semaphore;
+    struct StuckTracks(Arc<Semaphore>);
+    impl Tracks for StuckTracks {
+        fn item<'a>(
+            &'a self,
+            track: TrackId,
+        ) -> Pin<Box<dyn Future<Output = Option<Item>> + Send + 'a>> {
+            Box::pin(async move {
+                self.0.acquire().await.unwrap().forget();
+                Some(Item {
+                    id: 0,
+                    track,
+                    path: "/music/a.flac".into(),
+                    title: "A".into(),
+                    artist: "B".into(),
+                    album: None,
+                    cover: None,
+                    duration_ms: Some(10_000),
+                })
+            })
+        }
+    }
+    let gate = Arc::new(Semaphore::new(0));
+    let players = Arc::new(TestPlayers {
+        handles: Mutex::default(),
+        queueing: AtomicBool::new(false),
+    });
+    let playback = Playback::new(players, Arc::new(StuckTracks(gate.clone())));
+    // Stuck inside Playback, in its catalog lookup, holding the lock.
+    let stuck = playback.clone();
+    let command = tokio::spawn(async move {
+        stuck.command(Command::PlayTrack(t(1))).await;
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let started = std::time::Instant::now();
+    tokio::time::timeout(std::time::Duration::from_millis(300), playback.close())
+        .await
+        .expect("close returns promptly");
+    assert!(started.elapsed() < std::time::Duration::from_millis(600));
+    assert_eq!(playback.state().borrow().status, PlayerState::Stopped);
+    // It resumes after close: nothing plays.
+    gate.add_permits(10);
+    command.await.unwrap();
+    assert_eq!(playback.state().borrow().status, PlayerState::Stopped);
+    playback.command(Command::Play).await;
+    assert_eq!(playback.state().borrow().status, PlayerState::Stopped);
+}
+
+#[tokio::test]
+async fn position_moves_only_while_playing_and_not_interrupted() {
+    use tape_player::Position;
+    let moving = Position {
+        ms: 1000,
+        at: std::time::Instant::now() - std::time::Duration::from_millis(200),
+        moving: true,
+    };
+    let now = moving.now();
+    assert!(now >= 1200 && now < 1500, "got {now}");
+    assert_eq!(
+        Position {
+            moving: false,
+            ..moving
+        }
+        .now(),
+        1000
+    );
+    // `moving` is playing and not interrupted, set when published.
+    let rig = rig();
+    rig.play_list(ts(1..=3), 0).await;
+    assert!(rig.playback.state().borrow().position.moving);
+    rig.sim.set_interrupted(true);
+    rig.settle().await;
+    assert!(!rig.playback.state().borrow().position.moving);
+    rig.sim.set_interrupted(false);
+    rig.command(Command::Pause).await;
+    assert!(!rig.playback.state().borrow().position.moving);
 }

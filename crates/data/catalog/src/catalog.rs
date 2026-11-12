@@ -725,6 +725,21 @@ impl Catalog {
         Ok(self.tracks(query).await?.into_iter().next())
     }
 
+    /// Only the ids of the tracks a query matches, in its order.
+    pub async fn track_ids(&self, query: TrackQuery) -> Result<Vec<TrackId>, CatalogError> {
+        let query = query_sql::track_ids_query(query)?;
+        let mut rows = self
+            .inner
+            .readers
+            .query(&query.sql, params_from_iter(query.params))
+            .await?;
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next().await? {
+            ids.push(TrackId(row.get(0)?));
+        }
+        Ok(ids)
+    }
+
     /// Live tracks whose audio is this blob.
     pub async fn tracks_with_blob(&self, blob: &BlobId) -> Result<Vec<TrackId>, CatalogError> {
         let mut rows = self

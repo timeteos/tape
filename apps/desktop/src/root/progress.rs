@@ -14,7 +14,7 @@ impl TapeRoot {
                 .and_then(|player| {
                     player
                         .duration_ms
-                        .map(|duration_ms| (player.position_ms, duration_ms))
+                        .map(|duration_ms| (player.position.now(), duration_ms))
                 })
                 .map(|duration_ms| {
                     if duration_ms.1 == 0 {
@@ -38,12 +38,12 @@ impl TapeRoot {
                 .unwrap_or_else(|| {
                     self.player_view
                         .as_ref()
-                        .map_or(0, |player| player.position_ms)
+                        .map_or(0, |player| player.position.now())
                 }),
             ProgressInteractionState::Idle => self
                 .player_view
                 .as_ref()
-                .map_or(0, |player| player.position_ms),
+                .map_or(0, |player| player.position.now()),
         }
     }
 

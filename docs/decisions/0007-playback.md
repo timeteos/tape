@@ -99,11 +99,18 @@ track: `Play`, `Pause`, `Toggle`, `Seek(ms)`, `Stop`, and `Previous`
 going back to the start of the current track if it has played more than
 3 s.
 
+One `Playback` per open library, for the library's whole life. It holds
+a `PlayerFactory` and makes the platform's player on the first command
+that starts or queues tracks, and again if it died; a transport command
+with no live player does nothing. A creation that fails is reported as an
+event, not returned.
+
 What `Playback` publishes, through a `watch` channel as the downloads do:
-the state (playing, paused, stopped), the current track, and the
-tracklist's version (the UI reads the part it shows). The position is
-read on demand (`Playback::position`), when the UI shows it: no polling
-to learn that a track ended (section 3).
+the state (playing, paused, stopped), the current track, the tracklist's
+version (the UI reads the part it shows), and the position (`Position`:
+what it was, when, and whether it moves), read from the player on every
+publish, or anchored at the target of an explicit move. The UI shows it
+(`Position::now`); nothing polls to learn that a track ended (section 3).
 
 Everything in the tracklist is local, and nothing else enters it. The app
 only gives tracks whose file is here (it filters the list it plays from).
@@ -201,7 +208,8 @@ step:
   answers. So what is kept is bounded (the window the player has, one
   refill, and explicit moves in flight), however long the session,
   whatever the edits, even with a player that stopped answering. A player
-  that dies closes its channel: playback is then stopped.
+  that dies closes its channel: playback stops, and the next command that
+  starts or queues tracks makes a new player.
 - **Explicit moves are numbered** (`generation`); a refill carries the
   number of the move it follows, and the player tags its events with the
   number of the latest window it applied. An event of an older number
@@ -227,6 +235,7 @@ pub enum PlaybackEvent {
     Interrupted(bool),
     Missing(TrackId),
     Failed { track: TrackId, reason: String },
+    Error(String),
 }
 ```
 
@@ -235,9 +244,11 @@ pub enum PlaybackEvent {
 restarts, so the app needs no catalog query to begin accounting. The watch
 state remains for the UI; its coalescing cannot hide accounting transitions.
 The app stamps each received event immediately, with no intervening await,
-and updates heard time without catalog I/O. Writes and error-title queries
-go through an mpsc queue to a separate writer task. A blocked catalog writer
-therefore cannot hide a complete interruption or delay a start's timestamp.
+and updates heard time without catalog I/O. Writes go through an mpsc
+queue to a separate writer task. A blocked catalog writer therefore
+cannot hide a complete interruption or delay a start's timestamp.
+Problems (`Missing`, `Failed`, `Error`) write nothing; a task of its own
+subscribes to the events and shows them.
 Interrupted time is excluded and the current play survives the interruption.
 On broadcast lag, the reader ends the old play at the timestamp of its last
 read event and flushes that known heard time. It ignores all subsequent events
@@ -247,24 +258,22 @@ and interruption before beginning the new play. Later Status/Interrupted
 messages apply idempotently as usual. Outside recovery, Started never implies
 Playing: accounting uses the last Status it read.
 
-A normal library close or app quit ends the current play like Stop and drains
-accounting's queued writes while the catalog is open, before session tasks
-are aborted or the runtime is shut down. The desktop quit hook calls this
-explicitly; dropping the app also performs it. Each session runs shutdown
-once: concurrent callers wait for that same drain-then-abort completion.
-Commands hold a shared guard for their full execution (including catalog
-awaits); shutdown waits for the exclusive guard, marks closing, and rejects
-later commands before they can obtain or create Playback. It permanently
-closes Playback so a retained clone or late system control cannot resume it.
-One close deadline (3 s) covers both the wait for in-flight commands and the
-drain. A command stuck past it (in catalog I/O) does not hold close: shutdown
-marks closing anyway and closes `Playback`, which cancels a catalog lookup it
-was waiting on and rejects every later command, so the stuck command plays
-nothing when it resumes. This relies on `Player` methods never blocking (they
-post and return). Quitting while a replaced library is still draining waits
-for it too, within the same deadline, and no library is opened after quit
-begins. A timeout is logged before the remaining tasks are aborted. A cancelled writer receiver is
-logged as failure, and the other writers are still awaited. A process kill still loses heard time
+A normal library close or app quit closes `Playback`, which ends the
+event stream for the accounting reader after a final `Status(Stopped)`,
+then drains accounting's queued writes while the catalog is open, before
+session tasks are aborted or the runtime is shut down. The desktop quit
+hook calls this explicitly; dropping the app also performs it. Each session
+runs shutdown once: concurrent callers wait for that same drain-then-abort
+completion. Closing is permanent: later commands, from retained clones or
+late system controls, are ignored. One close deadline (3 s) covers close
+and drain. A command stuck in a catalog lookup does not hold close:
+`Playback` cancels the lookup it was waiting on and ignores every later
+command, so the stuck command plays nothing when it resumes. This relies on
+`Player` methods never blocking (they post and return). Quitting while a
+replaced library is still draining waits for it too, within the same
+deadline, and no library is opened after quit begins. A timeout is logged
+before the remaining tasks are aborted. A cancelled writer completion is
+logged as failure. A process kill still loses heard time
 not written yet ([0001](0001-operation-log-and-replication.md), `RecordListen`).
 
 The player reports what happens to the items and nothing of what it was
@@ -380,7 +389,7 @@ player after an exception. Kotlin callbacks only send channel events.
   next one, and its seeking and position are approximate. symphonia and
   cpal, which it is built on, are kept; rodio goes.
 - **Polling the player** (the old engine, every 500 ms). Events say when a track
-  starts or ends; only the position is read, when shown.
+  starts or ends; the position travels with the state, with when it was true.
 
 ## Open questions
 
@@ -400,9 +409,10 @@ player after an exception. Kotlin callbacks only send channel events.
   became `tape-tracklist`. rodio and `tape-playback` left the workspace; symphonia and cpal
   come in.
 - The app's controllers send commands and read `Playback`'s state; they
-  no longer resolve tracks or poll the player for track changes (the
-  position is read from it, to be shown). The play buttons are only
-  offered on tracks whose file is here.
+  no longer resolve tracks or poll the player for track changes. One task
+  publishes the player and tracklist views from the state (the position
+  anchored in it); another reads the events for accounting. The play
+  buttons are only offered on tracks whose file is here.
 - The Android window player and its MediaSessionService live together in
   `crates/media/player/`, with typed UniFFI transport in `src/mobile.rs`.
 - Tests: `Playback` against the simulated player (a queue played to its

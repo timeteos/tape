@@ -113,8 +113,8 @@ controller/   the gate (mod.rs) and the two routers: app.rs, setup.rs
 state/        TapeState's modes: app.rs (AppState), setup.rs, catalog_state.rs
 store/        config_store.rs (the device database), library.rs, library_storage.rs
 catalog/      the catalog views (mod.rs), search.rs, tags.rs
-playback/     commands to tape-player's Playback and the player and tracklist views (mod.rs),
-              player.rs, listens.rs, source.rs
+playback/     commands to tape-player's Playback, the player and tracklist views,
+              and listen accounting (mod.rs), listens.rs, source.rs
 devices/      members and invitations (mod.rs), sync.rs, replication.rs, create_library.rs,
               join_library.rs, leave.rs, device_name.rs
 files/        downloads.rs, cleanup.rs, reports.rs, imports.rs, importer.rs
@@ -204,7 +204,20 @@ import, when a download finishes (`start_file_reports` listens to
 `AppNetwork::finished`), when a download is asked, and by `catch_up` when
 the library opens.
 
-## Playback interruptions
+## Playback
+
+One `Playback` per open library, for the library's whole life. Command
+handlers only translate and send; they publish nothing. One session task
+watches the state and publishes the player and tracklist views: the tracklist
+only when the version changes, the track's title and cover only when the
+current track changes, so a move of the position costs no database read.
+Another shows playback problems from the events.
+
+The state carries the position: what it was, when, and whether it moves
+(playing and not interrupted). Frontends show it (`Position::now` on
+desktop, the same rule from `positionMs`/`positionAtMs`/`positionMoving`
+on mobile) and repaint on their own timer while it moves. Nothing ticks in
+the app.
 
 `PlaybackState.status` is the user's intent. Temporary system silence is
 reported separately as `interrupted`; it does not turn Playing into Paused.
@@ -220,20 +233,21 @@ If the broadcast reader lags, it ends the old play at the last event's time,
 flushes known heard time, and ignores events until Started. At that Started,
 intent and interruption are recovered from the watch snapshot; elsewhere a
 start does not imply Playing. This prevents a lost start or interruption from
-charging another track's time to the old play.
+charging another track's time to the old play. `Missing`, `Failed` and
+`Error` write nothing; a task of its own subscribes to the events and
+shows them.
 
-Normal library close and app quit flush the play and drain queued writes while
-the catalog is open, before aborting session tasks. The wait is bounded to two
-seconds and logs if the writer is stuck. The desktop quit hook and app-drop
-fallback both use this shutdown path; a process kill still loses unwritten
-time. Tests cover lost starts/interruptions, a blocked writer, graceful drains,
-close while playing, real catalog writes on close/quit, and the timeout.
+Normal library close and app quit close playback, which ends the event stream
+for the reader after a final `Status(Stopped)`, then drain queued writes
+while the catalog is open, before aborting session tasks. Close and drain
+share one three-second deadline; a stuck writer is bounded by it and logged.
+The desktop quit hook and app-drop fallback both use this shutdown path; a
+process kill still loses unwritten time. Tests cover lost
+starts/interruptions, a blocked writer, graceful drains, close while playing,
+real catalog writes on close/quit, the timeout, commands ignored after close,
+and a dead player replaced on the next play.
 
 Shutdown runs once per session. Every concurrent close waits for that same
-drain-then-abort operation. Playback commands hold a shared guard throughout
-execution; shutdown acquires the exclusive guard before marking closing and
-stopping playback. Later commands are rejected before looking up or creating
-a player. Playback is closed permanently, so stale clones and late system
-controls cannot restart it. The two-second writer bound starts after commands
-finish. Cancelled writer completions are logged as failures while healthy
-writers are still drained.
+drain-then-abort operation. Closing is permanent, so stale clones and late
+system controls cannot restart playback. A cancelled writer completion is
+logged as failure.

@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
-use tape_app::{AppError, PlayerFactory, TapeApp, TapeAppConfig, TapeAppServices};
-use tape_player::{DesktopPlayer, Player, PlayerEvent};
+use tape_app::{PlayerFactory, TapeApp, TapeAppConfig, TapeAppServices};
+use tape_player::{DesktopPlayer, NewPlayer};
 use tokio::sync::mpsc;
 
 mod importer;
@@ -127,10 +127,10 @@ fn os_machine_id() -> Option<String> {
 struct DesktopPlayerFactory;
 
 impl PlayerFactory for DesktopPlayerFactory {
-    fn create(&self) -> Result<(Box<dyn Player>, mpsc::UnboundedReceiver<PlayerEvent>), AppError> {
+    fn create(&self) -> Result<NewPlayer, String> {
         let (events, receiver) = mpsc::unbounded_channel();
-        let player = DesktopPlayer::new(events)
-            .map_err(|error| AppError::Failed(format!("audio output error: {error}")))?;
+        let player =
+            DesktopPlayer::new(events).map_err(|error| format!("audio output error: {error}"))?;
         Ok((Box::new(player), receiver))
     }
 }

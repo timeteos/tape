@@ -4,24 +4,26 @@
 //! The hard rule: a track whose file is not on this device is never played
 //! nor queued. Lists are filtered to the tracks that are here before they
 //! reach `Playback`, and a single track is checked.
+//!
+//! Command handlers only translate and send; one session task watches the
+//! state and publishes the player and tracklist views, another shows
+//! problems, and listen accounting reads the events (`accounting.rs`).
 
+pub(crate) mod accounting;
 pub(crate) mod listens;
-pub(crate) mod player;
 pub(crate) mod source;
 
 use std::collections::HashMap;
 
 use tape_catalog::Track;
 use tape_core::{TrackFilter, TrackId, TrackQuery, ops};
-use tape_player::{Command, Playback, PlaybackState};
+use tape_player::{Command, PlaybackEvent, PlaybackState};
+use tokio::sync::{broadcast, watch};
 
 use crate::catalog::TRACK_ARTWORK_EDGE_PX;
 use crate::playback::source::LibraryTracks;
 use crate::state::app::AppState;
-use crate::{
-    AppError, CatalogViewModel, FileStatus, PlayerViewModel, TrackRowViewModel, TracklistViewModel,
-    duration_ms,
-};
+use crate::{AppError, PlayerViewModel, TrackRowViewModel, TracklistViewModel, duration_ms};
 
 const PLAYER_ARTWORK_EDGE_PX: u32 = 256;
 /// How many entries of the tape the tracklist view holds.
@@ -38,70 +40,72 @@ pub(crate) async fn play_track_shuffled(
     play_from_view(state, track_id, Some(rand::random())).await
 }
 
-/// Plays the view the track is in (the tracks of it that are here), from
-/// that track; a track outside the view plays alone.
+/// Plays the listing shown (the tracks of it that are here), from that
+/// track; a track outside the listing plays alone. The listing is read from
+/// the catalog, not the view model, which may hold only a window of it.
 async fn play_from_view(
     state: &AppState,
     track_id: TrackId,
     shuffle: Option<u64>,
 ) -> Result<(), AppError> {
-    let guard = state.audio.command_guard().await?;
     let track = op_id(&track_id)?;
-    let tracks = tracks_here_in_view(state);
-    let command = match tracks.iter().position(|candidate| *candidate == track) {
-        Some(start) => Command::PlayList {
-            tracks,
-            start,
-            shuffle,
-        },
-        None => {
+    let query = state
+        .catalog_state
+        .read(crate::catalog::listing_tracks_query);
+    if let Some(base) = query {
+        let query = TrackQuery {
+            filter: crate::catalog::with_local(base.filter),
+            ..base
+        };
+        let ids = state.library.catalog.track_ids(query).await?;
+        let tracks: Vec<ops::TrackId> = ids.iter().filter_map(|id| op_id(id).ok()).collect();
+        if let Some(start) = tracks.iter().position(|candidate| *candidate == track) {
+            // The catalog may still list a file deleted behind its back.
             ensure_here(state, track).await?;
-            Command::PlayTrack(track)
+            state
+                .playback
+                .command(Command::PlayList {
+                    tracks,
+                    start,
+                    shuffle,
+                })
+                .await;
+            return Ok(());
         }
-    };
-    send(state, &guard, command).await
-}
-
-pub(crate) async fn play_next(state: &AppState, track_id: TrackId) -> Result<(), AppError> {
-    let guard = state.audio.command_guard().await?;
-    let track = op_id(&track_id)?;
-    ensure_here(state, track).await?;
-    send(state, &guard, Command::PlayNext(vec![track])).await
-}
-
-pub(crate) async fn add_to_queue(state: &AppState, track_id: TrackId) -> Result<(), AppError> {
-    let guard = state.audio.command_guard().await?;
-    let track = op_id(&track_id)?;
-    ensure_here(state, track).await?;
-    send(state, &guard, Command::AddToQueue(vec![track])).await
-}
-
-/// Shows the position again (the ticker asks for it while playing).
-pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
-    state.playback_refreshed();
-    publish(state).await
-}
-
-/// A command for what is playing: nothing happens if nothing is.
-pub(crate) async fn transport(state: &AppState, command: Command) -> Result<(), AppError> {
-    let guard = state.audio.command_guard().await?;
-    if let Some(playback) = guard.live().await {
-        playback.command(command).await;
-        publish(state).await?;
     }
+    ensure_here(state, track).await?;
+    state.playback.command(Command::PlayTrack(track)).await;
     Ok(())
 }
 
-/// A command that starts or queues tracks: makes the player if there is no
-/// live one (the first play, or after the player died).
-async fn send(
-    state: &AppState,
-    guard: &crate::playback::player::PlayerCommand<'_>,
-    command: Command,
-) -> Result<(), AppError> {
-    let playback = guard.get_or_create(state).await?;
-    playback.command(command).await;
-    publish(state).await
+pub(crate) async fn play_next(state: &AppState, track_id: TrackId) -> Result<(), AppError> {
+    let track = op_id(&track_id)?;
+    ensure_here(state, track).await?;
+    state.playback.command(Command::PlayNext(vec![track])).await;
+    Ok(())
+}
+
+pub(crate) async fn add_to_queue(state: &AppState, track_id: TrackId) -> Result<(), AppError> {
+    let track = op_id(&track_id)?;
+    ensure_here(state, track).await?;
+    state
+        .playback
+        .command(Command::AddToQueue(vec![track]))
+        .await;
+    Ok(())
+}
+
+/// A command for what is playing. It publishes nothing; the publisher task
+/// follows the state.
+pub(crate) async fn transport(state: &AppState, command: Command) {
+    state.playback.command(command).await;
+}
+
+/// Jumping to the head starts the current track over.
+pub(crate) async fn restart_current(state: &AppState) {
+    if let Some(head) = state.playback.tracklist(|tracklist| tracklist.head()).await {
+        state.playback.command(Command::Jump(head)).await;
+    }
 }
 
 fn op_id(track_id: &TrackId) -> Result<ops::TrackId, AppError> {
@@ -118,59 +122,87 @@ async fn ensure_here(state: &AppState, track: ops::TrackId) -> Result<(), AppErr
     }
 }
 
-/// The tracks of the catalog view that are on this device.
-fn tracks_here_in_view(state: &AppState) -> Vec<ops::TrackId> {
-    state.catalog.read(|view| {
-        let rows: Vec<&TrackRowViewModel> = match view {
-            CatalogViewModel::Tracks(view) => view.rows.iter().collect(),
-            CatalogViewModel::Album(view) => view.tracks.iter().collect(),
-            CatalogViewModel::Artist(view) => view
-                .albums
-                .iter()
-                .flat_map(|album| album.tracks.iter())
-                .collect(),
-            CatalogViewModel::Albums(_) | CatalogViewModel::Artists(_) => Vec::new(),
-        };
-        rows.into_iter()
-            .filter(|row| matches!(row.file, FileStatus::Local(_)))
-            .filter_map(|row| op_id(&row.id).ok())
-            .collect()
-    })
+/// The track the player view shows, read once: a move of the position or a
+/// change of status republishes without touching the database.
+struct CachedTrack {
+    id: ops::TrackId,
+    track_id: TrackId,
+    title: String,
+    artist: String,
+    album: Option<String>,
+    duration_ms: Option<u64>,
+    artwork_path: Option<std::path::PathBuf>,
 }
 
-/// Publishes the player and, if it changed, the tracklist, from what
-/// `Playback` says now. The position is read from the player here, when it
-/// is shown.
-pub(crate) async fn publish(state: &AppState) -> Result<(), AppError> {
-    let mut version = state.audio.publishing.lock().await;
-    let Some(playback) = state.audio.current() else {
-        return Ok(());
-    };
-    let snapshot = playback.state().borrow().clone();
-    let position_ms = playback.position_ms().await;
-    let player = player_view_model(state, &snapshot, position_ms).await?;
-    state.publish_player(player);
-    if *version != snapshot.version {
-        let tracklist = tracklist_view_model(state, &playback).await?;
-        state.tracklist.publish(tracklist);
-        *version = snapshot.version;
+/// Watches the state and publishes the player and tracklist views. The only
+/// publisher of those two nodes. The tracklist is rebuilt only when the
+/// version changes; the track is re-read only when it changes.
+pub(crate) async fn publish_loop(state: AppState, mut states: watch::Receiver<PlaybackState>) {
+    let mut cached: Option<CachedTrack> = None;
+    let mut version = u64::MAX;
+    loop {
+        let snapshot = states.borrow_and_update().clone();
+        match player_view_model(&state, &snapshot, &mut cached).await {
+            Ok(player) => state.publish_player(player),
+            Err(error) => {
+                state.publish_last_error(error);
+                cached = None;
+            }
+        }
+        if version != snapshot.version {
+            match tracklist_view_model(&state).await {
+                Ok(tracklist) => {
+                    state.tracklist.publish(tracklist);
+                    version = snapshot.version;
+                }
+                Err(error) => state.publish_last_error(error),
+            }
+        }
+        if states.changed().await.is_err() {
+            return;
+        }
     }
-    Ok(())
 }
 
 async fn player_view_model(
     state: &AppState,
     snapshot: &PlaybackState,
-    position_ms: u64,
+    cached: &mut Option<CachedTrack>,
 ) -> Result<Option<PlayerViewModel>, AppError> {
     let Some(current) = snapshot.current else {
+        *cached = None;
         return Ok(None);
     };
+    let known = match cached {
+        Some(known) if known.id == current => known,
+        slot => {
+            let Some(fresh) = current_track(state, current).await? else {
+                *slot = None;
+                return Ok(None);
+            };
+            slot.insert(fresh)
+        }
+    };
+    Ok(Some(PlayerViewModel {
+        track_id: Some(known.track_id.clone()),
+        title: known.title.clone(),
+        artist: known.artist.clone(),
+        album: known.album.clone(),
+        state: playback_state(snapshot.status),
+        position: snapshot.position,
+        duration_ms: known.duration_ms,
+        artwork_path: known.artwork_path.clone(),
+    }))
+}
+
+async fn current_track(
+    state: &AppState,
+    current: ops::TrackId,
+) -> Result<Option<CachedTrack>, AppError> {
     let track_id = TrackId::from(current);
     let Some(track) = state.library.catalog.track(&track_id).await? else {
         return Ok(None);
     };
-
     let artwork_path = match track.cover_art.as_ref() {
         Some(blob_id) => {
             let original_path = state
@@ -186,14 +218,12 @@ async fn player_view_model(
         }
         None => None,
     };
-
-    Ok(Some(PlayerViewModel {
-        track_id: Some(track_id),
+    Ok(Some(CachedTrack {
+        id: current,
+        track_id,
         title: track.title,
         artist: track.artist,
         album: track.album,
-        state: playback_state(snapshot.status),
-        position_ms,
         duration_ms: duration_ms(track.duration_seconds),
         artwork_path,
     }))
@@ -207,11 +237,9 @@ fn playback_state(status: tape_player::PlayerState) -> crate::PlaybackState {
     }
 }
 
-async fn tracklist_view_model(
-    state: &AppState,
-    playback: &Playback,
-) -> Result<TracklistViewModel, AppError> {
-    let (total_count, head, ids, added_count, added_ids) = playback
+async fn tracklist_view_model(state: &AppState) -> Result<TracklistViewModel, AppError> {
+    let (total_count, head, ids, added_count, added_ids) = state
+        .playback
         .tracklist(|tracklist| {
             let end = tracklist.len().min(TRACKLIST_ROWS);
             let ids: Vec<TrackId> = tracklist
@@ -293,7 +321,7 @@ async fn track_rows_for_queue(
                 album: track.album.clone(),
                 artwork_path,
                 duration_ms: duration_ms(track.duration_seconds),
-                blob: Some(track.blob_id.clone()),
+                blob: Some(track.blob_id),
                 file,
                 // The tape holds tracks that are here: nothing to report.
                 reported_on: Vec::new(),
@@ -302,15 +330,35 @@ async fn track_rows_for_queue(
         .collect())
 }
 
-/// Jumping to the head starts the current track over.
-pub(crate) async fn restart_current(state: &AppState) -> Result<(), AppError> {
-    let guard = state.audio.command_guard().await?;
-    let Some(playback) = guard.live().await else {
-        return Ok(());
-    };
-    if let Some(head) = playback.tracklist(|tracklist| tracklist.head()).await {
-        playback.command(Command::Jump(head)).await;
-        publish(state).await?;
+/// Shows playback problems: a track whose file is not here, one the
+/// player could not play, a player that could not be made. Its own task, so
+/// the title read waits for nothing else. Ends with the event stream.
+pub(crate) async fn problems_loop(state: AppState, mut events: broadcast::Receiver<PlaybackEvent>) {
+    loop {
+        match events.recv().await {
+            Ok(PlaybackEvent::Missing(track)) => {
+                let title = title(&state, track).await;
+                state
+                    .publish_last_error(AppError::Failed(format!("{title} is not on this device")));
+            }
+            Ok(PlaybackEvent::Failed { track, reason }) => {
+                let title = title(&state, track).await;
+                state
+                    .publish_last_error(AppError::Failed(format!("cannot play {title}: {reason}")));
+            }
+            Ok(PlaybackEvent::Error(reason)) => {
+                state.publish_last_error(AppError::Failed(reason));
+            }
+            Ok(_) => {}
+            Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(broadcast::error::RecvError::Closed) => return,
+        }
     }
-    Ok(())
+}
+
+async fn title(state: &AppState, track: ops::TrackId) -> String {
+    match state.library.catalog.track(&track.into()).await {
+        Ok(Some(track)) => track.title,
+        _ => "a track".to_owned(),
+    }
 }

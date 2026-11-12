@@ -55,30 +55,55 @@ pub(crate) async fn handle(
         }
         AppCommand::PlayNext(track_id) => playback::play_next(&state, track_id).await,
         AppCommand::AddToQueue(track_id) => playback::add_to_queue(&state, track_id).await,
-        AppCommand::TogglePlayback => playback::transport(&state, Command::Toggle).await,
-        AppCommand::Seek(position) => playback::transport(&state, Command::Seek(position)).await,
-        AppCommand::Previous => playback::transport(&state, Command::Previous).await,
-        AppCommand::Skip => playback::transport(&state, Command::Next).await,
-        AppCommand::RefreshPlayback => playback::refresh(&state).await,
+        AppCommand::TogglePlayback => {
+            playback::transport(&state, Command::Toggle).await;
+            Ok(())
+        }
+        AppCommand::Seek(position) => {
+            playback::transport(&state, Command::Seek(position)).await;
+            Ok(())
+        }
+        AppCommand::Previous => {
+            playback::transport(&state, Command::Previous).await;
+            Ok(())
+        }
+        AppCommand::Skip => {
+            playback::transport(&state, Command::Next).await;
+            Ok(())
+        }
 
         AppCommand::ActivateTracklistEntry(position) => {
-            playback::transport(&state, Command::Jump(position)).await
+            playback::transport(&state, Command::Jump(position)).await;
+            Ok(())
         }
         AppCommand::SwapTracklistEntries(a, b) => {
-            playback::transport(&state, Command::Swap(a, b)).await
+            playback::transport(&state, Command::Swap(a, b)).await;
+            Ok(())
         }
-        AppCommand::ClearTracklist => playback::transport(&state, Command::Clear).await,
+        AppCommand::ClearTracklist => {
+            playback::transport(&state, Command::Clear).await;
+            Ok(())
+        }
         AppCommand::ActivateQueuedEntry(index) => {
-            playback::transport(&state, Command::JumpAdded(index)).await
+            playback::transport(&state, Command::JumpAdded(index)).await;
+            Ok(())
         }
         AppCommand::SwapQueuedEntries(a, b) => {
-            playback::transport(&state, Command::SwapAdded(a, b)).await
+            playback::transport(&state, Command::SwapAdded(a, b)).await;
+            Ok(())
         }
         AppCommand::RemoveQueuedEntry(index) => {
-            playback::transport(&state, Command::RemoveAdded(index)).await
+            playback::transport(&state, Command::RemoveAdded(index)).await;
+            Ok(())
         }
-        AppCommand::ClearQueue => playback::transport(&state, Command::ClearAdded).await,
-        AppCommand::RestartCurrentTrack => playback::restart_current(&state).await,
+        AppCommand::ClearQueue => {
+            playback::transport(&state, Command::ClearAdded).await;
+            Ok(())
+        }
+        AppCommand::RestartCurrentTrack => {
+            playback::restart_current(&state).await;
+            Ok(())
+        }
 
         AppCommand::LoadTrackTags(track_id) => tags::load_track_tags(&state, track_id).await,
         AppCommand::ToggleTrackTag { track_id, tag_id } => {

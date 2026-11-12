@@ -3,6 +3,9 @@ use std::path::PathBuf;
 
 pub use tape_catalog::{CollectionFiles, CollectionKind, StoredCollection};
 use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackId};
+/// The position in the playing track, so frontends do not depend on
+/// tape-player for it.
+pub use tape_player::Position;
 
 pub type TrackSortSpec = [TrackSortAttribute; 4];
 
@@ -88,7 +91,8 @@ pub struct PlayerViewModel {
     pub artist: String,
     pub album: Option<String>,
     pub state: PlaybackState,
-    pub position_ms: u64,
+    /// The position in the current track.
+    pub position: Position,
     pub duration_ms: Option<u64>,
     pub artwork_path: Option<PathBuf>,
 }

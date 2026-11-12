@@ -22,8 +22,7 @@ use tape_app::{
     TapeApp, TapeAppConfig, TapeAppServices,
 };
 use tape_core::BlobId;
-use tape_player::{Player, PlayerEvent};
-use tokio::sync::mpsc;
+use tape_player::NewPlayer;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Error))]
@@ -93,16 +92,15 @@ pub fn open_android_app_shell(
 struct MobilePlayerFactory;
 
 impl PlayerFactory for MobilePlayerFactory {
-    fn create(&self) -> Result<(Box<dyn Player>, mpsc::UnboundedReceiver<PlayerEvent>), AppError> {
+    fn create(&self) -> Result<NewPlayer, String> {
         #[cfg(all(any(target_os = "android", target_os = "ios"), feature = "uniffi"))]
         {
-            let (sender, receiver) = mpsc::unbounded_channel();
-            let player =
-                tape_player::mobile::NativePlayer::new(sender).map_err(AppError::Failed)?;
+            let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+            let player = tape_player::mobile::NativePlayer::new(sender)?;
             Ok((Box::new(player), receiver))
         }
         #[cfg(not(all(any(target_os = "android", target_os = "ios"), feature = "uniffi")))]
-        Err(AppError::Unavailable("No player on this platform yet"))
+        Err("No player on this platform yet".to_owned())
     }
 }
 

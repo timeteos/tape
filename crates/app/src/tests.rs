@@ -1663,15 +1663,7 @@ struct SimPlayers {
 }
 
 impl crate::PlayerFactory for SimPlayers {
-    fn create(
-        &self,
-    ) -> Result<
-        (
-            Box<dyn tape_player::Player>,
-            tokio::sync::mpsc::UnboundedReceiver<tape_player::PlayerEvent>,
-        ),
-        crate::AppError,
-    > {
+    fn create(&self) -> Result<tape_player::NewPlayer, String> {
         let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
         let (player, handle) = tape_player::SimPlayer::new(events);
         self.handles.lock().unwrap().push(handle);
@@ -1780,6 +1772,38 @@ fn a_list_is_played_with_the_tracks_that_are_here_only() {
         tracklist.total_count > 0
     });
     assert_eq!(tracklist.total_count, 2);
+}
+
+#[test]
+fn playing_from_a_window_queues_the_whole_listing_in_its_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, view, players) = app_with_players(dir.path());
+    let full: Vec<tape_core::TrackId> = rows(&view).into_iter().map(|row| row.id).collect();
+    assert_eq!(full.len(), 3);
+
+    // The view model holds only a window of the listing.
+    view.commands
+        .dispatch(crate::AppCommand::SetCatalogQuery(crate::CatalogQuery {
+            group_and_sort_by: crate::CatalogGroupSort::Track(crate::DEFAULT_TRACK_SORT),
+            filter: crate::CatalogFilter::Tags(None),
+            requested_range: 0..2,
+        }))
+        .unwrap();
+    let window = wait_for(view.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog).len() == 2
+    });
+    let window = track_rows(&window);
+    assert_eq!(window[0].id, full[0]);
+    assert_eq!(window[1].id, full[1]);
+
+    play(&view, &window[1]);
+    until("the player", || players.made() == 1);
+    let tracklist = wait_for(view.views.tracklist.updates.clone(), |tracklist| {
+        tracklist.total_count == 3
+    });
+    let queued: Vec<tape_core::TrackId> = tracklist.rows.iter().map(|row| row.id.clone()).collect();
+    assert_eq!(queued, full);
+    assert_eq!(tracklist.head, Some(1));
 }
 
 #[test]
@@ -2056,7 +2080,7 @@ fn queueing_with_nothing_playing_queues_without_playing() {
 #[test]
 fn a_dead_player_is_replaced_on_the_next_play() {
     let dir = tempfile::tempdir().unwrap();
-    let (app, view, players) = app_with_players(dir.path());
+    let (_app, view, players) = app_with_players(dir.path());
     let all = rows(&view);
     let op = |row: &crate::TrackRowViewModel| tape_core::ops::TrackId::try_from(&row.id).unwrap();
 
@@ -2067,15 +2091,6 @@ fn a_dead_player_is_replaced_on_the_next_play() {
     });
 
     players.handle(0).close_events();
-    let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
-        panic!("expected the app");
-    };
-    until("the player to be found dead", || {
-        app.inner
-            .runtime
-            .block_on(async { state.audio.command_guard().await.unwrap().live().await })
-            .is_none()
-    });
     // The view shows nothing playing.
     wait_for(view.views.player.updates.clone(), |player| {
         player
@@ -2158,19 +2173,6 @@ fn quit_during_a_library_transition_waits_for_the_old_library() {
         players.made() == 1 && players.handle(0).state() == tape_player::PlayerState::Playing
     });
     std::thread::sleep(Duration::from_millis(700));
-    let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
-        panic!("expected the app");
-    };
-    // A command in flight holds the old library's drain back.
-    let (held, hold) = std::sync::mpsc::channel::<()>();
-    let (release, released) = tokio::sync::oneshot::channel::<()>();
-    let command_state = state.clone();
-    app.inner.runtime.spawn(async move {
-        let _guard = command_state.audio.command_guard().await.unwrap();
-        held.send(()).unwrap();
-        let _ = released.await;
-    });
-    hold.recv().unwrap();
 
     let transition_app = app.clone();
     let transition = std::thread::spawn(move || transition_app.enter_setup());
@@ -2180,14 +2182,7 @@ fn quit_during_a_library_transition_waits_for_the_old_library() {
             crate::tape::TapeState::Setup(_)
         )
     });
-    let releaser = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(300));
-        let _ = release.send(());
-    });
-    let before = std::time::Instant::now();
     app.shutdown();
-    assert!(before.elapsed() >= Duration::from_millis(250));
-    releaser.join().unwrap();
     transition.join().unwrap();
     let track = app
         .inner

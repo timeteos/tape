@@ -1,6 +1,9 @@
 //! `Playback`: the tracklist and the commands, driving the platform's
 //! player (ADR 0007, sections 2 to 4).
 //!
+//! One per open library, for the library's whole life. The platform's player
+//! is made lazily, on the first command that starts or queues tracks, and
+//! again if it died; a transport command with no live player does nothing.
 //! The player is given a window of a few items and moves through it by
 //! itself. The tracklist follows what is heard: when the player reports an
 //! entry started, the tracklist is put on it, whatever the app did to the
@@ -12,17 +15,21 @@
 //! the window. A window that refills (the player is on item `p`) is applied
 //! by the player only if it still plays `p`; one that moves is applied
 //! always and starts a new generation, so what the player said before it is
-//! ignored. `Playback` never calls a player or `Tracks` from inside them:
-//! its lock is held.
+//! ignored. `Playback` never calls a player, a factory or `Tracks` from
+//! inside them: its lock is held.
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Weak};
+use std::time::Instant;
 
 use tape_core::ops::TrackId;
 use tape_tracklist::Place;
 use tokio::sync::{Mutex, broadcast, mpsc, watch};
 
-use crate::{Command, Item, Player, PlayerEvent, PlayerState, Repeat, Tracklist, Tracks, Window};
+use crate::{
+    Command, Item, Player, PlayerEvent, PlayerFactory, PlayerState, Repeat, Tracklist, Tracks,
+    Window,
+};
 
 /// How many tracks after the current one the player is given.
 const NEXT: usize = 2;
@@ -37,6 +44,36 @@ pub struct Occurrence {
     pub id: u64,
 }
 
+/// The position in the current track: `ms` was true at `at`, and it
+/// moves while `moving` (playing and not interrupted, set when published).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Position {
+    pub ms: u64,
+    pub at: Instant,
+    pub moving: bool,
+}
+
+impl Default for Position {
+    fn default() -> Self {
+        Self {
+            ms: 0,
+            at: Instant::now(),
+            moving: false,
+        }
+    }
+}
+
+impl Position {
+    /// What to show.
+    pub fn now(&self) -> u64 {
+        if self.moving {
+            self.ms.saturating_add(self.at.elapsed().as_millis() as u64)
+        } else {
+            self.ms
+        }
+    }
+}
+
 /// What `Playback` publishes on every change.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PlaybackState {
@@ -49,6 +86,8 @@ pub struct PlaybackState {
     pub version: u64,
     pub shuffled: bool,
     pub repeat: Repeat,
+    /// The position in the current track.
+    pub position: Position,
 }
 
 /// What happened, for the app: to record listens, to show problems.
@@ -67,6 +106,8 @@ pub enum PlaybackEvent {
     Missing(TrackId),
     /// The player could not play `track` and went on.
     Failed { track: TrackId, reason: String },
+    /// The platform's player could not be made: nothing plays.
+    Error(String),
 }
 
 /// An entry of a window sent to the player.
@@ -84,7 +125,12 @@ struct Entry {
 
 struct Core {
     tracklist: Tracklist<Occurrence>,
-    player: Box<dyn Player>,
+    /// The platform's player, if one is live. `None` before the first play
+    /// or queue, and after it died until the next one.
+    player: Option<Box<dyn Player>>,
+    /// Counts the players made: a follow task only touches the one it was
+    /// spawned for.
+    player_id: u64,
     /// What the app asked for (and the end of the tracklist): the player
     /// tells nothing of it.
     status: PlayerState,
@@ -108,10 +154,14 @@ struct Core {
     generation: u64,
     /// Failures since the last start.
     fails: usize,
-    /// The player died or this session was explicitly closed. Nothing
-    /// plays and later commands are ignored, including system controls.
-    dead: bool,
+    /// This session was explicitly closed. Nothing plays and later commands
+    /// are ignored, including system controls.
+    closed: bool,
     interrupted: bool,
+    /// An explicit move was just made: the next publish anchors here
+    /// instead of reading the player, whose snapshot may not have caught
+    /// up yet.
+    pending_position: Option<u64>,
 }
 
 impl Core {
@@ -145,33 +195,46 @@ impl Core {
     }
 }
 
+/// A command that starts or queues tracks makes the player if there is no
+/// live one. A transport command with no live player does nothing.
+fn starts_or_queues(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::PlayList { .. }
+            | Command::PlayTrack(_)
+            | Command::PlayNext(_)
+            | Command::AddToQueue(_)
+    )
+}
+
 struct Inner {
     core: Mutex<Core>,
     state: watch::Sender<PlaybackState>,
-    events: broadcast::Sender<PlaybackEvent>,
+    /// Dropped on close, so the event stream ends for subscribers.
+    events: std::sync::Mutex<Option<broadcast::Sender<PlaybackEvent>>>,
     tracks: Arc<dyn Tracks>,
+    players: Arc<dyn PlayerFactory>,
     closing: watch::Sender<bool>,
 }
 
-/// The common part of playing: cheap to clone.
+/// The common part of playing: cheap to clone. One per open library, for the
+/// library's whole life.
 #[derive(Clone)]
 pub struct Playback {
     inner: Arc<Inner>,
 }
 
 impl Playback {
-    /// Starts following `events`, the receiver of the channel the player
-    /// was given. Must be called within a tokio runtime. The following
-    /// ends when the channel closes.
-    pub fn start(
-        player: Box<dyn Player>,
-        events: mpsc::UnboundedReceiver<PlayerEvent>,
-        tracks: Arc<dyn Tracks>,
-    ) -> Self {
+    /// Made when the library opens. The platform's player is made on the
+    /// first command that starts or queues tracks, and made again if it
+    /// died. There is one state channel and one events channel for the life
+    /// of the `Playback`, across player re-creations.
+    pub fn new(players: Arc<dyn PlayerFactory>, tracks: Arc<dyn Tracks>) -> Self {
         let inner = Arc::new(Inner {
             core: Mutex::new(Core {
                 tracklist: Tracklist::new(),
-                player,
+                player: None,
+                player_id: 0,
                 status: PlayerState::Stopped,
                 next_id: 1,
                 playing: None,
@@ -181,21 +244,37 @@ impl Playback {
                 refill_wanted: false,
                 generation: 0,
                 fails: 0,
-                dead: false,
+                closed: false,
                 interrupted: false,
+                pending_position: None,
             }),
             state: watch::channel(PlaybackState::default()).0,
-            events: broadcast::channel(64).0,
+            events: std::sync::Mutex::new(Some(broadcast::channel(64).0)),
             tracks,
+            players,
             closing: watch::channel(false).0,
         });
-        tokio::spawn(follow(Arc::downgrade(&inner), events));
         Playback { inner }
     }
 
+    /// Ignored after close.
     pub async fn command(&self, command: Command) {
         let mut core = self.inner.core.lock().await;
         let mut closing = self.inner.closing.subscribe();
+        if !*closing.borrow() && !core.closed && core.player.is_none() && starts_or_queues(&command)
+        {
+            match self.inner.players.create() {
+                Ok((player, events)) => {
+                    core.player = Some(player);
+                    core.player_id += 1;
+                    let id = core.player_id;
+                    tokio::spawn(follow(Arc::downgrade(&self.inner), events, id));
+                }
+                Err(reason) => {
+                    self.inner.emit(PlaybackEvent::Error(reason));
+                }
+            }
+        }
         tokio::select! {
             biased;
             _ = closing.wait_for(|closed| *closed) => {},
@@ -204,46 +283,46 @@ impl Playback {
         if *closing.borrow() {
             self.inner.close_core(&mut core);
         }
-        self.inner.publish(&core);
+        self.inner.publish(&mut core);
     }
 
-    /// Permanently stop this playback session. Unlike a user Stop, later
-    /// commands (including system controls) cannot resume it through a clone.
+    /// Stops for good. Subscribers receive what was queued, then a final
+    /// `Status(Stopped)` unless already stopped, then the stream ends.
+    /// Returns promptly even if a command is awaiting `Tracks`.
     pub async fn close(&self) {
         // A command may hold core while awaiting Tracks. Cancel that lookup
         // before waiting for the lock; platform Player calls never block.
         self.inner.closing.send_replace(true);
         let mut core = self.inner.core.lock().await;
         self.inner.close_core(&mut core);
-        self.inner.publish(&core);
+        self.inner.publish(&mut core);
     }
 
-    /// The state, published on every change.
+    /// The state, published on every change. Includes the position.
     pub fn state(&self) -> watch::Receiver<PlaybackState> {
         self.inner.state.subscribe()
     }
 
     /// What happened, for the app.
     pub fn events(&self) -> broadcast::Receiver<PlaybackEvent> {
-        self.inner.events.subscribe()
+        if let Some(events) = self
+            .inner
+            .events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            events.subscribe()
+        } else {
+            // Closed: the stream ends at once.
+            broadcast::channel(1).1
+        }
     }
 
     /// Reads the tracklist (for the UI: entries, added, upcoming...). Its
     /// entries are [`Occurrence`]s: `.track` is the track.
     pub async fn tracklist<R>(&self, read: impl FnOnce(&Tracklist<Occurrence>) -> R) -> R {
         read(&self.inner.core.lock().await.tracklist)
-    }
-
-    /// The position in the current track, read from the player when it is
-    /// shown: nothing polls.
-    pub async fn position_ms(&self) -> u64 {
-        self.inner.core.lock().await.player.position_ms()
-    }
-
-    /// The player died (its event channel closed), or this session was
-    /// explicitly closed. Commands are ignored; resumption needs a new Playback.
-    pub async fn is_dead(&self) -> bool {
-        self.inner.core.lock().await.dead
     }
 
     /// How many windows are retained, and how many entries in them
@@ -256,14 +335,22 @@ impl Playback {
     }
 }
 
-/// Reads the player's events until the channel closes or `Playback` is
-/// gone. The events waiting are handled one by one, and the window is
-/// refilled once for all of them: if the app was away while tracks played,
-/// it catches up and the player is not sent back to a track it left.
-async fn follow(inner: Weak<Inner>, mut events: mpsc::UnboundedReceiver<PlayerEvent>) {
+/// Reads one player's events until its channel closes, `Playback` is
+/// gone, or another player replaced it. The events waiting are handled one
+/// by one, and the window is refilled once for all of them: if the app was
+/// away while tracks played, it catches up and the player is not sent back
+/// to a track it left.
+async fn follow(
+    inner: Weak<Inner>,
+    mut events: mpsc::UnboundedReceiver<PlayerEvent>,
+    player_id: u64,
+) {
     while let Some(event) = events.recv().await {
         let Some(inner) = inner.upgrade() else { return };
         let mut core = inner.core.lock().await;
+        if core.player_id != player_id {
+            return;
+        }
         let mut closing = inner.closing.subscribe();
         tokio::select! {
             biased;
@@ -280,30 +367,40 @@ async fn follow(inner: Weak<Inner>, mut events: mpsc::UnboundedReceiver<PlayerEv
         }
         if *closing.borrow() {
             inner.close_core(&mut core);
-            inner.publish(&core);
+            inner.publish(&mut core);
             return;
         }
-        inner.publish(&core);
+        inner.publish(&mut core);
     }
-    // The channel closed: the player is gone.
+    // The channel closed: the player is gone. The next command that starts
+    // or queues tracks makes a new one.
     if let Some(inner) = inner.upgrade() {
         let mut core = inner.core.lock().await;
-        inner.forget_player(&mut core);
-        core.dead = true;
-        inner.set_interrupted(&mut core, false);
-        inner.publish(&core);
+        if core.player_id == player_id && !core.closed {
+            core.player = None;
+            inner.forget_player(&mut core);
+            inner.set_interrupted(&mut core, false);
+            inner.publish(&mut core);
+        }
     }
 }
 
 impl Inner {
     fn close_core(&self, core: &mut Core) {
-        if !core.dead {
+        if !core.closed {
             self.stop_player(core);
-            core.dead = true;
+            core.player = None;
+            core.closed = true;
+            // The final Status first; then the stream ends for subscribers.
+            self.events.lock().unwrap_or_else(|e| e.into_inner()).take();
         }
     }
 
-    fn publish(&self, core: &Core) {
+    fn publish(&self, core: &mut Core) {
+        let position_ms = core
+            .pending_position
+            .take()
+            .or_else(|| core.player.as_ref().map(|player| player.position_ms()));
         let new = PlaybackState {
             status: core.status,
             interrupted: core.interrupted,
@@ -311,6 +408,11 @@ impl Inner {
             version: core.tracklist.version(),
             shuffled: core.tracklist.shuffled(),
             repeat: core.tracklist.repeat(),
+            position: Position {
+                ms: position_ms.unwrap_or(0),
+                at: Instant::now(),
+                moving: core.status == PlayerState::Playing && !core.interrupted,
+            },
         };
         self.state.send_if_modified(|state| {
             let changed = *state != new;
@@ -336,8 +438,15 @@ impl Inner {
     }
 
     fn emit(&self, event: PlaybackEvent) {
-        // Nobody may be listening.
-        let _ = self.events.send(event);
+        // Nobody may be listening, and the stream may have ended.
+        if let Some(events) = self
+            .events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            let _ = events.send(event);
+        }
     }
 
     /// New occurrences of `tracks`, one id each.
@@ -354,7 +463,7 @@ impl Inner {
     /// True if the tracklist followed the player: the window must be
     /// refilled.
     async fn on_event(&self, core: &mut Core, event: PlayerEvent) -> bool {
-        if core.dead {
+        if core.closed {
             return false;
         }
         match event {
@@ -461,8 +570,11 @@ impl Inner {
             return;
         }
         // A paused player keeps its new window ready for `Play`.
-        if intent == PlayerState::Playing && core.playing.is_some() {
-            core.player.play();
+        if intent == PlayerState::Playing
+            && core.playing.is_some()
+            && let Some(player) = core.player.as_mut()
+        {
+            player.play();
         }
     }
 
@@ -502,7 +614,9 @@ impl Inner {
     }
 
     fn stop_player(&self, core: &mut Core) {
-        core.player.stop();
+        if let Some(player) = core.player.as_mut() {
+            player.stop();
+        }
         self.forget_player(core);
     }
 
@@ -529,6 +643,9 @@ impl Inner {
     /// dropped by the player if it has moved on. Otherwise the move is
     /// explicit.
     async fn window(&self, core: &mut Core, mut refill: bool) {
+        if core.player.is_none() {
+            return;
+        }
         loop {
             let Some(current) = core.tracklist.current() else {
                 self.stop_player(core);
@@ -628,16 +745,22 @@ impl Inner {
 
             if !refill {
                 // An explicit move: what the player says from now on is of
-                // a new generation.
+                // a new generation. Another item starts from its beginning;
+                // the same one is seeked to it by the caller. Either way
+                // the next publish anchors at 0: the player's snapshot lags.
                 core.generation += 1;
                 core.windows.clear();
                 core.playing = Some(current_id);
+                core.pending_position = Some(0);
             }
             core.seq += 1;
             core.refill_wanted = false;
             core.refill_in_flight = refill.then_some(core.seq);
             core.windows.push_back((core.seq, entries));
-            core.player.set_window(Window {
+            let Some(player) = core.player.as_mut() else {
+                return;
+            };
+            player.set_window(Window {
                 seq: core.seq,
                 items,
                 current: index,
@@ -653,7 +776,9 @@ impl Inner {
     async fn start(&self, core: &mut Core, play: bool) {
         core.fails = 0;
         if play && (core.playing.is_none() || core.status == PlayerState::Stopped) {
-            core.player.stop();
+            if let Some(player) = core.player.as_mut() {
+                player.stop();
+            }
             core.playing = None;
         }
         let before = core.playing;
@@ -661,11 +786,22 @@ impl Inner {
         if play && core.playing.is_some() {
             if core.playing == before {
                 // The same entry (a jump to the head): start it over.
-                core.player.seek(0);
+                Self::seek(core, 0);
                 self.emit_restart(core);
             }
-            core.player.play();
+            if let Some(player) = core.player.as_mut() {
+                player.play();
+            }
             self.set_status(core, PlayerState::Playing);
+        }
+    }
+
+    /// Within the current item. The next publish anchors here: the player's
+    /// own snapshot may not have caught up yet.
+    fn seek(core: &mut Core, position_ms: u64) {
+        if let Some(player) = core.player.as_mut() {
+            player.seek(position_ms);
+            core.pending_position = Some(position_ms);
         }
     }
 
@@ -703,7 +839,7 @@ impl Inner {
     }
 
     async fn run(&self, core: &mut Core, command: Command) {
-        if core.dead {
+        if core.closed || core.player.is_none() {
             return;
         }
         match command {
@@ -740,13 +876,14 @@ impl Inner {
                 }
             }
             Command::Previous => {
-                if core.player.position_ms() > RESTART_AFTER_MS {
-                    core.player.seek(0);
+                let position = core.player.as_ref().map(|p| p.position_ms()).unwrap_or(0);
+                if position > RESTART_AFTER_MS {
+                    Self::seek(core, 0);
                     self.emit_restart(core);
                 } else if core.tracklist.previous().is_some() {
                     self.start(core, false).await;
                 } else {
-                    core.player.seek(0);
+                    Self::seek(core, 0);
                     self.emit_restart(core);
                 }
             }
@@ -798,14 +935,18 @@ impl Inner {
             }
             Command::Play => {
                 if core.playing.is_some() && core.status != PlayerState::Stopped {
-                    core.player.play();
+                    if let Some(player) = core.player.as_mut() {
+                        player.play();
+                    }
                     self.set_status(core, PlayerState::Playing);
                 } else if core.tracklist.current().is_some() {
                     self.start(core, true).await;
                 }
             }
             Command::Pause => {
-                core.player.pause();
+                if let Some(player) = core.player.as_mut() {
+                    player.pause();
+                }
                 if core.status == PlayerState::Playing {
                     self.set_status(core, PlayerState::Paused);
                 }
@@ -818,7 +959,7 @@ impl Inner {
                 };
                 Box::pin(self.run(core, next)).await;
             }
-            Command::Seek(position_ms) => core.player.seek(position_ms),
+            Command::Seek(position_ms) => Self::seek(core, position_ms),
             Command::Stop => self.stop_player(core),
         }
     }

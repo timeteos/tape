@@ -1,5 +1,7 @@
 //! Subscriptions of the root view to the core session, and the reset of its state when the session changes.
 
+use std::time::Duration;
+
 use gpui::Context;
 use tape_app::{AppView, Session, SetupView, StateView, TapeMode};
 use tokio::sync::watch;
@@ -40,7 +42,6 @@ impl TapeRoot {
             StateView::Loading(_) | StateView::Error(_) => {}
             StateView::Setup(setup) => self.spawn_setup_subscriptions(setup.views, cx),
             StateView::App(app) => {
-                // Player position updates are pushed by the core while playing.
                 self.spawn_app_subscriptions(app.views, cx);
             }
         }
@@ -87,6 +88,25 @@ impl TapeRoot {
                     this.local_error = None;
                     cx.notify();
                 });
+            }
+        }));
+
+        // The position moves between publishes; repaint while playing.
+        self.session_tasks.push(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                let playing = this
+                    .update(cx, |this, _| {
+                        this.player_view
+                            .as_ref()
+                            .is_some_and(|player| player.position.moving)
+                    })
+                    .unwrap_or(false);
+                if playing {
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                }
             }
         }));
 
