@@ -13,8 +13,10 @@ sections 4 and 5.
   (`redeem`: the token, the file, its requester still a member). With the
   `lan` feature it is the network's `Tickets`.
 - `Downloads`: one task that reacts to requests, ticket answers and the
-  downloader's events. For each file: a ticket from the next member not
-  asked yet; a `downloading` row, then a job for the downloader; when it
+  downloader's events. Each request comes with its `Sources`, which each
+  file keeps. For each file: a ticket from the next member of its sources
+  not asked yet, for their library; a `downloading` row, then a job for the
+  downloader; when it
   ends, the size and BLAKE3 check, then the store takes it in. A failure on
   the peer's side moves to the next member (with none left, the file
   failed); this device's fails it at once; a full disk pauses the queue
@@ -26,8 +28,8 @@ sections 4 and 5.
   change phase, so publishing never walks the queue. `cancel(blobs)` and
   `cancel_all()` stop files; `clear_failures()` forgets the failures.
 - The traits the app implements: `Store` (the device storage and where
-  files go), `Sources` (the members and their addresses), `Shelf` (what
-  this device serves).
+  files go), `Sources` (a library, its members and their addresses, given
+  with each request), `Shelf` (what this device serves).
 
 ## Tests
 
@@ -38,8 +40,9 @@ sections 4 and 5.
   some files then all, each failure kind (`Local`, `Cancelled`, `Peer`), a
   full disk pausing then resuming, the counters and bytes, a file asked
   again leaving the failures, leftovers settled at start, a download that
-  ended while the app was away, tickets limited to the library and checked
-  at every download, expiry.
+  ended while the app was away, two requests asked of their own members
+  for their own library, tickets limited to the library and checked at
+  every download, expiry.
 - `src/tickets.rs`: the messages, and what they refuse.
 
 ## Does not

@@ -17,6 +17,7 @@ use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 use crate::Library;
+use crate::files::downloads::RowChange;
 use crate::state::app::AppState;
 
 /// Reports written in one operation batch, at most.
@@ -84,7 +85,7 @@ pub(crate) async fn catch_up(library: &Library) -> usize {
 pub(crate) fn start_file_reports(state: &AppState, runtime: &Handle) {
     let shown = state.clone();
     // Subscribed before the task starts: no file finishing meanwhile is lost.
-    let mut finished = state.network.finished.subscribe();
+    let mut changes = state.network.changes.subscribe();
     let library = state.library.clone();
     state.spawn_session_task(runtime, async move {
         let mut written = catch_up(&library).await;
@@ -92,14 +93,15 @@ pub(crate) fn start_file_reports(state: &AppState, runtime: &Handle) {
             if written > 0 {
                 shown.data_changed();
             }
-            written = match finished.recv().await {
-                Ok(first) => {
+            written = match changes.recv().await {
+                Ok((first, RowChange::Finished)) => {
                     let mut batch = vec![first];
                     // What is already there goes in the same write.
                     let mut lagged = false;
                     loop {
-                        match finished.try_recv() {
-                            Ok(blob) => batch.push(blob),
+                        match changes.try_recv() {
+                            Ok((blob, RowChange::Finished)) => batch.push(blob),
+                            Ok(_) => {}
                             Err(TryRecvError::Lagged(_)) => lagged = true,
                             Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                         }
@@ -110,6 +112,7 @@ pub(crate) fn start_file_reports(state: &AppState, runtime: &Handle) {
                         report_present(&library, batch).await
                     }
                 }
+                Ok(_) => 0,
                 Err(RecvError::Lagged(_)) => catch_up(&library).await,
                 Err(RecvError::Closed) => return,
             };

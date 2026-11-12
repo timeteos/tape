@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::sync::{mpsc, watch};
@@ -158,32 +159,31 @@ pub(crate) struct TapeAppInner {
 
 #[derive(Default)]
 struct Transitions {
+    /// No state is installed any more.
     quitting: bool,
-    closing: Vec<AppState>,
 }
 
 impl TapeAppInner {
     fn shutdown(&self) {
         let deadline = close_deadline();
-        let states = {
+        let current = {
             let mut transitions = self.transition.lock().unwrap_or_else(|e| e.into_inner());
             transitions.quitting = true;
-            transitions
-                .closing
-                .retain(|state| !state.shutdown_finished());
-            let mut states = transitions.closing.to_vec();
-            if let TapeState::App(state) = self.state.current() {
-                states.push(state);
-            }
-            states
+            self.state.current()
         };
-        // Start all drains before waiting: the current and replaced libraries
-        // share the same overall deadline, rather than each getting three seconds.
-        let completions = states
-            .iter()
-            .map(|state| state.start_shutdown(&self.runtime, deadline))
-            .collect();
-        run_on_runtime(&self.runtime, deadline, wait_for_shutdown(completions));
+        // A transition closes the previous library before installing the
+        // next: the current one is the only one left open.
+        if let TapeState::App(state) = current {
+            self.close(&state, deadline);
+        }
+    }
+
+    /// End a library's session by `deadline`: playback closed, its listens
+    /// written, its tasks aborted. Its members are trusted no more.
+    fn close(&self, state: &AppState, deadline: Instant) {
+        let finished = state.start_shutdown(&self.runtime, deadline);
+        run_on_runtime(&self.runtime, deadline, wait_for_shutdown(finished));
+        self.network.peers.set_members(&[]);
     }
 }
 
@@ -359,7 +359,8 @@ impl TapeApp {
                 library: library.clone(),
             }),
         );
-        crate::files::downloads::open_downloading(&library, &self.inner.network.open_catalog).await;
+        let changes =
+            crate::files::downloads::open_downloading(&library, &self.inner.network.changes).await;
         let failures = crate::files::downloads::Failures::new();
         let initial_catalog =
             catalog::catalog_view(&library, &CatalogState::default(), &failures, None)
@@ -400,6 +401,7 @@ impl TapeApp {
         state.start_playback(&self.inner.runtime);
         state.start_projections(&self.inner.runtime, CatalogState::default());
         start_library_sync(&state, &self.inner.network, &self.inner.runtime);
+        crate::files::downloads::start_marks(&state, changes, &self.inner.runtime);
         crate::files::downloads::start_downloads(&state, &self.inner.runtime);
         crate::files::reports::start_file_reports(&state, &self.inner.runtime);
         let imports = self.inner.services.importer.clone().map(|importer| {
@@ -413,8 +415,8 @@ impl TapeApp {
     }
 
     /// End playback and drain its catalog writes before quitting. Repeated
-    /// calls are harmless. Commands and all library drains share one three-second
-    /// deadline; no new library session can be installed after quitting begins.
+    /// calls are harmless. Bounded by the three-second close deadline; no new
+    /// library session can be installed after quitting begins.
     pub fn shutdown(&self) {
         self.inner.shutdown();
     }
@@ -427,10 +429,17 @@ impl TapeApp {
         )));
     }
 
+    /// Stop the world: an open library is closed completely before `state`
+    /// is installed, so two sessions never run at once. Closing waits for
+    /// the drain, then for the tasks to be aborted, within the close
+    /// deadline. Past it, the transition goes on anyway: a task that ignores
+    /// abort (blocking work) may outlive its session, but it holds only its
+    /// own library, since the device's services keep nothing of a session;
+    /// it cannot reach the next one.
     fn set_state(&self, state: TapeState) -> Option<Session> {
         let deadline = close_deadline();
-        let (session, previous) = {
-            let mut transitions = self
+        loop {
+            let transitions = self
                 .inner
                 .transition
                 .lock()
@@ -438,20 +447,20 @@ impl TapeApp {
             if transitions.quitting {
                 return None;
             }
-            transitions
-                .closing
-                .retain(|state| !state.shutdown_finished());
-            let previous_session = *self.inner.session.borrow();
+            // Closed without the lock, which readers of the state take. A
+            // state installed meanwhile by another transition is closed in
+            // turn.
+            if let TapeState::App(previous) = self.inner.state.current()
+                && !previous.shutdown_finished()
+                && Instant::now() < deadline
+            {
+                drop(transitions);
+                self.inner.close(&previous, deadline);
+                continue;
+            }
             let session = Session {
-                generation: previous_session.generation + 1,
+                generation: self.inner.session.borrow().generation + 1,
                 mode: state.mode(),
-            };
-            let previous = match self.inner.state.current() {
-                TapeState::App(previous) => {
-                    transitions.closing.push(previous.clone());
-                    Some(previous)
-                }
-                _ => None,
             };
             log::info!(
                 "publishing app state mode={:?} generation={}",
@@ -460,23 +469,8 @@ impl TapeApp {
             );
             self.inner.state.replace(state);
             self.inner.session.send_replace(session);
-            (session, previous)
-        };
-        if let Some(previous) = previous {
-            let finished = previous.start_shutdown(&self.inner.runtime, deadline);
-            run_on_runtime(
-                &self.inner.runtime,
-                deadline,
-                wait_for_shutdown(vec![finished]),
-            );
-            self.inner
-                .transition
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .closing
-                .retain(|state| !state.shutdown_finished());
+            return Some(session);
         }
-        Some(session)
     }
 
     fn with_state(

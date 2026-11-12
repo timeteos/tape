@@ -68,15 +68,13 @@ pub(crate) struct AppNetwork {
     pub(crate) lan: Option<Arc<LanNetwork>>,
     pub(crate) discovery: Option<Discovery>,
     /// The device's downloads (ADR 0005): one downloader for the device,
-    /// whichever library is open, since the files and their rows are the
+    /// whichever library asked, since the files and their rows are the
     /// device's. Nothing without a network.
     pub(crate) downloads: Option<tape_transfer::Downloads>,
-    /// The open library's catalog, whose `downloading` table the downloads
-    /// keep.
-    pub(crate) open_catalog: crate::files::downloads::OpenCatalog,
-    /// Each file a download finished (ADR 0001, section 4, `AcquiredFile`).
-    /// Exists without a network too.
-    pub(crate) finished: broadcast::Sender<tape_core::ops::BlobId>,
+    /// Each change of a `downloading` row of the device storage (ADR 0005):
+    /// the open library's table and its file reports (ADR 0001, section 4,
+    /// `AcquiredFile`) follow them. Exists without a network too.
+    pub(crate) changes: crate::files::downloads::RowChanges,
 }
 
 impl AppNetwork {
@@ -141,17 +139,9 @@ impl AppNetwork {
             }
             _ => None,
         };
-        let (finished, _) = broadcast::channel(1024);
-        let open_catalog = crate::files::downloads::OpenCatalog::default();
+        let (changes, _) = broadcast::channel(1024);
         let downloads = lan.as_ref().map(|lan| {
-            crate::files::downloads::start_device_downloads(
-                lan,
-                &peers,
-                files,
-                paths,
-                finished.clone(),
-                open_catalog.clone(),
-            )
+            crate::files::downloads::start_device_downloads(lan, files, paths, changes.clone())
         });
         Self {
             identity,
@@ -161,8 +151,7 @@ impl AppNetwork {
             lan,
             discovery,
             downloads,
-            open_catalog,
-            finished,
+            changes,
         }
     }
 }
@@ -188,8 +177,6 @@ struct Trust {
     /// The device a library is being joined from, until the library's
     /// member list arrives.
     inviter: Option<(PeerId, DeviceKey)>,
-    /// The open library's id: files are asked of its members, for it.
-    library: Option<String>,
 }
 
 impl AppPeers {
@@ -239,15 +226,6 @@ impl AppPeers {
         let peer = peer_id_of(&key);
         write(&self.trust).inviter = Some((peer.clone(), key));
         self.remember_address(&peer, address);
-    }
-
-    /// The library whose members these are.
-    pub(crate) fn set_library(&self, library: &str) {
-        write(&self.trust).library = Some(library.to_owned());
-    }
-
-    pub(crate) fn library(&self) -> Option<String> {
-        read(&self.trust).library.clone()
     }
 
     /// Whether `peer` is a member of the open library (the device it is

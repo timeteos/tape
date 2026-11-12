@@ -43,16 +43,28 @@ App-wide and mode-local DB ownership are separated.
 ```text
 TapeAppInner
   ConfigStore       app/config DB connection
+  AppNetwork        the device's: listener, trusted peers, downloads
   TapeState
 
 AppState
   Library           active library catalog connection
   RuntimeNode       player, catalog, tracklist, search, tags, status,
                     library info
+  SessionTasks      the session's background tasks
 
 SetupState
   RuntimeNode       setup status
 ```
+
+Two lifetimes. The device's services (`AppNetwork`: the network listener, the trusted peers, the
+device storage, the downloads) start once, before any library opens, and hold nothing of a
+session. A session (`AppState`, one open library) listens to them: it follows the downloads'
+published state and the device storage's row changes, and gives its library with each download it
+asks for. Never the reverse.
+
+A transition is strictly sequential: the open library is closed completely (playback closed,
+listens written, tasks aborted, within three seconds) before the next state is installed. A task
+still running past that deadline holds only its own library.
 
 `ConfigStore` owns the app DB connection used for library records, settings, and future persisted
 app state.
@@ -207,10 +219,17 @@ The current public surface centers on:
   artist's, tag's and the library's in `CollectionFiles`; when a file's row
   changes (`DownloadState::generation`) the visible views are read again;
 - `AppShelf` is what this device serves to ticket holders (the files the
-  open library uses that it has), `AppStore` puts downloads in the app's
-  folders and records them in the device storage (`tape-storage`),
-  `MemberSources` gives the members of the open library and their
-  addresses;
+  open library uses that it has), for as long as the session lives;
+  `AppStore` puts downloads in the app's folders and records them in the
+  device storage (`tape-storage`), for the device; `MemberSources`, given
+  with each request, says which library tickets are asked for and gives
+  the trusted members and their addresses;
+- `AppStore` tells each change of a `downloading` row (`RowChange`:
+  began, finished, abandoned) on one broadcast, `AppNetwork::changes`; the
+  open library's `downloading` table is its session's to keep:
+  `open_downloading` subscribes, then sets the table from the device
+  storage, and `start_marks` applies each change (`mark_downloading`),
+  setting it from the storage again if it missed some;
 - the downloader is the platform's (`tape_downloader::platform`), compiled
   per platform: the app does not choose it.
 
@@ -220,8 +239,8 @@ The current public surface centers on:
 `AcquiredFile`: the one place that writes the reports of the audio files
 this device has. `report_present` writes those the library uses, the device
 storage has as `present`, and are not reported yet. It is called after an
-import, when a download finishes (`start_file_reports` listens to
-`AppNetwork::finished`), when a download is asked, and by `catch_up` when
+import, when a download finishes (`start_file_reports` listens to the
+`Finished` changes of `AppNetwork::changes`), when a download is asked, and by `catch_up` when
 the library opens.
 
 ## Playback

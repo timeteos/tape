@@ -3,7 +3,8 @@
 //! download: a mobile system may finish one after the app was killed, and
 //! tell the next start.
 //!
-//! For each file: ask the members in turn for a ticket; record the file
+//! For each file: ask the members of the sources it was requested with in
+//! turn for a ticket, for their library; record the file
 //! `downloading` and hand it to the downloader; when it ends, check it
 //! (size, then BLAKE3) and have the store take it in. What a failure leads
 //! to depends on whose side failed ([`Failure`]): the peer's makes the next
@@ -90,7 +91,7 @@ pub struct Downloads {
 }
 
 enum Command {
-    Request(Vec<Wanted>, oneshot::Sender<usize>),
+    Request(Vec<Wanted>, Arc<dyn Sources>, oneshot::Sender<usize>),
     /// `None`: everything.
     Cancel(Option<Vec<BlobId>>, oneshot::Sender<()>),
     ClearFailures,
@@ -104,7 +105,6 @@ impl Downloads {
         downloader: Arc<dyn Downloader>,
         events: mpsc::UnboundedReceiver<Event>,
         store: Arc<dyn Store>,
-        sources: Arc<dyn Sources>,
     ) -> Self {
         let (commands, commands_rx) = mpsc::unbounded_channel();
         let (answers, answers_rx) = mpsc::unbounded_channel();
@@ -114,7 +114,6 @@ impl Downloads {
             network,
             downloader,
             store,
-            sources,
             files: HashMap::new(),
             waiting: Vec::new(),
             state: DownloadState::default(),
@@ -132,11 +131,16 @@ impl Downloads {
     }
 
     /// Download these files, those this device neither has nor downloads
-    /// already. Returns how many that is, once they are queued (and the
-    /// state shows them). Resumes paused downloads if it queues a file.
-    pub async fn request(&self, files: Vec<Wanted>) -> usize {
+    /// already, from `sources`' members, for its library. Returns how many
+    /// that is, once they are queued (and the state shows them). Resumes
+    /// paused downloads if it queues a file.
+    pub async fn request(&self, files: Vec<Wanted>, sources: Arc<dyn Sources>) -> usize {
         let (reply, queued) = oneshot::channel();
-        if self.commands.send(Command::Request(files, reply)).is_err() {
+        if self
+            .commands
+            .send(Command::Request(files, sources, reply))
+            .is_err()
+        {
             return 0;
         }
         queued.await.unwrap_or(0)
@@ -181,7 +185,6 @@ struct Engine<N> {
     network: Arc<N>,
     downloader: Arc<dyn Downloader>,
     store: Arc<dyn Store>,
-    sources: Arc<dyn Sources>,
     /// The queue: the files not done, failed or cancelled yet.
     files: HashMap<BlobId, Tracked>,
     /// The files of the queue that wait for a ticket (and maybe others that
@@ -199,6 +202,9 @@ struct Engine<N> {
 
 struct Tracked {
     wanted: Wanted,
+    /// Whom to ask, for which library: the request's. `None` for a
+    /// download found running at start, which is never asked again.
+    sources: Option<Arc<dyn Sources>>,
     /// The members asked already, in vain.
     tried: Vec<PeerId>,
     last_error: Option<String>,
@@ -220,10 +226,20 @@ enum Phase {
     },
 }
 
+/// A ticket request: files of one library, asked of one member.
+struct Ask {
+    number: u64,
+    sources: Arc<dyn Sources>,
+    library: String,
+    peer: PeerId,
+    blobs: Vec<BlobId>,
+}
+
 /// A member's answer to a ticket request.
 struct Answer {
     ask: u64,
     peer: PeerId,
+    sources: Arc<dyn Sources>,
     blobs: Vec<BlobId>,
     result: Result<Ticket, String>,
 }
@@ -251,8 +267,8 @@ impl<N: Network> Engine<N> {
                 Some(answer) = answers.recv() => self.on_answer(answer).await,
                 command = commands.recv() => match command {
                     None => return,
-                    Some(Command::Request(files, reply)) => {
-                        let queued = self.on_request(files).await;
+                    Some(Command::Request(files, sources, reply)) => {
+                        let queued = self.on_request(files, sources).await;
                         self.publish();
                         let _ = reply.send(queued);
                     }
@@ -295,7 +311,7 @@ impl<N: Network> Engine<N> {
                     kind: FileKind::Audio,
                     size: row.size,
                 };
-                self.queue(wanted);
+                self.queue(wanted, None);
                 self.set_running(row.blob, None, row.path);
             } else {
                 self.settle(row).await;
@@ -320,7 +336,7 @@ impl<N: Network> Engine<N> {
         }
     }
 
-    async fn on_request(&mut self, files: Vec<Wanted>) -> usize {
+    async fn on_request(&mut self, files: Vec<Wanted>, sources: Arc<dyn Sources>) -> usize {
         // A file whose cancelled download has not ended still has its row:
         // it is asked again once that download ends, whatever the row says
         // now.
@@ -334,7 +350,7 @@ impl<N: Network> Engine<N> {
             if self.files.contains_key(&wanted.blob) {
                 continue;
             }
-            self.queue(wanted);
+            self.queue(wanted, Some(Arc::clone(&sources)));
             queued += 1;
         }
         // A file queued: resumed.
@@ -345,16 +361,18 @@ impl<N: Network> Engine<N> {
         queued
     }
 
-    /// Ask a ticket for every waiting file, from the next member it was not
-    /// asked of; a file with no member left failed. A file whose cancelled
-    /// download has not ended yet waits for it; nothing is asked while
-    /// paused.
+    /// Ask a ticket for every waiting file, from the next member of its
+    /// sources it was not asked of, for its library; a file with no member
+    /// left failed. A file whose cancelled download has not ended yet waits
+    /// for it; nothing is asked while paused.
     async fn dispatch(&mut self) {
         if self.state.paused.is_some() || self.waiting.is_empty() {
             return;
         }
-        let peers = self.sources.peers();
-        let mut asks: Vec<(PeerId, u64, Vec<BlobId>)> = Vec::new();
+        // Each library's members, read once.
+        let mut members: Vec<(String, Vec<PeerId>)> = Vec::new();
+        let mut asks: Vec<Ask> = Vec::new();
+        // With whether there was no member at all.
         let mut exhausted = Vec::new();
         let mut still = Vec::new();
         for blob in std::mem::take(&mut self.waiting) {
@@ -368,49 +386,70 @@ impl<N: Network> Engine<N> {
                 still.push(blob);
                 continue;
             }
-            let Some(peer) = peers.iter().find(|peer| !tracked.tried.contains(peer)) else {
-                exhausted.push(blob);
+            let Some(sources) = &tracked.sources else {
+                exhausted.push((blob, true));
                 continue;
             };
-            let ask = match asks.iter_mut().find(|(asked, _, _)| asked == peer) {
-                Some((_, ask, blobs)) => {
-                    blobs.push(blob);
-                    *ask
+            let library = sources.library();
+            let peers = match members.iter().position(|(known, _)| *known == library) {
+                Some(at) => &members[at].1,
+                None => {
+                    members.push((library.clone(), sources.peers()));
+                    &members[members.len() - 1].1
+                }
+            };
+            let Some(peer) = peers.iter().find(|peer| !tracked.tried.contains(peer)) else {
+                exhausted.push((blob, peers.is_empty()));
+                continue;
+            };
+            let asked = (asks.iter_mut()).find(|ask| ask.library == library && ask.peer == *peer);
+            let ask = match asked {
+                Some(ask) => {
+                    ask.blobs.push(blob);
+                    ask.number
                 }
                 None => {
                     self.asks += 1;
-                    asks.push((peer.clone(), self.asks, vec![blob]));
+                    asks.push(Ask {
+                        number: self.asks,
+                        sources: Arc::clone(sources),
+                        library,
+                        peer: peer.clone(),
+                        blobs: vec![blob],
+                    });
                     self.asks
                 }
             };
             tracked.phase = Phase::Asking { ask };
         }
         self.waiting = still;
-        for blob in exhausted {
+        for (blob, nobody) in exhausted {
             let reason = match self
                 .files
                 .get(&blob)
                 .and_then(|tracked| tracked.last_error.clone())
             {
                 Some(error) => error,
-                None if peers.is_empty() => "no device to download from".to_owned(),
+                None if nobody => "no device to download from".to_owned(),
                 None => "no device has it".to_owned(),
             };
             self.fail(blob, reason);
         }
-        let library = self.sources.library();
-        for (peer, ask, blobs) in asks {
-            for chunk in blobs.chunks(MAX_BLOBS) {
+        for ask in asks {
+            for chunk in ask.blobs.chunks(MAX_BLOBS) {
                 let network = Arc::clone(&self.network);
                 let answers = self.answers.clone();
-                let library = library.clone();
-                let peer = peer.clone();
+                let sources = Arc::clone(&ask.sources);
+                let library = ask.library.clone();
+                let peer = ask.peer.clone();
                 let blobs = chunk.to_vec();
+                let number = ask.number;
                 tokio::spawn(async move {
                     let result = tickets::ask(&*network, &peer, &library, &blobs).await;
                     let _ = answers.send(Answer {
-                        ask,
+                        ask: number,
                         peer,
+                        sources,
                         blobs,
                         result,
                     });
@@ -423,6 +462,7 @@ impl<N: Network> Engine<N> {
         let Answer {
             ask,
             peer,
+            sources,
             blobs,
             result,
         } = answer;
@@ -449,7 +489,7 @@ impl<N: Network> Engine<N> {
             Err(error) => {
                 // Not for files cancelled meanwhile: nothing was waiting.
                 if !asked.is_empty() {
-                    self.sources.member_failed(&peer);
+                    sources.member_failed(&peer);
                 }
                 for blob in asked {
                     self.try_elsewhere(blob, Some(&peer), error.clone());
@@ -459,7 +499,7 @@ impl<N: Network> Engine<N> {
             }
         };
         let offered: HashMap<BlobId, Option<String>> = ticket.files.into_iter().collect();
-        let address = self.sources.address(&peer);
+        let address = sources.address(&peer);
         let mut jobs = Vec::new();
         for blob in asked {
             let Some(extension) = offered.get(&blob) else {
@@ -520,12 +560,15 @@ impl<N: Network> Engine<N> {
             .files
             .get(&blob)
             .and_then(|tracked| match &tracked.phase {
-                Phase::Running { peer, path } => {
-                    Some((peer.clone(), path.clone(), tracked.wanted.size))
-                }
+                Phase::Running { peer, path } => Some((
+                    peer.clone(),
+                    path.clone(),
+                    tracked.wanted.size,
+                    tracked.sources.clone(),
+                )),
                 _ => None,
             });
-        let Some((peer, path, size)) = running else {
+        let Some((peer, path, size, sources)) = running else {
             // Not one of ours (it ended while the app was away): its file
             // says how it ended.
             if !self.files.contains_key(&blob)
@@ -570,8 +613,8 @@ impl<N: Network> Engine<N> {
                         self.take(blob);
                     }
                     Failure::Peer(reason) => {
-                        if let Some(peer) = &peer {
-                            self.sources.member_failed(peer);
+                        if let (Some(peer), Some(sources)) = (&peer, &sources) {
+                            sources.member_failed(peer);
                         }
                         self.try_elsewhere(blob, peer.as_ref(), reason);
                     }
@@ -667,7 +710,7 @@ impl<N: Network> Engine<N> {
 
     // ---- The queue and its counters --------------------------------------
 
-    fn queue(&mut self, wanted: Wanted) {
+    fn queue(&mut self, wanted: Wanted, sources: Option<Arc<dyn Sources>>) {
         if self.files.is_empty() {
             self.state.done = 0;
             self.state.done_bytes = 0;
@@ -684,6 +727,7 @@ impl<N: Network> Engine<N> {
             wanted.blob,
             Tracked {
                 wanted,
+                sources,
                 tried: Vec::new(),
                 last_error: None,
                 phase: Phase::Waiting,

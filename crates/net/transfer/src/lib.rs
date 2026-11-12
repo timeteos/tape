@@ -6,15 +6,16 @@
 //!   device asks a member for a ticket for a list of files; the member
 //!   answers which it has; each file is then downloaded from
 //!   `https://<member>/t/<token>/<blob>`, the only way files are sent.
-//! - [`Downloads`]: asks the members in turn, hands the files to the
-//!   downloader, checks each finished file (size, then BLAKE3) and has the
-//!   store take it in, and reports where the downloads stand. It reacts to the
-//!   downloader's events: a mobile system may finish a file after the app
-//!   was killed, so nothing waits on a download.
+//! - [`Downloads`]: one for the device, whichever library asked. Asks the
+//!   members in turn, hands the files to the downloader, checks each
+//!   finished file (size, then BLAKE3) and has the store take it in, and
+//!   reports where the downloads stand. It reacts to the downloader's
+//!   events: a mobile system may finish a file after the app was killed, so
+//!   nothing waits on a download.
 //!
 //! What it needs of the app is behind traits: [`Store`] (the device
-//! storage and where files go), [`Sources`] (whom to ask), [`Shelf`] (what
-//! this device serves).
+//! storage and where files go), [`Sources`] (whom to ask, for which
+//! library: given with each request), [`Shelf`] (what this device serves).
 
 mod downloads;
 pub mod tickets;
@@ -86,9 +87,10 @@ pub trait Store: Send + Sync + 'static {
     fn downloading(&self, blob: BlobId) -> TransferFuture<'_, Option<InProgress>>;
 }
 
-/// Whom to ask for files.
+/// Whom to ask for files, and for which library: given with each request
+/// ([`Downloads::request`]), kept by each file it queued.
 pub trait Sources: Send + Sync + 'static {
-    /// The open library's id: tickets are asked for it.
+    /// The library tickets are asked for.
     fn library(&self) -> String;
     /// The members to ask, the most likely to answer first.
     fn peers(&self) -> Vec<PeerId>;

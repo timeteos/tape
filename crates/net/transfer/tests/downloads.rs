@@ -77,8 +77,13 @@ struct Server {
     _dir: tempfile::TempDir,
 }
 
-/// A member with these files (`corrupt`: it sends wrong bytes).
+/// A member with these files, for [`LIBRARY`].
 fn server(node: &SimNode, files: &[&[u8]], members: &[&str]) -> Server {
+    library_server(node, files, members, LIBRARY)
+}
+
+/// A member with these files, serving `library`.
+fn library_server(node: &SimNode, files: &[&[u8]], members: &[&str], library: &str) -> Server {
     let dir = tempfile::tempdir().unwrap();
     let files = files
         .iter()
@@ -90,7 +95,7 @@ fn server(node: &SimNode, files: &[&[u8]], members: &[&str]) -> Server {
         })
         .collect();
     let shelf = Arc::new(FolderShelf {
-        library: LIBRARY.to_owned(),
+        library: library.to_owned(),
         files,
         used: None,
         members: Mutex::new(members.iter().map(|m| PeerId::from(*m)).collect()),
@@ -339,6 +344,7 @@ impl Store for MemoryStore {
 }
 
 struct Members {
+    library: &'static str,
     peers: Vec<PeerId>,
     addresses: HashMap<PeerId, SocketAddr>,
     /// Those reported failing (`member_failed`).
@@ -347,7 +353,7 @@ struct Members {
 
 impl Sources for Members {
     fn library(&self) -> String {
-        LIBRARY.to_owned()
+        self.library.to_owned()
     }
 
     fn peers(&self) -> Vec<PeerId> {
@@ -370,6 +376,13 @@ struct Phone {
     downloader: Arc<FakeDownloader>,
     members: Arc<Members>,
     _dir: tempfile::TempDir,
+}
+
+impl Phone {
+    /// Download these files from every member, for [`LIBRARY`].
+    async fn request(&self, files: Vec<Wanted>) -> usize {
+        self.downloads.request(files, self.members.clone()).await
+    }
 }
 
 struct Setup<'a> {
@@ -440,17 +453,12 @@ impl Setup<'_> {
             listed: Mutex::default(),
         });
         let members = Arc::new(Members {
+            library: LIBRARY,
             peers,
             addresses,
             failed: Mutex::default(),
         });
-        let downloads = Downloads::start(
-            Arc::new(node),
-            downloader.clone(),
-            events,
-            store.clone(),
-            members.clone(),
-        );
+        let downloads = Downloads::start(Arc::new(node), downloader.clone(), events, store.clone());
         Phone {
             downloads,
             store,
@@ -518,7 +526,6 @@ async fn a_batch_is_downloaded_checked_and_kept() {
     let phone = setup(&network, vec![("laptop", &laptop)]).start(tempfile::tempdir().unwrap());
 
     let queued = phone
-        .downloads
         .request(songs.iter().map(|s| wanted(s)).collect())
         .await;
     assert_eq!(queued, 3);
@@ -559,9 +566,9 @@ async fn files_here_or_being_downloaded_are_not_requested_again() {
     let phone = phone.start(tempfile::tempdir().unwrap());
 
     let all = || songs.iter().map(|s| wanted(s)).collect::<Vec<_>>();
-    assert_eq!(phone.downloads.request(all()).await, 1);
+    assert_eq!(phone.request(all()).await, 1);
     // Asked again while it downloads: nothing more.
-    assert_eq!(phone.downloads.request(all()).await, 0);
+    assert_eq!(phone.request(all()).await, 0);
     gate.add_permits(10);
     let state = idle(&phone.downloads).await;
     assert_eq!((state.done, state.failures.len()), (1, 0));
@@ -589,7 +596,6 @@ async fn members_are_asked_in_turn() {
     .start(tempfile::tempdir().unwrap());
 
     phone
-        .downloads
         .request(vec![wanted(&one), wanted(&two), wanted(&three)])
         .await;
     let state = idle(&phone.downloads).await;
@@ -611,10 +617,7 @@ async fn a_wrong_file_is_never_kept() {
     phone.corrupt = vec!["laptop"];
     let phone = phone.start(tempfile::tempdir().unwrap());
 
-    phone
-        .downloads
-        .request(vec![wanted(&one), wanted(&two)])
-        .await;
+    phone.request(vec![wanted(&one), wanted(&two)]).await;
     let state = idle(&phone.downloads).await;
     // The tablet had the right one; nobody had a right copy of the other.
     assert_eq!((state.done, state.failures.len()), (1, 1));
@@ -630,7 +633,7 @@ async fn a_wrong_file_is_never_kept() {
 async fn without_members_a_batch_fails_at_once() {
     let network = network();
     let phone = setup(&network, vec![]).start(tempfile::tempdir().unwrap());
-    phone.downloads.request(vec![wanted(&song(1))]).await;
+    phone.request(vec![wanted(&song(1))]).await;
     let state = idle(&phone.downloads).await;
     assert_eq!((state.done, state.failures.len()), (0, 1));
     assert_eq!(state.failures[0].reason, "no device to download from");
@@ -647,7 +650,6 @@ async fn cancelling_stops_only_the_files_named_and_deletes_what_they_started() {
     let phone = phone.start(tempfile::tempdir().unwrap());
 
     phone
-        .downloads
         .request(vec![wanted(&one), wanted(&two), wanted(&three)])
         .await;
     until(&phone.downloads, |state| state.running.len() == 3).await;
@@ -675,7 +677,7 @@ async fn cancelling_stops_only_the_files_named_and_deletes_what_they_started() {
 
     // Asked again once the queue was empty: the counts start anew.
     gate.add_permits(10);
-    assert_eq!(phone.downloads.request(vec![wanted(&one)]).await, 1);
+    assert_eq!(phone.request(vec![wanted(&one)]).await, 1);
     let state = idle(&phone.downloads).await;
     assert_eq!((state.done, state.done_bytes), (1, one.len() as u64));
     assert_eq!(phone.store.row(blob_of(&one)), Some(Row::Present));
@@ -746,6 +748,57 @@ async fn leftovers_are_not_settled_when_the_downloader_state_is_unknown() {
     assert_eq!(phone.store.row(blob_of(&cut)), Some(Row::Downloading));
     assert_eq!(phone.store.in_progress().await.len(), 1);
     assert!(path.exists());
+}
+
+#[tokio::test]
+async fn each_request_is_asked_of_its_own_members_for_its_own_library() {
+    let network = network();
+    let (song_one, episode) = (song(1), song(2));
+    // Both have both files; each serves one library only.
+    let laptop = library_server(
+        &network.add_node("laptop"),
+        &[&song_one, &episode],
+        MEMBERS,
+        "music",
+    );
+    let tablet = library_server(
+        &network.add_node("tablet"),
+        &[&song_one, &episode],
+        MEMBERS,
+        "podcasts",
+    );
+    let phone = setup(&network, vec![("laptop", &laptop), ("tablet", &tablet)])
+        .start(tempfile::tempdir().unwrap());
+    let sources = |library, member: &str| {
+        let peer = PeerId::from(member);
+        Arc::new(Members {
+            library,
+            addresses: [(peer.clone(), phone.members.addresses[&peer])].into(),
+            peers: vec![peer],
+            failed: Mutex::default(),
+        })
+    };
+
+    let (music, podcasts) = (sources("music", "laptop"), sources("podcasts", "tablet"));
+    let (asked_music, asked_podcasts) = tokio::join!(
+        phone.downloads.request(vec![wanted(&song_one)], music),
+        phone.downloads.request(vec![wanted(&episode)], podcasts),
+    );
+    assert_eq!((asked_music, asked_podcasts), (1, 1));
+    let state = idle(&phone.downloads).await;
+    // A library asked of a device that serves another would be refused.
+    assert_eq!((state.done, state.failures.len()), (2, 0), "{state:?}");
+    let submitted = phone.downloader.submitted.lock().unwrap().clone();
+    let from = |bytes: &[u8]| {
+        let job = submitted
+            .iter()
+            .find(|job| job.id == blob_of(bytes))
+            .unwrap();
+        parse(&job.url).0
+    };
+    let address = |member: &str| phone.members.addresses[&PeerId::from(member)];
+    assert_eq!(from(&song_one), address("laptop"));
+    assert_eq!(from(&episode), address("tablet"));
 }
 
 #[tokio::test]
@@ -942,7 +995,7 @@ async fn a_file_imported_while_its_ticket_was_asked_is_not_downloaded() {
     );
     // `absent` saw it present: requested anyway, as if just before.
     let state = {
-        phone.downloads.request(vec![wanted(&one)]).await;
+        phone.request(vec![wanted(&one)]).await;
         phone.downloads.state().borrow().clone()
     };
     assert_eq!(
@@ -985,9 +1038,9 @@ async fn an_answer_to_a_request_made_before_a_cancel_is_not_taken_for_a_new_one(
     };
     let phone = setup(&network, vec![("laptop", &laptop_view)]).start(tempfile::tempdir().unwrap());
 
-    phone.downloads.request(vec![wanted(&one)]).await;
+    phone.request(vec![wanted(&one)]).await;
     phone.downloads.cancel_all().await;
-    phone.downloads.request(vec![wanted(&one)]).await;
+    phone.request(vec![wanted(&one)]).await;
     let state = idle(&phone.downloads).await;
     assert_eq!(
         (state.done, state.failures.len()),
@@ -1072,12 +1125,12 @@ async fn a_file_asked_again_while_its_cancelled_download_ends_is_downloaded_afte
     phone.cancel_delay = Duration::from_millis(200);
     let phone = phone.start(tempfile::tempdir().unwrap());
 
-    phone.downloads.request(vec![wanted(&one)]).await;
+    phone.request(vec![wanted(&one)]).await;
     until(&phone.downloads, |state| state.running.len() == 1).await;
     phone.downloads.cancel_all().await;
     // Asked again before the cancelled job has ended: kept, not dropped.
     gate.add_permits(10);
-    assert_eq!(phone.downloads.request(vec![wanted(&one)]).await, 1);
+    assert_eq!(phone.request(vec![wanted(&one)]).await, 1);
     let state = idle(&phone.downloads).await;
     assert_eq!(
         (state.done, state.failures.len()),
@@ -1107,7 +1160,6 @@ async fn a_failure_leads_to_another_member_only_when_the_peer_failed() {
     ]);
 
     phone
-        .downloads
         .request(vec![wanted(&local), wanted(&cancelled), wanted(&peer)])
         .await;
     let state = idle(&phone.downloads).await;
@@ -1164,7 +1216,7 @@ async fn a_full_disk_pauses_the_queue_until_the_next_request() {
         .insert(blob_of(&full), Failure::NoSpace);
     let songs = || vec![wanted(&full), wanted(&two), wanted(&three)];
 
-    phone.downloads.request(songs()).await;
+    phone.request(songs()).await;
     // The others were running: stopped, and their files deleted; all three
     // stay queued, nothing failed.
     let state = until(&phone.downloads, |state| state.paused.is_some()).await;
@@ -1184,13 +1236,13 @@ async fn a_full_disk_pauses_the_queue_until_the_next_request() {
     // Space freed. Asked for what is queued already: still paused.
     phone.downloader.failures.lock().unwrap().clear();
     gate.add_permits(10);
-    assert_eq!(phone.downloads.request(songs()).await, 0);
+    assert_eq!(phone.request(songs()).await, 0);
     tokio::time::sleep(Duration::from_millis(100)).await;
     let state = phone.downloads.state().borrow().clone();
     assert!(state.paused.is_some());
     assert_eq!(phone.downloader.submitted.lock().unwrap().len(), 3);
     // Asked for one more file: resumed, all of them.
-    assert_eq!(phone.downloads.request(vec![wanted(&four)]).await, 1);
+    assert_eq!(phone.request(vec![wanted(&four)]).await, 1);
     let state = idle(&phone.downloads).await;
     assert_eq!((state.done, state.paused), (4, None));
     assert_eq!(phone.store.row(blob_of(&full)), Some(Row::Present));
@@ -1207,10 +1259,7 @@ async fn the_counters_follow_the_queue_and_the_bytes_received() {
     let phone = phone.start(tempfile::tempdir().unwrap());
     let size = |song: &[u8]| song.len() as u64;
 
-    phone
-        .downloads
-        .request(vec![wanted(&one), wanted(&two)])
-        .await;
+    phone.request(vec![wanted(&one), wanted(&two)]).await;
     let state = until(&phone.downloads, |state| state.running.len() == 2).await;
     assert_eq!(state.remaining, 2);
     assert_eq!(state.remaining_bytes, size(&one) + size(&two));
@@ -1256,10 +1305,10 @@ async fn a_file_asked_for_again_leaves_the_failures() {
         .unwrap()
         .insert(blob_of(&one), Failure::Local("cannot write".into()));
 
-    phone.downloads.request(vec![wanted(&one)]).await;
+    phone.request(vec![wanted(&one)]).await;
     let failed = until(&phone.downloads, |state| state.failures.len() == 1).await;
     phone.downloader.failures.lock().unwrap().clear();
-    phone.downloads.request(vec![wanted(&one)]).await;
+    phone.request(vec![wanted(&one)]).await;
     let state = phone.downloads.state().borrow().clone();
     assert!(state.failures.is_empty());
     assert!(state.generation > failed.generation);
@@ -1270,7 +1319,7 @@ async fn a_file_asked_for_again_leaves_the_failures() {
     // The failures the user saw are forgotten.
     phone.downloads.cancel_all().await;
     let two = song(2);
-    phone.downloads.request(vec![wanted(&two)]).await;
+    phone.request(vec![wanted(&two)]).await;
     until(&phone.downloads, |state| state.failures.len() == 1).await;
     phone.downloads.clear_failures();
     until(&phone.downloads, |state| state.failures.is_empty()).await;

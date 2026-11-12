@@ -892,7 +892,7 @@ fn invite_and_join(
     app_view(phone)
 }
 
-fn open_catalog(app: &TapeApp) -> tape_catalog::Catalog {
+fn library_catalog(app: &TapeApp) -> tape_catalog::Catalog {
     let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
         panic!("expected the app");
     };
@@ -978,7 +978,7 @@ fn a_device_joins_with_the_code_and_edits_flow_both_ways() {
     assert_eq!(secret(&phone), Some(drawn));
 
     // Removing the phone draws a new one.
-    let phone_id = crate::tape::device_text(open_catalog(&phone).device_id());
+    let phone_id = crate::tape::device_text(library_catalog(&phone).device_id());
     laptop_view
         .commands
         .dispatch(crate::AppCommand::RemoveDevice {
@@ -1005,7 +1005,7 @@ fn a_removed_device_paired_again_syncs_under_a_new_device_id() {
     wait_for(laptop_view.views.library_info.updates.clone(), |info| {
         members(info) == ["Laptop", "Phone"]
     });
-    let old_id = open_catalog(&phone).device_id();
+    let old_id = library_catalog(&phone).device_id();
 
     // Removed, the phone writes something nobody will accept.
     laptop_view
@@ -1035,7 +1035,7 @@ fn a_removed_device_paired_again_syncs_under_a_new_device_id() {
     wait_for(laptop_view.views.library_info.updates.clone(), |info| {
         members(info) == ["Laptop", "Phone"]
     });
-    let new_id = open_catalog(&phone).device_id();
+    let new_id = library_catalog(&phone).device_id();
     assert_ne!(new_id, old_id);
     // Its copy was replaced by the members' library.
     wait_for(phone_view.views.tags.updates.clone(), |tags| {
@@ -1044,7 +1044,7 @@ fn a_removed_device_paired_again_syncs_under_a_new_device_id() {
     let laptop_members = laptop
         .inner
         .runtime
-        .block_on(open_catalog(&laptop).devices())
+        .block_on(library_catalog(&laptop).devices())
         .unwrap();
     assert!(laptop_members.iter().any(|device| device.id == new_id));
     assert!(laptop_members.iter().all(|device| device.id != old_id));
@@ -1841,7 +1841,7 @@ fn a_track_that_is_not_here_is_neither_played_nor_queued() {
 fn a_listen_is_recorded_when_a_track_has_been_heard() {
     let dir = tempfile::tempdir().unwrap();
     let (app, view, players) = app_with_players(dir.path());
-    let catalog = open_catalog(&app);
+    let catalog = library_catalog(&app);
     let all = rows(&view);
 
     play(&view, &all[0]);
@@ -2104,7 +2104,7 @@ fn a_dead_player_is_replaced_on_the_next_play() {
 fn closing_a_library_flushes_the_current_listen_before_aborting_tasks() {
     let dir = tempfile::tempdir().unwrap();
     let (app, view, players) = app_with_players(dir.path());
-    let catalog = open_catalog(&app);
+    let catalog = library_catalog(&app);
     let all = rows(&view);
     play(&view, &all[0]);
     until("playing", || {
@@ -2126,7 +2126,7 @@ fn closing_a_library_flushes_the_current_listen_before_aborting_tasks() {
 fn normal_quit_flushes_the_current_listen_while_the_catalog_is_open() {
     let dir = tempfile::tempdir().unwrap();
     let (app, view, players) = app_with_players(dir.path());
-    let catalog = open_catalog(&app);
+    let catalog = library_catalog(&app);
     let all = rows(&view);
     play(&view, &all[0]);
     until("playing", || {
@@ -2161,7 +2161,7 @@ fn normal_quit_flushes_the_current_listen_while_the_catalog_is_open() {
 fn quit_during_a_library_transition_waits_for_the_old_library() {
     let dir = tempfile::tempdir().unwrap();
     let (app, view, players) = app_with_players(dir.path());
-    let catalog = open_catalog(&app);
+    let catalog = library_catalog(&app);
     let all = rows(&view);
     play(&view, &all[0]);
     until("playing", || {
@@ -2171,11 +2171,9 @@ fn quit_during_a_library_transition_waits_for_the_old_library() {
 
     let transition_app = app.clone();
     let transition = std::thread::spawn(move || transition_app.enter_setup());
-    until("the setup state", || {
-        matches!(
-            app.current_session_state().1,
-            crate::tape::TapeState::Setup(_)
-        )
+    // The old library is closing: its playback stopped first.
+    until("the old library closing", || {
+        players.handle(0).state() == tape_player::PlayerState::Stopped
     });
     app.shutdown();
     transition.join().unwrap();
@@ -2197,7 +2195,7 @@ fn quit_during_a_library_transition_waits_for_the_old_library() {
 fn dropping_the_app_flushes_before_shutting_down_its_runtime() {
     let dir = tempfile::tempdir().unwrap();
     let (app, view, players) = app_with_players(dir.path());
-    let catalog = open_catalog(&app);
+    let catalog = library_catalog(&app);
     let all = rows(&view);
     play(&view, &all[0]);
     until("playing", || {
@@ -3882,11 +3880,12 @@ fn the_files_being_downloaded_are_read_again_when_the_library_opens() {
         .unwrap();
 
     // What opening the library does: the table follows the storage.
-    app.inner
+    let _changes = app
+        .inner
         .runtime
         .block_on(crate::files::downloads::open_downloading(
             &library,
-            &app.inner.network.open_catalog,
+            &app.inner.network.changes,
         ));
     let (a_files, b_files) = {
         let files = app
@@ -3920,4 +3919,140 @@ fn the_files_being_downloaded_are_read_again_when_the_library_opens() {
         view.views.tags.updates.borrow().library_files.downloading,
         0
     );
+}
+
+/// The device's store tells that a download changed `blob`'s row.
+fn row_change(app: &TapeApp, blob: u8, change: crate::files::downloads::RowChange) {
+    let _ = app.inner.network.changes.send((blob_text(blob), change));
+}
+
+/// How many tracks of the library its table says are being downloaded.
+fn marked(app: &TapeApp, library: &crate::Library) -> u32 {
+    let files = library
+        .catalog
+        .collection_files(&tape_core::TrackFilter::All);
+    app.inner.runtime.block_on(files).unwrap().downloading
+}
+
+#[test]
+fn the_library_marks_its_files_as_their_rows_change() {
+    use crate::files::downloads::RowChange;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let (a, _) = two_albums(&app, &view);
+    let library = open_library(&app);
+
+    row_change(&app, 1, RowChange::Began);
+    until("a download marked", || marked(&app, &library) == 1);
+    // And the views are read again.
+    wait_for(view.views.tags.updates.clone(), |tags| {
+        tags.library_files.downloading == 1
+    });
+    row_change(&app, 3, RowChange::Began);
+    until("another marked", || marked(&app, &library) == 2);
+    row_change(&app, 1, RowChange::Finished);
+    until("a finished one unmarked", || marked(&app, &library) == 1);
+    let album = app
+        .inner
+        .runtime
+        .block_on(library.catalog.album_files(&[a.clone()]));
+    assert_eq!(album.unwrap()[&a].downloading, 0);
+    row_change(&app, 3, RowChange::Abandoned);
+    until("an abandoned one unmarked", || marked(&app, &library) == 0);
+    wait_for(view.views.tags.updates.clone(), |tags| {
+        tags.library_files.downloading == 0
+    });
+}
+
+#[test]
+fn changes_missed_set_the_table_from_the_storage_again() {
+    use crate::files::downloads::RowChange;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    two_albums(&app, &view);
+    let library = open_library(&app);
+    // A channel of two: four changes make its receiver lag.
+    let (changes, _) = tokio::sync::broadcast::channel(2);
+    let receiver = app
+        .inner
+        .runtime
+        .block_on(crate::files::downloads::open_downloading(
+            &library, &changes,
+        ));
+    assert_eq!(marked(&app, &library), 0);
+    // A row whose change was missed: only the storage says it.
+    app.inner
+        .runtime
+        .block_on(
+            (app.inner.config_store.files)
+                .set_status(blob_text(3), tape_storage::Status::Downloading),
+        )
+        .unwrap();
+    for (blob, change) in [
+        (1, RowChange::Began),
+        (1, RowChange::Abandoned),
+        (2, RowChange::Began),
+        (2, RowChange::Abandoned),
+    ] {
+        changes.send((blob_text(blob), change)).unwrap();
+    }
+    let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
+        panic!("expected the app");
+    };
+    crate::files::downloads::start_marks(&state, receiver, &app.inner.runtime);
+    until("the missed row marked", || marked(&app, &library) == 1);
+}
+
+#[test]
+fn a_closed_library_does_not_touch_the_next_one() {
+    use crate::files::downloads::RowChange;
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let first_view = app_with_library(&app);
+    two_albums(&app, &first_view);
+    let first = open_library(&app);
+    row_change(&app, 1, RowChange::Began);
+    until("the first library marked", || marked(&app, &first) == 1);
+
+    // The first library closes, completely before the next state is in;
+    // another opens, with tracks 1 and 3.
+    let (_, crate::tape::TapeState::App(closing)) = app.current_session_state() else {
+        panic!("expected the app");
+    };
+    app.enter_setup();
+    assert!(closing.shutdown_finished());
+    let sessions = app.watch_session();
+    let StateView::Setup(setup) = app.view_state() else {
+        panic!("expected setup");
+    };
+    setup
+        .commands
+        .dispatch(SetupCommand::CreateLibrary {
+            name: "Other".to_owned(),
+        })
+        .unwrap();
+    wait_for(sessions, |session| session.mode == TapeMode::App);
+    let next = open_library(&app);
+    assert_ne!(next.info.library_id, first.info.library_id);
+    app.inner
+        .runtime
+        .block_on(
+            next.catalog
+                .register_tracks(vec![plain_track(1), plain_track(3)]),
+        )
+        .unwrap();
+
+    // The next library's table follows the changes; the first one's no
+    // longer does (it would count 2, then 0).
+    row_change(&app, 3, RowChange::Began);
+    until("the next library marked", || marked(&app, &next) == 1);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(marked(&app, &first), 1);
+    row_change(&app, 1, RowChange::Abandoned);
+    row_change(&app, 3, RowChange::Finished);
+    until("the next library unmarked", || marked(&app, &next) == 0);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(marked(&app, &first), 1);
 }

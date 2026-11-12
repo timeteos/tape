@@ -227,7 +227,7 @@ impl SessionTasks {
         drain: impl Future<Output = bool> + Send + 'static,
     ) {
         let finished = self.start_shutdown(runtime, drain);
-        run_on_runtime(runtime, deadline, wait_for_shutdown(vec![finished]));
+        run_on_runtime(runtime, deadline, wait_for_shutdown(finished));
     }
 
     /// Call only after graceful accounting has drained (or timed out).
@@ -240,13 +240,10 @@ impl SessionTasks {
     }
 }
 
-pub(crate) async fn wait_for_shutdown(completions: Vec<watch::Receiver<bool>>) -> bool {
-    let mut successful = true;
-    for mut finished in completions {
-        if finished.wait_for(|done| *done).await.is_err() {
-            log::warn!("session shutdown was cancelled before completion");
-            successful = false;
-        }
+pub(crate) async fn wait_for_shutdown(mut finished: watch::Receiver<bool>) -> bool {
+    let successful = finished.wait_for(|done| *done).await.is_ok();
+    if !successful {
+        log::warn!("session shutdown was cancelled before completion");
     }
     successful
 }

@@ -4,23 +4,26 @@
 //! - [`AppShelf`]: what this device serves to ticket holders: the files the
 //!   open library uses that the device storage has.
 //! - [`AppStore`]: the device storage as downloads need it; files go to the
-//!   app's folders. It also keeps the open library's `downloading` table
-//!   ([`OpenCatalog`]).
-//! - [`MemberSources`]: the members of the open library, and where they are.
+//!   app's folders. One for the device: it knows of no library, and tells
+//!   each change of a `downloading` row ([`RowChange`]).
+//! - [`MemberSources`]: a library and its members, and where they are: given
+//!   with each request.
 //! - The downloader is the platform's ([`tape_downloader::platform`]): the
 //!   app does not know which.
-//! - [`start_downloads`]: per library session: fills the `downloading`
-//!   table, and publishes the downloads' state as it changes.
+//! - Per library session: [`open_downloading`] then [`start_marks`] keep its
+//!   `downloading` table in step with the device storage's rows;
+//!   [`start_downloads`] serves the library and publishes the downloads'
+//!   state as it changes.
 //! - The commands ([`download`], [`cancel`], [`cancel_all`]) and the plans
 //!   the UI reads before asking ([`plan_download`], [`plan_removal`]).
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tape_catalog::{Catalog, CollectionKind, FileRole};
+use tape_catalog::{CollectionKind, FileRole};
 use tape_core::TrackFilter;
 use tape_core::ops::BlobId;
 use tape_downloader::Downloader;
@@ -33,6 +36,7 @@ use tape_transfer::{
 };
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
+use tokio::sync::broadcast::error::RecvError;
 
 use crate::devices::sync::AppPeers;
 use crate::state::app::AppState;
@@ -97,21 +101,21 @@ impl Shelf for AppShelf {
     }
 }
 
-/// The open library's catalog, whose `downloading` table follows the
-/// device's downloads while it is open (ADR 0005). `None` while no library
-/// is open: the next one fills its table from the device storage.
-#[derive(Clone, Default)]
-pub(crate) struct OpenCatalog(Arc<Mutex<Option<Catalog>>>);
-
-impl OpenCatalog {
-    fn get(&self) -> Option<Catalog> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-
-    fn set(&self, catalog: Option<Catalog>) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = catalog;
-    }
+/// What a download did to its `downloading` row of the device storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowChange {
+    /// The row was claimed: the file is being downloaded.
+    Began,
+    /// The file arrived and was checked: it is present.
+    Finished,
+    /// The download ended without the file being taken in (failed,
+    /// cancelled, or the file came from elsewhere meanwhile).
+    Abandoned,
 }
+
+/// Each change of a `downloading` row, as it happens; nobody listening
+/// (no library open) is fine.
+pub(crate) type RowChanges = broadcast::Sender<(BlobId, RowChange)>;
 
 /// Downloads go to the app's folders, recorded in the device storage. One
 /// for the device: the files and their rows are the device's, whichever
@@ -119,9 +123,8 @@ impl OpenCatalog {
 pub(crate) struct AppStore {
     pub(crate) files: Storage,
     pub(crate) paths: Arc<dyn LibraryStorageService>,
-    /// Told of each file that arrived, for the open library to report.
-    pub(crate) finished: broadcast::Sender<BlobId>,
-    pub(crate) open: OpenCatalog,
+    /// Told of each row change: the open library follows them.
+    pub(crate) changes: RowChanges,
 }
 
 impl AppStore {
@@ -149,16 +152,6 @@ impl AppStore {
             && let Err(error) = write_artwork_thumbnails(&*self.paths, &blob, &bytes).await
         {
             log::warn!("no thumbnails for a downloaded cover: {error}");
-        }
-    }
-
-    /// The open library's `downloading` table follows the storage's rows.
-    async fn mark(&self, blob: BlobId, downloading: bool) {
-        let Some(catalog) = self.open.get() else {
-            return;
-        };
-        if let Err(error) = catalog.mark_downloading(&blob, downloading).await {
-            log::warn!("cannot record a download in the library: {error:?}");
         }
     }
 }
@@ -212,7 +205,7 @@ impl Store for AppStore {
                 .await
                 .map_err(|error| error.to_string())?;
             if claimed {
-                self.mark(wanted.blob, true).await;
+                let _ = self.changes.send((wanted.blob, RowChange::Began));
             }
             Ok(claimed)
         })
@@ -229,14 +222,13 @@ impl Store for AppStore {
                 .finish_download(blob, path)
                 .await
                 .map_err(|error| error.to_string())?;
-            self.mark(blob, false).await;
             if finished {
                 self.make_thumbnails(blob, path).await;
-                // Nobody listening (no library open) is fine.
-                let _ = self.finished.send(blob);
+                let _ = self.changes.send((blob, RowChange::Finished));
             } else {
                 // Its row went elsewhere meanwhile (the file was imported):
                 // this copy is nobody's.
+                let _ = self.changes.send((blob, RowChange::Abandoned));
                 let _ = tokio::fs::remove_file(path).await;
             }
             Ok(())
@@ -252,7 +244,7 @@ impl Store for AppStore {
                 Ok(None) => {}
                 Err(error) => log::warn!("cannot abandon a download: {error}"),
             }
-            self.mark(blob, false).await;
+            let _ = self.changes.send((blob, RowChange::Abandoned));
         })
     }
 
@@ -284,15 +276,26 @@ fn in_progress(file: StoredFile) -> InProgress {
     }
 }
 
-/// The members of the open library (and the device it is being joined
-/// from), and where they listen.
+/// A library, and the devices the network trusts (its members, and the
+/// device it is being joined from) and where they listen.
 pub(crate) struct MemberSources {
+    pub(crate) library: String,
     pub(crate) peers: Arc<AppPeers>,
+}
+
+impl MemberSources {
+    /// The session's library's.
+    fn of(state: &AppState) -> Arc<dyn Sources> {
+        Arc::new(Self {
+            library: state.library.info.library_id.clone(),
+            peers: Arc::clone(&state.network.peers),
+        })
+    }
 }
 
 impl Sources for MemberSources {
     fn library(&self) -> String {
-        self.peers.library().unwrap_or_default()
+        self.library.clone()
     }
 
     fn peers(&self) -> Vec<PeerId> {
@@ -314,11 +317,9 @@ impl Sources for MemberSources {
 /// whichever library is open. Must be called within the runtime.
 pub(crate) fn start_device_downloads(
     lan: &Arc<LanNetwork>,
-    peers: &Arc<AppPeers>,
     files: Storage,
     paths: Arc<dyn LibraryStorageService>,
-    finished: broadcast::Sender<BlobId>,
-    open: OpenCatalog,
+    changes: RowChanges,
 ) -> Downloads {
     let (events, events_rx) = tokio::sync::mpsc::unbounded_channel();
     let downloader: Arc<dyn Downloader> = tape_downloader::platform(events);
@@ -329,22 +330,28 @@ pub(crate) fn start_device_downloads(
         Arc::new(AppStore {
             files,
             paths,
-            finished,
-            open,
-        }),
-        Arc::new(MemberSources {
-            peers: Arc::clone(peers),
+            changes,
         }),
     )
 }
 
-/// A library opens: its `downloading` table is filled from the device
-/// storage, then kept by the downloads ([`AppStore`]). What was being
-/// downloaded when it was last open may have ended since (another library
-/// was open, or the app was killed). The downloads are told first, so that
-/// no change is missed in between.
-pub(crate) async fn open_downloading(library: &Library, open: &OpenCatalog) {
-    open.set(Some(library.catalog.clone()));
+/// A library opens: its `downloading` table is set from the device storage
+/// before its first view; what was being downloaded when it was last open
+/// may have ended since (another library was open, or the app was killed).
+/// Subscribed to the row changes first, so that none is missed between the
+/// read and [`start_marks`]: one already in the table is applied again,
+/// to no effect.
+pub(crate) async fn open_downloading(
+    library: &Library,
+    changes: &RowChanges,
+) -> broadcast::Receiver<(BlobId, RowChange)> {
+    let receiver = changes.subscribe();
+    reconcile_downloading(library).await;
+    receiver
+}
+
+/// The library's `downloading` table says what the device storage says.
+async fn reconcile_downloading(library: &Library) {
     let downloading: Vec<BlobId> = match library.files.with_status(Status::Downloading).await {
         Ok(rows) => rows.into_iter().map(|row| row.blob).collect(),
         Err(error) => {
@@ -357,43 +364,77 @@ pub(crate) async fn open_downloading(library: &Library, open: &OpenCatalog) {
     }
 }
 
-/// The open library's part: serve its files to ticket holders, ask its
-/// members for files, and show the device's downloads.
+/// For as long as the session lives, the library's `downloading` table
+/// follows the row changes, one statement each; if some were missed
+/// (lagged), it is set from the device storage again. The views are read
+/// again after each write: the downloads' own refresh may have come first.
+pub(crate) fn start_marks(
+    state: &AppState,
+    mut changes: broadcast::Receiver<(BlobId, RowChange)>,
+    runtime: &Handle,
+) {
+    let shown = state.clone();
+    state.spawn_session_task(runtime, async move {
+        loop {
+            match changes.recv().await {
+                Ok((blob, change)) => {
+                    let catalog = &shown.library.catalog;
+                    let began = change == RowChange::Began;
+                    if let Err(error) = catalog.mark_downloading(&blob, began).await {
+                        log::warn!("cannot record a download in the library: {error:?}");
+                    }
+                }
+                Err(RecvError::Lagged(_)) => reconcile_downloading(&shown.library).await,
+                Err(RecvError::Closed) => return,
+            }
+            shown.data_changed();
+        }
+    });
+}
+
+/// What this device serves to ticket holders, until dropped: then the
+/// library is no longer served (unless a newer session serves already).
+struct Serving {
+    lan: Arc<LanNetwork>,
+    tickets: Arc<dyn tape_network::files::Tickets>,
+    _server: crate::devices::sync::AbortOnDrop,
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        self.lan.withdraw_tickets(&self.tickets);
+    }
+}
+
+/// The open library's part, for as long as its session lives: serve its
+/// files to ticket holders, and show the device's downloads.
 pub(crate) fn start_downloads(state: &AppState, runtime: &Handle) {
     let (Some(lan), Some(downloads)) =
         (state.network.lan.clone(), state.network.downloads.as_ref())
     else {
         return;
     };
-    let peers = Arc::clone(&state.network.peers);
-    peers.set_library(&state.library.info.library_id);
-    {
+    let serving = {
         let _entered = runtime.enter();
         let desk = TicketDesk::new(Arc::new(AppShelf {
             library: state.library.clone(),
-            peers: Arc::clone(&peers),
+            peers: Arc::clone(&state.network.peers),
         }));
         let server = crate::devices::sync::AbortOnDrop(desk.start_server(&*lan));
         let tickets: Arc<dyn tape_network::files::Tickets> = desk;
         lan.serve_tickets(Some(Arc::clone(&tickets)));
-        // When the session ends, this device stops serving the library: the
-        // desk and its library are released (the next session serves its
-        // own), and its table is no longer kept.
-        let serving = StopServing {
-            lan: Arc::clone(&lan),
+        Serving {
+            lan,
             tickets,
-            open: state.network.open_catalog.clone(),
             _server: server,
-        };
-        state.spawn_session_task(runtime, async move {
-            let _serving = serving;
-            std::future::pending::<()>().await
-        });
-    }
+        }
+    };
     let mut progress = downloads.state();
     let shown = state.clone();
     let mut alerts = crate::notifications::DownloadAlerts::existing(&progress.borrow());
     state.spawn_session_task(runtime, async move {
+        // Dropped when the session's tasks are aborted.
+        let _serving = serving;
         let mut generation = progress.borrow().generation;
         let mut titles = Titles::default();
         loop {
@@ -418,20 +459,6 @@ pub(crate) fn start_downloads(state: &AppState, runtime: &Handle) {
             }
         }
     });
-}
-
-struct StopServing {
-    lan: Arc<LanNetwork>,
-    tickets: Arc<dyn tape_network::files::Tickets>,
-    open: OpenCatalog,
-    _server: crate::devices::sync::AbortOnDrop,
-}
-
-impl Drop for StopServing {
-    fn drop(&mut self) {
-        self.lan.withdraw_tickets(&self.tickets);
-        self.open.set(None);
-    }
 }
 
 /// The titles of the files shown (running or failed), looked up once each.
@@ -516,7 +543,7 @@ pub(crate) fn scope_filter(scope: &DownloadScope) -> TrackFilter {
     match scope {
         DownloadScope::Track(track) => TrackFilter::id(track.clone()),
         DownloadScope::Tracks(tracks) => TrackFilter::Ids(tracks.clone()),
-        DownloadScope::File(blob) => TrackFilter::Files(vec![blob.clone()]),
+        DownloadScope::File(blob) => TrackFilter::Files(vec![*blob]),
         DownloadScope::Album(album) => TrackFilter::album(album.clone()),
         DownloadScope::Artist(artist) => TrackFilter::artist(artist.clone()),
         DownloadScope::Tag(tag) => TrackFilter::HasTag(tag.clone()),
@@ -539,7 +566,7 @@ async fn download_inner(state: &AppState, scope: DownloadScope) -> AppResult<()>
     let audio: Vec<BlobId> = needed
         .iter()
         .filter(|file| file.role == FileRole::Audio)
-        .map(|file| file.blob_id.clone())
+        .map(|file| file.blob_id)
         .collect();
     // The files this device has are reported first, network or not.
     if crate::files::reports::report_present(&state.library, audio.clone()).await > 0 {
@@ -549,7 +576,9 @@ async fn download_inner(state: &AppState, scope: DownloadScope) -> AppResult<()>
         .network
         .downloads
         .as_ref()
-        .ok_or_else(|| AppError::Unavailable("downloading needs the network, which is off"))?;
+        .ok_or(AppError::Unavailable(
+            "downloading needs the network, which is off",
+        ))?;
     // One track asked for alone: its file, gone missing, is fetched again.
     if matches!(scope, DownloadScope::Track(_)) {
         forget_missing(&state.library.files, &audio).await;
@@ -563,7 +592,9 @@ async fn download_inner(state: &AppState, scope: DownloadScope) -> AppResult<()>
             free_mb: free / 1_000_000,
         });
     }
-    let queued = downloads.request(wanted_files(needed)).await;
+    let queued = downloads
+        .request(wanted_files(needed), MemberSources::of(state))
+        .await;
     let message = (queued == 0).then(|| "Nothing to download".to_owned());
     state.publish_downloads(|view| view.message = message);
     if queued == 0 {
@@ -638,7 +669,9 @@ pub(crate) async fn download_covers(state: &AppState) -> AppResult<()> {
         .into_iter()
         .filter(|file| file.role == FileRole::Cover)
         .collect();
-    downloads.request(wanted_files(covers)).await;
+    downloads
+        .request(wanted_files(covers), MemberSources::of(state))
+        .await;
     Ok(())
 }
 
