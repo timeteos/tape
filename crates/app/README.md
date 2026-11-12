@@ -74,12 +74,20 @@ App mode publishes granular nodes:
 - tracklist
 - search
 - tags
+- track tags
 - status
 - library info
+- downloads
 
-There is no root app view node. A controller that rebuilds projections after DB changes publishes
-the affected nodes directly. `AppState::refresh()` exists for the case where all current app nodes
-need to notify subscribers again.
+There is no root app view node.
+
+The catalog, tags and search views are projections (`src/projection.rs`): a command never computes
+them. It changes what to show (`CatalogState`, the text searched) or the library's data, says so
+(`AppState::update_catalog_state`, `AppState::data_changed`, `Projections::search`), and returns.
+One task per session computes the catalog and tags views, another the search, each for the latest
+request only; a change made while one computes makes it compute again. So a slow query never holds
+up the next command, and the view published last is never older than the last change. Background
+work that changes the data (sync, downloads, imports, file reports) calls `data_changed` too.
 
 Search and catalog are different projections:
 
@@ -97,27 +105,30 @@ discography for that item rather than combining tag filters with detail views.
 `TapeState`, so a setup command is only handled by `SetupState` and an app command is only handled
 by `AppState`.
 
-App-mode handling is split by domain:
+The code is grouped by feature; a feature's folder holds its command handlers and its background
+tasks:
 
 ```text
-controller/
-  mod.rs
-  app.rs
-  setup.rs
-catalog/
-  mod.rs
-  search.rs
-  tags.rs
-playback/
-  mod.rs   (commands to tape-player's Playback, player and tracklist views)
+controller/   the gate (mod.rs) and the two routers: app.rs, setup.rs
+state/        TapeState's modes: app.rs (AppState), setup.rs, catalog_state.rs
+store/        config_store.rs (the device database), library.rs, library_storage.rs
+catalog/      the catalog views (mod.rs), search.rs, tags.rs
+playback/     commands to tape-player's Playback and the player and tracklist views (mod.rs),
+              player.rs, listens.rs, source.rs
+devices/      members and invitations (mod.rs), sync.rs, replication.rs, create_library.rs,
+              join_library.rs, leave.rs, device_name.rs
+files/        downloads.rs, cleanup.rs, reports.rs, imports.rs, importer.rs
 ```
 
-The mode router owns the obvious command match. Domain files own the actual work:
+The mode router owns the obvious command match. Feature files own the actual work:
 
-- call managers and subsystem crates
-- query DB connections owned by `ConfigStore` or `Library`
-- build view models
-- publish the nodes affected by the command
+- call the store and subsystem crates
+- write to the library, then say that its data changed
+- build view models and publish the nodes that are not projections (player, tracklist, status,
+  library info, downloads)
+
+Errors are a type (`AppError`, `src/error.rs`): a handler's error is published in the active
+mode's `StatusViewModel::last_error`, and the UIs show its `Display` text.
 
 Top-level state transitions stay on `TapeApp`. For example setup import can open a `Library` and
 enter app mode; a catalog command only needs `AppState`.
