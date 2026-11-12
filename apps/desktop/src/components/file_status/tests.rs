@@ -10,7 +10,7 @@ fn track(file: TrackFile, holders: &[(&str, &str)]) -> TrackRowViewModel {
         album: None,
         artwork_path: None,
         duration_ms: None,
-        blob: Some(BlobId("b".to_owned())),
+        blob: Some(BlobId([1; 32])),
         file,
         reported_on: holders
             .iter()
@@ -157,13 +157,13 @@ fn a_download_shows_its_bytes_once_it_runs() {
     assert_eq!(status(&track, &[]), FileStatus::Downloading { bytes: None });
     let running = [
         RunningFile {
-            blob: BlobId("other".to_owned()),
+            blob: BlobId([2; 32]),
             title: String::new(),
             received: 1,
             size: 2,
         },
         RunningFile {
-            blob: BlobId("b".to_owned()),
+            blob: BlobId([1; 32]),
             title: String::new(),
             received: 30,
             size: 120,

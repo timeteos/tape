@@ -46,9 +46,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tape_app::{
-    AppCommand, AppResult, ArtworkThumbnailSpec, CatalogViewModel, DownloadScope, FileStatus,
-    LibraryStorageFuture, LibraryStorageService, SetupCommand, StateView, TapeApp, TapeAppConfig,
-    TapeAppServices, TapeMode,
+    AppCommand, ArtworkThumbnailSpec, CatalogViewModel, DownloadScope, FileStatus,
+    LibraryStorageService, SetupCommand, StateView, TapeApp, TapeAppConfig, TapeAppServices,
+    TapeMode,
 };
 use tape_core::BlobId;
 use tokio::sync::watch;
@@ -86,7 +86,7 @@ fn host(dir: &Path, music: &Path) -> Result<(), String> {
         .dispatch(SetupCommand::CreateLibrary {
             name: "Probe".to_owned(),
         })
-        .map_err(|error| error.message)?;
+        .map_err(|error| error.to_string())?;
     wait(
         sessions,
         Duration::from_secs(30),
@@ -98,13 +98,13 @@ fn host(dir: &Path, music: &Path) -> Result<(), String> {
         .dispatch(AppCommand::ImportPath(
             music.canonicalize().map_err(|e| e.to_string())?,
         ))
-        .map_err(|error| error.message)?;
+        .map_err(|error| error.to_string())?;
     let tracks = wait_stable_tracks(&view.views.catalog.updates, "the import")?;
     println!("[probe] imported {tracks} tracks");
 
     view.commands
         .dispatch(AppCommand::InviteDevice)
-        .map_err(|error| error.message)?;
+        .map_err(|error| error.to_string())?;
     let info = wait(
         view.views.library_info.updates.clone(),
         Duration::from_secs(10),
@@ -146,7 +146,7 @@ fn join(dir: &Path, code: &str) -> Result<(), String> {
         .dispatch(SetupCommand::JoinLibrary {
             code: code.to_owned(),
         })
-        .map_err(|error| error.message)?;
+        .map_err(|error| error.to_string())?;
     wait(sessions, Duration::from_secs(60), "joining", |session| {
         session.mode == TapeMode::App
     })?;
@@ -158,17 +158,13 @@ fn join(dir: &Path, code: &str) -> Result<(), String> {
     let started = Instant::now();
     view.commands
         .dispatch(AppCommand::Download(DownloadScope::Library))
-        .map_err(|error| error.message)?;
-    let info = wait(
-        view.views.library_info.updates.clone(),
+        .map_err(|error| error.to_string())?;
+    let downloads = wait(
+        view.views.downloads.updates.clone(),
         Duration::from_secs(600),
         "the downloads",
-        |info| {
-            let downloads = &info.downloads;
-            downloads.done + downloads.failures.len() > 0 && downloads.remaining == 0
-        },
+        |downloads| downloads.done + downloads.failures.len() > 0 && downloads.remaining == 0,
     )?;
-    let downloads = info.downloads;
     let seconds = started.elapsed().as_secs_f64();
     println!(
         "[probe] downloaded {} files, {} failed, {:.1} MB in {seconds:.1}s ({:.1} MB/s)",
@@ -184,7 +180,7 @@ fn join(dir: &Path, code: &str) -> Result<(), String> {
     // Every track plays from a local file whose content hashes to its name.
     view.commands
         .dispatch(AppCommand::RefreshLibrary)
-        .map_err(|error| error.message)?;
+        .map_err(|error| error.to_string())?;
     let catalog = wait(
         view.views.catalog.updates.clone(),
         Duration::from_secs(10),
@@ -244,7 +240,7 @@ fn tag(dir: &Path, port: u16, name: &str) -> Result<(), String> {
             name: name.to_owned(),
             track_id: None,
         })
-        .map_err(|error| error.message)?;
+        .map_err(|error| error.to_string())?;
     // Synced once the other device shows as synced after the tag.
     let tagged_at = now_ms();
     let info = wait(
@@ -306,7 +302,7 @@ fn open(dir: &Path, name: &str, port: u16) -> Result<TapeApp, String> {
             ..TapeAppServices::default()
         },
     )
-    .map_err(|error| error.message)
+    .map_err(|error| error.to_string())
 }
 
 fn app_view(app: &TapeApp) -> Result<tape_app::CommandView<AppCommand, tape_app::AppView>, String> {
@@ -397,7 +393,7 @@ struct FolderStorage {
 
 impl FolderStorage {
     fn path(&self, kind: &str, blob_id: &BlobId, extension: Option<&str>) -> PathBuf {
-        let stem = blob_id.0.strip_prefix("blake3:").unwrap_or(&blob_id.0);
+        let stem = blob_id.to_string();
         let name = match extension {
             Some(extension) => format!("{stem}.{extension}"),
             None => stem.to_owned(),
@@ -407,16 +403,6 @@ impl FolderStorage {
 }
 
 impl LibraryStorageService for FolderStorage {
-    fn ensure_roots<'a>(&'a self) -> LibraryStorageFuture<'a, AppResult<()>> {
-        Box::pin(async move {
-            for kind in ["audio", "artwork"] {
-                std::fs::create_dir_all(self.root.join(kind))
-                    .map_err(|error| tape_app::AppError::new(error.to_string()))?;
-            }
-            Ok(())
-        })
-    }
-
     fn artwork_thumbnail_specs(&self) -> Vec<ArtworkThumbnailSpec> {
         Vec::new()
     }

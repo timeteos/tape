@@ -1,5 +1,7 @@
 use std::fmt;
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
 /// A device's membership of one library: the id its operations carry
 /// there. Drawn at random each time a device becomes a member (it creates
 /// the library, or is paired into it), and recorded with its key by
@@ -107,7 +109,7 @@ impl fmt::Debug for BlobId {
 
 // Conversions to and from the string ids at the crate root, which views and
 // the UI use as opaque keys. A track created by operation `laptop/42` is
-// `"<laptop as 16 hex digits>-42"`; a blob is `"blake3:<64 hex digits>"`.
+// `"<laptop as 16 hex digits>-42"`.
 
 /// A string that is not the text form of an id.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,17 +207,16 @@ impl BlobId {
     }
 }
 
-impl From<BlobId> for crate::BlobId {
-    fn from(id: BlobId) -> Self {
-        crate::BlobId(id.to_text())
+impl Serialize for BlobId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_text())
     }
 }
 
-impl TryFrom<&crate::BlobId> for BlobId {
-    type Error = ParseIdError;
-
-    fn try_from(id: &crate::BlobId) -> Result<Self, Self::Error> {
-        BlobId::parse_text(&id.0)
+impl<'de> Deserialize<'de> for BlobId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        BlobId::parse_text(&text).map_err(serde::de::Error::custom)
     }
 }
 
@@ -231,9 +232,9 @@ mod tests {
         assert_eq!(TrackId::try_from(&text), Ok(track));
 
         let blob = BlobId([0x5a; 32]);
-        let text = crate::BlobId::from(blob);
-        assert!(text.0.starts_with("blake3:5a5a"));
-        assert_eq!(BlobId::try_from(&text), Ok(blob));
+        let text = blob.to_text();
+        assert!(text.starts_with("blake3:5a5a"));
+        assert_eq!(BlobId::parse_text(&text), Ok(blob));
 
         for bad in [
             "",

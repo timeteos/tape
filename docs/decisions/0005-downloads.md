@@ -56,8 +56,8 @@ crates/net/transfer/     tape-transfer     the common part: tickets (both sides)
 crates/net/network/      tape-network      the transport: routes /t/<token>/<blob> to tape-transfer
 crates/data/storage/     tape-storage      the storage table, in the device database
 crates/data/catalog/     tape-catalog      which blobs a track, an album, a tag, the library need; their counts
-crates/app/src/downloads.rs                wiring, the downloads' view model, Download / CancelDownloads, the plans
-crates/app/src/file_cleanup.rs             DeleteFiles
+crates/app/src/files/downloads.rs          wiring, the downloads' view model, Download / CancelDownloads, the plans
+crates/app/src/files/cleanup.rs            DeleteFiles
 ```
 
 The catalog says what a library needs, the storage what the device has,
@@ -302,24 +302,46 @@ listed with `library_info` and `schema_meta` as not given by a replay:
 CREATE TABLE downloading (blob_id TEXT PRIMARY KEY);  -- a cache of storage
 ```
 
-- When a library opens (before its first view): emptied, then filled with
-  the blobs whose `storage` row says `downloading`. That covers a kill, a
-  library closed while another one downloaded, and a rebuild, which leaves
-  the table alone. A catalog opened without it makes it, empty.
-- While it is open: the store's `begin` inserts the blob once the row is
-  claimed, `finish` and `abandon` delete it (no condition: nothing else
-  writes the table). The open library's catalog is shared with the store
-  (`OpenCatalog`), set before the table is filled so that no change is
-  missed, cleared when the session ends.
+The table is the open library's session's to keep; the store, which is
+the device's, knows no library. It tells each change of a `downloading`
+row on one broadcast: `Began` (the row claimed), `Finished` (the file
+taken in), `Abandoned` (the row gone without it). The open library
+listens:
+
+```mermaid
+sequenceDiagram
+    participant E as Engine
+    participant S as AppStore (device)
+    participant M as Session marks task
+    participant L as library downloading
+    Note over M: library opens
+    M->>S: subscribe to changes
+    M->>L: set_downloading(storage rows downloading)
+    E->>S: begin / finish / abandon
+    S->>M: (blob, Began / Finished / Abandoned)
+    M->>L: mark_downloading(blob, Began)
+    M->>M: the views are read again
+    Note over M: lagged: set_downloading from storage again
+```
+
+- When a library opens (before its first view): it subscribes to the
+  changes, then the table is emptied and filled with the blobs whose
+  `storage` row says `downloading`. That covers a kill, a library closed
+  while another one downloaded, and a rebuild, which leaves the table
+  alone. A catalog opened without it makes it, empty.
+- While it is open: a session task applies each change, one statement
+  each (`Began` inserts the blob, the others delete it), then has the
+  views read again. If it missed changes (the broadcast lagged), it fills
+  the table from `storage` again and goes on.
 - Only the open library's table is kept; the others are filled when they
   open. `storage` stays the truth.
 
-The fill is a read of `storage`, then, in one transaction, a delete and an
-insert; it does not lock `storage`. A `begin`, `finish` or `abandon` that
-marks the table between the read and that transaction is lost: a download
-that started then is not counted as downloading, one that ended then stays
-counted. A mark that fails (a database error) is only logged, with the same
-effect. Both are rare, and heal when the library opens again: accepted.
+Subscribing before the fill means no change is lost between the read of
+`storage` and the first change applied; a change the fill already shows
+is applied again, to no effect, and changes are applied in order, so the
+last one for a blob wins. A mark that fails (a database error) is only
+logged: the blob stays wrong until its next change or the next opening.
+Rare: accepted.
 
 ### 4. Downloading: the common part
 
@@ -334,9 +356,11 @@ In `tape-transfer`, the same on every platform, around the `Downloader`:
    the audio bytes neither here nor coming exceed the free space of the
    folder files go to (section 4, "Commands and plans"). A file asked for
    again leaves this session's failures.
-2. **Tickets**: the first member of the open library is asked, over the
-   authenticated connection, for a ticket for all of them (section 5). It
-   answers which it has, with their extension.
+2. **Tickets**: each request comes with its sources (`Sources`: a library
+   id, its members, their addresses), which each file it queues keeps. The
+   first member of a file's sources is asked, over the authenticated
+   connection, for a ticket for all the files of that library it is to be
+   asked for (section 5). It answers which it has, with their extension.
 3. **Submit**: each file the member has is recorded `downloading` first,
    then handed over as a job, written directly to its final path
    (`<storage>/<kind>/<hash>.<ext>`).

@@ -727,6 +727,16 @@ function PlayerBar({
   player: PlayerDto | null;
   onTogglePlayback: () => void;
 }) {
+  const [, setTick] = useState(0);
+  const moving = player != null && player.positionMoving;
+  useEffect(() => {
+    if (!moving) {
+      return;
+    }
+    const timer = setInterval(() => setTick((tick) => tick + 1), 500);
+    return () => clearInterval(timer);
+  }, [moving, player?.trackId]);
+
   if (player == null || player.trackId == null) {
     return null;
   }
@@ -777,12 +787,19 @@ function PlayerBar({
   );
 }
 
+function positionNow(player: PlayerDto) {
+  if (player.positionMoving) {
+    return player.positionMs + Math.max(0, Date.now() - player.positionAtMs);
+  }
+  return player.positionMs;
+}
+
 function progressRatio(player: PlayerDto) {
   if (player.durationMs == null || player.durationMs <= 0) {
     return 0;
   }
 
-  return Math.max(0, Math.min(1, player.positionMs / player.durationMs));
+  return Math.max(0, Math.min(1, positionNow(player) / player.durationMs));
 }
 
 const styles = StyleSheet.create({

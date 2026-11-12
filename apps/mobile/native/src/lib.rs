@@ -1,6 +1,8 @@
 //! The mobile app's Rust entry point: platform service assembly, commands and DTOs.
 //! Feature implementations live in their own crates (ADR 0002, rule 9).
 #[cfg(feature = "uniffi")]
+mod logging;
+#[cfg(feature = "uniffi")]
 mod mobile;
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();
@@ -16,12 +18,11 @@ use std::sync::Arc;
 pub use commands::MobileBridge;
 pub use dto::{AppDto, AppStateDto};
 use tape_app::{
-    AppError, AppResult, ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageFuture,
-    LibraryStorageService, PlayerFactory, TapeApp, TapeAppConfig, TapeAppServices,
+    AppError, ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageService, PlayerFactory,
+    TapeApp, TapeAppConfig, TapeAppServices,
 };
 use tape_core::BlobId;
-use tape_player::{Player, PlayerEvent};
-use tokio::sync::mpsc;
+use tape_player::NewPlayer;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Error))]
@@ -53,7 +54,7 @@ impl std::error::Error for MobileBridgeError {}
 
 impl From<AppError> for MobileBridgeError {
     fn from(value: AppError) -> Self {
-        Self::new(value.message)
+        Self::new(value.to_string())
     }
 }
 
@@ -91,15 +92,15 @@ pub fn open_android_app_shell(
 struct MobilePlayerFactory;
 
 impl PlayerFactory for MobilePlayerFactory {
-    fn create(&self) -> Result<(Box<dyn Player>, mpsc::UnboundedReceiver<PlayerEvent>), AppError> {
+    fn create(&self) -> Result<NewPlayer, String> {
         #[cfg(all(any(target_os = "android", target_os = "ios"), feature = "uniffi"))]
         {
-            let (sender, receiver) = mpsc::unbounded_channel();
-            let player = tape_player::mobile::NativePlayer::new(sender).map_err(AppError::new)?;
+            let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+            let player = tape_player::mobile::NativePlayer::new(sender)?;
             Ok((Box::new(player), receiver))
         }
         #[cfg(not(all(any(target_os = "android", target_os = "ios"), feature = "uniffi")))]
-        Err(AppError::new("No player on this platform yet"))
+        Err("No player on this platform yet".to_owned())
     }
 }
 
@@ -145,15 +146,6 @@ impl MobileLibraryStorageService {
 }
 
 impl LibraryStorageService for MobileLibraryStorageService {
-    fn ensure_roots<'a>(&'a self) -> LibraryStorageFuture<'a, AppResult<()>> {
-        Box::pin(async move {
-            std::fs::create_dir_all(self.audio_root()).map_err(storage_error)?;
-            std::fs::create_dir_all(self.artwork_original_root()).map_err(storage_error)?;
-            std::fs::create_dir_all(self.artwork_thumbnail_root()).map_err(storage_error)?;
-            Ok(())
-        })
-    }
-
     fn artwork_thumbnail_specs(&self) -> Vec<ArtworkThumbnailSpec> {
         THUMBNAILS.to_vec()
     }
@@ -186,21 +178,7 @@ fn blob_path(root: &Path, blob_id: &BlobId, file_extension: Option<&str>) -> Pat
 }
 
 fn blob_stem(blob_id: &BlobId) -> String {
-    let stem = blob_id
-        .0
-        .strip_prefix("blake3:")
-        .unwrap_or(blob_id.0.as_str())
-        .chars()
-        .filter(|character| {
-            character.is_ascii_alphanumeric() || *character == '-' || *character == '_'
-        })
-        .collect::<String>();
-
-    if stem.is_empty() {
-        "blob".to_owned()
-    } else {
-        stem
-    }
+    blob_id.to_string()
 }
 
 fn prefix_dir(stem: &str) -> String {
@@ -220,10 +198,6 @@ fn clean_extension(extension: Option<&str>) -> Option<String> {
             .collect(),
     )
     .filter(|extension: &String| !extension.is_empty())
-}
-
-fn storage_error(error: std::io::Error) -> AppError {
-    AppError::new(format!("failed to prepare mobile library storage: {error}"))
 }
 
 #[cfg(feature = "uniffi")]

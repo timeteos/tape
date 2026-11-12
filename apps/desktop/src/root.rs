@@ -8,9 +8,10 @@ use gpui::{
     point, px, relative, transparent_black,
 };
 use tape_app::{
-    AppCommand, CatalogViewModel, CommandSender, DownloadPlan, LibraryInfoViewModel,
-    PlayerViewModel, RemovalPlan, SearchPaletteViewModel, SetupCommand, StateView, StatusViewModel,
-    TagViewModel, TagsViewModel, TapeApp, TapeMode, TrackTagsViewModel, TracklistViewModel,
+    AppCommand, AppError, CatalogViewModel, CommandSender, DownloadPlan, DownloadsViewModel,
+    LibraryInfoViewModel, PlayerViewModel, RemovalPlan, SearchPaletteViewModel, SetupCommand,
+    StateView, StatusViewModel, TagViewModel, TagsViewModel, TapeApp, TapeMode, TrackTagsViewModel,
+    TracklistViewModel,
 };
 
 pub(crate) use crate::components::removal_modal::RemovalModal;
@@ -21,7 +22,7 @@ use crate::components::scrollbar::{ScrollbarDrag, new_scrollbar_drag};
 use crate::theme::theme;
 use crate::{ImportMusic, Minimize, OpenSettings, Zoom};
 
-mod catalog;
+pub(crate) mod catalog;
 mod commands;
 mod input;
 mod progress;
@@ -87,6 +88,7 @@ pub(crate) struct TapeRoot {
     pub(crate) track_tags: TrackTagsViewModel,
     pub(crate) status_view: StatusViewModel,
     pub(crate) library_info_view: LibraryInfoViewModel,
+    pub(crate) downloads_view: DownloadsViewModel,
     /// What is typed in the search palette.
     pub(crate) search_draft: String,
     pub(crate) is_search_modal_open: bool,
@@ -219,6 +221,7 @@ fn initial_views(
     TagsViewModel,
     StatusViewModel,
     LibraryInfoViewModel,
+    DownloadsViewModel,
 ) {
     match state {
         StateView::Loading(message) => (
@@ -228,10 +231,11 @@ fn initial_views(
             TracklistViewModel::default(),
             TagsViewModel::default(),
             StatusViewModel {
-                last_error: Some(message.clone()),
+                last_error: Some(AppError::Failed(message.clone())),
                 ..StatusViewModel::default()
             },
             LibraryInfoViewModel::default(),
+            DownloadsViewModel::default(),
         ),
         StateView::Error(error) => (
             TapeMode::Error,
@@ -240,10 +244,11 @@ fn initial_views(
             TracklistViewModel::default(),
             TagsViewModel::default(),
             StatusViewModel {
-                last_error: Some(error.clone()),
+                last_error: Some(AppError::Failed(error.clone())),
                 ..StatusViewModel::default()
             },
             LibraryInfoViewModel::default(),
+            DownloadsViewModel::default(),
         ),
         StateView::Setup(setup) => (
             TapeMode::Setup,
@@ -253,6 +258,7 @@ fn initial_views(
             TagsViewModel::default(),
             setup.views.status.view.clone(),
             LibraryInfoViewModel::default(),
+            DownloadsViewModel::default(),
         ),
         StateView::App(app) => (
             TapeMode::App,
@@ -262,6 +268,7 @@ fn initial_views(
             app.views.tags.view.clone(),
             app.views.status.view.clone(),
             app.views.library_info.view.clone(),
+            app.views.downloads.view.clone(),
         ),
     }
 }
@@ -293,6 +300,7 @@ impl TapeRoot {
             tags_view,
             status_view,
             library_info_view,
+            downloads_view,
         ) = initial_views(&state);
         let (app_commands, setup_commands) = command_facades(&state);
         let mut this = Self {
@@ -308,6 +316,7 @@ impl TapeRoot {
             track_tags: TrackTagsViewModel::default(),
             status_view,
             library_info_view,
+            downloads_view,
             search_draft: String::new(),
             is_search_modal_open: false,
             search_results: SearchPaletteViewModel::default(),
@@ -548,9 +557,12 @@ impl Render for TapeRoot {
                                 .flex()
                                 .flex_col()
                                 .when_some(
-                                    self.local_error
-                                        .clone()
-                                        .or_else(|| self.status_view.last_error.clone()),
+                                    self.local_error.clone().or_else(|| {
+                                        self.status_view
+                                            .last_error
+                                            .as_ref()
+                                            .map(ToString::to_string)
+                                    }),
                                     |this, error| {
                                         this.child(
                                             div().text_sm().text_color(t.text_error).child(error),
@@ -586,7 +598,10 @@ impl Render for TapeRoot {
                                                 .children(self.render_content_header())
                                                 .when_some(
                                                     self.local_error.clone().or_else(|| {
-                                                        self.status_view.last_error.clone()
+                                                        self.status_view
+                                                            .last_error
+                                                            .as_ref()
+                                                            .map(ToString::to_string)
                                                     }),
                                                     |this, error| {
                                                         this.child(
@@ -641,8 +656,8 @@ impl Render for TapeRoot {
 
         let frame_elapsed = frame_start.elapsed();
         if frame_elapsed.as_millis() > 2 {
-            eprintln!(
-                "[perf] TapeRoot::render total: {:.2}ms",
+            log::trace!(
+                "TapeRoot::render total: {:.2}ms",
                 frame_elapsed.as_secs_f64() * 1000.0
             );
         }

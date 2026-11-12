@@ -1,24 +1,9 @@
-use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
 
 use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackId};
 
-use crate::CatalogGroupSort;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CatalogFilter {
-    Tags(Option<HashSet<TagId>>),
-    Album(AlbumId),
-    Artist(ArtistId),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CatalogQuery {
-    pub group_and_sort_by: CatalogGroupSort,
-    pub filter: CatalogFilter,
-    pub requested_range: Range<usize>,
-}
+use crate::{AlbumSortSpec, TrackSortSpec};
 
 #[derive(Debug)]
 pub enum AppCommand {
@@ -33,11 +18,31 @@ pub enum AppCommand {
     /// Search the library for this text: the answer is published on the
     /// search palette node, with the text it answers. It changes no listing.
     SearchPalette(String),
-    /// Show only the tracks, albums and artists that are on this device.
-    SetLocalOnly(bool),
 
-    // catalog
-    SetCatalogQuery(CatalogQuery),
+    // catalog: what it shows. The tag selection and the local filter stay
+    // until changed; an album or artist page opens over the listing.
+    /// List the library's tracks in this order, these rows of them. Closes
+    /// any page.
+    ShowTracks {
+        sort: TrackSortSpec,
+        range: Range<usize>,
+    },
+    /// List the library's albums, all of them. Closes any page.
+    ShowAlbums {
+        sort: AlbumSortSpec,
+    },
+    /// List the library's artists, all of them. Closes any page.
+    ShowArtists,
+    OpenAlbum(AlbumId),
+    OpenArtist(ArtistId),
+    /// Back to the listing under the page, as it was.
+    ClosePage,
+    /// Other rows of the tracks listed. Dropped when tracks are not shown:
+    /// it comes from a screen that is gone.
+    SetTrackRange(Range<usize>),
+    /// Show only the tracks, albums and artists that are on this device.
+    /// Closes any page; the tracks listed restart at the first row.
+    SetLocalOnly(bool),
     RefreshLibrary,
     /// Import a folder or a file, after the imports already asked for.
     ImportPath(PathBuf),
@@ -59,7 +64,6 @@ pub enum AppCommand {
     Seek(u64),
     Previous,
     Skip,
-    RefreshPlayback,
 
     // tracklist
     /// Play the track at this position of the tracklist's tape.
@@ -102,6 +106,9 @@ pub enum AppCommand {
         tag_id: TagId,
         track_ids: Vec<TrackId>,
     },
+    /// List the tracks with all these tags (`Some(empty)`: those without
+    /// tags, `None`: all). Closes any page; the tracks listed restart at the
+    /// first row.
     SetTagFilter {
         tag_ids: Option<Vec<TagId>>,
     },

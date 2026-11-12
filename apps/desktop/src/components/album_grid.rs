@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{Context, ObjectFit, div, img, px, relative};
 use tape_app::{
-    AlbumSortAttribute, AlbumsViewModel, CatalogGroupSort, CatalogViewModel, DEFAULT_ALBUM_SORT,
+    AlbumSortAttribute, AlbumsViewModel, AppCommand, CatalogViewModel, DEFAULT_ALBUM_SORT,
     SortOrder,
 };
 
@@ -59,10 +59,9 @@ impl TapeRoot {
                             .cursor_pointer()
                             .child(format!("{}{}", album_sort_label(next), suffix))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set_catalog_query(
-                                    CatalogGroupSort::Album([next, current]),
-                                    0..200,
-                                );
+                                this.dispatch(AppCommand::ShowAlbums {
+                                    sort: [next, current],
+                                });
                                 cx.notify();
                             }))
                     }),
@@ -179,7 +178,7 @@ impl TapeRoot {
                                 )
                                 .on_click(move |_, _, cx| {
                                     entity.update(cx, |this, cx| {
-                                        this.show_album(album_id.clone());
+                                        this.dispatch(AppCommand::OpenAlbum(album_id.clone()));
                                         cx.notify();
                                     });
                                 })

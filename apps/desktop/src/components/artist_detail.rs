@@ -1,8 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, ObjectFit, div, img, px};
-use tape_app::{
-    AlbumViewModel, CatalogGroupSort, CatalogViewModel, DownloadScope, TrackRowViewModel,
-};
+use tape_app::{AlbumViewModel, AppCommand, CatalogViewModel, DownloadScope, TrackRowViewModel};
 
 use crate::helpers::format_millis;
 use crate::root::TapeRoot;
@@ -23,9 +21,9 @@ impl TapeRoot {
             .text_sm()
             .text_color(t.accent)
             .hover(|style| style.text_color(theme().text_primary))
-            .child("← Artists")
+            .child("← Back")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.set_catalog_query(CatalogGroupSort::Artist, 0..200);
+                this.dispatch(AppCommand::ClosePage);
                 cx.notify();
             }));
 

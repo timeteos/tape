@@ -1,7 +1,9 @@
 //! Subscriptions of the root view to the core session, and the reset of its state when the session changes.
 
-use gpui::{Context, ScrollStrategy};
-use tape_app::{AppView, CatalogViewModel, Session, SetupView, StateView, TapeMode};
+use std::time::Duration;
+
+use gpui::Context;
+use tape_app::{AppView, Session, SetupView, StateView, TapeMode};
 use tokio::sync::watch;
 
 use super::{TapeRoot, command_facades, initial_views};
@@ -40,7 +42,6 @@ impl TapeRoot {
             StateView::Loading(_) | StateView::Error(_) => {}
             StateView::Setup(setup) => self.spawn_setup_subscriptions(setup.views, cx),
             StateView::App(app) => {
-                // Player position updates are pushed by the core while playing.
                 self.spawn_app_subscriptions(app.views, cx);
             }
         }
@@ -73,6 +74,7 @@ impl TapeRoot {
         let mut track_tags_updates = app.track_tags.updates;
         let mut status_updates = app.status.updates;
         let mut library_info_updates = app.library_info.updates;
+        let mut downloads_updates = app.downloads.updates;
 
         self.session_tasks.push(cx.spawn(async move |this, cx| {
             loop {
@@ -89,6 +91,25 @@ impl TapeRoot {
             }
         }));
 
+        // The position moves between publishes; repaint while playing.
+        self.session_tasks.push(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                let playing = this
+                    .update(cx, |this, _| {
+                        this.player_view
+                            .as_ref()
+                            .is_some_and(|player| player.position.moving)
+                    })
+                    .unwrap_or(false);
+                if playing {
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                }
+            }
+        }));
+
         self.session_tasks.push(cx.spawn(async move |this, cx| {
             loop {
                 if catalog_updates.changed().await.is_err() {
@@ -97,16 +118,8 @@ impl TapeRoot {
 
                 let next_view = catalog_updates.borrow().clone();
                 let _ = this.update(cx, |this, cx| {
-                    let should_keep_scroll = matches!(
-                        &next_view,
-                        CatalogViewModel::Tracks(data) if data.visible_range.start > 0
-                    );
                     this.catalog_view = next_view;
                     this.local_error = None;
-                    if !should_keep_scroll {
-                        this.track_scroll_handle
-                            .scroll_to_item(0, ScrollStrategy::Top);
-                    }
 
                     cx.notify();
                 });
@@ -212,6 +225,21 @@ impl TapeRoot {
                 });
             }
         }));
+
+        self.session_tasks.push(cx.spawn(async move |this, cx| {
+            loop {
+                if downloads_updates.changed().await.is_err() {
+                    break;
+                }
+
+                let next_view = downloads_updates.borrow().clone();
+                let _ = this.update(cx, |this, cx| {
+                    this.downloads_view = next_view;
+                    this.local_error = None;
+                    cx.notify();
+                });
+            }
+        }));
     }
 
     fn apply_state_snapshot(&mut self, state: &StateView) {
@@ -223,6 +251,7 @@ impl TapeRoot {
             tags_view,
             status_view,
             library_info_view,
+            downloads_view,
         ) = initial_views(state);
 
         self.app_mode = app_mode;
@@ -242,6 +271,7 @@ impl TapeRoot {
         self.tags_view = tags_view;
         self.status_view = status_view;
         self.library_info_view = library_info_view;
+        self.downloads_view = downloads_view;
         let (app_commands, setup_commands) = command_facades(state);
         self.app_commands = app_commands;
         self.setup_commands = setup_commands;

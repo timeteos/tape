@@ -111,7 +111,7 @@ pub fn platform(events: EventSender) -> Arc<dyn Downloader> {
             Err(error) => {
                 #[cfg(target_os = "ios")]
                 {
-                    eprintln!("iOS downloader unavailable: {error}");
+                    log::warn!("iOS downloader unavailable: {error}");
                     Arc::new(UnavailableDownloader {
                         events,
                         reason: error,
@@ -119,7 +119,7 @@ pub fn platform(events: EventSender) -> Arc<dyn Downloader> {
                 }
                 #[cfg(not(target_os = "ios"))]
                 {
-                    eprintln!(
+                    log::warn!(
                         "Mobile downloader unavailable ({error}); \
                      using the foreground desktop downloader"
                     );

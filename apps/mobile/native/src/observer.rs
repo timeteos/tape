@@ -13,8 +13,8 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tape_app::{
-    AppView, CatalogViewModel, LibraryInfoViewModel, PlayerViewModel, SearchPaletteViewModel,
-    StateView, StatusViewModel, TagsViewModel, TapeApp, TracklistViewModel,
+    AppView, CatalogViewModel, DownloadsViewModel, LibraryInfoViewModel, PlayerViewModel,
+    SearchPaletteViewModel, StateView, StatusViewModel, TagsViewModel, TapeApp, TracklistViewModel,
 };
 use tokio::sync::watch;
 
@@ -52,9 +52,9 @@ pub fn start(shell: TapeApp, callback: SnapshotCallback) -> ObserverHandle {
                 .build()
             {
                 Ok(runtime) => runtime.block_on(observe(shell, stopped, callback)),
-                Err(error) => eprintln!("[tape-mobile] cannot start the observer: {error}"),
+                Err(error) => log::error!("cannot start the observer: {error}"),
             }
-            eprintln!("[tape-mobile] observer thread exiting");
+            log::info!("observer thread exiting");
         })
         .expect("failed to spawn observer thread");
     ObserverHandle { stop }
@@ -112,7 +112,7 @@ fn full_state(state: StateView, sent: &mut Sent) -> Option<String> {
     let full = match AppStateDto::try_from(state) {
         Ok(full) => full,
         Err(error) => {
-            eprintln!("[tape-mobile] cannot convert the state: {error}");
+            log::warn!("cannot convert the state: {error}");
             return None;
         }
     };
@@ -158,6 +158,7 @@ struct AppViews {
     tracklist: watch::Receiver<TracklistViewModel>,
     status: watch::Receiver<StatusViewModel>,
     library_info: watch::Receiver<LibraryInfoViewModel>,
+    downloads: watch::Receiver<DownloadsViewModel>,
     tags: watch::Receiver<TagsViewModel>,
     search: watch::Receiver<SearchPaletteViewModel>,
 }
@@ -183,6 +184,7 @@ impl Views {
                 () = wait(&app.tracklist) => {}
                 () = wait(&app.status) => {}
                 () = wait(&app.library_info) => {}
+                () = wait(&app.downloads) => {}
                 () = wait(&app.tags) => {}
                 () = wait(&app.search) => {}
             },
@@ -198,6 +200,7 @@ impl AppViews {
             tracklist: views.tracklist.updates.clone(),
             status: views.status.updates.clone(),
             library_info: views.library_info.updates.clone(),
+            downloads: views.downloads.updates.clone(),
             tags: views.tags.updates.clone(),
             search: views.search_palette.updates.clone(),
         }
@@ -221,9 +224,10 @@ impl AppViews {
             fields.insert("status", json(Ok(StatusDto::from(status))));
         }
         if let Some(info) = take(&mut self.library_info) {
-            let downloads = DownloadsDto::from(info.downloads.clone());
-            fields.insert("downloads", json(Ok(downloads)));
             fields.insert("libraryInfo", json(LibraryInfoDto::try_from(info)));
+        }
+        if let Some(downloads) = take(&mut self.downloads) {
+            fields.insert("downloads", json(Ok(DownloadsDto::from(downloads))));
         }
         if let Some(tags) = take(&mut self.tags) {
             fields.insert("tags", json(Ok(TagsDto::from(tags))));
@@ -248,7 +252,7 @@ fn json<T: Serialize>(dto: crate::MobileBridgeResult<T>) -> Option<Value> {
         .map_err(|error| error.to_string())
         .and_then(|dto| serde_json::to_value(dto).map_err(|error| error.to_string()));
     converted
-        .inspect_err(|error| eprintln!("[tape-mobile] cannot convert a view: {error}"))
+        .inspect_err(|error| log::warn!("cannot convert a view: {error}"))
         .ok()
 }
 

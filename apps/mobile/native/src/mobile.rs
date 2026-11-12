@@ -17,7 +17,7 @@ fn lock_bridge_slot() -> MutexGuard<'static, Option<Arc<MobileBridge>>> {
     match bridge_slot().lock() {
         Ok(slot) => slot,
         Err(error) => {
-            eprintln!("[tape-mobile] recovering poisoned mobile bridge lock");
+            log::warn!("recovering poisoned mobile bridge lock");
             error.into_inner()
         }
     }
@@ -32,12 +32,13 @@ pub fn native_open(
     cache_path: String,
 ) -> MobileBridgeResult<()> {
     run_catching("nativeOpen", || {
+        crate::logging::init();
         // "android-<ANDROID_ID>": identifies this phone, not the device in a library.
         let db_path = PathBuf::from(db_path);
         let files_path = PathBuf::from(files_path);
         let cache_path = PathBuf::from(cache_path);
-        eprintln!(
-            "[tape-mobile] nativeOpen machine_id={} device_name={} db_path={} files_path={} cache_path={}",
+        log::info!(
+            "nativeOpen machine_id={} device_name={} db_path={} files_path={} cache_path={}",
             machine_id,
             device_name,
             db_path.display(),
@@ -56,9 +57,9 @@ pub fn native_open(
             // announcements on most phones (ADR 0004).
             config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());
             *slot = Some(Arc::new(open_android_app_shell(config, cache_path)?));
-            eprintln!("[tape-mobile] nativeOpen completed");
+            log::info!("nativeOpen completed");
         } else {
-            eprintln!("[tape-mobile] nativeOpen skipped because bridge is already open");
+            log::info!("nativeOpen skipped because bridge is already open");
         }
 
         Ok(())
@@ -315,7 +316,7 @@ pub trait SnapshotObserver: Send + Sync {
 pub fn native_start_observing(observer: Arc<dyn SnapshotObserver>) -> MobileBridgeResult<()> {
     let callback = Arc::new(move |json: String| {
         if let Err(error) = observer.on_snapshot_changed(json) {
-            eprintln!("[tape-mobile] snapshot observer failed: {error}");
+            log::warn!("snapshot observer failed: {error}");
         }
     });
     with_bridge(|bridge| {
@@ -358,7 +359,7 @@ fn run_catching<T>(
         Ok(result) => result,
         Err(payload) => {
             let reason = panic_message(&payload);
-            eprintln!("[tape-mobile] panic in {label}: {reason}");
+            log::error!("panic in {label}: {reason}");
             Err(MobileBridgeError::new(format!(
                 "panic in {label}: {reason}"
             )))

@@ -72,7 +72,7 @@ fn artist_tracks(artist: usize, random: &mut Lcg) -> Vec<(NewTrack, Option<(Blob
             let cover = (number == 0).then(|| {
                 let mut cover = blob;
                 cover[31] = 1;
-                (BlobId::from(ops::BlobId(cover)), 40_000)
+                (ops::BlobId(cover), 40_000)
             });
             tracks.push((
                 NewTrack {

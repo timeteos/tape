@@ -13,6 +13,7 @@ uniffi = ["dep:uniffi", "tape-player/uniffi", "tape-downloader/uniffi", "tape-no
 
 [dependencies]
 uniffi = { workspace = true, optional = true }
+log.workspace = true
 tape-downloader.workspace = true
 tape-notifications = { workspace = true, features = ["native"] }
 serde_json.workspace = true

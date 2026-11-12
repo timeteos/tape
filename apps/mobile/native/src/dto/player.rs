@@ -18,6 +18,10 @@ pub struct PlayerDto {
     pub album: Option<String>,
     pub status: PlaybackStatusDto,
     pub position_ms: u64,
+    /// When `position_ms` was true, in ms since the Unix epoch.
+    pub position_at_ms: u64,
+    /// Whether the position moves (playing and not interrupted).
+    pub position_moving: bool,
     pub duration_ms: Option<u64>,
     pub artwork_path: Option<String>,
 }
@@ -30,11 +34,25 @@ impl From<PlayerViewModel> for PlayerDto {
             artist: value.artist,
             album: value.album,
             status: value.state.into(),
-            position_ms: value.position_ms,
+            position_ms: value.position.ms,
+            position_at_ms: epoch_ms_of(value.position.at),
+            position_moving: value.position.moving,
             duration_ms: value.duration_ms,
             artwork_path: value.artwork_path.map(|path| path.display().to_string()),
         }
     }
+}
+
+fn epoch_ms_of(at: std::time::Instant) -> u64 {
+    let now = std::time::Instant::now();
+    let system_now = std::time::SystemTime::now();
+    let system_at = system_now
+        .checked_sub(now.saturating_duration_since(at))
+        .unwrap_or(system_now);
+    system_at
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 impl From<PlaybackState> for PlaybackStatusDto {

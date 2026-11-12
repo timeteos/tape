@@ -1,38 +1,29 @@
+mod catalog;
 mod commands;
-mod controllers;
-mod device_name;
-mod downloads;
+mod controller;
+mod devices;
 mod error;
-mod file_cleanup;
-mod file_reports;
-mod importer;
-mod imports;
-mod library_storage;
-mod listens;
-mod managers;
-mod modes;
+mod files;
 mod notifications;
-mod playback_source;
-mod player;
-mod replication;
+mod playback;
+mod projection;
 mod runtime;
-mod sync;
+mod state;
+mod store;
 mod tape;
 #[cfg(test)]
 mod tests;
 mod view_models;
 
-pub use commands::{AppCommand, CatalogFilter, CatalogQuery, DownloadScope, SetupCommand};
+pub use commands::{AppCommand, DownloadScope, SetupCommand};
+pub use devices::replication::CatalogLog;
 pub use error::{AppError, AppResult};
-pub use importer::{ImportError, Importer, Prepared, PreparedFile, Source};
-pub use library_storage::{
-    ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageFuture, LibraryStorageService,
-};
-pub use managers::{CreateLibraryInput, Library, LibraryInfo};
-pub use modes::app::AppView;
-pub use modes::setup::SetupView;
-pub use replication::CatalogLog;
+pub use files::importer::{ImportError, Importer, Prepared, PreparedFile, Source};
 pub use runtime::{CommandSender, CommandView, ViewNode};
+pub use state::app::AppView;
+pub use state::setup::SetupView;
+pub use store::library_storage::{ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageService};
+pub use store::{CreateLibraryInput, Library, LibraryInfo};
 pub use tape::{
     PlayerFactory, Session, StateView, TapeApp, TapeAppConfig, TapeAppServices, TapeMode,
 };

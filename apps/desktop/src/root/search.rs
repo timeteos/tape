@@ -84,21 +84,22 @@ impl TapeRoot {
                     Section::Artists => {
                         if let Some(artist) = self.search_results.artists.get(index) {
                             let id = artist.id.clone();
-                            self.show_artist(id);
+                            self.dispatch(AppCommand::OpenArtist(id));
                         }
                     }
                     Section::Albums => {
                         if let Some(album) = self.search_results.albums.get(index) {
                             let id = album.id.clone();
-                            self.show_album(id);
+                            self.dispatch(AppCommand::OpenAlbum(id));
                         }
                     }
                     Section::Tracks => {
                         if let Some(track) = self.search_results.tracks.get(index) {
-                            match track.album_id.clone() {
-                                Some(album) => self.show_album(album),
-                                None => self.show_artist(track.artist_id.clone()),
-                            }
+                            let command = match track.album_id.clone() {
+                                Some(album) => AppCommand::OpenAlbum(album),
+                                None => AppCommand::OpenArtist(track.artist_id.clone()),
+                            };
+                            self.dispatch(command);
                         }
                     }
                 }

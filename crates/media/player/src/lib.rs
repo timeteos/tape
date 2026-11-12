@@ -2,9 +2,11 @@
 //!
 //! Two parts, as for the downloads:
 //!
-//! - [`Playback`], common to every platform. It holds the tracklist, takes
-//!   commands, and drives the platform's player. It decides what plays
-//!   next; the player only plays what it is given.
+//! - [`Playback`], common to every platform. One per open library, for the
+//!   library's whole life. It holds the tracklist, takes commands, and
+//!   drives the platform's player, which it makes lazily through a
+//!   [`PlayerFactory`] and again if it died. It decides what plays next;
+//!   the player only plays what it is given.
 //! - [`Player`], one per platform. It plays a short list of local files
 //!   (the window), goes from one to the next by itself, and tells what it
 //!   does through [`PlayerEvent`]s. [`SimPlayer`] is the simulated one, for
@@ -12,6 +14,11 @@
 //!
 //! Only files on this device are played: the app gives them through
 //! [`Tracks`], and a track that has no file is forgotten.
+//!
+//! What [`Playback`] publishes: the state (playing, paused, stopped, the
+//! current track, the position) through a `watch` channel, and what
+//! happened through an ordered broadcast stream. The UI shows the position
+//! ([`Position::now`]); nothing polls.
 
 #[cfg(feature = "desktop")]
 pub mod desktop;
@@ -33,8 +40,8 @@ use std::pin::Pin;
 use tape_core::ops::TrackId;
 use tokio::sync::mpsc;
 
-pub use playback::{Occurrence, Playback, PlaybackEvent, PlaybackState};
-pub use sim::{SimHandle, SimPlayer};
+pub use playback::{Occurrence, Playback, PlaybackEvent, PlaybackState, Position};
+pub use sim::{SimHandle, SimPlayer, SimPlayerFactory};
 pub use tape_tracklist::{Repeat, Tracklist};
 
 /// A track to play: a file of this device, present. It says everything the
@@ -169,6 +176,20 @@ pub struct Window {
 /// snapshot. This lets [`Playback::close`] stop a session within the app's close
 /// deadline. Desktop, Android and the simulated player follow this rule.
 ///
+/// A new platform player, and the channel it reports on.
+pub type NewPlayer = (Box<dyn Player>, mpsc::UnboundedReceiver<PlayerEvent>);
+
+/// Makes the platform's player, and the channel it reports on. Called
+/// when something is first played or queued, and again after the player
+/// died. The `String` is why it could not be made, reported as a
+/// [`PlaybackEvent`].
+///
+/// It must not call into [`Playback`]: the lock of `Playback` is held while
+/// it is called, and it would deadlock.
+pub trait PlayerFactory: Send + Sync {
+    fn create(&self) -> Result<NewPlayer, String>;
+}
+
 /// Its methods must not call into [`Playback`]: the lock of `Playback` is
 /// held while it calls them, and it would deadlock.
 pub trait Player: Send {

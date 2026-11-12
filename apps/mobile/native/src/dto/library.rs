@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use tape_app::{
     AlbumRowViewModel, AlbumSortAttribute, AlbumViewModel, ArtistRowViewModel, ArtistViewModel,
-    CatalogGroupSort, CatalogViewModel, FileStatus, LibraryInfoViewModel, SortOrder,
-    StatusViewModel, TrackRowViewModel, TrackSortAttribute, TracklistViewModel,
+    CatalogViewModel, FileStatus, LibraryInfoViewModel, SortOrder, StatusViewModel,
+    TrackRowViewModel, TrackSortAttribute, TracklistViewModel,
 };
 
 use crate::MobileBridgeResult;
@@ -268,7 +268,7 @@ impl From<tape_app::DownloadsViewModel> for DownloadsDto {
             done_bytes: value.done_bytes,
             running: (value.running.into_iter())
                 .map(|file| RunningFileDto {
-                    blob: file.blob.0,
+                    blob: file.blob.to_text(),
                     title: file.title,
                     received: file.received,
                     size: file.size,
@@ -276,7 +276,7 @@ impl From<tape_app::DownloadsViewModel> for DownloadsDto {
                 .collect(),
             failures: (value.failures.into_iter())
                 .map(|file| FailedFileDto {
-                    blob: file.blob.0,
+                    blob: file.blob.to_text(),
                     title: file.title,
                     reason: file.reason,
                 })
@@ -503,7 +503,7 @@ impl From<TrackRowViewModel> for TrackRowDto {
             album: value.album.unwrap_or_default(),
             artist: value.artist,
             duration_label: duration_label(value.duration_ms),
-            blob: value.blob.map(|blob| blob.0),
+            blob: value.blob.map(|blob| blob.to_text()),
             failure: match &value.file {
                 FileStatus::Failed(reason) => Some(reason.clone()),
                 _ => None,
@@ -689,7 +689,7 @@ impl TryFrom<ArtistViewModel> for ArtistDetailDto {
 impl From<StatusViewModel> for StatusDto {
     fn from(value: StatusViewModel) -> Self {
         Self {
-            last_error: value.last_error,
+            last_error: value.last_error.map(|error| error.to_string()),
         }
     }
 }
@@ -795,14 +795,5 @@ fn album_sort_is_up(sort: AlbumSortAttribute) -> bool {
         AlbumSortAttribute::Title(order)
         | AlbumSortAttribute::Artist(order)
         | AlbumSortAttribute::Year(order) => order == SortOrder::Up,
-    }
-}
-
-#[allow(dead_code)]
-fn group_from_catalog_group(group: CatalogGroupSort) -> LibraryGroupByDto {
-    match group {
-        CatalogGroupSort::Track(_) => LibraryGroupByDto::Track,
-        CatalogGroupSort::Album(_) => LibraryGroupByDto::Album,
-        CatalogGroupSort::Artist => LibraryGroupByDto::Artist,
     }
 }

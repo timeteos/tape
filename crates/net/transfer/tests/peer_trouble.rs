@@ -214,6 +214,7 @@ impl Sources for Members {
 
 struct Phone {
     downloads: Downloads,
+    members: Arc<Members>,
     failed: Arc<Mutex<Vec<PeerId>>>,
     _dir: tempfile::TempDir,
 }
@@ -252,15 +253,21 @@ fn phone(network: &SimNetwork, members: &[(&str, &Server)], cut: &[&str]) -> Pho
             dir: dir.path().to_owned(),
             rows: Mutex::default(),
         }),
-        Arc::new(Members {
-            peers,
-            failed: Arc::clone(&failed),
-        }),
     );
     Phone {
         downloads,
+        members: Arc::new(Members {
+            peers,
+            failed: Arc::clone(&failed),
+        }),
         failed,
         _dir: dir,
+    }
+}
+
+impl Phone {
+    async fn request(&self, files: Vec<Wanted>) -> usize {
+        self.downloads.request(files, self.members.clone()).await
     }
 }
 
@@ -298,7 +305,7 @@ async fn an_unreachable_member_is_reported_even_if_the_next_one_serves_the_file(
     network.partition(&PeerId::from("phone"), &PeerId::from("desktop"));
     let phone = phone(&network, &[("desktop", &desktop), ("laptop", &laptop)], &[]);
 
-    phone.downloads.request(vec![wanted(&song)]).await;
+    phone.request(vec![wanted(&song)]).await;
     let state = idle(&phone.downloads).await;
     assert_eq!(
         (state.done, state.failures.len()),
@@ -321,7 +328,7 @@ async fn a_transfer_that_fails_is_reported() {
         &["laptop"],
     );
 
-    phone.downloads.request(vec![wanted(&song)]).await;
+    phone.request(vec![wanted(&song)]).await;
     let state = idle(&phone.downloads).await;
     assert_eq!(
         (state.done, state.failures.len()),
@@ -339,7 +346,7 @@ async fn a_member_without_the_file_is_not_reported() {
     let laptop = server(&network.add_node("laptop"), &[]);
     let phone = phone(&network, &[("laptop", &laptop)], &[]);
 
-    phone.downloads.request(vec![wanted(&song)]).await;
+    phone.request(vec![wanted(&song)]).await;
     let state = idle(&phone.downloads).await;
     assert_eq!((state.done, state.failures.len()), (0, 1));
     assert!(phone.failed.lock().unwrap().is_empty());

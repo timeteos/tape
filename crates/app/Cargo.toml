@@ -10,6 +10,7 @@ tape-notifications.workspace = true
 blake3.workspace = true
 fs4.workspace = true
 image.workspace = true
+log.workspace = true
 turso.workspace = true
 rand.workspace = true
 tape-catalog.workspace = true

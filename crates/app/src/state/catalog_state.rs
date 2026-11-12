@@ -1,0 +1,121 @@
+use std::ops::Range;
+
+use tape_core::{AlbumId, ArtistId, TagId};
+
+use crate::{AlbumSortSpec, DEFAULT_ALBUM_SORT, TrackSortSpec};
+
+/// Source of truth for what the catalog should show. Each method is one
+/// command (`AppCommand`); none can make a meaningless state.
+///
+/// View models (`CatalogViewModel`, `TagsViewModel::selected_tags`) are
+/// derived from this state; controllers never reconstruct it from them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct CatalogState {
+    /// What the library shows, and what a closed page returns to.
+    pub(crate) library: Listing,
+    /// An album or artist page opened over it.
+    pub(crate) page: Option<Page>,
+}
+
+/// A listing of the library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Listing {
+    pub(crate) shown: Shown,
+    /// `None`: no tag filter. `Some(empty)`: tracks without tags.
+    /// Kept sorted and de-duplicated.
+    pub(crate) selected_tags: Option<Vec<TagId>>,
+    /// Only what is on this device. Pages ignore it.
+    pub(crate) local_only: bool,
+}
+
+impl Default for Listing {
+    fn default() -> Self {
+        Self {
+            shown: Shown::Albums {
+                sort: DEFAULT_ALBUM_SORT,
+            },
+            selected_tags: None,
+            local_only: false,
+        }
+    }
+}
+
+/// What a listing lists. Only tracks come by pages; albums and artists come
+/// whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Shown {
+    Tracks {
+        sort: TrackSortSpec,
+        range: Range<usize>,
+    },
+    Albums {
+        sort: AlbumSortSpec,
+    },
+    Artists,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Page {
+    Album(AlbumId),
+    Artist(ArtistId),
+}
+
+impl CatalogState {
+    /// `ShowTracks`, `ShowAlbums`, `ShowArtists`.
+    pub(crate) fn show(&mut self, shown: Shown) {
+        self.library.shown = shown;
+        self.page = None;
+    }
+
+    /// `OpenAlbum`, `OpenArtist`.
+    pub(crate) fn open(&mut self, page: Page) {
+        self.page = Some(page);
+    }
+
+    /// `ClosePage`: back to the listing under it.
+    pub(crate) fn close_page(&mut self) {
+        self.page = None;
+    }
+
+    /// `SetTrackRange`: dropped unless tracks are shown, as it comes from a
+    /// screen that is gone.
+    pub(crate) fn set_track_range(&mut self, range: Range<usize>) {
+        if let (None, Shown::Tracks { range: shown, .. }) = (&self.page, &mut self.library.shown) {
+            *shown = range;
+        }
+    }
+
+    /// `SetTagFilter`.
+    pub(crate) fn set_selected_tags(&mut self, tags: Option<Vec<TagId>>) {
+        self.library.selected_tags = tags.map(|mut tags| {
+            tags.sort();
+            tags.dedup();
+            tags
+        });
+        self.show_listing_from_start();
+    }
+
+    /// `SetLocalOnly`.
+    pub(crate) fn set_local_only(&mut self, local_only: bool) {
+        self.library.local_only = local_only;
+        self.show_listing_from_start();
+    }
+
+    /// The listing, as many rows as were asked for last, from the first.
+    fn show_listing_from_start(&mut self) {
+        self.page = None;
+        if let Shown::Tracks { range, .. } = &mut self.library.shown {
+            *range = 0..range.len();
+        }
+    }
+
+    /// Drop selected tags that no longer exist.
+    pub(crate) fn retain_tags(&mut self, exists: impl Fn(&TagId) -> bool) {
+        if let Some(tags) = self.library.selected_tags.as_mut() {
+            tags.retain(|tag| exists(tag));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

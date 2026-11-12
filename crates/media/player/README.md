@@ -3,17 +3,23 @@
 Playing music ([ADR 0007](../../../docs/decisions/0007-playback.md)): a
 tracklist and a player per platform. Two parts, as for the downloads.
 
-- **`Playback`**, common to every platform. It holds the
+- **`Playback`**, common to every platform. One per open library, for
+  the library's whole life. It holds the
   [`tape-tracklist`](../tracklist) `Tracklist`, takes `Command`s, and
-  drives the platform's player. It gives the player a short **window**
+  drives the platform's player, which it makes through a `PlayerFactory`
+  on the first command that starts or queues tracks, and again if it
+  died. It gives the player a short **window**
   (the previous track, the current one, the next two), each entry with an id of its own, so a track twice in a list is told apart, never the whole
   list. When the player reports a track started by itself, `Playback`
   moves the tracklist there and sets the window again, one item further.
   It publishes a `PlaybackState` on a `watch` channel and the listens and
   problems on one ordered `broadcast` channel: `Started { track, duration_ms }`,
-  `Status(PlayerState)`, `Interrupted(bool)`, `Missing` and `Failed`. Status and
-  interruption events are emitted on each change; the watch is only for UI
-  snapshots. Start durations come from the window's Item, including restarts.
+  `Status(PlayerState)`, `Interrupted(bool)`, `Missing`, `Failed` and
+  `Error`. Status and interruption events are emitted on each change;
+  the watch is only for UI snapshots. Start durations come from the
+  window's Item, including restarts. The state carries the position:
+  what it was, when, and whether it moves (`Position`, `Position::now`).
+  Nothing polls.
 - **`Player`**, a trait: plays the window, goes from one item to the next
   by itself, reports through `PlayerEvent`s on a channel given when it is
   made. Desktop, Android and iOS are implemented.
@@ -164,7 +170,7 @@ edges or delay starts. If events are lost, the app ends the old play at the
 last read event and ignores everything until Started. At that Started it
 recovers intent and interruption from the watch snapshot; normal starts use
 the last Status event. Normal close/quit flushes the play and drains writes
-before task cancellation, with a logged two-second timeout for a stuck writer.
+before task cancellation, with a logged three-second timeout for a stuck writer.
 An abrupt process kill still loses unwritten time.
 
 From `apps/mobile/android`, with the Android SDK and JDK 21 configured:
@@ -187,11 +193,12 @@ and escaped paths. The instrumentation uses the same Kotlin engine as the
 service, without requiring React Native or a catalog.
 
 `Playback::close()` ends a session permanently, including through retained
-clones and system controls. The app serializes shutdown against complete
-playback commands, then shares one drain-then-abort completion among all close
-callers. A normal user Stop remains resumable. The writer's two-second timeout
-starts after in-flight commands complete; cancellation of a writer is logged
-as failure rather than treated as a successful drain.
+clones and system controls: later commands are ignored, and the event stream
+ends for subscribers after a final `Status(Stopped)`. The app closes playback
+and drains accounting within one three-second deadline, shared by all close
+callers as one drain-then-abort completion. A normal user Stop remains
+resumable. Cancellation of the writer is logged as failure rather than
+treated as a successful drain.
 
 Mobile bindings use opt-in UniFFI 0.32 procedural macros.
 

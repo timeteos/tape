@@ -43,16 +43,28 @@ App-wide and mode-local DB ownership are separated.
 ```text
 TapeAppInner
   ConfigStore       app/config DB connection
+  AppNetwork        the device's: listener, trusted peers, downloads
   TapeState
 
 AppState
   Library           active library catalog connection
   RuntimeNode       player, catalog, tracklist, search, tags, status,
                     library info
+  SessionTasks      the session's background tasks
 
 SetupState
   RuntimeNode       setup status
 ```
+
+Two lifetimes. The device's services (`AppNetwork`: the network listener, the trusted peers, the
+device storage, the downloads) start once, before any library opens, and hold nothing of a
+session. A session (`AppState`, one open library) listens to them: it follows the downloads'
+published state and the device storage's row changes, and gives its library with each download it
+asks for. Never the reverse.
+
+A transition is strictly sequential: the open library is closed completely (playback closed,
+listens written, tasks aborted, within three seconds) before the next state is installed. A task
+still running past that deadline holds only its own library.
 
 `ConfigStore` owns the app DB connection used for library records, settings, and future persisted
 app state.
@@ -74,47 +86,81 @@ App mode publishes granular nodes:
 - tracklist
 - search
 - tags
+- track tags
 - status
 - library info
+- downloads
 
-There is no root app view node. A controller that rebuilds projections after DB changes publishes
-the affected nodes directly. `AppState::refresh()` exists for the case where all current app nodes
-need to notify subscribers again.
+There is no root app view node.
+
+The catalog, tags and search views are projections (`src/projection.rs`): a command never computes
+them. It changes what to show (`CatalogState`, the text searched) or the library's data, says so
+(`AppState::update_catalog_state`, `AppState::data_changed`, `Projections::search`), and returns.
+One task per session computes the catalog and tags views, another the search, each for the latest
+request only; a change made while one computes makes it compute again. So a slow query never holds
+up the next command, and the view published last is never older than the last change. Background
+work that changes the data (sync, downloads, imports, file reports) calls `data_changed` too.
 
 Search and catalog are different projections:
 
 - `SearchPalette` answers the palette on its own node; it changes no listing.
-- `SetCatalogQuery` drives the catalog view projection.
-- `SetLocalOnly` narrows the track, album and artist lists to what is on this device, together
-  with the tag selection. Album and artist pages ignore it.
+- The catalog commands change `CatalogState` (`src/state/catalog_state.rs`), which the catalog
+  view projection follows.
 
-Catalog queries use one focus/filter at a time. Album and artist views intentionally show the full
-discography for that item rather than combining tag filters with detail views.
+`CatalogState` can only hold what makes sense:
+
+```rust
+struct CatalogState { library: Listing, page: Option<Page> }
+struct Listing { shown: Shown, selected_tags: Option<Vec<TagId>>, local_only: bool }
+enum Shown { Tracks { sort, range }, Albums { sort }, Artists }
+enum Page { Album(AlbumId), Artist(ArtistId) }
+```
+
+Only the track listing comes by ranges of rows; albums and artists come whole. A page opens over
+the listing, which it leaves untouched. The UI sends only what changes:
+
+- `ShowTracks { sort, range }`, `ShowAlbums { sort }`, `ShowArtists` replace what the listing
+  shows and close any page.
+- `OpenAlbum`, `OpenArtist` open a page; `ClosePage` goes back to the listing as it was.
+- `SetTagFilter` and `SetLocalOnly` (only what is on this device) narrow the listing, close any
+  page and restart the track rows at the first. Album and artist pages ignore both and show the
+  whole album or artist.
+- `SetTrackRange` asks for other rows of the tracks listed. Sent from a screen that is gone (no
+  track listing shown), it is dropped.
+
+The catalog view and "play this track" read the tracks shown from the same function,
+`catalog::listing_tracks_query`.
 
 ## Controllers
 
-`controllers/mod.rs` is the top-level command gate. It matches the queued command with the current
+`controller/mod.rs` is the top-level command gate. It matches the queued command with the current
 `TapeState`, so a setup command is only handled by `SetupState` and an app command is only handled
 by `AppState`.
 
-App-mode handling is split by domain:
+The code is grouped by feature; a feature's folder holds its command handlers and its background
+tasks:
 
 ```text
-controllers/app/
-  mod.rs
-  catalog.rs
-  playback.rs   (commands to tape-player's Playback, player and tracklist views)
-  search.rs
-  tags.rs
-  tracklist.rs
+controller/   the gate (mod.rs) and the two routers: app.rs, setup.rs
+state/        TapeState's modes: app.rs (AppState), setup.rs, catalog_state.rs
+store/        config_store.rs (the device database), library.rs, library_storage.rs
+catalog/      the catalog views (mod.rs), search.rs, tags.rs
+playback/     commands to tape-player's Playback, the player and tracklist views,
+              and listen accounting (mod.rs), listens.rs, source.rs
+devices/      members and invitations (mod.rs), sync.rs, replication.rs, create_library.rs,
+              join_library.rs, leave.rs, device_name.rs
+files/        downloads.rs, cleanup.rs, reports.rs, imports.rs, importer.rs
 ```
 
-The mode router owns the obvious command match. Domain files own the actual work:
+The mode router owns the obvious command match. Feature files own the actual work:
 
-- call managers and subsystem crates
-- query DB connections owned by `ConfigStore` or `Library`
-- build view models
-- publish the nodes affected by the command
+- call the store and subsystem crates
+- write to the library, then say that its data changed
+- build view models and publish the nodes that are not projections (player, tracklist, status,
+  library info, downloads)
+
+Errors are a type (`AppError`, `src/error.rs`): a handler's error is published in the active
+mode's `StatusViewModel::last_error`, and the UIs show its `Display` text.
 
 Top-level state transitions stay on `TapeApp`. For example setup import can open a `Library` and
 enter app mode; a catalog command only needs `AppState`.
@@ -127,14 +173,14 @@ operations are intentionally placeholders while the controller shape is being va
 The current public surface centers on:
 
 - `TapeApp`, `TapeAppConfig`, `StateView`, `TapeMode`
-- `SetupCommand`, `AppCommand`, `CatalogQuery`, `CatalogFilter`
+- `SetupCommand`, `AppCommand`
 - `SetupView`, `AppView`, `ViewNode`, `CommandView`
 - `LibraryInfo`, `Library`
 - view models in `src/view_models.rs`
 
 ## Syncing with other devices
 
-`src/sync.rs`, see [ADR 0004](../../docs/decisions/0004-network-and-pairing.md):
+`src/devices/sync.rs`, see [ADR 0004](../../docs/decisions/0004-network-and-pairing.md):
 
 - the config store keeps this device's key pair (a new one when the data
   turns up on another machine), each library's global id, and the last
@@ -157,40 +203,60 @@ The current public surface centers on:
 
 ## Downloading files
 
-`src/downloads.rs`, see [ADR 0005](../../docs/decisions/0005-downloads.md):
+`src/files/downloads.rs`, see [ADR 0005](../../docs/decisions/0005-downloads.md):
 
 - `AppCommand::Download(DownloadScope)` (a track, a selection of tracks,
   the track of a file shown in the downloads, an album, an artist, a tag or
   the library) downloads the audio and cover files this device
   lacks (a track alone: its missing file too); `CancelDownloads(scope)` and
   `CancelAllDownloads` stop them; `DeleteFiles(scope)`
-  (`src/file_cleanup.rs`) deletes the scope's audio files;
+  (`src/files/cleanup.rs`) deletes the scope's audio files;
   `TapeApp::plan_download` / `plan_removal` give the numbers to confirm
   first;
-- the downloads are in `LibraryInfoViewModel::downloads`
+- the downloads are in `AppView::downloads`
   (`DownloadsViewModel`, published 4 times a second at most), each track
   row's file in `TrackRowViewModel::file` (`FileStatus`), and each album's,
   artist's, tag's and the library's in `CollectionFiles`; when a file's row
   changes (`DownloadState::generation`) the visible views are read again;
 - `AppShelf` is what this device serves to ticket holders (the files the
-  open library uses that it has), `AppStore` puts downloads in the app's
-  folders and records them in the device storage (`tape-storage`),
-  `MemberSources` gives the members of the open library and their
-  addresses;
+  open library uses that it has), for as long as the session lives;
+  `AppStore` puts downloads in the app's folders and records them in the
+  device storage (`tape-storage`), for the device; `MemberSources`, given
+  with each request, says which library tickets are asked for and gives
+  the trusted members and their addresses;
+- `AppStore` tells each change of a `downloading` row (`RowChange`:
+  began, finished, abandoned) on one broadcast, `AppNetwork::changes`; the
+  open library's `downloading` table is its session's to keep:
+  `open_downloading` subscribes, then sets the table from the device
+  storage, and `start_marks` applies each change (`mark_downloading`),
+  setting it from the storage again if it missed some;
 - the downloader is the platform's (`tape_downloader::platform`), compiled
   per platform: the app does not choose it.
 
 ## Reporting files
 
-`src/file_reports.rs`, see [ADR 0001](../../docs/decisions/0001-operation-log-and-replication.md),
+`src/files/reports.rs`, see [ADR 0001](../../docs/decisions/0001-operation-log-and-replication.md),
 `AcquiredFile`: the one place that writes the reports of the audio files
 this device has. `report_present` writes those the library uses, the device
 storage has as `present`, and are not reported yet. It is called after an
-import, when a download finishes (`start_file_reports` listens to
-`AppNetwork::finished`), when a download is asked, and by `catch_up` when
+import, when a download finishes (`start_file_reports` listens to the
+`Finished` changes of `AppNetwork::changes`), when a download is asked, and by `catch_up` when
 the library opens.
 
-## Playback interruptions
+## Playback
+
+One `Playback` per open library, for the library's whole life. Command
+handlers only translate and send; they publish nothing. One session task
+watches the state and publishes the player and tracklist views: the tracklist
+only when the version changes, the track's title and cover only when the
+current track changes, so a move of the position costs no database read.
+Another shows playback problems from the events.
+
+The state carries the position: what it was, when, and whether it moves
+(playing and not interrupted). Frontends show it (`Position::now` on
+desktop, the same rule from `positionMs`/`positionAtMs`/`positionMoving`
+on mobile) and repaint on their own timer while it moves. Nothing ticks in
+the app.
 
 `PlaybackState.status` is the user's intent. Temporary system silence is
 reported separately as `interrupted`; it does not turn Playing into Paused.
@@ -206,20 +272,21 @@ If the broadcast reader lags, it ends the old play at the last event's time,
 flushes known heard time, and ignores events until Started. At that Started,
 intent and interruption are recovered from the watch snapshot; elsewhere a
 start does not imply Playing. This prevents a lost start or interruption from
-charging another track's time to the old play.
+charging another track's time to the old play. `Missing`, `Failed` and
+`Error` write nothing; a task of its own subscribes to the events and
+shows them.
 
-Normal library close and app quit flush the play and drain queued writes while
-the catalog is open, before aborting session tasks. The wait is bounded to two
-seconds and logs if the writer is stuck. The desktop quit hook and app-drop
-fallback both use this shutdown path; a process kill still loses unwritten
-time. Tests cover lost starts/interruptions, a blocked writer, graceful drains,
-close while playing, real catalog writes on close/quit, and the timeout.
+Normal library close and app quit close playback, which ends the event stream
+for the reader after a final `Status(Stopped)`, then drain queued writes
+while the catalog is open, before aborting session tasks. Close and drain
+share one three-second deadline; a stuck writer is bounded by it and logged.
+The desktop quit hook and app-drop fallback both use this shutdown path; a
+process kill still loses unwritten time. Tests cover lost
+starts/interruptions, a blocked writer, graceful drains, close while playing,
+real catalog writes on close/quit, the timeout, commands ignored after close,
+and a dead player replaced on the next play.
 
 Shutdown runs once per session. Every concurrent close waits for that same
-drain-then-abort operation. Playback commands hold a shared guard throughout
-execution; shutdown acquires the exclusive guard before marking closing and
-stopping playback. Later commands are rejected before looking up or creating
-a player. Playback is closed permanently, so stale clones and late system
-controls cannot restart it. The two-second writer bound starts after commands
-finish. Cancelled writer completions are logged as failures while healthy
-writers are still drained.
+drain-then-abort operation. Closing is permanent, so stale clones and late
+system controls cannot restart playback. A cancelled writer completion is
+logged as failure.

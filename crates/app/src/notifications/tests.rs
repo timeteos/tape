@@ -55,7 +55,8 @@ async fn track_changes_replace_and_ticks_pause_and_resume_do_not_notify() {
         .unwrap()
         .unwrap();
     for _ in 0..10 {
-        track.position_ms += 500;
+        track.position.ms += 500;
+        track.position.at = Instant::now();
         service.player(Some(&track));
     }
     track.state = PlaybackState::Paused;

@@ -285,7 +285,7 @@ impl Announcer {
         if let Some(secret) = secret {
             match self.announce(secret) {
                 Ok(fullname) => *announced = Some(fullname),
-                Err(error) => eprintln!("[tape-network] {error}"),
+                Err(error) => log::warn!("{error}"),
             }
         }
     }
@@ -420,7 +420,7 @@ impl Shared {
         if addresses.iter().all(|address| known.contains(address)) {
             return;
         }
-        eprintln!("[tape-network] discovery found {peer} at {addresses:?}");
+        log::debug!("discovery found {peer} at {addresses:?}");
         // Remembered in reverse so that the first address ends up first.
         for address in addresses.iter().rev() {
             self.peers.remember_address(&peer, *address);

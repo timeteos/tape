@@ -3,21 +3,18 @@ use std::path::PathBuf;
 
 pub use tape_catalog::{CollectionFiles, CollectionKind, StoredCollection};
 use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackId};
+/// The position in the playing track, so frontends do not depend on
+/// tape-player for it.
+pub use tape_player::Position;
 
 pub type TrackSortSpec = [TrackSortAttribute; 4];
+pub type AlbumSortSpec = [AlbumSortAttribute; 2];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SortOrder {
     Up,
     #[default]
     Down,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CatalogGroupSort {
-    Track(TrackSortSpec),
-    Album([AlbumSortAttribute; 2]),
-    Artist,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,10 +61,15 @@ impl Default for AlbumSortAttribute {
 }
 
 /// Same value as `[AlbumSortAttribute::default(); 2]`.
-pub const DEFAULT_ALBUM_SORT: [AlbumSortAttribute; 2] = [
+pub const DEFAULT_ALBUM_SORT: AlbumSortSpec = [
     AlbumSortAttribute::Title(SortOrder::Down),
     AlbumSortAttribute::Title(SortOrder::Down),
 ];
+
+/// A catalog length in seconds, as view models show it: milliseconds.
+pub(crate) fn duration_ms(duration_seconds: Option<u32>) -> Option<u64> {
+    duration_seconds.map(|seconds| u64::from(seconds) * 1_000)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PlaybackState {
@@ -83,7 +85,8 @@ pub struct PlayerViewModel {
     pub artist: String,
     pub album: Option<String>,
     pub state: PlaybackState,
-    pub position_ms: u64,
+    /// The position in the current track.
+    pub position: Position,
     pub duration_ms: Option<u64>,
     pub artwork_path: Option<PathBuf>,
 }
@@ -153,7 +156,7 @@ pub struct AlbumsViewModel {
     /// this listing leaves out the tracks without an album.
     pub library_is_empty: bool,
     pub totals: ListingTotals,
-    pub sort: [AlbumSortAttribute; 2],
+    pub sort: AlbumSortSpec,
     pub rows: Vec<AlbumRowViewModel>,
     pub visible_range: Range<usize>,
 }
@@ -307,7 +310,7 @@ pub struct StatusViewModel {
     pub notification_preferences: crate::NotificationPreferences,
     pub notification_permission: crate::NotificationPermission,
     pub notification_permission_pending: bool,
-    pub last_error: Option<String>,
+    pub last_error: Option<crate::AppError>,
     /// Whether this device can import (ADR 0006): desktop can, mobile not.
     pub can_import: bool,
     /// The import running, or the last one.
@@ -361,8 +364,6 @@ pub struct LibraryInfoViewModel {
     pub invitation_code: Option<String>,
     /// The latest news about devices ("Phone joined the library").
     pub devices_message: Option<String>,
-    /// Files being downloaded from other devices.
-    pub downloads: DownloadsViewModel,
 }
 
 /// The device's downloads, for the top bar and its overview: files (audio

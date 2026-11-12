@@ -1,11 +1,9 @@
-use std::collections::HashSet;
 use std::future::Future;
 use std::sync::Mutex;
 
 use tape_app::{
-    AlbumSortAttribute, AppCommand, AppView, CatalogFilter, CatalogGroupSort, CatalogQuery,
-    CatalogViewModel, CollectionKind, CommandView, DEFAULT_TRACK_SORT, DownloadScope, SetupCommand,
-    StateView, TagsViewModel, TapeApp,
+    AppCommand, AppView, CatalogViewModel, CollectionKind, CommandView, DEFAULT_ALBUM_SORT,
+    DEFAULT_TRACK_SORT, DownloadScope, SetupCommand, StateView, TapeApp,
 };
 use tape_core::TagId;
 
@@ -18,7 +16,10 @@ use crate::{MobileBridgeError, MobileBridgeResult};
 pub fn parse_scope(kind: &str, id: String) -> MobileBridgeResult<DownloadScope> {
     Ok(match kind {
         "track" => DownloadScope::Track(id.into()),
-        "file" => DownloadScope::File(tape_core::BlobId(id)),
+        "file" => DownloadScope::File(
+            tape_core::BlobId::parse_text(&id)
+                .map_err(|error| MobileBridgeError::new(error.to_string()))?,
+        ),
         "album" => DownloadScope::Album(id.into()),
         "artist" => DownloadScope::Artist(id.into()),
         "tag" => DownloadScope::Tag(id.into()),
@@ -91,29 +92,31 @@ impl MobileBridge {
         AppStateDto::try_from(self.shell.view_state())
     }
 
+    /// Show a listing of the library, in the order it has (the default if
+    /// another is shown). Closes any page.
     pub fn set_library_group_by(&self, group_by: MobileLibraryGroupBy) -> MobileBridgeResult<()> {
         let app = self.app_command_view()?;
-        let filter = tag_filter(&app.views.tags.view);
-        let group_and_sort_by = match group_by {
-            MobileLibraryGroupBy::Track => CatalogGroupSort::Track(current_track_sort(&app.views)),
-            MobileLibraryGroupBy::Album => CatalogGroupSort::Album(current_album_sort(&app.views)),
-            MobileLibraryGroupBy::Artist => CatalogGroupSort::Artist,
-        };
-
-        self.dispatch_app(AppCommand::SetCatalogQuery(CatalogQuery {
-            group_and_sort_by,
-            filter,
-            requested_range: 0..200,
-        }))
+        let shown = &app.views.catalog.view;
+        self.dispatch_app(match group_by {
+            MobileLibraryGroupBy::Track => AppCommand::ShowTracks {
+                sort: match shown {
+                    CatalogViewModel::Tracks(view) => view.sort,
+                    _ => DEFAULT_TRACK_SORT,
+                },
+                range: 0..200,
+            },
+            MobileLibraryGroupBy::Album => AppCommand::ShowAlbums {
+                sort: match shown {
+                    CatalogViewModel::Albums(view) => view.sort,
+                    _ => DEFAULT_ALBUM_SORT,
+                },
+            },
+            MobileLibraryGroupBy::Artist => AppCommand::ShowArtists,
+        })
     }
 
     pub fn set_library_track_visible_range(&self, start: u32, end: u32) -> MobileBridgeResult<()> {
-        let app = self.app_command_view()?;
-        self.dispatch_app(AppCommand::SetCatalogQuery(CatalogQuery {
-            group_and_sort_by: catalog_group(&app.views),
-            filter: tag_filter(&app.views.tags.view),
-            requested_range: start as usize..end as usize,
-        }))
+        self.dispatch_app(AppCommand::SetTrackRange(start as usize..end as usize))
     }
 
     pub fn set_selected_tags(&self, tag_ids: Option<Vec<String>>) -> MobileBridgeResult<()> {
@@ -130,23 +133,12 @@ impl MobileBridge {
     /// Show an album's page in the catalog, as the desktop does from search.
     /// The tag selection is kept for when the library listing comes back.
     pub fn show_album(&self, album_id: impl Into<String>) -> MobileBridgeResult<()> {
-        let app = self.app_command_view()?;
-        self.dispatch_app(AppCommand::SetCatalogQuery(CatalogQuery {
-            group_and_sort_by: catalog_group(&app.views),
-            filter: CatalogFilter::Album(album_id.into().into()),
-            // Detail pages render the complete collection, rather than a listing window.
-            requested_range: 0..usize::MAX,
-        }))
+        self.dispatch_app(AppCommand::OpenAlbum(album_id.into().into()))
     }
 
     /// Show an artist's page in the catalog, as the desktop does from search.
     pub fn show_artist(&self, artist_id: impl Into<String>) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::SetCatalogQuery(CatalogQuery {
-            group_and_sort_by: CatalogGroupSort::Artist,
-            filter: CatalogFilter::Artist(artist_id.into().into()),
-            // Detail pages render the complete collection, rather than a listing window.
-            requested_range: 0..usize::MAX,
-        }))
+        self.dispatch_app(AppCommand::OpenArtist(artist_id.into().into()))
     }
 
     /// Setup: create a new library on this device.
@@ -283,41 +275,6 @@ impl MobileBridge {
             )),
         }
     }
-}
-
-fn catalog_group(app: &AppView) -> CatalogGroupSort {
-    match &app.catalog.view {
-        CatalogViewModel::Tracks(view) => CatalogGroupSort::Track(view.sort),
-        CatalogViewModel::Albums(view) => CatalogGroupSort::Album(view.sort),
-        CatalogViewModel::Album(_) => CatalogGroupSort::Album(default_album_sort()),
-        CatalogViewModel::Artists(_) | CatalogViewModel::Artist(_) => CatalogGroupSort::Artist,
-    }
-}
-
-fn current_track_sort(app: &AppView) -> tape_app::TrackSortSpec {
-    match &app.catalog.view {
-        CatalogViewModel::Tracks(view) => view.sort,
-        _ => DEFAULT_TRACK_SORT,
-    }
-}
-
-fn current_album_sort(app: &AppView) -> [AlbumSortAttribute; 2] {
-    match &app.catalog.view {
-        CatalogViewModel::Albums(view) => view.sort,
-        _ => default_album_sort(),
-    }
-}
-
-fn default_album_sort() -> [AlbumSortAttribute; 2] {
-    [Default::default(), Default::default()]
-}
-
-fn tag_filter(tags: &TagsViewModel) -> CatalogFilter {
-    CatalogFilter::Tags(
-        tags.selected_tags
-            .as_ref()
-            .map(|tags| tags.iter().cloned().collect::<HashSet<_>>()),
-    )
 }
 
 #[cfg(test)]

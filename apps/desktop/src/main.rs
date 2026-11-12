@@ -2,12 +2,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
-use tape_app::{AppError, PlayerFactory, TapeApp, TapeAppConfig, TapeAppServices};
-use tape_player::{DesktopPlayer, Player, PlayerEvent};
+use tape_app::{PlayerFactory, TapeApp, TapeAppConfig, TapeAppServices};
+use tape_player::{DesktopPlayer, NewPlayer};
 use tokio::sync::mpsc;
 
 mod importer;
 mod library_storage;
+mod logging;
 
 #[derive(Debug, Parser)]
 #[command(author, version, about = "Tape desktop app")]
@@ -33,8 +34,9 @@ struct Args {
 }
 
 fn main() {
+    logging::init();
     if let Err(error) = run() {
-        eprintln!("tape: {error}");
+        log::error!("{error}");
         std::process::exit(1);
     }
 }
@@ -46,7 +48,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let db_path = args.db.unwrap_or_else(default_device_db_path);
-    eprintln!("[tape] using device database {}", db_path.display());
+    log::info!("using device database {}", db_path.display());
     let mut config = TapeAppConfig::new(args.machine_id.unwrap_or_else(machine_id), db_path);
     config.network_port = (!args.offline).then_some(args.port);
     config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());
@@ -74,7 +76,7 @@ fn machine_id() -> String {
     os_machine_id()
         .filter(|id| !id.is_empty())
         .or_else(|| {
-            eprintln!("[tape] no machine id found; falling back to the host name");
+            log::warn!("no machine id found; falling back to the host name");
             std::env::var("HOSTNAME")
                 .or_else(|_| std::env::var("COMPUTERNAME"))
                 .ok()
@@ -125,10 +127,10 @@ fn os_machine_id() -> Option<String> {
 struct DesktopPlayerFactory;
 
 impl PlayerFactory for DesktopPlayerFactory {
-    fn create(&self) -> Result<(Box<dyn Player>, mpsc::UnboundedReceiver<PlayerEvent>), AppError> {
+    fn create(&self) -> Result<NewPlayer, String> {
         let (events, receiver) = mpsc::unbounded_channel();
-        let player = DesktopPlayer::new(events)
-            .map_err(|error| AppError::new(format!("audio output error: {error}")))?;
+        let player =
+            DesktopPlayer::new(events).map_err(|error| format!("audio output error: {error}"))?;
         Ok((Box::new(player), receiver))
     }
 }

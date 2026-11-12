@@ -35,6 +35,23 @@ pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
     })
 }
 
+/// Only the ids of the tracks a query matches, in its order.
+pub fn track_ids_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
+    let mut builder = SqlBuilder::new();
+    let where_sql = builder.track_filter(&query.filter, "tracks")?;
+    let mut sql = String::from("SELECT tracks.id FROM tracks");
+    if let Some(where_sql) = where_sql {
+        sql.push_str(" WHERE ");
+        sql.push_str(&where_sql);
+    }
+    sql.push_str(&track_order_by(&query.sort));
+    append_pagination(&mut sql, &mut builder.params, query.limit, query.offset);
+    Ok(SqlQuery {
+        sql,
+        params: builder.params,
+    })
+}
+
 /// The tracks as a list shows them. The cover is the track's own; the one of
 /// its album, for a track without, is looked up for the rows returned
 /// (`Catalog::album_covers`).
@@ -241,7 +258,7 @@ impl SqlBuilder {
                 if blobs.is_empty() {
                     return Ok(Some("0 = 1".to_owned()));
                 }
-                let placeholders = self.push_texts(blobs.iter().map(|blob| blob.0.clone()));
+                let placeholders = self.push_texts(blobs.iter().map(|blob| blob.to_text()));
                 Ok(Some(format!("{track_alias}.blob_id IN ({placeholders})")))
             }
             TrackFilter::HasTag(tag_id) => {

@@ -101,7 +101,7 @@ impl TryFrom<AppView> for AppDto {
             tracklist: value.tracklist.view.try_into()?,
             search: value.search_palette.view.into(),
             tags: value.tags.view.into(),
-            downloads: value.library_info.view.downloads.clone().into(),
+            downloads: value.downloads.view.clone().into(),
             library_info: value.library_info.view.try_into()?,
             status: value.status.view.into(),
         })

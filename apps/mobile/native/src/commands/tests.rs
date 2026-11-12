@@ -233,10 +233,12 @@ fn scopes_and_storage_kinds_come_from_the_ui_by_name() {
         parse_scope("album", "a".into()).unwrap(),
         DownloadScope::Album("a".into())
     );
+    let file = tape_core::BlobId([7; 32]);
     assert_eq!(
-        parse_scope("file", "b".into()).unwrap(),
-        DownloadScope::File(tape_core::BlobId("b".into()))
+        parse_scope("file", file.to_text()).unwrap(),
+        DownloadScope::File(file)
     );
+    assert!(parse_scope("file", "b".into()).is_err());
     assert_eq!(
         parse_scope("library", String::new()).unwrap(),
         DownloadScope::Library

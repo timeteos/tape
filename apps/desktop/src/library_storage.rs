@@ -1,9 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use tape_app::{
-    AppError, AppResult, ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageFuture,
-    LibraryStorageService,
-};
+use tape_app::{ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageService};
 use tape_core::BlobId;
 
 const THUMBNAILS: &[ArtworkThumbnailSpec] = &[
@@ -46,21 +43,6 @@ impl DesktopLibraryStorageService {
 }
 
 impl LibraryStorageService for DesktopLibraryStorageService {
-    fn ensure_roots<'a>(&'a self) -> LibraryStorageFuture<'a, AppResult<()>> {
-        Box::pin(async move {
-            tokio::fs::create_dir_all(self.audio_root())
-                .await
-                .map_err(storage_error)?;
-            tokio::fs::create_dir_all(self.artwork_original_root())
-                .await
-                .map_err(storage_error)?;
-            tokio::fs::create_dir_all(self.artwork_thumbnail_root())
-                .await
-                .map_err(storage_error)?;
-            Ok(())
-        })
-    }
-
     fn artwork_thumbnail_specs(&self) -> Vec<ArtworkThumbnailSpec> {
         THUMBNAILS.to_vec()
     }
@@ -93,21 +75,7 @@ fn blob_path(root: &Path, blob_id: &BlobId, file_extension: Option<&str>) -> Pat
 }
 
 fn blob_stem(blob_id: &BlobId) -> String {
-    let stem = blob_id
-        .0
-        .strip_prefix("blake3:")
-        .unwrap_or(blob_id.0.as_str())
-        .chars()
-        .filter(|character| {
-            character.is_ascii_alphanumeric() || *character == '-' || *character == '_'
-        })
-        .collect::<String>();
-
-    if stem.is_empty() {
-        "blob".to_owned()
-    } else {
-        stem
-    }
+    blob_id.to_string()
 }
 
 fn prefix_dir(stem: &str) -> String {
@@ -127,8 +95,4 @@ fn clean_extension(extension: Option<&str>) -> Option<String> {
             .collect(),
     )
     .filter(|extension: &String| !extension.is_empty())
-}
-
-fn storage_error(error: std::io::Error) -> AppError {
-    AppError::new(format!("failed to prepare library storage: {error}"))
 }

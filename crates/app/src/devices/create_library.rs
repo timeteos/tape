@@ -1,0 +1,52 @@
+use crate::state::setup::SetupState;
+use crate::{AppError, CreateLibraryInput, Library, StatusViewModel, TapeApp};
+
+pub(crate) async fn handle(
+    app: &TapeApp,
+    state: &SetupState,
+    name: String,
+) -> Result<(), AppError> {
+    let name = name.trim().to_owned();
+    if name.is_empty() {
+        return Err(AppError::Invalid("library name cannot be empty".to_owned()));
+    }
+    state.publish_status(StatusViewModel::default());
+
+    log::debug!("setup create library requested name={name}");
+    let library_id = uuid::Uuid::new_v4().to_string();
+    let device = crate::devices::sync::new_device_id();
+    let info = app
+        .inner
+        .config_store
+        .create(CreateLibraryInput {
+            name,
+            db_path: app
+                .inner
+                .config_store
+                .library_db_path(&library_id, device)?,
+            library_id,
+        })
+        .await?;
+    let identity = &app.inner.network.identity;
+    let device_name = app.inner.network.device_name.current();
+    // The creator is the library's first member (its catalog starts with
+    // its `AddDevice`, ADR 0001), and draws the secret members
+    // find each other with.
+    let library = Library::create(
+        info,
+        device,
+        identity.key(),
+        device_name,
+        app.inner.services.library_storage.clone(),
+        app.inner.config_store.files.clone(),
+    )
+    .await?;
+    library
+        .catalog
+        .set_discovery_secret(crate::devices::sync::new_discovery_secret())
+        .await?;
+    if let Err(error) = app.enter_app_async(library).await {
+        app.show_error(error.to_string());
+    }
+    Ok(())
+}

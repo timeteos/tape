@@ -432,7 +432,7 @@ impl TapeRoot {
                 &self.tags_view.library_files,
                 cx,
             ))
-            .children(self.library_info_view.downloads.message.clone().map(muted))
+            .children(self.downloads_view.message.clone().map(muted))
             .into_any_element()
     }
 

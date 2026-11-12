@@ -15,7 +15,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use tape_core::ops::TrackId;
 
-use crate::{Command, Item, Player, PlayerEvent, PlayerEvents, PlayerState, Window};
+use crate::{
+    Command, Item, NewPlayer, Player, PlayerEvent, PlayerEvents, PlayerFactory, PlayerState, Window,
+};
 
 const DEFAULT_DURATION_MS: u64 = 1000;
 
@@ -221,6 +223,18 @@ pub struct SimPlayer {
 #[derive(Clone)]
 pub struct SimHandle {
     state: Arc<Mutex<State>>,
+}
+
+/// Makes [`SimPlayer`]s: nothing is heard. The default of the app's
+/// services, and what its tests play with when they need no handle.
+pub struct SimPlayerFactory;
+
+impl PlayerFactory for SimPlayerFactory {
+    fn create(&self) -> Result<NewPlayer, String> {
+        let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let (player, _handle) = SimPlayer::new(events);
+        Ok((Box::new(player), receiver))
+    }
 }
 
 impl SimPlayer {
