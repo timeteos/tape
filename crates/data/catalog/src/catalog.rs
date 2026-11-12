@@ -1044,11 +1044,33 @@ impl Catalog {
     }
 
     pub async fn albums(&self, query: AlbumQuery) -> Result<Vec<Album>, CatalogError> {
-        let mut sql = String::from(
-            "SELECT id, title, artist_id, year FROM albums ORDER BY title COLLATE NOCASE ASC, id ASC",
-        );
+        self.albums_where(None, query.limit, query.offset).await
+    }
+
+    /// The album with `id`, as [`Self::albums`] reads it; `None` when the
+    /// id is unknown.
+    pub async fn album(&self, id: &AlbumId) -> Result<Option<Album>, CatalogError> {
+        Ok(self
+            .albums_where(Some(id), None, None)
+            .await?
+            .into_iter()
+            .next())
+    }
+
+    async fn albums_where(
+        &self,
+        id: Option<&AlbumId>,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> Result<Vec<Album>, CatalogError> {
+        let mut sql = String::from("SELECT id, title, artist_id, year FROM albums");
         let mut values = Vec::new();
-        append_limit_offset(&mut sql, &mut values, query.limit, query.offset);
+        if let Some(id) = id {
+            sql.push_str(" WHERE id = ?");
+            values.push(turso::Value::Text(id.0.clone()));
+        }
+        sql.push_str(" ORDER BY title COLLATE NOCASE ASC, id ASC");
+        append_limit_offset(&mut sql, &mut values, limit, offset);
         let mut rows = self
             .inner
             .readers
@@ -1121,14 +1143,45 @@ impl Catalog {
     }
 
     pub async fn artists(&self, query: ArtistQuery) -> Result<Vec<Artist>, CatalogError> {
+        self.artists_where(None, query.local_only, query.limit, query.offset)
+            .await
+    }
+
+    /// The artist with `id`, as [`Self::artists`] reads it; `None` when the
+    /// id is unknown.
+    pub async fn artist(&self, id: &ArtistId) -> Result<Option<Artist>, CatalogError> {
+        Ok(self
+            .artists_where(Some(id), false, None, None)
+            .await?
+            .into_iter()
+            .next())
+    }
+
+    async fn artists_where(
+        &self,
+        id: Option<&ArtistId>,
+        local_only: bool,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> Result<Vec<Artist>, CatalogError> {
         let mut sql = String::from("SELECT id, name, sort_name FROM artists");
-        if query.local_only {
+        let mut values = Vec::new();
+        let mut conditions = Vec::new();
+        if local_only {
+            conditions.push(query_sql::local_artists_condition());
+        }
+        if id.is_some() {
+            conditions.push("id = ?");
+        }
+        if !conditions.is_empty() {
             sql.push_str(" WHERE ");
-            sql.push_str(query_sql::local_artists_condition());
+            sql.push_str(&conditions.join(" AND "));
+        }
+        if let Some(id) = id {
+            values.push(turso::Value::Text(id.0.clone()));
         }
         sql.push_str(" ORDER BY sort_name ASC, id ASC");
-        let mut values = Vec::new();
-        append_limit_offset(&mut sql, &mut values, query.limit, query.offset);
+        append_limit_offset(&mut sql, &mut values, limit, offset);
         let mut rows = self
             .inner
             .readers

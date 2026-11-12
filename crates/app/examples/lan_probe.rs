@@ -46,9 +46,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tape_app::{
-    AppCommand, AppResult, ArtworkThumbnailSpec, CatalogViewModel, DownloadScope, FileStatus,
-    LibraryStorageFuture, LibraryStorageService, SetupCommand, StateView, TapeApp, TapeAppConfig,
-    TapeAppServices, TapeMode,
+    AppCommand, ArtworkThumbnailSpec, CatalogViewModel, DownloadScope, FileStatus,
+    LibraryStorageService, SetupCommand, StateView, TapeApp, TapeAppConfig, TapeAppServices,
+    TapeMode,
 };
 use tape_core::BlobId;
 use tokio::sync::watch;
@@ -159,16 +159,12 @@ fn join(dir: &Path, code: &str) -> Result<(), String> {
     view.commands
         .dispatch(AppCommand::Download(DownloadScope::Library))
         .map_err(|error| error.to_string())?;
-    let info = wait(
-        view.views.library_info.updates.clone(),
+    let downloads = wait(
+        view.views.downloads.updates.clone(),
         Duration::from_secs(600),
         "the downloads",
-        |info| {
-            let downloads = &info.downloads;
-            downloads.done + downloads.failures.len() > 0 && downloads.remaining == 0
-        },
+        |downloads| downloads.done + downloads.failures.len() > 0 && downloads.remaining == 0,
     )?;
-    let downloads = info.downloads;
     let seconds = started.elapsed().as_secs_f64();
     println!(
         "[probe] downloaded {} files, {} failed, {:.1} MB in {seconds:.1}s ({:.1} MB/s)",
@@ -407,16 +403,6 @@ impl FolderStorage {
 }
 
 impl LibraryStorageService for FolderStorage {
-    fn ensure_roots<'a>(&'a self) -> LibraryStorageFuture<'a, AppResult<()>> {
-        Box::pin(async move {
-            for kind in ["audio", "artwork"] {
-                std::fs::create_dir_all(self.root.join(kind))
-                    .map_err(|error| tape_app::AppError::Failed(error.to_string()))?;
-            }
-            Ok(())
-        })
-    }
-
     fn artwork_thumbnail_specs(&self) -> Vec<ArtworkThumbnailSpec> {
         Vec::new()
     }

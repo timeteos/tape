@@ -26,9 +26,7 @@ mod view_models;
 pub use commands::{AppCommand, CatalogFilter, CatalogQuery, DownloadScope, SetupCommand};
 pub use error::{AppError, AppResult};
 pub use importer::{ImportError, Importer, Prepared, PreparedFile, Source};
-pub use library_storage::{
-    ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageFuture, LibraryStorageService,
-};
+pub use library_storage::{ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageService};
 pub use managers::{CreateLibraryInput, Library, LibraryInfo};
 pub use modes::app::AppView;
 pub use modes::setup::SetupView;

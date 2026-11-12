@@ -184,7 +184,7 @@ impl TapeRoot {
     /// the session's progress, and a dot when some failed.
     pub(crate) fn render_downloads_button(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
-        let downloads = &self.library_info_view.downloads;
+        let downloads = &self.downloads_view;
         let done = fraction(
             downloads.done_bytes,
             downloads.done_bytes + downloads.remaining_bytes,
@@ -256,7 +256,7 @@ impl TapeRoot {
             return div().into_any_element();
         }
         let t = theme();
-        let downloads = &self.library_info_view.downloads;
+        let downloads = &self.downloads_view;
         let summary = if downloads.remaining == 0 {
             "Nothing left to download".to_owned()
         } else {

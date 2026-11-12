@@ -142,7 +142,7 @@ impl TapeRoot {
         // Only a device with an importer can import, into an open library
         // (ADR 0006).
         let can_import = self.app_mode == TapeMode::App && self.status_view.can_import;
-        let downloads = self.library_info_view.downloads.active;
+        let downloads = self.downloads_view.active;
         let macos = cfg!(target_os = "macos");
 
         div()

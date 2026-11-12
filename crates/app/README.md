@@ -167,7 +167,7 @@ The current public surface centers on:
   (`src/file_cleanup.rs`) deletes the scope's audio files;
   `TapeApp::plan_download` / `plan_removal` give the numbers to confirm
   first;
-- the downloads are in `LibraryInfoViewModel::downloads`
+- the downloads are in `AppView::downloads`
   (`DownloadsViewModel`, published 4 times a second at most), each track
   row's file in `TrackRowViewModel::file` (`FileStatus`), and each album's,
   artist's, tag's and the library's in `CollectionFiles`; when a file's row

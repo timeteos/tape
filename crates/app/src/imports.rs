@@ -124,13 +124,12 @@ pub(crate) fn import(state: &AppState, root: PathBuf) -> AppResult<()> {
 
 /// The `CancelImports` command: stop the import running and drop those
 /// waiting. The files already imported stay.
-pub(crate) fn cancel(state: &AppState) -> AppResult<()> {
+pub(crate) fn cancel(state: &AppState) {
     let mut waiting = state.imports.lock();
     waiting.paths.clear();
     if let Some(running) = &waiting.running {
         running.store(true, Ordering::Release);
     }
-    Ok(())
 }
 
 /// One import, to its end. Its outcome is in the status view.

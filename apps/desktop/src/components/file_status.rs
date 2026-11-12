@@ -140,7 +140,7 @@ impl TapeRoot {
         let status = file_status(
             track,
             &self.library_info_view.devices,
-            &self.library_info_view.downloads.running,
+            &self.downloads_view.running,
         );
         let id = id.into();
         let (title, lines) = tooltip_text(&status);

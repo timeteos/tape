@@ -11,8 +11,8 @@ use tape_network::PeerId;
 use tape_network::identity::Identity;
 use turso::{IntoParams, params};
 
-use super::{Library, LibraryInfo};
-use crate::{AppError, AppResult, LibraryStorageService};
+use super::LibraryInfo;
+use crate::{AppError, AppResult};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateLibraryInput {
@@ -189,14 +189,6 @@ impl ConfigStore {
         }
 
         Ok(None)
-    }
-
-    pub async fn load_db(
-        &self,
-        input: LibraryInfo,
-        storage: Arc<dyn LibraryStorageService>,
-    ) -> AppResult<Library> {
-        Library::open(input, storage, self.files.clone()).await
     }
 
     /// Where a library's database lives: one folder per membership,

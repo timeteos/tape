@@ -9,8 +9,8 @@ use std::sync::Arc;
 use tape_core::BlobId;
 
 use crate::{
-    AppResult, ArtworkThumbnailSpec, LibraryStorageFuture, LibraryStorageService, SetupCommand,
-    StateView, StatusViewModel, TapeApp, TapeAppConfig, TapeAppServices, TapeMode,
+    ArtworkThumbnailSpec, LibraryStorageService, SetupCommand, StateView, StatusViewModel, TapeApp,
+    TapeAppConfig, TapeAppServices, TapeMode,
 };
 
 #[test]
@@ -167,8 +167,8 @@ fn a_peer_gone_after_the_click_notifies_by_its_name() {
     assert!(notice.body.contains("Laptop"), "{}", notice.body);
     assert!(!notice.body.contains(&laptop_peer.0), "{}", notice.body);
     // The library modal says the same.
-    wait_for(phone_view.views.library_info.updates.clone(), |info| {
-        info.downloads.failures.last().is_some_and(|failure| {
+    wait_for(phone_view.views.downloads.updates.clone(), |downloads| {
+        downloads.failures.last().is_some_and(|failure| {
             failure.reason.contains("Laptop") && !failure.reason.contains(&laptop_peer.0)
         })
     });
@@ -426,13 +426,6 @@ impl TempLibraryStorage {
 }
 
 impl LibraryStorageService for TempLibraryStorage {
-    fn ensure_roots<'a>(&'a self) -> LibraryStorageFuture<'a, AppResult<()>> {
-        Box::pin(async move {
-            std::fs::create_dir_all(&self.root)
-                .map_err(|error| crate::AppError::Failed(error.to_string()))
-        })
-    }
-
     fn artwork_thumbnail_specs(&self) -> Vec<ArtworkThumbnailSpec> {
         Vec::new()
     }
@@ -1199,10 +1192,9 @@ fn a_joined_device_downloads_the_library_on_demand() {
         .commands
         .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
         .unwrap();
-    let downloads = wait_for(phone_view.views.library_info.updates.clone(), |info| {
-        info.downloads.done > 0 && info.downloads.remaining == 0
-    })
-    .downloads;
+    let downloads = wait_for(phone_view.views.downloads.updates.clone(), |downloads| {
+        downloads.done > 0 && downloads.remaining == 0
+    });
     assert!(downloads.failures.is_empty(), "{:?}", downloads.failures);
 
     // Every track plays from a file identical to the laptop's.
@@ -1222,8 +1214,8 @@ fn a_joined_device_downloads_the_library_on_demand() {
         .commands
         .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
         .unwrap();
-    wait_for(phone_view.views.library_info.updates.clone(), |info| {
-        info.downloads.message.as_deref() == Some("Nothing to download")
+    wait_for(phone_view.views.downloads.updates.clone(), |downloads| {
+        downloads.message.as_deref() == Some("Nothing to download")
     });
 
     // A downloaded file deleted behind the app's back is shown missing,
@@ -1245,10 +1237,9 @@ fn a_joined_device_downloads_the_library_on_demand() {
     assert_eq!(
         phone_view
             .views
-            .library_info
+            .downloads
             .updates
             .borrow()
-            .downloads
             .message
             .as_deref(),
         Some("Nothing to download")
@@ -3152,10 +3143,6 @@ fn the_imported_sources_stay_and_importing_again_brings_the_files_back() {
 struct ThumbnailedStorage(TempLibraryStorage);
 
 impl LibraryStorageService for ThumbnailedStorage {
-    fn ensure_roots<'a>(&'a self) -> LibraryStorageFuture<'a, AppResult<()>> {
-        self.0.ensure_roots()
-    }
-
     fn artwork_thumbnail_specs(&self) -> Vec<ArtworkThumbnailSpec> {
         vec![ArtworkThumbnailSpec {
             edge_px: 64,
@@ -3549,13 +3536,12 @@ fn delete_all_files(view: &AppCommandView) {
 /// Waits for the outcome of `DeleteFiles` of more than a track, and
 /// returns it.
 fn deletion_message(view: &AppCommandView) -> String {
-    wait_for(view.views.library_info.updates.clone(), |info| {
-        info.downloads
+    wait_for(view.views.downloads.updates.clone(), |downloads| {
+        downloads
             .message
             .as_ref()
             .is_some_and(|message| !message.starts_with("Deleting"))
     })
-    .downloads
     .message
     .unwrap()
 }
@@ -3717,10 +3703,7 @@ fn deleting_every_file_refuses_when_a_recorded_library_cannot_be_read() {
         last_error(&view).is_some_and(|error| error.contains("Cannot check"))
     });
     assert_untouched(&app, &view, &file);
-    assert_eq!(
-        view.views.library_info.updates.borrow().downloads.message,
-        None
-    );
+    assert_eq!(view.views.downloads.updates.borrow().message, None);
 }
 
 /// Tracks 1 and 2 in the album "A", 3 in "B", their files here and

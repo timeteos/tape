@@ -18,8 +18,8 @@ use std::sync::Arc;
 pub use commands::MobileBridge;
 pub use dto::{AppDto, AppStateDto};
 use tape_app::{
-    AppError, AppResult, ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageFuture,
-    LibraryStorageService, PlayerFactory, TapeApp, TapeAppConfig, TapeAppServices,
+    AppError, ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageService, PlayerFactory,
+    TapeApp, TapeAppConfig, TapeAppServices,
 };
 use tape_core::BlobId;
 use tape_player::{Player, PlayerEvent};
@@ -148,15 +148,6 @@ impl MobileLibraryStorageService {
 }
 
 impl LibraryStorageService for MobileLibraryStorageService {
-    fn ensure_roots<'a>(&'a self) -> LibraryStorageFuture<'a, AppResult<()>> {
-        Box::pin(async move {
-            std::fs::create_dir_all(self.audio_root()).map_err(storage_error)?;
-            std::fs::create_dir_all(self.artwork_original_root()).map_err(storage_error)?;
-            std::fs::create_dir_all(self.artwork_thumbnail_root()).map_err(storage_error)?;
-            Ok(())
-        })
-    }
-
     fn artwork_thumbnail_specs(&self) -> Vec<ArtworkThumbnailSpec> {
         THUMBNAILS.to_vec()
     }
@@ -223,10 +214,6 @@ fn clean_extension(extension: Option<&str>) -> Option<String> {
             .collect(),
     )
     .filter(|extension: &String| !extension.is_empty())
-}
-
-fn storage_error(error: std::io::Error) -> AppError {
-    AppError::Failed(format!("failed to prepare mobile library storage: {error}"))
 }
 
 #[cfg(feature = "uniffi")]

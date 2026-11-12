@@ -669,18 +669,16 @@ pub(crate) async fn cancel(state: &AppState, scope: &DownloadScope) -> AppResult
     Ok(())
 }
 
-pub(crate) async fn cancel_all(state: &AppState) -> AppResult<()> {
+pub(crate) async fn cancel_all(state: &AppState) {
     if let Some(downloads) = &state.network.downloads {
         downloads.cancel_all().await;
     }
-    Ok(())
 }
 
-pub(crate) fn clear_failures(state: &AppState) -> AppResult<()> {
+pub(crate) fn clear_failures(state: &AppState) {
     if let Some(downloads) = &state.network.downloads {
         downloads.clear_failures();
     }
-    Ok(())
 }
 
 /// What downloading `scope` would fetch: the tracks whose file is neither

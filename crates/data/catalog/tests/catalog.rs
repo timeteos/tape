@@ -1316,6 +1316,72 @@ async fn local_only_artists_are_those_named_on_a_local_track() {
     assert_eq!(names(catalog.artists(page).await.unwrap()), ["Various"]);
 }
 
+/// A library with three albums and three artists; Discovery has a cover.
+async fn catalog_with_albums_and_artists() -> Catalog {
+    let catalog = memory_catalog(LAPTOP).await;
+    let mut gamma = new_track("Gamma", "Compilation", 3);
+    gamma.artist = "Guest".into();
+    let mut delta = new_track("Delta", "Far", 4);
+    delta.artist = "Remote Only".into();
+    let tracks = catalog
+        .register_tracks(vec![
+            new_track("Alpha", "Discovery", 1),
+            new_track("Beta", "Discovery", 2),
+            gamma,
+            delta,
+        ])
+        .await
+        .unwrap();
+    catalog
+        .set_cover_arts(vec![(tracks[0].clone(), ops::BlobId([9; 32]).into(), 700)])
+        .await
+        .unwrap();
+    catalog
+}
+
+#[tokio::test]
+async fn album_by_id_matches_the_full_read() {
+    let catalog = catalog_with_albums_and_artists().await;
+    let albums = catalog.albums(tape_core::AlbumQuery::new()).await.unwrap();
+    assert_eq!(albums.len(), 3);
+    for expected in &albums {
+        assert_eq!(
+            catalog.album(&expected.id).await.unwrap(),
+            Some(expected.clone())
+        );
+    }
+    assert_eq!(
+        catalog
+            .album(&tape_core::AlbumId("album:unknown".into()))
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn artist_by_id_matches_the_full_read() {
+    let catalog = catalog_with_albums_and_artists().await;
+    let artists = catalog
+        .artists(tape_core::ArtistQuery::new())
+        .await
+        .unwrap();
+    assert_eq!(artists.len(), 3);
+    for expected in &artists {
+        assert_eq!(
+            catalog.artist(&expected.id).await.unwrap(),
+            Some(expected.clone())
+        );
+    }
+    assert_eq!(
+        catalog
+            .artist(&ArtistId("artist:unknown".into()))
+            .await
+            .unwrap(),
+        None
+    );
+}
+
 // ---- Text search ---------------------------------------------------------
 
 fn named(title: &str, artist: &str, album: &str, number: u8) -> NewTrack {

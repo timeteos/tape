@@ -18,27 +18,40 @@ pub(crate) async fn handle(
 ) -> Result<(), AppError> {
     match command {
         AppCommand::RefreshNotificationPermission => {
-            crate::notifications::refresh_permission(&state)
+            crate::notifications::refresh_permission(&state);
+            Ok(())
         }
         AppCommand::SetNotificationPreferences {
             download_errors,
             now_playing,
         } => crate::notifications::set_preferences(&state, download_errors, now_playing).await,
         AppCommand::RequestNotificationPermission => {
-            crate::notifications::request_permission(&state)
+            crate::notifications::request_permission(&state);
+            Ok(())
         }
         // These four only say what to show: the views follow, computed by
         // the session's projections, and the next command does not wait.
-        AppCommand::SearchPalette(text) => Ok(state.projections().search(text)),
+        AppCommand::SearchPalette(text) => {
+            state.projections().search(text);
+            Ok(())
+        }
         AppCommand::SetLocalOnly(local_only) => {
-            Ok(state.update_catalog_state(|catalog| catalog.set_local_only(local_only)))
+            state.update_catalog_state(|catalog| catalog.set_local_only(local_only));
+            Ok(())
         }
         AppCommand::SetCatalogQuery(query) => {
-            Ok(state.update_catalog_state(|catalog| catalog.apply_query(query)))
+            state.update_catalog_state(|catalog| catalog.apply_query(query));
+            Ok(())
         }
-        AppCommand::RefreshLibrary => Ok(state.data_changed()),
+        AppCommand::RefreshLibrary => {
+            state.data_changed();
+            Ok(())
+        }
         AppCommand::ImportPath(path) => crate::imports::import(&state, path),
-        AppCommand::CancelImports => crate::imports::cancel(&state),
+        AppCommand::CancelImports => {
+            crate::imports::cancel(&state);
+            Ok(())
+        }
 
         AppCommand::PlayTrack(track_id) => playback::play_track(&state, track_id).await,
         AppCommand::PlayTrackShuffled(track_id) => {
@@ -81,18 +94,30 @@ pub(crate) async fn handle(
         AppCommand::AddTracksToTag { tag_id, track_ids } => {
             tags::add_tracks(&state, tag_id, track_ids).await
         }
-        AppCommand::SetTagFilter { tag_ids } => Ok(tags::set_filter(&state, tag_ids)),
+        AppCommand::SetTagFilter { tag_ids } => {
+            tags::set_filter(&state, tag_ids);
+            Ok(())
+        }
 
         AppCommand::RefreshDeviceName => devices::refresh_name(&state).await,
         AppCommand::InviteDevice => devices::invite(&state).await,
-        AppCommand::CancelInvitation => Ok(devices::cancel_invitation(&state)),
+        AppCommand::CancelInvitation => {
+            devices::cancel_invitation(&state);
+            Ok(())
+        }
         AppCommand::RemoveDevice { device_id } => devices::remove(&state, &device_id).await,
         AppCommand::LeaveLibrary => leave::handle(app, &state).await,
 
         AppCommand::Download(scope) => crate::downloads::download(&state, scope).await,
         AppCommand::CancelDownloads(scope) => crate::downloads::cancel(&state, &scope).await,
-        AppCommand::CancelAllDownloads => crate::downloads::cancel_all(&state).await,
-        AppCommand::ClearDownloadFailures => crate::downloads::clear_failures(&state),
+        AppCommand::CancelAllDownloads => {
+            crate::downloads::cancel_all(&state).await;
+            Ok(())
+        }
+        AppCommand::ClearDownloadFailures => {
+            crate::downloads::clear_failures(&state);
+            Ok(())
+        }
         AppCommand::DeleteFiles(scope) => crate::file_cleanup::delete_files(&state, scope).await,
     }
 }

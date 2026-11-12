@@ -8,9 +8,10 @@ use gpui::{
     point, px, relative, transparent_black,
 };
 use tape_app::{
-    AppCommand, AppError, CatalogViewModel, CommandSender, DownloadPlan, LibraryInfoViewModel,
-    PlayerViewModel, RemovalPlan, SearchPaletteViewModel, SetupCommand, StateView, StatusViewModel,
-    TagViewModel, TagsViewModel, TapeApp, TapeMode, TrackTagsViewModel, TracklistViewModel,
+    AppCommand, AppError, CatalogViewModel, CommandSender, DownloadPlan, DownloadsViewModel,
+    LibraryInfoViewModel, PlayerViewModel, RemovalPlan, SearchPaletteViewModel, SetupCommand,
+    StateView, StatusViewModel, TagViewModel, TagsViewModel, TapeApp, TapeMode, TrackTagsViewModel,
+    TracklistViewModel,
 };
 
 pub(crate) use crate::components::removal_modal::RemovalModal;
@@ -87,6 +88,7 @@ pub(crate) struct TapeRoot {
     pub(crate) track_tags: TrackTagsViewModel,
     pub(crate) status_view: StatusViewModel,
     pub(crate) library_info_view: LibraryInfoViewModel,
+    pub(crate) downloads_view: DownloadsViewModel,
     /// What is typed in the search palette.
     pub(crate) search_draft: String,
     pub(crate) is_search_modal_open: bool,
@@ -219,6 +221,7 @@ fn initial_views(
     TagsViewModel,
     StatusViewModel,
     LibraryInfoViewModel,
+    DownloadsViewModel,
 ) {
     match state {
         StateView::Loading(message) => (
@@ -232,6 +235,7 @@ fn initial_views(
                 ..StatusViewModel::default()
             },
             LibraryInfoViewModel::default(),
+            DownloadsViewModel::default(),
         ),
         StateView::Error(error) => (
             TapeMode::Error,
@@ -244,6 +248,7 @@ fn initial_views(
                 ..StatusViewModel::default()
             },
             LibraryInfoViewModel::default(),
+            DownloadsViewModel::default(),
         ),
         StateView::Setup(setup) => (
             TapeMode::Setup,
@@ -253,6 +258,7 @@ fn initial_views(
             TagsViewModel::default(),
             setup.views.status.view.clone(),
             LibraryInfoViewModel::default(),
+            DownloadsViewModel::default(),
         ),
         StateView::App(app) => (
             TapeMode::App,
@@ -262,6 +268,7 @@ fn initial_views(
             app.views.tags.view.clone(),
             app.views.status.view.clone(),
             app.views.library_info.view.clone(),
+            app.views.downloads.view.clone(),
         ),
     }
 }
@@ -293,6 +300,7 @@ impl TapeRoot {
             tags_view,
             status_view,
             library_info_view,
+            downloads_view,
         ) = initial_views(&state);
         let (app_commands, setup_commands) = command_facades(&state);
         let mut this = Self {
@@ -308,6 +316,7 @@ impl TapeRoot {
             track_tags: TrackTagsViewModel::default(),
             status_view,
             library_info_view,
+            downloads_view,
             search_draft: String::new(),
             is_search_modal_open: false,
             search_results: SearchPaletteViewModel::default(),

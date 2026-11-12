@@ -73,6 +73,7 @@ impl TapeRoot {
         let mut track_tags_updates = app.track_tags.updates;
         let mut status_updates = app.status.updates;
         let mut library_info_updates = app.library_info.updates;
+        let mut downloads_updates = app.downloads.updates;
 
         self.session_tasks.push(cx.spawn(async move |this, cx| {
             loop {
@@ -212,6 +213,21 @@ impl TapeRoot {
                 });
             }
         }));
+
+        self.session_tasks.push(cx.spawn(async move |this, cx| {
+            loop {
+                if downloads_updates.changed().await.is_err() {
+                    break;
+                }
+
+                let next_view = downloads_updates.borrow().clone();
+                let _ = this.update(cx, |this, cx| {
+                    this.downloads_view = next_view;
+                    this.local_error = None;
+                    cx.notify();
+                });
+            }
+        }));
     }
 
     fn apply_state_snapshot(&mut self, state: &StateView) {
@@ -223,6 +239,7 @@ impl TapeRoot {
             tags_view,
             status_view,
             library_info_view,
+            downloads_view,
         ) = initial_views(state);
 
         self.app_mode = app_mode;
@@ -242,6 +259,7 @@ impl TapeRoot {
         self.tags_view = tags_view;
         self.status_view = status_view;
         self.library_info_view = library_info_view;
+        self.downloads_view = downloads_view;
         let (app_commands, setup_commands) = command_facades(state);
         self.app_commands = app_commands;
         self.setup_commands = setup_commands;

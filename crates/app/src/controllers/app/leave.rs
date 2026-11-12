@@ -30,8 +30,8 @@ pub(crate) async fn handle(app: &TapeApp, state: &AppState) -> AppResult<()> {
     // Downloads belong to the device and outlive the session: ask them to
     // stop (their files go when each has stopped). Imports die with the
     // session.
-    crate::downloads::cancel_all(state).await?;
-    crate::imports::cancel(state)?;
+    crate::downloads::cancel_all(state).await;
+    crate::imports::cancel(state);
     let info = state.library.info.clone();
     let files = state.library.files.clone();
     let storage = state.library.storage.clone();

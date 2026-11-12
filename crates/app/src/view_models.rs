@@ -366,8 +366,6 @@ pub struct LibraryInfoViewModel {
     pub invitation_code: Option<String>,
     /// The latest news about devices ("Phone joined the library").
     pub devices_message: Option<String>,
-    /// Files being downloaded from other devices.
-    pub downloads: DownloadsViewModel,
 }
 
 /// The device's downloads, for the top bar and its overview: files (audio

@@ -3,8 +3,8 @@ use std::ops::Range;
 
 use tape_catalog::CatalogTrackRow;
 use tape_core::{
-    AlbumGroupQuery, AlbumId, AlbumQuery, AlbumSort, ArtistId, ArtistQuery, ArtistSort, BlobId,
-    TagId, TrackFilter, TrackQuery, TrackSort, TrackSortOrder,
+    AlbumGroupQuery, AlbumId, AlbumSort, ArtistId, ArtistQuery, ArtistSort, BlobId, TagId,
+    TrackFilter, TrackQuery, TrackSort, TrackSortOrder,
 };
 
 use crate::downloads::Failures;
@@ -265,8 +265,7 @@ async fn album_view(
                 .offset(range_offset(&requested_range)),
         )
         .await?;
-    let albums = library.catalog.albums(AlbumQuery::new()).await?;
-    let album = albums.into_iter().find(|album| album.id == album_id);
+    let album = library.catalog.album(&album_id).await?;
     let name = album
         .as_ref()
         .map(|album| album.title.clone())
@@ -314,18 +313,10 @@ async fn artist_view(
     artist_id: ArtistId,
     requested_range: Range<usize>,
 ) -> AppResult<CatalogViewModel> {
-    let artists = library
+    let name = library
         .catalog
-        .artists(ArtistQuery {
-            sort: vec![ArtistSort::Name],
-            local_only: false,
-            limit: None,
-            offset: None,
-        })
-        .await?;
-    let name = artists
-        .into_iter()
-        .find(|artist| artist.id == artist_id)
+        .artist(&artist_id)
+        .await?
         .map(|artist| artist.name)
         .unwrap_or_else(|| "Unknown artist".to_owned());
     let tracks = library

@@ -3,8 +3,8 @@ use crate::runtime::{RuntimeNode, SessionTasks};
 use crate::sync::AppNetwork;
 use crate::{
     AppCommand, CatalogViewModel, CommandSender, CommandView, DeviceSyncViewModel, DeviceViewModel,
-    Library, LibraryInfoViewModel, PlayerViewModel, SearchPaletteViewModel, StatusViewModel,
-    TagsViewModel, TrackTagsViewModel, TracklistViewModel, ViewNode,
+    DownloadsViewModel, Library, LibraryInfoViewModel, PlayerViewModel, SearchPaletteViewModel,
+    StatusViewModel, TagsViewModel, TrackTagsViewModel, TracklistViewModel, ViewNode,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -22,6 +22,7 @@ pub struct AppView {
     pub track_tags: ViewNode<TrackTagsViewModel>,
     pub status: ViewNode<StatusViewModel>,
     pub library_info: ViewNode<LibraryInfoViewModel>,
+    pub downloads: ViewNode<DownloadsViewModel>,
 }
 
 #[derive(Clone)]
@@ -40,6 +41,7 @@ pub(crate) struct AppState {
     pub(crate) track_tags: RuntimeNode<TrackTagsViewModel>,
     status: RuntimeNode<StatusViewModel>,
     library_info: RuntimeNode<LibraryInfoViewModel>,
+    downloads: RuntimeNode<DownloadsViewModel>,
     session_tasks: Arc<SessionTasks>,
     pub(crate) network: Arc<AppNetwork>,
     /// The imports asked for in this session.
@@ -93,6 +95,7 @@ impl AppState {
             ),
             notifications,
             library_info: RuntimeNode::named("app.library_info", library_info),
+            downloads: RuntimeNode::named("app.downloads", DownloadsViewModel::default()),
             session_tasks: Arc::new(SessionTasks::default()),
             network,
             imports: Arc::default(),
@@ -157,6 +160,7 @@ impl AppState {
             track_tags: self.track_tags.view_node(),
             status: self.status.view_node(),
             library_info: self.library_info.view_node(),
+            downloads: self.downloads.view_node(),
         }
     }
 
@@ -236,8 +240,8 @@ impl AppState {
         named
     }
 
-    pub(crate) fn publish_downloads(&self, update: impl FnOnce(&mut crate::DownloadsViewModel)) {
-        self.library_info.update(|info| update(&mut info.downloads));
+    pub(crate) fn publish_downloads(&self, update: impl FnOnce(&mut DownloadsViewModel)) {
+        self.downloads.update(update);
     }
 
     pub(crate) fn publish_invitation(&self, code: Option<String>, message: Option<String>) {

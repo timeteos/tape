@@ -8,7 +8,7 @@ use crate::commands::{RuntimeCommand, SessionCommand};
 use crate::controllers::app::{catalog, tags};
 use crate::controllers::run_controller;
 use crate::importer::Importer;
-use crate::library_storage::{ArtworkThumbnailSpec, LibraryStorageFuture, LibraryStorageService};
+use crate::library_storage::{ArtworkThumbnailSpec, LibraryStorageService};
 use crate::managers::ConfigStore;
 use crate::modes::app::AppState;
 use crate::modes::catalog_state::CatalogState;
@@ -589,13 +589,16 @@ async fn start(
             // A library that cannot be opened (an interrupted pairing, a
             // damaged file) must not keep the app from starting: create or
             // join one again.
-            config_store
-                .load_db(info, services.library_storage.clone())
-                .await
-                .inspect_err(|error| {
-                    log::warn!("cannot open the active library ({error}); entering setup");
-                })
-                .ok()
+            Library::open(
+                info,
+                services.library_storage.clone(),
+                config_store.files.clone(),
+            )
+            .await
+            .inspect_err(|error| {
+                log::warn!("cannot open the active library ({error}); entering setup");
+            })
+            .ok()
         }
     };
     Ok(Started {
@@ -609,14 +612,6 @@ async fn start(
 struct UnavailableLibraryStorageService;
 
 impl LibraryStorageService for UnavailableLibraryStorageService {
-    fn ensure_roots<'a>(&'a self) -> LibraryStorageFuture<'a, Result<(), AppError>> {
-        Box::pin(async move {
-            Err(AppError::Unavailable(
-                "library storage service is not configured for this app",
-            ))
-        })
-    }
-
     fn artwork_thumbnail_specs(&self) -> Vec<ArtworkThumbnailSpec> {
         Vec::new()
     }

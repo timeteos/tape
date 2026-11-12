@@ -227,13 +227,13 @@ impl Drop for PermissionGuard<'_> {
         self.0.store(false, Ordering::Release);
     }
 }
-pub(crate) fn request_permission(state: &crate::modes::app::AppState) -> AppResult<()> {
+pub(crate) fn request_permission(state: &crate::modes::app::AppState) {
     if state
         .notifications
         .requesting_permission
         .swap(true, Ordering::AcqRel)
     {
-        return Ok(());
+        return;
     }
     state
         .notifications
@@ -260,15 +260,14 @@ pub(crate) fn request_permission(state: &crate::modes::app::AppState) -> AppResu
             _ => {}
         }
     });
-    Ok(())
 }
-pub(crate) fn refresh_permission(state: &crate::modes::app::AppState) -> AppResult<()> {
+pub(crate) fn refresh_permission(state: &crate::modes::app::AppState) {
     if state
         .notifications
         .requesting_permission
         .load(Ordering::Acquire)
     {
-        return Ok(());
+        return;
     }
     let generation = state
         .notifications
@@ -279,7 +278,7 @@ pub(crate) fn refresh_permission(state: &crate::modes::app::AppState) -> AppResu
         .refreshing_permission
         .swap(true, Ordering::AcqRel)
     {
-        return Ok(());
+        return;
     }
     let shown = state.clone();
     state.spawn_session_task(&tokio::runtime::Handle::current(), async move {
@@ -306,7 +305,6 @@ pub(crate) fn refresh_permission(state: &crate::modes::app::AppState) -> AppResu
             shown.update_status(|status| status.notification_permission = permission);
         }
     });
-    Ok(())
 }
 
 #[cfg(test)]
