@@ -2,7 +2,7 @@ pub(crate) mod catalog;
 pub(crate) mod devices;
 mod leave;
 pub(crate) mod playback;
-mod search;
+pub(crate) mod search;
 pub(crate) mod tags;
 mod tracklist;
 
@@ -26,10 +26,12 @@ pub(crate) async fn handle(
         AppCommand::RequestNotificationPermission => {
             crate::notifications::request_permission(&state)
         }
-        AppCommand::SearchPalette(text) => search::palette(&state, text).await,
-        AppCommand::SetLocalOnly(local_only) => search::set_local_only(&state, local_only).await,
-        AppCommand::SetCatalogQuery(query) => catalog::set_query(&state, query).await,
-        AppCommand::RefreshLibrary => catalog::refresh(&state).await,
+        // These four only say what to show: the views follow, computed by
+        // the session's projections, and the next command does not wait.
+        AppCommand::SearchPalette(text) => Ok(state.projections().search(text)),
+        AppCommand::SetLocalOnly(local_only) => Ok(search::set_local_only(&state, local_only)),
+        AppCommand::SetCatalogQuery(query) => Ok(catalog::set_query(&state, query)),
+        AppCommand::RefreshLibrary => Ok(state.data_changed()),
         AppCommand::ImportPath(path) => crate::imports::import(&state, path),
         AppCommand::CancelImports => crate::imports::cancel(&state),
 
@@ -64,7 +66,7 @@ pub(crate) async fn handle(
         AppCommand::AddTracksToTag { tag_id, track_ids } => {
             tags::add_tracks(&state, tag_id, track_ids).await
         }
-        AppCommand::SetTagFilter { tag_ids } => tags::set_filter(&state, tag_ids).await,
+        AppCommand::SetTagFilter { tag_ids } => Ok(tags::set_filter(&state, tag_ids)),
 
         AppCommand::RefreshDeviceName => devices::refresh_name(&state).await,
         AppCommand::InviteDevice => devices::invite(&state).await,

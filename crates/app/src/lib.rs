@@ -14,6 +14,7 @@ mod modes;
 mod notifications;
 mod playback_source;
 mod player;
+mod projection;
 mod replication;
 mod runtime;
 mod sync;

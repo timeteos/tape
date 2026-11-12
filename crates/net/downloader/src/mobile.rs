@@ -206,7 +206,7 @@ impl Downloader for NativeDownloader {
             .expect("installed host")
             .cancel(self.token, ids.iter().map(|id| id.to_text()).collect())
         {
-            eprintln!("Mobile downloader cancellation failed: {error}");
+            log::warn!("Mobile downloader cancellation failed: {error}");
             for id in ids {
                 self.failed(*id, Failure::Cancelled);
             }

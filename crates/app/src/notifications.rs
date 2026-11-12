@@ -165,8 +165,8 @@ impl AppNotifications {
                 };
                 match tokio::time::timeout(Duration::from_secs(5), delivery).await {
                     Ok(Ok(())) => {}
-                    Ok(Err(error)) => eprintln!("[tape-app] notification unavailable: {error}"),
-                    Err(_) => eprintln!("[tape-app] notification delivery timed out"),
+                    Ok(Err(error)) => log::warn!("notification unavailable: {error}"),
+                    Err(_) => log::warn!("notification delivery timed out"),
                 }
             }
             if pending.changed().await.is_err() {

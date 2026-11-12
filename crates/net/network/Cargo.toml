@@ -26,6 +26,7 @@ lan = [
 
 [dependencies]
 blake3.workspace = true
+log.workspace = true
 bytes = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }

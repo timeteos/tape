@@ -1,6 +1,8 @@
 //! The mobile app's Rust entry point: platform service assembly, commands and DTOs.
 //! Feature implementations live in their own crates (ADR 0002, rule 9).
 #[cfg(feature = "uniffi")]
+mod logging;
+#[cfg(feature = "uniffi")]
 mod mobile;
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();

@@ -44,10 +44,13 @@ pub(crate) async fn delete_unreferenced(
 ) -> Cleanup {
     let cleanup = sweep(config, files, paths).await;
     match &cleanup.refused {
-        Some(reason) => eprintln!("[tape-app] cleanup: nothing deleted: {reason}"),
-        None => eprintln!(
-            "[tape-app] cleanup: {} files deleted ({} bytes), {} failed, {} outside the app's folders kept",
-            cleanup.deleted, cleanup.bytes, cleanup.failed, cleanup.outside
+        Some(reason) => log::warn!("cleanup: nothing deleted: {reason}"),
+        None => log::info!(
+            "cleanup: {} files deleted ({} bytes), {} failed, {} outside the app's folders kept",
+            cleanup.deleted,
+            cleanup.bytes,
+            cleanup.failed,
+            cleanup.outside
         ),
     }
     cleanup
@@ -325,7 +328,7 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
     }
     drop(guard);
     // The rows, and the counts of the tags and the library.
-    crate::controllers::app::catalog::refresh(state).await?;
+    state.data_changed();
     Ok(removal)
 }
 
@@ -361,8 +364,8 @@ async fn sweep(
             continue;
         }
         if !in_app_folders(&file.path, &blob, paths) {
-            eprintln!(
-                "[tape-app] cleanup: keeping {}: not in the app's folders",
+            log::debug!(
+                "cleanup: keeping {}: not in the app's folders",
                 file.path.display()
             );
             cleanup.outside += 1;
@@ -372,10 +375,7 @@ async fn sweep(
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                eprintln!(
-                    "[tape-app] cleanup: cannot delete {}: {error}",
-                    file.path.display()
-                );
+                log::warn!("cleanup: cannot delete {}: {error}", file.path.display());
                 cleanup.failed += 1;
                 continue;
             }
@@ -385,10 +385,7 @@ async fn sweep(
             if let Err(error) = tokio::fs::remove_file(&thumbnail).await
                 && error.kind() != std::io::ErrorKind::NotFound
             {
-                eprintln!(
-                    "[tape-app] cleanup: cannot delete {}: {error}",
-                    thumbnail.display()
-                );
+                log::warn!("cleanup: cannot delete {}: {error}", thumbnail.display());
             }
         }
         match files.remove(file.blob).await {
@@ -397,7 +394,7 @@ async fn sweep(
                 cleanup.bytes += file.size;
             }
             Err(error) => {
-                eprintln!("[tape-app] cleanup: cannot forget {blob:?}: {error}");
+                log::warn!("cleanup: cannot forget {blob:?}: {error}");
                 cleanup.failed += 1;
             }
         }

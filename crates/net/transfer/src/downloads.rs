@@ -283,7 +283,7 @@ impl<N: Network> Engine<N> {
         // live downloads. The rows stay `downloading` and are settled at
         // the next start, or by the event of each when it arrives.
         let Some(active) = self.downloader.active() else {
-            eprintln!("[tape-transfer] downloader state unknown; not settling downloads");
+            log::warn!("downloader state unknown; not settling downloads");
             return;
         };
         let active: HashSet<BlobId> = active.into_iter().collect();
@@ -780,25 +780,7 @@ async fn changed(progress: &mut Option<watch::Receiver<Progress>>) -> Option<Pro
     }
 }
 
-/// Transfer timings go to logcat on Android; stderr is discarded by app processes.
+/// Transfer timings go through the app's logger (logcat on Android).
 fn perf_log(message: &str) {
-    #[cfg(target_os = "android")]
-    {
-        #[link(name = "log")]
-        unsafe extern "C" {
-            fn __android_log_write(
-                priority: i32,
-                tag: *const std::ffi::c_char,
-                text: *const std::ffi::c_char,
-            ) -> i32;
-        }
-        if let Ok(text) = std::ffi::CString::new(message) {
-            // SAFETY: both pointers are valid NUL-terminated strings for this synchronous call.
-            unsafe {
-                __android_log_write(4, c"TapeTransferPerf".as_ptr(), text.as_ptr());
-            }
-        }
-    }
-    #[cfg(not(target_os = "android"))]
-    eprintln!("[tape-download-perf] {message}");
+    log::debug!("{message}");
 }

@@ -22,6 +22,7 @@ blake3.workspace = true
 clap.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+log.workspace = true
 smallvec = "1"
 tape-app.workspace = true
 tape-notifications = { workspace = true, features = ["native"] }

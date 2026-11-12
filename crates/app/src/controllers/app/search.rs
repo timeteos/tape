@@ -4,7 +4,7 @@ use crate::{
     SearchTrackViewModel,
 };
 
-use super::catalog::{self, TRACK_ARTWORK_EDGE_PX};
+use super::catalog::TRACK_ARTWORK_EDGE_PX;
 
 /// How many of each kind the palette asks for.
 const PALETTE_LIMIT: usize = 64;
@@ -70,7 +70,6 @@ pub(crate) async fn palette(state: &AppState, text: String) -> Result<(), AppErr
 }
 
 /// Show only what is on this device, in the library listings.
-pub(crate) async fn set_local_only(state: &AppState, local_only: bool) -> Result<(), AppError> {
+pub(crate) fn set_local_only(state: &AppState, local_only: bool) {
     state.update_catalog_state(|catalog| catalog.set_local_only(local_only));
-    catalog::reload(state).await
 }

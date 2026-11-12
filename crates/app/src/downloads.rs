@@ -38,7 +38,7 @@ use crate::managers::library::write_artwork_thumbnails;
 use crate::modes::app::AppState;
 use crate::sync::AppPeers;
 use crate::{
-    AppCommand, AppError, AppResult, CommandSender, DownloadPlan, DownloadScope,
+    AppError, AppResult, DownloadPlan, DownloadScope,
     DownloadsViewModel, FailedFile, Library, LibraryStorageService, RemovalPlan, RunningFile,
     StorageViewModel,
 };
@@ -152,10 +152,7 @@ impl AppStore {
             && let Err(error) =
                 write_artwork_thumbnails(&*self.paths, &BlobText::from(blob), &bytes).await
         {
-            eprintln!(
-                "[tape-app] no thumbnails for a downloaded cover: {}",
-                error.message
-            );
+            log::warn!("no thumbnails for a downloaded cover: {}", error.message);
         }
     }
 
@@ -168,7 +165,7 @@ impl AppStore {
             .mark_downloading(&BlobText::from(blob), downloading)
             .await
         {
-            eprintln!("[tape-app] cannot record a download in the library: {error:?}");
+            log::warn!("cannot record a download in the library: {error:?}");
         }
     }
 }
@@ -260,7 +257,7 @@ impl Store for AppStore {
                     let _ = tokio::fs::remove_file(path).await;
                 }
                 Ok(None) => {}
-                Err(error) => eprintln!("[tape-app] cannot abandon a download: {error}"),
+                Err(error) => log::warn!("cannot abandon a download: {error}"),
             }
             self.mark(blob, false).await;
         })
@@ -361,22 +358,18 @@ pub(crate) async fn open_downloading(library: &Library, open: &OpenCatalog) {
             .map(|row| BlobText::from(row.blob))
             .collect(),
         Err(error) => {
-            eprintln!("[tape-app] cannot read the downloads: {error}");
+            log::warn!("cannot read the downloads: {error}");
             Vec::new()
         }
     };
     if let Err(error) = library.catalog.set_downloading(&downloading).await {
-        eprintln!("[tape-app] cannot record the downloads in the library: {error:?}");
+        log::warn!("cannot record the downloads in the library: {error:?}");
     }
 }
 
 /// The open library's part: serve its files to ticket holders, ask its
 /// members for files, and show the device's downloads.
-pub(crate) fn start_downloads(
-    state: &AppState,
-    runtime: &Handle,
-    commands: CommandSender<AppCommand>,
-) {
+pub(crate) fn start_downloads(state: &AppState, runtime: &Handle) {
     let (Some(lan), Some(downloads)) =
         (state.network.lan.clone(), state.network.downloads.as_ref())
     else {
@@ -427,7 +420,7 @@ pub(crate) fn start_downloads(
             // Files changed: what the screen shows of them is read again.
             if current.generation != generation {
                 generation = current.generation;
-                let _ = commands.dispatch(AppCommand::RefreshLibrary);
+                shown.data_changed();
             }
             tokio::time::sleep(PUBLISH_EVERY).await;
             if progress.changed().await.is_err() {
@@ -565,7 +558,7 @@ async fn download_inner(state: &AppState, scope: DownloadScope) -> AppResult<()>
         .collect();
     // The files this device has are reported first, network or not.
     if crate::file_reports::report_present(&state.library, audio.clone()).await > 0 {
-        crate::controllers::app::catalog::refresh(state).await?;
+        state.data_changed();
     }
     let downloads = state
         .network
@@ -596,7 +589,7 @@ async fn download_inner(state: &AppState, scope: DownloadScope) -> AppResult<()>
     state.publish_downloads(|view| view.message = message);
     if queued == 0 {
         // No file will change: show the files just found missing now.
-        crate::controllers::app::catalog::refresh(state).await?;
+        state.data_changed();
     }
     Ok(())
 }
@@ -620,7 +613,7 @@ async fn forget_missing(files: &Storage, blobs: &[BlobText]) {
             && matches!(files.locate(blob).await, Ok(None))
             && let Err(error) = files.forget_missing(blob).await
         {
-            eprintln!("[tape-app] cannot forget a missing file: {error}");
+            log::warn!("cannot forget a missing file: {error}");
         }
     }
 }

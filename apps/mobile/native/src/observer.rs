@@ -52,9 +52,9 @@ pub fn start(shell: TapeApp, callback: SnapshotCallback) -> ObserverHandle {
                 .build()
             {
                 Ok(runtime) => runtime.block_on(observe(shell, stopped, callback)),
-                Err(error) => eprintln!("[tape-mobile] cannot start the observer: {error}"),
+                Err(error) => log::error!("cannot start the observer: {error}"),
             }
-            eprintln!("[tape-mobile] observer thread exiting");
+            log::info!("observer thread exiting");
         })
         .expect("failed to spawn observer thread");
     ObserverHandle { stop }
@@ -112,7 +112,7 @@ fn full_state(state: StateView, sent: &mut Sent) -> Option<String> {
     let full = match AppStateDto::try_from(state) {
         Ok(full) => full,
         Err(error) => {
-            eprintln!("[tape-mobile] cannot convert the state: {error}");
+            log::warn!("cannot convert the state: {error}");
             return None;
         }
     };
@@ -248,7 +248,7 @@ fn json<T: Serialize>(dto: crate::MobileBridgeResult<T>) -> Option<Value> {
         .map_err(|error| error.to_string())
         .and_then(|dto| serde_json::to_value(dto).map_err(|error| error.to_string()));
     converted
-        .inspect_err(|error| eprintln!("[tape-mobile] cannot convert a view: {error}"))
+        .inspect_err(|error| log::warn!("cannot convert a view: {error}"))
         .ok()
 }
 

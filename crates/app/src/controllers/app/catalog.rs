@@ -22,23 +22,24 @@ use crate::{
 pub(super) const TRACK_ARTWORK_EDGE_PX: u32 = 64;
 const ALBUM_ARTWORK_EDGE_PX: u32 = 256;
 
-pub(crate) async fn set_query(state: &AppState, query: CatalogQuery) -> Result<(), AppError> {
-    let before = state.catalog_state();
+/// What the catalog shows changes; its view follows (`crate::projection`).
+pub(crate) fn set_query(state: &AppState, query: CatalogQuery) {
     state.update_catalog_state(|catalog| catalog.apply_query(query));
-    let after = state.catalog_state();
-    // Paging or sorting the same listing does not change its totals: reuse
-    // them rather than reading every track again on each scroll.
-    let known_totals = same_listing(&before, &after)
-        .then(|| listing_totals_of(&state.current_catalog()))
-        .flatten();
+}
+
+/// The catalog view for `catalog_state`, as the library is now.
+/// `known_totals`: the listing's totals, when they are known to be current.
+pub(crate) async fn view(
+    state: &AppState,
+    catalog_state: &CatalogState,
+    known_totals: Option<ListingTotals>,
+) -> AppResult<CatalogViewModel> {
     let failures = crate::downloads::failures(state);
-    let view = catalog_view_with(&state.library, &after, &failures, known_totals).await?;
-    state.publish_catalog_for(&after, view);
-    Ok(())
+    catalog_view_with(&state.library, catalog_state, &failures, known_totals).await
 }
 
 /// The same tracks, whatever their order and the loaded page.
-fn same_listing(before: &CatalogState, after: &CatalogState) -> bool {
+pub(crate) fn same_listing(before: &CatalogState, after: &CatalogState) -> bool {
     before.scope == after.scope
         && before.selected_tags == after.selected_tags
         && before.local_only == after.local_only
@@ -46,31 +47,13 @@ fn same_listing(before: &CatalogState, after: &CatalogState) -> bool {
             == std::mem::discriminant(&after.group_and_sort_by)
 }
 
-fn listing_totals_of(view: &CatalogViewModel) -> Option<ListingTotals> {
+pub(crate) fn listing_totals_of(view: &CatalogViewModel) -> Option<ListingTotals> {
     match view {
         CatalogViewModel::Tracks(data) => Some(data.totals),
         CatalogViewModel::Albums(data) => Some(data.totals),
         CatalogViewModel::Artists(data) => Some(data.totals),
         CatalogViewModel::Album(_) | CatalogViewModel::Artist(_) => None,
     }
-}
-
-/// Recompute the catalog view from the stored catalog state and publish it.
-pub(crate) async fn reload(state: &AppState) -> Result<(), AppError> {
-    let catalog_state = state.catalog_state();
-    let failures = crate::downloads::failures(state);
-    let view = catalog_view(&state.library, &catalog_state, &failures).await?;
-    state.publish_catalog_for(&catalog_state, view);
-    Ok(())
-}
-
-/// Reload the catalog and tags from the library database.
-///
-/// This used to republish every view model unchanged, which woke every
-/// subscriber without new data. It now re-runs the queries so that "refresh"
-/// actually picks up changes made outside the current command flow.
-pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
-    super::tags::refresh_tags_and_catalog(state).await
 }
 
 /// `failures`: the files whose download failed in this session, by blob.
@@ -91,9 +74,12 @@ async fn catalog_view_with(
 ) -> AppResult<CatalogViewModel> {
     let query = catalog_state.query();
     let local_only = catalog_state.local_only;
-    eprintln!(
-        "[tape-app] loading catalog view group={:?} filter={:?} local_only={} range={:?}",
-        query.group_and_sort_by, query.filter, local_only, query.requested_range
+    log::debug!(
+        "loading catalog view group={:?} filter={:?} local_only={} range={:?}",
+        query.group_and_sort_by,
+        query.filter,
+        local_only,
+        query.requested_range
     );
 
     let view = match &query.filter {
@@ -133,10 +119,7 @@ async fn catalog_view_with(
         },
     };
 
-    eprintln!(
-        "[tape-app] catalog view loaded {}",
-        catalog_view_summary(&view)
-    );
+    log::debug!("catalog view loaded {}", catalog_view_summary(&view));
     Ok(view)
 }
 
@@ -591,7 +574,7 @@ async fn reported_on(
     let holders = match library.catalog.file_holders_among(&blobs).await {
         Ok(holders) => holders,
         Err(error) => {
-            eprintln!("[tape-app] could not read who reported the files: {error}");
+            log::warn!("could not read who reported the files: {error}");
             return HashMap::new();
         }
     };

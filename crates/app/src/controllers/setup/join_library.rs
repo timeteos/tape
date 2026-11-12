@@ -28,7 +28,7 @@ pub(crate) async fn join_at(
         .as_ref()
         .ok_or_else(|| AppError::new("syncing is unavailable on this device"))?;
     let device_name = app.inner.network.device_name.current();
-    eprintln!("[tape-app] joining a library from {address}");
+    log::debug!("joining a library from {address}");
     let joined = lan
         .join_at(code, address, &device_name)
         .await
@@ -82,10 +82,7 @@ pub(crate) async fn join_at(
         .set_covers_wanted(&library.info.library_id, true)
         .await
     {
-        eprintln!(
-            "[tape-app] covers will not be downloaded: {}",
-            error.message
-        );
+        log::warn!("covers will not be downloaded: {}", error.message);
     }
     if let Err(error) = app.enter_app_async(library).await {
         app.show_error(error.message);

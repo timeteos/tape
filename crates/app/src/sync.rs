@@ -33,7 +33,7 @@ use tokio::task::JoinHandle;
 use crate::managers::ConfigStore;
 use crate::modes::app::AppState;
 use crate::{
-    AppCommand, CatalogLog, CommandSender, DeviceSyncViewModel, DeviceViewModel, Library,
+    CatalogLog, DeviceSyncViewModel, DeviceViewModel, Library,
     SyncProblem, SyncProgressViewModel,
 };
 
@@ -94,7 +94,7 @@ impl AppNetwork {
     ) -> Self {
         let files = store.files.clone();
         let mut addresses = store.peer_addresses().await.unwrap_or_else(|error| {
-            eprintln!("[tape-app] cannot read known addresses: {}", error.message);
+            log::warn!("cannot read known addresses: {}", error.message);
             HashMap::new()
         });
         for known in addresses.values_mut() {
@@ -115,14 +115,14 @@ impl AppNetwork {
                 };
                 match LanNetwork::start(identity.clone(), peers.clone(), config).await {
                     Ok(lan) => {
-                        eprintln!(
-                            "[tape-app] listening for other devices on port {}",
+                        log::info!(
+                            "listening for other devices on port {}",
                             lan.local_addr().port()
                         );
                         Some(Arc::new(lan))
                     }
                     Err(error) => {
-                        eprintln!("[tape-app] syncing is unavailable: {error}");
+                        log::warn!("syncing is unavailable: {error}");
                         None
                     }
                 }
@@ -135,7 +135,7 @@ impl AppNetwork {
                 match Discovery::start(identity.peer_id(), port, peers, config) {
                     Ok(discovery) => Some(discovery),
                     Err(error) => {
-                        eprintln!("[tape-app] {error}; members are only found at known addresses");
+                        log::warn!("{error}; members are only found at known addresses");
                         None
                     }
                 }
@@ -204,7 +204,7 @@ impl AppPeers {
         runtime.spawn(async move {
             while let Some((peer, addresses)) = changes.recv().await {
                 if let Err(error) = store.set_peer_addresses(&peer, &addresses).await {
-                    eprintln!("[tape-app] cannot remember an address: {}", error.message);
+                    log::warn!("cannot remember an address: {}", error.message);
                 }
             }
         });
@@ -318,7 +318,6 @@ pub(crate) fn start_library_sync(
     state: &AppState,
     network: &Arc<AppNetwork>,
     runtime: &Handle,
-    commands: CommandSender<AppCommand>,
 ) {
     let Some(lan) = network.lan.clone() else {
         return;
@@ -343,7 +342,7 @@ pub(crate) fn start_library_sync(
     let network = Arc::clone(network);
     state.spawn_session_task(runtime, async move {
         let _server = server;
-        run_sync_loop(state_for_task, library, network, replicator, commands).await;
+        run_sync_loop(state_for_task, library, network, replicator).await;
     });
 }
 
@@ -352,7 +351,6 @@ async fn run_sync_loop(
     library: Library,
     network: Arc<AppNetwork>,
     replicator: Arc<Replicator<CatalogLog, LanNetwork>>,
-    commands: CommandSender<AppCommand>,
 ) {
     let own = library.device_id();
     let mut events = library.catalog.subscribe_operations();
@@ -362,10 +360,7 @@ async fn run_sync_loop(
     let mut covers_wanted = match network.config_store.covers_wanted(&library_id).await {
         Ok(wanted) => wanted,
         Err(error) => {
-            eprintln!(
-                "[tape-app] cannot read the covers request: {}",
-                error.message
-            );
+            log::warn!("cannot read the covers request: {}", error.message);
             false
         }
     };
@@ -381,13 +376,10 @@ async fn run_sync_loop(
                         .set_covers_wanted(&library_id, false)
                         .await
                     {
-                        eprintln!(
-                            "[tape-app] cannot clear the covers request: {}",
-                            error.message
-                        );
+                        log::warn!("cannot clear the covers request: {}", error.message);
                     }
                 }
-                Err(error) => eprintln!("[tape-app] cannot request the covers: {}", error.message),
+                Err(error) => log::warn!("cannot request the covers: {}", error.message),
             }
         }
         let next_round = tokio::time::Instant::now() + SYNC_INTERVAL;
@@ -411,7 +403,7 @@ async fn run_sync_loop(
             }
             if change.remote {
                 refresh_members(&state, &library, &network).await;
-                let _ = commands.dispatch(AppCommand::RefreshLibrary);
+                state.data_changed();
             }
             if change.local {
                 break;
@@ -431,17 +423,18 @@ async fn sync_round(
     for peer in network.peers.sync_targets() {
         let result = tokio::time::timeout(SYNC_TIMEOUT, replicator.sync_with(&peer)).await;
         match result {
-            Err(_) => eprintln!("[tape-app] sync with {peer} timed out"),
+            Err(_) => log::warn!("sync with {peer} timed out"),
             Ok(Ok(report)) => {
                 synced = true;
                 if report.pulled > 0 || report.pushed > 0 {
-                    eprintln!(
-                        "[tape-app] synced with {peer}: {} received, {} sent",
-                        report.pulled, report.pushed
+                    log::info!(
+                        "synced with {peer}: {} received, {} sent",
+                        report.pulled,
+                        report.pushed
                     );
                 }
             }
-            Ok(Err(error)) => eprintln!("[tape-app] sync with {peer} failed: {error}"),
+            Ok(Err(error)) => log::warn!("sync with {peer} failed: {error}"),
         }
     }
     synced
@@ -479,7 +472,7 @@ pub(crate) async fn final_round(
         syncs.spawn(async move {
             let result = replicator.sync_with(&peer).await;
             if let Err(error) = &result {
-                eprintln!("[tape-app] last sync with {peer} failed: {error}");
+                log::warn!("last sync with {peer} failed: {error}");
             }
             result.is_ok()
         });
@@ -612,7 +605,7 @@ pub(crate) async fn refresh_members(state: &AppState, library: &Library, network
                         discovery.set_library(secret, members.collect());
                     }
                     Err(error) => {
-                        eprintln!("[tape-app] cannot read the discovery secret: {error:?}");
+                        log::warn!("cannot read the discovery secret: {error:?}");
                     }
                 }
             }
@@ -629,7 +622,7 @@ pub(crate) async fn refresh_members(state: &AppState, library: &Library, network
                 .collect();
             state.publish_devices(views);
         }
-        Err(error) => eprintln!("[tape-app] cannot read the library's devices: {error:?}"),
+        Err(error) => log::warn!("cannot read the library's devices: {error:?}"),
     }
 }
 

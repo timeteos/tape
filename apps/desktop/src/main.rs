@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 
 mod importer;
 mod library_storage;
+mod logging;
 
 #[derive(Debug, Parser)]
 #[command(author, version, about = "Tape desktop app")]
@@ -33,8 +34,9 @@ struct Args {
 }
 
 fn main() {
+    logging::init();
     if let Err(error) = run() {
-        eprintln!("tape: {error}");
+        log::error!("{error}");
         std::process::exit(1);
     }
 }
@@ -46,7 +48,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let db_path = args.db.unwrap_or_else(default_device_db_path);
-    eprintln!("[tape] using device database {}", db_path.display());
+    log::info!("using device database {}", db_path.display());
     let mut config = TapeAppConfig::new(args.machine_id.unwrap_or_else(machine_id), db_path);
     config.network_port = (!args.offline).then_some(args.port);
     config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());
@@ -74,7 +76,7 @@ fn machine_id() -> String {
     os_machine_id()
         .filter(|id| !id.is_empty())
         .or_else(|| {
-            eprintln!("[tape] no machine id found; falling back to the host name");
+            log::warn!("no machine id found; falling back to the host name");
             std::env::var("HOSTNAME")
                 .or_else(|_| std::env::var("COMPUTERNAME"))
                 .ok()

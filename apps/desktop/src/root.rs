@@ -641,8 +641,8 @@ impl Render for TapeRoot {
 
         let frame_elapsed = frame_start.elapsed();
         if frame_elapsed.as_millis() > 2 {
-            eprintln!(
-                "[perf] TapeRoot::render total: {:.2}ms",
+            log::trace!(
+                "TapeRoot::render total: {:.2}ms",
                 frame_elapsed.as_secs_f64() * 1000.0
             );
         }

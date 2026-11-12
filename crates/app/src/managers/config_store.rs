@@ -44,8 +44,8 @@ impl ConfigStore {
         create_parent_dir(&db_path)?;
         let db_existed = db_path.exists();
         if !db_existed {
-            eprintln!(
-                "[tape-app] config store database does not exist, creating {}",
+            log::info!(
+                "config store database does not exist, creating {}",
                 db_path.display()
             );
         }
@@ -61,10 +61,7 @@ impl ConfigStore {
         initialize_config_store(&connection).await?;
 
         if !db_existed {
-            eprintln!(
-                "[tape-app] config store database created {}",
-                db_path.display()
-            );
+            log::info!("config store database created {}", db_path.display());
         }
 
         let connection = Arc::new(tokio::sync::Mutex::new(connection));
@@ -100,8 +97,8 @@ impl ConfigStore {
             if library.db_path.exists() {
                 continue;
             }
-            eprintln!(
-                "[tape-app] forgetting library record {}: no database at {}",
+            log::warn!(
+                "forgetting library record {}: no database at {}",
                 library.library_id,
                 library.db_path.display()
             );
@@ -174,8 +171,8 @@ impl ConfigStore {
         let libraries = self.libraries().await?;
         if libraries.len() == 1 {
             let library = libraries[0].clone();
-            eprintln!(
-                "[tape-app] config store has one library and no active library; selecting library_id={}",
+            log::warn!(
+                "config store has one library and no active library; selecting library_id={}",
                 library.id
             );
             self.set_active_library(library.id).await?;
@@ -183,8 +180,8 @@ impl ConfigStore {
         }
 
         if !libraries.is_empty() {
-            eprintln!(
-                "[tape-app] config store has {} libraries but no active library",
+            log::warn!(
+                "config store has {} libraries but no active library",
                 libraries.len()
             );
         }
@@ -307,8 +304,8 @@ impl ConfigStore {
         let library_id = input
             .library_id
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        eprintln!(
-            "[tape-app] adding library record name={} db={}",
+        log::info!(
+            "adding library record name={} db={}",
             name,
             db_path.display()
         );
@@ -359,8 +356,8 @@ impl ConfigStore {
         }
         let identity = Identity::generate().map_err(|error| AppError::new(error.to_string()))?;
         if let Some(previous) = stored {
-            eprintln!(
-                "[tape-app] this data directory was used on another machine as device {}; \
+            log::warn!(
+                "this data directory was used on another machine as device {}; \
                  this machine becomes device {} and joins its libraries again",
                 previous.peer_id(),
                 identity.peer_id()
@@ -541,8 +538,8 @@ fn create_parent_dir(path: &Path) -> AppResult<()> {
     };
 
     if !parent.exists() {
-        eprintln!(
-            "[tape-app] config store directory does not exist, creating {}",
+        log::info!(
+            "config store directory does not exist, creating {}",
             parent.display()
         );
     }
@@ -688,10 +685,10 @@ fn system_time_from_ms(timestamp_ms: i64) -> AppResult<SystemTime> {
 /// nothing of `kept`); otherwise only the database and its journals.
 pub(crate) fn remove_copy(db_path: &Path, kept: Option<&Path>) {
     let report = |what: &Path, result: std::io::Result<()>| match result {
-        Ok(()) => eprintln!("[tape-app] deleted the previous copy {}", what.display()),
+        Ok(()) => log::info!("deleted the previous copy {}", what.display()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => eprintln!(
-            "[tape-app] could not delete the previous copy {}: {error}",
+        Err(error) => log::warn!(
+            "could not delete the previous copy {}: {error}",
             what.display()
         ),
     };

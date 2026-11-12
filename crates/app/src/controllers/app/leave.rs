@@ -55,7 +55,7 @@ pub(crate) async fn handle(app: &TapeApp, state: &AppState) -> AppResult<()> {
         let mut progress = downloads.state();
         let stopped = tokio::time::timeout(DOWNLOADS_STOP, progress.wait_for(|d| d.is_idle()));
         if stopped.await.is_err() {
-            eprintln!("[tape-app] leaving: downloads still running");
+            log::warn!("leaving: downloads still running");
         }
     }
     app.enter_setup();
@@ -63,7 +63,7 @@ pub(crate) async fn handle(app: &TapeApp, state: &AppState) -> AppResult<()> {
     // The session is closed when its tasks are aborted. If that did not
     // finish in time, an import may still be writing: sweep another time.
     if !state.shutdown_finished() {
-        eprintln!("[tape-app] leaving: the library is still closing; no file is deleted");
+        log::warn!("leaving: the library is still closing; no file is deleted");
         return Ok(());
     }
     let db_path = info.db_path.clone();

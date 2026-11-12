@@ -81,10 +81,13 @@ has not been shipped. Changing WorkManager versions also needs care because
 
 ## Diagnostics and artifacts
 
-Added per-file network/queue timings under logcat tag `TapeDownloadPerf` and
-hash/finalization/startup timings under `TapeTransferPerf`. URLs and ticket
-tokens are not logged by this instrumentation. Rust stderr is discarded by
-Android app processes, so transfer timings use Android's native log API.
+Added per-file network/queue timings under logcat tag `TapeDownloadPerf`
+(Kotlin). The Rust hash/finalization/startup timings go through the shared
+`log` backend: logcat tag `tape` at debug level, so a dev build (whose
+default level is debug) shows them and a release build (default info) does
+not. URLs and ticket tokens are not logged by this instrumentation. Rust
+stderr is discarded by Android app processes, so the backend uses Android's
+native log API there.
 
 Local, ignored artifacts are in `target/download-audit/`: `summary.json`,
 `network-baseline.json`, `hashbench-before.txt`, `hashbench-after.txt`,
@@ -97,7 +100,7 @@ Useful commands (from the repository root):
 
 ```sh
 cargo test -p tape-transfer -p tape-downloader --features tape-downloader/uniffi
-adb -s 21419d90c60c7ece logcat -s TapeDownloadPerf:I TapeTransferPerf:I
+adb -s 21419d90c60c7ece logcat -s TapeDownloadPerf:I tape:D
 ```
 
 The device was reachable through `/home/timothee/Android/Sdk/platform-tools/adb`,

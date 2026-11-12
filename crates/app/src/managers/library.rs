@@ -181,9 +181,7 @@ pub(crate) async fn write_artwork_thumbnails(
         let image = match image::load_from_memory(&bytes) {
             Ok(image) => image,
             Err(error) => {
-                eprintln!(
-                    "[tape-app] skipping artwork thumbnails for blob_id={blob_id:?}: {error}"
-                );
+                log::warn!("skipping artwork thumbnails for blob_id={blob_id:?}: {error}");
                 return Ok(());
             }
         };

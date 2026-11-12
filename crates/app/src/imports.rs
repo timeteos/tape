@@ -25,7 +25,7 @@ use crate::library_storage::LibraryStorageService;
 use crate::managers::library::{storage_error, write_artwork_thumbnails};
 use crate::modes::app::AppState;
 use crate::{
-    AppCommand, AppError, AppResult, CommandSender, ImportProgressPhase, ImportProgressViewModel,
+    AppError, AppResult, ImportProgressPhase, ImportProgressViewModel,
     Library,
 };
 
@@ -72,7 +72,6 @@ pub(crate) fn start_imports(
     state: &AppState,
     service: Option<Arc<ImportService>>,
     runtime: &Handle,
-    commands: CommandSender<AppCommand>,
 ) {
     state.update_status(|status| status.can_import = service.is_some());
     let Some(service) = service else {
@@ -90,7 +89,7 @@ pub(crate) fn start_imports(
             };
             match next {
                 Some((root, cancelled)) => {
-                    run(&state, &service, &commands, root, &cancelled).await;
+                    run(&state, &service, root, &cancelled).await;
                     state.imports.lock().running = None;
                 }
                 None => state.imports.wake.notified().await,
@@ -139,15 +138,13 @@ pub(crate) fn cancel(state: &AppState) -> AppResult<()> {
 async fn run(
     state: &AppState,
     service: &Arc<ImportService>,
-    commands: &CommandSender<AppCommand>,
     root: PathBuf,
     cancelled: &Arc<AtomicBool>,
 ) {
-    eprintln!("[tape-app] importing {}", root.display());
+    log::debug!("importing {}", root.display());
     let mut import = Import {
         state: state.clone(),
         library: state.library.clone(),
-        commands: commands.clone(),
         progress: ImportProgressViewModel {
             path: root.clone(),
             phase: ImportProgressPhase::Listing,
@@ -174,12 +171,12 @@ async fn run(
     };
     import.progress.waiting = state.imports.lock().paths.len();
     if let Err(error) = outcome {
-        eprintln!("[tape-app] import failed: {}", error.message);
+        log::warn!("import failed: {}", error.message);
         state.update_status(|status| status.last_error = Some(error.message));
     }
     import.show(true);
-    eprintln!(
-        "[tape-app] import ended: {} imported, {} already there, {} unsupported, {} failed",
+    log::debug!(
+        "import ended: {} imported, {} already there, {} unsupported, {} failed",
         import.progress.imported,
         import.progress.already_there,
         import.progress.unsupported,
@@ -197,7 +194,6 @@ struct Pending {
 struct Import {
     state: AppState,
     library: Library,
-    commands: CommandSender<AppCommand>,
     progress: ImportProgressViewModel,
     shown: Instant,
     batch: Vec<Pending>,
@@ -356,7 +352,7 @@ impl Import {
             Some(cover) => match place(&self.library, cover, Kind::Cover).await {
                 Ok(()) => Some((BlobText::from(cover.blob), cover.size)),
                 Err(error) => {
-                    eprintln!("[tape-app] import: cover not kept: {}", error.message);
+                    log::warn!("import: cover not kept: {}", error.message);
                     None
                 }
             },
@@ -399,7 +395,7 @@ impl Import {
             // A file another job is still downloading is reported when that
             // download ends.
             crate::file_reports::report_present(&self.library, audio).await;
-            let _ = self.commands.dispatch(AppCommand::RefreshLibrary);
+            self.state.data_changed();
         }
         self.library
             .files
@@ -518,10 +514,7 @@ async fn thumbnails(storage: &dyn LibraryStorageService, blob: &BlobText, path: 
         return;
     };
     if let Err(error) = write_artwork_thumbnails(storage, blob, &bytes).await {
-        eprintln!(
-            "[tape-app] no thumbnails for an imported cover: {}",
-            error.message
-        );
+        log::warn!("no thumbnails for an imported cover: {}", error.message);
     }
 }
 

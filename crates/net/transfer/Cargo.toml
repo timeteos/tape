@@ -10,6 +10,7 @@ lan = ["tape-network/lan"]
 
 [dependencies]
 blake3.workspace = true
+log.workspace = true
 rand.workspace = true
 tape-core.workspace = true
 tape-downloader.workspace = true

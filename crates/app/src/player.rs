@@ -120,9 +120,7 @@ impl AppPlayer {
             match tokio::time::timeout_at(guard_deadline.into(), self.commands.write()).await {
                 Ok(guard) => Some(guard),
                 Err(_) => {
-                    eprintln!(
-                        "[tape-app] close deadline reached with a playback command still running"
-                    );
+                    log::warn!("close deadline reached with a playback command still running");
                     None
                 }
             };
@@ -145,8 +143,12 @@ impl AppPlayer {
                 session.finished
             })
             .collect::<Vec<_>>();
-        if let Some(playback) = playback {
-            playback.close().await;
+        if let Some(playback) = playback
+            && tokio::time::timeout_at(deadline.into(), playback.close())
+                .await
+                .is_err()
+        {
+            log::warn!("close deadline reached while closing playback");
         }
         bounded_drain(deadline, finish_accounting(completions)).await
     }
@@ -223,7 +225,7 @@ async fn finish_accounting(completions: Vec<oneshot::Receiver<()>>) -> bool {
     let mut successful = true;
     for finished in completions {
         if finished.await.is_err() {
-            eprintln!("[tape-app] accounting writer was cancelled before its drain completed");
+            log::warn!("accounting writer was cancelled before its drain completed");
             successful = false;
         }
     }
@@ -410,7 +412,7 @@ async fn write(state: &AppState, writes: Vec<Write>) {
             }
         };
         if let Err(error) = result {
-            eprintln!("[tape-app] cannot record a listen: {error}");
+            log::warn!("cannot record a listen: {error}");
         }
     }
 }

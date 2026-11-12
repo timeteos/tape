@@ -47,6 +47,8 @@ pub(crate) struct AppState {
     /// Set while a ticker-issued `RefreshPlayback` is queued, so a busy
     /// controller doesn't accumulate a backlog of identical refreshes.
     playback_refresh_pending: Arc<AtomicBool>,
+    /// What tells the catalog, tags and search views to be computed again.
+    projections: Arc<crate::projection::Projections>,
 }
 
 /// How often the player position is refreshed while something is playing.
@@ -95,6 +97,7 @@ impl AppState {
             network,
             imports: Arc::default(),
             playback_refresh_pending: Arc::new(AtomicBool::new(false)),
+            projections: Arc::default(),
         }
     }
 
@@ -252,22 +255,45 @@ impl AppState {
         self.catalog_state.current()
     }
 
+    /// Change what the catalog shows; its view follows.
     pub(crate) fn update_catalog_state(&self, f: impl FnOnce(&mut CatalogState)) {
         self.catalog_state.update(f);
+        self.projections.query_changed();
+    }
+
+    /// The library's data changed (tracks, tags, the files on this device):
+    /// the tags and catalog views are computed again.
+    pub(crate) fn data_changed(&self) {
+        self.projections.data_changed();
+    }
+
+    pub(crate) fn projections(&self) -> &crate::projection::Projections {
+        &self.projections
+    }
+
+    /// Start the tasks that keep the catalog, tags and search views current.
+    /// `shown`: the catalog state the first catalog view was computed for.
+    pub(crate) fn start_projections(&self, runtime: &Handle, shown: CatalogState) {
+        self.spawn_session_task(runtime, crate::projection::library(self.clone(), shown));
+        self.spawn_session_task(runtime, crate::projection::search(self.clone()));
     }
 
     /// Publish a catalog view (and the matching tag selection) computed for
     /// `computed_for`, unless the catalog state has changed since.
     ///
     /// The check and the publish happen under the catalog state's read lock,
-    /// so a newer state cannot be installed in between. Whoever installs a
-    /// newer state reloads and publishes after us, so views computed for
-    /// different states can never be published out of order.
-    pub(crate) fn publish_catalog_for(&self, computed_for: &CatalogState, view: CatalogViewModel) {
+    /// so a newer state cannot be installed in between: the view shown is
+    /// always one computed for the state shown with it. Returns whether it
+    /// was published.
+    pub(crate) fn publish_catalog_for(
+        &self,
+        computed_for: &CatalogState,
+        view: CatalogViewModel,
+    ) -> bool {
         self.catalog_state.read(|current| {
             if current != computed_for {
-                eprintln!("[tape-app] discarding catalog view computed for an outdated query");
-                return;
+                log::debug!("discarding catalog view computed for an outdated query");
+                return false;
             }
             self.catalog.publish(view);
             let selected_tags = current.selected_tags.clone();
@@ -276,7 +302,8 @@ impl AppState {
                 tags.selected_tags = selected_tags;
                 tags.local_only = local_only;
             });
-        });
+            true
+        })
     }
 
     pub(crate) fn publish_search_palette(&self, results: SearchPaletteViewModel) {

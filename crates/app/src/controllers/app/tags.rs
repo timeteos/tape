@@ -2,7 +2,6 @@ use std::collections::HashSet;
 
 use tape_core::{TagId, TrackId};
 
-use super::catalog;
 use crate::managers::Library;
 use crate::modes::app::AppState;
 use crate::{AppError, AppResult, TagViewModel, TagsViewModel, TrackTagsViewModel};
@@ -49,7 +48,8 @@ pub(crate) async fn toggle_track_tag(
         Ok::<(), AppError>(())
     })
     .await?;
-    refresh_tags_and_catalog(state).await
+    state.data_changed();
+    Ok(())
 }
 
 pub(crate) async fn create(
@@ -79,7 +79,8 @@ pub(crate) async fn create(
         Ok::<(), AppError>(())
     })
     .await?;
-    refresh_tags_and_catalog(state).await
+    state.data_changed();
+    Ok(())
 }
 
 pub(crate) async fn rename(state: &AppState, tag_id: TagId, name: String) -> Result<(), AppError> {
@@ -92,7 +93,8 @@ pub(crate) async fn rename(state: &AppState, tag_id: TagId, name: String) -> Res
         .rename_tag(&tag_id, name)
         .await
         .map_err(catalog_error)?;
-    refresh_tags_and_catalog(state).await
+    state.data_changed();
+    Ok(())
 }
 
 pub(crate) async fn delete(state: &AppState, tag_id: TagId) -> Result<(), AppError> {
@@ -104,7 +106,8 @@ pub(crate) async fn delete(state: &AppState, tag_id: TagId) -> Result<(), AppErr
         .delete_tag(&tag_id)
         .await
         .map_err(catalog_error)?;
-    refresh_tags_and_catalog(state).await
+    state.data_changed();
+    Ok(())
 }
 
 pub(crate) async fn add_tracks(
@@ -123,13 +126,11 @@ pub(crate) async fn add_tracks(
         .add_tag_to_tracks(&tag_id, &track_ids)
         .await
         .map_err(catalog_error)?;
-    refresh_tags_and_catalog(state).await
+    state.data_changed();
+    Ok(())
 }
 
-pub(crate) async fn set_filter(
-    state: &AppState,
-    tag_ids: Option<Vec<TagId>>,
-) -> Result<(), AppError> {
+pub(crate) fn set_filter(state: &AppState, tag_ids: Option<Vec<TagId>>) {
     let known_tags: HashSet<_> = state
         .current_tags()
         .tags
@@ -144,7 +145,6 @@ pub(crate) async fn set_filter(
     });
 
     state.update_catalog_state(|catalog| catalog.set_selected_tags(valid_tag_ids));
-    catalog::reload(state).await
 }
 
 /// The tags, and the files of each and of the library.
@@ -177,10 +177,12 @@ pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
     })
 }
 
-async fn refresh_tags(state: &AppState) -> Result<(), AppError> {
+/// Read the tags again, and those of the track shown, after the library's
+/// data changed (`crate::projection`).
+pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
     let fresh = tags_view(&state.library).await?;
     // The selection lives in the catalog state; drop tags that no longer
-    // exist there. The tag view's `selected_tags` is re-derived on reload.
+    // exist there. The tag view's `selected_tags` follows the catalog view.
     state.update_catalog_state(|catalog| {
         catalog.retain_tags(|selected| fresh.tags.iter().any(|tag| tag.id == *selected))
     });
@@ -188,16 +190,11 @@ async fn refresh_tags(state: &AppState) -> Result<(), AppError> {
         tags.tags = fresh.tags;
         tags.library_files = fresh.library_files;
     });
-    Ok(())
-}
-
-pub(crate) async fn refresh_tags_and_catalog(state: &AppState) -> Result<(), AppError> {
-    refresh_tags(state).await?;
     // A menu may be open on a track whose tags just changed.
     if let Some(track_id) = state.current_track_tags().track_id {
         load_track_tags(state, track_id).await?;
     }
-    catalog::reload(state).await
+    Ok(())
 }
 
 pub(crate) async fn load_track_tags(state: &AppState, track_id: TrackId) -> Result<(), AppError> {

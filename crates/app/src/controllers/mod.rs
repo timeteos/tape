@@ -29,9 +29,10 @@ impl<'a> TapeController<'a> {
             // Queued for a session that has since been replaced (e.g. a click
             // on the old library right before switching libraries). Applying
             // it to the new state would act on the wrong data, so drop it.
-            eprintln!(
-                "[tape-app] dropping command for stale session generation={} current={}",
-                command.generation, session.generation
+            log::debug!(
+                "dropping command for stale session generation={} current={}",
+                command.generation,
+                session.generation
             );
             return;
         }
@@ -46,7 +47,7 @@ impl<'a> TapeController<'a> {
             _ => Err(AppError::new("command does not match the active app state")),
         };
         if let Err(error) = result {
-            eprintln!("[tape-app] command failed: {}", error.message);
+            log::warn!("command failed: {}", error.message);
             state.report_error(error.message);
         }
     }
@@ -66,7 +67,7 @@ pub(crate) async fn run_controller(
     app: Weak<TapeAppInner>,
     mut commands: mpsc::UnboundedReceiver<SessionCommand>,
 ) {
-    eprintln!("[tape-app] controller started");
+    log::info!("controller started");
     while let Some(command) = commands.recv().await {
         let Some(inner) = app.upgrade() else {
             break;
@@ -74,5 +75,5 @@ pub(crate) async fn run_controller(
         let app = TapeApp { inner };
         TapeController::new(&app).handle(command).await;
     }
-    eprintln!("[tape-app] controller stopped");
+    log::info!("controller stopped");
 }

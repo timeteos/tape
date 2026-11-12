@@ -7052,6 +7052,7 @@ dependencies = [
  "clap",
  "gpui",
  "gpui_platform",
+ "log",
  "smallvec",
  "tape-app",
  "tape-core",
@@ -7069,6 +7070,7 @@ dependencies = [
  "blake3",
  "fs4",
  "image",
+ "log",
  "rand 0.10.3",
  "tape-catalog",
  "tape-core",
@@ -7134,6 +7136,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "log",
  "rustls",
  "serde_json",
  "tape-core",
@@ -7160,6 +7163,7 @@ dependencies = [
 name = "tape-mobile"
 version = "0.1.0"
 dependencies = [
+ "log",
  "serde",
  "serde_json",
  "tape-app",
@@ -7184,6 +7188,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "if-addrs",
+ "log",
  "mdns-sd",
  "rand 0.10.3",
  "rcgen",
@@ -7213,6 +7218,7 @@ name = "tape-player"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "log",
  "rtrb",
  "rubato",
  "serde_json",
@@ -7256,6 +7262,7 @@ name = "tape-transfer"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "log",
  "rand 0.10.3",
  "tape-core",
  "tape-downloader",

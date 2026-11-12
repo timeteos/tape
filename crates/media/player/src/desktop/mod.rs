@@ -343,7 +343,7 @@ fn run<S>(
             generation = shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
             shared.skip_start.store(0, Ordering::Release);
             shared.skip_end.store(0, Ordering::Release);
-            eprintln!("audio output lost; Play will reopen the default device");
+            log::warn!("audio output lost; Play will reopen the default device");
             let _ = events.send(PlayerEvent::Command(crate::Command::Pause));
             state = PlayerState::Paused;
         }
@@ -469,7 +469,7 @@ fn run<S>(
                                         .store(engine.position_ms(), Ordering::Release);
                                 }
                                 Err(error) => {
-                                    eprintln!("cannot reopen audio output: {error}");
+                                    log::error!("cannot reopen audio output: {error}");
                                     state = PlayerState::Paused;
                                     shared.playing.store(false, Ordering::Release);
                                     let _ =

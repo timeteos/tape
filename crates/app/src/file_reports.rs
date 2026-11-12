@@ -18,7 +18,7 @@ use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 use crate::modes::app::AppState;
-use crate::{AppCommand, CommandSender, Library};
+use crate::Library;
 
 /// Reports written in one operation batch, at most.
 const REPORT_BATCH: usize = 500;
@@ -29,7 +29,7 @@ pub(crate) async fn report_present(library: &Library, blobs: Vec<BlobId>) -> usi
     match write_reports(library, blobs).await {
         Ok(written) => written,
         Err(message) => {
-            eprintln!("[tape-app] cannot report files: {message}");
+            log::warn!("cannot report files: {message}");
             0
         }
     }
@@ -79,7 +79,7 @@ pub(crate) async fn catch_up(library: &Library) -> usize {
     match library.catalog.unreported_blobs().await {
         Ok(blobs) => report_present(library, blobs).await,
         Err(error) => {
-            eprintln!("[tape-app] cannot list unreported files: {error:?}");
+            log::warn!("cannot list unreported files: {error:?}");
             0
         }
     }
@@ -88,11 +88,8 @@ pub(crate) async fn catch_up(library: &Library) -> usize {
 /// For the open library: catch up (without delaying the opening), then
 /// report each file a download finishes. The views are refreshed after
 /// reports are written: the sync loop only does it for operations received.
-pub(crate) fn start_file_reports(
-    state: &AppState,
-    runtime: &Handle,
-    commands: CommandSender<AppCommand>,
-) {
+pub(crate) fn start_file_reports(state: &AppState, runtime: &Handle) {
+    let shown = state.clone();
     // Subscribed before the task starts: no file finishing meanwhile is lost.
     let mut finished = state.network.finished.subscribe();
     let library = state.library.clone();
@@ -100,7 +97,7 @@ pub(crate) fn start_file_reports(
         let mut written = catch_up(&library).await;
         loop {
             if written > 0 {
-                let _ = commands.dispatch(AppCommand::RefreshLibrary);
+                shown.data_changed();
             }
             written = match finished.recv().await {
                 Ok(first) => {

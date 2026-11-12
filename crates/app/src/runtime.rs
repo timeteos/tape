@@ -19,7 +19,7 @@ pub(crate) struct RuntimeNode<V> {
 impl<V: Clone> RuntimeNode<V> {
     pub(crate) fn named(name: &'static str, initial: V) -> Self {
         let (tx, _) = watch::channel(initial);
-        eprintln!("[tape-app] runtime node created name={name}");
+        log::trace!("runtime node created name={name}");
         Self { name, tx }
     }
 
@@ -45,7 +45,7 @@ impl<V: Clone> RuntimeNode<V> {
     /// Only for values that cannot be compared (the root `TapeState`); view
     /// models should use [`RuntimeNode::publish`] so no-op writes are dropped.
     pub(crate) fn replace(&self, next: V) {
-        eprintln!("[tape-app] runtime node replaced name={}", self.name);
+        log::trace!("runtime node replaced name={}", self.name);
         self.tx.send_replace(next);
     }
 }
@@ -63,7 +63,7 @@ impl<V: Clone + PartialEq> RuntimeNode<V> {
             }
         });
         if changed {
-            eprintln!("[tape-app] runtime node published name={}", self.name);
+            log::trace!("runtime node published name={}", self.name);
         }
     }
 
@@ -81,7 +81,7 @@ impl<V: Clone + PartialEq> RuntimeNode<V> {
             *current != before
         });
         if changed {
-            eprintln!("[tape-app] runtime node updated name={}", self.name);
+            log::trace!("runtime node updated name={}", self.name);
         }
     }
 }
@@ -108,7 +108,7 @@ pub(crate) async fn bounded_drain(deadline: Instant, drain: impl Future<Output =
     match tokio::time::timeout_at(deadline.into(), drain).await {
         Ok(successful) => successful,
         Err(_) => {
-            eprintln!("[tape-app] close deadline reached while draining playback accounting");
+            log::warn!("close deadline reached while draining playback accounting");
             false
         }
     }
@@ -127,11 +127,11 @@ pub(crate) fn run_on_runtime(
         || match finished.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(successful) => successful,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                eprintln!("[tape-app] overall close deadline reached before shutdown completed");
+                log::warn!("overall close deadline reached before shutdown completed");
                 false
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                eprintln!("[tape-app] shutdown task was cancelled before completion");
+                log::warn!("shutdown task was cancelled before completion");
                 false
             }
         },
@@ -244,7 +244,7 @@ pub(crate) async fn wait_for_shutdown(completions: Vec<watch::Receiver<bool>>) -
     let mut successful = true;
     for mut finished in completions {
         if finished.wait_for(|done| *done).await.is_err() {
-            eprintln!("[tape-app] session shutdown was cancelled before completion");
+            log::warn!("session shutdown was cancelled before completion");
             successful = false;
         }
     }
