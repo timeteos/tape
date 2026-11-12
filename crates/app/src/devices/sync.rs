@@ -30,8 +30,8 @@ use tokio::runtime::Handle;
 use tokio::sync::{Notify, broadcast, mpsc};
 use tokio::task::JoinHandle;
 
-use crate::managers::ConfigStore;
-use crate::modes::app::AppState;
+use crate::state::app::AppState;
+use crate::store::ConfigStore;
 use crate::{
     CatalogLog, DeviceSyncViewModel, DeviceViewModel, Library, SyncProblem, SyncProgressViewModel,
 };
@@ -63,7 +63,7 @@ pub(crate) struct AppNetwork {
     pub(crate) identity: Identity,
     pub(crate) config_store: ConfigStore,
     /// This device's name, shown to the others.
-    pub(crate) device_name: crate::device_name::DeviceName,
+    pub(crate) device_name: crate::devices::device_name::DeviceName,
     pub(crate) peers: Arc<AppPeers>,
     pub(crate) lan: Option<Arc<LanNetwork>>,
     pub(crate) discovery: Option<Discovery>,
@@ -73,7 +73,7 @@ pub(crate) struct AppNetwork {
     pub(crate) downloads: Option<tape_transfer::Downloads>,
     /// The open library's catalog, whose `downloading` table the downloads
     /// keep.
-    pub(crate) open_catalog: crate::downloads::OpenCatalog,
+    pub(crate) open_catalog: crate::files::downloads::OpenCatalog,
     /// Each file a download finished (ADR 0001, section 4, `AcquiredFile`).
     /// Exists without a network too.
     pub(crate) finished: broadcast::Sender<tape_core::ops::BlobId>,
@@ -84,7 +84,7 @@ impl AppNetwork {
     /// runs alongside it when configured.
     pub(crate) async fn start(
         identity: Identity,
-        device_name: crate::device_name::DeviceName,
+        device_name: crate::devices::device_name::DeviceName,
         store: ConfigStore,
         port: Option<u16>,
         discovery: Option<DiscoveryConfig>,
@@ -142,9 +142,9 @@ impl AppNetwork {
             _ => None,
         };
         let (finished, _) = broadcast::channel(1024);
-        let open_catalog = crate::downloads::OpenCatalog::default();
+        let open_catalog = crate::files::downloads::OpenCatalog::default();
         let downloads = lan.as_ref().map(|lan| {
-            crate::downloads::start_device_downloads(
+            crate::files::downloads::start_device_downloads(
                 lan,
                 &peers,
                 files,
@@ -363,7 +363,7 @@ async fn run_sync_loop(
         let synced = sync_round(&state, &library, &network, &replicator).await;
         if synced && covers_wanted {
             // Kept for a later round if the catalog could not be read.
-            match crate::downloads::download_covers(&state).await {
+            match crate::files::downloads::download_covers(&state).await {
                 Ok(()) => {
                     covers_wanted = false;
                     if let Err(error) = network

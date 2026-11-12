@@ -1,3 +1,6 @@
+pub(crate) mod search;
+pub(crate) mod tags;
+
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -7,10 +10,10 @@ use tape_core::{
     TrackFilter, TrackQuery, TrackSort, TrackSortOrder,
 };
 
-use crate::downloads::Failures;
-use crate::managers::Library;
-use crate::managers::library::LocalFiles;
-use crate::modes::catalog_state::{CatalogScope, CatalogState};
+use crate::files::downloads::Failures;
+use crate::state::catalog_state::{CatalogScope, CatalogState};
+use crate::store::Library;
+use crate::store::library::LocalFiles;
 use crate::{
     AlbumRowViewModel, AlbumSortAttribute, AlbumViewModel, AlbumsViewModel, AppResult,
     ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogGroupSort, CatalogViewModel,
@@ -18,7 +21,7 @@ use crate::{
     TracksViewModel, duration_ms,
 };
 
-pub(super) const TRACK_ARTWORK_EDGE_PX: u32 = 64;
+pub(crate) const TRACK_ARTWORK_EDGE_PX: u32 = 64;
 const ALBUM_ARTWORK_EDGE_PX: u32 = 256;
 
 /// The same tracks, whatever their order and the loaded page.

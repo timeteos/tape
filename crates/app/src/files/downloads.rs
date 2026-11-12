@@ -34,9 +34,9 @@ use tape_transfer::{
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
 
-use crate::managers::library::write_artwork_thumbnails;
-use crate::modes::app::AppState;
-use crate::sync::AppPeers;
+use crate::devices::sync::AppPeers;
+use crate::state::app::AppState;
+use crate::store::library::write_artwork_thumbnails;
 use crate::{
     AppError, AppResult, DownloadPlan, DownloadScope, DownloadsViewModel, FailedFile, Library,
     LibraryStorageService, RemovalPlan, RunningFile, StorageViewModel,
@@ -382,7 +382,7 @@ pub(crate) fn start_downloads(state: &AppState, runtime: &Handle) {
             library: state.library.clone(),
             peers: Arc::clone(&peers),
         }));
-        let server = crate::sync::AbortOnDrop(desk.start_server(&*lan));
+        let server = crate::devices::sync::AbortOnDrop(desk.start_server(&*lan));
         let tickets: Arc<dyn tape_network::files::Tickets> = desk;
         lan.serve_tickets(Some(Arc::clone(&tickets)));
         // When the session ends, this device stops serving the library: the
@@ -433,7 +433,7 @@ struct StopServing {
     lan: Arc<LanNetwork>,
     tickets: Arc<dyn tape_network::files::Tickets>,
     open: OpenCatalog,
-    _server: crate::sync::AbortOnDrop,
+    _server: crate::devices::sync::AbortOnDrop,
 }
 
 impl Drop for StopServing {
@@ -552,7 +552,7 @@ async fn download_inner(state: &AppState, scope: DownloadScope) -> AppResult<()>
         .map(|file| file.blob_id.clone())
         .collect();
     // The files this device has are reported first, network or not.
-    if crate::file_reports::report_present(&state.library, audio.clone()).await > 0 {
+    if crate::files::reports::report_present(&state.library, audio.clone()).await > 0 {
         state.data_changed();
     }
     let downloads = state
@@ -709,7 +709,7 @@ pub(crate) async fn plan_removal(
     let filter = scope_filter(scope);
     let files = catalog.collection_files(&filter).await?;
     let last_copies = catalog.last_copies(&filter).await?;
-    let mut playing = crate::file_cleanup::playing(state);
+    let mut playing = crate::files::cleanup::playing(state);
     if let Some(track) = &playing {
         let in_scope = TrackFilter::and(vec![filter, TrackFilter::id(track.clone())]);
         let here = catalog.collection_files(&in_scope).await?;

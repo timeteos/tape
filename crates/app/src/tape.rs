@@ -4,18 +4,18 @@ use std::sync::{Arc, Mutex};
 use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::sync::{mpsc, watch};
 
+use crate::catalog::{self, tags};
 use crate::commands::{RuntimeCommand, SessionCommand};
-use crate::controllers::app::{catalog, tags};
-use crate::controllers::run_controller;
-use crate::importer::Importer;
-use crate::library_storage::{ArtworkThumbnailSpec, LibraryStorageService};
-use crate::managers::ConfigStore;
-use crate::modes::app::AppState;
-use crate::modes::catalog_state::CatalogState;
-use crate::modes::setup::SetupState;
-pub use crate::player::PlayerFactory;
+use crate::controller::run_controller;
+use crate::devices::sync::{AppNetwork, refresh_members, start_library_sync};
+use crate::files::importer::Importer;
+pub use crate::playback::player::PlayerFactory;
 use crate::runtime::{RuntimeNode, close_deadline, run_on_runtime, wait_for_shutdown};
-use crate::sync::{AppNetwork, refresh_members, start_library_sync};
+use crate::state::app::AppState;
+use crate::state::catalog_state::CatalogState;
+use crate::state::setup::SetupState;
+use crate::store::ConfigStore;
+use crate::store::library_storage::{ArtworkThumbnailSpec, LibraryStorageService};
 use crate::{
     AppCommand, AppError, AppResult, AppView, CollectionKind, CommandSender, CommandView,
     DownloadPlan, DownloadScope, Library, RemovalPlan, SetupCommand, SetupView, StorageViewModel,
@@ -68,7 +68,7 @@ impl Default for TapeAppServices {
             library_storage: Arc::new(UnavailableLibraryStorageService),
             device_name: Arc::new(tape_device_name::SystemDeviceName),
             notifications: Arc::new(tape_notifications::Unavailable),
-            player: Arc::new(crate::player::SimPlayerFactory),
+            player: Arc::new(crate::playback::player::SimPlayerFactory),
             importer: None,
         }
     }
@@ -140,7 +140,7 @@ pub struct TapeApp {
 
 pub(crate) struct TapeAppInner {
     pub(crate) config: TapeAppConfig,
-    /// This device's identity and network (see `crate::sync`).
+    /// This device's identity and network (see `crate::devices::sync`).
     pub(crate) network: Arc<AppNetwork>,
     pub(crate) services: TapeAppServices,
     pub(crate) config_store: ConfigStore,
@@ -219,7 +219,7 @@ impl TapeApp {
     ) -> Result<Self, AppError> {
         log::info!("opening config store {}", config.db_path.display());
         if services.importer.is_some() {
-            crate::imports::empty_scratch(&config.import_scratch());
+            crate::files::imports::empty_scratch(&config.import_scratch());
         }
         let runtime = Builder::new_multi_thread()
             .enable_all()
@@ -305,7 +305,7 @@ impl TapeApp {
     /// executor may await it.
     pub async fn plan_download(&self, scope: DownloadScope) -> AppResult<DownloadPlan> {
         let state = self.app_state()?;
-        let plan = async move { crate::downloads::plan_download(&state, &scope).await };
+        let plan = async move { crate::files::downloads::plan_download(&state, &scope).await };
         self.inner
             .runtime
             .spawn(plan)
@@ -317,7 +317,7 @@ impl TapeApp {
     /// with the files no other member has.
     pub async fn plan_removal(&self, scope: DownloadScope) -> AppResult<RemovalPlan> {
         let state = self.app_state()?;
-        let plan = async move { crate::downloads::plan_removal(&state, &scope).await };
+        let plan = async move { crate::files::downloads::plan_removal(&state, &scope).await };
         self.inner
             .runtime
             .spawn(plan)
@@ -329,7 +329,7 @@ impl TapeApp {
     /// disk's space: to choose what to remove.
     pub async fn storage(&self, kind: CollectionKind) -> AppResult<StorageViewModel> {
         let state = self.app_state()?;
-        let storage = async move { crate::downloads::storage(&state, kind).await };
+        let storage = async move { crate::files::downloads::storage(&state, kind).await };
         self.inner
             .runtime
             .spawn(storage)
@@ -352,11 +352,11 @@ impl TapeApp {
             library.info.db_path.display()
         );
         // The player is made when something is first played.
-        let audio = Arc::new(crate::player::AppPlayer::new(
+        let audio = Arc::new(crate::playback::player::AppPlayer::new(
             self.inner.services.player.clone(),
         ));
-        crate::downloads::open_downloading(&library, &self.inner.network.open_catalog).await;
-        let failures = crate::downloads::Failures::new();
+        crate::files::downloads::open_downloading(&library, &self.inner.network.open_catalog).await;
+        let failures = crate::files::downloads::Failures::new();
         let initial_catalog =
             catalog::catalog_view(&library, &CatalogState::default(), &failures, None)
                 .await
@@ -382,7 +382,7 @@ impl TapeApp {
             )),
         );
         // Reconcile this membership before publishing the first view.
-        if let Err(error) = crate::controllers::app::devices::refresh_name(&state).await {
+        if let Err(error) = crate::devices::refresh_name(&state).await {
             log::warn!("cannot refresh device name: {error}");
             state.publish_last_error(error);
             refresh_members(&state, &state.library, &self.inner.network).await;
@@ -400,15 +400,15 @@ impl TapeApp {
         );
         state.start_projections(&self.inner.runtime, CatalogState::default());
         start_library_sync(&state, &self.inner.network, &self.inner.runtime);
-        crate::downloads::start_downloads(&state, &self.inner.runtime);
-        crate::file_reports::start_file_reports(&state, &self.inner.runtime);
+        crate::files::downloads::start_downloads(&state, &self.inner.runtime);
+        crate::files::reports::start_file_reports(&state, &self.inner.runtime);
         let imports = self.inner.services.importer.clone().map(|importer| {
-            Arc::new(crate::imports::ImportService {
+            Arc::new(crate::files::imports::ImportService {
                 importer,
                 scratch: self.inner.config.import_scratch(),
             })
         });
-        crate::imports::start_imports(&state, imports, &self.inner.runtime);
+        crate::files::imports::start_imports(&state, imports, &self.inner.runtime);
         Ok(())
     }
 
@@ -553,7 +553,7 @@ async fn start(
     let network = Arc::new(
         AppNetwork::start(
             identity,
-            crate::device_name::DeviceName::new(
+            crate::devices::device_name::DeviceName::new(
                 config.device_name.clone(),
                 services.device_name.clone(),
             ),
@@ -567,7 +567,7 @@ async fn start(
     );
     if network.downloads.is_none() {
         // Nothing else settles the files a stopped run was writing.
-        crate::imports::settle_leftovers(&config_store.files).await;
+        crate::files::imports::settle_leftovers(&config_store.files).await;
     }
 
     let active = config_store

@@ -201,7 +201,7 @@ impl DownloadAlerts {
 }
 
 pub(crate) async fn set_preferences(
-    state: &crate::modes::app::AppState,
+    state: &crate::state::app::AppState,
     download_errors: Option<bool>,
     now_playing: Option<bool>,
 ) -> AppResult<()> {
@@ -227,7 +227,7 @@ impl Drop for PermissionGuard<'_> {
         self.0.store(false, Ordering::Release);
     }
 }
-pub(crate) fn request_permission(state: &crate::modes::app::AppState) {
+pub(crate) fn request_permission(state: &crate::state::app::AppState) {
     if state
         .notifications
         .requesting_permission
@@ -261,7 +261,7 @@ pub(crate) fn request_permission(state: &crate::modes::app::AppState) {
         }
     });
 }
-pub(crate) fn refresh_permission(state: &crate::modes::app::AppState) {
+pub(crate) fn refresh_permission(state: &crate::state::app::AppState) {
     if state
         .notifications
         .requesting_permission

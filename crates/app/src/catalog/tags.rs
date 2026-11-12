@@ -2,8 +2,8 @@ use std::collections::HashSet;
 
 use tape_core::{TagId, TrackId};
 
-use crate::managers::Library;
-use crate::modes::app::AppState;
+use crate::state::app::AppState;
+use crate::store::Library;
 use crate::{AppError, AppResult, TagViewModel, TagsViewModel, TrackTagsViewModel};
 
 pub(crate) async fn toggle_track_tag(

@@ -93,20 +93,23 @@ discography for that item rather than combining tag filters with detail views.
 
 ## Controllers
 
-`controllers/mod.rs` is the top-level command gate. It matches the queued command with the current
+`controller/mod.rs` is the top-level command gate. It matches the queued command with the current
 `TapeState`, so a setup command is only handled by `SetupState` and an app command is only handled
 by `AppState`.
 
 App-mode handling is split by domain:
 
 ```text
-controllers/app/
+controller/
   mod.rs
-  catalog.rs
-  playback.rs   (commands to tape-player's Playback, player and tracklist views)
+  app.rs
+  setup.rs
+catalog/
+  mod.rs
   search.rs
   tags.rs
-  tracklist.rs
+playback/
+  mod.rs   (commands to tape-player's Playback, player and tracklist views)
 ```
 
 The mode router owns the obvious command match. Domain files own the actual work:
@@ -134,7 +137,7 @@ The current public surface centers on:
 
 ## Syncing with other devices
 
-`src/sync.rs`, see [ADR 0004](../../docs/decisions/0004-network-and-pairing.md):
+`src/devices/sync.rs`, see [ADR 0004](../../docs/decisions/0004-network-and-pairing.md):
 
 - the config store keeps this device's key pair (a new one when the data
   turns up on another machine), each library's global id, and the last
@@ -157,14 +160,14 @@ The current public surface centers on:
 
 ## Downloading files
 
-`src/downloads.rs`, see [ADR 0005](../../docs/decisions/0005-downloads.md):
+`src/files/downloads.rs`, see [ADR 0005](../../docs/decisions/0005-downloads.md):
 
 - `AppCommand::Download(DownloadScope)` (a track, a selection of tracks,
   the track of a file shown in the downloads, an album, an artist, a tag or
   the library) downloads the audio and cover files this device
   lacks (a track alone: its missing file too); `CancelDownloads(scope)` and
   `CancelAllDownloads` stop them; `DeleteFiles(scope)`
-  (`src/file_cleanup.rs`) deletes the scope's audio files;
+  (`src/files/cleanup.rs`) deletes the scope's audio files;
   `TapeApp::plan_download` / `plan_removal` give the numbers to confirm
   first;
 - the downloads are in `AppView::downloads`
@@ -182,7 +185,7 @@ The current public surface centers on:
 
 ## Reporting files
 
-`src/file_reports.rs`, see [ADR 0001](../../docs/decisions/0001-operation-log-and-replication.md),
+`src/files/reports.rs`, see [ADR 0001](../../docs/decisions/0001-operation-log-and-replication.md),
 `AcquiredFile`: the one place that writes the reports of the audio files
 this device has. `report_present` writes those the library uses, the device
 storage has as `present`, and are not reported yet. It is called after an

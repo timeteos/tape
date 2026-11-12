@@ -1,14 +1,10 @@
-pub(crate) mod catalog;
-pub(crate) mod devices;
-mod leave;
-pub(crate) mod playback;
-pub(crate) mod search;
-pub(crate) mod tags;
-
 use tape_player::Command;
 
+use crate::catalog::tags;
 use crate::commands::AppCommand;
-use crate::modes::app::AppState;
+use crate::devices::{self, leave};
+use crate::playback;
+use crate::state::app::AppState;
 use crate::{AppError, TapeApp};
 
 pub(crate) async fn handle(
@@ -47,9 +43,9 @@ pub(crate) async fn handle(
             state.data_changed();
             Ok(())
         }
-        AppCommand::ImportPath(path) => crate::imports::import(&state, path),
+        AppCommand::ImportPath(path) => crate::files::imports::import(&state, path),
         AppCommand::CancelImports => {
-            crate::imports::cancel(&state);
+            crate::files::imports::cancel(&state);
             Ok(())
         }
 
@@ -108,16 +104,16 @@ pub(crate) async fn handle(
         AppCommand::RemoveDevice { device_id } => devices::remove(&state, &device_id).await,
         AppCommand::LeaveLibrary => leave::handle(app, &state).await,
 
-        AppCommand::Download(scope) => crate::downloads::download(&state, scope).await,
-        AppCommand::CancelDownloads(scope) => crate::downloads::cancel(&state, &scope).await,
+        AppCommand::Download(scope) => crate::files::downloads::download(&state, scope).await,
+        AppCommand::CancelDownloads(scope) => crate::files::downloads::cancel(&state, &scope).await,
         AppCommand::CancelAllDownloads => {
-            crate::downloads::cancel_all(&state).await;
+            crate::files::downloads::cancel_all(&state).await;
             Ok(())
         }
         AppCommand::ClearDownloadFailures => {
-            crate::downloads::clear_failures(&state);
+            crate::files::downloads::clear_failures(&state);
             Ok(())
         }
-        AppCommand::DeleteFiles(scope) => crate::file_cleanup::delete_files(&state, scope).await,
+        AppCommand::DeleteFiles(scope) => crate::files::cleanup::delete_files(&state, scope).await,
     }
 }

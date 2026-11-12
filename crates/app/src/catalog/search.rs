@@ -1,10 +1,10 @@
-use crate::modes::app::AppState;
+use crate::state::app::AppState;
 use crate::{
     AppError, SearchAlbumViewModel, SearchArtistViewModel, SearchPaletteViewModel,
     SearchTrackViewModel,
 };
 
-use super::catalog::TRACK_ARTWORK_EDGE_PX;
+use crate::catalog::TRACK_ARTWORK_EDGE_PX;
 
 /// How many of each kind the palette asks for.
 const PALETTE_LIMIT: usize = 64;

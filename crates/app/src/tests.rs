@@ -282,13 +282,9 @@ fn system_rename_updates_library_info_and_membership_once() {
             if *device == state.library.device_id() && name == "Nouveau nom éè"));
         // Opening the modal again, or a temporarily unavailable native API,
         // must not announce another name or produce duplicate operations.
-        crate::controllers::app::devices::refresh_name(&state)
-            .await
-            .unwrap();
+        crate::devices::refresh_name(&state).await.unwrap();
         *native.0.lock().unwrap() = None;
-        crate::controllers::app::devices::refresh_name(&state)
-            .await
-            .unwrap();
+        crate::devices::refresh_name(&state).await.unwrap();
         assert_eq!(
             state.library.catalog.operations().await.unwrap().len(),
             before + 1
@@ -575,11 +571,11 @@ fn import(
 }
 
 /// What `Playback` reads the library of `app` through.
-fn library_tracks(app: &TapeApp) -> crate::playback_source::LibraryTracks {
+fn library_tracks(app: &TapeApp) -> crate::playback::source::LibraryTracks {
     let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
         panic!("expected the app");
     };
-    crate::playback_source::LibraryTracks {
+    crate::playback::source::LibraryTracks {
         library: state.library.clone(),
     }
 }
@@ -884,7 +880,7 @@ fn invite_and_join(
     phone
         .inner
         .runtime
-        .block_on(crate::controllers::join_at(
+        .block_on(crate::controller::join_at(
             phone,
             &phone_setup,
             &code,
@@ -3179,7 +3175,7 @@ fn the_cleanup_deletes_thumbnails_and_leaves_downloads_alone() {
     let cleanup = app
         .inner
         .runtime
-        .block_on(crate::file_cleanup::delete_unreferenced(
+        .block_on(crate::files::cleanup::delete_unreferenced(
             &app.inner.config_store,
             &app.inner.config_store.files,
             &paths,
@@ -3906,7 +3902,7 @@ fn the_files_being_downloaded_are_read_again_when_the_library_opens() {
     // What opening the library does: the table follows the storage.
     app.inner
         .runtime
-        .block_on(crate::downloads::open_downloading(
+        .block_on(crate::files::downloads::open_downloading(
             &library,
             &app.inner.network.open_catalog,
         ));

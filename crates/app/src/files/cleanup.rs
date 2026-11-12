@@ -16,9 +16,9 @@ use tape_core::ops::BlobId as OpBlobId;
 use tape_core::{BlobId as BlobText, TrackId, TrackQuery};
 use tape_storage::{Status, Storage, StoredFile};
 
-use crate::library_storage::LibraryStorageService;
-use crate::managers::ConfigStore;
-use crate::modes::app::AppState;
+use crate::state::app::AppState;
+use crate::store::ConfigStore;
+use crate::store::library_storage::LibraryStorageService;
 use crate::{AppError, AppResult, DownloadScope};
 
 /// What a sweep did.
@@ -201,7 +201,7 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
     let rows = library
         .catalog
         .track_view_rows(TrackQuery {
-            filter: crate::downloads::scope_filter(scope),
+            filter: crate::files::downloads::scope_filter(scope),
             ..TrackQuery::new()
         })
         .await?;
@@ -272,7 +272,7 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
     let released: Vec<BlobText> = files.iter().map(|(_, blob)| blob.clone()).collect();
     for batch in released.chunks(RELEASE_BATCH) {
         if let Err(error) = library.catalog.released_files(batch.to_vec()).await {
-            crate::file_reports::report_present(library, released.clone()).await;
+            crate::files::reports::report_present(library, released.clone()).await;
             return Err(error.into());
         }
     }
@@ -297,7 +297,7 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
             .iter()
             .map(|(file, _)| BlobText::from(file.blob))
             .collect();
-        crate::file_reports::report_present(library, blobs).await;
+        crate::files::reports::report_present(library, blobs).await;
     }
     removal.failed = failed
         .iter()
@@ -324,7 +324,7 @@ async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
                 }
             }
         }
-        crate::controllers::app::playback::publish(state).await?;
+        crate::playback::publish(state).await?;
     }
     drop(guard);
     // The rows, and the counts of the tags and the library.

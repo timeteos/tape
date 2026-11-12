@@ -5,15 +5,19 @@
 //! nor queued. Lists are filtered to the tracks that are here before they
 //! reach `Playback`, and a single track is checked.
 
+pub(crate) mod listens;
+pub(crate) mod player;
+pub(crate) mod source;
+
 use std::collections::HashMap;
 
 use tape_catalog::Track;
 use tape_core::{TrackFilter, TrackId, TrackQuery, ops};
 use tape_player::{Command, Playback, PlaybackState};
 
-use super::catalog::TRACK_ARTWORK_EDGE_PX;
-use crate::modes::app::AppState;
-use crate::playback_source::LibraryTracks;
+use crate::catalog::TRACK_ARTWORK_EDGE_PX;
+use crate::playback::source::LibraryTracks;
+use crate::state::app::AppState;
 use crate::{
     AppError, CatalogViewModel, FileStatus, PlayerViewModel, TrackRowViewModel, TracklistViewModel,
     duration_ms,
@@ -92,7 +96,7 @@ pub(crate) async fn transport(state: &AppState, command: Command) -> Result<(), 
 /// live one (the first play, or after the player died).
 async fn send(
     state: &AppState,
-    guard: &crate::player::PlayerCommand<'_>,
+    guard: &crate::playback::player::PlayerCommand<'_>,
     command: Command,
 ) -> Result<(), AppError> {
     let playback = guard.get_or_create(state).await?;

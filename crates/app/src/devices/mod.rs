@@ -1,10 +1,17 @@
 //! The members of the library: inviting a device, removing one.
 
+pub(crate) mod create_library;
+pub(crate) mod device_name;
+pub(crate) mod join_library;
+pub(crate) mod leave;
+pub(crate) mod replication;
+pub(crate) mod sync;
+
 use tape_core::ops::DeviceId;
 use tape_network::pairing::{INVITATION_LIFETIME, InvitedLibrary, private_addresses};
 
-use crate::modes::app::AppState;
-use crate::sync::refresh_members;
+use crate::devices::sync::refresh_members;
+use crate::state::app::AppState;
 use crate::{AppError, AppResult};
 
 /// Only this device publishes its system name; repeat reads do not append
@@ -66,7 +73,7 @@ pub(crate) async fn invite(state: &AppState) -> AppResult<()> {
             return;
         };
         let name = request.name.clone();
-        let device = crate::sync::new_device_id();
+        let device = crate::devices::sync::new_device_id();
         match task_state
             .library
             .catalog
@@ -118,7 +125,7 @@ pub(crate) async fn remove(state: &AppState, device_id: &str) -> AppResult<()> {
     state
         .library
         .catalog
-        .remove_device(device, crate::sync::new_discovery_secret())
+        .remove_device(device, crate::devices::sync::new_discovery_secret())
         .await?;
     refresh_members(state, &state.library, &state.network).await;
     Ok(())

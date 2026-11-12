@@ -20,10 +20,10 @@ use tokio::runtime::Handle;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
-use crate::importer::{ImportError, Importer, Prepared, PreparedFile, Source};
-use crate::library_storage::LibraryStorageService;
-use crate::managers::library::write_artwork_thumbnails;
-use crate::modes::app::AppState;
+use crate::files::importer::{ImportError, Importer, Prepared, PreparedFile, Source};
+use crate::state::app::AppState;
+use crate::store::library::write_artwork_thumbnails;
+use crate::store::library_storage::LibraryStorageService;
 use crate::{AppError, AppResult, ImportProgressPhase, ImportProgressViewModel, Library};
 
 /// Tracks written at a time.
@@ -373,7 +373,7 @@ impl Import {
             self.progress.imported += ids.len();
             // A file another job is still downloading is reported when that
             // download ends.
-            crate::file_reports::report_present(library, audio).await;
+            crate::files::reports::report_present(library, audio).await;
             self.state.data_changed();
         }
         library.files.record_imported_sources(&sources).await?;

@@ -11,11 +11,11 @@ use tape_player::{Playback, PlaybackEvent, PlaybackState, Player, PlayerEvent, P
 use tokio::sync::{RwLock, RwLockReadGuard, broadcast, mpsc, oneshot, watch};
 
 use crate::AppError;
-use crate::listens::{Listens, Write};
-use crate::modes::app::AppState;
+use crate::playback::listens::{Listens, Write};
 use crate::runtime::bounded_drain;
 #[cfg(test)]
 use crate::runtime::drain_before_abort;
+use crate::state::app::AppState;
 
 /// Makes the platform's player, and the channel it reports on. Called again
 /// when the player died (ADR 0007).
@@ -167,7 +167,7 @@ impl AppPlayer {
             return Err(AppError::Stale("playback session is closing"));
         }
         let (player, events) = self.factory.create()?;
-        let tracks = Arc::new(crate::playback_source::LibraryTracks {
+        let tracks = Arc::new(crate::playback::source::LibraryTracks {
             library: state.library.clone(),
         });
         let playback = Playback::start(player, events, tracks);
@@ -236,7 +236,7 @@ async fn finish_accounting(completions: Vec<oneshot::Receiver<()>>) -> bool {
 async fn follow(state: AppState, mut states: watch::Receiver<PlaybackState>) {
     while states.changed().await.is_ok() {
         states.borrow_and_update();
-        if let Err(error) = crate::controllers::app::playback::publish(&state).await {
+        if let Err(error) = crate::playback::publish(&state).await {
             state.publish_last_error(error);
         }
     }

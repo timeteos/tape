@@ -56,8 +56,8 @@ crates/net/transfer/     tape-transfer     the common part: tickets (both sides)
 crates/net/network/      tape-network      the transport: routes /t/<token>/<blob> to tape-transfer
 crates/data/storage/     tape-storage      the storage table, in the device database
 crates/data/catalog/     tape-catalog      which blobs a track, an album, a tag, the library need; their counts
-crates/app/src/downloads.rs                wiring, the downloads' view model, Download / CancelDownloads, the plans
-crates/app/src/file_cleanup.rs             DeleteFiles
+crates/app/src/files/downloads.rs          wiring, the downloads' view model, Download / CancelDownloads, the plans
+crates/app/src/files/cleanup.rs            DeleteFiles
 ```
 
 The catalog says what a library needs, the storage what the device has,

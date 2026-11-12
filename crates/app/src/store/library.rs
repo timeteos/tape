@@ -9,7 +9,9 @@ use tape_core::BlobId;
 use tape_core::ops::{self, DeviceId, DeviceKey};
 use tape_storage::{Status, Storage, StoredFile};
 
-use crate::library_storage::{ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageService};
+use crate::store::library_storage::{
+    ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageService,
+};
 use crate::{AppError, AppResult};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

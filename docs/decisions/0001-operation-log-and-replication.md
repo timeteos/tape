@@ -710,7 +710,7 @@ A round runs when the library opens, then again when one of these comes first:
 
 A change made, a member found or a download failure during a round waits for
 that round to end, and a sync that takes more than 120 seconds is dropped. This
-is the app's policy (`crates/app/src/sync.rs`), not the protocol's. It means
+is the app's policy (`crates/app/src/devices/sync.rs`), not the protocol's. It means
 that:
 
 - **Two devices that reach each other both sync**, independently, sometimes at
@@ -1165,10 +1165,10 @@ are refused all the same, since trust is checked on each one.
   - `tests/lan.rs`: two devices pair and replicate over the real network.
 - `crates/net/network`: the `Network` trait and the simulation (`sim`);
   `LanNetwork` is described in [0004](0004-network-and-pairing.md).
-- `crates/app/src/sync.rs` and `replication.rs`: the adapter `CatalogLog`
+- `crates/app/src/devices/sync.rs` and `devices/replication.rs`: the adapter `CatalogLog`
   (section 6), who to sync with and when (section 5).
-- `crates/app/src/file_reports.rs`: the one place that writes `AcquiredFile`.
-  `ReleasedFile` is written by `file_cleanup::delete_track_file` and
+- `crates/app/src/files/reports.rs`: the one place that writes `AcquiredFile`.
+  `ReleasedFile` is written by `files::cleanup::delete_track_file` and
   `delete_all_track_files` (section 4).
 
 Known differences between this record and the code:

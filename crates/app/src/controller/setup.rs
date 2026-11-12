@@ -1,8 +1,6 @@
-mod create_library;
-pub(crate) mod join_library;
-
 use crate::commands::SetupCommand;
-use crate::modes::setup::SetupState;
+use crate::devices::{create_library, join_library};
+use crate::state::setup::SetupState;
 use crate::{AppError, TapeApp};
 
 pub(crate) async fn handle(

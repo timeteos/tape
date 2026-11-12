@@ -13,9 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::Notify;
 
-use crate::controllers::app::{catalog, search, tags};
-use crate::modes::app::AppState;
-use crate::modes::catalog_state::CatalogState;
+use crate::catalog::{self, search, tags};
+use crate::state::app::AppState;
+use crate::state::catalog_state::CatalogState;
 
 #[derive(Default)]
 pub(crate) struct Projections {
@@ -70,7 +70,7 @@ pub(crate) async fn library(state: AppState, mut shown: CatalogState) {
         let known_totals = (!data_changed && catalog::same_listing(&shown, &wanted))
             .then(|| state.catalog.read(catalog::listing_totals_of))
             .flatten();
-        let failures = crate::downloads::failures(&state);
+        let failures = crate::files::downloads::failures(&state);
         match catalog::catalog_view(&state.library, &wanted, &failures, known_totals).await {
             // Not published if the state changed meanwhile: that change woke
             // this task, which computes for it next.

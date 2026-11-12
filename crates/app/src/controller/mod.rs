@@ -2,7 +2,7 @@ pub(crate) mod app;
 mod setup;
 
 #[cfg(test)]
-pub(crate) use setup::join_library::join_at;
+pub(crate) use crate::devices::join_library::join_at;
 
 use std::sync::Weak;
 

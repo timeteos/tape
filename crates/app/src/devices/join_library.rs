@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 
 use tape_network::pairing_code::PairingCode;
 
-use crate::modes::setup::SetupState;
+use crate::state::setup::SetupState;
 use crate::{AppError, CreateLibraryInput, Library, StatusViewModel, TapeApp};
 
 pub(crate) async fn handle(app: &TapeApp, state: &SetupState, code: &str) -> Result<(), AppError> {

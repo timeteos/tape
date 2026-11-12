@@ -1,6 +1,6 @@
-use crate::modes::catalog_state::CatalogState;
+use crate::devices::sync::AppNetwork;
 use crate::runtime::{RuntimeNode, SessionTasks};
-use crate::sync::AppNetwork;
+use crate::state::catalog_state::CatalogState;
 use crate::{
     AppCommand, CatalogViewModel, CommandSender, CommandView, DeviceSyncViewModel, DeviceViewModel,
     DownloadsViewModel, Library, LibraryInfoViewModel, PlayerViewModel, SearchPaletteViewModel,
@@ -28,7 +28,7 @@ pub struct AppView {
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) library: Library,
-    pub(crate) audio: Arc<crate::player::AppPlayer>,
+    pub(crate) audio: Arc<crate::playback::player::AppPlayer>,
     pub(crate) notifications: Arc<crate::notifications::AppNotifications>,
     /// What the catalog should show. Source of truth for the catalog query
     /// and the tag selection; never exposed directly to frontends.
@@ -45,7 +45,7 @@ pub(crate) struct AppState {
     session_tasks: Arc<SessionTasks>,
     pub(crate) network: Arc<AppNetwork>,
     /// The imports asked for in this session.
-    pub(crate) imports: Arc<crate::imports::ImportQueue>,
+    pub(crate) imports: Arc<crate::files::imports::ImportQueue>,
     /// Set while a ticker-issued `RefreshPlayback` is queued, so a busy
     /// controller doesn't accumulate a backlog of identical refreshes.
     playback_refresh_pending: Arc<AtomicBool>,
@@ -59,7 +59,7 @@ const PLAYBACK_TICK: Duration = Duration::from_millis(500);
 impl AppState {
     pub(crate) fn new_with_catalog(
         active_library: Library,
-        audio: Arc<crate::player::AppPlayer>,
+        audio: Arc<crate::playback::player::AppPlayer>,
         initial_catalog: CatalogViewModel,
         initial_tags: TagsViewModel,
         network: Arc<AppNetwork>,

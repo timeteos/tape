@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use crate::modes::app::AppState;
+use crate::state::app::AppState;
 use crate::{AppResult, TapeApp};
 
 /// How long the last sync may take, so that leaving never hangs on a member
@@ -30,8 +30,8 @@ pub(crate) async fn handle(app: &TapeApp, state: &AppState) -> AppResult<()> {
     // Downloads belong to the device and outlive the session: ask them to
     // stop (their files go when each has stopped). Imports die with the
     // session.
-    crate::downloads::cancel_all(state).await;
-    crate::imports::cancel(state);
+    crate::files::downloads::cancel_all(state).await;
+    crate::files::imports::cancel(state);
     let info = state.library.info.clone();
     let files = state.library.files.clone();
     let storage = state.library.storage.clone();
@@ -43,9 +43,9 @@ pub(crate) async fn handle(app: &TapeApp, state: &AppState) -> AppResult<()> {
     state
         .library
         .catalog
-        .remove_device(own, crate::sync::new_discovery_secret())
+        .remove_device(own, crate::devices::sync::new_discovery_secret())
         .await?;
-    crate::sync::final_round(state, &state.network, LAST_SYNC).await;
+    crate::devices::sync::final_round(state, &state.network, LAST_SYNC).await;
     app.inner
         .config_store
         .forget_library(&info.library_id)
@@ -67,10 +67,10 @@ pub(crate) async fn handle(app: &TapeApp, state: &AppState) -> AppResult<()> {
     }
     let db_path = info.db_path.clone();
     let _ = tokio::task::spawn_blocking(move || {
-        crate::managers::config_store::remove_copy(&db_path, None)
+        crate::store::config_store::remove_copy(&db_path, None)
     })
     .await;
-    crate::file_cleanup::delete_unreferenced(&app.inner.config_store, &files, storage.as_ref())
+    crate::files::cleanup::delete_unreferenced(&app.inner.config_store, &files, storage.as_ref())
         .await;
     Ok(())
 }

@@ -1,4 +1,4 @@
-use crate::modes::setup::SetupState;
+use crate::state::setup::SetupState;
 use crate::{AppError, CreateLibraryInput, Library, StatusViewModel, TapeApp};
 
 pub(crate) async fn handle(
@@ -14,7 +14,7 @@ pub(crate) async fn handle(
 
     log::debug!("setup create library requested name={name}");
     let library_id = uuid::Uuid::new_v4().to_string();
-    let device = crate::sync::new_device_id();
+    let device = crate::devices::sync::new_device_id();
     let info = app
         .inner
         .config_store
@@ -43,7 +43,7 @@ pub(crate) async fn handle(
     .await?;
     library
         .catalog
-        .set_discovery_secret(crate::sync::new_discovery_secret())
+        .set_discovery_secret(crate::devices::sync::new_discovery_secret())
         .await?;
     if let Err(error) = app.enter_app_async(library).await {
         app.show_error(error.to_string());
