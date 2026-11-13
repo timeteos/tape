@@ -24,10 +24,6 @@ struct Args {
     #[arg(long, hide = true)]
     machine_id: Option<String>,
 
-    /// Port to sync with other devices on; the default asks the OS for a free port.
-    #[arg(long, default_value_t = 0)]
-    port: u16,
-
     /// Do not sync with other devices.
     #[arg(long)]
     offline: bool,
@@ -50,7 +46,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let db_path = args.db.unwrap_or_else(default_device_db_path);
     log::info!("using device database {}", db_path.display());
     let mut config = TapeAppConfig::new(args.machine_id.unwrap_or_else(machine_id), db_path);
-    config.network_port = (!args.offline).then_some(args.port);
+    config.sync = !args.offline;
     config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());
     let files_path = config.files_path.clone();
     let app = TapeApp::open_with_services(

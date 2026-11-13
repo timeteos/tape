@@ -39,9 +39,8 @@ pub struct TapeAppConfig {
     pub db_path: PathBuf,
     pub library_name: String,
     pub files_path: PathBuf,
-    /// Port to sync with other devices on (`0` asks the OS for a free port);
-    /// `None` disables syncing.
-    pub network_port: Option<u16>,
+    /// Sync with other devices. The network picks its own port.
+    pub sync: bool,
     /// Find members on the local network when their address changed
     /// (ADR 0004); `None` disables it. The apps use the default.
     pub discovery: Option<tape_network::discovery::DiscoveryConfig>,
@@ -96,7 +95,7 @@ impl TapeAppConfig {
             library_name: "Tape Library".to_owned(),
             files_path,
             db_path,
-            network_port: None,
+            sync: false,
             discovery: None,
         }
     }

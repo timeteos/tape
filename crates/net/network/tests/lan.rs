@@ -26,7 +26,6 @@ impl Device {
         let config = LanConfig {
             connect_timeout: Duration::from_secs(2),
             request_timeout: Duration::from_secs(5),
-            ..LanConfig::default()
         };
         let network = LanNetwork::start(Identity::generate().unwrap(), peers.clone(), config)
             .await

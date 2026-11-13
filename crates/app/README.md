@@ -211,8 +211,8 @@ The current public surface centers on:
 - the config store keeps this device's key pair (a new one when the data
   turns up on another machine), each library's global id, and the last
   addresses of other devices;
-- `TapeAppConfig::network_port` turns syncing on (`None` in tests unless
-  they need it, `0` for any free port);
+- `TapeAppConfig::sync` turns syncing on (off in tests unless they need
+  it); the network asks the OS for its port;
 - each open library serves the replication protocol and syncs with its
   members (the `devices` of its catalog) at once, every 30 s and shortly
   after each local change; operations received from others refresh the

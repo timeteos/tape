@@ -126,8 +126,6 @@ impl Peers for MemoryPeers {
 
 #[derive(Debug, Clone)]
 pub struct LanConfig {
-    /// `0` asks the OS to allocate a free port (the default).
-    pub port: u16,
     pub connect_timeout: Duration,
     pub request_timeout: Duration,
 }
@@ -135,7 +133,6 @@ pub struct LanConfig {
 impl Default for LanConfig {
     fn default() -> Self {
         Self {
-            port: 0,
             connect_timeout: Duration::from_secs(3),
             request_timeout: Duration::from_secs(60),
         }
@@ -192,13 +189,14 @@ pub(crate) struct Inner {
 }
 
 impl LanNetwork {
-    /// Listen on all interfaces at `config.port`.
+    /// Listen on all interfaces, on a free port the OS gives
+    /// ([`LanNetwork::local_addr`]): nothing above the network chooses one.
     pub async fn start(
         identity: Identity,
         peers: Arc<dyn Peers>,
         config: LanConfig,
     ) -> Result<Self, LanError> {
-        let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, config.port))
+        let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))
             .await
             .map_err(LanError::Bind)?;
         let local_addr = listener.local_addr().map_err(LanError::Bind)?;

@@ -28,7 +28,6 @@ impl Device {
         let log = Arc::new(MemoryLog::new(device));
         let peers = Arc::new(MemoryPeers::new());
         let config = LanConfig {
-            port: 0,
             connect_timeout: Duration::from_secs(2),
             request_timeout: Duration::from_secs(10),
         };

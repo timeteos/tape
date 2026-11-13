@@ -58,10 +58,7 @@ async fn server() -> (LanNetwork, SocketAddr) {
     let network = LanNetwork::start(
         Identity::generate().unwrap(),
         Arc::new(MemoryPeers::new()),
-        LanConfig {
-            port: 0,
-            ..LanConfig::default()
-        },
+        LanConfig::default(),
     )
     .await
     .unwrap();

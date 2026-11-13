@@ -381,8 +381,7 @@ permissions.
   ([0001](0001-operation-log-and-replication.md), section 5). Tests run two apps that pair and exchange edits, then restart
   both on new ports and find each other again through discovery.
 - Desktop: "Join a library" on the setup screen; devices, "Add a device"
-  and "Remove" in the library info. It asks the OS for a free port by default; `--port` can override
-  this for diagnostics, and `--offline` disables networking.
+  and "Remove" in the library info. `--offline` disables networking.
 
 ## Consequences
 

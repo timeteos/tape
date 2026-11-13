@@ -22,20 +22,20 @@
 //! changes, stop the host and run, on the first machine:
 //!
 //! ```text
-//! cargo run -p tape-app --example lan_probe -- tag /tmp/probe-host 47480 moved
+//! cargo run -p tape-app --example lan_probe -- tag /tmp/probe-host moved
 //! ```
 //!
-//! It reopens the library on another port and creates the tag `moved`: the
-//! joining device knows only the old port, so it can only receive the tag
-//! after discovery finds the host.
+//! It reopens the library, on the new port the OS gives it, and creates the
+//! tag `moved`: the joining device knows only the old port, so it can only
+//! receive the tag after discovery finds the host.
 //!
 //! That host reaches the joining device at the address it remembers. For
-//! discovery alone, move both: stop the joining device, reopen it on
-//! another port waiting for a tag, then move the host again:
+//! discovery alone, move both: stop the joining device, reopen it waiting
+//! for a tag, then move the host again:
 //!
 //! ```text
-//! cargo run -p tape-app --example lan_probe -- wait-tag /tmp/probe-join 47491 again
-//! cargo run -p tape-app --example lan_probe -- tag /tmp/probe-host 47481 again
+//! cargo run -p tape-app --example lan_probe -- wait-tag /tmp/probe-join again
+//! cargo run -p tape-app --example lan_probe -- tag /tmp/probe-host again
 //! ```
 //!
 //! Lines starting with `[probe]` are the results; `[probe] FAIL` means the
@@ -58,12 +58,10 @@ fn main() {
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["host", dir, music] => host(Path::new(dir), Path::new(music)),
         ["join", dir, code] => join(Path::new(dir), code),
-        ["tag", dir, port, name] => tag(Path::new(dir), port.parse().expect("a port"), name),
-        ["wait-tag", dir, port, name] => {
-            wait_tag(Path::new(dir), port.parse().expect("a port"), name)
-        }
+        ["tag", dir, name] => tag(Path::new(dir), name),
+        ["wait-tag", dir, name] => wait_tag(Path::new(dir), name),
         _ => Err("usage: lan_probe host <dir> <music> | join <dir> <code> | \
-             tag <dir> <port> <name> | wait-tag <dir> <port> <name>"
+             tag <dir> <name> | wait-tag <dir> <name>"
             .to_owned()),
     };
     if let Err(message) = result {
@@ -73,7 +71,7 @@ fn main() {
 }
 
 fn host(dir: &Path, music: &Path) -> Result<(), String> {
-    let app = open(dir, "Probe host", 0)?;
+    let app = open(dir, "Probe host")?;
     let StateView::Setup(setup) = app.view_state() else {
         return Err(format!(
             "{} already holds a library; use a fresh folder",
@@ -127,12 +125,7 @@ fn host(dir: &Path, music: &Path) -> Result<(), String> {
 }
 
 fn join(dir: &Path, code: &str) -> Result<(), String> {
-    // Ask the OS for a free port; PROBE_PORT can override it for diagnostics.
-    let port = std::env::var("PROBE_PORT")
-        .ok()
-        .and_then(|port| port.parse().ok())
-        .unwrap_or(0);
-    let app = open(dir, "Probe join", port)?;
+    let app = open(dir, "Probe join")?;
     let StateView::Setup(setup) = app.view_state() else {
         return Err(format!(
             "{} already holds a library; use a fresh folder",
@@ -231,10 +224,10 @@ fn join(dir: &Path, code: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn tag(dir: &Path, port: u16, name: &str) -> Result<(), String> {
-    let app = open(dir, "Probe host", port)?;
+fn tag(dir: &Path, name: &str) -> Result<(), String> {
+    let app = open(dir, "Probe host")?;
     let view = app_view(&app)?;
-    println!("[probe] reopened on port {port}");
+    println!("[probe] reopened");
     view.commands
         .dispatch(AppCommand::CreateTag {
             name: name.to_owned(),
@@ -266,11 +259,11 @@ fn tag(dir: &Path, port: u16, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Reopen the library on `port` and wait for the tag `name` to arrive.
-fn wait_tag(dir: &Path, port: u16, name: &str) -> Result<(), String> {
-    let app = open(dir, "Probe join", port)?;
+/// Reopen the library and wait for the tag `name` to arrive.
+fn wait_tag(dir: &Path, name: &str) -> Result<(), String> {
+    let app = open(dir, "Probe join")?;
     let view = app_view(&app)?;
-    println!("[probe] reopened on port {port}, waiting for the tag {name}");
+    println!("[probe] reopened, waiting for the tag {name}");
     let started = Instant::now();
     wait(
         view.views.tags.updates.clone(),
@@ -286,12 +279,12 @@ fn wait_tag(dir: &Path, port: u16, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn open(dir: &Path, name: &str, port: u16) -> Result<TapeApp, String> {
+fn open(dir: &Path, name: &str) -> Result<TapeApp, String> {
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let machine = std::fs::read_to_string("/etc/machine-id").unwrap_or_else(|_| name.to_owned());
     let mut config = TapeAppConfig::new(machine.trim(), dir.join("device.db"));
     config.device_name = name.to_owned();
-    config.network_port = Some(port);
+    config.sync = true;
     config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());
     let app = TapeApp::open_with_services(
         config,

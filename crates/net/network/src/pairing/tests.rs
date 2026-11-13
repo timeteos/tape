@@ -24,10 +24,7 @@ async fn an_expired_invitation_is_refused() {
     use crate::identity::Identity;
     use crate::lan::{LanConfig, MemoryPeers};
 
-    let config = LanConfig {
-        port: 0,
-        ..LanConfig::default()
-    };
+    let config = LanConfig::default();
     let start = || async {
         LanNetwork::start(
             Identity::generate().unwrap(),

@@ -32,7 +32,7 @@ pub(crate) struct Device {
     /// the open library's table and its file reports (ADR 0001, section 4,
     /// `AcquiredFile`) follow them.
     pub(crate) row_changes: RowChanges,
-    /// `None`: syncing is off (not configured, or the port is taken).
+    /// `None`: syncing is off (not asked for, or the network cannot start).
     pub(crate) network: Option<Network>,
 }
 
@@ -71,19 +71,17 @@ impl Device {
             .await
             .map_err(|error| AppError::Failed(format!("failed to read the device key: {error}")))?;
         let (row_changes, _) = broadcast::channel(1024);
-        let network = match config.network_port {
-            None => None,
-            Some(port) => {
-                Network::start(
-                    &identity,
-                    &store,
-                    port,
-                    config.discovery.clone(),
-                    &row_changes,
-                    services.library_storage.clone(),
-                )
-                .await
-            }
+        let network = if config.sync {
+            Network::start(
+                &identity,
+                &store,
+                config.discovery.clone(),
+                &row_changes,
+                services.library_storage.clone(),
+            )
+            .await
+        } else {
+            None
         };
         if network.is_none() {
             // Nothing else settles the files a stopped run was writing.
@@ -100,12 +98,11 @@ impl Device {
 }
 
 impl Network {
-    /// Listen on `port`, with discovery alongside when configured. `None`
-    /// when the port cannot be taken.
+    /// Listen, with discovery alongside when configured. `None` when the
+    /// network cannot start.
     async fn start(
         identity: &Identity,
         store: &ConfigStore,
-        port: u16,
         discovery: Option<DiscoveryConfig>,
         row_changes: &RowChanges,
         paths: Arc<dyn LibraryStorageService>,
@@ -123,17 +120,14 @@ impl Network {
             store.clone(),
             &Handle::current(),
         ));
-        let config = LanConfig {
-            port,
-            ..LanConfig::default()
-        };
-        let lan = match LanNetwork::start(identity.clone(), peers.clone(), config).await {
-            Ok(lan) => Arc::new(lan),
-            Err(error) => {
-                log::warn!("syncing is unavailable: {error}");
-                return None;
-            }
-        };
+        let lan =
+            match LanNetwork::start(identity.clone(), peers.clone(), LanConfig::default()).await {
+                Ok(lan) => Arc::new(lan),
+                Err(error) => {
+                    log::warn!("syncing is unavailable: {error}");
+                    return None;
+                }
+            };
         let port = lan.local_addr().port();
         log::info!("listening for other devices on port {port}");
         let discovery = discovery.and_then(|config| {

@@ -935,7 +935,7 @@ fn open_networked_app(
 ) -> TapeApp {
     let mut config = TapeAppConfig::new(format!("machine of {name}"), dir.join("tape.db"));
     config.device_name = name.to_owned();
-    config.network_port = Some(0);
+    config.sync = true;
     config.discovery = discovery;
     // Each simulated machine has its own native name, not this test host's.
     struct FixedName(String);
