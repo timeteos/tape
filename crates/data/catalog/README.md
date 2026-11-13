@@ -18,6 +18,9 @@ from it. See [ADR 0001](../../../docs/decisions/0001-operation-log-and-replicati
   included). Albums and artists are views: nothing writes them.
 - **Reads** for views: `tracks`, `track_view_rows`, `count_tracks`,
   `album_groups`, `albums`, `artists`, `tags`, `tag_usage`.
+- **Streams ordered IDs** through `track_id_rows`, keeping one pooled connection and
+  one query result open until the cursor is dropped. Playback uses it to freeze sources
+  without collecting every ID in RAM.
 - **Rebuilds** the tables from the log (`rebuild`).
 
 It does not know where files are: `files(filter)` says which blobs a scope

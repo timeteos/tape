@@ -1,6 +1,6 @@
 //! The search palette: opening, closing, the draft, the rows and their selection.
 
-use tape_app::{AppCommand, CatalogCommand, PlaybackCommand, SearchPaletteViewModel};
+use tape_app::{AppCommand, CatalogCommand, PlaybackCommand, QueueSource, SearchPaletteViewModel};
 
 use super::TapeRoot;
 use crate::search_list::{self, Row, Section};
@@ -128,7 +128,9 @@ impl TapeRoot {
         };
         if let Some(track) = self.search_results.tracks.get(index) {
             let id = track.id.clone();
-            self.dispatch(AppCommand::Playback(PlaybackCommand::PlayNext(id)));
+            self.dispatch(AppCommand::Playback(PlaybackCommand::PlayNext(
+                QueueSource::Track(id),
+            )));
         }
     }
 }

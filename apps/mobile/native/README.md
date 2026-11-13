@@ -54,3 +54,13 @@ cargo test -p tape-mobile -p tape-player -p tape-downloader --features tape-mobi
 See [the mobile README](../README.md) for prebuild, Android builds and device setup.
 
 Android and iOS bindings use opt-in UniFFI 0.32 procedural macros.
+
+Playback uses `playTrack(trackId)` for a row click (canonical order starting at that track),
+and `playView(random)` for Play/Random buttons. The bridge maps these to `Play(Order)`;
+`tape-app` captures the source from its own state before queueing playback work. Neither
+JavaScript nor the bridge reconstructs a playback list from the visible rows.
+
+Playback replacement prompts arrive as `tracklist.replacement` (a string request ID).
+The JavaScript client shows a Cancel / Erase and play alert and answers through
+`confirmTracklistReplacement`. Rust consumes the pending captured request; the UI does
+not reconstruct its source. Cancelling or answering an obsolete request erases nothing.

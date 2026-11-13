@@ -13,6 +13,20 @@ impl TapeRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(request_id) = self.tracklist_view.replacement {
+            if event.keystroke.key.as_str() == "escape" {
+                self.dispatch(tape_app::AppCommand::Playback(
+                    tape_app::PlaybackCommand::ConfirmTracklistReplacement {
+                        request_id,
+                        replace: false,
+                    },
+                ));
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
+
         // Escape closes the menus.
         if event.keystroke.key.as_str() == "escape"
             && (self.track_context_menu.is_some()
@@ -87,14 +101,13 @@ impl TapeRoot {
                         && !modifiers.platform
                         && !modifiers.function;
 
-                    if allows_text {
-                        if let Some(text) = &event.keystroke.key_char {
-                            if !text.chars().any(char::is_control) {
-                                self.new_tag_draft.push_str(text);
-                                cx.stop_propagation();
-                                cx.notify();
-                            }
-                        }
+                    if allows_text
+                        && let Some(text) = &event.keystroke.key_char
+                        && !text.chars().any(char::is_control)
+                    {
+                        self.new_tag_draft.push_str(text);
+                        cx.stop_propagation();
+                        cx.notify();
                     }
                 }
             }
@@ -107,15 +120,13 @@ impl TapeRoot {
                     self.handle_create_library_key_down(event)
                 }
                 Some(LibrarySetupModal::JoinLibrary) => self.handle_join_library_key_down(event),
-                Some(LibrarySetupModal::ImportMusic) => {
-                    if event.keystroke.key.as_str() == "escape" {
-                        self.close_library_setup_modal();
-                        true
-                    } else {
-                        false
-                    }
+                Some(LibrarySetupModal::ImportMusic)
+                    if event.keystroke.key.as_str() == "escape" =>
+                {
+                    self.close_library_setup_modal();
+                    true
                 }
-                None => false,
+                Some(LibrarySetupModal::ImportMusic) | None => false,
             };
 
             if consumed {
@@ -166,15 +177,14 @@ impl TapeRoot {
                     && !modifiers.platform
                     && !modifiers.function;
 
-                if allows_text {
-                    if let Some(text) = &event.keystroke.key_char {
-                        if !text.chars().any(char::is_control) {
-                            self.search_draft.push_str(text);
-                            self.search_draft_changed();
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    }
+                if allows_text
+                    && let Some(text) = &event.keystroke.key_char
+                    && !text.chars().any(char::is_control)
+                {
+                    self.search_draft.push_str(text);
+                    self.search_draft_changed();
+                    cx.stop_propagation();
+                    cx.notify();
                 }
             }
         }

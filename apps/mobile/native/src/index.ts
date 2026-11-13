@@ -48,11 +48,9 @@ export async function playTrack(trackId: string): Promise<void> {
   await TapeMobileBridgeModule.playTrack(trackId);
 }
 
-export async function activateTrackFromView(
-  trackId: string,
-  shuffling: boolean,
-): Promise<void> {
-  await TapeMobileBridgeModule.activateTrackFromView(trackId, shuffling);
+/** Play the complete current view; Rust supplies its source and starting track. */
+export async function playView(random: boolean): Promise<void> {
+  await TapeMobileBridgeModule.playView(random);
 }
 
 export async function togglePlayback(): Promise<void> {
@@ -104,4 +102,12 @@ export async function requestNotificationPermission(): Promise<void> { await Tap
 export async function refreshNotificationPermission(): Promise<void> { await TapeMobileBridgeModule.refreshNotificationPermission(); }
 export async function setNotificationPreferences(downloadErrors: boolean | null, nowPlaying: boolean | null): Promise<void> {
   await TapeMobileBridgeModule.setNotificationPreferences(downloadErrors, nowPlaying);
+}
+
+export async function confirmTracklistReplacement(requestId: string, replace: boolean): Promise<void> {
+  await TapeMobileBridgeModule.confirmTracklistReplacement(requestId, replace);
+}
+
+export async function queueSource(kind: "track" | "album" | "tag", id: string, next: boolean): Promise<void> {
+  await TapeMobileBridgeModule.queueSource(kind, id, next);
 }

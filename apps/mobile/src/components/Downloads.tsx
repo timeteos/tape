@@ -15,7 +15,7 @@ import {
   unavailable,
 } from "@/src/tape/downloads";
 import type { CollectionFilesDto, DownloadPlanDto, RemovalPlanDto, TrackRowDto } from "@/src/tape/types";
-import { errorMessage, useDevices, useDownloads, useReceived } from "@/src/tape/useAppSnapshot";
+import { errorMessage, useApp, useDevices, useDownloads, useReceived } from "@/src/tape/useAppSnapshot";
 
 // The downloads' colors, as in the validated mock.
 const BLUE = "#82AAFF";
@@ -221,6 +221,9 @@ export type ActionsTarget = { scope: Scope; name: string };
  */
 export function FileActions({ target, onClose }: { target: ActionsTarget | null; onClose: () => void }) {
   const insets = useSafeAreaInsets();
+  const app = useApp();
+  const queueKind = target?.scope.kind;
+  const queueable = queueKind === "track" || queueKind === "album" || queueKind === "tag";
   // The plans of the target they were counted for.
   const [counted, setCounted] = useState<{
     target: ActionsTarget;
@@ -257,6 +260,12 @@ export function FileActions({ target, onClose }: { target: ActionsTarget | null;
           <Text style={styles.muted}>Counting the files…</Text>
         ) : (
           <>
+            {queueable && (app?.tracklist.totalCount ?? 0) > 0 && plans.removal.tracks > 0 && target != null ? (
+              <>
+                <ActionRow icon={<Icon name="down" />} text="Play next" onPress={() => choose(() => tapeMobileClient.queueSource(queueKind, target.scope.id, true))} />
+                <ActionRow icon={<Icon name="down" />} text="Add to queue" onPress={() => choose(() => tapeMobileClient.queueSource(queueKind, target.scope.id, false))} />
+              </>
+            ) : null}
             {plans.download.tracks > 0 && target != null ? (
               <ActionRow
                 icon={<Icon name="down" />}

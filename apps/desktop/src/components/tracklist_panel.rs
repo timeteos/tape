@@ -18,16 +18,7 @@ const SEPARATOR_INSET: f32 = 58.;
 /// What is carried while an upcoming row is dragged: its tape position.
 #[derive(Clone)]
 pub(crate) struct TracklistDrag {
-    position: usize,
-    title: SharedString,
-}
-
-/// What is carried while a queued row is dragged: its index in the queue.
-/// A distinct type from `TracklistDrag`, so queued and tape rows cannot be
-/// dropped on each other (the player cannot move a track between them).
-#[derive(Clone)]
-pub(crate) struct QueueDrag {
-    index: usize,
+    place: tape_player::Place,
     title: SharedString,
 }
 
@@ -111,6 +102,7 @@ impl TapeRoot {
                             .child(count_label),
                     ),
             )
+            .child(self.tracklist_page_buttons(false, cx))
             .child(Self::ghost_text_button(
                 "clear-tracklist",
                 "Clear",
@@ -153,7 +145,12 @@ impl TapeRoot {
                         };
                         entity.update(cx, |this, cx| match item {
                             TracklistItem::Tape(position) => {
-                                match this.tracklist_view.rows.get(position).cloned() {
+                                match this
+                                    .tracklist_view
+                                    .rows
+                                    .get(position - this.tracklist_view.visible_range.start)
+                                    .cloned()
+                                {
                                     Some(row) => this.render_tracklist_row(
                                         index,
                                         RowKind::Tape(position),
@@ -164,7 +161,12 @@ impl TapeRoot {
                                 }
                             }
                             TracklistItem::Queued(queued) => {
-                                match this.tracklist_view.added.get(queued).cloned() {
+                                match this
+                                    .tracklist_view
+                                    .added
+                                    .get(queued - this.tracklist_view.added_range.start)
+                                    .cloned()
+                                {
                                     Some(row) => this.render_tracklist_row(
                                         index,
                                         RowKind::Queued(queued),
@@ -211,21 +213,86 @@ impl TapeRoot {
         let queued = view.added.len();
         // Where the queue goes: after the current track, or first if
         // nothing is playing.
-        let queue_at = view.head.map_or(0, |head| (head + 1).min(tape));
+        let queue_at = view.head.map_or(0, |head| {
+            (head + 1)
+                .saturating_sub(view.visible_range.start)
+                .min(tape)
+        });
         let mut items = Vec::with_capacity(tape + queued + 2);
         for position in 0..=tape {
             if position == queue_at && queued > 0 {
                 items.push(TracklistItem::QueueHeader);
-                items.extend((0..queued).map(TracklistItem::Queued));
+                items.extend(
+                    (view.added_range.start..view.added_range.start + queued)
+                        .map(TracklistItem::Queued),
+                );
                 if position < tape {
                     items.push(TracklistItem::NextHeader);
                 }
             }
             if position < tape {
-                items.push(TracklistItem::Tape(position));
+                items.push(TracklistItem::Tape(view.visible_range.start + position));
             }
         }
         items
+    }
+
+    fn tracklist_page_buttons(&self, added: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let view = &self.tracklist_view;
+        let start = if added {
+            view.added_range.start
+        } else {
+            view.visible_range.start
+        };
+        let total = if added {
+            view.added_count
+        } else {
+            view.total_count
+        };
+        let tape = view.visible_range.start;
+        let queue = view.added_range.start;
+        div()
+            .flex()
+            .children(
+                [(false, "‹"), (true, "›")]
+                    .into_iter()
+                    .map(|(next, label)| {
+                        let target = if next {
+                            start
+                                .saturating_add(50)
+                                .min(total.saturating_sub(1) / 50 * 50)
+                        } else {
+                            start.saturating_sub(50)
+                        };
+                        Self::ghost_text_button(
+                            ("tracklist-page", (added as usize) * 2 + next as usize),
+                            label,
+                            cx.listener(move |this, _, _, cx| {
+                                this.dispatch(AppCommand::Playback(
+                                    PlaybackCommand::ReadTracklistPage {
+                                        tape_start: Some(if added { tape } else { target }),
+                                        added_start: if added { target } else { queue },
+                                    },
+                                ));
+                                cx.notify();
+                            }),
+                        )
+                    }),
+            )
+            .when(!added, |row| {
+                row.child(Self::ghost_text_button(
+                    "tracklist-follow",
+                    "Current",
+                    cx.listener(move |this, _, _, cx| {
+                        this.dispatch(AppCommand::Playback(PlaybackCommand::ReadTracklistPage {
+                            tape_start: None,
+                            added_start: queue,
+                        }));
+                        cx.notify();
+                    }),
+                ))
+            })
+            .into_any_element()
     }
 
     /// A 48px section header, its label at the bottom.
@@ -277,8 +344,18 @@ impl TapeRoot {
                 cx.notify();
             }),
         );
-        Self::section_header_frame("Queue", Some(self.tracklist_view.added_count), Some(clear))
-            .into_any_element()
+        Self::section_header_frame(
+            "Queue",
+            Some(self.tracklist_view.added_count),
+            Some(
+                div()
+                    .flex()
+                    .child(self.tracklist_page_buttons(true, cx))
+                    .child(clear)
+                    .into_any_element(),
+            ),
+        )
+        .into_any_element()
     }
 
     /// `item` is the index in the list (for element ids); `kind` says what
@@ -304,9 +381,6 @@ impl TapeRoot {
         let is_history = tape_position
             .zip(head)
             .is_some_and(|(position, head)| position < head);
-        let is_upcoming = tape_position
-            .zip(head)
-            .is_some_and(|(position, head)| position > head);
         let paused = self
             .player_view
             .as_ref()
@@ -461,48 +535,31 @@ impl TapeRoot {
                         .bg(t.accent),
                 )
             })
-            .when_some(queued_index, |this, queued| {
-                let drag = QueueDrag {
-                    index: queued,
-                    title: title.clone(),
+            .when(!is_current, |this| {
+                let place = match kind {
+                    RowKind::Tape(p) => tape_player::Place::Tape(p),
+                    RowKind::Queued(p) => tape_player::Place::Added(p),
                 };
-                this.on_drag(drag, |drag, _offset, _window, cx| {
-                    let title = drag.title.clone();
-                    cx.new(|_| TracklistDragPreview { title })
-                })
-                .drag_over::<QueueDrag>(|style, _, _, _| {
-                    let t = theme();
-                    style.bg(t.ghost_selected).border_color(t.accent)
-                })
-                .on_drop(cx.listener(move |this, dragged: &QueueDrag, _, cx| {
-                    if dragged.index != queued {
-                        this.dispatch(AppCommand::Playback(PlaybackCommand::SwapQueuedEntries(
-                            dragged.index,
-                            queued,
-                        )));
-                    }
-                    cx.notify();
-                }))
-            })
-            .when(is_upcoming, |this| {
-                let position = tape_position.unwrap_or(0);
-                let drag = TracklistDrag {
-                    position,
-                    title: title.clone(),
-                };
-                this.on_drag(drag, |drag, _offset, _window, cx| {
-                    let title = drag.title.clone();
-                    cx.new(|_| TracklistDragPreview { title })
-                })
+                this.on_drag(
+                    TracklistDrag {
+                        place,
+                        title: title.clone(),
+                    },
+                    |drag, _, _, cx| {
+                        let title = drag.title.clone();
+                        cx.new(|_| TracklistDragPreview { title })
+                    },
+                )
                 .drag_over::<TracklistDrag>(|style, _, _, _| {
-                    let t = theme();
-                    style.bg(t.ghost_selected).border_color(t.accent)
+                    style
+                        .bg(theme().ghost_selected)
+                        .border_color(theme().accent)
                 })
                 .on_drop(cx.listener(
                     move |this, dragged: &TracklistDrag, _, cx| {
-                        if dragged.position != position {
+                        if dragged.place != place {
                             this.dispatch(AppCommand::Playback(
-                                PlaybackCommand::SwapTracklistEntries(dragged.position, position),
+                                PlaybackCommand::SwapTracklistPlaces(dragged.place, place),
                             ));
                         }
                         cx.notify();

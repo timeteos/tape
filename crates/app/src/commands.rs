@@ -82,19 +82,43 @@ pub enum ImportCommand {
     CancelImports,
 }
 
+/// How to traverse the current view's complete, ordered list of local tracks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Order {
+    Canonic,
+    Random,
+    /// Start at this track, then continue in the view's order, without shuffle.
+    StartingAt(TrackId),
+}
+
+/// What may be added explicitly, independently of the current view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueueSource {
+    Track(TrackId),
+    Album(AlbumId),
+    Tag(TagId),
+}
+
 #[derive(Debug)]
 pub enum PlaybackCommand {
-    // music control
-    /// Play the track, and after it the rest of the view it is in (the
-    /// tracks that are on this device). A track not on this device is
-    /// refused.
-    PlayTrack(TrackId),
-    /// The same, the view shuffled, the track first.
-    PlayTrackShuffled(TrackId),
-    /// Play the track right after the current one.
-    PlayNext(TrackId),
-    /// Play the track after those already queued.
-    AddToQueue(TrackId),
+    /// Play the current view. The app captures its source before queueing work.
+    Play(Order),
+    /// Insert the source, in order, before the tracks already queued.
+    PlayNext(QueueSource),
+    /// Append the source, in order, after the tracks already queued.
+    AddToQueue(QueueSource),
+    /// Answer the replacement prompt identified by this request.
+    ConfirmTracklistReplacement {
+        request_id: u64,
+        replace: bool,
+    },
+    /// Swap entries across history, upcoming tape and the added queue.
+    SwapTracklistPlaces(tape_player::Place, tape_player::Place),
+    /// Read bounded tracklist pages; None follows the head.
+    ReadTracklistPage {
+        tape_start: Option<usize>,
+        added_start: usize,
+    },
     TogglePlayback,
     Seek(u64),
     Previous,
@@ -103,9 +127,9 @@ pub enum PlaybackCommand {
     // tracklist
     /// Play the track at this position of the tracklist's tape.
     ActivateTracklistEntry(usize),
-    /// Swap two upcoming entries of the tracklist: positions ahead of the
-    /// current track. Nothing happens otherwise.
+    /// Swap two tape entries; neither may be current.
     SwapTracklistEntries(usize, usize),
+    /// Clear upcoming and added entries without stopping the current track.
     ClearTracklist,
     /// Play the i-th queued track (added with "play next" / "add to queue")
     /// now; it and those queued before it leave the queue.

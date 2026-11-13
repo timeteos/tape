@@ -9,14 +9,17 @@ use std::{cmp, rc::Rc};
 
 const DEFAULT_OVERSCAN: usize = 2;
 
+type VisibleRangeCallback = dyn Fn(std::ops::Range<usize>, &mut Window, &mut App);
+type RenderItem = dyn Fn(usize, &mut Window, &mut App) -> AnyElement;
+
 pub struct UniformList {
     item_count: usize,
     item_height: Pixels,
     scroll_handle: Option<UniformListScrollHandle>,
     overscan: usize,
-    on_visible_range: Option<Rc<dyn Fn(std::ops::Range<usize>, &mut Window, &mut App)>>,
+    on_visible_range: Option<Rc<VisibleRangeCallback>>,
     interactivity: Interactivity,
-    render_item: Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>,
+    render_item: Rc<RenderItem>,
 }
 
 pub struct UniformListFrameState {

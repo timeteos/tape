@@ -458,6 +458,7 @@ pub struct TracklistEntryDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TracklistDto {
+    pub replacement: Option<String>,
     pub total_count: u32,
     pub visible_start: u32,
     pub visible_end: u32,
@@ -726,6 +727,7 @@ impl TryFrom<TracklistViewModel> for TracklistDto {
     fn try_from(value: TracklistViewModel) -> MobileBridgeResult<Self> {
         let (visible_start, visible_end) = range_bounds(value.visible_range)?;
         Ok(Self {
+            replacement: value.replacement.map(|id| id.to_string()),
             total_count: u32::try_from(value.total_count)?,
             visible_start,
             visible_end,

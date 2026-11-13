@@ -71,7 +71,7 @@ Inspirations concrètes retenues du repo observé :
 - le modal `Downloads` liste les téléchargements en cours, avec `Cancel`, `Cancel all` et `Retry` ; un modal `Not enough space` apparaît quand un téléchargement ne tient pas sur le disque ;
 - elle affiche un écran de démarrage dédié quand il n'y a pas de bibliothèque, avec `Create library` et `Join a library`, et un écran « Your library is empty » avec `Import music` quand elle est vide ;
 - le code d'invitation tapé reste local à la UI ; sa soumission passe par `SetupCommand::JoinLibrary { code }`, et une erreur revient par le statut de l'écran de démarrage ;
-- elle lance la lecture au clic sur une piste locale (`PlaybackCommand::PlayTrack`) ; les pistes absentes de l'appareil ne se lancent pas ;
+- elle lance la lecture au clic sur une piste locale (`PlaybackCommand::Play(Order::StartingAt(track_id))`) ; les pistes absentes de l'appareil ne se lancent pas ;
 - Ctrl/⌘-clic et Shift-clic sélectionnent plusieurs pistes ; le clic droit ouvre un menu (`Play`, `Play next`, `Add to queue`, `Download`, `Remove from this device`, `Tags…`) ;
 - elle affiche la piste courante, la position et quelques erreurs utilisateur simples ; la position avance par repaint toutes les 500 ms pendant la lecture, à partir de la position portée par l'état du player ;
 - elle permet de scrubber la barre de progression à la souris avec `seek` au relâchement ;
@@ -106,3 +106,8 @@ Flux icônes actuel :
 - accéder directement au stockage ;
 - réimplémenter le modèle métier ;
 - parler au réseau sans passer par la couche applicative.
+
+Le remplacement d'une tracklist avec des pistes encore à jouer demande confirmation
+(Cancel / Erase and play). Les clics dans la tracklist déplacent la tête sans confirmation.
+Les flèches du panneau et de Queue parcourent les pages ; le glisser-déposer échange les
+pistes entre historique, pistes à venir et ajouts, sauf la piste courante.

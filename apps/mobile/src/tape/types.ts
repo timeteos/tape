@@ -228,6 +228,7 @@ export type TracklistEntryDto = {
 };
 
 export type TracklistDto = {
+  replacement: string | null;
   totalCount: number;
   visibleStart: number;
   visibleEnd: number;

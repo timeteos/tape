@@ -1,11 +1,12 @@
 use crate::device::Device;
+use crate::playback::PlaybackRequest;
 use crate::runtime::{RuntimeNode, SessionTasks, bounded_drain};
 use crate::state::catalog_state::CatalogState;
 use crate::{
     AppCommand, CatalogViewModel, CommandSender, CommandView, DeviceSyncViewModel, DeviceViewModel,
-    DownloadsViewModel, FileCommand, Library, LibraryInfoViewModel, PlaybackCommand,
-    PlayerViewModel, SearchPaletteViewModel, StatusViewModel, TagsViewModel, TrackTagsViewModel,
-    TracklistViewModel, ViewNode,
+    DownloadsViewModel, FileCommand, Library, LibraryInfoViewModel, PlayerViewModel,
+    SearchPaletteViewModel, StatusViewModel, TagsViewModel, TrackTagsViewModel, TracklistViewModel,
+    ViewNode,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -29,6 +30,8 @@ pub struct AppView {
 pub(crate) struct AppState {
     pub(crate) library: Library,
     pub(crate) playback: tape_player::Playback,
+    pub(crate) tracklist_page: Arc<Mutex<(Option<usize>, usize)>>,
+    pub(crate) play_confirmation: Arc<Mutex<crate::playback::PlayConfirmation>>,
     pub(crate) notifications: Arc<crate::notifications::AppNotifications>,
     /// What the catalog should show. Source of truth for the catalog query
     /// and the tag selection; never exposed directly to frontends.
@@ -55,8 +58,8 @@ pub(crate) struct AppState {
     /// The commands of the playback and files owners, run one by one in the
     /// order queued by a worker task each. The receivers wait here until
     /// the session's tasks start (`start_command_workers`).
-    playback_commands: mpsc::UnboundedSender<PlaybackCommand>,
-    playback_inbox: Inbox<PlaybackCommand>,
+    playback_commands: mpsc::UnboundedSender<PlaybackRequest>,
+    playback_inbox: Inbox<PlaybackRequest>,
     file_commands: mpsc::UnboundedSender<FileCommand>,
     file_inbox: Inbox<FileCommand>,
 }
@@ -89,6 +92,8 @@ impl AppState {
             file_inbox: Arc::new(Mutex::new(Some(file_receiver))),
             library: active_library,
             playback,
+            play_confirmation: Arc::default(),
+            tracklist_page: Arc::default(),
             catalog_state: RuntimeNode::named("app.catalog_state", CatalogState::default()),
             player: RuntimeNode::named("app.player", None),
             catalog: RuntimeNode::named("app.catalog", CatalogViewModel::default()),
@@ -118,7 +123,7 @@ impl AppState {
     }
 
     /// Put a playback command in the playback worker's queue; it does not wait.
-    pub(crate) fn queue_playback(&self, command: PlaybackCommand) {
+    pub(crate) fn queue_playback(&self, command: PlaybackRequest) {
         // Fails only once the session is closing: nothing is left to run it.
         let _ = self.playback_commands.send(command);
     }

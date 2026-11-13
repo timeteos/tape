@@ -6,7 +6,7 @@ use gpui::{
     Window, anchored, div, px,
 };
 use tape_app::{
-    AppCommand, DownloadPlan, DownloadScope, FileStatus, PlaybackCommand, RemovalPlan,
+    AppCommand, DownloadPlan, DownloadScope, FileStatus, PlaybackCommand, QueueSource, RemovalPlan,
     TagViewModel, TrackRowViewModel,
 };
 use tape_core::TrackId;
@@ -273,6 +273,34 @@ impl TapeRoot {
             "tag-context-menu",
             menu.position,
             vec![
+                Entry::item(
+                    "Play next",
+                    files.local > 0 && self.tracklist_view.total_count > 0,
+                    {
+                        let id = menu.tag.id.clone();
+                        cx.listener(move |this, _, _, cx| {
+                            this.tag_context_menu = None;
+                            this.dispatch(AppCommand::Playback(PlaybackCommand::PlayNext(
+                                QueueSource::Tag(id.clone()),
+                            )));
+                            cx.notify();
+                        })
+                    },
+                ),
+                Entry::item(
+                    "Add to queue",
+                    files.local > 0 && self.tracklist_view.total_count > 0,
+                    {
+                        let id = menu.tag.id.clone();
+                        cx.listener(move |this, _, _, cx| {
+                            this.tag_context_menu = None;
+                            this.dispatch(AppCommand::Playback(PlaybackCommand::AddToQueue(
+                                QueueSource::Tag(id.clone()),
+                            )));
+                            cx.notify();
+                        })
+                    },
+                ),
                 Entry::item("Download tag", missing, download),
                 Entry::item("Remove from this device", files.local > 0, remove),
             ],
@@ -305,7 +333,7 @@ impl TapeRoot {
             cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.track_context_menu = None;
                 this.dispatch(AppCommand::Playback(PlaybackCommand::PlayNext(
-                    track_id.clone(),
+                    QueueSource::Track(track_id.clone()),
                 )));
                 cx.notify();
             })
@@ -315,7 +343,7 @@ impl TapeRoot {
             cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.track_context_menu = None;
                 this.dispatch(AppCommand::Playback(PlaybackCommand::AddToQueue(
-                    track_id.clone(),
+                    QueueSource::Track(track_id.clone()),
                 )));
                 cx.notify();
             })
@@ -366,8 +394,16 @@ impl TapeRoot {
         } else {
             vec![
                 Entry::item("Play", playable, play),
-                Entry::item("Play next", playable, play_next),
-                Entry::item("Add to queue", playable, add_to_queue),
+                Entry::item(
+                    "Play next",
+                    playable && self.tracklist_view.total_count > 0,
+                    play_next,
+                ),
+                Entry::item(
+                    "Add to queue",
+                    playable && self.tracklist_view.total_count > 0,
+                    add_to_queue,
+                ),
                 Entry::Separator,
             ]
             .into_iter()

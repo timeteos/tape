@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use tape_app::{
     AppCommand, AppView, CatalogCommand, CatalogViewModel, CollectionKind, CommandView,
     DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT, DeviceCommand, DownloadScope, FileCommand,
-    NotificationCommand, PlaybackCommand, SetupCommand, StateView, TapeApp,
+    NotificationCommand, Order, PlaybackCommand, SetupCommand, StateView, TapeApp,
 };
 use tape_core::TagId;
 
@@ -91,6 +91,40 @@ impl MobileBridge {
             NotificationCommand::SetNotificationPreferences {
                 download_errors,
                 now_playing,
+            },
+        ))
+    }
+
+    pub fn queue_source(&self, kind: String, id: String, next: bool) -> MobileBridgeResult<()> {
+        let source = match kind.as_str() {
+            "track" => tape_app::QueueSource::Track(id.into()),
+            "album" => tape_app::QueueSource::Album(id.into()),
+            "tag" => tape_app::QueueSource::Tag(id.into()),
+            _ => {
+                return Err(MobileBridgeError::new(
+                    "queue source must be a track, album or tag",
+                ));
+            }
+        };
+        self.dispatch_app(AppCommand::Playback(if next {
+            PlaybackCommand::PlayNext(source)
+        } else {
+            PlaybackCommand::AddToQueue(source)
+        }))
+    }
+
+    pub fn confirm_tracklist_replacement(
+        &self,
+        request_id: String,
+        replace: bool,
+    ) -> MobileBridgeResult<()> {
+        let request_id = request_id
+            .parse::<u64>()
+            .map_err(|e| MobileBridgeError::new(e.to_string()))?;
+        self.dispatch_app(AppCommand::Playback(
+            PlaybackCommand::ConfirmTracklistReplacement {
+                request_id,
+                replace,
             },
         ))
     }
@@ -184,22 +218,18 @@ impl MobileBridge {
     }
 
     pub fn play_track(&self, track_id: impl Into<String>) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Playback(PlaybackCommand::PlayTrack(
-            track_id.into().into(),
+        self.dispatch_app(AppCommand::Playback(PlaybackCommand::Play(
+            Order::StartingAt(track_id.into().into()),
         )))
     }
 
-    pub fn activate_track_from_view(
-        &self,
-        track_id: impl Into<String>,
-        shuffling: bool,
-    ) -> MobileBridgeResult<()> {
-        let track = track_id.into().into();
-        self.dispatch_app(if shuffling {
-            AppCommand::Playback(PlaybackCommand::PlayTrackShuffled(track))
+    pub fn play_view(&self, random: bool) -> MobileBridgeResult<()> {
+        let order = if random {
+            Order::Random
         } else {
-            AppCommand::Playback(PlaybackCommand::PlayTrack(track))
-        })
+            Order::Canonic
+        };
+        self.dispatch_app(AppCommand::Playback(PlaybackCommand::Play(order)))
     }
 
     /// Download what the scope lacks; refused when it does not fit (the UI

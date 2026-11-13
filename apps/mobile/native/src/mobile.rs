@@ -171,12 +171,9 @@ pub fn native_play_track(track_id: String) -> MobileBridgeResult<()> {
 }
 
 #[uniffi::export]
-pub fn native_activate_track_from_view(
-    track_id: String,
-    shuffling: bool,
-) -> MobileBridgeResult<()> {
-    run_catching("nativeActivateTrackFromView", || {
-        with_bridge(|bridge| bridge.activate_track_from_view(track_id, shuffling))
+pub fn native_play_view(random: bool) -> MobileBridgeResult<()> {
+    run_catching("nativePlayView", || {
+        with_bridge(|bridge| bridge.play_view(random))
     })
 }
 
@@ -406,4 +403,21 @@ fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
     } else {
         "non-string panic payload".to_owned()
     }
+}
+
+#[uniffi::export]
+pub fn native_confirm_tracklist_replacement(
+    request_id: String,
+    replace: bool,
+) -> MobileBridgeResult<()> {
+    run_catching("nativeConfirmTracklistReplacement", || {
+        with_bridge(|bridge| bridge.confirm_tracklist_replacement(request_id, replace))
+    })
+}
+
+#[uniffi::export]
+pub fn native_queue_source(kind: String, id: String, next: bool) -> MobileBridgeResult<()> {
+    run_catching("nativeQueueSource", || {
+        with_bridge(|bridge| bridge.queue_source(kind, id, next))
+    })
 }

@@ -1,7 +1,7 @@
 //! Dispatch of commands to the app core, and the playback and tracklist commands built on it.
 
 use gpui::ScrollStrategy;
-use tape_app::{AppCommand, CatalogCommand, PlaybackCommand, SetupCommand};
+use tape_app::{AppCommand, CatalogCommand, Order, PlaybackCommand, SetupCommand};
 
 use super::TapeRoot;
 
@@ -51,8 +51,8 @@ impl TapeRoot {
     }
 
     pub(crate) fn activate_track_from_view(&mut self, track_id: impl Into<tape_core::TrackId>) {
-        self.dispatch(AppCommand::Playback(PlaybackCommand::PlayTrack(
-            track_id.into(),
+        self.dispatch(AppCommand::Playback(PlaybackCommand::Play(
+            Order::StartingAt(track_id.into()),
         )));
     }
 

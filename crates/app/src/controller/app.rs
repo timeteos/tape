@@ -14,7 +14,10 @@ pub(crate) async fn handle(
 ) -> Result<(), AppError> {
     match command {
         AppCommand::Playback(command) => {
-            state.queue_playback(command);
+            let request = state
+                .catalog_state
+                .read(|catalog| crate::playback::PlaybackRequest::capture(catalog, command));
+            state.queue_playback(request);
             Ok(())
         }
         AppCommand::Files(command) => {

@@ -38,8 +38,9 @@ const RESTART_AFTER_MS: u64 = 3000;
 
 /// An entry of the tracklist: a track, and the id of this occurrence of it
 /// (a list holding a track twice has two occurrences, with different ids).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Occurrence {
+    #[serde(with = "occurrence_track")]
     pub track: TrackId,
     pub id: u64,
 }
@@ -134,7 +135,6 @@ struct Core {
     /// What the app asked for (and the end of the tracklist): the player
     /// tells nothing of it.
     status: PlayerState,
-    next_id: u64,
     /// The entry we believe the player plays.
     playing: Option<u64>,
     /// The windows the player may report entries of, by `seq`, oldest
@@ -190,7 +190,7 @@ impl Core {
         if self.tracklist.repeat() == Repeat::One {
             1
         } else {
-            (self.tracklist.len() + self.tracklist.added().len()).max(1)
+            (self.tracklist.len() + self.tracklist.added_len()).max(1)
         }
     }
 }
@@ -200,7 +200,9 @@ impl Core {
 fn starts_or_queues(command: &Command) -> bool {
     matches!(
         command,
-        Command::PlayList { .. }
+        Command::PlaySource { .. }
+            | Command::QueueSource { .. }
+            | Command::PlayList { .. }
             | Command::PlayTrack(_)
             | Command::PlayNext(_)
             | Command::AddToQueue(_)
@@ -230,13 +232,27 @@ impl Playback {
     /// died. There is one state channel and one events channel for the life
     /// of the `Playback`, across player re-creations.
     pub fn new(players: Arc<dyn PlayerFactory>, tracks: Arc<dyn Tracks>) -> Self {
+        Self::with_tracklist(players, tracks, Tracklist::new())
+    }
+
+    pub fn with_tracklist(
+        players: Arc<dyn PlayerFactory>,
+        tracks: Arc<dyn Tracks>,
+        tracklist: Tracklist<Occurrence>,
+    ) -> Self {
+        let initial = PlaybackState {
+            current: tracklist.current().map(|o| o.track),
+            version: tracklist.version(),
+            shuffled: tracklist.shuffled(),
+            repeat: tracklist.repeat(),
+            ..PlaybackState::default()
+        };
         let inner = Arc::new(Inner {
             core: Mutex::new(Core {
-                tracklist: Tracklist::new(),
+                tracklist,
                 player: None,
                 player_id: 0,
                 status: PlayerState::Stopped,
-                next_id: 1,
                 playing: None,
                 windows: VecDeque::new(),
                 seq: 0,
@@ -248,7 +264,7 @@ impl Playback {
                 interrupted: false,
                 pending_position: None,
             }),
-            state: watch::channel(PlaybackState::default()).0,
+            state: watch::channel(initial).0,
             events: std::sync::Mutex::new(Some(broadcast::channel(64).0)),
             tracks,
             players,
@@ -257,11 +273,29 @@ impl Playback {
         Playback { inner }
     }
 
+    pub async fn source(&self) -> crate::SourceBuilder<Occurrence> {
+        self.inner.core.lock().await.tracklist.source()
+    }
+
     /// Ignored after close.
     pub async fn command(&self, command: Command) {
         let mut core = self.inner.core.lock().await;
         let mut closing = self.inner.closing.subscribe();
-        if !*closing.borrow() && !core.closed && core.player.is_none() && starts_or_queues(&command)
+        if !*closing.borrow()
+            && !core.closed
+            && core.player.is_none()
+            && (starts_or_queues(&command)
+                || (core.player_id == 0
+                    && !core.tracklist.is_empty()
+                    && matches!(
+                        command,
+                        Command::Play
+                            | Command::Toggle
+                            | Command::Jump(_)
+                            | Command::JumpAdded(_)
+                            | Command::Next
+                            | Command::Previous
+                    )))
         {
             match self.inner.players.create() {
                 Ok((player, events)) => {
@@ -414,6 +448,9 @@ impl Inner {
                 moving: core.status == PlayerState::Playing && !core.interrupted,
             },
         };
+        if let Some(error) = core.tracklist.take_error() {
+            self.emit(PlaybackEvent::Error(error));
+        }
         self.state.send_if_modified(|state| {
             let changed = *state != new;
             if changed {
@@ -598,7 +635,7 @@ impl Inner {
                         if position != head {
                             tracklist.jump(position);
                         }
-                    } else if position == head + 1 && tracklist.added().is_empty() {
+                    } else if position == head + 1 && tracklist.added_len() == 0 {
                         tracklist.next();
                     } else {
                         tracklist.remove(position);
@@ -632,9 +669,7 @@ impl Inner {
     }
 
     fn fresh_id(core: &mut Core) -> u64 {
-        let id = core.next_id;
-        core.next_id += 1;
-        id
+        core.tracklist.fresh_id()
     }
 
     /// Gives the player the window of the tracklist. A track whose file is
@@ -839,10 +874,34 @@ impl Inner {
     }
 
     async fn run(&self, core: &mut Core, command: Command) {
-        if core.closed || core.player.is_none() {
+        if core.closed
+            || (core.player.is_none() && !matches!(command, Command::Clear | Command::ClearAdded))
+        {
             return;
         }
         match command {
+            Command::PlaySource {
+                source,
+                start,
+                shuffle,
+            } => {
+                if core
+                    .tracklist
+                    .play_source_unless(source, start, shuffle, || *self.closing.borrow())
+                    .is_some()
+                    && !*self.closing.borrow()
+                {
+                    self.start(core, true).await;
+                }
+            }
+            Command::QueueSource { source, next } => {
+                core.tracklist.queue_source(source, next);
+                self.refresh(core).await;
+            }
+            Command::SwapPlaces(a, b) => {
+                core.tracklist.swap_places(a, b);
+                self.refresh(core).await;
+            }
             Command::PlayList {
                 tracks,
                 start,
@@ -930,8 +989,8 @@ impl Inner {
                 self.refresh(core).await;
             }
             Command::Clear => {
-                core.tracklist.clear();
-                self.stop_player(core);
+                core.tracklist.clear_upcoming();
+                self.refresh(core).await;
             }
             Command::Play => {
                 if core.playing.is_some() && core.status != PlayerState::Stopped {
@@ -962,5 +1021,17 @@ impl Inner {
             Command::Seek(position_ms) => Self::seek(core, position_ms),
             Command::Stop => self.stop_player(core),
         }
+    }
+}
+
+mod occurrence_track {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use tape_core::ops::TrackId;
+    pub fn serialize<S: Serializer>(id: &TrackId, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&tape_core::TrackId::from(*id).0)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<TrackId, D::Error> {
+        let id = tape_core::TrackId(String::deserialize(d)?);
+        TrackId::try_from(&id).map_err(serde::de::Error::custom)
     }
 }

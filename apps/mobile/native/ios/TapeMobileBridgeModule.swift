@@ -92,8 +92,14 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("playTrack") { (trackId: String) throws in
       try self.bridge { try nativePlayTrack(trackId: trackId) }
     }
-    AsyncFunction("activateTrackFromView") { (trackId: String, shuffling: Bool) throws in
-      try self.bridge { try nativeActivateTrackFromView(trackId: trackId, shuffling: shuffling) }
+    AsyncFunction("queueSource") { (kind: String, id: String, next: Bool) throws in
+      try self.bridge { try nativeQueueSource(kind: kind, id: id, next: next) }
+    }
+    AsyncFunction("confirmTracklistReplacement") { (requestId: String, replace: Bool) throws in
+      try self.bridge { try nativeConfirmTracklistReplacement(requestId: requestId, replace: replace) }
+    }
+    AsyncFunction("playView") { (random: Bool) throws in
+      try self.bridge { try nativePlayView(random: random) }
     }
     AsyncFunction("togglePlayback") { () throws in
       try self.bridge { try nativeTogglePlayback() }

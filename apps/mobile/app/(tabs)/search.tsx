@@ -14,11 +14,7 @@ import {
 import { useFocusEffect } from "expo-router";
 import Svg, { Circle, Path } from "react-native-svg";
 
-import CatalogPage, {
-  pageData,
-  pageTracks,
-  type CatalogPageTarget,
-} from "@/src/components/CatalogPage";
+import CatalogPage, { type CatalogPageTarget } from "@/src/components/CatalogPage";
 import { tapeMobileClient } from "@/src/tape/client";
 import type {
   AppDto,
@@ -206,16 +202,13 @@ export default function SearchScreen() {
     tapeMobileClient.playTrack(track.id).catch((error) => setPageError(errorMessage(error)));
   }, []);
 
-  const pageView = page == null ? null : pageData(page, app?.library.data);
   const playAll = useCallback(
     (shuffled: boolean) => {
-      const first = pageTracks(pageView).find((track) => track.file === "local");
-      if (first == null) return;
       tapeMobileClient
-        .activateTrackFromView(first.id, shuffled)
+        .playView(shuffled)
         .catch((error) => setPageError(errorMessage(error)));
     },
-    [pageView],
+    [],
   );
 
   // --- Rendering -----------------------------------------------------------

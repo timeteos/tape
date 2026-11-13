@@ -525,7 +525,7 @@ async fn the_files_of_an_album_a_tag_or_the_library_are_listed_once_each() {
         .unwrap();
     // The album: its audio, then the cover once.
     let mut album = listed(catalog.files(TrackFilter::Album(discovery)).await.unwrap());
-    album[..2].sort_by(|a, b| a.0.cmp(&b.0));
+    album[..2].sort_by_key(|a| a.0);
     assert_eq!(
         album,
         [
@@ -765,7 +765,7 @@ async fn imported_tracks_are_written_with_their_covers() {
         .register_tracks_with_covers(vec![
             (
                 new_track("One More Time", "Discovery", 1),
-                Some((cover.clone(), 300)),
+                Some((cover, 300)),
             ),
             (new_track("Da Funk", "Homework", 3), None),
         ])
@@ -803,8 +803,8 @@ async fn imported_tracks_and_covers_after_an_observed_or_a_failure() {
     let mut events = laptop.subscribe_operations();
     let tracks = laptop
         .register_tracks_with_covers(vec![
-            (new_track("One", "Album", 1), Some((cover.clone(), 300))),
-            (new_track("Two", "Album", 2), Some((cover.clone(), 300))),
+            (new_track("One", "Album", 1), Some((cover, 300))),
+            (new_track("Two", "Album", 2), Some((cover, 300))),
         ])
         .await
         .unwrap();
@@ -817,7 +817,7 @@ async fn imported_tracks_and_covers_after_an_observed_or_a_failure() {
     for (track, title) in tracks.iter().zip(["One", "Two"]) {
         let track = laptop.track(track).await.unwrap().unwrap();
         assert_eq!(track.title, title);
-        assert_eq!(track.cover_art, Some(cover.clone()));
+        assert_eq!(track.cover_art, Some(cover));
     }
 
     let before = snapshot(&laptop).await;
@@ -826,7 +826,7 @@ async fn imported_tracks_and_covers_after_an_observed_or_a_failure() {
     empty_title.title.clear();
     let failed = laptop
         .register_tracks_with_covers(vec![
-            (new_track("Three", "Album", 3), Some((cover.clone(), 300))),
+            (new_track("Three", "Album", 3), Some((cover, 300))),
             (empty_title, None),
         ])
         .await;

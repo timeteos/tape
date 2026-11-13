@@ -155,7 +155,7 @@ pub(crate) async fn write_artwork_thumbnails(
         return Ok(());
     }
     let bytes = bytes.to_vec();
-    let blob_id = blob_id.clone();
+    let blob_id = *blob_id;
     tokio::task::spawn_blocking(move || {
         let image = match image::load_from_memory(&bytes) {
             Ok(image) => image,

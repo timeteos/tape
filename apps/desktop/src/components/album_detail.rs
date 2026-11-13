@@ -1,6 +1,8 @@
 use gpui::prelude::*;
 use gpui::{Context, ObjectFit, div, img, px};
-use tape_app::{AppCommand, CatalogCommand, CatalogViewModel, DownloadScope};
+use tape_app::{
+    AppCommand, CatalogCommand, CatalogViewModel, DownloadScope, PlaybackCommand, QueueSource,
+};
 
 use crate::helpers::format_millis;
 use crate::root::TapeRoot;
@@ -67,6 +69,33 @@ impl TapeRoot {
                         .text_sm()
                         .text_color(t.text_muted)
                         .child(format!("{} tracks", album.tracks.len())),
+                )
+                .when(
+                    album.files.local > 0 && self.tracklist_view.total_count > 0,
+                    |column| {
+                        column.child(
+                            div().flex().gap_2().children(
+                                [(true, "Play next"), (false, "Add to queue")]
+                                    .into_iter()
+                                    .map(|(next, label)| {
+                                        let id = album.id.clone();
+                                        Self::ghost_text_button(
+                                            ("album-queue", next as usize),
+                                            label,
+                                            cx.listener(move |this, _, _, cx| {
+                                                let source = QueueSource::Album(id.clone());
+                                                this.dispatch(AppCommand::Playback(if next {
+                                                    PlaybackCommand::PlayNext(source)
+                                                } else {
+                                                    PlaybackCommand::AddToQueue(source)
+                                                }));
+                                                cx.notify();
+                                            }),
+                                        )
+                                    }),
+                            ),
+                        )
+                    },
                 )
                 .children(self.render_collection_files(
                     "album-files",

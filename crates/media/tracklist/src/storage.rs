@@ -1,0 +1,208 @@
+//! Device-local Turso storage. All callers serialize access to a connection;
+//! source builders flush bounded batches and never hold a transaction across awaits.
+
+use crate::Track;
+use pollster::block_on;
+use std::{
+    marker::PhantomData,
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+use turso::{Connection, IntoParams, params};
+
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+pub(crate) struct Storage {
+    pub connection: Mutex<Connection>,
+    pub ids: AtomicU64,
+    _directory: Option<tempfile::TempDir>,
+}
+
+impl Storage {
+    pub fn open(path: Option<&Path>) -> Result<Arc<Self>> {
+        let directory = path.is_none().then(tempfile::tempdir).transpose()?;
+        let path = path
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| directory.as_ref().unwrap().path().join("tracklist.db"));
+        let database = block_on(turso::Builder::new_local(&path.to_string_lossy()).build())?;
+        let connection = database.connect()?;
+        block_on(connection.execute_batch("PRAGMA cache_size = -2048; PRAGMA temp_store = FILE;
+            CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY, source INTEGER, ordinal INTEGER, value TEXT NOT NULL);
+            CREATE UNIQUE INDEX IF NOT EXISTS source_ordinal ON records(source, ordinal);
+            CREATE INDEX IF NOT EXISTS record_value ON records(value);
+            CREATE TABLE IF NOT EXISTS sequence(lane INTEGER, pos INTEGER, record INTEGER);
+            CREATE UNIQUE INDEX IF NOT EXISTS sequence_position ON sequence(lane, pos);
+            CREATE INDEX IF NOT EXISTS sequence_record ON sequence(record);
+            CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY, value TEXT NOT NULL);"))?;
+        if directory.is_some() {
+            execute(&connection, "PRAGMA synchronous = OFF", ())?;
+        }
+        let next = scalar(&connection, "SELECT coalesce(max(id),0)+1 FROM records", ())? as u64;
+        Ok(Arc::new(Self {
+            connection: Mutex::new(connection),
+            ids: AtomicU64::new(next),
+            _directory: directory,
+        }))
+    }
+    pub fn id(&self) -> u64 {
+        self.ids.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+pub(crate) fn execute(c: &Connection, sql: &str, args: impl IntoParams) -> Result<()> {
+    let mut statement = block_on(c.prepare_cached(sql))?;
+    block_on(statement.execute(args))?;
+    Ok(())
+}
+pub(crate) fn scalar(c: &Connection, sql: &str, args: impl IntoParams) -> Result<i64> {
+    let mut statement = block_on(c.prepare_cached(sql))?;
+    let mut rows = block_on(statement.query(args))?;
+    Ok(block_on(rows.next())?.ok_or("missing scalar")?.get(0)?)
+}
+pub(crate) fn value<T: Track>(c: &Connection, lane: i64, pos: usize) -> Result<Option<T>> {
+    let mut statement=block_on(c.prepare_cached("SELECT value FROM sequence JOIN records ON records.id=sequence.record WHERE lane=? AND pos=?"))?;
+    let mut rows = block_on(statement.query(params![lane, pos as i64]))?;
+    block_on(rows.next())?
+        .map(|r| Ok(serde_json::from_str(&r.get::<String>(0)?)?))
+        .transpose()
+}
+pub(crate) fn entries<T: Track>(
+    c: &Connection,
+    lane: i64,
+    range: std::ops::Range<usize>,
+) -> Result<Vec<T>> {
+    let mut statement=block_on(c.prepare_cached("SELECT value FROM sequence JOIN records ON records.id=sequence.record WHERE lane=? AND pos>=? AND pos<? ORDER BY pos"))?;
+    let mut rows = block_on(statement.query(params![lane, range.start as i64, range.end as i64]))?;
+    let mut entries = Vec::new();
+    while let Some(row) = block_on(rows.next())? {
+        entries.push(serde_json::from_str(&row.get::<String>(0)?)?);
+    }
+    Ok(entries)
+}
+
+/// Shift through temporary negative positions to avoid unique-index collisions.
+pub(crate) fn shift(c: &Connection, lane: i64, from: usize, by: i64) -> Result<()> {
+    execute(
+        c,
+        "UPDATE sequence SET pos=-pos-1 WHERE lane=? AND pos>=?",
+        params![lane, from as i64],
+    )?;
+    execute(
+        c,
+        "UPDATE sequence SET pos=-pos-1+? WHERE lane=? AND pos<0",
+        params![by, lane],
+    )
+}
+
+/// A frozen disk-backed source, prepared before changing the active sequence.
+pub struct Source<T> {
+    pub(crate) storage: Arc<Storage>,
+    pub(crate) id: u64,
+    pub(crate) len: usize,
+    marker: PhantomData<T>,
+}
+impl<T> Source<T> {
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+/// A bounded source writer. Unfinished sources never enter the active tracklist.
+pub struct SourceBuilder<T: Track> {
+    storage: Arc<Storage>,
+    id: u64,
+    len: usize,
+    batch: Vec<(u64, T)>,
+}
+impl<T: Track> SourceBuilder<T> {
+    pub(crate) fn new(storage: Arc<Storage>) -> Self {
+        let id = storage.id();
+        Self {
+            storage,
+            id,
+            len: 0,
+            batch: Vec::with_capacity(128),
+        }
+    }
+    pub fn push(&mut self, value: T) -> Result<()> {
+        self.push_with(|_| value)
+    }
+    pub fn push_with(&mut self, make: impl FnOnce(u64) -> T) -> Result<()> {
+        if self.batch.len() >= 128 {
+            self.flush()?;
+        }
+        let id = self.storage.id();
+        self.batch.push((id, make(id)));
+        if self.batch.len() == 128 {
+            self.flush()?;
+        }
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<()> {
+        let c = self.storage.connection.lock().unwrap();
+        execute(&c, "BEGIN IMMEDIATE", ())?;
+        let result = (|| {
+            let mut insert = block_on(c.prepare("INSERT INTO records VALUES(?,?,?,?)"))?;
+            for (i, (id, value)) in self.batch.iter().enumerate() {
+                block_on(insert.execute(params![
+                    *id as i64,
+                    self.id as i64,
+                    (self.len + i) as i64,
+                    serde_json::to_string(value)?
+                ]))?;
+            }
+            execute(&c, "COMMIT", ())?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                self.len += self.batch.len();
+                self.batch.clear();
+                Ok(())
+            }
+            Err(e) => {
+                let _ = execute(&c, "ROLLBACK", ());
+                Err(e)
+            }
+        }
+    }
+    pub fn finish(mut self) -> Result<Source<T>> {
+        self.flush()?;
+        Ok(Source {
+            storage: self.storage,
+            id: self.id,
+            len: self.len,
+            marker: PhantomData,
+        })
+    }
+}
+
+impl<T> Clone for Source<T> {
+    fn clone(&self) -> Self {
+        Self {
+            storage: self.storage.clone(),
+            id: self.id,
+            len: self.len,
+            marker: PhantomData,
+        }
+    }
+}
+impl<T> std::fmt::Debug for Source<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Source")
+            .field("id", &self.id)
+            .field("len", &self.len)
+            .finish()
+    }
+}
+impl<T> PartialEq for Source<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && Arc::ptr_eq(&self.storage, &other.storage)
+    }
+}

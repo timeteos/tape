@@ -14,7 +14,7 @@ import {
 } from "react-native";
 import type { GestureResponderEvent } from "react-native";
 
-import CatalogPage, { pageTracks, pageData, type CatalogPageTarget } from "@/src/components/CatalogPage";
+import CatalogPage, { type CatalogPageTarget } from "@/src/components/CatalogPage";
 import {
   CollectionBadge,
   CollectionButton,
@@ -156,13 +156,11 @@ export default function TapeMobileScreen() {
       [closePage],
     ),
   );
-  const pageView = page == null ? null : pageData(page, data);
   const playAll = useCallback(
     (shuffled: boolean) => {
-      const first = pageTracks(pageView).find((track) => track.file === "local");
-      if (first != null) runAction(() => tapeMobileClient.activateTrackFromView(first.id, shuffled));
+      runAction(() => tapeMobileClient.playView(shuffled));
     },
-    [pageView, runAction],
+    [runAction],
   );
 
   const setLibraryGroupBy = useCallback(
@@ -183,15 +181,7 @@ export default function TapeMobileScreen() {
     [runAction],
   );
 
-  const firstPlayable = trackData?.rows.find((track) => track.file === "local")?.id ?? null;
-  const playFirstVisibleTrack = useCallback(
-    (shuffling: boolean) => {
-      if (firstPlayable == null) return;
-      runAction(() => tapeMobileClient.activateTrackFromView(firstPlayable, shuffling));
-    },
-    [firstPlayable, runAction],
-  );
-
+  const hasTracks = (trackData?.totalCount ?? 0) > 0;
   const handleVisibleRangeChange = useCallback(
     (start: number, end: number) => {
       if (trackData == null) return;
@@ -334,24 +324,24 @@ export default function TapeMobileScreen() {
         </View>
         <View style={styles.playControlRow}>
           <Pressable
-            disabled={firstPlayable == null}
-            onPress={() => playFirstVisibleTrack(false)}
+            disabled={!hasTracks}
+            onPress={() => playAll(false)}
             style={({ pressed }) => [
               styles.playButton,
               pressed ? styles.pressed : null,
-              firstPlayable == null ? styles.disabled : null,
+              !hasTracks ? styles.disabled : null,
             ]}
           >
             <IconPlay size={16} color="#F4F7F5" />
             <Text style={styles.playButtonText}>Play</Text>
           </Pressable>
           <Pressable
-            disabled={firstPlayable == null}
-            onPress={() => playFirstVisibleTrack(true)}
+            disabled={!hasTracks}
+            onPress={() => playAll(true)}
             style={({ pressed }) => [
               styles.playButton,
               pressed ? styles.pressed : null,
-              firstPlayable == null ? styles.disabled : null,
+              !hasTracks ? styles.disabled : null,
             ]}
           >
             <IconShuffle size={16} color="#F4F7F5" />

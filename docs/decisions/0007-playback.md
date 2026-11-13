@@ -3,8 +3,12 @@
 - Status: Accepted; desktop, Android and iOS players implemented.
   Written: the tracklist (`tape-tracklist`), the common
   part (`tape-player` with a simulated player), the desktop, Android and iOS
-  players, and the app's use of them.
+  players, and the app's use of them. Database-backed tracklists, restart
+  restoration, replacement confirmation on desktop and mobile, and desktop
+  paging/swaps across components are implemented. Native confirmation UI
+  has not been validated on devices.
 - Date: 2026-11-04
+- Revised: 2026-11-13 (tracklist commands, storage and persistence)
 
 ## Context
 
@@ -59,45 +63,149 @@ protocol crates ([0002](0002-crate-layout.md), rule 2).
 
 ### 2. The tracklist and the commands
 
-The tracklist is a crate of its own, `tape-tracklist` (pure logic, no
-files, no time, no randomness of its own), which `Playback` holds:
+The tracklist is a crate of its own, `tape-tracklist`, which `Playback`
+holds. It owns navigation and editing rules; the app connects it to database
+storage without giving the tracklist or player a dependency on the catalog
+([0002](0002-crate-layout.md)).
 
-- A **tape** and a **head**, like a Turing machine's: the track under the
-  head plays; left of it, the history, which is everything the head passed
-  (tracks jumped over included); right of it, the tracks to come from the
-  list the user started (an album, a tag, the library), in its order or
-  shuffled. "Previous" moves the head back, "next" forward, a click in
-  the tracklist moves it there.
-- The tracks **added** by the user, apart from the tape: "play next" at
-  their front, "add to queue" at their back. They play before the rest of
-  the tape, and take their place on it (just after the head) when they do.
-  The UI reads them on their own (`added()`), to show them apart.
-- A list started in order puts the tracks before the one clicked behind
-  the head, as if played: "previous" goes back through the album.
-  Shuffled, the track clicked plays first.
-- Only what was played or touched is written out; the rest of the list is
-  computed position by position, and a shuffle is a permutation of indices
-  (a Feistel network): a list of 100,000 tracks is neither copied nor
-  shuffled in memory. For now the list's track ids are given in full
-  (16 bytes a track); a source reading them from the database as needed
-  can come later without changing the tracklist.
+- A **tape** and a **head**: the track under the head plays; left of it,
+  the history (tracks jumped over included); right of it, the tracks still
+  to come from the source the user started, in canonical or random order.
+- The tracks **added** by the user, separate from the tape: `PlayNext`
+  prepends a source to them, `AddToQueue` appends one. Each source keeps
+  its internal canonical order. Added entries play before the rest of the
+  tape and take their place just after the head when reached. The UI shows
+  them separately.
+- Previous, Next and clicking an existing tracklist entry move through the
+  tracklist. Clicking inside it requires no replacement confirmation.
+- Swaps may cross history, upcoming tape and added entries. The current
+  entry cannot be swapped. Occurrence identity follows the entry through
+  a swap, rather than belonging to its position.
+
+The existing editing and navigation operations remain available:
 
 | Operation | Effect |
 |---|---|
-| `play_list(tracks, start, shuffle)` | the list becomes `tracks`, `tracks[start]` plays; what was ahead goes, the added tracks stay |
-| `play_track(track)` | `track` plays now, written just after the head |
-| `next()`, `previous()`, `jump(position)`, `jump_added(index)` | move the head (an added track jumped to: those before it are written as played) |
-| `play_next(tracks)`, `add_to_queue(tracks)`, `swap_added`, `remove_added`, `clear_added` | the added tracks |
-| `swap(a, b)`, `remove(position)` | the tape ahead of the head only: the history does not change |
-| `forget(track)` | from everywhere (deleted, or its file gone); the head moves on if it was playing |
-| `set_shuffle(seed)` | shuffles what is ahead, or puts it back in the list's order |
-| `set_repeat(mode)` | `All`: after the end, back to where the list started; `One` is the player's (next still moves on) |
-| `current()`, `len()`, `entries(range)`, `added()`, `upcoming(n)`, `recent(n)`, `version()` | reading; `upcoming(n)` is exactly what `n` calls to `next` return |
+| `next()`, `previous()`, `jump(position)` | Move the head through the tape |
+| `jump_added(index)` | Move to an added entry; it and the added entries before it take their place on the tape after the head |
+| `swap`, `swap_added`, swaps across components | Exchange entries, including history; neither entry may be current |
+| `remove(position)` | Remove an upcoming tape entry |
+| `remove_added`, `clear_added` | Remove one or all pending added entries |
+| `forget(track)` | Remove unavailable occurrences, including history; move on if the current entry is removed |
+| `set_shuffle(seed)` | Shuffle upcoming tape or restore its source order; leave history, current and added entries in place |
+| `clear_upcoming()` (UI Clear) | Remove pending tape and added entries; keep history, current occurrence and playback position |
+| `clear()` | Reset all stored entries; used for a complete reset, not the UI queue-clear action |
 
-Commands, all from the app, map onto these, plus those of the current
-track: `Play`, `Pause`, `Toggle`, `Seek(ms)`, `Stop`, and `Previous`
-going back to the start of the current track if it has played more than
-3 s.
+#### UI intent and replacement
+
+The UI sends intent, without reconstructing view state:
+
+```rust
+Play(Order) // Canonic | Random | StartingAt(track_id)
+PlayNext(QueueSource) // Track | Album | Tag
+AddToQueue(QueueSource)
+```
+
+The app captures its current view's complete ordered query when it handles
+`Play`, before queueing work. Navigating to another view afterward does not
+change that request. Visible row ranges do not restrict playback. Clicking
+a catalog track sends `StartingAt(track_id)`, always in canonical order.
+Play and Random buttons send `Canonic` and `Random`, respectively. Queue
+sources are independent of the current view; artists are not queue sources.
+
+A `Play` request replaces the whole tracklist, including its history and
+added entries. If entries remain to play after the current one (upcoming
+tape or added entries), the app first asks whether to erase the tracklist.
+Before confirmation, the request changes neither playback nor the stored
+tracklist; ongoing playback can continue. Cancellation changes nothing. Confirmation applies the captured request,
+not the view open when the user answers. Clearing and creating the new
+tracklist form one database transaction.
+
+For this replacement check, “empty” means nothing remains to play after
+the current entry. A tracklist containing only history needs no confirmation;
+it is erased when the new source starts. This check is separate from
+navigation within the tracklist and from adding to its queue. Queue commands
+do not create a tracklist on their own; an invalid request is dropped and
+logged.
+
+Creation follows the requested order:
+
+| Order | Initial state |
+|---|---|
+| `Canonic` | Empty history, first source track current, next 50 available as the logical upcoming window |
+| `Random` | Empty history, current and upcoming entries follow a seeded Feistel permutation of the whole source |
+| `StartingAt(track_id)` | Canonical order; the prefix before the clicked track is navigable history, the clicked track is current, the next 50 form the upcoming window |
+
+The canonical prefix is history for navigation, not evidence that those
+tracks were heard. Listen accounting still depends on playback events.
+
+#### Database storage and restart persistence
+
+**The tracklist is persisted in the database.** It is device-local state,
+scoped to a library, and is not a replicated catalog operation or a read
+model rebuilt from the operation log. Closing the library or the process
+must not erase it. Reopening restores the saved logical tracklist without
+rerunning its source queries.
+
+Persist enough to reconstruct the same tracklist: frozen source membership
+and canonical order, shuffle seed, tape and added ordering, edits, history,
+head and occurrence identities, and repeat/shuffle modes. Duplicate tracks
+remain distinct occurrences. Restoring or reading another page must not
+assign new identities to existing entries. Persist each structural edit
+atomically, including moves between added entries and the tape, so a restart
+does not duplicate or lose an entry partway through an operation.
+UI Clear removes pending entries from the saved tracklist, retaining history
+and the current occurrence. It neither stops nor restarts the native player:
+a conditional window refill preserves the playing item and its position.
+Clearing only the added queue also leaves the current track untouched.
+Replacement removes the old tracklist and stores the new one atomically.
+
+Database storage is required for **all three components**: history,
+upcoming tape and added entries. An album or especially a tag added with
+`PlayNext` or `AddToQueue` can be as large as the library. It must not be
+resolved into an unbounded in-memory queue. Disk use may grow with the
+library, retained history and edits; resident memory must stay bounded.
+Source construction, database reads, metadata reads and UI views use bounded
+batches or pages. Neither advancing through a source nor recording edits
+may accumulate an unbounded collection in RAM.
+
+Sources are frozen when created, including sources added to the queue.
+Store their IDs in canonical order on disk with indexed ordinal access,
+building the snapshot from a consistent query result in bounded batches.
+Imports, tag changes and other catalog changes do not refresh an existing
+source. Deleted tracks are skipped. Source storage must retain its ordering
+when a referenced track is deleted, rather than renumbering the source and
+changing the shuffle.
+
+Canonical position `p` resolves source ordinal `p`; random position `p`
+resolves `Feistel(seed, source_length, p)`. The permutation is computed
+position by position, never by shuffling a full in-memory list. Persisting
+the seed and the frozen source preserves the order across restarts. An
+indexed ordinal lookup resolves each requested track; deep SQL offsets are
+not the random-access mechanism. `StartingAt` locates the clicked track's
+ordinal without loading its prefix into memory.
+
+Keep the tracklist's navigation and editing capabilities, including swaps
+across components. Reads must support bounded ranges for both tape and
+added entries; requiring the whole added queue as a resident slice is
+incompatible with this storage requirement.
+Rust reads use `entries(range)`, `added_entries(range)` and `added_len()`;
+track values support serde for storage. The database is `tracklist.db`
+alongside this device's library catalog. Its `records` table holds frozen
+source values and ordinals, `sequence` holds tape/added positions and record
+references, and `state` holds the head and scalar modes. Positions are
+explicit on disk in this first implementation; edits may shift a suffix.
+
+Restoration starts stopped; audio starts on an explicit user action. Restoring
+the seek offset and system media-button resumption after process death remain
+open below. Native player
+windows are rebuilt from the restored tracklist.
+
+Transport commands retain their own rules: Play, Pause, Toggle, Seek, Stop,
+and Previous restarting the current track after more than 3 seconds. They
+do not trigger source-replacement confirmation. `upcoming(n)` remains exactly
+what `n` calls to Next would return; Repeat All returns to the source's start,
+and Repeat One is handled by the player while explicit Next still moves on.
 
 One `Playback` per open library, for the library's whole life. It holds
 a `PlayerFactory` and makes the platform's player on the first command
@@ -291,9 +399,11 @@ sets up the decoder), from the local disk only.
 
 Only the track the tracklist ends up on counts as played (`Started` sent
 to the app, for listens): tracks skipped through did not play. A click on
-the track playing (in a list, or in the tracklist) starts it over; "next"
-and "previous" do not. Neither the player nor the app's `Tracks` may call
-into `Playback` from inside a call it makes to them (it holds its lock).
+the current entry inside the tracklist starts it over; a catalog click is
+a new `Play(StartingAt(...))` request and follows the replacement rules in
+section 2. "Next" and "previous" do not restart it merely by landing on it.
+Neither the player nor the app's `Tracks` may call into `Playback` from inside
+a call it makes to them (it holds its lock).
 
 ### 4. What the app gives `Playback`
 
@@ -376,6 +486,12 @@ player after an exception. Kotlin callbacks only send channel events.
 
 ## Alternatives considered
 
+- **An in-memory tracklist with a database-backed main source only.** This
+  still grows without bound through history, edits or a large tag added to
+  the queue, and loses the tracklist on process exit. Persist all components
+  and read bounded pages instead.
+- **Saving only the source query.** Rerunning it after catalog changes would
+  change membership, order and shuffle. Persist the frozen source and edits.
 - **The whole queue to the native player.** No `Playback` to write, but a
   shuffled library is too large for it, each platform would shuffle, add
   and remove its own way, and the queue would be written four times.
@@ -395,10 +511,10 @@ player after an exception. Kotlin callbacks only send channel events.
 
 - **Ogg at import**: the desktop and Apple players do not play it; only
   Android does. Import keeps accepting it, or refuses it?
-- **Repeat** (the queue again, one track again): not in this decision.
-- **The tracklist across process restarts**: lost when the process dies, for now.
-  Media-button receivers and `onPlaybackResumption` are out of scope: resuming
-  after process death requires persisting and restoring the tracklist first.
+- **Restart playback policy**: the logical tracklist must survive and be
+  restored stopped. Whether and how often to save
+  the seek offset, and media-button receivers / `onPlaybackResumption` remain
+  unspecified.
 - **The window's size**: 1 previous and 2 next to start with; to be
   measured.
 - **Crossfade**: possible in the desktop player, not planned.
@@ -409,11 +525,15 @@ player after an exception. Kotlin callbacks only send channel events.
   became `tape-tracklist`. rodio and `tape-playback` left the workspace; symphonia and cpal
   come in.
 - The app's playback commands (run one after the other by the playback
-  worker of the library session) send commands to `Playback`; they
-  no longer resolve tracks or poll the player for track changes. One task
+  worker of the library session) capture source queries, handle replacement
+  confirmation and connect persistent sources to `Playback`. They do not
+  poll the player for track changes. One task
   publishes the player and tracklist views from the state (the position
   anchored in it); another reads the events for accounting. The play
   buttons are only offered on tracks whose file is here.
+- Tracklist persistence is a required part of playback, including large
+  added sources. Its database state must survive shutdown, support atomic
+  edits and restore the same ordering and identities using bounded RAM.
 - The Android window player and its MediaSessionService live together in
   `crates/media/player/`, with typed UniFFI transport in `src/mobile.rs`.
 - Tests: `Playback` against the simulated player (a queue played to its

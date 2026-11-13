@@ -18,7 +18,7 @@ mod view_models;
 
 pub use commands::{
     AppCommand, CatalogCommand, DeviceCommand, DownloadScope, FileCommand, ImportCommand,
-    NotificationCommand, PlaybackCommand, SetupCommand, TagCommand,
+    NotificationCommand, Order, PlaybackCommand, QueueSource, SetupCommand, TagCommand,
 };
 pub use devices::replication::CatalogLog;
 pub use error::{AppError, AppResult};

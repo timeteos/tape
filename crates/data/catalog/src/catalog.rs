@@ -725,6 +725,17 @@ impl Catalog {
         Ok(self.tracks(query).await?.into_iter().next())
     }
 
+    /// Stream one consistent ordered query result without collecting its IDs.
+    pub async fn track_id_rows(&self, query: TrackQuery) -> Result<TrackIdRows, CatalogError> {
+        let query = query_sql::track_ids_query(query)?;
+        let rows = self
+            .inner
+            .readers
+            .query(&query.sql, params_from_iter(query.params))
+            .await?;
+        Ok(TrackIdRows(rows))
+    }
+
     /// Only the ids of the tracks a query matches, in its order.
     pub async fn track_ids(&self, query: TrackQuery) -> Result<Vec<TrackId>, CatalogError> {
         let query = query_sql::track_ids_query(query)?;
@@ -1463,4 +1474,16 @@ async fn check_live_targets(
         }
     }
     Ok(())
+}
+
+/// A cursor holding its pooled connection for the lifetime of the query.
+pub struct TrackIdRows(crate::readers::ReadRows);
+impl TrackIdRows {
+    pub async fn next(&mut self) -> Result<Option<TrackId>, CatalogError> {
+        self.0
+            .next()
+            .await?
+            .map(|row| Ok(TrackId(row.get(0)?)))
+            .transpose()
+    }
 }

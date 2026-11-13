@@ -89,12 +89,12 @@ impl TapeRoot {
             return;
         };
 
-        let ratio = self.progress_ratio_for_position(position).or_else(|| {
-            match self.progress_interaction {
-                ProgressInteractionState::Dragging { ratio } => Some(ratio),
-                ProgressInteractionState::Idle => None,
-            }
-        });
+        let ratio =
+            self.progress_ratio_for_position(position)
+                .or(match self.progress_interaction {
+                    ProgressInteractionState::Dragging { ratio } => Some(ratio),
+                    ProgressInteractionState::Idle => None,
+                });
 
         self.progress_interaction = ProgressInteractionState::Idle;
 

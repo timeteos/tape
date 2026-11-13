@@ -13,7 +13,7 @@ mod search;
 mod types;
 mod util;
 
-pub use catalog::{Catalog, CatalogOperationEvent};
+pub use catalog::{Catalog, CatalogOperationEvent, TrackIdRows};
 pub use error::CatalogError;
 pub use types::{
     CatalogConfig, CatalogTrackRow, CollectionFiles, CollectionKind, Device, FileRole, FoundAlbum,

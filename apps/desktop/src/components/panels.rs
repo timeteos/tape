@@ -15,6 +15,8 @@ use crate::root::TapeRoot;
 use crate::root::catalog::ALL;
 use crate::theme::theme;
 
+type LibraryRow = (&'static str, Icon, bool, fn() -> AppCommand);
+
 impl TapeRoot {
     pub(crate) fn render_filter_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
@@ -33,7 +35,7 @@ impl TapeRoot {
         let tags_collapsed = self.is_tags_section_collapsed;
         // A page counts as the listing of its kind.
         let view = &self.catalog_view;
-        let library_rows: [(&str, Icon, bool, fn() -> AppCommand); 3] = [
+        let library_rows: [LibraryRow; 3] = [
             (
                 "Tracks",
                 Icon::AudioOn,

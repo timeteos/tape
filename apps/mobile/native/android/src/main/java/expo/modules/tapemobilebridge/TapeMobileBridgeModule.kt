@@ -49,8 +49,14 @@ class TapeMobileBridgeModule : Module() {
         AsyncFunction("showAlbum") { albumId: String -> bridge { ensureOpen(); nativeShowAlbum(albumId) } }
         AsyncFunction("showArtist") { artistId: String -> bridge { ensureOpen(); nativeShowArtist(artistId) } }
         AsyncFunction("playTrack") { trackId: String -> bridge { ensureOpen(); nativePlayTrack(trackId) } }
-        AsyncFunction("activateTrackFromView") { trackId: String, shuffling: Boolean ->
-            bridge { ensureOpen(); nativeActivateTrackFromView(trackId, shuffling) }
+        AsyncFunction("queueSource") { kind: String, id: String, next: Boolean ->
+            bridge { ensureOpen(); nativeQueueSource(kind, id, next) }
+        }
+        AsyncFunction("confirmTracklistReplacement") { requestId: String, replace: Boolean ->
+            bridge { ensureOpen(); nativeConfirmTracklistReplacement(requestId, replace) }
+        }
+        AsyncFunction("playView") { random: Boolean ->
+            bridge { ensureOpen(); nativePlayView(random) }
         }
         AsyncFunction("togglePlayback") { bridge { ensureOpen(); nativeTogglePlayback() } }
         AsyncFunction("seekPlayback") { positionMs: Double -> bridge { ensureOpen(); nativeSeekPlayback(positionMs) } }

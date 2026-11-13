@@ -302,7 +302,7 @@ impl TapeRoot {
             ));
 
         let running = downloads.running.iter().enumerate().map(|(index, file)| {
-            let blob = file.blob.clone();
+            let blob = file.blob;
             div()
                 .w_full()
                 .py_1()
@@ -337,7 +337,7 @@ impl TapeRoot {
                             Icon::Close,
                             cx.listener(move |this, _, _, cx| {
                                 this.dispatch(AppCommand::Files(FileCommand::CancelDownloads(
-                                    DownloadScope::File(blob.clone()),
+                                    DownloadScope::File(blob),
                                 )));
                                 cx.notify();
                             }),
@@ -355,7 +355,7 @@ impl TapeRoot {
         });
 
         let failures = downloads.failures.iter().enumerate().map(|(index, file)| {
-            let blob = file.blob.clone();
+            let blob = file.blob;
             div()
                 .w_full()
                 .py_1()
@@ -382,7 +382,7 @@ impl TapeRoot {
                     ("retry-download", index),
                     "Retry",
                     cx.listener(move |this, _, _, cx| {
-                        this.request_download(DownloadScope::File(blob.clone()), cx);
+                        this.request_download(DownloadScope::File(blob), cx);
                         cx.notify();
                     }),
                 ))

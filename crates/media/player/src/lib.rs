@@ -42,7 +42,7 @@ use tokio::sync::mpsc;
 
 pub use playback::{Occurrence, Playback, PlaybackEvent, PlaybackState, Position};
 pub use sim::{SimHandle, SimPlayer, SimPlayerFactory};
-pub use tape_tracklist::{Repeat, Tracklist};
+pub use tape_tracklist::{Place, Repeat, Source, SourceBuilder, Tracklist};
 
 /// A track to play: a file of this device, present. It says everything the
 /// player needs, without asking back (the title and the rest are for the
@@ -116,6 +116,16 @@ pub enum Command {
         start: usize,
         shuffle: Option<u64>,
     },
+    PlaySource {
+        source: Source<Occurrence>,
+        start: usize,
+        shuffle: Option<u64>,
+    },
+    QueueSource {
+        source: Source<Occurrence>,
+        next: bool,
+    },
+    SwapPlaces(Place, Place),
     PlayTrack(TrackId),
     PlayNext(Vec<TrackId>),
     AddToQueue(Vec<TrackId>),
@@ -125,7 +135,9 @@ pub enum Command {
     Remove(usize),
     SwapAdded(usize, usize),
     RemoveAdded(usize),
+    /// Clear pending manually added entries without changing playback.
     ClearAdded,
+    /// Clear all pending entries, retaining history and the current occurrence.
     Clear,
     Forget(TrackId),
     SetShuffle(Option<u64>),

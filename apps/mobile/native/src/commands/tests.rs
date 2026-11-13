@@ -37,6 +37,8 @@ fn joining_with_an_invalid_code_exposes_the_app_error_in_the_setup_snapshot() {
     assert!(bridge.plan_download(DownloadScope::Library).is_err());
     assert!(bridge.storage(CollectionKind::Album).is_err());
     assert!(bridge.play_track("1:1").is_err());
+    assert!(bridge.play_view(false).is_err());
+    assert!(bridge.play_view(true).is_err());
     assert!(bridge.next_track().is_err());
     assert!(bridge.previous_track().is_err());
     assert!(bridge.search("x").is_err());

@@ -39,11 +39,14 @@ fn tracks_added_play_before_the_rest_and_then_stay_on_the_tape() {
     tracklist.play_list(list(4), 0, None);
     tracklist.add_to_queue(&[10, 11]);
     tracklist.play_next(&[20]);
-    assert_eq!(tracklist.added(), &[20, 10, 11]);
+    assert_eq!(
+        tracklist.added_entries(0..tracklist.added_len()),
+        &[20, 10, 11]
+    );
     assert_eq!(tracklist.upcoming(10), vec![20, 10, 11, 2, 3, 4]);
 
     assert_eq!(nexts(&mut tracklist, 2), vec![Some(20), Some(10)]);
-    assert_eq!(tracklist.added(), &[11]);
+    assert_eq!(tracklist.added_entries(0..tracklist.added_len()), &[11]);
     // Played, they are history like any other track.
     assert_eq!(
         tracklist.entries(0..tracklist.len()),
@@ -51,18 +54,18 @@ fn tracks_added_play_before_the_rest_and_then_stay_on_the_tape() {
     );
     assert_eq!(tracklist.previous(), Some(20));
     // Going back does not put them back in the added tracks.
-    assert_eq!(tracklist.added(), &[11]);
+    assert_eq!(tracklist.added_entries(0..tracklist.added_len()), &[11]);
 }
 
 #[test]
-fn a_new_list_replaces_what_was_ahead_but_keeps_the_added_tracks() {
+fn a_new_list_replaces_history_upcoming_and_added_tracks() {
     let mut tracklist = Tracklist::new();
     tracklist.play_list(list(3), 0, None);
     tracklist.add_to_queue(&[50]);
     tracklist.play_list(vec![7, 8, 9], 1, None);
-    assert_eq!(tracklist.entries(0..tracklist.len()), vec![1, 7, 8, 9]);
+    assert_eq!(tracklist.entries(0..tracklist.len()), vec![7, 8, 9]);
     assert_eq!(tracklist.current(), Some(8));
-    assert_eq!(tracklist.upcoming(5), vec![50, 9]);
+    assert_eq!(tracklist.upcoming(5), vec![9]);
 }
 
 #[test]
@@ -82,7 +85,7 @@ fn jumping_to_an_added_track_writes_those_before_it_as_played() {
     tracklist.play_list(list(3), 0, None);
     tracklist.add_to_queue(&[10, 11, 12]);
     assert_eq!(tracklist.jump_added(1), Some(11));
-    assert_eq!(tracklist.added(), &[12]);
+    assert_eq!(tracklist.added_entries(0..tracklist.added_len()), &[12]);
     assert_eq!(tracklist.recent(3), vec![10, 1]);
     assert_eq!(tracklist.upcoming(5), vec![12, 2, 3]);
 }
@@ -94,15 +97,15 @@ fn playing_one_track_inserts_it_and_keeps_the_rest() {
     assert_eq!(tracklist.current(), Some(42));
     tracklist.play_list(list(3), 0, None);
     tracklist.play_track(99);
-    assert_eq!(tracklist.entries(0..tracklist.len()), vec![42, 1, 99, 2, 3]);
+    assert_eq!(tracklist.entries(0..tracklist.len()), vec![1, 99, 2, 3]);
     assert_eq!(tracklist.upcoming(5), vec![2, 3]);
 }
 
 #[test]
-fn a_shuffled_list_starts_with_the_track_clicked_and_plays_each_once() {
+fn a_random_list_plays_each_track_once() {
     let mut tracklist = Tracklist::new();
-    assert_eq!(tracklist.play_list(list(50), 9, Some(1234)), Some(10));
-    let mut played = vec![10];
+    let first = tracklist.play_list(list(50), 0, Some(1234)).unwrap();
+    let mut played = vec![first];
     while let Some(track) = tracklist.next() {
         played.push(track);
     }
@@ -152,7 +155,7 @@ fn shuffling_and_unshuffling_move_only_what_is_ahead() {
 fn unshuffling_a_shuffled_list_gives_back_the_order_of_what_remains() {
     let mut tracklist = Tracklist::new();
     tracklist.play_list(list(20), 4, Some(77));
-    let mut played = BTreeSet::from([5]);
+    let mut played = BTreeSet::from([tracklist.current().unwrap()]);
     for _ in 0..6 {
         played.insert(tracklist.next().unwrap());
     }
@@ -183,10 +186,11 @@ fn repeat_one_is_the_players_and_next_moves_on() {
 }
 
 #[test]
-fn only_what_is_ahead_can_be_swapped_or_removed() {
+fn history_can_be_swapped_but_only_upcoming_can_be_removed() {
     let mut tracklist = Tracklist::new();
     tracklist.play_list(list(5), 1, None);
-    assert!(!tracklist.swap(0, 3), "the history");
+    assert!(tracklist.swap(0, 3), "history can be swapped");
+    assert!(tracklist.swap(0, 3));
     assert!(!tracklist.swap(1, 3), "the current track");
     assert!(!tracklist.swap(2, 5), "past the end");
     assert!(tracklist.swap(2, 4));
@@ -202,11 +206,14 @@ fn the_added_tracks_can_be_swapped_removed_and_cleared() {
     tracklist.add_to_queue(&[1, 2, 3]);
     assert!(tracklist.swap_added(0, 2));
     assert!(!tracklist.swap_added(0, 3));
-    assert_eq!(tracklist.added(), &[3, 2, 1]);
+    assert_eq!(
+        tracklist.added_entries(0..tracklist.added_len()),
+        &[3, 2, 1]
+    );
     assert_eq!(tracklist.remove_added(1), Some(2));
     assert_eq!(tracklist.remove_added(5), None);
     tracklist.clear_added();
-    assert!(tracklist.added().is_empty());
+    assert!(tracklist.added_entries(0..tracklist.added_len()).is_empty());
 }
 
 #[test]
@@ -229,7 +236,12 @@ fn a_forgotten_track_is_gone_from_everywhere() {
         let everywhere: Vec<u32> = tracklist
             .entries(0..tracklist.len())
             .into_iter()
-            .chain(tracklist.added().iter().copied())
+            .chain(
+                tracklist
+                    .added_entries(0..tracklist.added_len())
+                    .iter()
+                    .copied(),
+            )
             .collect();
         assert!(
             !everywhere.contains(&track),
@@ -280,7 +292,7 @@ fn short_shuffled_lists_play_each_track_once_from_any_start() {
             for seed in 0..20 {
                 let mut tracklist = Tracklist::new();
                 let first = tracklist.play_list(list(len), start, Some(seed));
-                assert_eq!(first, Some(start as u32 + 1));
+                assert!(first.is_some());
                 let mut played = vec![first.unwrap()];
                 played.extend(tracklist.upcoming(10));
                 played.sort_unstable();
@@ -295,7 +307,10 @@ fn a_list_holding_a_track_twice_gets_its_order_back() {
     let mut tracklist = Tracklist::new();
     tracklist.play_list(vec![0, 1, 2, 1, 3], 0, Some(42));
     tracklist.set_shuffle(None);
-    assert_eq!(tracklist.upcoming(4), vec![1, 2, 1, 3]);
+    let first = tracklist.current().unwrap();
+    let mut expected = vec![0, 1, 2, 1, 3];
+    expected.remove(expected.iter().rposition(|t| *t == first).unwrap());
+    assert_eq!(tracklist.upcoming(4), expected);
 }
 
 #[test]
@@ -318,35 +333,29 @@ fn asking_for_more_upcoming_tracks_than_there_are_is_fine() {
 }
 
 #[test]
-fn tracks_inserted_just_before_the_list_do_not_join_it() {
-    // The head goes back before the list; what is then added and played
-    // lands right before the list's first track, which repeat still finds.
+fn added_tracks_on_the_tape_are_repeated_with_the_list() {
     let mut tracklist = Tracklist::new();
-    tracklist.play_track(42);
     tracklist.play_list(vec![1, 2], 0, None);
-    tracklist.jump(0);
     tracklist.add_to_queue(&[7]);
-    assert_eq!(tracklist.next(), Some(7));
-    assert_eq!(tracklist.entries(0..4), vec![42, 7, 1, 2]);
+    tracklist.next();
+    assert_eq!(tracklist.entries(0..4), [1, 7, 2]);
     tracklist.set_repeat(Repeat::All);
-    assert_eq!(tracklist.upcoming(4), vec![1, 2, 1, 2]);
-    // Removing the list's first track: the next one starts it.
-    assert_eq!(tracklist.remove(2), Some(1));
-    assert_eq!(tracklist.upcoming(3), vec![2, 2, 2]);
+    assert_eq!(tracklist.upcoming(4), [2, 1, 7, 2]);
+    assert_eq!(tracklist.remove(2), Some(2));
+    assert_eq!(tracklist.upcoming(4), [1, 7, 1, 7]);
 }
 
 #[test]
-fn a_long_list_is_written_out_only_as_far_as_it_is_played() {
+fn a_long_source_and_its_history_stay_on_disk() {
     let mut tracklist = Tracklist::new();
-    tracklist.play_list((0..2_000_000).collect(), 0, Some(42));
-    for _ in 0..1_000 {
-        tracklist.next();
+    let mut source = tracklist.source();
+    for i in 0..100_000u32 {
+        source.push(i).unwrap();
     }
-    tracklist.upcoming(10);
-    tracklist.swap(1_005, 1_002);
-    assert_eq!(tracklist.written_out(), 1_006);
-    let mut in_order = Tracklist::new();
-    in_order.play_list((0..2_000_000).collect(), 500_000, None);
-    in_order.next();
-    assert_eq!(in_order.written_out(), 500_002);
+    tracklist.play_source(source.finish().unwrap(), 75_000, None);
+    tracklist.next();
+    assert!(tracklist.swap(10, 90_000));
+    assert_eq!(tracklist.recent(1), [75_000]);
+    assert_eq!(tracklist.written_out(), 0);
+    assert_eq!(tracklist.take_error(), None);
 }

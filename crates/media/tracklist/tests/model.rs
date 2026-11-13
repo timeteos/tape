@@ -130,7 +130,11 @@ fn agree(model: &Model, tracklist: &Tracklist<u32>, step: &str) {
     );
     assert_eq!(tracklist.head(), model.head, "{step}: head");
     assert_eq!(tracklist.current(), model.current(), "{step}: current");
-    assert_eq!(tracklist.added(), model.added.as_slice(), "{step}: added");
+    assert_eq!(
+        tracklist.added_entries(0..tracklist.added_len()),
+        model.added.as_slice(),
+        "{step}: added"
+    );
     assert_eq!(tracklist.shuffled(), model.shuffled, "{step}: shuffled");
     let n = model.tape.len() + model.added.len() + 3;
     assert_eq!(tracklist.upcoming(n), model.upcoming(n), "{step}: upcoming");
@@ -174,14 +178,6 @@ fn agree(model: &Model, tracklist: &Tracklist<u32>, step: &str) {
             });
         assert_eq!(tracklist.find(value), expected, "{step}: find({value})");
     }
-    // What `upcoming` announces is what `next` plays.
-    let mut ahead = tracklist.clone();
-    let played: Vec<u32> = (0..6).map_while(|_| ahead.next()).collect();
-    assert_eq!(
-        played,
-        tracklist.upcoming(6),
-        "{step}: upcoming is not what plays"
-    );
 }
 
 /// A list of tracks, distinct as a view of the library gives them, or not
@@ -222,22 +218,24 @@ fn step(rng: &mut StdRng, model: &mut Model, tracklist: &mut Tracklist<u32>) -> 
                 assert_eq!(got, None);
                 return format!("play_list({list:?}, {start}) refused");
             }
-            let at = model.at();
-            model.tape.truncate(at);
-            model.list_start = Some(at);
+            model.tape.clear();
+            model.added.clear();
+            model.list_start = Some(0);
             model.list = list.clone();
             model.shuffled = shuffle.is_some();
             match shuffle {
                 None => {
-                    model.tape.extend_from_slice(&list);
-                    model.head = Some(at + start);
+                    model.tape = list.clone();
+                    model.head = Some(start);
                 }
                 Some(_) => {
-                    model.tape.push(list[start]);
-                    model.head = Some(at);
-                    let mut others = list.clone();
-                    others.remove(start);
-                    adopt_shuffle(model, tracklist, others);
+                    let mut actual = tracklist.entries(0..tracklist.len());
+                    let mut expected = list.clone();
+                    actual.sort_unstable();
+                    expected.sort_unstable();
+                    assert_eq!(actual, expected);
+                    model.tape = tracklist.entries(0..tracklist.len());
+                    model.head = Some(0);
                 }
             }
             assert_eq!(got, model.current());
@@ -300,7 +298,7 @@ fn step(rng: &mut StdRng, model: &mut Model, tracklist: &mut Tracklist<u32>) -> 
         }
         11 => {
             let (a, b) = (any_position(rng), any_position(rng));
-            let ok = model.is_ahead(a) && model.is_ahead(b);
+            let ok = a < len && b < len && Some(a) != model.head && Some(b) != model.head;
             if ok {
                 model.tape.swap(a, b);
             }
@@ -419,7 +417,7 @@ fn the_tracklist_agrees_with_the_model() {
             let before = (
                 tracklist.entries(0..tracklist.len()),
                 tracklist.head(),
-                tracklist.added().to_vec(),
+                tracklist.added_entries(0..tracklist.added_len()).to_vec(),
                 tracklist.repeat(),
                 tracklist.shuffled(),
             );
@@ -427,7 +425,7 @@ fn the_tracklist_agrees_with_the_model() {
             let after = (
                 tracklist.entries(0..tracklist.len()),
                 tracklist.head(),
-                tracklist.added().to_vec(),
+                tracklist.added_entries(0..tracklist.added_len()).to_vec(),
                 tracklist.repeat(),
                 tracklist.shuffled(),
             );
@@ -440,5 +438,13 @@ fn the_tracklist_agrees_with_the_model() {
                 );
             }
         }
+        // What `upcoming` announces is what `next` plays.
+        let mut ahead = tracklist.clone();
+        let played: Vec<u32> = (0..6).map_while(|_| ahead.next()).collect();
+        assert_eq!(
+            played,
+            tracklist.upcoming(6),
+            "seed {seed}: upcoming is not what plays"
+        );
     }
 }

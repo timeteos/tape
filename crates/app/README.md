@@ -196,8 +196,10 @@ until the tasks start, since the state is built before them.
 
 Order is kept inside an owner, not between two owners with a worker: a play and a deletion
 dispatched one after the other may run in either order. Commands the controller runs itself are
-done before the next command is routed, so "show this listing" then "play this track" still sees
-the listing.
+done before the next command is routed. For playback, the controller captures the listing query
+when it handles `Play(Order)`, before queueing the internal `PlaybackRequest`. Thus "show A,
+play, show B" plays A even when the worker runs after B opens. It captures the query, not the
+database contents: the local track IDs are resolved when the worker runs.
 
 The controller still runs the other groups itself, in the order dispatched: catalog commands only
 change `CatalogState` or signal the projections, imports only queue, tags, devices and
@@ -294,8 +296,34 @@ the library opens.
 
 ## Playback
 
+The UI sends `PlaybackCommand::Play(Order)`, where `Order` is `Canonic`, `Random`, or
+`StartingAt(TrackId)`. The app adds its current view's complete query before queueing the request;
+the UI supplies no view state. Canonic starts at the beginning, Random traverses the source
+with a seeded Feistel permutation, and StartingAt continues in canonical order with the
+prefix available as history. Visible row ranges never restrict playback.
+
+If upcoming tape or added entries remain, Play first publishes a replacement request ID.
+Both UIs ask before sending `ConfirmTracklistReplacement`; cancellation changes nothing.
+Confirmation consumes that ID once and plays the captured query. A newer request, queue
+edit or clear invalidates an older prompt. Tracklist clicks are navigation and need no
+confirmation. History alone does not require confirmation. Clearing the tracklist
+removes pending tape and added entries; clearing Queue removes only pending additions.
+Both keep the current track and its position, with playback continuing uninterrupted.
+
+Each library has a device-local `tracklist.db` alongside its catalog. It stores frozen
+source IDs, ordering, edits, head and occurrence identities. Closing preserves it; reopening
+restores it stopped, without starting audio or rerunning source queries. Catalog IDs stream
+into bounded source batches. Tape and added views are paged; the default follows the head
+with 50 previous and 50 upcoming entries. `ReadTracklistPage` requests other pages.
+
+`PlayNext(QueueSource)` and `AddToQueue(QueueSource)` accept a track, album, or tag (no artist),
+independently of the current view. Albums follow disc/track/title order; tags follow title order.
+Both use the catalog's ID tie breaker and include only local tracks. PlayNext prepends the whole
+block to the user's queue, preserving its internal order; AddToQueue appends it. Large tags
+remain on disk too. Queue commands without a tracklist are dropped and logged.
+
 One `Playback` per open library, for the library's whole life. Command
-handlers only translate and send; they publish nothing. One session task
+handlers translate requests and publish confirmation/page changes. One session task
 watches the state and publishes the player and tracklist views: the tracklist
 only when the version changes, the track's title and cover only when the
 current track changes, so a move of the position costs no database read.

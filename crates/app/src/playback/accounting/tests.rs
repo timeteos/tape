@@ -317,8 +317,9 @@ async fn close_accounting(paused: bool, stuck: bool) {
         watch::channel(PlaybackState::default()).1,
         writes,
         move || {
+            let at = origin + Duration::from_secs(clock.load(Ordering::SeqCst));
             received.fetch_add(1, Ordering::SeqCst);
-            origin + Duration::from_secs(clock.load(Ordering::SeqCst))
+            at
         },
     ));
     events

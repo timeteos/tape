@@ -16,7 +16,7 @@ yet says so in its status.
 | [0004](0004-network-and-pairing.md) | Network and pairing | Accepted; transport, pairing and both mobile downloaders implemented; peer address exchange and interface choice pending; real-iPhone validation and multicast entitlement question open |
 | [0005](0005-downloads.md) | Downloading files from other devices | Accepted; implemented on desktop, Android and iOS (mobile UI checked on Android only); `DeleteFiles` does not hold the player's command guard |
 | [0006](0006-importing-files.md) | Importing files | Accepted; implemented on desktop |
-| [0007](0007-playback.md) | Playback | Accepted; desktop, Android and iOS players implemented |
+| [0007](0007-playback.md) | Playback | Accepted; desktop, Android and iOS players implemented; persistent tracklist, restart restoration, replacement confirmation and desktop paging/swaps implemented; native confirmation UI not device-validated |
 | [0008](0008-native-bindings.md) | Native bindings: UniFFI between Rust and Kotlin or Swift | Accepted; implemented for Android and iOS; notification host on Android |
 | [0009](0009-database-engine-and-search.md) | Database engine and search: Turso, materialized views, trigram full-text search | Accepted, implemented in `tape-catalog`; desktop search palette uses `Catalog::search` |
 | [0010](0010-changing-library.md) | Changing library stops the world | Accepted, implemented (`tape-app`, `TapeApp::set_state`) |

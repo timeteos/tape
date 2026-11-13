@@ -1,3 +1,4 @@
+import { Alert } from "react-native";
 import { useCallback, useSyncExternalStore } from "react";
 import type { EventSubscription } from "expo";
 import { TapeMobileBridgeNativeModule } from "tape-mobile-bridge";
@@ -31,7 +32,25 @@ function onPushed({ json }: { json: string }) {
     state = pushed;
   }
   error = null;
+  showReplacement();
   emit();
+}
+
+let shownReplacement: string | null = null;
+function showReplacement() {
+  const requestId = state?.state === "home" ? state.app.tracklist.replacement : null;
+  if (requestId == null) { shownReplacement = null; return; }
+  if (shownReplacement === requestId) return;
+  shownReplacement = requestId;
+  const answer = (replace: boolean) => {
+    void tapeMobileClient.confirmTracklistReplacement(requestId, replace).catch((failure) => {
+      error = errorMessage(failure); emit();
+    });
+  };
+  Alert.alert("Replace the tracklist?", "Erase the current tracklist, including history and added tracks, and play the new selection?", [
+    { text: "Cancel", style: "cancel", onPress: () => answer(false) },
+    { text: "Erase and play", style: "destructive", onPress: () => answer(true) },
+  ], { cancelable: false });
 }
 
 function read() {
@@ -39,6 +58,7 @@ function read() {
     (next) => {
       // A push may have come first; it is as new.
       if (state == null) state = next;
+      showReplacement();
       error = null;
       emit();
     },

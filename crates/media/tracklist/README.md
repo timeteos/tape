@@ -1,27 +1,28 @@
 # `tape-tracklist`
 
-The tracklist ([ADR 0007](../../../docs/decisions/0007-playback.md)):
-what plays, what played, what comes next. Pure logic: no files, no time,
-no randomness of its own.
+The persisted tape, head and added queue ([ADR 0007](../../../docs/decisions/0007-playback.md)).
+`Tracklist::open(path)` restores a Turso database; `new()` creates a disposable one.
+The crate has no catalog or native-player dependency. Track values must support serde.
 
-- A **tape** and a **head**: the track under the head plays; left of it,
-  the history (everything the head passed); right of it, the tracks to
-  come from the list the user started, in order or shuffled.
-- The tracks **added** by the user ("play next", "add to queue"), apart:
-  read with `added()`, they play before the rest of the tape and take
-  their place on it when they do.
-- Only what was played or touched is written out; the rest of the list is
-  computed position by position. A shuffle is a Feistel permutation of
-  indices, so a list of millions of tracks is shuffled without a copy.
-- `upcoming(n)` is exactly what `n` calls to `next()` return: what the
-  player is given to prepare.
+Sources are frozen, indexed by source and ordinal, and written with `source()` in batches
+of 128 records. `play_source` replaces the whole list; `queue_source` prepends or appends
+a source to the added queue. Both tape and added ordering live on disk. A Feistel
+permutation generates random ordering without an in-memory shuffle. Canonical history
+before a clicked track stays on disk too.
 
-Which tracks may enter (only those whose file is on the device) is the
-caller's business.
+Use `entries(range)` and `added_entries(range)` for bounded reads, `added_len()` for the
+queue's size. `upcoming(n)` is exactly what `n` calls to `next()` return. Swaps accept
+any two noncurrent entries, including across history, upcoming and added components
+(`swap_places`). `clear_upcoming()` removes pending tape and added entries while
+retaining history and current; `clear_added()` affects only pending additions.
+`clear()` remains the complete storage reset. Existing tape and added edit operations remain available.
 
-## Tests
+Structural changes and the head are committed atomically. `take_error()` reports a failed
+operation; failed transactions leave the previous state intact. Only requested output
+pages and a bounded database cache are resident. This first implementation stores sequence
+positions explicitly on disk: building a source, shifting entries and changing shuffle
+can take work proportional to the source or affected suffix. Disk storage grows with
+sources and edits; no persistence of seek offsets or autoplay policy is provided here.
 
-- `tests/tracklist.rs`: each behaviour.
-- `tests/model.rs`: 3,000 random sequences of 60 operations, checked
-  after each against a model that writes everything out, and `upcoming`
-  against the calls to `next` it announces.
+Tests cover navigation and edits, 3,000 random sequences of 60 operations against a vector
+model, large paged sources, cross-component swaps and reopening persisted state.

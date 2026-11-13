@@ -227,6 +227,8 @@ pub struct AlbumRowViewModel {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TracklistViewModel {
+    /// A pending replacement; frontends must ask before sending its answer.
+    pub replacement: Option<u64>,
     pub total_count: usize,
     pub visible_range: Range<usize>,
     pub rows: Vec<TrackRowViewModel>,
@@ -239,6 +241,7 @@ pub struct TracklistViewModel {
     pub added: Vec<TrackRowViewModel>,
     /// How many tracks are queued in all (`added` may be capped).
     pub added_count: usize,
+    pub added_range: Range<usize>,
 }
 
 /// The tags of the track a menu shows, as asked by `LoadTrackTags`.

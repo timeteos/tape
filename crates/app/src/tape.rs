@@ -361,11 +361,15 @@ impl TapeApp {
         );
         // The platform's player is made when something is first played or
         // queued.
-        let playback = tape_player::Playback::new(
+        let tracklist =
+            tape_player::Tracklist::open(library.info.db_path.with_file_name("tracklist.db"))
+                .map_err(|e| AppError::Failed(format!("open tracklist: {e}")))?;
+        let playback = tape_player::Playback::with_tracklist(
             self.inner.services.player.clone(),
             Arc::new(crate::playback::source::LibraryTracks {
                 library: library.clone(),
             }),
+            tracklist,
         );
         let changes =
             crate::files::downloads::open_downloading(&library, &device.row_changes).await;

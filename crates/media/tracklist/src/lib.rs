@@ -1,597 +1,690 @@
-//! The tracklist (ADR 0007): what plays, what played, what comes next.
-//!
-//! A **tape** of tracks and a **head** on it, like a Turing machine's: the
-//! track under the head plays; left of it, the history; right of it, the
-//! tracks to come, from the list the user started (an album, a tag, the
-//! library), in its order or shuffled. Next to the tape, the tracks the
-//! user **added** ("play next", "add to queue"): they play before the rest
-//! of the tape, and take their place on it when they do.
-//!
-//! The tape is cheap however long the list: only what was played or
-//! touched is written out; the rest of the list is computed position by
-//! position (a shuffle is a permutation of indices, never a shuffled copy).
-//!
-//! Pure logic: no files, no time, no randomness of its own (a shuffle's
-//! seed is given). Tracks are small ids; which tracks may enter (only those
-//! whose file is on the device) is the caller's business.
+//! The persisted tape, head and added queue (ADR 0007).
+//! Sources and sequence entries live in Turso; only scalar state and requested
+//! pages are resident. Random order uses a seeded Feistel permutation.
 
 mod feistel;
-mod rest;
+mod storage;
+use feistel::FeistelPermutation;
+use pollster::block_on;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{
+    hash::Hash,
+    marker::PhantomData,
+    ops::Range,
+    path::Path,
+    sync::{Arc, Mutex},
+};
+pub use storage::{Result, Source, SourceBuilder};
+use storage::{Storage, execute, scalar, shift, value};
+use turso::{Connection, params};
 
-use std::collections::{HashMap, VecDeque};
-use std::hash::Hash;
-use std::ops::Range;
-use std::sync::Arc;
+pub trait Track: Copy + Eq + Hash + Serialize + DeserializeOwned {}
+impl<T: Copy + Eq + Hash + Serialize + DeserializeOwned> Track for T {}
 
-use rest::Rest;
-
-/// A track: a small id.
-pub trait Track: Copy + Eq + Hash {}
-
-impl<T: Copy + Eq + Hash> Track for T {}
-
-/// What happens at the end of the tape.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Repeat {
-    /// The tracklist ends.
     #[default]
     Off,
-    /// The head goes back to where the last list started, and the same
-    /// order plays again.
     All,
-    /// One track again and again. That is the player's to do, when the
-    /// track ends: [`Tracklist::next`] still moves on (the "next" button).
     One,
 }
-
-/// Where a track is: see [`Tracklist::find`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
-    /// The `index`-th of the tracks added by the user.
     Added(usize),
-    /// A position of the tape.
     Tape(usize),
 }
 
-/// The tape, its head, and the tracks added by the user.
-#[derive(Debug, Clone)]
-pub struct Tracklist<T> {
-    /// The tape, written out: the history, the current track, and the
-    /// tracks ahead that were touched (or computed already).
-    cells: Vec<T>,
-    /// The rest of the list, after `cells`, computed as needed.
-    rest: Option<Rest<T>>,
-    /// The position of the current track. `None` only when the tape is
-    /// empty.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct State {
     head: Option<usize>,
-    /// The tracks added by the user, in the order they will play.
-    added: Vec<T>,
-    /// The last list started.
-    list: Option<List<T>>,
+    len: usize,
+    added: usize,
     shuffled: bool,
     repeat: Repeat,
     version: u64,
+    seed: Option<u64>,
+    list_start: Option<usize>,
+    source: Option<u64>,
 }
 
-/// The last list started: where it starts on the tape (where `Repeat::All`
-/// goes back to), and its tracks in their order (to unshuffle).
-#[derive(Debug, Clone)]
-struct List<T> {
-    start: usize,
-    tracks: Arc<[T]>,
+pub struct Tracklist<T> {
+    storage: Arc<Storage>,
+    state: State,
+    error: Mutex<Option<String>>,
+    marker: PhantomData<T>,
 }
-
 impl<T: Track> Default for Tracklist<T> {
     fn default() -> Self {
         Self::new()
     }
 }
-
 impl<T: Track> Tracklist<T> {
+    /// A disposable database, useful for standalone callers and tests.
     pub fn new() -> Self {
-        Self {
-            cells: Vec::new(),
-            rest: None,
-            head: None,
-            added: Vec::new(),
-            list: None,
-            shuffled: false,
-            repeat: Repeat::Off,
-            version: 0,
+        Self::open_inner(None).expect("create tracklist database")
+    }
+    /// Reopen the device-local tracklist of a library. Does not start audio.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_inner(Some(path.as_ref()))
+    }
+    fn open_inner(path: Option<&Path>) -> Result<Self> {
+        let storage = Storage::open(path)?;
+        let state = {
+            let c = storage.connection.lock().unwrap();
+            let mut rows = block_on(c.query("SELECT value FROM state WHERE id=1", ()))?;
+            match block_on(rows.next())? {
+                Some(r) => serde_json::from_str(&r.get::<String>(0)?)?,
+                None => State::default(),
+            }
+        };
+        Ok(Self {
+            storage,
+            state,
+            error: Mutex::new(None),
+            marker: PhantomData,
+        })
+    }
+    pub fn source(&self) -> SourceBuilder<T> {
+        SourceBuilder::new(self.storage.clone())
+    }
+    /// IDs are shared with source entries, including native repeat copies.
+    pub fn fresh_id(&self) -> u64 {
+        self.storage.id()
+    }
+    pub fn take_error(&self) -> Option<String> {
+        self.error.lock().unwrap().take()
+    }
+    fn read<R: Default>(&self, f: impl FnOnce(&Connection) -> Result<R>) -> R {
+        match f(&self.storage.connection.lock().unwrap()) {
+            Ok(r) => r,
+            Err(e) => {
+                *self.error.lock().unwrap() = Some(e.to_string());
+                R::default()
+            }
+        }
+    }
+    fn edit<R: Default>(&mut self, f: impl FnOnce(&Connection, &mut State) -> Result<R>) -> R {
+        let mut state = self.state.clone();
+        let result: Result<R> = {
+            let c = self.storage.connection.lock().unwrap();
+            (|| {
+                execute(&c, "BEGIN IMMEDIATE", ())?;
+                let result = f(&c, &mut state)?;
+                state.version += 1;
+                execute(
+                    &c,
+                    "INSERT OR REPLACE INTO state VALUES(1,?)",
+                    [serde_json::to_string(&state)?],
+                )?;
+                execute(&c, "COMMIT", ())?;
+                Ok(result)
+            })()
+            .inspect_err(|_| {
+                let _ = execute(&c, "ROLLBACK", ());
+            })
+        };
+        match result {
+            Ok(r) => {
+                self.state = state;
+                r
+            }
+            Err(e) => {
+                *self.error.lock().unwrap() = Some(e.to_string());
+                R::default()
+            }
         }
     }
 
-    // ---- Starting ---------------------------------------------------------
-
-    /// `tracks` becomes the list, and `tracks[start]` plays now, after the
-    /// current track (which stays in the history). What was ahead on the
-    /// tape goes; the tracks added by the user stay, to play next.
-    ///
-    /// In order, the tracks before `start` go on the tape behind the head,
-    /// as if played: "previous" goes back through the list. Shuffled
-    /// (`shuffle` is the seed), `tracks[start]` plays first and the others
-    /// follow in an order the seed decides.
-    ///
-    /// Returns the track now playing; `None` (and nothing changes) if
-    /// `start` is not in `tracks`.
+    /// Replace everything with a frozen source. Random starts at permutation zero.
+    pub fn play_source(&mut self, source: Source<T>, start: usize, seed: Option<u64>) -> Option<T> {
+        self.play_source_unless(source, start, seed, || false)
+    }
+    /// Abort a long activation without replacing the previous committed tracklist.
+    pub fn play_source_unless(
+        &mut self,
+        source: Source<T>,
+        start: usize,
+        seed: Option<u64>,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<T> {
+        if start >= source.len || !Arc::ptr_eq(&self.storage, &source.storage) {
+            return None;
+        }
+        self.edit(|c, s| {
+            if scalar(
+                c,
+                "SELECT count(*) FROM records WHERE source=?",
+                [source.id as i64],
+            )? as usize
+                != source.len
+            {
+                return Err("source is no longer available".into());
+            }
+            execute(c, "DELETE FROM sequence", ())?;
+            let mut insert = block_on(c.prepare(
+                "INSERT INTO sequence SELECT 0,?,id FROM records WHERE source=? AND ordinal=?",
+            ))?;
+            let permutation = seed.map(|seed| FeistelPermutation::new(source.len, seed));
+            for p in 0..source.len {
+                if p % 128 == 0 && cancelled() {
+                    return Err("tracklist activation cancelled".into());
+                }
+                let ordinal = permutation.map_or(p, |f| f.permute(p));
+                block_on(insert.execute(params![p as i64, source.id as i64, ordinal as i64]))?;
+            }
+            s.len = source.len;
+            s.added = 0;
+            s.head = Some(if seed.is_some() { 0 } else { start });
+            s.shuffled = seed.is_some();
+            s.seed = seed;
+            s.list_start = Some(0);
+            s.source = Some(source.id);
+            // Keep only records used by the new tape. Frozen source ordinals stay intact.
+            execute(
+                c,
+                "DELETE FROM records WHERE source IS NOT ?",
+                [source.id as i64],
+            )?;
+            value(c, 0, s.head.unwrap())
+        })
+    }
     pub fn play_list(&mut self, tracks: Vec<T>, start: usize, shuffle: Option<u64>) -> Option<T> {
         if start >= tracks.len() {
             return None;
         }
-        let tracks: Arc<[T]> = tracks.into();
-        let at = self.next_position();
-        self.cells.truncate(at);
-        self.rest = None;
-        match shuffle {
-            None => {
-                self.cells.extend_from_slice(&tracks[..=start]);
-                self.head = Some(at + start);
-                self.rest = Rest::in_order(Arc::clone(&tracks), start + 1);
-            }
-            Some(seed) => {
-                self.cells.push(tracks[start]);
-                self.head = Some(at);
-                self.rest = Rest::shuffled_without(Arc::clone(&tracks), start, seed);
+        let mut source = self.source();
+        for t in tracks {
+            if let Err(e) = source.push(t) {
+                *self.error.lock().unwrap() = Some(e.to_string());
+                return None;
             }
         }
-        self.list = Some(List { start: at, tracks });
-        self.shuffled = shuffle.is_some();
-        self.changed();
-        self.current()
+        match source.finish() {
+            Ok(source) => self.play_source(source, start, shuffle),
+            Err(e) => {
+                *self.error.lock().unwrap() = Some(e.to_string());
+                None
+            }
+        }
     }
-
-    /// Plays `track` now: written just after the head, which moves onto
-    /// it. The rest of the tape stays.
     pub fn play_track(&mut self, track: T) {
-        let at = self.next_position();
-        self.insert_cells(at, &[track]);
-        self.head = Some(at);
-        self.changed();
-    }
-
-    // ---- The head ---------------------------------------------------------
-
-    /// The track playing.
-    pub fn current(&self) -> Option<T> {
-        self.head.map(|head| self.cells[head])
-    }
-
-    /// The position of the track playing.
-    pub fn head(&self) -> Option<usize> {
-        self.head
-    }
-
-    /// Moves on: to the first track added by the user if any (written on
-    /// the tape just after the head), else to the next position of the
-    /// tape, else (with [`Repeat::All`]) back to where the list started.
-    /// Returns the track now playing, or `None` at the end (the head stays).
-    // Not an iterator: it moves the head, which stays at the end.
-    #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> Option<T> {
-        let at = self.next_position();
-        if !self.added.is_empty() {
-            let track = self.added.remove(0);
-            self.insert_cells(at, &[track]);
-            self.head = Some(at);
-        } else if at < self.len() {
-            self.write_out(at);
-            self.head = Some(at);
-        } else {
-            let wrap = self.wrap_position()?;
-            self.write_out(wrap);
-            self.head = Some(wrap);
-        }
-        self.changed();
-        self.current()
-    }
-
-    /// Moves back one position. `None` (the head stays) at the start of the
-    /// tape.
-    pub fn previous(&mut self) -> Option<T> {
-        let head = self.head.filter(|head| *head > 0)?;
-        self.head = Some(head - 1);
-        self.changed();
-        self.current()
-    }
-
-    /// Moves the head to `position` of the tape. Whatever it passes stays
-    /// on the tape: behind the head, it is history.
-    pub fn jump(&mut self, position: usize) -> Option<T> {
-        if position >= self.len() {
-            return None;
-        }
-        self.write_out(position);
-        self.head = Some(position);
-        self.changed();
-        self.current()
-    }
-
-    /// Plays the `index`-th track added by the user now. It and those added
-    /// before it are written on the tape just after the head, as if they
-    /// had played; the head moves onto it.
-    pub fn jump_added(&mut self, index: usize) -> Option<T> {
-        if index >= self.added.len() {
-            return None;
-        }
-        let played: Vec<T> = self.added.drain(..=index).collect();
-        let at = self.next_position();
-        self.insert_cells(at, &played);
-        self.head = Some(at + index);
-        self.changed();
-        self.current()
-    }
-
-    // ---- Reading ----------------------------------------------------------
-
-    /// The length of the tape (history, current track, tracks ahead);
-    /// the tracks added by the user are not on it yet.
-    pub fn len(&self) -> usize {
-        self.cells.len() + self.rest.as_ref().map_or(0, Rest::remaining)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0 && self.added.is_empty()
-    }
-
-    /// The track at `position` of the tape.
-    pub fn get(&self, position: usize) -> Option<T> {
-        if position < self.cells.len() {
-            return Some(self.cells[position]);
-        }
-        self.rest.as_ref()?.get(position - self.cells.len())
-    }
-
-    /// The tracks at `range` of the tape (fewer at its end).
-    pub fn entries(&self, range: Range<usize>) -> Vec<T> {
-        let end = range.end.min(self.len());
-        (range.start.min(end)..end)
-            .map(|position| self.get(position).expect("in the tape"))
-            .collect()
-    }
-
-    /// The tracks added by the user, in the order they will play.
-    pub fn added(&self) -> &[T] {
-        &self.added
-    }
-
-    /// Exactly what `n` calls to [`Tracklist::next`] would return: the
-    /// tracks added, then the tape ahead, then (with [`Repeat::All`]) the
-    /// list again. What the player is given to prepare.
-    pub fn upcoming(&self, n: usize) -> Vec<T> {
-        // The tape as it will be once the added tracks are on it.
-        let at = self.next_position();
-        let virtual_len = self.len() + self.added.len();
-        let virtual_get = |position: usize| -> T {
-            if position < at {
-                self.get(position).expect("in the tape")
-            } else if position < at + self.added.len() {
-                self.added[position - at]
-            } else {
-                self.get(position - self.added.len()).expect("in the tape")
+        let id = self.fresh_id();
+        self.edit(|c, s| {
+            let at = s.head.map_or(0, |h| h + 1);
+            shift(c, 0, at, 1)?;
+            execute(
+                c,
+                "INSERT INTO records VALUES(?,NULL,NULL,?)",
+                params![id as i64, serde_json::to_string(&track)?],
+            )?;
+            execute(
+                c,
+                "INSERT INTO sequence VALUES(0,?,?)",
+                params![at as i64, id as i64],
+            )?;
+            s.len += 1;
+            if let Some(start) = &mut s.list_start
+                && *start >= at
+            {
+                *start += 1;
             }
-        };
-        // Where `Repeat::All` goes back to, on that tape (checked against
-        // its length below: the added tracks may be all there is).
-        // Without a list, the start of the tape, which nothing shifts.
-        let wrap = (self.repeat == Repeat::All).then(|| match &self.list {
-            Some(list) if list.start >= at => list.start + self.added.len(),
-            Some(list) => list.start,
-            None => 0,
+            s.head = Some(at);
+            Ok(())
         });
-        let mut tracks = Vec::with_capacity(n.min(virtual_len));
-        let mut position = at;
-        while tracks.len() < n {
-            if position >= virtual_len {
-                match wrap {
-                    Some(wrap) if wrap < virtual_len => position = wrap,
-                    _ => break,
-                }
-            }
-            tracks.push(virtual_get(position));
-            position += 1;
-        }
-        tracks
     }
-
-    /// Where `track` is: among the added tracks, or at a position of the
-    /// tape (searched from just after the head to the end, then from the
-    /// start to the head). The first found. Searching the rest of a list
-    /// computes it position by position: cheap near the head, as long as
-    /// the list far from it.
-    pub fn find(&self, track: T) -> Option<Place> {
-        if let Some(index) = self.added.iter().position(|added| *added == track) {
-            return Some(Place::Added(index));
-        }
-        let at = self.next_position();
-        let len = self.len();
-        (at..len)
-            .chain(0..at.min(len))
-            .find(|position| self.get(*position) == Some(track))
-            .map(Place::Tape)
+    pub fn current(&self) -> Option<T> {
+        self.state.head.and_then(|h| self.get(h))
     }
-
-    /// The `n` tracks just behind the head, the nearest first.
+    pub fn head(&self) -> Option<usize> {
+        self.state.head
+    }
+    pub fn len(&self) -> usize {
+        self.state.len
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0 && self.added_len() == 0
+    }
+    pub fn has_upcoming(&self) -> bool {
+        self.added_len() > 0
+            || self
+                .state
+                .head
+                .map_or(!self.is_empty(), |h| h + 1 < self.len())
+    }
+    pub fn added_len(&self) -> usize {
+        self.state.added
+    }
+    pub fn get(&self, position: usize) -> Option<T> {
+        self.read(|c| value(c, 0, position))
+    }
+    pub fn entries(&self, range: Range<usize>) -> Vec<T> {
+        self.read(|c| {
+            storage::entries(c, 0, range.start.min(self.len())..range.end.min(self.len()))
+        })
+    }
+    pub fn added_entries(&self, range: Range<usize>) -> Vec<T> {
+        self.read(|c| {
+            storage::entries(
+                c,
+                1,
+                range.start.min(self.added_len())..range.end.min(self.added_len()),
+            )
+        })
+    }
     pub fn recent(&self, n: usize) -> Vec<T> {
-        let Some(head) = self.head else {
-            return Vec::new();
-        };
-        self.cells[head.saturating_sub(n)..head]
-            .iter()
-            .rev()
-            .copied()
-            .collect()
+        let head = self.head().unwrap_or(0);
+        let mut entries = self.entries(head.saturating_sub(n)..head);
+        entries.reverse();
+        entries
     }
-
-    /// Changes with every change of the tracklist (the head moving
-    /// included): what shows it knows when to read it again.
     pub fn version(&self) -> u64 {
-        self.version
+        self.state.version
     }
-
-    /// How many positions of the tape are written out (tests: the rest of
-    /// a list stays computed).
+    pub fn shuffled(&self) -> bool {
+        self.state.shuffled
+    }
+    pub fn repeat(&self) -> Repeat {
+        self.state.repeat
+    }
     #[doc(hidden)]
     pub fn written_out(&self) -> usize {
-        self.cells.len()
+        0
     }
-
-    pub fn shuffled(&self) -> bool {
-        self.shuffled
-    }
-
-    pub fn repeat(&self) -> Repeat {
-        self.repeat
-    }
-
-    // ---- Changing what comes next -----------------------------------------
-
-    /// Added, to play just after the current track, in this order.
-    pub fn play_next(&mut self, tracks: &[T]) {
-        if tracks.is_empty() {
-            return;
-        }
-        self.added.splice(0..0, tracks.iter().copied());
-        self.changed();
-    }
-
-    /// Added, to play after those already added.
-    pub fn add_to_queue(&mut self, tracks: &[T]) {
-        if tracks.is_empty() {
-            return;
-        }
-        self.added.extend_from_slice(tracks);
-        self.changed();
-    }
-
-    /// Swaps two positions of the tape ahead of the head. `false` (nothing
-    /// changes) if either is not ahead of the head.
-    pub fn swap(&mut self, a: usize, b: usize) -> bool {
-        if !self.is_ahead(a) || !self.is_ahead(b) {
-            return false;
-        }
-        self.write_out(a.max(b));
-        self.cells.swap(a, b);
-        self.changed();
-        true
-    }
-
-    /// Removes a position of the tape ahead of the head.
-    pub fn remove(&mut self, position: usize) -> Option<T> {
-        if !self.is_ahead(position) {
-            return None;
-        }
-        self.write_out(position);
-        let track = self.cells.remove(position);
-        self.removed_cell(position);
-        self.changed();
-        Some(track)
-    }
-
-    /// Swaps two of the tracks added by the user.
-    pub fn swap_added(&mut self, a: usize, b: usize) -> bool {
-        if a >= self.added.len() || b >= self.added.len() {
-            return false;
-        }
-        self.added.swap(a, b);
-        self.changed();
-        true
-    }
-
-    /// Removes one of the tracks added by the user.
-    pub fn remove_added(&mut self, index: usize) -> Option<T> {
-        if index >= self.added.len() {
-            return None;
-        }
-        let track = self.added.remove(index);
-        self.changed();
-        Some(track)
-    }
-
-    /// Removes the tracks added by the user that have not played.
-    pub fn clear_added(&mut self) {
-        if !self.added.is_empty() {
-            self.added.clear();
-            self.changed();
-        }
-    }
-
-    /// Empties everything: tape, head, added tracks. The repeat mode stays.
-    pub fn clear(&mut self) {
-        self.cells.clear();
-        self.rest = None;
-        self.head = None;
-        self.added.clear();
-        self.list = None;
-        self.shuffled = false;
-        self.changed();
-    }
-
-    /// Removes `track` from everywhere, history included: it was deleted,
-    /// or its file is gone. If it was playing, the head moves to the
-    /// position after (or, at the end, before).
-    pub fn forget(&mut self, track: T) {
-        self.forget_matching(|candidate| *candidate == track);
-    }
-
-    /// [`Tracklist::forget`] for every track `matches` accepts (all the
-    /// occurrences of one track, when tracks carry an occurrence id).
-    pub fn forget_matching(&mut self, matches: impl Fn(&T) -> bool) {
-        self.added.retain(|added| !matches(added));
-        if self
-            .rest
-            .as_ref()
-            .is_some_and(|rest| rest.iter().any(|t| matches(&t)))
-        {
-            self.write_out_all();
-        }
-        // In one pass: the head and the start of the list move back by the
-        // cells removed before them (the head stays on the next cell if its
-        // own is removed; so does the start of the list).
-        let before = |end: usize, cells: &[T]| {
-            cells[..end.min(cells.len())]
-                .iter()
-                .filter(|cell| matches(cell))
-                .count()
-        };
-        if let Some(head) = self.head {
-            self.head = Some(head - before(head, &self.cells));
-        }
-        if let Some(list) = &mut self.list {
-            list.start -= before(list.start, &self.cells);
-        }
-        self.cells.retain(|cell| !matches(cell));
-        let len = self.len();
-        if len == 0 {
-            self.head = None;
-            self.rest = None;
-            self.list = None;
-        } else if let Some(head) = self.head
-            && head >= len
-        {
-            self.head = Some(len - 1);
-        }
-        if let Some(head) = self.head {
-            self.write_out(head);
-        }
-        if let Some(list) = &self.list
-            && list.start >= len
-        {
-            self.list = None;
-        }
-        self.changed();
-    }
-
-    // ---- Modes ------------------------------------------------------------
-
-    /// `Some(seed)`: the tape ahead of the head is shuffled with `seed`.
-    /// `None`: it takes back the order of the list. The current track, the
-    /// history and the tracks added by the user do not move.
-    pub fn set_shuffle(&mut self, seed: Option<u64>) {
-        let at = self.next_position();
-        let mut ahead = self.cells.split_off(at);
-        if let Some(rest) = self.rest.take() {
-            ahead.extend(rest.iter());
-        }
-        match seed {
-            Some(seed) => {
-                self.rest = Rest::shuffled(ahead.into(), seed);
+    pub fn upcoming(&self, n: usize) -> Vec<T> {
+        let at = self.head().map_or(0, |h| h + 1);
+        let added = self.added_len();
+        let len = self.len() + added;
+        let wrap = self
+            .state
+            .list_start
+            .map_or(0, |start| if start >= at { start + added } else { start });
+        let mut p = at;
+        let mut result = Vec::with_capacity(n.min(len));
+        while result.len() < n {
+            if p >= len {
+                if self.repeat() != Repeat::All || len == 0 {
+                    break;
+                }
+                if wrap >= len {
+                    break;
+                }
+                p = wrap;
             }
-            None => {
-                // Where each track is in the list; a track the list holds
-                // twice takes its places in turn.
-                let mut places: HashMap<T, VecDeque<usize>> = HashMap::new();
-                if let Some(list) = &self.list {
-                    for (index, track) in list.tracks.iter().enumerate() {
-                        places.entry(*track).or_default().push_back(index);
+            let track = if p < at {
+                self.get(p)
+            } else if p < at + added {
+                self.read(|c| value(c, 1, p - at))
+            } else {
+                self.get(p - added)
+            };
+            if let Some(t) = track {
+                result.push(t);
+            } else {
+                break;
+            }
+            p += 1;
+        }
+        result
+    }
+    pub fn jump(&mut self, p: usize) -> Option<T> {
+        if p >= self.len() {
+            return None;
+        }
+        self.edit(|c, s| {
+            s.head = Some(p);
+            value(c, 0, p)
+        })
+    }
+    pub fn previous(&mut self) -> Option<T> {
+        let h = self.head()?.checked_sub(1)?;
+        self.jump(h)
+    }
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> Option<T> {
+        if self.added_len() > 0 {
+            return self.jump_added(0);
+        }
+        let at = self.head().map_or(0, |h| h + 1);
+        if at < self.len() {
+            self.jump(at)
+        } else if self.repeat() == Repeat::All {
+            self.jump(self.state.list_start.unwrap_or(0))
+        } else {
+            None
+        }
+    }
+    pub fn jump_added(&mut self, index: usize) -> Option<T> {
+        if index >= self.added_len() {
+            return None;
+        }
+        self.edit(|c, s| {
+            let at = s.head.map_or(0, |h| h + 1);
+            let count = index + 1;
+            shift(c, 0, at, count as i64)?;
+            execute(
+                c,
+                "UPDATE sequence SET lane=0,pos=pos+? WHERE lane=1 AND pos<?",
+                params![at as i64, count as i64],
+            )?;
+            shift(c, 1, count, -(count as i64))?;
+            if let Some(start) = &mut s.list_start
+                && *start >= at
+            {
+                *start += count;
+            }
+            s.len += count;
+            s.added -= count;
+            s.head = Some(at + index);
+            value(c, 0, at + index)
+        })
+    }
+    pub fn queue_source(&mut self, source: Source<T>, next: bool) {
+        if source.is_empty() || !Arc::ptr_eq(&self.storage, &source.storage) {
+            return;
+        }
+        self.edit(|c, s| {
+            let at = if next { 0 } else { s.added };
+            shift(c, 1, at, source.len as i64)?;
+            execute(
+                c,
+                "INSERT INTO sequence SELECT 1,ordinal+?,id FROM records WHERE source=?",
+                params![at as i64, source.id as i64],
+            )?;
+            s.added += source.len;
+            Ok(())
+        });
+    }
+    fn queue(&mut self, tracks: &[T], next: bool) {
+        let mut source = self.source();
+        for t in tracks {
+            if let Err(e) = source.push(*t) {
+                *self.error.lock().unwrap() = Some(e.to_string());
+                return;
+            }
+        }
+        match source.finish() {
+            Ok(s) => self.queue_source(s, next),
+            Err(e) => *self.error.lock().unwrap() = Some(e.to_string()),
+        }
+    }
+    pub fn play_next(&mut self, tracks: &[T]) {
+        self.queue(tracks, true)
+    }
+    pub fn add_to_queue(&mut self, tracks: &[T]) {
+        self.queue(tracks, false)
+    }
+    fn place(&self, p: Place) -> Option<(i64, usize)> {
+        match p {
+            Place::Tape(p) if p < self.len() && Some(p) != self.head() => Some((0, p)),
+            Place::Added(p) if p < self.added_len() => Some((1, p)),
+            _ => None,
+        }
+    }
+    pub fn swap_places(&mut self, a: Place, b: Place) -> bool {
+        let (Some((al, a)), Some((bl, b))) = (self.place(a), self.place(b)) else {
+            return false;
+        };
+        self.edit(|c, _| {
+            let x = scalar(
+                c,
+                "SELECT record FROM sequence WHERE lane=? AND pos=?",
+                params![al, a as i64],
+            )?;
+            let y = scalar(
+                c,
+                "SELECT record FROM sequence WHERE lane=? AND pos=?",
+                params![bl, b as i64],
+            )?;
+            execute(
+                c,
+                "UPDATE sequence SET record=? WHERE lane=? AND pos=?",
+                params![y, al, a as i64],
+            )?;
+            execute(
+                c,
+                "UPDATE sequence SET record=? WHERE lane=? AND pos=?",
+                params![x, bl, b as i64],
+            )?;
+            Ok(true)
+        })
+    }
+    pub fn swap(&mut self, a: usize, b: usize) -> bool {
+        self.swap_places(Place::Tape(a), Place::Tape(b))
+    }
+    pub fn swap_added(&mut self, a: usize, b: usize) -> bool {
+        self.swap_places(Place::Added(a), Place::Added(b))
+    }
+    pub fn remove(&mut self, p: usize) -> Option<T> {
+        if p >= self.len() || p < self.head().map_or(0, |h| h + 1) {
+            return None;
+        }
+        self.remove_at(0, p)
+    }
+    pub fn remove_added(&mut self, p: usize) -> Option<T> {
+        if p >= self.added_len() {
+            return None;
+        }
+        self.remove_at(1, p)
+    }
+    fn remove_at(&mut self, lane: i64, p: usize) -> Option<T> {
+        self.edit(|c, s| {
+            let t = value(c, lane, p)?;
+            execute(
+                c,
+                "DELETE FROM sequence WHERE lane=? AND pos=?",
+                params![lane, p as i64],
+            )?;
+            shift(c, lane, p + 1, -1)?;
+            if lane == 0 {
+                s.len -= 1;
+                if let Some(start) = &mut s.list_start
+                    && *start > p
+                {
+                    *start -= 1;
+                }
+            } else {
+                s.added -= 1;
+            }
+            Ok(t)
+        })
+    }
+    pub fn clear_added(&mut self) {
+        if self.added_len() > 0 {
+            self.edit(|c, s| {
+                execute(c, "DELETE FROM sequence WHERE lane=1", ())?;
+                s.added = 0;
+                Ok(())
+            });
+        }
+    }
+    /// Remove pending tape and added entries, preserving history and current.
+    pub fn clear_upcoming(&mut self) {
+        if !self.has_upcoming() {
+            return;
+        }
+        self.edit(|c, s| {
+            let end = s.head.map_or(0, |head| head + 1);
+            execute(
+                c,
+                "DELETE FROM sequence WHERE lane=1 OR (lane=0 AND pos>=?)",
+                [end as i64],
+            )?;
+            s.len = end;
+            s.added = 0;
+            s.list_start = s.list_start.filter(|start| *start < end);
+            Ok(())
+        });
+    }
+
+    pub fn clear(&mut self) {
+        self.edit(|c, s| {
+            execute(c, "DELETE FROM sequence", ())?;
+            execute(c, "DELETE FROM records", ())?;
+            let repeat = s.repeat;
+            let version = s.version;
+            *s = State {
+                repeat,
+                version,
+                ..State::default()
+            };
+            Ok(())
+        });
+    }
+    pub fn find(&self, track: T) -> Option<Place> {
+        self.read(|c| {
+            let at=self.head().map_or(0,|head|head+1);
+            let mut statement=block_on(c.prepare_cached("SELECT lane,pos FROM sequence JOIN records ON records.id=sequence.record WHERE value=? ORDER BY lane DESC, CASE WHEN lane=1 OR pos>=? THEN 0 ELSE 1 END,pos LIMIT 1"))?;
+            let mut rows=block_on(statement.query(params![serde_json::to_string(&track)?,at as i64]))?;
+            block_on(rows.next())?.map(|row|{
+                let position=row.get::<i64>(1)? as usize;
+                Ok(if row.get::<i64>(0)?==1{Place::Added(position)}else{Place::Tape(position)})
+            }).transpose()
+        })
+    }
+    pub fn forget(&mut self, track: T) {
+        self.forget_matching(|t| *t == track)
+    }
+    pub fn forget_matching(&mut self, matches: impl Fn(&T) -> bool) {
+        self.edit(|c, s| {
+            // Compact each lane in one pass, with only one decoded record resident.
+            for lane in 0..=1 {
+                let len = if lane == 0 { s.len } else { s.added };
+                let mut removed = 0;
+                let mut before = 0;
+                let mut before_start = 0;
+                for p in 0..len {
+                    if let Some(t) = value::<T>(c, lane, p)?
+                        && matches(&t)
+                    {
+                        execute(
+                            c,
+                            "DELETE FROM sequence WHERE lane=? AND pos=?",
+                            params![lane, p as i64],
+                        )?;
+                        removed += 1;
+                        if lane == 0 && s.list_start.is_some_and(|start| p < start) {
+                            before_start += 1;
+                        }
+                        if lane == 0 && s.head.is_some_and(|h| p < h) {
+                            before += 1;
+                        }
+                    } else if removed > 0 {
+                        execute(
+                            c,
+                            "UPDATE sequence SET pos=? WHERE lane=? AND pos=?",
+                            params![(p - removed) as i64, lane, p as i64],
+                        )?;
                     }
                 }
-                let mut keyed: Vec<(Option<usize>, T)> = ahead
-                    .into_iter()
-                    .map(|track| {
-                        let place = places.get_mut(&track).and_then(VecDeque::pop_front);
-                        (place, track)
-                    })
-                    .collect();
-                // Tracks that are not of the list (none, in practice) keep
-                // their order, first.
-                keyed.sort_by_key(|(place, _)| *place);
-                let ahead: Vec<T> = keyed.into_iter().map(|(_, track)| track).collect();
-                self.rest = Rest::in_order(ahead.into(), 0);
+                if lane == 0 {
+                    s.len -= removed;
+                    s.list_start = s.list_start.and_then(|start| {
+                        (start - before_start < s.len).then_some(start - before_start)
+                    });
+                    s.head = s
+                        .head
+                        .and_then(|h| (s.len > 0).then(|| (h - before).min(s.len - 1)));
+                } else {
+                    s.added -= removed;
+                }
             }
-        }
-        self.shuffled = seed.is_some();
-        self.changed();
+            Ok(())
+        })
+    }
+    pub fn set_shuffle(&mut self, seed: Option<u64>) {
+        let at = self.head().map_or(0, |h| h + 1);
+        let count = self.len() - at.min(self.len());
+        self.edit(|c, s| {
+            execute(c, "CREATE TEMP TABLE IF NOT EXISTS reorder(pos INTEGER PRIMARY KEY,record INTEGER)", ())?;
+            execute(c, "DELETE FROM reorder", ())?;
+            if let Some(seed) = seed {
+                let permutation = FeistelPermutation::new(count, seed);
+                let mut insert = block_on(c.prepare(
+                    "INSERT INTO reorder SELECT ?,record FROM sequence WHERE lane=0 AND pos=?",
+                ))?;
+                for position in 0..count {
+                    block_on(insert.execute(params![
+                        (at + position) as i64,
+                        (at + permutation.permute(position)) as i64,
+                    ]))?;
+                }
+            } else {
+                // Equal generic values take their original canonical places in turn.
+                // Occurrence values include their identity and are therefore distinct.
+                execute(c, "WITH base AS (
+                    SELECT value,ordinal,row_number() OVER(PARTITION BY value ORDER BY ordinal) AS copy
+                    FROM records WHERE source=?
+                ), ahead AS (
+                    SELECT sequence.pos,record,value,
+                        row_number() OVER(PARTITION BY value ORDER BY sequence.pos) AS copy
+                    FROM sequence JOIN records ON records.id=sequence.record WHERE lane=0 AND pos>=?
+                ) INSERT INTO reorder
+                SELECT row_number() OVER(ORDER BY base.ordinal,ahead.pos)-1+?,ahead.record
+                FROM ahead LEFT JOIN base ON base.value=ahead.value AND base.copy=ahead.copy",
+                    params![s.source.map(|id| id as i64), at as i64, at as i64],
+                )?;
+            }
+            execute(c, "DELETE FROM sequence WHERE lane=0 AND pos>=?", [at as i64])?;
+            execute(c, "INSERT INTO sequence SELECT 0,pos,record FROM reorder", ())?;
+            execute(c, "DELETE FROM reorder", ())?;
+            s.shuffled = seed.is_some();
+            s.seed = seed;
+            Ok(())
+        });
     }
 
     pub fn set_repeat(&mut self, repeat: Repeat) {
-        if self.repeat != repeat {
-            self.repeat = repeat;
-            self.changed();
+        if self.repeat() != repeat {
+            self.edit(|_, s| {
+                s.repeat = repeat;
+                Ok(())
+            });
         }
     }
+}
 
-    // ---- Inside -----------------------------------------------------------
-
-    /// The position just after the head (0 on an empty tape).
-    fn next_position(&self) -> usize {
-        self.head.map_or(0, |head| head + 1)
-    }
-
-    fn is_ahead(&self, position: usize) -> bool {
-        position >= self.next_position() && position < self.len()
-    }
-
-    /// Where [`Repeat::All`] sends the head after the end.
-    fn wrap_position(&self) -> Option<usize> {
-        if self.repeat != Repeat::All {
-            return None;
+impl<T: Track> Clone for Tracklist<T> {
+    fn clone(&self) -> Self {
+        let mut copy = Self::new();
+        let from = self.storage.connection.lock().unwrap();
+        let to = copy.storage.connection.lock().unwrap();
+        execute(&to, "BEGIN", ()).unwrap();
+        for (table, columns) in [("records", 4), ("sequence", 3)] {
+            let mut rows = block_on(from.query(format!("SELECT * FROM {table}"), ())).unwrap();
+            while let Some(row) = block_on(rows.next()).unwrap() {
+                if columns == 4 {
+                    execute(
+                        &to,
+                        "INSERT INTO records VALUES(?,?,?,?)",
+                        params![
+                            row.get::<i64>(0).unwrap(),
+                            row.get::<Option<i64>>(1).unwrap(),
+                            row.get::<Option<i64>>(2).unwrap(),
+                            row.get::<String>(3).unwrap()
+                        ],
+                    )
+                    .unwrap();
+                } else {
+                    execute(
+                        &to,
+                        "INSERT INTO sequence VALUES(?,?,?)",
+                        params![
+                            row.get::<i64>(0).unwrap(),
+                            row.get::<i64>(1).unwrap(),
+                            row.get::<i64>(2).unwrap()
+                        ],
+                    )
+                    .unwrap();
+                }
+            }
         }
-        Some(self.list.as_ref().map_or(0, |list| list.start)).filter(|wrap| *wrap < self.len())
-    }
-
-    /// Writes the tape out up to `position` included.
-    fn write_out(&mut self, position: usize) {
-        while self.cells.len() <= position {
-            let Some(track) = self.rest.as_mut().and_then(Rest::take) else {
-                break;
-            };
-            self.cells.push(track);
-        }
-        if self.rest.as_ref().is_some_and(|rest| rest.remaining() == 0) {
-            self.rest = None;
-        }
-    }
-
-    fn write_out_all(&mut self) {
-        if let Some(rest) = self.rest.take() {
-            self.cells.extend(rest.iter());
-        }
-    }
-
-    /// Inserts cells at `at`, the position just after the head (always
-    /// written out: the head is).
-    fn insert_cells(&mut self, at: usize, tracks: &[T]) {
-        debug_assert!(at <= self.cells.len());
-        self.cells.splice(at..at, tracks.iter().copied());
-        // The list's first track moves with what is inserted before it.
-        if let Some(list) = &mut self.list
-            && list.start >= at
-        {
-            list.start += tracks.len();
-        }
-    }
-
-    /// Keeps the start of the list on its first track when the cell at
-    /// `at` is removed (if that was its first track, the next one is).
-    fn removed_cell(&mut self, at: usize) {
-        if let Some(list) = &mut self.list
-            && list.start > at
-        {
-            list.start -= 1;
-        }
-    }
-
-    fn changed(&mut self) {
-        self.version += 1;
+        execute(&to, "COMMIT", ()).unwrap();
+        drop(to);
+        copy.state = self.state.clone();
+        copy.storage.ids.store(
+            self.storage.ids.load(std::sync::atomic::Ordering::Relaxed),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        copy
     }
 }

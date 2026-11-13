@@ -216,7 +216,7 @@ impl Catalog {
         Ok(audio
             .into_iter()
             .chain(covers)
-            .filter(|file| seen.insert(file.blob_id.clone()))
+            .filter(|file| seen.insert(file.blob_id))
             .collect())
     }
 

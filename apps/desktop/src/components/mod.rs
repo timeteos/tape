@@ -23,3 +23,5 @@ mod tracklist_panel;
 pub(crate) mod uniform_grid;
 pub(crate) mod uniform_list;
 mod window_header;
+
+mod playback_confirmation;

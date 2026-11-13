@@ -28,6 +28,16 @@ The app gives `Playback` the files through the `Tracks` trait. A track
 with no file on the device is forgotten from the tracklist and reported:
 only what is here plays.
 
+`Playback::with_tracklist` accepts the library's restored `Tracklist<Occurrence>`.
+It publishes the saved current entry while stopped; the first user Play or navigation
+creates the native player. `source()` prepares frozen sources with stable occurrence IDs;
+`PlaySource` replaces and `QueueSource` inserts them. The app owns replacement confirmation.
+Closing Playback stops audio without clearing the saved tracklist.
+`Command::Clear` removes pending tape and added entries, keeping history and the
+current occurrence. Like `ClearAdded`, it only refills the native window and
+preserves playback status and position. Both also work before a restored native
+player has been created.
+
 ## `SimPlayer`
 
 A simulated player, public for the tests of other crates. Virtual time the

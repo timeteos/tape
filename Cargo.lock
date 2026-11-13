@@ -7221,6 +7221,7 @@ dependencies = [
  "log",
  "rtrb",
  "rubato",
+ "serde",
  "serde_json",
  "symphonia",
  "tape-core",
@@ -7254,7 +7255,12 @@ dependencies = [
 name = "tape-tracklist"
 version = "0.1.0"
 dependencies = [
+ "pollster",
  "rand 0.10.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "turso",
 ]
 
 [[package]]

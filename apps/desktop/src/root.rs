@@ -496,11 +496,12 @@ impl Render for TapeRoot {
                     || self.library_setup_modal.is_some()
                     || self.new_tag_modal.is_some()
                     || self.removal_modal.is_some()
+                    || self.tracklist_view.replacement.is_some()
                     || self.no_space.is_some()
                     || self.is_downloads_modal_open
+                    || self.is_settings_modal_open
+                    || self.is_library_info_modal_open
                 {
-                    "TapeSearch"
-                } else if self.is_settings_modal_open || self.is_library_info_modal_open {
                     "TapeSearch"
                 } else {
                     "Tape"
@@ -649,7 +650,8 @@ impl Render for TapeRoot {
             .child(self.render_new_tag_modal(cx))
             .child(self.render_downloads_modal(cx))
             .child(self.render_removal_modal(cx))
-            .child(self.render_no_space_modal(cx));
+            .child(self.render_no_space_modal(cx))
+            .child(self.render_playback_confirmation(cx));
 
         let frame_elapsed = frame_start.elapsed();
         if frame_elapsed.as_millis() > 2 {

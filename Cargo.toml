@@ -67,6 +67,7 @@ tape-transfer = { path = "crates/net/transfer" }
 tape-tracklist = { path = "crates/media/tracklist" }
 
 # External crates.
+pollster = "0.4"
 uniffi = "=0.32.0"
 bytes = "1"
 http = "1"

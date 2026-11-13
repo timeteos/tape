@@ -531,7 +531,10 @@ async fn a_batch_is_downloaded_checked_and_kept() {
     assert_eq!(queued, 3);
     let state = idle(&phone.downloads).await;
     assert_eq!((state.done, state.failures.len()), (3, 0));
-    assert_eq!(state.done_bytes, songs.iter().map(|s| s.len() as u64).sum());
+    assert_eq!(
+        state.done_bytes,
+        songs.iter().map(|s| s.len() as u64).sum::<u64>()
+    );
     assert_eq!((state.remaining_bytes, state.running.len()), (0, 0));
     for song in &songs {
         let blob = blob_of(song);
