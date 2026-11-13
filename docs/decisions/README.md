@@ -19,6 +19,8 @@ yet says so in its status.
 | [0007](0007-playback.md) | Playback: a tracklist, and a player per platform given a window of it | Accepted; implemented on desktop and Android |
 | [0008](0008-native-bindings.md) | Native bindings: UniFFI between Rust and Kotlin or Swift | Implemented for Android and iOS; iOS player host pending |
 | [0009](0009-database-engine-and-search.md) | Database engine and search: Turso, materialized views, trigram full-text search | Implemented, search palette included (desktop) |
+| [0010](0010-changing-library.md) | Changing library stops the world | Accepted, implemented |
+
 ## Template
 
 ```markdown

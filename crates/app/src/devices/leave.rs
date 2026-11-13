@@ -18,9 +18,8 @@ const DOWNLOADS_STOP: Duration = Duration::from_secs(2);
 /// database; delete the files no library on the device uses.
 ///
 /// Runs in the controller, which handles one command at a time: no library
-/// is created or joined, and no file written for one, while it sweeps. The
-/// session being closed holds the library's tasks (imports among them), not
-/// the controller, so the transition does not wait for it. A failure before
+/// is created or joined, and no file written for one, while it sweeps.
+/// Going to setup waits for the library to close (ADR 0010). A failure before
 /// the library is forgotten leaves the app where it is, with the error
 /// shown; after it, failures are logged and leaving still ends in setup.
 pub(crate) async fn handle(app: &TapeApp, state: &AppState) -> AppResult<()> {
