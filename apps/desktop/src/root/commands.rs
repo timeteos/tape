@@ -1,7 +1,7 @@
 //! Dispatch of commands to the app core, and the playback and tracklist commands built on it.
 
 use gpui::ScrollStrategy;
-use tape_app::{AppCommand, SetupCommand};
+use tape_app::{AppCommand, CatalogCommand, PlaybackCommand, SetupCommand};
 
 use super::TapeRoot;
 
@@ -15,14 +15,16 @@ impl TapeRoot {
         // A new listing starts at its top; a refresh of the same one stays put.
         if matches!(
             command,
-            AppCommand::ShowTracks { .. }
-                | AppCommand::ShowAlbums { .. }
-                | AppCommand::ShowArtists
-                | AppCommand::OpenAlbum(_)
-                | AppCommand::OpenArtist(_)
-                | AppCommand::ClosePage
-                | AppCommand::SetTagFilter { .. }
-                | AppCommand::SetLocalOnly(_)
+            AppCommand::Catalog(
+                CatalogCommand::ShowTracks { .. }
+                    | CatalogCommand::ShowAlbums { .. }
+                    | CatalogCommand::ShowArtists
+                    | CatalogCommand::OpenAlbum(_)
+                    | CatalogCommand::OpenArtist(_)
+                    | CatalogCommand::ClosePage
+                    | CatalogCommand::SetTagFilter { .. }
+                    | CatalogCommand::SetLocalOnly(_)
+            )
         ) {
             self.track_scroll_handle
                 .scroll_to_item(0, ScrollStrategy::Top);
@@ -49,27 +51,29 @@ impl TapeRoot {
     }
 
     pub(crate) fn activate_track_from_view(&mut self, track_id: impl Into<tape_core::TrackId>) {
-        self.dispatch(AppCommand::PlayTrack(track_id.into()));
+        self.dispatch(AppCommand::Playback(PlaybackCommand::PlayTrack(
+            track_id.into(),
+        )));
     }
 
     pub(crate) fn toggle_playback(&mut self) {
-        self.dispatch(AppCommand::TogglePlayback);
+        self.dispatch(AppCommand::Playback(PlaybackCommand::TogglePlayback));
     }
 
     pub(crate) fn seek_to(&mut self, position_ms: u64) {
-        self.dispatch(AppCommand::Seek(position_ms));
+        self.dispatch(AppCommand::Playback(PlaybackCommand::Seek(position_ms)));
     }
 
     pub(crate) fn skip_forward(&mut self) {
-        self.dispatch(AppCommand::Skip);
+        self.dispatch(AppCommand::Playback(PlaybackCommand::Skip));
     }
 
     pub(crate) fn previous_track(&mut self) {
-        self.dispatch(AppCommand::Previous);
+        self.dispatch(AppCommand::Playback(PlaybackCommand::Previous));
     }
 
     pub(crate) fn clear_tracklist(&mut self) {
-        self.dispatch(AppCommand::ClearTracklist);
+        self.dispatch(AppCommand::Playback(PlaybackCommand::ClearTracklist));
     }
 
     pub(crate) fn toggle_tracklist_panel(&mut self) {

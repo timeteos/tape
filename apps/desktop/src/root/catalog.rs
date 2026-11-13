@@ -3,7 +3,8 @@
 use std::ops::Range;
 
 use tape_app::{
-    AppCommand, CatalogViewModel, FALLBACK_TRACK_SORT, TrackSortAttribute, TrackSortSpec,
+    AppCommand, CatalogCommand, CatalogViewModel, FALLBACK_TRACK_SORT, TrackSortAttribute,
+    TrackSortSpec,
 };
 
 use super::TapeRoot;
@@ -17,10 +18,10 @@ impl TapeRoot {
             CatalogViewModel::Tracks(tracks) => tracks.sort,
             _ => FALLBACK_TRACK_SORT,
         };
-        self.dispatch(AppCommand::ShowTracks {
+        self.dispatch(AppCommand::Catalog(CatalogCommand::ShowTracks {
             sort: prepend_track_sort(attribute, sort),
             range: ALL,
-        });
+        }));
     }
 }
 

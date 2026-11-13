@@ -5,8 +5,26 @@ use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackId};
 
 use crate::{AlbumSortSpec, TrackSortSpec};
 
+/// What a frontend asks of the app, grouped by who handles it.
 #[derive(Debug)]
 pub enum AppCommand {
+    Playback(PlaybackCommand),
+    Catalog(CatalogCommand),
+    Files(FileCommand),
+    Imports(ImportCommand),
+    Tags(TagCommand),
+    Devices(DeviceCommand),
+    Notifications(NotificationCommand),
+    /// This device leaves the library: it writes its own `RemoveDevice`,
+    /// tries to hand it (and what is pending) to reachable members for a few
+    /// seconds, forgets the library and goes back to setup, then deletes the
+    /// library's database and the files no recorded library uses. The
+    /// user's own files are never touched.
+    LeaveLibrary,
+}
+
+#[derive(Debug)]
+pub enum NotificationCommand {
     /// Patch only supplied fields, using current preferences on the command queue.
     SetNotificationPreferences {
         download_errors: Option<bool>,
@@ -14,6 +32,10 @@ pub enum AppCommand {
     },
     RequestNotificationPermission,
     RefreshNotificationPermission,
+}
+
+#[derive(Debug)]
+pub enum CatalogCommand {
     // search
     /// Search the library for this text: the answer is published on the
     /// search palette node, with the text it answers. It changes no listing.
@@ -43,12 +65,25 @@ pub enum AppCommand {
     /// Show only the tracks, albums and artists that are on this device.
     /// Closes any page; the tracks listed restart at the first row.
     SetLocalOnly(bool),
+    /// List the tracks with all these tags (`Some(empty)`: those without
+    /// tags, `None`: all). Closes any page; the tracks listed restart at the
+    /// first row.
+    SetTagFilter {
+        tag_ids: Option<Vec<TagId>>,
+    },
     RefreshLibrary,
+}
+
+#[derive(Debug)]
+pub enum ImportCommand {
     /// Import a folder or a file, after the imports already asked for.
     ImportPath(PathBuf),
     /// Stop the import running and drop those waiting.
     CancelImports,
+}
 
+#[derive(Debug)]
+pub enum PlaybackCommand {
     // music control
     /// Play the track, and after it the rest of the view it is in (the
     /// tracks that are on this device). A track not on this device is
@@ -82,8 +117,10 @@ pub enum AppCommand {
     /// Remove all queued tracks that have not played.
     ClearQueue,
     RestartCurrentTrack,
+}
 
-    // tags
+#[derive(Debug)]
+pub enum TagCommand {
     /// Read the tags of this track and publish them on the track tags node;
     /// a change to them is published again while it is the track there.
     LoadTrackTags(TrackId),
@@ -106,14 +143,10 @@ pub enum AppCommand {
         tag_id: TagId,
         track_ids: Vec<TrackId>,
     },
-    /// List the tracks with all these tags (`Some(empty)`: those without
-    /// tags, `None`: all). Closes any page; the tracks listed restart at the
-    /// first row.
-    SetTagFilter {
-        tag_ids: Option<Vec<TagId>>,
-    },
+}
 
-    // devices
+#[derive(Debug)]
+pub enum DeviceCommand {
     /// Re-read the local system name and update this library membership.
     RefreshDeviceName,
     /// Show a pairing code to add a device to this library.
@@ -123,15 +156,10 @@ pub enum AppCommand {
     RemoveDevice {
         device_id: String,
     },
+}
 
-    /// This device leaves the library: it writes its own `RemoveDevice`,
-    /// tries to hand it (and what is pending) to reachable members for a few
-    /// seconds, forgets the library and goes back to setup, then deletes the
-    /// library's database and the files no recorded library uses. The
-    /// user's own files are never touched.
-    LeaveLibrary,
-
-    // downloads
+#[derive(Debug)]
+pub enum FileCommand {
     /// Download from other devices the files of these tracks that this
     /// device does not have (audio and covers). Refused when they do not
     /// fit in the free space. A file that went missing is skipped, except

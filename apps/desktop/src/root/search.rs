@@ -1,6 +1,6 @@
 //! The search palette: opening, closing, the draft, the rows and their selection.
 
-use tape_app::{AppCommand, SearchPaletteViewModel};
+use tape_app::{AppCommand, CatalogCommand, PlaybackCommand, SearchPaletteViewModel};
 
 use super::TapeRoot;
 use crate::search_list::{self, Row, Section};
@@ -12,7 +12,9 @@ impl TapeRoot {
     /// get no answer.
     pub(crate) fn open_search_modal(&mut self) {
         self.reset_search();
-        self.dispatch(AppCommand::SearchPalette(String::new()));
+        self.dispatch(AppCommand::Catalog(CatalogCommand::SearchPalette(
+            String::new(),
+        )));
         self.is_settings_modal_open = false;
         self.close_library_info_modal();
         self.is_search_modal_open = true;
@@ -51,7 +53,9 @@ impl TapeRoot {
             self.search_expanded = [false; 3];
             self.search_selected = None;
         }
-        self.dispatch(AppCommand::SearchPalette(self.search_draft.clone()));
+        self.dispatch(AppCommand::Catalog(CatalogCommand::SearchPalette(
+            self.search_draft.clone(),
+        )));
     }
 
     pub(crate) fn move_search_selection(&mut self, forward: bool) {
@@ -84,20 +88,24 @@ impl TapeRoot {
                     Section::Artists => {
                         if let Some(artist) = self.search_results.artists.get(index) {
                             let id = artist.id.clone();
-                            self.dispatch(AppCommand::OpenArtist(id));
+                            self.dispatch(AppCommand::Catalog(CatalogCommand::OpenArtist(id)));
                         }
                     }
                     Section::Albums => {
                         if let Some(album) = self.search_results.albums.get(index) {
                             let id = album.id.clone();
-                            self.dispatch(AppCommand::OpenAlbum(id));
+                            self.dispatch(AppCommand::Catalog(CatalogCommand::OpenAlbum(id)));
                         }
                     }
                     Section::Tracks => {
                         if let Some(track) = self.search_results.tracks.get(index) {
                             let command = match track.album_id.clone() {
-                                Some(album) => AppCommand::OpenAlbum(album),
-                                None => AppCommand::OpenArtist(track.artist_id.clone()),
+                                Some(album) => {
+                                    AppCommand::Catalog(CatalogCommand::OpenAlbum(album))
+                                }
+                                None => AppCommand::Catalog(CatalogCommand::OpenArtist(
+                                    track.artist_id.clone(),
+                                )),
                             };
                             self.dispatch(command);
                         }
@@ -120,7 +128,7 @@ impl TapeRoot {
         };
         if let Some(track) = self.search_results.tracks.get(index) {
             let id = track.id.clone();
-            self.dispatch(AppCommand::PlayNext(id));
+            self.dispatch(AppCommand::Playback(PlaybackCommand::PlayNext(id)));
         }
     }
 }

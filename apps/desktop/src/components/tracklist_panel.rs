@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, Div, SharedString, div, px};
-use tape_app::{AppCommand, PlaybackState, TrackRowViewModel};
+use tape_app::{AppCommand, PlaybackCommand, PlaybackState, TrackRowViewModel};
 
 use crate::components::scrollbar::render_scrollbar;
 use crate::components::track_list::track_artwork;
@@ -273,7 +273,7 @@ impl TapeRoot {
             "clear-queue",
             "Clear",
             cx.listener(|this, _, _, cx| {
-                this.dispatch(AppCommand::ClearQueue);
+                this.dispatch(AppCommand::Playback(PlaybackCommand::ClearQueue));
                 cx.notify();
             }),
         );
@@ -431,7 +431,9 @@ impl TapeRoot {
                             ("tracklist-queue-remove", index),
                             Icon::Close,
                             cx.listener(move |this, _, _, cx| {
-                                this.dispatch(AppCommand::RemoveQueuedEntry(queued));
+                                this.dispatch(AppCommand::Playback(
+                                    PlaybackCommand::RemoveQueuedEntry(queued),
+                                ));
                                 cx.notify();
                             }),
                         )),
@@ -474,7 +476,10 @@ impl TapeRoot {
                 })
                 .on_drop(cx.listener(move |this, dragged: &QueueDrag, _, cx| {
                     if dragged.index != queued {
-                        this.dispatch(AppCommand::SwapQueuedEntries(dragged.index, queued));
+                        this.dispatch(AppCommand::Playback(PlaybackCommand::SwapQueuedEntries(
+                            dragged.index,
+                            queued,
+                        )));
                     }
                     cx.notify();
                 }))
@@ -496,9 +501,8 @@ impl TapeRoot {
                 .on_drop(cx.listener(
                     move |this, dragged: &TracklistDrag, _, cx| {
                         if dragged.position != position {
-                            this.dispatch(AppCommand::SwapTracklistEntries(
-                                dragged.position,
-                                position,
+                            this.dispatch(AppCommand::Playback(
+                                PlaybackCommand::SwapTracklistEntries(dragged.position, position),
                             ));
                         }
                         cx.notify();
@@ -508,10 +512,14 @@ impl TapeRoot {
             .on_click(cx.listener(move |this, _, _, cx| {
                 match kind {
                     RowKind::Tape(position) => {
-                        this.dispatch(AppCommand::ActivateTracklistEntry(position));
+                        this.dispatch(AppCommand::Playback(
+                            PlaybackCommand::ActivateTracklistEntry(position),
+                        ));
                     }
                     RowKind::Queued(queued) => {
-                        this.dispatch(AppCommand::ActivateQueuedEntry(queued));
+                        this.dispatch(AppCommand::Playback(PlaybackCommand::ActivateQueuedEntry(
+                            queued,
+                        )));
                     }
                 }
                 cx.notify();

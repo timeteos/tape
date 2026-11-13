@@ -394,6 +394,7 @@ impl TapeApp {
         state.spawn_session_task(&self.inner.runtime, async move {
             notification_state.notifications.run().await;
         });
+        state.start_command_workers(&self.inner.runtime);
         state.start_playback(&self.inner.runtime);
         state.start_projections(&self.inner.runtime);
         start_library_sync(&state, &self.inner.runtime);

@@ -1,8 +1,8 @@
 use gpui::prelude::*;
 use gpui::{Context, SharedString, div, px};
 use tape_app::{
-    AppCommand, DeviceViewModel, DownloadScope, FileStatus as TrackFile, RunningFile, SyncProblem,
-    TrackRowViewModel,
+    AppCommand, DeviceViewModel, DownloadScope, FileCommand, FileStatus as TrackFile, RunningFile,
+    SyncProblem, TrackRowViewModel,
 };
 
 use crate::components::progress_ring::progress_ring;
@@ -211,9 +211,8 @@ impl TapeRoot {
                             FileStatus::Local => {
                                 this.open_removal_modal(scope, track_title.clone(), cx)
                             }
-                            FileStatus::Downloading { .. } => {
-                                this.dispatch(AppCommand::CancelDownloads(scope))
-                            }
+                            FileStatus::Downloading { .. } => this
+                                .dispatch(AppCommand::Files(FileCommand::CancelDownloads(scope))),
                             FileStatus::Downloadable { .. }
                             | FileStatus::Failed { .. }
                             | FileStatus::Missing { .. } => this.request_download(scope, cx),

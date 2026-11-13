@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, div, px};
-use tape_app::{AppCommand, DownloadScope, RemovalPlan};
+use tape_app::{AppCommand, DownloadScope, FileCommand, RemovalPlan};
 
 use crate::components::modal::modal_layer;
 use crate::helpers::format_bytes;
@@ -156,7 +156,9 @@ impl TapeRoot {
                     this.cursor_pointer()
                         .hover(|style| style.bg(theme().danger_fill_hover))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.dispatch(AppCommand::DeleteFiles(scope.clone()));
+                            this.dispatch(AppCommand::Files(FileCommand::DeleteFiles(
+                                scope.clone(),
+                            )));
                             this.close_removal_modal();
                             cx.notify();
                         }))

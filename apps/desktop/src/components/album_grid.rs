@@ -1,8 +1,8 @@
 use gpui::prelude::*;
 use gpui::{Context, ObjectFit, div, img, px, relative};
 use tape_app::{
-    AlbumSortAttribute, AlbumsViewModel, AppCommand, CatalogViewModel, DEFAULT_ALBUM_SORT,
-    SortOrder,
+    AlbumSortAttribute, AlbumsViewModel, AppCommand, CatalogCommand, CatalogViewModel,
+    DEFAULT_ALBUM_SORT, SortOrder,
 };
 
 use crate::components::downloads::collection_badge;
@@ -59,9 +59,9 @@ impl TapeRoot {
                             .cursor_pointer()
                             .child(format!("{}{}", album_sort_label(next), suffix))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.dispatch(AppCommand::ShowAlbums {
+                                this.dispatch(AppCommand::Catalog(CatalogCommand::ShowAlbums {
                                     sort: [next, current],
-                                });
+                                }));
                                 cx.notify();
                             }))
                     }),
@@ -178,7 +178,9 @@ impl TapeRoot {
                                 )
                                 .on_click(move |_, _, cx| {
                                     entity.update(cx, |this, cx| {
-                                        this.dispatch(AppCommand::OpenAlbum(album_id.clone()));
+                                        this.dispatch(AppCommand::Catalog(
+                                            CatalogCommand::OpenAlbum(album_id.clone()),
+                                        ));
                                         cx.notify();
                                     });
                                 })

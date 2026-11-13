@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use gpui::prelude::*;
 use gpui::{Context, SharedString, div, px};
 
-use tape_app::AppCommand;
+use tape_app::{AppCommand, DeviceCommand, NotificationCommand};
 
 use crate::components::modal::modal_layer;
 use crate::icons::Icon;
@@ -20,7 +20,9 @@ impl TapeRoot {
         self.library_setup_modal = None;
         self.close_library_info_modal();
         self.is_settings_modal_open = true;
-        self.dispatch(AppCommand::RefreshNotificationPermission);
+        self.dispatch(AppCommand::Notifications(
+            NotificationCommand::RefreshNotificationPermission,
+        ));
     }
 
     pub(crate) fn close_settings_modal(&mut self) {
@@ -33,7 +35,7 @@ impl TapeRoot {
         self.is_settings_modal_open = false;
         self.is_library_info_modal_open = true;
         self.leave_armed_at = None;
-        self.dispatch(AppCommand::RefreshDeviceName);
+        self.dispatch(AppCommand::Devices(DeviceCommand::RefreshDeviceName));
     }
 
     pub(crate) fn close_library_info_modal(&mut self) {
@@ -117,7 +119,9 @@ impl TapeRoot {
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
-                    this.dispatch(AppCommand::RequestNotificationPermission);
+                    this.dispatch(AppCommand::Notifications(
+                        NotificationCommand::RequestNotificationPermission,
+                    ));
                     cx.notify();
                 }),
             ),
@@ -133,10 +137,12 @@ impl TapeRoot {
                 ),
                 preferences.download_errors,
                 cx.listener(move |this, _, _, cx| {
-                    this.dispatch(AppCommand::SetNotificationPreferences {
-                        download_errors: Some(!preferences.download_errors),
-                        now_playing: None,
-                    });
+                    this.dispatch(AppCommand::Notifications(
+                        NotificationCommand::SetNotificationPreferences {
+                            download_errors: Some(!preferences.download_errors),
+                            now_playing: None,
+                        },
+                    ));
                     cx.notify();
                 }),
             ),
@@ -148,10 +154,12 @@ impl TapeRoot {
                 ),
                 preferences.now_playing,
                 cx.listener(move |this, _, _, cx| {
-                    this.dispatch(AppCommand::SetNotificationPreferences {
-                        download_errors: None,
-                        now_playing: Some(!preferences.now_playing),
-                    });
+                    this.dispatch(AppCommand::Notifications(
+                        NotificationCommand::SetNotificationPreferences {
+                            download_errors: None,
+                            now_playing: Some(!preferences.now_playing),
+                        },
+                    ));
                     cx.notify();
                 }),
             ),
@@ -292,7 +300,7 @@ impl TapeRoot {
                 "invite-device",
                 "Add a device",
                 cx.listener(|this, _, _, cx| {
-                    this.dispatch(AppCommand::InviteDevice);
+                    this.dispatch(AppCommand::Devices(DeviceCommand::InviteDevice));
                     cx.notify();
                 }),
             )
@@ -341,9 +349,9 @@ impl TapeRoot {
                     SharedString::from(format!("remove-device-{}", device.id)),
                     "Remove",
                     cx.listener(move |this, _, _, cx| {
-                        this.dispatch(AppCommand::RemoveDevice {
+                        this.dispatch(AppCommand::Devices(DeviceCommand::RemoveDevice {
                             device_id: device_id.clone(),
-                        });
+                        }));
                         cx.notify();
                     }),
                 ));
@@ -386,7 +394,7 @@ impl TapeRoot {
                         "cancel-invitation",
                         "Cancel",
                         cx.listener(|this, _, _, cx| {
-                            this.dispatch(AppCommand::CancelInvitation);
+                            this.dispatch(AppCommand::Devices(DeviceCommand::CancelInvitation));
                             cx.notify();
                         }),
                     )),

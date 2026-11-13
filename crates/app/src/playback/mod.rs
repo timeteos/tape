@@ -23,11 +23,43 @@ use tokio::sync::{broadcast, watch};
 use crate::catalog::TRACK_ARTWORK_EDGE_PX;
 use crate::playback::source::LibraryTracks;
 use crate::state::app::AppState;
-use crate::{AppError, PlayerViewModel, TrackRowViewModel, TracklistViewModel, duration_ms};
+use crate::{
+    AppError, PlaybackCommand, PlayerViewModel, TrackRowViewModel, TracklistViewModel, duration_ms,
+};
 
 const PLAYER_ARTWORK_EDGE_PX: u32 = 256;
 /// How many entries of the tape the tracklist view holds.
 const TRACKLIST_ROWS: usize = 500;
+
+/// Run one playback command to its end: the playback owner's worker calls
+/// this for each command, in the order queued.
+pub(crate) async fn handle(state: &AppState, command: PlaybackCommand) -> Result<(), AppError> {
+    let command = match command {
+        PlaybackCommand::PlayTrack(track_id) => return play_track(state, track_id).await,
+        PlaybackCommand::PlayTrackShuffled(track_id) => {
+            return play_track_shuffled(state, track_id).await;
+        }
+        PlaybackCommand::PlayNext(track_id) => return play_next(state, track_id).await,
+        PlaybackCommand::AddToQueue(track_id) => return add_to_queue(state, track_id).await,
+        PlaybackCommand::RestartCurrentTrack => {
+            restart_current(state).await;
+            return Ok(());
+        }
+        PlaybackCommand::TogglePlayback => Command::Toggle,
+        PlaybackCommand::Seek(position) => Command::Seek(position),
+        PlaybackCommand::Previous => Command::Previous,
+        PlaybackCommand::Skip => Command::Next,
+        PlaybackCommand::ActivateTracklistEntry(position) => Command::Jump(position),
+        PlaybackCommand::SwapTracklistEntries(a, b) => Command::Swap(a, b),
+        PlaybackCommand::ClearTracklist => Command::Clear,
+        PlaybackCommand::ActivateQueuedEntry(index) => Command::JumpAdded(index),
+        PlaybackCommand::SwapQueuedEntries(a, b) => Command::SwapAdded(a, b),
+        PlaybackCommand::RemoveQueuedEntry(index) => Command::RemoveAdded(index),
+        PlaybackCommand::ClearQueue => Command::ClearAdded,
+    };
+    transport(state, command).await;
+    Ok(())
+}
 
 pub(crate) async fn play_track(state: &AppState, track_id: TrackId) -> Result<(), AppError> {
     play_from_view(state, track_id, None).await

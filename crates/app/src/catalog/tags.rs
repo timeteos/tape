@@ -4,7 +4,22 @@ use tape_core::{TagId, TrackId};
 
 use crate::state::app::AppState;
 use crate::store::Library;
-use crate::{AppError, AppResult, TagViewModel, TagsViewModel, TrackTagsViewModel};
+use crate::{AppError, AppResult, TagCommand, TagViewModel, TagsViewModel, TrackTagsViewModel};
+
+pub(crate) async fn handle(state: &AppState, command: TagCommand) -> AppResult<()> {
+    match command {
+        TagCommand::LoadTrackTags(track_id) => load_track_tags(state, track_id).await,
+        TagCommand::ToggleTrackTag { track_id, tag_id } => {
+            toggle_track_tag(state, track_id, tag_id).await
+        }
+        TagCommand::CreateTag { name, track_id } => create(state, name, track_id).await,
+        TagCommand::RenameTag { tag_id, name } => rename(state, tag_id, name).await,
+        TagCommand::DeleteTag { tag_id } => delete(state, tag_id).await,
+        TagCommand::AddTracksToTag { tag_id, track_ids } => {
+            add_tracks(state, tag_id, track_ids).await
+        }
+    }
+}
 
 pub(crate) async fn toggle_track_tag(
     state: &AppState,

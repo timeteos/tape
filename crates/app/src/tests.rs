@@ -19,17 +19,21 @@ fn notification_preference_patches_do_not_overwrite_other_fast_changes() {
     let app = open_with_storage(dir.path());
     let view = app_with_library(&app);
     view.commands
-        .dispatch(crate::AppCommand::SetNotificationPreferences {
-            download_errors: Some(false),
-            now_playing: None,
-        })
+        .dispatch(crate::AppCommand::Notifications(
+            crate::NotificationCommand::SetNotificationPreferences {
+                download_errors: Some(false),
+                now_playing: None,
+            },
+        ))
         .unwrap();
     // This second toggle deliberately has no snapshot/acknowledgment in between.
     view.commands
-        .dispatch(crate::AppCommand::SetNotificationPreferences {
-            download_errors: None,
-            now_playing: Some(true),
-        })
+        .dispatch(crate::AppCommand::Notifications(
+            crate::NotificationCommand::SetNotificationPreferences {
+                download_errors: None,
+                now_playing: Some(true),
+            },
+        ))
         .unwrap();
     let preferences = wait_for(view.views.status.updates, |status| {
         !status.notification_preferences.download_errors
@@ -81,18 +85,24 @@ fn unanswered_notification_permission_does_not_block_app_commands_or_duplicate_p
     let view = app_with_library(&app);
     for _ in 0..2 {
         view.commands
-            .dispatch(crate::AppCommand::RefreshNotificationPermission)
+            .dispatch(crate::AppCommand::Notifications(
+                crate::NotificationCommand::RefreshNotificationPermission,
+            ))
             .unwrap();
     }
     assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "refresh");
     for _ in 0..2 {
         view.commands
-            .dispatch(crate::AppCommand::RequestNotificationPermission)
+            .dispatch(crate::AppCommand::Notifications(
+                crate::NotificationCommand::RequestNotificationPermission,
+            ))
             .unwrap();
     }
     assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "request");
     view.commands
-        .dispatch(crate::AppCommand::SearchPalette("still responsive".into()))
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::SearchPalette("still responsive".into()),
+        ))
         .unwrap();
     let search = wait_for(view.views.search_palette.updates, |palette| {
         palette.query == "still responsive"
@@ -153,8 +163,8 @@ fn a_peer_gone_after_the_click_notifies_by_its_name() {
     let track = rows(&phone_view)[0].id.clone();
     phone_view
         .commands
-        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Track(
-            track,
+        .dispatch(crate::AppCommand::Files(crate::FileCommand::Download(
+            crate::DownloadScope::Track(track),
         )))
         .unwrap();
 
@@ -193,7 +203,9 @@ fn download_command_failures_notify_and_notification_preferences_survive_restart
     let app = open_app(config.clone(), services.clone());
     let view = app_with_library(&app);
     view.commands
-        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
+        .dispatch(crate::AppCommand::Files(crate::FileCommand::Download(
+            crate::DownloadScope::Library,
+        )))
         .unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let notice = runtime
@@ -207,10 +219,12 @@ fn download_command_failures_notify_and_notification_preferences_survive_restart
         now_playing: true,
     };
     view.commands
-        .dispatch(crate::AppCommand::SetNotificationPreferences {
-            download_errors: Some(preferences.download_errors),
-            now_playing: Some(preferences.now_playing),
-        })
+        .dispatch(crate::AppCommand::Notifications(
+            crate::NotificationCommand::SetNotificationPreferences {
+                download_errors: Some(preferences.download_errors),
+                now_playing: Some(preferences.now_playing),
+            },
+        ))
         .unwrap();
     wait_for(view.views.status.updates.clone(), |status| {
         status.notification_preferences == preferences
@@ -259,7 +273,9 @@ fn system_rename_updates_library_info_and_membership_once() {
 
     *native.0.lock().unwrap() = Some("Nouveau nom éè".into());
     view.commands
-        .dispatch(crate::AppCommand::RefreshDeviceName)
+        .dispatch(crate::AppCommand::Devices(
+            crate::DeviceCommand::RefreshDeviceName,
+        ))
         .unwrap();
     let info = wait_for(view.views.library_info.updates, |info| {
         info.device_name == "Nouveau nom éè"
@@ -724,7 +740,9 @@ fn import(
     mut done: impl FnMut(&crate::ImportProgressViewModel) -> bool,
 ) -> crate::ImportProgressViewModel {
     view.commands
-        .dispatch(crate::AppCommand::ImportPath(folder.to_owned()))
+        .dispatch(crate::AppCommand::Imports(
+            crate::ImportCommand::ImportPath(folder.to_owned()),
+        ))
         .unwrap();
     wait_for(view.views.status.updates.clone(), |status| {
         status.import.as_ref().is_some_and(|import| {
@@ -767,7 +785,9 @@ fn a_file_that_disappears_is_missing_until_it_comes_back_unchanged() {
     let view = app_with_library(&app);
     import(&view, &music, |import| import.imported == 2);
     view.commands
-        .dispatch(crate::AppCommand::RefreshLibrary)
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::RefreshLibrary,
+        ))
         .unwrap();
     let catalog = wait_for(view.views.catalog.updates.clone(), |catalog| {
         track_rows(catalog).len() == 2
@@ -786,7 +806,9 @@ fn a_file_that_disappears_is_missing_until_it_comes_back_unchanged() {
     };
     let shown = |expected: fn(&crate::FileStatus) -> bool| {
         view.commands
-            .dispatch(crate::AppCommand::RefreshLibrary)
+            .dispatch(crate::AppCommand::Catalog(
+                crate::CatalogCommand::RefreshLibrary,
+            ))
             .unwrap();
         wait_for(view.views.catalog.updates.clone(), |catalog| {
             track_rows(catalog)
@@ -827,10 +849,10 @@ fn imported_tracks_can_be_tagged_and_survive_a_reopen() {
 
     let first = rows[0].id.clone();
     view.commands
-        .dispatch(crate::AppCommand::CreateTag {
+        .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "favourite".to_owned(),
             track_id: Some(first.clone()),
-        })
+        }))
         .unwrap();
     let tags = wait_for(view.views.tags.updates.clone(), |tags| tags.tags.len() == 1);
     assert_eq!(tags.tags[0].name, "favourite");
@@ -838,17 +860,19 @@ fn imported_tracks_can_be_tagged_and_survive_a_reopen() {
 
     // A menu reads the tags of its track, and sees them change.
     view.commands
-        .dispatch(crate::AppCommand::LoadTrackTags(first.clone()))
+        .dispatch(crate::AppCommand::Tags(crate::TagCommand::LoadTrackTags(
+            first.clone(),
+        )))
         .unwrap();
     let shown = wait_for(view.views.track_tags.updates.clone(), |shown| {
         shown.track_id.as_ref() == Some(&first)
     });
     assert_eq!(shown.tag_ids, vec![tags.tags[0].id.clone()]);
     view.commands
-        .dispatch(crate::AppCommand::ToggleTrackTag {
+        .dispatch(crate::AppCommand::Tags(crate::TagCommand::ToggleTrackTag {
             track_id: first.clone(),
             tag_id: tags.tags[0].id.clone(),
-        })
+        }))
         .unwrap();
     wait_for(view.views.track_tags.updates.clone(), |shown| {
         shown.tag_ids.is_empty()
@@ -858,7 +882,9 @@ fn imported_tracks_can_be_tagged_and_survive_a_reopen() {
     let again = import(&view, &album, |import| import.already_there == 4);
     assert_eq!(again.imported, 0);
     view.commands
-        .dispatch(crate::AppCommand::RefreshLibrary)
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::RefreshLibrary,
+        ))
         .unwrap();
     assert_eq!(
         track_rows(&view.views.catalog.updates.borrow()).len(),
@@ -966,10 +992,12 @@ fn app_view(app: &TapeApp) -> AppCommandView {
 /// The catalog opens grouped by albums; these tests read track rows.
 fn show_tracks(view: &AppCommandView) {
     view.commands
-        .dispatch(crate::AppCommand::ShowTracks {
-            sort: crate::DEFAULT_TRACK_SORT,
-            range: 0..200,
-        })
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::ShowTracks {
+                sort: crate::DEFAULT_TRACK_SORT,
+                range: 0..200,
+            },
+        ))
         .unwrap();
 }
 
@@ -990,10 +1018,10 @@ fn create_and_join(laptop: &TapeApp, phone: &TapeApp) -> (AppCommandView, AppCom
     let laptop_view = app_view(laptop);
     laptop_view
         .commands
-        .dispatch(crate::AppCommand::CreateTag {
+        .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "jazz".to_owned(),
             track_id: None,
-        })
+        }))
         .unwrap();
     wait_for(laptop_view.views.tags.updates.clone(), |tags| {
         tag_names(tags) == ["jazz"]
@@ -1018,7 +1046,9 @@ fn invite_and_join(
 
     laptop_view
         .commands
-        .dispatch(crate::AppCommand::InviteDevice)
+        .dispatch(crate::AppCommand::Devices(
+            crate::DeviceCommand::InviteDevice,
+        ))
         .unwrap();
     let info = wait_for(laptop_view.views.library_info.updates.clone(), |info| {
         info.invitation_code.is_some()
@@ -1113,10 +1143,10 @@ fn a_device_joins_with_the_code_and_edits_flow_both_ways() {
     // An edit on the phone reaches the laptop without anyone asking.
     phone_view
         .commands
-        .dispatch(crate::AppCommand::CreateTag {
+        .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "rock".to_owned(),
             track_id: None,
-        })
+        }))
         .unwrap();
     wait_for(laptop_view.views.tags.updates.clone(), |tags| {
         tag_names(tags) == ["jazz", "rock"]
@@ -1143,9 +1173,11 @@ fn a_device_joins_with_the_code_and_edits_flow_both_ways() {
     let phone_id = crate::tape::device_text(library_catalog(&phone).device_id());
     laptop_view
         .commands
-        .dispatch(crate::AppCommand::RemoveDevice {
-            device_id: phone_id,
-        })
+        .dispatch(crate::AppCommand::Devices(
+            crate::DeviceCommand::RemoveDevice {
+                device_id: phone_id,
+            },
+        ))
         .unwrap();
     wait_for(laptop_view.views.library_info.updates.clone(), |info| {
         members(info) == ["Laptop"]
@@ -1172,19 +1204,21 @@ fn a_removed_device_paired_again_syncs_under_a_new_device_id() {
     // Removed, the phone writes something nobody will accept.
     laptop_view
         .commands
-        .dispatch(crate::AppCommand::RemoveDevice {
-            device_id: crate::tape::device_text(old_id),
-        })
+        .dispatch(crate::AppCommand::Devices(
+            crate::DeviceCommand::RemoveDevice {
+                device_id: crate::tape::device_text(old_id),
+            },
+        ))
         .unwrap();
     wait_for(laptop_view.views.library_info.updates.clone(), |info| {
         members(info) == ["Laptop"]
     });
     phone_view
         .commands
-        .dispatch(crate::AppCommand::CreateTag {
+        .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "refused".to_owned(),
             track_id: None,
-        })
+        }))
         .unwrap();
     wait_for(phone_view.views.tags.updates.clone(), |tags| {
         tag_names(tags) == ["jazz", "refused"]
@@ -1228,20 +1262,20 @@ fn a_removed_device_paired_again_syncs_under_a_new_device_id() {
     // Edits flow both ways again.
     phone_view
         .commands
-        .dispatch(crate::AppCommand::CreateTag {
+        .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "back".to_owned(),
             track_id: None,
-        })
+        }))
         .unwrap();
     wait_for(laptop_view.views.tags.updates.clone(), |tags| {
         tag_names(tags) == ["back", "jazz"]
     });
     laptop_view
         .commands
-        .dispatch(crate::AppCommand::CreateTag {
+        .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "rock".to_owned(),
             track_id: None,
-        })
+        }))
         .unwrap();
     wait_for(phone_view.views.tags.updates.clone(), |tags| {
         tag_names(tags) == ["back", "jazz", "rock"]
@@ -1293,10 +1327,10 @@ fn members_whose_addresses_all_changed_find_each_other_again() {
 
     phone_view
         .commands
-        .dispatch(crate::AppCommand::CreateTag {
+        .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "rock".to_owned(),
             track_id: None,
-        })
+        }))
         .unwrap();
     wait_for(laptop_view.views.tags.updates.clone(), |tags| {
         tag_names(tags) == ["jazz", "rock"]
@@ -1328,7 +1362,9 @@ fn a_joined_device_downloads_the_library_on_demand() {
     // The phone learns of them at the next sync, without their files.
     phone_view
         .commands
-        .dispatch(crate::AppCommand::RefreshLibrary)
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::RefreshLibrary,
+        ))
         .unwrap();
     let catalog = |app: &TapeApp| {
         let (_, crate::tape::TapeState::App(state)) = app.current_session_state() else {
@@ -1360,7 +1396,9 @@ fn a_joined_device_downloads_the_library_on_demand() {
 
     phone_view
         .commands
-        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
+        .dispatch(crate::AppCommand::Files(crate::FileCommand::Download(
+            crate::DownloadScope::Library,
+        )))
         .unwrap();
     let downloads = wait_for(phone_view.views.downloads.updates.clone(), |downloads| {
         downloads.done > 0 && downloads.remaining == 0
@@ -1382,7 +1420,9 @@ fn a_joined_device_downloads_the_library_on_demand() {
     // Asking again finds nothing to do.
     phone_view
         .commands
-        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
+        .dispatch(crate::AppCommand::Files(crate::FileCommand::Download(
+            crate::DownloadScope::Library,
+        )))
         .unwrap();
     wait_for(phone_view.views.downloads.updates.clone(), |downloads| {
         downloads.message.as_deref() == Some("Nothing to download")
@@ -1396,7 +1436,9 @@ fn a_joined_device_downloads_the_library_on_demand() {
     std::fs::remove_file(&path).unwrap();
     phone_view
         .commands
-        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
+        .dispatch(crate::AppCommand::Files(crate::FileCommand::Download(
+            crate::DownloadScope::Library,
+        )))
         .unwrap();
     wait_for(phone_view.views.catalog.updates.clone(), |catalog| {
         track_rows(catalog)
@@ -1421,8 +1463,8 @@ fn a_joined_device_downloads_the_library_on_demand() {
     // Asked for alone, its file is downloaded again.
     phone_view
         .commands
-        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Track(
-            lost.id.clone(),
+        .dispatch(crate::AppCommand::Files(crate::FileCommand::Download(
+            crate::DownloadScope::Track(lost.id.clone()),
         )))
         .unwrap();
     until_synced("the lost file back", || playable(&lost).is_some());
@@ -1548,10 +1590,10 @@ fn joining_a_library_downloads_its_covers_and_nothing_else() {
         .unwrap();
     phone_view
         .commands
-        .dispatch(crate::AppCommand::CreateTag {
+        .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "blues".to_owned(),
             track_id: None,
-        })
+        }))
         .unwrap();
     // The tag reaches the laptop in a round of the phone's.
     wait_for(laptop_view.views.tags.updates.clone(), |tags| {
@@ -1676,7 +1718,9 @@ fn importing_again_puts_a_missing_file_back() {
     let view = app_with_library(&app);
     import(&view, &music, |import| import.imported == 2);
     view.commands
-        .dispatch(crate::AppCommand::RefreshLibrary)
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::RefreshLibrary,
+        ))
         .unwrap();
     let catalog = wait_for(view.views.catalog.updates.clone(), |catalog| {
         track_rows(catalog).len() == 2
@@ -1687,7 +1731,9 @@ fn importing_again_puts_a_missing_file_back() {
     };
     std::fs::remove_file(&path).unwrap();
     view.commands
-        .dispatch(crate::AppCommand::RefreshLibrary)
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::RefreshLibrary,
+        ))
         .unwrap();
     wait_for(view.views.catalog.updates.clone(), |catalog| {
         track_rows(catalog)
@@ -1698,7 +1744,9 @@ fn importing_again_puts_a_missing_file_back() {
     let again = import(&view, &music, |import| import.already_there == 2);
     assert_eq!(again.imported, 0);
     view.commands
-        .dispatch(crate::AppCommand::RefreshLibrary)
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::RefreshLibrary,
+        ))
         .unwrap();
     wait_for(view.views.catalog.updates.clone(), |catalog| {
         track_rows(catalog)
@@ -1742,7 +1790,9 @@ fn a_device_without_an_importer_cannot_import() {
     assert!(!view.views.status.updates.borrow().can_import);
 
     view.commands
-        .dispatch(crate::AppCommand::ImportPath(music))
+        .dispatch(crate::AppCommand::Imports(
+            crate::ImportCommand::ImportPath(music),
+        ))
         .unwrap();
 
     let status = wait_for(view.views.status.updates.clone(), |status| {
@@ -1867,10 +1917,18 @@ fn until(what: &str, mut condition: impl FnMut() -> bool) {
 /// An app with the library of the three files, played by simulated players.
 fn app_with_players(dir: &Path) -> (TapeApp, AppCommandView, Arc<SimPlayers>) {
     let players = Arc::new(SimPlayers::default());
+    let (app, view) = app_with_player_factory(dir, players.clone());
+    (app, view, players)
+}
+
+fn app_with_player_factory(
+    dir: &Path,
+    player: Arc<dyn crate::PlayerFactory>,
+) -> (TapeApp, AppCommandView) {
     let app = open_app(
         TapeAppConfig::new("test-device", dir.join("tape.db")),
         TapeAppServices {
-            player: players.clone(),
+            player,
             ..storage_services(dir, Some(Arc::default()))
         },
     );
@@ -1878,12 +1936,14 @@ fn app_with_players(dir: &Path) -> (TapeApp, AppCommandView, Arc<SimPlayers>) {
     let music = music(dir, &["sine.flac", "sine.mp3", "sine.wav"]);
     import(&view, &music, |import| import.imported == 3);
     view.commands
-        .dispatch(crate::AppCommand::RefreshLibrary)
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::RefreshLibrary,
+        ))
         .unwrap();
     wait_for(view.views.catalog.updates.clone(), |catalog| {
         track_rows(catalog).len() == 3
     });
-    (app, view, players)
+    (app, view)
 }
 
 fn rows(view: &AppCommandView) -> Vec<crate::TrackRowViewModel> {
@@ -1892,8 +1952,69 @@ fn rows(view: &AppCommandView) -> Vec<crate::TrackRowViewModel> {
 
 fn play(view: &AppCommandView, row: &crate::TrackRowViewModel) {
     view.commands
-        .dispatch(crate::AppCommand::PlayTrack(row.id.clone()))
+        .dispatch(crate::AppCommand::Playback(
+            crate::PlaybackCommand::PlayTrack(row.id.clone()),
+        ))
         .unwrap();
+}
+
+/// Makes its players only once the test lets it: a play command waits for
+/// the player it needs.
+struct GatedPlayers {
+    players: SimPlayers,
+    gate: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl crate::PlayerFactory for GatedPlayers {
+    fn create(&self) -> Result<tape_player::NewPlayer, String> {
+        let _ = self.gate.lock().unwrap().recv();
+        self.players.create()
+    }
+}
+
+#[test]
+fn commands_of_one_owner_run_in_the_order_they_were_dispatched() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, view, players) = app_with_players(dir.path());
+    let all = rows(&view);
+    let op = |row: &crate::TrackRowViewModel| tape_core::ops::TrackId::try_from(&row.id).unwrap();
+
+    // Skip is a no-op unless the play before it has run first.
+    play(&view, &all[0]);
+    dispatch(
+        &view,
+        crate::AppCommand::Playback(crate::PlaybackCommand::Skip),
+    );
+    until("the second track", || {
+        players.made() == 1 && players.handle(0).current() == Some(op(&all[1]))
+    });
+}
+
+#[test]
+fn a_playback_command_in_flight_does_not_hold_the_controller() {
+    let dir = tempfile::tempdir().unwrap();
+    let (release, gate) = std::sync::mpsc::channel();
+    let players = Arc::new(GatedPlayers {
+        players: SimPlayers::default(),
+        gate: std::sync::Mutex::new(gate),
+    });
+    let (_app, view) = app_with_player_factory(dir.path(), players.clone());
+    let all = rows(&view);
+
+    // The play waits for its player: the worker holds it.
+    play(&view, &all[0]);
+    // The controller still answers: a catalog command is applied.
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::ShowArtists),
+    );
+    wait_for(view.views.catalog.updates.clone(), |catalog| {
+        matches!(catalog, crate::CatalogViewModel::Artists(_))
+    });
+    assert_eq!(players.players.made(), 0);
+
+    release.send(()).unwrap();
+    until("the player", || players.players.made() == 1);
 }
 
 fn last_error(view: &AppCommandView) -> Option<String> {
@@ -1918,7 +2039,9 @@ fn a_list_is_played_with_the_tracks_that_are_here_only() {
     };
     std::fs::remove_file(path).unwrap();
     view.commands
-        .dispatch(crate::AppCommand::RefreshLibrary)
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::RefreshLibrary,
+        ))
         .unwrap();
     wait_for(view.views.catalog.updates.clone(), |catalog| {
         track_rows(catalog)[1].file == crate::FileStatus::Missing
@@ -1953,7 +2076,9 @@ fn playing_from_a_window_queues_the_whole_listing_in_its_order() {
 
     // The view model holds only a window of the listing.
     view.commands
-        .dispatch(crate::AppCommand::SetTrackRange(0..2))
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::SetTrackRange(0..2),
+        ))
         .unwrap();
     let window = wait_for(view.views.catalog.updates.clone(), |catalog| {
         track_rows(catalog).len() == 2
@@ -1982,7 +2107,9 @@ fn a_track_that_is_not_here_is_neither_played_nor_queued() {
     };
     std::fs::remove_file(path).unwrap();
     view.commands
-        .dispatch(crate::AppCommand::RefreshLibrary)
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::RefreshLibrary,
+        ))
         .unwrap();
     wait_for(view.views.catalog.updates.clone(), |catalog| {
         track_rows(catalog)[1].file == crate::FileStatus::Missing
@@ -1990,16 +2117,18 @@ fn a_track_that_is_not_here_is_neither_played_nor_queued() {
 
     let gone = all[1].id.clone();
     view.commands
-        .dispatch(crate::AppCommand::PlayTrack(gone.clone()))
+        .dispatch(crate::AppCommand::Playback(
+            crate::PlaybackCommand::PlayTrack(gone.clone()),
+        ))
         .unwrap();
     until("the refusal", || {
         last_error(&view).is_some_and(|error| error.contains("not on this device"))
     });
     // The other ways to play or queue it are refused the same way.
     for command in [
-        crate::AppCommand::PlayTrackShuffled(gone.clone()),
-        crate::AppCommand::PlayNext(gone.clone()),
-        crate::AppCommand::AddToQueue(gone),
+        crate::AppCommand::Playback(crate::PlaybackCommand::PlayTrackShuffled(gone.clone())),
+        crate::AppCommand::Playback(crate::PlaybackCommand::PlayNext(gone.clone())),
+        crate::AppCommand::Playback(crate::PlaybackCommand::AddToQueue(gone)),
     ] {
         view.commands.dispatch(command).unwrap();
     }
@@ -2035,13 +2164,17 @@ fn a_listen_is_recorded_when_a_track_has_been_heard() {
 
     // The fixture lasts one second: half of it was heard. Pausing writes.
     view.commands
-        .dispatch(crate::AppCommand::TogglePlayback)
+        .dispatch(crate::AppCommand::Playback(
+            crate::PlaybackCommand::TogglePlayback,
+        ))
         .unwrap();
     until("the listen", || listens() == 1);
 
     // Playing on and stopping does not count it twice.
     view.commands
-        .dispatch(crate::AppCommand::ClearTracklist)
+        .dispatch(crate::AppCommand::Playback(
+            crate::PlaybackCommand::ClearTracklist,
+        ))
         .unwrap();
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(listens(), 1);
@@ -2059,20 +2192,30 @@ fn next_previous_and_seek_go_through() {
     let sim = players.handle(0);
     until("the first track", || sim.current() == Some(op(&all[0])));
 
-    view.commands.dispatch(crate::AppCommand::Skip).unwrap();
+    view.commands
+        .dispatch(crate::AppCommand::Playback(crate::PlaybackCommand::Skip))
+        .unwrap();
     until("the next track", || sim.current() == Some(op(&all[1])));
 
     view.commands
-        .dispatch(crate::AppCommand::Seek(300))
+        .dispatch(crate::AppCommand::Playback(crate::PlaybackCommand::Seek(
+            300,
+        )))
         .unwrap();
     until("the seek", || sim.position_ms() == 300);
 
-    view.commands.dispatch(crate::AppCommand::Previous).unwrap();
+    view.commands
+        .dispatch(crate::AppCommand::Playback(
+            crate::PlaybackCommand::Previous,
+        ))
+        .unwrap();
     until("the previous track", || sim.current() == Some(op(&all[0])));
 
     // The tracklist: a click on the second entry plays it.
     view.commands
-        .dispatch(crate::AppCommand::ActivateTracklistEntry(1))
+        .dispatch(crate::AppCommand::Playback(
+            crate::PlaybackCommand::ActivateTracklistEntry(1),
+        ))
         .unwrap();
     until("the entry", || sim.current() == Some(op(&all[1])));
 }
@@ -2096,14 +2239,18 @@ fn upcoming_tracklist_entries_can_be_swapped() {
 
     // The current track does not move.
     view.commands
-        .dispatch(crate::AppCommand::SwapTracklistEntries(0, 2))
+        .dispatch(crate::AppCommand::Playback(
+            crate::PlaybackCommand::SwapTracklistEntries(0, 2),
+        ))
         .unwrap();
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(ids(&view.views.tracklist.updates.borrow()), before);
 
     // Two upcoming entries do, and the view is republished.
     view.commands
-        .dispatch(crate::AppCommand::SwapTracklistEntries(1, 2))
+        .dispatch(crate::AppCommand::Playback(
+            crate::PlaybackCommand::SwapTracklistEntries(1, 2),
+        ))
         .unwrap();
     let after = wait_for(view.views.tracklist.updates.clone(), |tracklist| {
         ids(tracklist) != before
@@ -2142,9 +2289,18 @@ fn play_with_a_queue(
     wait_for(view.views.tracklist.updates.clone(), |tracklist| {
         tracklist.total_count == 3
     });
-    dispatch(view, crate::AppCommand::AddToQueue(all[2].id.clone()));
-    dispatch(view, crate::AppCommand::PlayNext(all[1].id.clone()));
-    dispatch(view, crate::AppCommand::AddToQueue(all[0].id.clone()));
+    dispatch(
+        view,
+        crate::AppCommand::Playback(crate::PlaybackCommand::AddToQueue(all[2].id.clone())),
+    );
+    dispatch(
+        view,
+        crate::AppCommand::Playback(crate::PlaybackCommand::PlayNext(all[1].id.clone())),
+    );
+    dispatch(
+        view,
+        crate::AppCommand::Playback(crate::PlaybackCommand::AddToQueue(all[0].id.clone())),
+    );
     let expected = vec![all[1].id.clone(), all[2].id.clone(), all[0].id.clone()];
     wait_for(view.views.tracklist.updates.clone(), |tracklist| {
         tracklist.added.len() == 3
@@ -2172,7 +2328,10 @@ fn activating_a_queued_entry_plays_it_and_drops_those_before() {
     let (all, expected) = play_with_a_queue(&view, &players);
     let op = |row: &crate::TrackRowViewModel| tape_core::ops::TrackId::try_from(&row.id).unwrap();
 
-    dispatch(&view, crate::AppCommand::ActivateQueuedEntry(1));
+    dispatch(
+        &view,
+        crate::AppCommand::Playback(crate::PlaybackCommand::ActivateQueuedEntry(1)),
+    );
     until("the queued track", || {
         players.handle(0).current() == Some(op(&all[2]))
     });
@@ -2182,7 +2341,10 @@ fn activating_a_queued_entry_plays_it_and_drops_those_before() {
     assert_eq!(queued_ids(&view), vec![expected[2].clone()]);
 
     // An index that does not exist does nothing.
-    dispatch(&view, crate::AppCommand::ActivateQueuedEntry(5));
+    dispatch(
+        &view,
+        crate::AppCommand::Playback(crate::PlaybackCommand::ActivateQueuedEntry(5)),
+    );
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(queued_ids(&view), vec![expected[2].clone()]);
     assert_eq!(players.handle(0).current(), Some(op(&all[2])));
@@ -2194,7 +2356,10 @@ fn queued_entries_can_be_swapped_removed_and_cleared() {
     let (_app, view, players) = app_with_players(dir.path());
     let (_all, expected) = play_with_a_queue(&view, &players);
 
-    dispatch(&view, crate::AppCommand::SwapQueuedEntries(0, 2));
+    dispatch(
+        &view,
+        crate::AppCommand::Playback(crate::PlaybackCommand::SwapQueuedEntries(0, 2)),
+    );
     wait_for(view.views.tracklist.updates.clone(), |tracklist| {
         tracklist.added.first().map(|row| &row.id) == Some(&expected[2])
     });
@@ -2208,8 +2373,14 @@ fn queued_entries_can_be_swapped_removed_and_cleared() {
     );
 
     // Out of range: nothing changes.
-    dispatch(&view, crate::AppCommand::SwapQueuedEntries(0, 9));
-    dispatch(&view, crate::AppCommand::RemoveQueuedEntry(1));
+    dispatch(
+        &view,
+        crate::AppCommand::Playback(crate::PlaybackCommand::SwapQueuedEntries(0, 9)),
+    );
+    dispatch(
+        &view,
+        crate::AppCommand::Playback(crate::PlaybackCommand::RemoveQueuedEntry(1)),
+    );
     wait_for(view.views.tracklist.updates.clone(), |tracklist| {
         tracklist.added.len() == 2
     });
@@ -2218,7 +2389,10 @@ fn queued_entries_can_be_swapped_removed_and_cleared() {
         vec![expected[2].clone(), expected[0].clone()]
     );
 
-    dispatch(&view, crate::AppCommand::ClearQueue);
+    dispatch(
+        &view,
+        crate::AppCommand::Playback(crate::PlaybackCommand::ClearQueue),
+    );
     wait_for(view.views.tracklist.updates.clone(), |tracklist| {
         tracklist.added.is_empty()
     });
@@ -2233,7 +2407,10 @@ fn queueing_with_nothing_playing_queues_without_playing() {
     let (_app, view, players) = app_with_players(dir.path());
     let all = rows(&view);
 
-    dispatch(&view, crate::AppCommand::PlayNext(all[1].id.clone()));
+    dispatch(
+        &view,
+        crate::AppCommand::Playback(crate::PlaybackCommand::PlayNext(all[1].id.clone())),
+    );
     let tracklist = wait_for(view.views.tracklist.updates.clone(), |tracklist| {
         !tracklist.added.is_empty()
     });
@@ -2593,7 +2770,9 @@ fn a_downloaded_file_is_reported_and_the_others_learn_of_it() {
 
     phone_view
         .commands
-        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
+        .dispatch(crate::AppCommand::Files(crate::FileCommand::Download(
+            crate::DownloadScope::Library,
+        )))
         .unwrap();
     let both = |app: &TapeApp| {
         tracks().iter().all(|track| {
@@ -2634,9 +2813,11 @@ fn a_downloaded_file_is_reported_and_the_others_learn_of_it() {
     // A member that leaves is no longer named.
     laptop_view
         .commands
-        .dispatch(crate::AppCommand::RemoveDevice {
-            device_id: crate::tape::device_text(phone_id),
-        })
+        .dispatch(crate::AppCommand::Devices(
+            crate::DeviceCommand::RemoveDevice {
+                device_id: crate::tape::device_text(phone_id),
+            },
+        ))
         .unwrap();
     until_reported("the removed phone", &laptop_view, |rows| {
         rows.len() == 2 && rows.iter().all(|row| row.reported_on.is_empty())
@@ -2651,7 +2832,9 @@ fn until_reported(
 ) {
     until_synced(what, || {
         view.commands
-            .dispatch(crate::AppCommand::RefreshLibrary)
+            .dispatch(crate::AppCommand::Catalog(
+                crate::CatalogCommand::RefreshLibrary,
+            ))
             .unwrap();
         condition(&rows(view))
     });
@@ -2735,8 +2918,8 @@ fn asking_for_a_download_reports_the_files_already_here() {
     assert_eq!(unreported(&app), [blob_text(1)]);
 
     view.commands
-        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Track(
-            track,
+        .dispatch(crate::AppCommand::Files(crate::FileCommand::Download(
+            crate::DownloadScope::Track(track),
         )))
         .unwrap();
     until("the report", || !holders(&app, &blob_text(1)).is_empty());
@@ -2803,16 +2986,25 @@ fn tracks_total(catalog: &crate::CatalogViewModel) -> Option<usize> {
 fn the_local_filter_shows_the_tracks_on_this_device() {
     let (_dir, _app, view) = app_with_two_local_tracks();
     let catalog = view.views.catalog.updates.clone();
-    dispatch(&view, crate::AppCommand::RefreshLibrary);
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::RefreshLibrary),
+    );
     wait_for(catalog.clone(), |shown| tracks_total(shown) == Some(4));
 
-    dispatch(&view, crate::AppCommand::SetLocalOnly(true));
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::SetLocalOnly(true)),
+    );
     let shown = wait_for(catalog.clone(), |shown| tracks_total(shown) == Some(2));
     assert_eq!(titles_shown(&shown), ["Blue", "Red"]);
     assert!(view.views.tags.updates.borrow().local_only);
 
     // Off, every track is back.
-    dispatch(&view, crate::AppCommand::SetLocalOnly(false));
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::SetLocalOnly(false)),
+    );
     let shown = wait_for(catalog, |shown| tracks_total(shown) == Some(4));
     assert_eq!(titles_shown(&shown), ["Blue", "Green", "Red", "Yellow"]);
     assert!(!view.views.tags.updates.borrow().local_only);
@@ -2823,7 +3015,10 @@ fn the_search_palette_publishes_artists_albums_and_tracks_for_its_query() {
     let (_dir, _app, view) = app_with_two_local_tracks();
     let palette = view.views.search_palette.updates.clone();
 
-    dispatch(&view, crate::AppCommand::SearchPalette("blu".to_owned()));
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::SearchPalette("blu".to_owned())),
+    );
     let found = wait_for(palette.clone(), |found| found.query == "blu");
     assert!(found.artists.is_empty());
     assert_eq!(found.albums.len(), 0);
@@ -2837,19 +3032,28 @@ fn the_search_palette_publishes_artists_albums_and_tracks_for_its_query() {
     );
     assert!(found.tracks[0].album_id.is_some());
 
-    dispatch(&view, crate::AppCommand::SearchPalette("disc".to_owned()));
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::SearchPalette("disc".to_owned())),
+    );
     let found = wait_for(palette.clone(), |found| found.query == "disc");
     assert_eq!(found.albums.len(), 1);
     assert_eq!(found.albums[0].title, "Disc");
     assert_eq!(found.albums[0].artist, "Artist");
 
-    dispatch(&view, crate::AppCommand::SearchPalette("other".to_owned()));
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::SearchPalette("other".to_owned())),
+    );
     let found = wait_for(palette.clone(), |found| found.query == "other");
     assert_eq!(found.artists.len(), 1);
     assert_eq!(found.artists[0].name, "Other");
     assert_eq!(found.tracks.len(), 1);
 
-    dispatch(&view, crate::AppCommand::SearchPalette(String::new()));
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::SearchPalette(String::new())),
+    );
     let found = wait_for(palette, |found| found.query.is_empty());
     assert!(found.artists.is_empty() && found.albums.is_empty() && found.tracks.is_empty());
 }
@@ -2877,7 +3081,10 @@ fn the_album_listing_tells_an_empty_library_from_tracks_without_albums() {
         _ => None,
     };
     let catalog = view.views.catalog.updates.clone();
-    dispatch(&view, crate::AppCommand::RefreshLibrary);
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::RefreshLibrary),
+    );
     wait_for(catalog.clone(), |shown| albums(shown) == Some((0, true)));
 
     // A track without an album: no album to list, but not an empty library.
@@ -2886,7 +3093,10 @@ fn the_album_listing_tells_an_empty_library_from_tracks_without_albums() {
         .runtime
         .block_on(library.catalog.register_tracks(vec![plain_track(1)]))
         .unwrap();
-    dispatch(&view, crate::AppCommand::RefreshLibrary);
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::RefreshLibrary),
+    );
     wait_for(catalog, |shown| albums(shown) == Some((0, false)));
 }
 
@@ -2903,13 +3113,21 @@ fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
         _ => None,
     };
 
-    dispatch(&view, crate::AppCommand::SetLocalOnly(true));
-    let by_album = || crate::AppCommand::ShowAlbums {
-        sort: crate::DEFAULT_ALBUM_SORT,
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::SetLocalOnly(true)),
+    );
+    let by_album = || {
+        crate::AppCommand::Catalog(crate::CatalogCommand::ShowAlbums {
+            sort: crate::DEFAULT_ALBUM_SORT,
+        })
     };
     dispatch(&view, by_album());
     wait_for(catalog.clone(), |shown| albums(shown) == Some(1));
-    dispatch(&view, crate::AppCommand::ShowArtists);
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::ShowArtists),
+    );
     wait_for(catalog.clone(), |shown| artists(shown) == Some(1));
     dispatch(&view, by_album());
 
@@ -2924,7 +3142,10 @@ fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
         .find(|track| track.title == "Blue")
         .and_then(|track| track.album_id)
         .unwrap();
-    dispatch(&view, crate::AppCommand::OpenAlbum(disc.clone()));
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::OpenAlbum(disc.clone())),
+    );
     let shown = wait_for(
         catalog.clone(),
         |shown| matches!(shown, crate::CatalogViewModel::Album(page) if page.id == disc),
@@ -2937,7 +3158,10 @@ fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
     assert_eq!(page_titles, ["Blue", "Green"]);
 
     let other = tape_core::ArtistId::from("artist:Other");
-    dispatch(&view, crate::AppCommand::OpenArtist(other.clone()));
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::OpenArtist(other.clone())),
+    );
     let shown = wait_for(
         catalog.clone(),
         |shown| matches!(shown, crate::CatalogViewModel::Artist(page) if page.id == other),
@@ -2954,9 +3178,15 @@ fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
     );
 
     // Back in the library the filter still holds; off, the lists grow.
-    dispatch(&view, crate::AppCommand::ClosePage);
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::ClosePage),
+    );
     wait_for(catalog.clone(), |shown| albums(shown) == Some(1));
-    dispatch(&view, crate::AppCommand::SetLocalOnly(false));
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::SetLocalOnly(false)),
+    );
     wait_for(catalog, |shown| albums(shown) == Some(2));
 }
 
@@ -3030,10 +3260,10 @@ fn the_other_device_sees_the_one_that_left_as_removed() {
     // with the removal.
     phone_view
         .commands
-        .dispatch(crate::AppCommand::CreateTag {
+        .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
             name: "last".to_owned(),
             track_id: None,
-        })
+        }))
         .unwrap();
     leave(&phone, &phone_view);
 
@@ -3277,7 +3507,9 @@ fn the_imported_sources_stay_and_importing_again_brings_the_files_back() {
     assert_eq!(rows(&app).len(), 2);
     assert!(rows(&app).iter().all(|file| file.path.exists()));
     view.commands
-        .dispatch(crate::AppCommand::RefreshLibrary)
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::RefreshLibrary,
+        ))
         .unwrap();
     let catalog = wait_for(view.views.catalog.updates.clone(), |catalog| {
         track_rows(catalog).len() == 2
@@ -3371,7 +3603,9 @@ fn local_track(app: &TapeApp, view: &AppCommandView, blob: u8, cover: Option<u8>
             .unwrap();
     });
     view.commands
-        .dispatch(crate::AppCommand::RefreshLibrary)
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::RefreshLibrary,
+        ))
         .unwrap();
     wait_for(view.views.catalog.updates.clone(), |catalog| {
         let rows = track_rows(catalog);
@@ -3382,8 +3616,8 @@ fn local_track(app: &TapeApp, view: &AppCommandView, blob: u8, cover: Option<u8>
 
 fn delete_file(view: &AppCommandView, row: &crate::TrackRowViewModel) {
     view.commands
-        .dispatch(crate::AppCommand::DeleteFiles(crate::DownloadScope::Track(
-            row.id.clone(),
+        .dispatch(crate::AppCommand::Files(crate::FileCommand::DeleteFiles(
+            crate::DownloadScope::Track(row.id.clone()),
         )))
         .unwrap();
 }
@@ -3416,13 +3650,17 @@ fn deleting_a_file_keeps_the_track_and_the_cover() {
 
     // The track is still in the library, but is not on this device any more.
     view.commands
-        .dispatch(crate::AppCommand::SetLocalOnly(true))
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::SetLocalOnly(true),
+        ))
         .unwrap();
     wait_for(view.views.catalog.updates.clone(), |catalog| {
         track_rows(catalog).is_empty()
     });
     view.commands
-        .dispatch(crate::AppCommand::SetLocalOnly(false))
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::SetLocalOnly(false),
+        ))
         .unwrap();
     wait_for(view.views.catalog.updates.clone(), |catalog| {
         track_rows(catalog).len() == 1
@@ -3444,7 +3682,9 @@ fn a_deleted_file_is_unreported_and_downloading_it_again_reports_it() {
     });
     phone_view
         .commands
-        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
+        .dispatch(crate::AppCommand::Files(crate::FileCommand::Download(
+            crate::DownloadScope::Library,
+        )))
         .unwrap();
     until_reported("the phone on the laptop's rows", &laptop_view, |rows| {
         rows.len() == 2 && rows.iter().all(|row| reported_by(row, phone_id))
@@ -3479,8 +3719,8 @@ fn a_deleted_file_is_unreported_and_downloading_it_again_reports_it() {
 
     phone_view
         .commands
-        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Track(
-            target.id.clone(),
+        .dispatch(crate::AppCommand::Files(crate::FileCommand::Download(
+            crate::DownloadScope::Track(target.id.clone()),
         )))
         .unwrap();
     until_reported("the file back on the phone", &phone_view, |rows| {
@@ -3608,7 +3848,9 @@ fn a_file_outside_the_apps_folders_is_not_deleted_by_the_user_either() {
             .unwrap();
     });
     view.commands
-        .dispatch(crate::AppCommand::RefreshLibrary)
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::RefreshLibrary,
+        ))
         .unwrap();
     wait_for(view.views.catalog.updates.clone(), |catalog| {
         track_rows(catalog).len() == 1
@@ -3658,11 +3900,15 @@ fn the_next_track_deleted_is_not_played() {
     });
 
     // Skipping goes on to the next one that is here.
-    view.commands.dispatch(crate::AppCommand::Skip).unwrap();
+    view.commands
+        .dispatch(crate::AppCommand::Playback(crate::PlaybackCommand::Skip))
+        .unwrap();
     until("the track after", || sim.current() == Some(op(&all[2])));
     // And it never played the deleted one, to the end of the list.
     sim.advance(60_000);
-    view.commands.dispatch(crate::AppCommand::Skip).unwrap();
+    view.commands
+        .dispatch(crate::AppCommand::Playback(crate::PlaybackCommand::Skip))
+        .unwrap();
     std::thread::sleep(Duration::from_millis(300));
     assert_ne!(sim.current(), Some(op(&all[1])));
     assert!(
@@ -3676,9 +3922,9 @@ fn the_next_track_deleted_is_not_played() {
 
 fn delete_all_files(view: &AppCommandView) {
     view.commands
-        .dispatch(crate::AppCommand::DeleteFiles(
+        .dispatch(crate::AppCommand::Files(crate::FileCommand::DeleteFiles(
             crate::DownloadScope::Library,
-        ))
+        )))
         .unwrap();
 }
 
@@ -3726,7 +3972,9 @@ fn deleting_every_file_keeps_the_one_playing_and_they_can_be_downloaded_again() 
     });
     phone_view
         .commands
-        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
+        .dispatch(crate::AppCommand::Files(crate::FileCommand::Download(
+            crate::DownloadScope::Library,
+        )))
         .unwrap();
     until_reported("the downloads", &phone_view, |rows| {
         rows.len() == 2
@@ -3777,7 +4025,9 @@ fn deleting_every_file_keeps_the_one_playing_and_they_can_be_downloaded_again() 
 
     phone_view
         .commands
-        .dispatch(crate::AppCommand::Download(crate::DownloadScope::Library))
+        .dispatch(crate::AppCommand::Files(crate::FileCommand::Download(
+            crate::DownloadScope::Library,
+        )))
         .unwrap();
     until_reported("the files back on the phone", &phone_view, |rows| {
         rows.len() == 2
@@ -3880,7 +4130,9 @@ fn two_albums(app: &TapeApp, view: &AppCommandView) -> (tape_core::AlbumId, tape
         tracks
     });
     view.commands
-        .dispatch(crate::AppCommand::RefreshLibrary)
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::RefreshLibrary,
+        ))
         .unwrap();
     let album = |track: &tape_core::TrackId| {
         app.inner
@@ -3919,7 +4171,9 @@ fn deleting_an_albums_files_keeps_the_others_and_plans_say_so_first() {
     );
 
     view.commands
-        .dispatch(crate::AppCommand::DeleteFiles(scope()))
+        .dispatch(crate::AppCommand::Files(crate::FileCommand::DeleteFiles(
+            scope(),
+        )))
         .unwrap();
     let message = deletion_message(&view);
     assert!(
@@ -4014,7 +4268,9 @@ fn a_selection_of_tracks_or_a_file_is_planned_and_deleted_across_albums() {
     assert_eq!((plan.tracks, plan.bytes), (1, 10));
 
     view.commands
-        .dispatch(crate::AppCommand::DeleteFiles(scope()))
+        .dispatch(crate::AppCommand::Files(crate::FileCommand::DeleteFiles(
+            scope(),
+        )))
         .unwrap();
     let message = deletion_message(&view);
     assert!(
@@ -4071,7 +4327,9 @@ fn the_files_being_downloaded_are_read_again_when_the_library_opens() {
     assert_eq!((a_files.downloading, b_files.downloading), (1, 0));
     show_tracks(&view);
     view.commands
-        .dispatch(crate::AppCommand::RefreshLibrary)
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::RefreshLibrary,
+        ))
         .unwrap();
     wait_for(view.views.tags.updates.clone(), |tags| {
         tags.library_files.downloading == 1

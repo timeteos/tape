@@ -2,8 +2,9 @@ use std::future::Future;
 use std::sync::Mutex;
 
 use tape_app::{
-    AppCommand, AppView, CatalogViewModel, CollectionKind, CommandView, DEFAULT_ALBUM_SORT,
-    DEFAULT_TRACK_SORT, DownloadScope, SetupCommand, StateView, TapeApp,
+    AppCommand, AppView, CatalogCommand, CatalogViewModel, CollectionKind, CommandView,
+    DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT, DeviceCommand, DownloadScope, FileCommand,
+    NotificationCommand, PlaybackCommand, SetupCommand, StateView, TapeApp,
 };
 use tape_core::TagId;
 
@@ -72,20 +73,26 @@ impl MobileBridge {
     }
 
     pub fn request_notification_permission(&self) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::RequestNotificationPermission)
+        self.dispatch_app(AppCommand::Notifications(
+            NotificationCommand::RequestNotificationPermission,
+        ))
     }
     pub fn refresh_notification_permission(&self) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::RefreshNotificationPermission)
+        self.dispatch_app(AppCommand::Notifications(
+            NotificationCommand::RefreshNotificationPermission,
+        ))
     }
     pub fn set_notification_preferences(
         &self,
         download_errors: Option<bool>,
         now_playing: Option<bool>,
     ) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::SetNotificationPreferences {
-            download_errors,
-            now_playing,
-        })
+        self.dispatch_app(AppCommand::Notifications(
+            NotificationCommand::SetNotificationPreferences {
+                download_errors,
+                now_playing,
+            },
+        ))
     }
 
     pub fn snapshot(&self) -> MobileBridgeResult<AppStateDto> {
@@ -98,47 +105,57 @@ impl MobileBridge {
         let app = self.app_command_view()?;
         let shown = &app.views.catalog.view;
         self.dispatch_app(match group_by {
-            MobileLibraryGroupBy::Track => AppCommand::ShowTracks {
+            MobileLibraryGroupBy::Track => AppCommand::Catalog(CatalogCommand::ShowTracks {
                 sort: match shown {
                     CatalogViewModel::Tracks(view) => view.sort,
                     _ => DEFAULT_TRACK_SORT,
                 },
                 range: 0..200,
-            },
-            MobileLibraryGroupBy::Album => AppCommand::ShowAlbums {
+            }),
+            MobileLibraryGroupBy::Album => AppCommand::Catalog(CatalogCommand::ShowAlbums {
                 sort: match shown {
                     CatalogViewModel::Albums(view) => view.sort,
                     _ => DEFAULT_ALBUM_SORT,
                 },
-            },
-            MobileLibraryGroupBy::Artist => AppCommand::ShowArtists,
+            }),
+            MobileLibraryGroupBy::Artist => AppCommand::Catalog(CatalogCommand::ShowArtists),
         })
     }
 
     pub fn set_library_track_visible_range(&self, start: u32, end: u32) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::SetTrackRange(start as usize..end as usize))
+        self.dispatch_app(AppCommand::Catalog(CatalogCommand::SetTrackRange(
+            start as usize..end as usize,
+        )))
     }
 
     pub fn set_selected_tags(&self, tag_ids: Option<Vec<String>>) -> MobileBridgeResult<()> {
         let tag_ids = tag_ids.map(|ids| ids.into_iter().map(TagId::from).collect());
-        self.dispatch_app(AppCommand::SetTagFilter { tag_ids })
+        self.dispatch_app(AppCommand::Catalog(CatalogCommand::SetTagFilter {
+            tag_ids,
+        }))
     }
 
     /// Search the library: the answer comes back in the snapshot's `search`,
     /// with the text it answers (the desktop palette's command).
     pub fn search(&self, text: impl Into<String>) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::SearchPalette(text.into()))
+        self.dispatch_app(AppCommand::Catalog(CatalogCommand::SearchPalette(
+            text.into(),
+        )))
     }
 
     /// Show an album's page in the catalog, as the desktop does from search.
     /// The tag selection is kept for when the library listing comes back.
     pub fn show_album(&self, album_id: impl Into<String>) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::OpenAlbum(album_id.into().into()))
+        self.dispatch_app(AppCommand::Catalog(CatalogCommand::OpenAlbum(
+            album_id.into().into(),
+        )))
     }
 
     /// Show an artist's page in the catalog, as the desktop does from search.
     pub fn show_artist(&self, artist_id: impl Into<String>) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::OpenArtist(artist_id.into().into()))
+        self.dispatch_app(AppCommand::Catalog(CatalogCommand::OpenArtist(
+            artist_id.into().into(),
+        )))
     }
 
     /// Setup: create a new library on this device.
@@ -153,21 +170,23 @@ impl MobileBridge {
 
     /// Show a pairing code (in the library info) to add a device.
     pub fn invite_device(&self) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::InviteDevice)
+        self.dispatch_app(AppCommand::Devices(DeviceCommand::InviteDevice))
     }
 
     pub fn cancel_invitation(&self) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::CancelInvitation)
+        self.dispatch_app(AppCommand::Devices(DeviceCommand::CancelInvitation))
     }
 
     pub fn remove_device(&self, device_id: impl Into<String>) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::RemoveDevice {
+        self.dispatch_app(AppCommand::Devices(DeviceCommand::RemoveDevice {
             device_id: device_id.into(),
-        })
+        }))
     }
 
     pub fn play_track(&self, track_id: impl Into<String>) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::PlayTrack(track_id.into().into()))
+        self.dispatch_app(AppCommand::Playback(PlaybackCommand::PlayTrack(
+            track_id.into().into(),
+        )))
     }
 
     pub fn activate_track_from_view(
@@ -177,35 +196,35 @@ impl MobileBridge {
     ) -> MobileBridgeResult<()> {
         let track = track_id.into().into();
         self.dispatch_app(if shuffling {
-            AppCommand::PlayTrackShuffled(track)
+            AppCommand::Playback(PlaybackCommand::PlayTrackShuffled(track))
         } else {
-            AppCommand::PlayTrack(track)
+            AppCommand::Playback(PlaybackCommand::PlayTrack(track))
         })
     }
 
     /// Download what the scope lacks; refused when it does not fit (the UI
     /// asks `plan_download` first, to say so).
     pub fn download(&self, scope: DownloadScope) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Download(scope))
+        self.dispatch_app(AppCommand::Files(FileCommand::Download(scope)))
     }
 
     pub fn cancel_downloads(&self, scope: DownloadScope) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::CancelDownloads(scope))
+        self.dispatch_app(AppCommand::Files(FileCommand::CancelDownloads(scope)))
     }
 
     pub fn cancel_all_downloads(&self) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::CancelAllDownloads)
+        self.dispatch_app(AppCommand::Files(FileCommand::CancelAllDownloads))
     }
 
     /// The user saw the failures (the downloads' overview closed).
     pub fn clear_download_failures(&self) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::ClearDownloadFailures)
+        self.dispatch_app(AppCommand::Files(FileCommand::ClearDownloadFailures))
     }
 
     /// Delete the scope's audio files from this device; the outcome is the
     /// downloads' message, or the status' last error.
     pub fn delete_files(&self, scope: DownloadScope) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::DeleteFiles(scope))
+        self.dispatch_app(AppCommand::Files(FileCommand::DeleteFiles(scope)))
     }
 
     pub fn plan_download(&self, scope: DownloadScope) -> MobileBridgeResult<DownloadPlanDto> {
@@ -221,18 +240,18 @@ impl MobileBridge {
     }
 
     pub fn next_track(&self) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Skip)
+        self.dispatch_app(AppCommand::Playback(PlaybackCommand::Skip))
     }
     pub fn previous_track(&self) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Previous)
+        self.dispatch_app(AppCommand::Playback(PlaybackCommand::Previous))
     }
 
     pub fn toggle_playback(&self) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::TogglePlayback)
+        self.dispatch_app(AppCommand::Playback(PlaybackCommand::TogglePlayback))
     }
 
     pub fn seek_playback(&self, position_ms: u64) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Seek(position_ms))
+        self.dispatch_app(AppCommand::Playback(PlaybackCommand::Seek(position_ms)))
     }
 
     /// Push the state to `callback` as it changes (see `crate::observer`):

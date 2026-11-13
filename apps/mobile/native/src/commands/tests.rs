@@ -142,7 +142,9 @@ fn search_detail_pages_include_tracks_beyond_the_first_200() {
     bridge.create_library("Test").unwrap();
     wait_for_snapshot(&bridge, "library", |s| matches!(s, AppStateDto::Home(_)));
     bridge
-        .dispatch_app(AppCommand::ImportPath(dir.path().join("source")))
+        .dispatch_app(AppCommand::Imports(tape_app::ImportCommand::ImportPath(
+            dir.path().join("source"),
+        )))
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {

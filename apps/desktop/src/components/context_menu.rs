@@ -6,8 +6,8 @@ use gpui::{
     Window, anchored, div, px,
 };
 use tape_app::{
-    AppCommand, DownloadPlan, DownloadScope, FileStatus, RemovalPlan, TagViewModel,
-    TrackRowViewModel,
+    AppCommand, DownloadPlan, DownloadScope, FileStatus, PlaybackCommand, RemovalPlan,
+    TagViewModel, TrackRowViewModel,
 };
 use tape_core::TrackId;
 
@@ -304,7 +304,9 @@ impl TapeRoot {
             let track_id = menu.track_id.clone();
             cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.track_context_menu = None;
-                this.dispatch(AppCommand::PlayNext(track_id.clone()));
+                this.dispatch(AppCommand::Playback(PlaybackCommand::PlayNext(
+                    track_id.clone(),
+                )));
                 cx.notify();
             })
         };
@@ -312,7 +314,9 @@ impl TapeRoot {
             let track_id = menu.track_id.clone();
             cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.track_context_menu = None;
-                this.dispatch(AppCommand::AddToQueue(track_id.clone()));
+                this.dispatch(AppCommand::Playback(PlaybackCommand::AddToQueue(
+                    track_id.clone(),
+                )));
                 cx.notify();
             })
         };

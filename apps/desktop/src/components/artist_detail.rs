@@ -1,6 +1,8 @@
 use gpui::prelude::*;
 use gpui::{Context, ObjectFit, div, img, px};
-use tape_app::{AlbumViewModel, AppCommand, CatalogViewModel, DownloadScope, TrackRowViewModel};
+use tape_app::{
+    AlbumViewModel, AppCommand, CatalogCommand, CatalogViewModel, DownloadScope, TrackRowViewModel,
+};
 
 use crate::helpers::format_millis;
 use crate::root::TapeRoot;
@@ -23,7 +25,7 @@ impl TapeRoot {
             .hover(|style| style.text_color(theme().text_primary))
             .child("← Back")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.dispatch(AppCommand::ClosePage);
+                this.dispatch(AppCommand::Catalog(CatalogCommand::ClosePage));
                 cx.notify();
             }));
 

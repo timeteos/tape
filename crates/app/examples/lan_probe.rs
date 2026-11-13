@@ -46,9 +46,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tape_app::{
-    AppCommand, ArtworkThumbnailSpec, CatalogViewModel, DownloadScope, FileStatus,
-    LibraryStorageService, SetupCommand, StateView, TapeApp, TapeAppConfig, TapeAppServices,
-    TapeMode,
+    AppCommand, ArtworkThumbnailSpec, CatalogCommand, CatalogViewModel, DeviceCommand,
+    DownloadScope, FileCommand, FileStatus, ImportCommand, LibraryStorageService, SetupCommand,
+    StateView, TagCommand, TapeApp, TapeAppConfig, TapeAppServices, TapeMode,
 };
 use tape_core::BlobId;
 use tokio::sync::watch;
@@ -93,15 +93,15 @@ fn host(dir: &Path, music: &Path) -> Result<(), String> {
     )?;
     let view = app_view(&app)?;
     view.commands
-        .dispatch(AppCommand::ImportPath(
+        .dispatch(AppCommand::Imports(ImportCommand::ImportPath(
             music.canonicalize().map_err(|e| e.to_string())?,
-        ))
+        )))
         .map_err(|error| error.to_string())?;
     let tracks = wait_stable_tracks(&view.views.catalog.updates, "the import")?;
     println!("[probe] imported {tracks} tracks");
 
     view.commands
-        .dispatch(AppCommand::InviteDevice)
+        .dispatch(AppCommand::Devices(DeviceCommand::InviteDevice))
         .map_err(|error| error.to_string())?;
     let info = wait(
         view.views.library_info.updates.clone(),
@@ -150,7 +150,9 @@ fn join(dir: &Path, code: &str) -> Result<(), String> {
 
     let started = Instant::now();
     view.commands
-        .dispatch(AppCommand::Download(DownloadScope::Library))
+        .dispatch(AppCommand::Files(FileCommand::Download(
+            DownloadScope::Library,
+        )))
         .map_err(|error| error.to_string())?;
     let downloads = wait(
         view.views.downloads.updates.clone(),
@@ -172,7 +174,7 @@ fn join(dir: &Path, code: &str) -> Result<(), String> {
 
     // Every track plays from a local file whose content hashes to its name.
     view.commands
-        .dispatch(AppCommand::RefreshLibrary)
+        .dispatch(AppCommand::Catalog(CatalogCommand::RefreshLibrary))
         .map_err(|error| error.to_string())?;
     let catalog = wait(
         view.views.catalog.updates.clone(),
@@ -229,10 +231,10 @@ fn tag(dir: &Path, name: &str) -> Result<(), String> {
     let view = app_view(&app)?;
     println!("[probe] reopened");
     view.commands
-        .dispatch(AppCommand::CreateTag {
+        .dispatch(AppCommand::Tags(TagCommand::CreateTag {
             name: name.to_owned(),
             track_id: None,
-        })
+        }))
         .map_err(|error| error.to_string())?;
     // Synced once the other device shows as synced after the tag.
     let tagged_at = now_ms();

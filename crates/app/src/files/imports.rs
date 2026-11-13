@@ -23,7 +23,9 @@ use crate::files::importer::{ImportError, Importer, Prepared, PreparedFile, Sour
 use crate::state::app::AppState;
 use crate::store::library::write_artwork_thumbnails;
 use crate::store::library_storage::LibraryStorageService;
-use crate::{AppError, AppResult, ImportProgressPhase, ImportProgressViewModel, Library};
+use crate::{
+    AppError, AppResult, ImportCommand, ImportProgressPhase, ImportProgressViewModel, Library,
+};
 
 /// Tracks written at a time.
 const BATCH: usize = 100;
@@ -96,7 +98,17 @@ pub(crate) fn start_imports(
 
 /// The `ImportPath` command: import `root` after the imports already asked
 /// for.
-pub(crate) fn import(state: &AppState, root: PathBuf) -> AppResult<()> {
+pub(crate) fn handle(state: &AppState, command: ImportCommand) -> AppResult<()> {
+    match command {
+        ImportCommand::ImportPath(path) => import(state, path),
+        ImportCommand::CancelImports => {
+            cancel(state);
+            Ok(())
+        }
+    }
+}
+
+fn import(state: &AppState, root: PathBuf) -> AppResult<()> {
     if !state.status().can_import {
         return Err(AppError::Unavailable(
             "importing is not available on this device",

@@ -1,7 +1,7 @@
 //! Tags and the menus and modals around them: new tag, track tag menu, tag filter, closing all overlays.
 
 use gpui::Pixels;
-use tape_app::AppCommand;
+use tape_app::{AppCommand, CatalogCommand, TagCommand};
 use tape_core::{TagId, TrackId};
 
 use super::{NewTagContext, TapeRoot, TrackTagMenuContext};
@@ -40,7 +40,9 @@ impl TapeRoot {
         track_title: String,
         position: gpui::Point<Pixels>,
     ) {
-        self.dispatch(AppCommand::LoadTrackTags(track_id.clone()));
+        self.dispatch(AppCommand::Tags(TagCommand::LoadTrackTags(
+            track_id.clone(),
+        )));
         self.track_tag_menu = Some(TrackTagMenuContext {
             track_id,
             track_title,
@@ -57,7 +59,10 @@ impl TapeRoot {
         let Some(track_id) = self.track_tag_menu.as_ref().map(|m| m.track_id.clone()) else {
             return;
         };
-        self.dispatch(AppCommand::ToggleTrackTag { track_id, tag_id });
+        self.dispatch(AppCommand::Tags(TagCommand::ToggleTrackTag {
+            track_id,
+            tag_id,
+        }));
     }
 
     pub(crate) fn apply_new_tag(&mut self) {
@@ -72,15 +77,15 @@ impl TapeRoot {
             .as_ref()
             .and_then(|context| context.track_id.clone());
         let command = if let Some(track_id) = track_id {
-            AppCommand::CreateTag {
+            AppCommand::Tags(TagCommand::CreateTag {
                 name,
                 track_id: Some(track_id),
-            }
+            })
         } else {
-            AppCommand::CreateTag {
+            AppCommand::Tags(TagCommand::CreateTag {
                 name,
                 track_id: None,
-            }
+            })
         };
         self.dispatch(command);
         self.close_new_tag_modal();
@@ -96,8 +101,8 @@ impl TapeRoot {
         self.tags_view.selected_tags = selected_tags
             .as_ref()
             .map(|tags| tags.iter().cloned().collect());
-        self.dispatch(AppCommand::SetTagFilter {
+        self.dispatch(AppCommand::Catalog(CatalogCommand::SetTagFilter {
             tag_ids: selected_tags.map(|tags| tags.into_iter().collect()),
-        });
+        }));
     }
 }

@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, SharedString, div, px, relative};
-use tape_app::{AppCommand, CollectionFiles, DownloadPlan, DownloadScope};
+use tape_app::{AppCommand, CollectionFiles, DownloadPlan, DownloadScope, FileCommand};
 
 use crate::components::file_status::fraction;
 use crate::components::modal::modal_layer;
@@ -87,7 +87,7 @@ impl TapeRoot {
                         this.no_space = Some(plan);
                     }
                     // A plan that cannot be read: the command says why.
-                    _ => this.dispatch(AppCommand::Download(scope)),
+                    _ => this.dispatch(AppCommand::Files(FileCommand::Download(scope))),
                 }
                 cx.notify();
             });
@@ -167,7 +167,9 @@ impl TapeRoot {
                         (id, 2usize),
                         "Cancel",
                         cx.listener(move |this, _, _, cx| {
-                            this.dispatch(AppCommand::CancelDownloads(scope.clone()));
+                            this.dispatch(AppCommand::Files(FileCommand::CancelDownloads(
+                                scope.clone(),
+                            )));
                             cx.notify();
                         }),
                     ))
@@ -246,7 +248,7 @@ impl TapeRoot {
     pub(crate) fn close_downloads_modal(&mut self) {
         if self.is_downloads_modal_open {
             self.is_downloads_modal_open = false;
-            self.dispatch(AppCommand::ClearDownloadFailures);
+            self.dispatch(AppCommand::Files(FileCommand::ClearDownloadFailures));
         }
     }
 
@@ -285,7 +287,7 @@ impl TapeRoot {
                     "cancel-all-downloads",
                     "Cancel all",
                     cx.listener(|this, _, _, cx| {
-                        this.dispatch(AppCommand::CancelAllDownloads);
+                        this.dispatch(AppCommand::Files(FileCommand::CancelAllDownloads));
                         cx.notify();
                     }),
                 ))
@@ -334,8 +336,8 @@ impl TapeRoot {
                             ("cancel-download", index),
                             Icon::Close,
                             cx.listener(move |this, _, _, cx| {
-                                this.dispatch(AppCommand::CancelDownloads(DownloadScope::File(
-                                    blob.clone(),
+                                this.dispatch(AppCommand::Files(FileCommand::CancelDownloads(
+                                    DownloadScope::File(blob.clone()),
                                 )));
                                 cx.notify();
                             }),

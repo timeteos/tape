@@ -200,7 +200,28 @@ impl DownloadAlerts {
     }
 }
 
-pub(crate) async fn set_preferences(
+pub(crate) async fn handle(
+    state: &crate::state::app::AppState,
+    command: crate::NotificationCommand,
+) -> AppResult<()> {
+    use crate::NotificationCommand::*;
+    match command {
+        SetNotificationPreferences {
+            download_errors,
+            now_playing,
+        } => set_preferences(state, download_errors, now_playing).await,
+        RequestNotificationPermission => {
+            request_permission(state);
+            Ok(())
+        }
+        RefreshNotificationPermission => {
+            refresh_permission(state);
+            Ok(())
+        }
+    }
+}
+
+async fn set_preferences(
     state: &crate::state::app::AppState,
     download_errors: Option<bool>,
     now_playing: Option<bool>,

@@ -16,7 +16,10 @@ mod tape;
 mod tests;
 mod view_models;
 
-pub use commands::{AppCommand, DownloadScope, SetupCommand};
+pub use commands::{
+    AppCommand, CatalogCommand, DeviceCommand, DownloadScope, FileCommand, ImportCommand,
+    NotificationCommand, PlaybackCommand, SetupCommand, TagCommand,
+};
 pub use devices::replication::CatalogLog;
 pub use error::{AppError, AppResult};
 pub use files::importer::{ImportError, Importer, Prepared, PreparedFile, Source};

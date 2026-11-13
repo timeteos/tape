@@ -12,7 +12,19 @@ use tape_network::pairing::{INVITATION_LIFETIME, InvitedLibrary, private_address
 
 use crate::devices::sync::refresh_members;
 use crate::state::app::AppState;
-use crate::{AppError, AppResult};
+use crate::{AppError, AppResult, DeviceCommand};
+
+pub(crate) async fn handle(state: &AppState, command: DeviceCommand) -> AppResult<()> {
+    match command {
+        DeviceCommand::RefreshDeviceName => refresh_name(state).await,
+        DeviceCommand::InviteDevice => invite(state).await,
+        DeviceCommand::CancelInvitation => {
+            cancel_invitation(state);
+            Ok(())
+        }
+        DeviceCommand::RemoveDevice { device_id } => remove(state, &device_id).await,
+    }
+}
 
 /// Only this device publishes its system name; repeat reads do not append
 /// redundant operations. RenameDevice already travels with normal replication.

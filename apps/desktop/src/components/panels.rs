@@ -2,7 +2,9 @@ use std::collections::HashSet;
 
 use gpui::prelude::*;
 use gpui::{Context, div, px};
-use tape_app::{AppCommand, CatalogViewModel, DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT};
+use tape_app::{
+    AppCommand, CatalogCommand, CatalogViewModel, DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT,
+};
 use tape_core::TagId;
 
 use crate::components::file_status::fraction;
@@ -36,9 +38,11 @@ impl TapeRoot {
                 "Tracks",
                 Icon::AudioOn,
                 matches!(view, CatalogViewModel::Tracks(_)),
-                || AppCommand::ShowTracks {
-                    sort: DEFAULT_TRACK_SORT,
-                    range: ALL,
+                || {
+                    AppCommand::Catalog(CatalogCommand::ShowTracks {
+                        sort: DEFAULT_TRACK_SORT,
+                        range: ALL,
+                    })
                 },
             ),
             (
@@ -48,8 +52,10 @@ impl TapeRoot {
                     view,
                     CatalogViewModel::Albums(_) | CatalogViewModel::Album(_)
                 ),
-                || AppCommand::ShowAlbums {
-                    sort: DEFAULT_ALBUM_SORT,
+                || {
+                    AppCommand::Catalog(CatalogCommand::ShowAlbums {
+                        sort: DEFAULT_ALBUM_SORT,
+                    })
                 },
             ),
             (
@@ -59,7 +65,7 @@ impl TapeRoot {
                     view,
                     CatalogViewModel::Artists(_) | CatalogViewModel::Artist(_)
                 ),
-                || AppCommand::ShowArtists,
+                || AppCommand::Catalog(CatalogCommand::ShowArtists),
             ),
         ];
 
@@ -99,7 +105,9 @@ impl TapeRoot {
             )
             .child(div().flex_1().min_w_0().truncate().child("On this device"))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.dispatch(AppCommand::SetLocalOnly(!local_only));
+                this.dispatch(AppCommand::Catalog(CatalogCommand::SetLocalOnly(
+                    !local_only,
+                )));
                 cx.notify();
             })),
         );

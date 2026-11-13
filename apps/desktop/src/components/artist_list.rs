@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, div, px};
-use tape_app::{AppCommand, CatalogViewModel};
+use tape_app::{AppCommand, CatalogCommand, CatalogViewModel};
 
 use crate::root::TapeRoot;
 use crate::theme::theme;
@@ -55,7 +55,9 @@ impl TapeRoot {
                                         .child(artist.name.clone()),
                                 )
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.dispatch(AppCommand::OpenArtist(artist_id.clone()));
+                                    this.dispatch(AppCommand::Catalog(CatalogCommand::OpenArtist(
+                                        artist_id.clone(),
+                                    )));
                                     cx.notify();
                                 }))
                         }),

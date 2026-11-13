@@ -2,8 +2,8 @@
 
 `tape-app` is the application shell between UI adapters and the Tape domain crates.
 
-The crate is being rebuilt around an explicit state machine. The UI only receives views and
-mode-scoped command senders for the active state. Runtime nodes, managers, DB connections, and
+The crate is built around an explicit state machine. The UI only receives views and
+mode-scoped command senders for the active state. Runtime nodes, DB connections and
 controller logic stay inside `tape-app`.
 
 ## State Shape
@@ -79,12 +79,14 @@ Only the states that use it hold it: `Loading` and `Error` have none. A session 
 open library) listens to it: it follows the downloads' published state and the device storage's
 row changes, and gives its library with each download it asks for. Never the reverse.
 
-`Network` is present or absent as a whole: syncing is off when no port is configured or the port
-cannot be taken, and then there is no listener, no trusted peers, no discovery and no downloads.
+`Network` is present or absent as a whole: syncing is off when `TapeAppConfig::sync` is false or
+the network cannot start, and then there is no listener, no trusted peers, no discovery and no
+downloads. The network asks the OS for its port; the app never chooses one.
 
-A transition is strictly sequential: the open library is closed completely (playback closed,
-listens written, tasks aborted, within three seconds) before the next state is installed. A task
-still running past that deadline holds only its own library.
+A transition stops the world ([ADR 0010](../../docs/decisions/0010-changing-library.md)): the open
+library is closed completely (playback closed, listens written, tasks aborted, within three
+seconds) before the next state is installed. A task still running past that deadline holds only
+its own library.
 
 `ConfigStore` owns the app DB connection used for library records, settings, and future persisted
 app state.
@@ -166,7 +168,7 @@ The code is grouped by feature; a feature's folder holds its command handlers an
 tasks:
 
 ```text
-controller/   the gate (mod.rs) and the two routers: app.rs, setup.rs
+controller/   the gate (mod.rs) and the two routers: app.rs (by owner), setup.rs
 device.rs     Device and Network: what exists once per device
 state/        TapeState's modes: app.rs (AppState), setup.rs, catalog_state.rs
 store/        config_store.rs (the device database), library.rs, library_storage.rs
@@ -178,7 +180,32 @@ devices/      members and invitations (mod.rs), sync.rs, replication.rs, create_
 files/        downloads.rs, cleanup.rs, reports.rs, imports.rs, importer.rs
 ```
 
-The mode router owns the obvious command match. Feature files own the actual work:
+`AppCommand` is grouped by owner: `Playback`, `Catalog`, `Files`, `Imports`, `Tags`, `Devices` and
+`Notifications` (each a `*Command` enum), plus `LeaveLibrary`. `controller/app.rs` is only the
+routing: one arm per group. Each group's own `match` is in the module that owns it.
+
+Two owners have a serial worker, a task of the library session (started with the other session
+tasks, aborted when the library closes): playback and files. The controller only puts their
+commands in the owner's queue (`AppState::queue_playback`, `queue_files`) and goes on; the worker
+takes them one by one, in the order queued, and runs the handler to its end. So a slow command (a
+whole library to download, many files to delete, a play that reads the whole listing) holds only
+the later commands of its owner, never the controller, and two commands of one owner never swap
+(download then cancel, play then pause). A handler's error is logged and published in
+`StatusViewModel::last_error`, as for the controller. The queue's receiver waits in `AppState`
+until the tasks start, since the state is built before them.
+
+Order is kept inside an owner, not between two owners with a worker: a play and a deletion
+dispatched one after the other may run in either order. Commands the controller runs itself are
+done before the next command is routed, so "show this listing" then "play this track" still sees
+the listing.
+
+The controller still runs the other groups itself, in the order dispatched: catalog commands only
+change `CatalogState` or signal the projections, imports only queue, tags, devices and
+notifications are short. `LeaveLibrary` also runs there, and calls `files::downloads::cancel_all`
+directly: it stops the world ([ADR 0010](../../docs/decisions/0010-changing-library.md)) and does
+not wait behind the files queue.
+
+Feature files own the actual work:
 
 - call the store and subsystem crates
 - write to the library, then say that its data changed
@@ -191,16 +218,12 @@ mode's `StatusViewModel::last_error`, and the UIs show its `Display` text.
 Top-level state transitions stay on `TapeApp`. For example setup import can open a `Library` and
 enter app mode; a catalog command only needs `AppState`.
 
-## Current Scope
+## Public surface
 
-This source tree is a compiling architecture skeleton. Some manager methods and domain controller
-operations are intentionally placeholders while the controller shape is being validated.
-
-The current public surface centers on:
-
-- `TapeApp`, `TapeAppConfig`, `StateView`, `TapeMode`
-- `SetupCommand`, `AppCommand`
-- `SetupView`, `AppView`, `ViewNode`, `CommandView`
+- `TapeApp`, `TapeAppConfig`, `TapeAppServices`, `StateView`, `TapeMode`, `Session`
+- `SetupCommand`, `AppCommand` and its groups (`PlaybackCommand`, `CatalogCommand`,
+  `FileCommand`, `ImportCommand`, `TagCommand`, `DeviceCommand`, `NotificationCommand`)
+- `SetupView`, `AppView`, `ViewNode`, `CommandView`, `CommandSender`
 - `LibraryInfo`, `Library`
 - view models in `src/view_models.rs`
 
@@ -217,9 +240,9 @@ The current public surface centers on:
   members (the `devices` of its catalog) at once, every 30 s and shortly
   after each local change; operations received from others refresh the
   views;
-- `AppCommand::InviteDevice` shows a pairing code in `LibraryInfoViewModel`
+- `DeviceCommand::InviteDevice` shows a pairing code in `LibraryInfoViewModel`
   and makes the device that uses it a member; `SetupCommand::JoinLibrary`
-  creates the library from a code and syncs it; `AppCommand::RemoveDevice`
+  creates the library from a code and syncs it; `DeviceCommand::RemoveDevice`
   removes a member for good;
 - each member in `LibraryInfoViewModel::devices` carries its sync status
   (`DeviceSyncViewModel`): the running sync's progress, the last success,
@@ -231,7 +254,7 @@ The current public surface centers on:
 
 `src/files/downloads.rs`, see [ADR 0005](../../docs/decisions/0005-downloads.md):
 
-- `AppCommand::Download(DownloadScope)` (a track, a selection of tracks,
+- `FileCommand::Download(DownloadScope)` (a track, a selection of tracks,
   the track of a file shown in the downloads, an album, an artist, a tag or
   the library) downloads the audio and cover files this device
   lacks (a track alone: its missing file too); `CancelDownloads(scope)` and

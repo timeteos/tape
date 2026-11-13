@@ -10,7 +10,9 @@ use tape_core::{
     TrackFilter, TrackQuery, TrackSort, TrackSortOrder,
 };
 
+use crate::CatalogCommand;
 use crate::files::downloads::Failures;
+use crate::state::app::AppState;
 use crate::state::catalog_state::{CatalogState, Listing, Page, Shown};
 use crate::store::Library;
 use crate::store::library::LocalFiles;
@@ -20,6 +22,38 @@ use crate::{
     ListingTotals, SortOrder, TrackRowViewModel, TrackSortAttribute, TrackSortSpec,
     TracksViewModel, duration_ms,
 };
+
+/// These only say what to show: the views follow, computed by the session's
+/// projections, and the next command does not wait.
+pub(crate) fn handle(state: &AppState, command: CatalogCommand) {
+    match command {
+        CatalogCommand::SearchPalette(text) => state.projections().search(text),
+        CatalogCommand::ShowTracks { sort, range } => {
+            state.update_catalog_state(|catalog| catalog.show(Shown::Tracks { sort, range }));
+        }
+        CatalogCommand::ShowAlbums { sort } => {
+            state.update_catalog_state(|catalog| catalog.show(Shown::Albums { sort }));
+        }
+        CatalogCommand::ShowArtists => {
+            state.update_catalog_state(|catalog| catalog.show(Shown::Artists));
+        }
+        CatalogCommand::OpenAlbum(id) => {
+            state.update_catalog_state(|catalog| catalog.open(Page::Album(id)));
+        }
+        CatalogCommand::OpenArtist(id) => {
+            state.update_catalog_state(|catalog| catalog.open(Page::Artist(id)));
+        }
+        CatalogCommand::ClosePage => state.update_catalog_state(CatalogState::close_page),
+        CatalogCommand::SetTrackRange(range) => {
+            state.update_catalog_state(|catalog| catalog.set_track_range(range));
+        }
+        CatalogCommand::SetLocalOnly(local_only) => {
+            state.update_catalog_state(|catalog| catalog.set_local_only(local_only));
+        }
+        CatalogCommand::SetTagFilter { tag_ids } => tags::set_filter(state, tag_ids),
+        CatalogCommand::RefreshLibrary => state.data_changed(),
+    }
+}
 
 pub(crate) const TRACK_ARTWORK_EDGE_PX: u32 = 64;
 const ALBUM_ARTWORK_EDGE_PX: u32 = 256;

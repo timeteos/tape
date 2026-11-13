@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{Context, KeyDownEvent, PathPromptOptions, div, px, svg};
 
-use tape_app::{AppCommand, ImportProgressPhase, SetupCommand};
+use tape_app::{AppCommand, ImportCommand, ImportProgressPhase, SetupCommand};
 
 use crate::components::modal::modal_layer;
 use crate::icons::Icon;
@@ -416,7 +416,9 @@ impl TapeRoot {
                                     let path = import_path.clone();
                                     // The import runs in the background; the
                                     // modal follows it until it is closed.
-                                    this.dispatch(AppCommand::ImportPath(path));
+                                    this.dispatch(AppCommand::Imports(ImportCommand::ImportPath(
+                                        path,
+                                    )));
                                 }),
                             ))
                             .child(Self::header_button(
@@ -569,7 +571,7 @@ impl TapeRoot {
                         "Stop importing",
                         false,
                         cx.listener(|this, _, _, cx| {
-                            this.dispatch(AppCommand::CancelImports);
+                            this.dispatch(AppCommand::Imports(ImportCommand::CancelImports));
                             cx.notify();
                         }),
                     )

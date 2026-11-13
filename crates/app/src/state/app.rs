@@ -3,13 +3,14 @@ use crate::runtime::{RuntimeNode, SessionTasks, bounded_drain};
 use crate::state::catalog_state::CatalogState;
 use crate::{
     AppCommand, CatalogViewModel, CommandSender, CommandView, DeviceSyncViewModel, DeviceViewModel,
-    DownloadsViewModel, Library, LibraryInfoViewModel, PlayerViewModel, SearchPaletteViewModel,
-    StatusViewModel, TagsViewModel, TrackTagsViewModel, TracklistViewModel, ViewNode,
+    DownloadsViewModel, FileCommand, Library, LibraryInfoViewModel, PlaybackCommand,
+    PlayerViewModel, SearchPaletteViewModel, StatusViewModel, TagsViewModel, TrackTagsViewModel,
+    TracklistViewModel, ViewNode,
 };
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::runtime::Handle;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 #[derive(Clone)]
 pub struct AppView {
@@ -51,7 +52,16 @@ pub(crate) struct AppState {
     pub(crate) imports: Arc<crate::files::imports::ImportQueue>,
     /// What tells the catalog, tags and search views to be computed again.
     projections: Arc<crate::projection::Projections>,
+    /// The commands of the playback and files owners, run one by one in the
+    /// order queued by a worker task each. The receivers wait here until
+    /// the session's tasks start (`start_command_workers`).
+    playback_commands: mpsc::UnboundedSender<PlaybackCommand>,
+    playback_inbox: Inbox<PlaybackCommand>,
+    file_commands: mpsc::UnboundedSender<FileCommand>,
+    file_inbox: Inbox<FileCommand>,
 }
+
+type Inbox<C> = Arc<Mutex<Option<mpsc::UnboundedReceiver<C>>>>;
 
 impl AppState {
     /// With empty views: the catalog and tags views are the projections'
@@ -70,7 +80,13 @@ impl AppState {
             ..LibraryInfoViewModel::default()
         };
 
+        let (playback_commands, playback_receiver) = mpsc::unbounded_channel();
+        let (file_commands, file_receiver) = mpsc::unbounded_channel();
         Self {
+            playback_commands,
+            playback_inbox: Arc::new(Mutex::new(Some(playback_receiver))),
+            file_commands,
+            file_inbox: Arc::new(Mutex::new(Some(file_receiver))),
             library: active_library,
             playback,
             catalog_state: RuntimeNode::named("app.catalog_state", CatalogState::default()),
@@ -101,11 +117,60 @@ impl AppState {
         }
     }
 
+    /// Put a playback command in the playback worker's queue; it does not wait.
+    pub(crate) fn queue_playback(&self, command: PlaybackCommand) {
+        // Fails only once the session is closing: nothing is left to run it.
+        let _ = self.playback_commands.send(command);
+    }
+
+    /// Put a file command in the files worker's queue; it does not wait.
+    pub(crate) fn queue_files(&self, command: FileCommand) {
+        let _ = self.file_commands.send(command);
+    }
+
+    /// Start the two workers: each takes its owner's commands one by one,
+    /// in the order queued, so a slow command holds only its own owner's
+    /// later commands, not the controller.
+    pub(crate) fn start_command_workers(&self, runtime: &Handle) {
+        self.spawn_worker(runtime, &self.playback_inbox, |state, command| async move {
+            crate::playback::handle(&state, command).await
+        });
+        self.spawn_worker(runtime, &self.file_inbox, |state, command| async move {
+            crate::files::handle(&state, command).await
+        });
+    }
+
+    fn spawn_worker<C, Fut>(
+        &self,
+        runtime: &Handle,
+        inbox: &Inbox<C>,
+        handle: impl Fn(AppState, C) -> Fut + Send + 'static,
+    ) where
+        C: Send + 'static,
+        Fut: std::future::Future<Output = crate::AppResult<()>> + Send,
+    {
+        let receiver = inbox
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        let Some(mut commands) = receiver else {
+            return;
+        };
+        let state = self.clone();
+        self.spawn_session_task(runtime, async move {
+            while let Some(command) = commands.recv().await {
+                if let Err(error) = handle(state.clone(), command).await {
+                    log::warn!("command failed: {error}");
+                    state.publish_last_error(error);
+                }
+            }
+        });
+    }
+
     /// One task publishes the player and tracklist views from the state,
     /// one reads the events for accounting, one writes the listens, one
     /// shows problems. The writer's completion is waited for on shutdown.
     pub(crate) fn start_playback(&self, runtime: &Handle) {
-        use tokio::sync::mpsc;
         let (writes, receiver) = mpsc::unbounded_channel();
         self.accounting_done.send_replace(false);
         let writer_done = self.accounting_done.clone();
