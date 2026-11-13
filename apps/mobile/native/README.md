@@ -16,15 +16,17 @@ release static libraries for `aarch64-apple-ios` and `aarch64-apple-ios-sim`,
 generates Swift in library mode from that archive with the workspace generator,
 and packages the slices as `ios/build/TapeRust.xcframework`. Cargo caches builds;
 Swift and archives are always regenerated together, avoiding checksum drift.
-All generated output is ignored; downloader bindings are copied into that
-feature's `ios/build/generated` for CocoaPods source discovery. Intel simulators
+All generated output is ignored; downloader and player bindings are copied into
+each feature's `ios/build/generated` for CocoaPods source discovery. Intel simulators
 are not supported by this script.
 
 The Swift module lazily opens Rust using Application Support for the database
 and files and Caches for artwork. Downloaded files are excluded from iCloud
 backup. Snapshot events use the generated foreign observer, and Rust failure
 reasons become Expo exceptions. The downloader feature pod installs a background
-URLSession host; playback still reports `No player on this platform yet`.
+URLSession host and the player pod an AVQueuePlayer host; both are installed
+before Rust opens the app. `No player on this platform yet` is only what the
+player factory reports on targets other than Android and iOS.
 
 The Android Gradle task resolves the workspace four levels above `android/`,
 tracks Rust inputs in this folder and `crates/`, and builds the ABIs selected by

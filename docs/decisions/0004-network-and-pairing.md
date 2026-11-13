@@ -1,9 +1,11 @@
-# 0004: Network and pairing
+# 0004. Network and pairing
 
-Status: accepted; transport, pairing and both mobile downloaders are implemented
-([0005](0005-downloads.md)). Peer address exchange remains pending. iOS LAN
-permission declarations and prompt support are implemented; real-iPhone validation
-of Rust mDNS and the need for Apple's multicast entitlement remain open.
+- Status: Accepted; transport, pairing and both mobile downloaders are implemented
+  ([0005](0005-downloads.md)). Not implemented: peer address exchange, and
+  letting the user choose the interface when a device has several (the
+  inviter takes the default route's). iOS LAN permission declarations and
+  prompt support are implemented; real-iPhone validation of Rust mDNS and
+  the need for Apple's multicast entitlement remain open.
 
 ## Context
 
@@ -48,6 +50,7 @@ Modules of `tape-network`:
 | `sim` | simulated network | no |
 | `identity` | this device's key pair and certificate | no |
 | `lan` | `LanNetwork`: TLS over TCP, HTTP/2 (and HTTP/1.1 for ticket downloads, 0005), implements `Network`; the `Peers` trait (trusted keys and addresses, implemented by the app) | no |
+| `files` | `GET /t/<token>/<blob>` for ticket holders, without a client certificate (0005); the `Tickets` trait implemented by `tape-transfer` | no |
 | `tls` | TLS configuration and certificate checks (private) | no |
 | `pairing_code` | encoding of the pairing code (IP + port + token), pure functions | no |
 | `pairing` | the pairing ceremony over the transport; the local addresses to put in a code | no |

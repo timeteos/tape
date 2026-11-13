@@ -408,7 +408,8 @@ player after an exception. Kotlin callbacks only send channel events.
 - `tape-playback` is replaced by `tape-player`; `tape-core::tracklist`
   became `tape-tracklist`. rodio and `tape-playback` left the workspace; symphonia and cpal
   come in.
-- The app's controllers send commands and read `Playback`'s state; they
+- The app's playback commands (run one after the other by the playback
+  worker of the library session) send commands to `Playback`; they
   no longer resolve tracks or poll the player for track changes. One task
   publishes the player and tracklist views from the state (the position
   anchored in it); another reads the events for accounting. The play

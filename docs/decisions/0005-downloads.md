@@ -1,9 +1,11 @@
-# 0005: Downloading files from other devices
+# 0005. Downloading files from other devices
 
 - Status: Accepted; desktop, Android and iOS implemented (mobile uses UniFFI).
   iOS uses a background URLSession host through UniFFI. Per-row and
   per-collection state, scoped cancel and removal (2026-11-11): backend,
-  desktop and mobile UI done (mobile checked on Android only)
+  desktop and mobile UI done (mobile checked on Android only).
+  Not implemented: `DeleteFiles` does not hold the player's command guard
+  (Consequences, step 2); it reads the track playing once, before deleting
 - Date: 2026-11-04, revised 2026-11-11
 
 ## Context
@@ -90,9 +92,10 @@ Rust too. Its persistent background URLSession continues transfers outside the
 foreground and reconnects through an Expo AppDelegate subscriber. A JSON journal
 keeps jobs and outcomes until Rust accepts them. Completed files are checked for
 HTTP status and size before moving from the system temporary location; transfer
-still verifies their hashes. Failed/cancelled files are removed. Optional local
-completion notifications request permission on the first download; a Live Activity
-extension for continuous progress is not yet provided. Force-quitting the app
+still verifies their hashes. Failed/cancelled files are removed. One Live Activity
+shows the batch's aggregate progress (WidgetKit extension added by an Expo
+plugin); without it, one optional local completion notification covers the
+batch, and its permission is requested on the first download. Force-quitting the app
 cancels background transfers under iOS policy; device scheduling and LAN access
 remain system controlled.
 The iOS journal state machine has running and terminal attempts and returns effects
@@ -482,7 +485,7 @@ sequenceDiagram
     A->>A: at most every 250 ms
     A->>U: DownloadsViewModel
     alt generation changed
-        A->>A: RefreshLibrary
+        A->>A: data_changed (as RefreshLibrary)
         A->>U: rows, collections, tags, library counts
     end
     U->>U: a running row's ring from DownloadsViewModel.running
@@ -490,8 +493,8 @@ sequenceDiagram
 
 The app's loop wakes on the watch, publishes the downloads' view model,
 then sleeps 250 ms: changes meanwhile are coalesced by the watch. When the
-generation changed, it dispatches `RefreshLibrary`, which runs the visible
-queries again: the page of rows, the visible collections' counts, the tags'
+generation changed, it calls `data_changed` (what `CatalogCommand::RefreshLibrary`
+does), which runs the visible queries again: the page of rows, the visible collections' counts, the tags'
 and the library's, and the listing's totals (from `availability` in SQL,
 not from the device storage file by file). A file's report
 ([0001](0001-operation-log-and-replication.md), `AcquiredFile`) is written
@@ -649,7 +652,8 @@ challenge.
   cancellation and local-network permission support are implemented. Suspension,
   background wake/relaunch, TLS challenges and permission behavior need a real
   iPhone. Rust mDNS's multicast-entitlement requirement remains open (0004);
-  no entitlement has been requested. Live Activity progress remains pending.
+  no entitlement has been requested. Live Activity updates while suspended
+  also need a real iPhone.
 - **Android scheduling limits**: foreground workers remain subject to the OS's
   quotas, data-sync time limits and user force-stop policy; no download resuming
   is implemented. Certificate pinning remains a later change (section 6).

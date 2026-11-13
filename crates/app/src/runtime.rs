@@ -154,7 +154,7 @@ pub(crate) fn drain_before_abort(
 }
 
 /// Long-lived background tasks that belong to one app session (e.g. the
-/// playback ticker of an open library). They are aborted when the session ends
+/// sync loop of an open library). They are aborted when the session ends
 /// so they cannot keep publishing into a state that is no longer displayed.
 ///
 /// One-shot jobs that should run to completion even after a transition

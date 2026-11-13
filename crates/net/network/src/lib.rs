@@ -59,7 +59,7 @@ impl From<String> for PeerId {
     }
 }
 
-/// Names a protocol and its version, e.g. `tape.replication/1`.
+/// Names a protocol and its version, e.g. `tape.replication/3`.
 ///
 /// A peer that does not serve a protocol (or serves another version of it)
 /// answers [`NetworkError::NoHandler`] instead of misreading the payload.
@@ -133,8 +133,8 @@ impl Incoming {
 
 /// What a protocol crate needs from the network.
 ///
-/// Implementations: the simulated network in [`sim`], and (later) the real
-/// LAN transport. Authentication of peers belongs to the implementation:
+/// Implementations: the simulated network in [`sim`], and the real LAN
+/// transport in `lan`. Authentication of peers belongs to the implementation:
 /// requests from untrusted devices never reach a listener.
 pub trait Network: Send + Sync + 'static {
     /// This device's id.

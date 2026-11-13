@@ -78,7 +78,7 @@ again. An export, later, can write the library's metadata into a copy.
 
 The cover is the front picture embedded in the file, or else the first
 embedded picture, or else an image file next to it (`cover`, `folder`,
-`front`, as today). It is stored as its own blob, unchanged, as today.
+`front`, `album`, `artwork`). It is stored as its own blob, unchanged, as today.
 
 The copy must play: every format is tested on real files, and the result is
 decoded in the tests. Two files that differ only by their metadata give the
@@ -99,7 +99,9 @@ and may be absent:
 ```rust
 pub struct TapeAppServices {
     pub library_storage: Arc<dyn LibraryStorageService>,
-    pub audio_backend: Arc<dyn AudioBackendFactory>,
+    pub device_name: Arc<dyn DeviceNameProvider>,
+    pub notifications: Arc<dyn Notifications>,
+    pub player: Arc<dyn PlayerFactory>,
     pub importer: Option<Arc<dyn Importer>>,
 }
 ```
@@ -113,7 +115,8 @@ pub struct TapeAppServices {
 
 ### 3. The trait
 
-`Importer` is owned by `tape-app`. It turns a user's file into a
+`Importer` is owned by `tape-app` (its data types, `Source`, `Prepared` and
+`PreparedFile`, are in `tape-core::import`). It turns a user's file into a
 normalized copy and the fields of a track. It does not touch the
 databases, the operations or the network.
 
@@ -153,7 +156,7 @@ pub struct PreparedFile {
     /// The BLAKE3 hash of the bytes at `path`.
     pub blob: BlobId,
     pub size: u64,
-    /// "flac", "mp3", "m4a", "ogg", "opus", "wav"; "jpg", "png", "webp".
+    /// "flac", "mp3", "m4a", "ogg", "opus", "wav"; "jpg", "png", "gif", "webp".
     pub extension: &'static str,
 }
 ```
@@ -175,7 +178,7 @@ seen half written at its place. It is emptied when the app starts.
    If the file is being downloaded, the download goes on and the copy is
    deleted.
 3. **A new file**: its `storage` row is reserved (`downloading`: not to
-   be read), the copy is renamed to its place (`audio/<blob>.<extension>`),
+   be read), the copy is renamed to its place (`audio/ab/<blob>.<extension>`, `ab` the first two characters of the blob),
    and the row becomes `present`. Same for the cover. Its track joins the
    next batch.
 

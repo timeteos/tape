@@ -1,12 +1,12 @@
 # 0008. Native bindings: UniFFI between Rust and Kotlin or Swift
 
-- Status: Accepted; Android implemented; iOS app bridge and background downloader
-  implemented, iOS player host pending
+- Status: Accepted; implemented for Android and iOS (app bridge, player host,
+  background downloader); notification host on Android
 - Date: 2026-11-05
 
 ## Context
 
-Three boundaries join Rust to the platform's code on mobile:
+Four boundaries join Rust to the platform's code on mobile:
 
 - **The app** (`apps/mobile/native`): the Expo module calls the Rust app
   (open a library, join, play, download, observe the snapshot).
@@ -15,11 +15,13 @@ Three boundaries join Rust to the platform's code on mobile:
   ended, failed, the system's commands, interruptions).
 - **The downloader** (`crates/net/downloader`, [0005](0005-downloads.md)):
   Rust submits jobs to WorkManager, WorkManager reports outcomes.
+- **Notifications** (`crates/platform/notifications`): on Android, Rust asks
+  the host to show or dismiss a notification and for the permission, and the
+  host reports the permission's answer.
 
-All three use UniFFI procedural macros. Each feature owns its typed interface
-and Kotlin host. The app links their scaffolding into one library; generated
-Kotlin and Swift bindings check API checksums when loaded. The iOS app bridge
-and URLSession downloader are implemented; the iOS player host remains pending.
+All four use UniFFI procedural macros. Each feature owns its typed interface
+and platform host. The app links their scaffolding into one library; generated
+Kotlin and Swift bindings check API checksums when loaded.
 
 ## Decision
 
@@ -35,9 +37,10 @@ and URLSession downloader are implemented; the iOS player host remains pending.
    iOS. The Kotlin and Swift that implement it stay in the crate's
    `android/` and `ios/` folders.
 4. **Calls into the platform go through a foreign trait**
-   (`#[uniffi::export(with_foreign)]`): `PlayerHost`, `DownloaderHost`.
-   Kotlin implements both; Swift implements the downloader. Hosts are installed
-   once at startup. The
+   (`#[uniffi::export(with_foreign)]`): `PlayerHost`, `DownloaderHost`,
+   `NotificationHost`. Kotlin implements all three; Swift implements the
+   player and the downloader (iOS notifications use the Apple backend in Rust,
+   with no host). Hosts are installed once at startup. The
    Rust side (`NativePlayer`, `NativeDownloader`) is the same for both
    platforms.
 5. **Calls from the platform are exported functions** taking typed records
@@ -90,7 +93,7 @@ and URLSession downloader are implemented; the iOS player host remains pending.
   XCFramework from release static libraries. An Xcode phase refreshes them before
   compilation; Cargo reuses unchanged outputs. Generated files stay under the
   ignored bridge `ios/build` directory, with a generated copy in the downloader's
-  `ios/build/generated`. The downloader compiles its own Swift
+  and in the player's `ios/build/generated`. The downloader compiles its own Swift
   package in its feature pod; the bridge owns the single Rust archive.
 - No workspace crate directly depends on `jni`. Cargo.lock still includes it
   for CPAL's optional Android backend; the mobile app does not link that backend.

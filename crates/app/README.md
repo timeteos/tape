@@ -64,8 +64,8 @@ Device (src/device.rs), one per app, Arc-shared by SetupState and AppState
 AppState
   Device
   Library           active library catalog connection
-  RuntimeNode       player, catalog, tracklist, search, tags, status,
-                    library info
+  RuntimeNode       player, catalog, tracklist, search, tags, track tags,
+                    status, library info, downloads
   SessionTasks      the session's background tasks
 
 SetupState

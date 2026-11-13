@@ -1,8 +1,9 @@
 # 0002. Crate layout and dependency rules
 
-- Status: Accepted; Android bindings implemented; iOS app bridge and downloader
-  implemented, iOS player pending.
-  Layout not fully implemented (`data/libraries` does not exist yet)
+- Status: Accepted; Android and iOS bindings implemented.
+  Layout not fully implemented: `data/libraries` does not exist yet, and
+  the Kotlin and Swift code of `device-name` and `notifications` is still
+  in the mobile bridge, not with its crate (rule 9)
 - Date: 2026-10-31
 
 ## Context
@@ -18,7 +19,8 @@ their responsibilities:
   `tape-player`, which knows nothing of the catalog), and
   `tape-replication` extracts artwork with `lofty`, which is import's job.
 - `tape-storage` (a library registry) was no longer used by any crate: the
-  registry lives in `tape-app`'s config store (`config.db`). It was deleted.
+  registry lives in `tape-app`'s config store (`config.db`). It was deleted;
+  the name now belongs to the device's file storage ([0003](0003-device-storage.md)).
 
 Some parts are independent and need to be developed and tested in isolation:
 importing files, synchronizing devices, and turning UI commands into views.
@@ -55,6 +57,11 @@ crates/
     replication/        tape-replication   operation-log sync protocol (0001)
     transfer/           tape-transfer      downloading files from other devices (0005)
     downloader/         tape-downloader    the platform's downloader, compiled per platform (0005)
+  platform/
+    device-name/        tape-device-name   the OS's display name for this device
+    notifications/      tape-notifications local OS notifications
+tools/
+  uniffi-bindgen/       tape-uniffi-bindgen  generates the Kotlin and Swift bindings (0008)
 ```
 
 Target crates not created yet: `data/libraries` (the registry of the
@@ -83,11 +90,23 @@ flowchart TD
     storage[storage<br/>blob id -> file, per device]
     catalog[catalog<br/>per-library SQLite]
     network[network<br/>traits, sim, TLS transport,<br/>device keys, pairing]
+    devicename[device-name<br/>OS display name]
+    notifications[notifications<br/>local OS notifications]
 
     desktop --> app
     desktop --> import
+    desktop --> player
+    desktop --> network
+    desktop --> notifications
     mobile --> app
+    mobile --> player
+    mobile --> downloader
+    mobile --> network
+    mobile --> notifications
     app --> libraries
+    app --> network
+    app --> devicename
+    app --> notifications
     app --> player
     app --> transfer
     app --> downloader

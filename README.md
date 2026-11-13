@@ -55,7 +55,7 @@ Les décisions d'architecture sont consignées dans [`docs/decisions`](docs/deci
 tape/
   Cargo.toml
   apps/
-    desktop/
+    desktop/         tape
     mobile/
       native/        tape-mobile
   crates/
@@ -63,13 +63,22 @@ tape/
     app/             tape-app
     data/
       catalog/       tape-catalog
+      catalog-model/ tape-catalog-model
+      storage/       tape-storage
     media/
       import/        tape-import
       player/        tape-player
       tracklist/     tape-tracklist
     net/
+      downloader/    tape-downloader
       network/       tape-network
       replication/   tape-replication
+      transfer/      tape-transfer
+    platform/
+      device-name/   tape-device-name
+      notifications/ tape-notifications
+  tools/
+    uniffi-bindgen/  tape-uniffi-bindgen
 ```
 
 The Rust toolchain is pinned in `rust-toolchain.toml`; rustup installs it when
@@ -83,8 +92,7 @@ cargo test --workspace --locked
 ```
 
 Only the Wayland backend is built: the desktop app does not run in an X11 session. GPUI and its platform backend are
-pinned to the same Zed release revision. See [DEPENDENCY_UPGRADES.md](DEPENDENCY_UPGRADES.md)
-for the upgrade audit, remaining migrations, and validation details.
+pinned to the same Zed release revision.
 
 
 ### `apps/desktop`
@@ -102,23 +110,23 @@ Il n'y a pas de communication HTTP locale entre ces composants. Ils vivent dans 
 - le binaire ouvre maintenant une vraie fenêtre native ;
 - il utilise maintenant `GPUI` comme toolkit de rendu ;
 - il sait ouvrir la base locale, importer des fichiers, lister les morceaux par pistes/albums/artistes, rechercher, afficher une tracklist applicative et piloter le player réel ;
-- la synchronisation entre appareils est en cours de réécriture (voir `tape-replication`) : pour l'instant, une bibliothèque vit sur un seul appareil ;
-- il peut être lancé depuis la racine avec `cargo run tape`, ou avec des flags comme `cargo run tape --db ./catalog.db` (`--offline` pour ne pas synchroniser ; le port réseau est attribué par l'OS, donc plusieurs instances peuvent tourner sur la même machine).
+- il synchronise la bibliothèque ouverte avec ses autres appareils (voir `tape-network` et `tape-replication`) ;
+- il peut être lancé depuis la racine avec `cargo run tape`, ou avec des flags comme `cargo run tape --db ./device.db` (`--offline` pour ne pas synchroniser ; le port réseau est attribué par l'OS, donc plusieurs instances peuvent tourner sur la même machine).
 
 ### `tape-app`
 
 Couche d'orchestration interne du binaire final. Elle assemble la UI, le player, le catalog node et le stockage.
 
 État actuel :
-- la crate ouvre maintenant le catalogue local (Turso) ;
+- la crate ouvre la base de l'appareil et le catalogue local (Turso) ;
 - elle instancie le `catalog` et le `player` ;
-- elle expose maintenant des commandes UI non bloquantes et des subscriptions séparées par surface (`player`, `library`, `tracklist`, `search`, `tags`, `status`, `library_info`) ;
+- elle expose des commandes UI non bloquantes, groupées par propriétaire (`AppCommand::Playback`, `Catalog`, `Files`, `Imports`, `Tags`, `Devices`, `Notifications`), et des subscriptions séparées par surface (`player`, `catalog`, `tracklist`, `search_palette`, `tags`, `track_tags`, `status`, `library_info`, `downloads`) ;
 - elle prépare des view models dédiés pour les pistes, albums, artistes, la barre player et l'information de bibliothèque ;
-- elle porte maintenant une tracklist applicative explicite, calculée depuis la vue courante au clic ;
-- cette tracklist n'est plus entièrement envoyée à la UI ; seule une fenêtre utile de `64` entrées est projetée ;
-- chaque piste indique où se trouve son fichier audio : `Local`, `Remote` (sur un autre appareil) ou `Missing` ;
+- elle porte une tracklist applicative explicite, calculée depuis la vue courante au clic ;
+- cette tracklist n'est plus entièrement envoyée à la UI ; seule une fenêtre utile de `500` entrées est projetée ;
+- chaque piste indique où se trouve son fichier audio : `Local`, `Downloading`, `Failed`, `Remote` (sur un autre appareil) ou `Missing` ;
 - elle expose les tags à la UI, permet de créer un tag et d'ajouter/retirer un tag sur une piste ;
-- le suivi de position player y est actuellement rafraîchi toutes les `500ms` ;
+- la position du player est un état (position, instant, en mouvement) que la UI affiche et repeint elle-même : rien ne tourne côté app pour la rafraîchir ;
 - dette technique actuelle : le renommage des tags n'est pas encore branché dans la UI.
 
 ### `tape-catalog`
@@ -139,17 +147,15 @@ L'identité d'une piste importée repose sur son contenu, pas sur son chemin loc
 
 ### `tape-import`
 
-Couche dédiée au scan récursif, à la lecture des métadonnées audio et à l'ingestion locale dans le catalogue.
+Couche dédiée au scan récursif, à la lecture des métadonnées audio et à la préparation de copies normalisées des fichiers ([ADR 0006](docs/decisions/0006-importing-files.md)), sur desktop uniquement. Elle ne touche ni base de données ni réseau : l'app l'adapte à son trait `Importer` et écrit elle-même dans le catalogue.
 
 Elle :
-- parcourt les dossiers ;
+- parcourt les dossiers (`list`) ;
 - ignore explicitement les fichiers non audio ;
 - extrait les tags utiles ;
-- calcule un identifiant de contenu stable ;
-- détecte les doublons et les renommages locaux ;
-- met à jour le cache local des blobs.
+- écrit une copie normalisée de chaque fichier (son audio, sans ses métadonnées) et calcule son identifiant de contenu stable (`prepare`).
 
-Cette séparation est volontaire : le catalogue reste le moteur métier répliqué, alors que l'import reste un adaptateur local vers le filesystem. Le repo `inspiration/hummingbird` confirme que cette frontière est saine : sa couche `library::scan` est déjà dissociée de la lecture temps réel et de la UI.
+Cette séparation est volontaire : le catalogue reste le moteur métier répliqué, alors que l'import reste un adaptateur local vers le filesystem.
 
 ### `tape-tracklist` et `tape-player`
 
@@ -161,7 +167,7 @@ La lecture ([ADR 0007](docs/decisions/0007-playback.md)) :
 - le lecteur desktop (`symphonia` et `cpal`) et un lecteur simulé pour les tests existent ;
 - `tape-app` donne à `Playback` les fichiers présents sur l'appareil : un morceau dont le fichier n'a pas été téléchargé n'est jamais joué ni mis en file ;
 - `tape-app` enregistre les écoutes dans le catalogue ([ADR 0001](docs/decisions/0001-operation-log-and-replication.md), `RecordListen`) ;
-- le lecteur Android (Media3) et le lecteur iOS ne sont pas écrits.
+- les lecteurs Android (Media3) et iOS (`AVQueuePlayer`) existent (`crates/media/player/android` et `ios`).
 
 ### UI desktop
 
@@ -179,19 +185,14 @@ La communication entre appareils, réécrite pour être testable sans réseau r�
 - `tape-network` définit le trait de transport et un réseau simulé (partitions, messages perdus ou dupliqués) ;
 - `tape-replication` implémente l'échange du journal d'opérations (`tape.replication/3`), testé par simulation.
 
-Avec la feature `lan`, `tape-network` fournit aussi le vrai réseau : TLS 1.3 sur TCP entre appareils appairés, et le pairing par un code de 8 caractères qui contient l'adresse de l'appareil et un jeton ([ADR 0004](docs/decisions/0004-network-and-pairing.md)). L'app synchronise la bibliothèque ouverte avec ses autres appareils (au démarrage, toutes les 30 s et après chaque modification) ; sur desktop, « Rejoindre une bibliothèque » à l'accueil et « Ajouter un appareil » dans les infos de la bibliothèque. Les fichiers audio se téléchargent à la demande depuis les autres appareils (un morceau, un album, un tag ou toute la bibliothèque), avec vérification de l'empreinte ([ADR 0005](docs/decisions/0005-downloads.md)) ; sur desktop, « Download all files » dans les infos de la bibliothèque.
+Avec la feature `lan`, `tape-network` fournit aussi le vrai réseau : TLS 1.3 sur TCP entre appareils appairés, et le pairing par un code de 12 caractères qui contient l'adresse de l'appareil, son port et un jeton ([ADR 0004](docs/decisions/0004-network-and-pairing.md)). L'app synchronise la bibliothèque ouverte avec ses autres appareils (au démarrage, toutes les 30 s et après chaque modification) ; sur desktop, « Join a library » à l'accueil et « Add a device » dans les infos de la bibliothèque. Les fichiers audio se téléchargent à la demande depuis les autres appareils (un morceau, un album, un tag ou toute la bibliothèque), avec vérification de l'empreinte ([ADR 0005](docs/decisions/0005-downloads.md)) : `tape-transfer` fait le téléchargement et `tape-downloader` est le téléchargeur de la plateforme ; sur desktop, la section « Files » des infos de la bibliothèque télécharge toute la bibliothèque.
 
 
 ## TODO
 
 - Raffiner la base `GPUI` actuelle : input texte plus complet, modaux plus riches, virtualisation de listes si nécessaire, et surfaces additionnelles pour import/tags/sync/download.
-- Enrichir la référence de vue envoyée à `tape-app` quand les vrais filtres tags arriveront, pour que la dérivation de tracklist reste correcte même avec chargement partiel.
 - Déclencher la synchronisation par un mécanisme de réveil entre appareils (`notify/wakeup + pull`) au-dessus de `tape-replication`, plutôt que par polling.
 - Ajouter une vraie file de transferts de blobs : priorités, reprise après interruption, limite de bande passante, état détaillé par téléchargement.
-- Écrire le lecteur iOS ; celui d'Android est fait ([ADR 0007](docs/decisions/0007-playback.md)).
-- Pouvoir vraiment supprimer des morceaux du téléphone : `tape-storage` sait oublier un fichier, mais l'app n'a ni l'opération (vérifier qu'aucune bibliothèque ne l'utilise, le retirer de la file de lecture, supprimer le fichier) ni le bouton. Décider d'abord comment noter « garder sur ce téléphone », sinon « tout télécharger » ramène ce qu'on a supprimé ([ADR 0003](docs/decisions/0003-device-storage.md)).
-- Passer à Turso (low).
-- Implémenter l'interaction tags dans `tape-app` et la UI desktop : liste des tags, sélection de filtres, création/renommage, ajout/retrait sur piste, puis intégration à la dérivation de tracklist.
 - Évaluer explicitement les crates externes suivantes pour les prochaines phases :
   - surveillance filesystem : `notify`
   - checkpoints binaires légers hors base si nécessaire : `postcard`
@@ -213,7 +214,7 @@ Avec la feature `lan`, `tape-network` fournit aussi le vrai réseau : TLS 1.3 su
 
 ## TODO
 
-- Tags : renommage, filtres de bibliothèque et téléchargement par tag depuis la UI.
+- Tags : renommage depuis la UI.
 - ajouter un champ `file_size` pour chaque morceaux, et ainsi pouvoir indiquer à l'utilisateur le total téléchargé
 - Rendre les noms de bibliothèque et d'appareil éditables.
 - Donner une progression réelle aux imports, transferts `.db`, téléchargements de pistes et téléchargements de pochettes.

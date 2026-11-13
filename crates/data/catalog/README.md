@@ -55,7 +55,7 @@ fail), which is why reads lease their connection for as long as they read their 
 `Catalog::search` runs three queries together, each asking the index alone (nothing may be added to
 its `WHERE`): tracks (all four columns), albums (album, credit) and artists (artist alone, so an
 artist who is only an album artist is not listed). Each section is read best first, one row per
-album or artist (its best track), up to 64, and stops below half of its best score. A track and an
+album or artist (its best track), up to the limit the caller gives (the app asks 64), and stops below half of its best score. A track and an
 album show the cover of the row found; there is no other lookup. No listing is filtered by text.
 
 Every write keeps the index up to date, which costs a few milliseconds per track written. A rebuild
@@ -72,3 +72,5 @@ both computed by the SQL that writes a track and by the one UPDATE that edits a 
   `CATALOG_SEED=<n>` replays one seed.
 - `tests/catalog.rs`: the API (writing and reading, reopening, two catalogs
   syncing, refusals, paging).
+- `tests/performance.rs`: timings at the size of a large library; ignored by
+  default (`--ignored`).

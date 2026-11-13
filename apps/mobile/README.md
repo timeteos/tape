@@ -35,8 +35,13 @@ This is an **Expo** (React Native) app that shares business logic with the deskt
 ```
 apps/mobile/
   app/                    # File-based routing (Expo Router)
-    index.tsx             # Tape mobile screen
-    _layout.tsx           # Root layout
+    _layout.tsx           # Root layout (stack: tabs, setup, storage)
+    setup.tsx             # Join a library with a pairing code
+    storage.tsx           # Storage management
+    (tabs)/               # Home, Library, Search and Settings tabs
+  src/
+    components/           # Catalog page, downloads, virtualized track list
+    tape/                 # client.ts (bridge client), snapshot hook, DTO types
   assets/                 # Images, fonts
   native/                 # tape-mobile: Rust entry point and Expo bindings
 ```
@@ -124,7 +129,6 @@ Native filesystem APIs:
    - database: `<context.filesDir>/tape/tape.db`
    - blobs/media: `<context.filesDir>/tape/files`
    - artwork/cache root: `<context.cacheDir>/tape`
-   - database import staging: `<context.filesDir>/tape/database-imports`
 4. Kotlin calls generated `nativeOpen(machineId, deviceName, dbPath, filesPath, cachePath)`.
 5. `tape-mobile` in `native/` opens `TapeApp` with `TapeAppServices`, including the
    mobile storage service and player factory, and stores the bridge in a process slot.
@@ -158,7 +162,7 @@ The mobile app bridges into these Rust crates from the workspace:
 |-------|------|--------|
 | `tape-mobile` | Mobile Rust entry point, assembly, DTOs and UniFFI exports | Linked on Android and iOS |
 | `tape-app` | TapeApp, commands, subscriptions, view models | Linked on Android and iOS |
-| `tape-core` | Shared types (NodeId, DeviceId, TrackId, etc.) | Linked through Rust bridge |
+| `tape-core` | Shared types (DeviceId, TrackId, etc.) | Linked through Rust bridge |
 | `tape-catalog` | Business logic, operations journal, materialized state | Linked through Rust bridge |
 
 `native/` produces an `rlib`, an Android `cdylib` (`libtape_mobile.so`) and an
@@ -209,17 +213,19 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
 2. On the phone's setup screen, type that code and tap **Join library**.
    Joining dispatches `SetupCommand::JoinLibrary { code }`. Errors come from
    `setup.status.lastError`; the phone enters the library after joining.
-3. In **Library → Titles**, tap a track's download icon and confirm. The
-   header's save icon can download the whole library. Android hands each blob
+3. In **Library → Titles**, tap a track's download icon (a download that does
+   not fit on the phone offers to manage storage instead). The button under the
+   library name can download the whole library, and the header's Downloads
+   button shows progress and failures. Android hands each blob
    to WorkManager, which can continue after the app closes, with a foreground
    progress notification. Reopen the app to settle completed files and refresh
    the library. OS scheduling limits and user force-stop still apply.
-4. Once a track is local (the check mark), tap it to play. Remote/missing
+4. Once a track is local (its row shows no download mark), tap it to play. Remote/missing
    rows have no play/queue action. Playback never streams or downloads.
    The bottom bar shows the track, play/pause, Previous and Next.
 
 **Search** sends the typed text to the app's search palette command (the
-desktop's `Catalog::search`) and shows the snapshot's `search` answer only
+desktop's `CatalogCommand::SearchPalette`) and shows the snapshot's `search` answer only
 when its `query` is the text typed now. Artists, albums and tracks show 5
 results each, with "Show N more". An artist or album opens its page; a
 track opens its album (its artist without one). Pages use the shared
@@ -227,8 +233,9 @@ catalog view, so leaving the page or the tab brings back the listing the
 Library tab showed. Pages play only downloaded tracks and offer download
 for the others.
 
-The setup and home DTOs include app status; library information includes
-batch download counts and the latest failure so errors are visible.
+The setup and home DTOs include app status; the downloads DTO carries the
+remaining and done counts, the failures and the last message so errors are
+visible.
 
 ### Standalone release and UniFFI check
 

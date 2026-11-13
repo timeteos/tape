@@ -1,7 +1,9 @@
 # 0003. One storage per device, shared by all its libraries
 
 - Status: Accepted; the `storage` table is implemented (`tape-storage`),
-  the `libraries` table is still in `tape-app`'s config store
+  the `libraries` table is still in `tape-app`'s config store; the storage
+  is one concrete type (`tape_storage::Storage`), not a trait with an
+  implementation per platform
 - Date: 2026-11-01
 
 ## Context
@@ -56,7 +58,7 @@ name, when it is installed over itself, keeping the data. Absolute paths
 would then all point to a folder that no longer exists.
 
 - A path inside the data root is stored relative to it
-  (`libraries/<id>/<device>/catalog.db`, `files/ab/cd...`); any other path
+  (`libraries/<id>/<device>/catalog.db`, `files/audio/ab/abcd...`); any other path
   stays absolute (a desktop `files_path` configured elsewhere). A relative
   text is joined to the root when read, an absolute one is read as it is.
   The conversion is done by `Storage` and the config store; the rest of
@@ -118,9 +120,9 @@ per platform ([0002](0002-crate-layout.md), rule 6). There are two reasons:
 
 ## Consequences
 
-- Target crates: `data/libraries` (the `libraries` table) and `data/storage`
-  (the `storage` table and the platform-specific file access). The catalog
-  depends on neither; `tape-app` wires them together.
+- Target crates: `data/storage` (the `storage` table; `tape-storage`) and
+  `tape-app`'s config store (the `libraries` table, still there). The
+  catalog depends on neither; `tape-app` wires them together.
 - Removing a library from a device: the app then asks the storage to
   delete the files no other library uses. The user's own files, from
   which imports were copied, are never touched.

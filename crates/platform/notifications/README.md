@@ -44,7 +44,7 @@ scheduling, media-session controls and Live Activities are outside this scope.
   failures (including networking disabled) and final transfer failures notify.
   A running batch updates at most once per five seconds and is summarized at
   completion. Retries inside the transfer engine and cancellation aren't errors.
-- Track changes are opt-in in desktop Settings or the mobile Notifications tab. A notification contains title,
+- Track changes are opt-in in desktop Settings or the mobile Settings tab. A notification contains title,
   artist and local artwork. Position updates and pause/resume do not notify.
 - Each category has one replaceable pending slot and a stable OS ID. Disabling a
   category discards its pending notice and queues dismissal in delivery order.
@@ -52,7 +52,7 @@ scheduling, media-session controls and Live Activities are outside this scope.
   OS errors are logged; they never fail playback/downloads or generate another
   notification. Preferences are stored locally per device, outside replication.
 
-Desktop Settings and the mobile Notifications tab expose both preferences and
+Desktop Settings and the mobile Settings tab expose both preferences and
 an explicit permission button. Preference changes patch one field on the serial
 command queue, so rapid toggles cannot overwrite another category. They require an open library, like the app command
 channel. Permission requests/status queries are session-owned background tasks;

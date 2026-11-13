@@ -1,6 +1,7 @@
 # tape-core
 
-Types shared by the whole workspace. Pure: no disk, network, UI or audio.
+Types shared by the whole workspace. No database, network, UI or audio; the only disk access is hashing a file
+to check it against its blob id.
 
 ## Contents
 
@@ -12,12 +13,14 @@ Types shared by the whole workspace. Pure: no disk, network, UI or audio.
   - `Author`, the writing side: sequences, hybrid timestamps, `Observed`;
   - `readiness`, `Bases`, `causal_order`, the receiving side;
   - `wire`, the binary encoding.
-- String ids at the crate root (`TrackId`, `TagId`, `BlobId`, `AlbumId`,
-  `ArtistId`): what views and the UI use as opaque keys. Tracks, tags and
-  blobs convert from and to the typed ids of `ops`.
+- String ids at the crate root (`TrackId`, `TagId`, `AlbumId`, `ArtistId`):
+  what views and the UI use as opaque keys. Tracks and tags convert from and
+  to the typed ids of `ops`. `BlobId` at the root is the one of `ops`.
 - Read queries consumed by `tape-catalog`: `TrackFilter`, `TrackQuery`,
   `AlbumGroupQuery`, `TagQuery`, ...; `Album`, `AlbumGroup`, `Artist`.
-- `tracklist`: the lazy play queue; shuffle uses a Feistel permutation.
+- `import`: what an importer hands the app (ADR 0006).
+
+The lazy play queue (`tracklist`) is not here: it is the `tape-tracklist` crate.
 
 The merge rules themselves are implemented by `tape-catalog` (SQL) and,
 as the test reference, by `tape-catalog-model`.

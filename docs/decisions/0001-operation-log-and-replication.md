@@ -1,6 +1,8 @@
 # 0001. Operation log and replication
 
-- Status: Accepted, implemented (`tape.replication/3`)
+- Status: Accepted, implemented (`tape.replication/3`). Not implemented:
+  rebuilding the tables from the log on a schema change (a catalog of an
+  older schema is refused), and starting a device from a snapshot
 - Date: 2026-11-08
 
 ## Context
@@ -96,8 +98,8 @@ These rules follow, and must hold in the code:
   (`AcquiredFile`, section 4). That is a report: to play a file or to send it to
   a peer, the app always asks the storage.
 - **Only these columns may differ between devices:** local preferences
-  (`tags.last_used`, `tags.sort_by`), bookkeeping timestamps (`created_at_ms`,
-  `updated_at_ms`), which membership is the device's own (`devices.local`) and
+  (`tags.last_used`, `tags.sort_by`), bookkeeping timestamps (`created_at_ms`),
+  which membership is the device's own (`devices.local`) and
   whether this device reported having a track's file (`tracks.availability`).
   They are excluded from convergence checks. Any new one is added to this list.
 - **A device may start from a snapshot** instead of replaying the log. The copy
@@ -255,23 +257,23 @@ Replicated part only. Local columns (preferences, timestamps) are left out;
 there are no file paths (section 1).
 
 ```text
-tracks          id, blob_id, size, duration,          set once, by the import
-                title,         title_version,         one version per
-                artist,        artist_version,        editable field
-                album,         album_version,
-                album_artist,  album_artist_version,
-                track_number,  track_number_version,
-                disc_number,   disc_number_version,
-                year,          year_version,
-                cover_blob_id, cover_size, cover_version,
+tracks          id, blob_id, size, duration_seconds,  set once, by the import
+                title,         title_v,               one version per
+                artist,        artist_v,              editable field
+                album,         album_v,
+                album_artist,  album_artist_v,
+                track_number,  track_number_v,
+                disc_number,   disc_number_v,
+                year,          year_v,
+                cover_blob_id, cover_size, cover_v,
                 listen_count, listening_seconds
-tags            id, name, name_version,
+tags            id, name, name_v,
                 display_name                          name, or "name - 1" if taken
 track_tag_associations
                 track_id, tag_id, device, last_add    one row per device that tagged it
 observed        author, device, sequence              each author's latest Observed clock
-devices         id, key, name, name_version, removed  every membership ever added
-discovery_secret secret, secret_version              one row at most
+devices         id, key, name, name_v, removed        every membership ever added
+discovery_secret secret, secret_v                     one row at most
 remote_storage  blob_id, device                       one row per device that reports
                                                       having the file
 ```
@@ -354,9 +356,9 @@ and year; a blob id and size for the cover art. One operation per field,
 since each field has its own version. `ClearTrackField` empties a field;
 title and artist cannot be cleared.
 
-- `UPDATE tracks SET field = ?, field_version = ? WHERE id = ? AND ? > field_version`
+- `UPDATE tracks SET field = ?, field_v = ? WHERE id = ? AND ? > field_v`
   (`NULL` for a clear). The cover is stored in two columns (`cover_blob_id`,
-  `cover_size`) under one version, `cover_version`.
+  `cover_size`) under one version, `cover_v`.
 - The user edits fields; the import sets the cover when it finds artwork in
   the file. The image itself is a blob, stored and fetched like audio files.
 - Editing an album (renaming it, setting "Various Artists" as album artist to
@@ -424,7 +426,7 @@ pending then may be lost.
 
 Fields: name. The tag id is this operation's id.
 
-- Inserts the `tags` row with `name_version` = this operation's version.
+- Inserts the `tags` row with `name_v` = this operation's version.
 - If another live tag has the same name, the one with the higher version
   gets the display name "jazz - 1" ("jazz - 2" for a third, and so on).
   This is recomputed whenever a tag is created, renamed or deleted, so it
@@ -438,7 +440,7 @@ Fields: name. The tag id is this operation's id.
 
 Fields: tag id, new name.
 
-- `UPDATE tags SET name = ?, name_version = ? WHERE id = ? AND ? > name_version`,
+- `UPDATE tags SET name = ?, name_v = ? WHERE id = ? AND ? > name_v`,
   then the display names of tags sharing the old or new name are recomputed.
 - Ignored if the tag was deleted.
 
@@ -490,7 +492,7 @@ Written:
 
 Applying it:
 
-- Inserts the `devices` row `(id, key, name)` with `name_version` = this
+- Inserts the `devices` row `(id, key, name)` with `name_v` = this
   operation's version. If the row exists (the same membership written by
   the joiner and by the member that paired it), only the name is updated,
   if the version is higher.
@@ -513,7 +515,7 @@ row of the key remains.
 
 Fields: device id, new name.
 
-- `UPDATE devices SET name = ?, name_version = ? WHERE id = ? AND ? > name_version`,
+- `UPDATE devices SET name = ?, name_v = ? WHERE id = ? AND ? > name_v`,
   also on a removed membership, where it changes nothing visible (see
   `AddDevice`).
 
@@ -559,7 +561,7 @@ generator). Written by the device that creates the library, right after its
 `AddDevice`, and by a member each time it removes a device.
 
 - Last writer wins: inserts the single `discovery_secret` row, or replaces it
-  if this operation's version is higher than `secret_version`.
+  if this operation's version is higher than `secret_v`.
 - The secret only lets members recognize each other's announcements on a
   local network without anyone else being able to follow a device from one
   network to another. It grants no access: connections still prove device
@@ -864,7 +866,7 @@ One request, one response:
 | `Hello { library }` | `Hello { clock }` |
 | `Pull { library, known, limit }` | `Operations { operations, more }`: up to `limit` operations not covered by `known` (`limit` is clamped to 1..=1024), in causal order; `more` when others remain |
 | `Push { library, operations, held }` | `Pushed { clock, stopped_at, held }`: the peer's clock after appending; the operation where the page stopped (invalid, or not ready), if it did; the latest operation of each device it held back during this sync, including the `held` it was sent |
-| a request for another library, one that cannot be decoded, or a failure of the peer's log | `Error(RemoteError)`: `WrongLibrary { served }` (the library the peer serves), `BadRequest { message }`, `Storage { message }`; messages are informative only, at most 1,024 bytes |
+| a request for another library, one that cannot be decoded, or a failure of the peer's log | `Error(RemoteError)`: `WrongLibrary { served }` (the library the peer serves), `BadRequest(message)`, `Storage(message)`; messages are informative only, at most 1,024 bytes |
 
 - `library` is the library's global id. A device serves the library it has
   open; a request for another one gets `WrongLibrary`.
@@ -1152,7 +1154,7 @@ are refused all the same, since trust is checked on each one.
   rebuilding the tables from the log gives the same tables.
 - `crates/net/replication`: the exchange (`Replicator`, `OpLog`, messages,
   `select_ready` for what a page lets through). Tested:
-  - `src/causal.rs`, `src/messages.rs`: page selection, message round trips;
+  - `src/causal/tests.rs`, `src/messages/tests.rs`: page selection, message round trips;
   - `tests/sync.rs`: both directions, a relayed removal, paging, a wrong
     library, duplicated requests, concurrent syncs, `sync_all`, pushes that
     are not causally ready, a device whose clock is ten days ahead,
@@ -1168,8 +1170,8 @@ are refused all the same, since trust is checked on each one.
 - `crates/app/src/devices/sync.rs` and `devices/replication.rs`: the adapter `CatalogLog`
   (section 6), who to sync with and when (section 5).
 - `crates/app/src/files/reports.rs`: the one place that writes `AcquiredFile`.
-  `ReleasedFile` is written by `files::cleanup::delete_track_file` and
-  `delete_all_track_files` (section 4).
+  `ReleasedFile` is written by `files::cleanup::delete_files`
+  (`FileCommand::DeleteFiles`, section 4).
 
 Known differences between this record and the code:
 

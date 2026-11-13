@@ -43,7 +43,9 @@ sections 4 and 5.
   ended while the app was away, two requests asked of their own members
   for their own library, tickets limited to the library and checked at
   every download, expiry.
-- `src/tickets.rs`: the messages, and what they refuse.
+- `tests/peer_trouble.rs`: which failures are reported to the app as a
+  member failing (`Sources::member_failed`).
+- `src/tickets/tests.rs`: the messages, and what they refuse.
 
 ## Does not
 

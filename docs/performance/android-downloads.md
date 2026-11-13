@@ -12,8 +12,8 @@ by 1,924,175,763 bytes over 45.38 seconds during library download, averaging
 42.40 MB/s (339.2 Mbit/s). This counter is interface-wide, includes protocol
 overhead and unrelated traffic, and is not a measurement of verified audio.
 
-The bottleneck was file verification. Android's Gradle bridge builds Rust
-with Cargo's dev profile, even for a release APK. BLAKE3's portable Rust code
+The bottleneck was file verification. Android's Gradle bridge then built Rust
+with Cargo's dev profile, even for a release APK (it now uses `--release`). BLAKE3's portable Rust code
 was unoptimized. The single transfer engine verifies completed files
 sequentially; startup reconciliation also waits for verification before
 processing commands. Bytes arrived much faster than files became ready.
@@ -36,8 +36,11 @@ same phone; thermal state and concurrent app work were not controlled.
 ## Fix and real-app validation
 
 `Cargo.toml` now sets `[profile.dev.package.blake3] opt-level = 3`.
-The other dev crates retain their existing settings. Release Cargo profiles
-were already optimized; the Android release APK currently embeds dev Rust.
+The other dev crates retained their existing settings then (more packages
+have since been added to `Cargo.toml`). Release Cargo profiles were already
+optimized; when this was measured the Android release APK embedded dev Rust.
+The bridge now builds with `cargo build --release`
+(`apps/mobile/native/android/build.gradle`).
 No download concurrency, HTTP, buffering, retries or integrity rules changed.
 
 Installed the resulting release APK with `adb install -r`, preserving app data.

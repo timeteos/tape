@@ -10,16 +10,16 @@ yet says so in its status.
 
 | # | Title | Status |
 |---|-------|--------|
-| [0001](0001-operation-log-and-replication.md) | Operation log and replication | Accepted, implemented |
-| [0002](0002-crate-layout.md) | Crate layout and dependency rules | Accepted |
-| [0003](0003-device-storage.md) | One storage per device, shared by all its libraries | Accepted; the `libraries` table is still in the config store |
-| [0004](0004-network-and-pairing.md) | Network and pairing | Implemented; real-iPhone LAN/mDNS validation and multicast entitlement question open |
-| [0005](0005-downloads.md) | Downloading files from other devices | Implemented on desktop, Android and iOS; real-iPhone background validation pending |
-| [0006](0006-importing-files.md) | Importing files: normalized copies, an optional service | Accepted, implemented on desktop |
-| [0007](0007-playback.md) | Playback: a tracklist, and a player per platform given a window of it | Accepted; implemented on desktop and Android |
-| [0008](0008-native-bindings.md) | Native bindings: UniFFI between Rust and Kotlin or Swift | Implemented for Android and iOS; iOS player host pending |
-| [0009](0009-database-engine-and-search.md) | Database engine and search: Turso, materialized views, trigram full-text search | Implemented, search palette included (desktop) |
-| [0010](0010-changing-library.md) | Changing library stops the world | Accepted, implemented |
+| [0001](0001-operation-log-and-replication.md) | Operation log and replication | Accepted, implemented (`tape.replication/3`); rebuild on schema change and snapshot start not implemented |
+| [0002](0002-crate-layout.md) | Crate layout and dependency rules | Accepted; Android and iOS bindings implemented; layout not fully implemented (`data/libraries` does not exist yet; some platform code still in the mobile bridge) |
+| [0003](0003-device-storage.md) | One storage per device, shared by all its libraries | Accepted; the `storage` table is implemented, the `libraries` table is still in the config store; the storage is one concrete type, not a trait |
+| [0004](0004-network-and-pairing.md) | Network and pairing | Accepted; transport, pairing and both mobile downloaders implemented; peer address exchange and interface choice pending; real-iPhone validation and multicast entitlement question open |
+| [0005](0005-downloads.md) | Downloading files from other devices | Accepted; implemented on desktop, Android and iOS (mobile UI checked on Android only); `DeleteFiles` does not hold the player's command guard |
+| [0006](0006-importing-files.md) | Importing files | Accepted; implemented on desktop |
+| [0007](0007-playback.md) | Playback | Accepted; desktop, Android and iOS players implemented |
+| [0008](0008-native-bindings.md) | Native bindings: UniFFI between Rust and Kotlin or Swift | Accepted; implemented for Android and iOS; notification host on Android |
+| [0009](0009-database-engine-and-search.md) | Database engine and search: Turso, materialized views, trigram full-text search | Accepted, implemented in `tape-catalog`; desktop search palette uses `Catalog::search` |
+| [0010](0010-changing-library.md) | Changing library stops the world | Accepted, implemented (`tape-app`, `TapeApp::set_state`) |
 
 ## Template
 

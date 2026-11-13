@@ -36,20 +36,19 @@ Interface actuelle concrète :
 
 Lancement depuis la racine :
 - `cargo run tape`
-- `cargo run tape --db ./config.db` (each config database is its own device: two `--db` give two devices on one machine)
+- `cargo run tape --db ./device.db` (each device database is its own device: two `--db` give two devices on one machine)
+- `cargo run tape --offline` (pas de synchronisation avec les autres appareils ; il n'y a pas d'option de port : le réseau demande son port à l'OS)
 
 ## Dépendances
 
-- `tape-app`
+- `tape-app`, `tape-core`, `tape-import`, `tape-network`, `tape-notifications`, `tape-player`
 
-Découpage interne visé :
-- `library`
-- `search`
-- `player_controls`
-- `downloads`
-- `sync_status`
-- `settings`
-- `debug_tools`
+Découpage interne actuel :
+- `src/main.rs` : arguments, assemblage de `TapeApp` avec ses services (stockage, player, import, notifications) ;
+- `src/lib.rs` : fenêtre, actions et raccourcis clavier ;
+- `src/root.rs` et `src/root/*.rs` : l'état de la vue racine (`TapeRoot`), les subscriptions, les commandes, le clavier, la recherche, les tags ;
+- `src/components/*.rs` : une surface par fichier (en-tête de fenêtre, listes, détails, panneaux, modals, téléchargements) ;
+- `src/icons.rs`, `src/assets.rs`, `src/theme.rs`.
 
 Inspirations concrètes retenues du repo observé :
 - surface de recherche distincte de la bibliothèque ;
@@ -58,62 +57,43 @@ Inspirations concrètes retenues du repo observé :
 - possibilité d'avoir plus tard une command palette ou des raccourcis globaux sans polluer le métier.
 
 État actuel :
-- cette crate ouvre maintenant une fenêtre native `GPUI` ;
-- elle affiche un header de contenu avec tags, groupement et recherche ;
-- elle ouvre un modal de recherche centré ;
-- elle affiche les vues pistes, albums, détail album, artistes et détail artiste ;
-- elle liste les morceaux présents dans le catalogue local, avec statut et bouton de téléchargement quand un main node est disponible ;
-- elle consomme maintenant des subscriptions séparées par surface (`player`, `library`, `library_info`, `tracklist`, `search`, `tags`, `status`, `replication`) au lieu d'un snapshot applicatif unique ;
-- le header de fenêtre expose maintenant un bouton settings à gauche, et le nom/statut de bibliothèque à droite ;
-- le clic sur le nom de bibliothèque ouvre un modal d'information avec rôle main-node, taille locale, chemins DB/fichiers et génération de code pour ajouter un device ;
-- elle affiche un écran de démarrage dédié quand la bibliothèque est vide, avec les entrées `import music` et `connect to an existing library` ;
-- le code de pairing tapé reste local à la UI ; sa soumission passe par `SetupCommand::JoinLibrary { code }`, et une erreur revient par le statut de l'écran de démarrage ;
-- elle lance la lecture au clic avec une logique de tracklist dérivée de la vue courante ;
-- si une tracklist existe déjà, le clic change le morceau courant sans la réécrire ;
-- le panneau tracklist ne reçoit qu'une fenêtre limitée de cette file ;
-- à l'ouverture du panneau, cette fenêtre est recentrée une seule fois sur le morceau courant ;
-- une fois le panneau ouvert, cette fenêtre ne saute plus automatiquement quand le morceau change ;
-- elle affiche la piste courante, la position et quelques erreurs utilisateur simples ;
-- elle permet maintenant de scrubber la barre de progression à la souris avec `seek` au relâchement ;
-- le panneau tracklist affiche maintenant la file applicative réelle ;
-- le panneau tracklist expose aussi une action pour la vider ;
-- le panneau tags liste les tags connus avec leurs compteurs et expose une action `New tag` ;
+- cette crate ouvre une fenêtre native `GPUI` ;
+- `TapeApp::open` rend la main tout de suite : la fenêtre affiche « Opening… » tant que l'état est `Loading` ;
+- elle consomme des subscriptions séparées par surface (`player`, `catalog`, `tracklist`, `search_palette`, `tags`, `track_tags`, `status`, `library_info`, `downloads`) au lieu d'un snapshot applicatif unique ;
+- elle affiche les vues pistes, albums, détail album, artistes et détail artiste (commandes `ShowTracks`, `ShowAlbums`, `ShowArtists`, `OpenAlbum`, `OpenArtist`, `ClosePage`) ;
+- le panneau de gauche contient la recherche (Ctrl-P / ⌘P), le filtre « On this device », les entrées Tracks / Albums / Artists et la liste des tags ;
+- la vue pistes est virtualisée, triable par titre, album, artiste ou durée, avec statut du fichier (local, distant, téléchargement) ;
+- un titre de contenu apparaît quand une sélection de tags est active ;
+- le modal de recherche, centré, liste artistes, albums et pistes (« Show N more... ») ; un artiste ou un album ouvre sa page, une piste ouvre son album (son artiste sans album), et le clic du milieu sur une piste la met en `Play next` ;
+- le header de fenêtre expose le bouton settings, le bouton d'import (si l'appareil sait importer), le nom de la bibliothèque avec un chevron et, pendant un téléchargement, un bouton `Downloads` ; ils sont à gauche, et à droite sous macOS ;
+- le modal settings règle les notifications (permission, erreurs de téléchargement, changements de morceau) ;
+- le clic sur le nom de bibliothèque ouvre un modal d'information : appareils de la bibliothèque (état de sync, `Remove`), `Add a device` qui génère un code d'invitation, chemin des fichiers avec téléchargement ou suppression de toute la bibliothèque, et `Leave library` (deux clics) ;
+- le modal `Downloads` liste les téléchargements en cours, avec `Cancel`, `Cancel all` et `Retry` ; un modal `Not enough space` apparaît quand un téléchargement ne tient pas sur le disque ;
+- elle affiche un écran de démarrage dédié quand il n'y a pas de bibliothèque, avec `Create library` et `Join a library`, et un écran « Your library is empty » avec `Import music` quand elle est vide ;
+- le code d'invitation tapé reste local à la UI ; sa soumission passe par `SetupCommand::JoinLibrary { code }`, et une erreur revient par le statut de l'écran de démarrage ;
+- elle lance la lecture au clic sur une piste locale (`PlaybackCommand::PlayTrack`) ; les pistes absentes de l'appareil ne se lancent pas ;
+- Ctrl/⌘-clic et Shift-clic sélectionnent plusieurs pistes ; le clic droit ouvre un menu (`Play`, `Play next`, `Add to queue`, `Download`, `Remove from this device`, `Tags…`) ;
+- elle affiche la piste courante, la position et quelques erreurs utilisateur simples ; la position avance par repaint toutes les 500 ms pendant la lecture, à partir de la position portée par l'état du player ;
+- elle permet de scrubber la barre de progression à la souris avec `seek` au relâchement ;
+- le panneau tracklist (Ctrl-Alt-B / ⌘-Alt-B) affiche la file applicative réelle (déjà jouées, à venir, file d'attente), se centre sur le morceau courant à l'ouverture et expose une action `Clear` ;
+- le panneau tags liste les tags connus avec leurs compteurs ; un clic filtre, `Reset` annule le filtre, le bouton `+` ouvre le modal `New tag` et le clic droit propose `Download tag` / `Remove from this device` ;
 - la vue pistes expose un bouton tag par piste, avec un menu scrollable qui place les tags déjà assignés en tête et permet d'ajouter/retirer un tag ;
-- le menu tag de piste et le panneau tags peuvent ouvrir le modal `New tag` ;
-- les icônes passent maintenant par un `AssetSource` GPUI dédié et un module `icons` ;
-- les SVG restent éditables directement dans `assets/icons/*.svg` et utilisent `currentColor` ;
-- le modal d'import affiche maintenant une barre de progression (statique) et un message pendant l'import ; le modal se ferme automatiquement et la vue bibliothèque se rafraîchit quand l'import est terminé ;
-- le modal "connect to an existing library" passe maintenant par un téléchargement du fichier .db du pair distant au lieu d'un échange d'opérations ;
-- les vues album/artiste affichent les pochettes locales ou téléchargées depuis le main node, avec fallback visuel ;
-- les boutons de téléchargement existent sur les pistes, albums et sections artiste ; ils appellent les commandes peer-free de `tape-app` ;
+- le menu tag de piste peut ouvrir le modal `New tag` ;
+- les icônes passent par un `AssetSource` GPUI dédié et un module `icons` ;
+- les SVG restent éditables directement dans `assets/icons/*.svg` et se dessinent en `black` (GPUI les utilise comme masque, voir `assets/icons/README.md`) ;
+- le modal d'import choisit un dossier, compte les fichiers audio, puis affiche une barre de progression et un message par phase pendant l'import ; `Stop importing` l'interrompt ;
+- le modal `Join a library` saisit le code affiché par l'autre appareil ;
+- les vues album/artiste et la liste des pistes affichent les pochettes locales, avec fallback visuel ;
+- les boutons de téléchargement existent sur les pistes, albums, artistes et tags ; ils appellent les commandes de `tape-app` ;
 
 TODO proche :
-- ajouter les filtres tags, le renommage et les interactions de téléchargement par tag ;
-- enrichir le modal settings, actuellement volontairement vide ;
-- affiner le retour visuel du transfert de base lors du pairing (barre de progression réelle basée sur les bytes transférés) ;
+- renommer un tag ;
 - travailler la navigation, l'input de recherche et les surfaces avant de discuter polish visuel sérieux.
 
 Dette technique actuelle :
-- la crate est encore très concentrée dans `src/lib.rs` ;
-- le root view mélange encore chrome de fenêtre, player bar, liste de bibliothèque et modals locales ;
-- le wiring des subscriptions par surface vit encore au root view au lieu d'être encapsulé dans une couche dédiée ;
-- la recherche repose encore sur un input texte manuel ;
-- la liste de morceaux n'est pas virtualisée ;
-- le scrub player reste encore codé en dur dans le root view au lieu d'un composant dédié ;
-- la logique de clic sur morceau dépend encore d'un état de bibliothèque simplifié qu'il faudra enrichir quand les vrais filtres tags arriveront ;
-- les inputs texte de recherche et création de tag reposent encore sur une édition clavier manuelle.
+- la recherche, la création de tag, le nom de bibliothèque et le code d'invitation reposent encore sur une édition clavier manuelle ;
 - la couche de style reste codée en dur dans les vues ;
-- les assets SVG demandent encore un redémarrage de l'app pour être repris proprement.
-
-Découpage à viser rapidement :
-- `window_header`
-- `player_bar`
-- `library_view`
-- `search_modal`
-- `tags_panel`
-- `download_prompt`
-- `theme`
-- `icons`
+- `src/root.rs` est encore un gros fichier (état de la vue racine, fenêtre, rendu).
 
 Flux icônes actuel :
 - le code UI référence des `Icon` logiques, pas des noms de fichiers dispersés ;

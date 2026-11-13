@@ -63,7 +63,7 @@ Tests:
 - `tests/desktop.rs`: real ticket routes, download, oversized file, bad ticket,
   unreachable peer, a file that cannot be written, and cancellation, each with
   its `Failure`.
-- `src/mobile.rs` (feature `uniffi`): typed jobs/outcomes and failure kinds,
+- `src/mobile/tests.rs` (feature `uniffi`): typed jobs/outcomes and failure kinds,
   host progress, paths, large sizes, invalid ids.
 - `android/src/test`: exact-size copy, bounds, cancellation, progress and
   failure kinds.

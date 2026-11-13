@@ -6,12 +6,10 @@ This file only points to information. Do not add content here that lives elsewhe
 |---|---|
 | The crate map and who may depend on whom | `docs/decisions/0002-crate-layout.md`, "Layout" section |
 | Why something works the way it does | `docs/decisions/README.md` (index, one ADR per subject) |
-| What one crate does | its `README.md`, then the `//!` docs at the top of its `lib.rs` |
+| What one crate does | its `README.md`, then the `//!` docs at the top of its files, where there are some |
 | Crate names and paths | root `Cargo.toml`, `[workspace.dependencies]` |
 | Build and test commands (desktop) | root `README.md`, "Vue d'ensemble" |
 | Mobile build, run and debugging | `apps/mobile/README.md`, `apps/mobile/native/README.md` |
-
-The crate tree in the root `README.md` is out of date; ADR 0002 is the reference.
 
 ## What not to read
 

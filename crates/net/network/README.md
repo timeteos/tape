@@ -1,7 +1,6 @@
 # tape-network
 
-Transport abstraction for every protocol crate (replication, and later
-transfer), and the real network: identity, pairing, discovery. See [ADR 0002](../../../docs/decisions/0002-crate-layout.md).
+Transport abstraction for every protocol crate (replication, tickets), and the real network: identity, pairing, discovery. See [ADR 0002](../../../docs/decisions/0002-crate-layout.md).
 
 ## Owns
 
@@ -11,7 +10,7 @@ transfer), and the real network: identity, pairing, discovery. See [ADR 0002](..
   - `request(peer, protocol, bytes)`
   - `ping(peer)`
   - `listen(protocol)`: a stream of incoming requests, each with its reply handle
-- `Protocol`: a versioned protocol identifier (`tape.replication/1`) that lets
+- `Protocol`: a versioned protocol identifier (`tape.replication/3`) that lets
   several protocols share a connection.
 - `pairing_code`: the code a user types to pair a device (ADR 0004): a
   private IPv4 address, listening port and a one-time token in 12 Crockford Base32
@@ -35,9 +34,9 @@ With the `lan` feature, the real network ([ADR 0004](../../../docs/decisions/000
 - `lan::LanNetwork`: implements `Network` over TLS 1.3 and TCP, with HTTP/2
   inside (`POST /p/<protocol>`). Both sides present their certificate;
   a sync connection is only accepted from, and only made to, a trusted key
-  (`Peers`, implemented by the app; `MemoryPeers` for tests). Requests a free
-  port from the OS by default (`port: 0`); invitations and discovery carry the
-  actual listening port.
+  (`Peers`, implemented by the app; `MemoryPeers` for tests). Always binds a free
+  port given by the OS (`LanNetwork::local_addr`); `LanConfig` has no port;
+  invitations and discovery carry the actual listening port.
 - `pairing`: `invite` shows a code, `join` uses it. SPAKE2 on the code,
   bound to the TLS session, then the keys and the library are exchanged.
   3 attempts, 5 minutes, single use.
@@ -48,8 +47,7 @@ With the `lan` feature, the real network ([ADR 0004](../../../docs/decisions/000
   (platform downloaders, HTTP/1.1, one request each, 16 at most at once,
   dropped when they stall), which reach nothing else.
   Whether a token is good is asked of `Tickets` (`tape-transfer`'s desk,
-  set with `serve_tickets`).
-  `LanNetwork::download` appends to a partial file; the caller checks it.
+  set with `serve_tickets`, removed with `withdraw_tickets`).
 - `discovery::Discovery`: finds members again when their remembered
   addresses are all stale. Announces this device over mDNS (`_tape._tcp`)
   under a name only members recognize (a nonce and an HMAC of the
@@ -58,19 +56,21 @@ With the `lan` feature, the real network ([ADR 0004](../../../docs/decisions/000
 
 ## Tests
 
-- `src/pairing_code.rs`: the encoding (ranges, lengths, typing mistakes).
-- `src/identity.rs`: keys survive storage, certificates carry them.
+- `src/pairing_code/tests.rs`: the encoding (ranges, lengths, typing mistakes).
+- `src/identity/tests.rs`: keys survive storage, certificates carry them.
 - `tests/lan.rs` (feature `lan`, over localhost): trusted requests both
   ways, untrusted devices refused, an impostor at a known address refused,
   callers remembered at their listening port; pairing with the right code,
   wrong codes and the attempt limit, declining, no invitation, nobody
-  listening. Expiry is tested in `src/pairing.rs`.
-- `src/discovery.rs`: names recognized only with the right secret and by
+  listening. Expiry is tested in `src/pairing/tests.rs`.
+- `tests/anonymous.rs` (feature `lan`): without a client certificate only
+  ticket downloads answer, and only a few such connections are served at once.
+- `src/discovery/tests.rs`: names recognized only with the right secret and by
   members, a fresh look each time, malformed names ignored; the state
   without the network: a member reported once per new address (not on
   every sync round), announcements seen before the secret or the member
   arrived, rotation, removals.
-- `src/pairing.rs`: the invitation state under interleaved exchanges
+- `src/pairing/tests.rs`: the invitation state under interleaved exchanges
   (attempts shared by concurrent guesses, one claim, a replaced, cancelled
   or expired invitation).
 - `tests/discovery.rs` (feature `lan`, real mDNS on loopback and a private
