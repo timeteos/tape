@@ -283,7 +283,7 @@ The catalog says which blobs a track, an album or a tag needs
 (`AcquiredFile` and `ReleasedFile`, [0001](0001-operation-log-and-replication.md),
 section 4): reports, never read to play or send a file.
 
-**The "on this device" filter.** `AppCommand::SetLocalOnly(bool)`, kept with the
+**The "on this device" filter.** `CatalogCommand::SetLocalOnly(bool)`, kept with the
 catalog's state like the search, shows the tracks, albums and artists with
 `tracks.availability = 'local'`, and combines with tags and search: albums and
 artists are those with at least one track that matches. This works in SQL because

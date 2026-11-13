@@ -67,8 +67,7 @@ Inspirations concrètes retenues du repo observé :
 - le header de fenêtre expose maintenant un bouton settings à gauche, et le nom/statut de bibliothèque à droite ;
 - le clic sur le nom de bibliothèque ouvre un modal d'information avec rôle main-node, taille locale, chemins DB/fichiers et génération de code pour ajouter un device ;
 - elle affiche un écran de démarrage dédié quand la bibliothèque est vide, avec les entrées `import music` et `connect to an existing library` ;
-- le modal `connect to an existing library` lit maintenant les états de scan, pairing, sync et échec depuis `ReplicationViewModel` ;
-- la clé de pairing tapée reste locale à la UI, mais sa validation et sa soumission passent par `TapeApp::dispatch(AppCommand::SubmitPairingCode(...))` ;
+- le code de pairing tapé reste local à la UI ; sa soumission passe par `SetupCommand::JoinLibrary { code }`, et une erreur revient par le statut de l'écran de démarrage ;
 - elle lance la lecture au clic avec une logique de tracklist dérivée de la vue courante ;
 - si une tracklist existe déjà, le clic change le morceau courant sans la réécrire ;
 - le panneau tracklist ne reçoit qu'une fenêtre limitée de cette file ;

@@ -375,7 +375,7 @@ permissions.
   rotation, reporting a member only at a new address) and over real mDNS on
   loopback and a private port (`tests/discovery.rs`). `tape-replication/tests/lan.rs` pairs two devices and
   replicates over the real network.
-- `tape-app` (`src/sync.rs`): the device's key in the config store, each
+- `tape-app` (`src/devices/sync.rs`, `src/device.rs`): the device's key in the config store, each
   library's global id, `Peers` from the members of the open library;
   `InviteDevice` / `JoinLibrary`; the sync rounds of each open library
   ([0001](0001-operation-log-and-replication.md), section 5). Tests run two apps that pair and exchange edits, then restart

@@ -36,7 +36,7 @@ sequenceDiagram
     T->>L: close
     L->>L: playback closed, no new playback command
     L->>L: current play ended, listens written
-    L->>L: session tasks aborted (sync, import, views, marks)
+    L->>L: session tasks aborted (sync, import, views, marks,<br/>the playback and files command workers)
     L->>L: members no longer trusted, tickets withdrawn
     L-->>T: closed, or the deadline passed
     T->>T: state replaced, session generation + 1
@@ -50,7 +50,9 @@ sequenceDiagram
 - **Commands.** Every command carries the generation of the session it was
   sent for. A command sent for the old session is refused when sent, or
   dropped when it reaches the controller: it never runs against the next
-  state.
+  state. A playback or file command already handed to its worker
+  (`crates/app/README.md`, "Controllers") is cut with that worker, like
+  any other session task.
 - **The deadline.** Past three seconds the change goes on, and what is
   stuck is logged. A task that ignores the abort holds only its own
   library, so it cannot reach the next one. Listens not written by then
