@@ -151,6 +151,9 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                     }),
                     window_decorations: Some(WindowDecorations::Client),
                     window_background: WindowBackgroundAppearance::Transparent,
+                    // Wayland compositors take the window's icon from the
+                    // `<app_id>.desktop` file (scripts/install-linux.sh).
+                    app_id: Some("com.timo_obrecht.tape".into()),
                     ..Default::default()
                 },
                 move |window, cx| {
