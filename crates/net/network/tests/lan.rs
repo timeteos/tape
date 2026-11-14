@@ -23,6 +23,7 @@ struct Device {
 impl Device {
     async fn start() -> Self {
         let peers = Arc::new(MemoryPeers::new());
+        peers.set_secret(Some(tape_core::ops::DiscoverySecret([7; 32])));
         let config = LanConfig {
             connect_timeout: Duration::from_secs(2),
             request_timeout: Duration::from_secs(5),
@@ -69,7 +70,7 @@ async fn trusted_devices_exchange_requests_both_ways() {
         .request(laptop.network.local_peer(), ECHO, b"hello".to_vec())
         .await
         .unwrap();
-    // The laptop knows who asked: the phone's id, proven by TLS.
+    // The laptop knows who asked: the phone's id, proven inside TLS.
     assert_eq!(
         reply,
         format!("{}: hello", phone.network.local_peer()).into_bytes()
@@ -116,6 +117,9 @@ async fn a_device_that_is_not_trusted_is_refused() {
     laptop.echo();
     // The stranger knows the laptop, the laptop does not know it.
     stranger.trust(&laptop);
+    stranger
+        .peers
+        .set_secret(Some(tape_core::ops::DiscoverySecret([9; 32])));
     let result = stranger
         .network
         .request(laptop.network.local_peer(), ECHO, b"hi".to_vec())
@@ -186,6 +190,7 @@ fn library() -> InvitedLibrary {
         id: "library-1".into(),
         name: "Music".into(),
         inviter: DeviceId(7),
+        secret: tape_core::ops::DiscoverySecret([7; 32]),
     }
 }
 

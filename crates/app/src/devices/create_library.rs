@@ -32,14 +32,12 @@ pub(crate) async fn handle(
         device,
         this_device.identity.key(),
         this_device.name.current(),
+        crate::devices::sync::new_discovery_secret(),
         app.inner.services.library_storage.clone(),
         this_device.store.files.clone(),
     )
     .await?;
-    library
-        .catalog
-        .set_discovery_secret(crate::devices::sync::new_discovery_secret())
-        .await?;
+
     if let Err(error) = app.enter_app_async(this_device.clone(), library).await {
         app.show_error(error.to_string());
     }

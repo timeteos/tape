@@ -42,7 +42,7 @@ download or a removal would involve (`to_download`, `last_copies`).
 | `tracks`, `tags` | current values, each editable field with its version (`*_v`, 16 bytes, compared as bytes); a deleted track or tag has no row; `tracks.availability` (`local` or `remote`, not replicated) says whether this device reported having the track's file |
 | `track_tag_associations` | per (track, tag, device), that device's latest addition; `track_tags` is a view over it |
 | `devices` | every membership ever added: device id, key, name; `removed` ones never come back (the device may be paired again under a new id); `local` marks this copy's own |
-| `discovery_secret` | the secret members recognize each other with |
+| `discovery_secret` | creation credential for discovery and sync; lowest-version initialization wins, including a forged earlier initialization by a hostile member (ADR 0001) |
 | `remote_storage` | per (blob, device), a device that reported having the audio file (`AcquiredFile`); rows of removed devices stay, readers ignore them |
 | `downloading` | the blobs this device is downloading: a cache of the device storage, not the log's; filled by the app when the library opens, kept while it is open, left alone by a rebuild (ADR 0005) |
 | `albums`, `artists` | materialized views over `tracks`, kept by the database as tracks change; `tracks.album_id` and `tracks.artist_id` are plain columns, computed by SQL with the names they derive from. An album's cover is not in the view: it is looked up for the albums a read returns |

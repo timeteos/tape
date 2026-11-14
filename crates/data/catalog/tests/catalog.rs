@@ -14,6 +14,30 @@ use tape_core::{AlbumGroupQuery, ArtistId, BlobId, TagQuery, TrackFilter, TrackQ
 const LAPTOP: DeviceId = DeviceId(0x1a);
 const PHONE: DeviceId = DeviceId(0x2b);
 
+#[tokio::test]
+async fn creation_commits_membership_and_credential_before_the_first_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("created.db");
+    let secret = ops::DiscoverySecret([42; 32]);
+    let catalog = Catalog::create_with_secret(common::config(LAPTOP, &path), secret)
+        .await
+        .unwrap();
+    let operations = catalog.operations().await.unwrap();
+    assert_eq!(operations.len(), 2);
+    assert!(matches!(
+        operations[0].kind,
+        OperationKind::AddDevice { .. }
+    ));
+    assert_eq!(
+        operations[1].kind,
+        OperationKind::InitializeDiscoverySecret { secret }
+    );
+    drop(catalog);
+    let reopened = Catalog::open(&path).await.unwrap();
+    assert_eq!(reopened.device_id(), LAPTOP);
+    assert_eq!(reopened.discovery_secret().await.unwrap(), Some(secret));
+}
+
 fn new_track(title: &str, album: &str, blob: u8) -> NewTrack {
     NewTrack {
         blob: ops::BlobId([blob; 32]),
@@ -353,14 +377,17 @@ async fn members_are_added_renamed_and_removed_for_good() {
     );
 
     laptop
-        .set_discovery_secret(ops::DiscoverySecret([1; 32]))
+        .initialize_discovery_secret(ops::DiscoverySecret([1; 32]))
         .await
         .unwrap();
-    // Removing a device replaces the secret.
-    laptop
-        .remove_device(phone_id, ops::DiscoverySecret([2; 32]))
-        .await
-        .unwrap();
+    // Removing a device preserves the creation credential.
+    assert!(
+        laptop
+            .initialize_discovery_secret(ops::DiscoverySecret([2; 32]))
+            .await
+            .is_err()
+    );
+    laptop.remove_device(phone_id).await.unwrap();
     // Adding the removed membership again changes nothing.
     laptop.add_device(phone_id, key(2), "Phone").await.unwrap();
     sync(&laptop, &phone).await;
@@ -368,9 +395,10 @@ async fn members_are_added_renamed_and_removed_for_good() {
         let devices = catalog.devices().await.unwrap();
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].key, key(1));
+        assert_eq!(catalog.removed_keys().await.unwrap(), vec![key(2)]);
         assert_eq!(
             catalog.discovery_secret().await.unwrap(),
-            Some(ops::DiscoverySecret([2; 32]))
+            Some(ops::DiscoverySecret([1; 32]))
         );
     }
     assert!(matches!(
@@ -391,10 +419,7 @@ async fn a_removed_device_paired_again_is_a_member_under_a_new_id() {
         .add_device(old, device_key(2), "Phone")
         .await
         .unwrap();
-    laptop
-        .remove_device(old, ops::DiscoverySecret([2; 32]))
-        .await
-        .unwrap();
+    laptop.remove_device(old).await.unwrap();
     laptop
         .add_device(new, device_key(2), "Phone")
         .await
@@ -404,6 +429,7 @@ async fn a_removed_device_paired_again_is_a_member_under_a_new_id() {
         let devices = catalog.devices().await.unwrap();
         assert_eq!(devices.len(), 1);
         assert_eq!((devices[0].id, devices[0].key), (new, device_key(2)));
+        assert!(catalog.removed_keys().await.unwrap().is_empty());
     }
     assert_eq!(snapshot(&laptop).await, snapshot(&phone).await);
 }
@@ -469,7 +495,7 @@ async fn pairing_a_device_listed_twice_ends_both_memberships_without_a_new_secre
     sync(&phone, &laptop).await;
     assert_eq!(laptop.devices().await.unwrap().len(), 2);
     laptop
-        .set_discovery_secret(ops::DiscoverySecret([7; 32]))
+        .initialize_discovery_secret(ops::DiscoverySecret([7; 32]))
         .await
         .unwrap();
 
@@ -602,10 +628,7 @@ async fn a_catalog_starts_with_its_own_membership_and_keeps_knowing_it() {
         .collect();
     assert_eq!(ids.iter().filter(|id| **id == LAPTOP).count(), 1);
     // Removed, rebuilt, reopened: it still knows which device it is.
-    phone
-        .remove_device(LAPTOP, ops::DiscoverySecret([9; 32]))
-        .await
-        .unwrap();
+    phone.remove_device(LAPTOP).await.unwrap();
     sync(&phone, &laptop).await;
     assert!(
         laptop
@@ -744,10 +767,7 @@ async fn a_member_renamed_while_removed_ends_the_same_everywhere() {
     sync(&laptop, &phone).await;
     // Concurrently: the phone renames it, the laptop removes it.
     phone.rename_device(member, "New").await.unwrap();
-    laptop
-        .remove_device(member, ops::DiscoverySecret([7; 32]))
-        .await
-        .unwrap();
+    laptop.remove_device(member).await.unwrap();
     // Each applies the other's in the opposite order.
     sync(&phone, &laptop).await;
     sync(&laptop, &phone).await;
@@ -1146,10 +1166,7 @@ async fn file_holders_are_the_members_that_reported_the_file() {
     );
 
     // The phone leaves: its reports stay stored but are not shown.
-    laptop
-        .remove_device(PHONE, ops::DiscoverySecret([1; 32]))
-        .await
-        .unwrap();
+    laptop.remove_device(PHONE).await.unwrap();
     assert_eq!(
         ids(laptop.file_holders(&blob(1)).await.unwrap()),
         vec![LAPTOP]
@@ -1188,10 +1205,7 @@ async fn file_holders_among_lists_each_blob_once_in_one_order() {
     );
     assert!(laptop.file_holders_among(&[]).await.unwrap().is_empty());
 
-    laptop
-        .remove_device(PHONE, ops::DiscoverySecret([1; 32]))
-        .await
-        .unwrap();
+    laptop.remove_device(PHONE).await.unwrap();
     let holders = laptop.file_holders_among(&asked).await.unwrap();
     assert_eq!(holders.len(), 1);
     assert_eq!(ids(&holders, &blob(1)), vec![LAPTOP]);

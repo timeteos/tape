@@ -1,4 +1,4 @@
-//! Connections without a client certificate (ADR 0005, section 5): they
+//! Connections without application authentication (ADR 0005, section 5): they
 //! reach ticket downloads and nothing else, and only a few at once.
 
 #![cfg(feature = "lan")]
@@ -100,7 +100,7 @@ async fn ask(stream: &mut tokio_rustls::client::TlsStream<TcpStream>, path: &str
 }
 
 #[tokio::test]
-async fn without_a_certificate_only_ticket_downloads_answer() {
+async fn without_application_authentication_only_ticket_downloads_answer() {
     let (_network, address) = server().await;
     // HTTP/1.1: answered, but nothing exists besides /t/.
     for path in ["/ping", "/p/tape.replication/3", "/t/token/00"] {
@@ -108,8 +108,8 @@ async fn without_a_certificate_only_ticket_downloads_answer() {
         let reply = ask(&mut stream, path).await;
         assert!(reply.starts_with("HTTP/1.1 404"), "{path}: {reply:?}");
     }
-    // Syncing and pairing without a certificate: dropped.
-    for alpn in [b"tape/1".as_slice(), b"tape-pair/2"] {
+    // Syncing and pairing without their application proofs: dropped.
+    for alpn in [b"tape/2".as_slice(), b"tape-pair/3"] {
         let reply = match connect(address, alpn).await {
             Ok(mut stream) => ask(&mut stream, "/ping").await,
             Err(_) => String::new(),

@@ -317,8 +317,9 @@ device has a row in `remote_storage` for the track's blob, `remote` otherwise.
 It is what the "on this device" filter reads ([0005](0005-downloads.md),
 section 3).
 
-The members, the rows not `removed`, are who may sync this library: a device accepts connections
-only from members of its libraries ([0004](0004-network-and-pairing.md)).
+Membership rows supply discovery candidates and revoked keys. A secret holder
+may sync even before its addition arrives; keys with only removed rows are
+refused ([0004](0004-network-and-pairing.md)).
 Being in this table is not needed to write operations: an operation is
 applied whoever its author is, since every device of a library is trusted
 alike (see "Known limits").
@@ -507,9 +508,11 @@ Applying it:
   after two concurrent pairings of the same device, which both stay (the
   same device listed twice; removing one leaves the other).
 
-**Trust**: a key may sync the library if and only if it has a row in
-`devices` that is not `removed`. Removing a device id removes the key's trust unless another
-row of the key remains.
+**Trust**: a peer that proves the library secret and possession of its key may
+sync unless that key has removed memberships and no active membership locally.
+Unknown keys are accepted: an offline device may have missed their additions.
+An active row permits a key paired again. The network proofs and per-request
+checks are specified in [0004](0004-network-and-pairing.md).
 
 #### `RenameDevice`: the user renamed a device
 
@@ -535,9 +538,10 @@ again (see `AddDevice`).
   device id.
 - It takes effect as it propagates: it stops direct syncing with the
   removed key, member by member, as each learns it. A member that has not
-  received it yet still syncs with the removed device. The removed device
-  keeps its copy of the library; it can no longer sync it with those that
-  know. This is for a device removed by others. A device that leaves by
+  received it yet still syncs with the removed device. When the removed device
+  learns its removal through replication, it forgets and deletes its local
+  library and files unused by its other libraries. It can no longer sync with
+  devices that know its key was removed. A device that leaves by
   itself, after a last sync bounded at 5 seconds, deletes its copy of the
   library and the files no other library of the device uses
   ([0003](0003-device-storage.md)).
@@ -548,29 +552,31 @@ again (see `AddDevice`).
   later receives what other members relay, its own old operations
   included (under its old id: nothing collides). Only what it wrote that
   never left its old copy is lost.
-- The member that removes a device writes a `SetDiscoverySecret` with a new
-  secret right after it, so that the removed device no longer recognizes
-  the members' announcements. Not when it pairs the same device again
-  (`AddDevice`): the old id goes, but the key stays a member, and there is
-  nobody to hide from.
+- Removal and leave never change the library's discovery secret.
 
-#### `SetDiscoverySecret`: the library's discovery secret changed
+#### `InitializeDiscoverySecret`: the library's lifetime credential
 
-Fields: the secret, 32 random bytes (from the operating system's secure
-generator). Written by the device that creates the library, right after its
-`AddDevice`, and by a member each time it removes a device.
+Fields: the secret, 32 random bytes from the operating system's secure generator.
+Drawn once at library creation, right after its first `AddDevice`.
+A joiner records the identical secret received in the pairing welcome in the
+same transaction as its own membership, before its first sync. A catalog with
+a committed local membership therefore also has its credential after restart.
 
-- Last writer wins: inserts the single `discovery_secret` row, or replaces it
-  if this operation's version is higher than `secret_v`.
-- The secret only lets members recognize each other's announcements on a
-  local network without anyone else being able to follow a device from one
-  network to another. It grants no access: connections still prove device
-  keys, and only members are served. It travels in the log, hence only to
-  members, and a device removed before a rotation never receives the new
-  one.
-- Until the rotation reaches every member, some announce with the old secret
-  and others listen for the new one; they find each other again through
-  their remembered addresses, or once the rotation has propagated.
+- The catalog initialization API is idempotent for the same secret and refuses
+  a different one. There is no rotation API or operation.
+- The projection keeps the lowest version (timestamp, then author id) of the
+  initialization operations, so replay and arbitrary causal arrival orders
+  converge. Every legitimate initialization carries the same creation secret;
+  higher-version operations cannot replace it. A malicious member can forge a
+  lower-version initialization with a different secret; hostile member operations
+  are outside the trust model. This operation remains separate because
+  each replica's local `library_info` is not a replicated creation operation.
+- The secret is a sync credential as well as a discovery secret. It travels only
+  inside authenticated encrypted channels; its network use and security limits
+  are specified in [0004](0004-network-and-pairing.md).
+- A member offline during removals keeps the same credential. Discovery can
+  reconnect members after both restart on new ports, without any surviving
+  remembered address.
 
 #### `AcquiredFile`: a device reports having a track's audio file
 
@@ -661,10 +667,11 @@ That takes three things:
    for B, at most 4, in order, 3 seconds each.
    [0004](0004-network-and-pairing.md), "Finding members again", says how
    addresses are learned.
-2. **They prove their keys to each other.** TCP, then TLS 1.3, each side
-   presenting a certificate made from its device key. A checks that the key is
-   B's. B checks that A's key belongs to a member of the library B has open, at
-   the connection and again on every request.
+2. **They authenticate the open library and their keys.** The network protocol
+   in [0004](0004-network-and-pairing.md) proves the secret before revealing keys.
+   A checks B's expected key before revealing its own. A secret holder's key
+   need not already be in B's log; locally removed keys are refused, at
+   connection time and on every request.
 3. **B runs with this library open**, so it serves the protocol for it.
 
 Nobody knows whether a device can be reached except by trying: `Activity`
@@ -694,10 +701,11 @@ things:
 - **It answers** the requests other devices send for that library, one at a
   time. It is then the **peer**.
 - **It runs rounds.** A **round** syncs with every member in turn; the device is
-  then the **requester** of each sync. The members are the rows of `devices` not
-  `removed` (section 3), plus, during a join, the device it is joining from,
-  until the member list arrives. The app hands them to the network as trusted
-  peers (section 7); the protocol does not decide who may sync.
+  then the **requester** of each sync. Dial targets are the rows of `devices`
+  not `removed` (section 3), plus peers authenticated by discovery whose
+  membership operations have not arrived yet. Pairing records the inviter before the first sync.
+  Incoming secret holders may be unknown locally. The app supplies the network's
+  credential and removal policy (section 7); replication does not decide trust.
 
 A round runs when the library opens, then again when one of these comes first:
 
@@ -925,7 +933,7 @@ the kind's fields:
 | `AddDevice` | 12 | `device: u64`, `key`: 33 bytes, `name: text` |
 | `RenameDevice` | 13 | `device: u64`, `name: text` |
 | `RemoveDevice` | 14 | `device: u64` |
-| `SetDiscoverySecret` | 15 | `secret`: 32 bytes |
+| `InitializeDiscoverySecret` | 15 | `secret`: 32 bytes |
 | `AcquiredFile` | 16 | `blob` |
 | `ReleasedFile` | 17 | `blob` |
 

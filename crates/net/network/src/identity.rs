@@ -1,13 +1,8 @@
-//! This device's key pair, its certificate, and reading a peer's key from
-//! its certificate (ADR 0004).
-//!
-//! A device has one P-256 key pair, kept by the app in its config store.
-//! Its public key, compressed, is the [`DeviceKey`] recorded in libraries;
-//! on the network the device is the [`PeerId`] "<the first 8 bytes of the
-//! key's BLAKE3 hash, as 16 hex digits>", the same in all its libraries
-//! (the device ids its operations carry are per library, and not derived
-//! from the key). The certificate is self-signed: peers never check names
-//! or dates, only that the key is the one they trust.
+//! Permanent P-256 signing identity and helpers for ephemeral TLS identities.
+//! The app stores the permanent PKCS#8 key. Application signatures prove it
+//! only after membership or SPAKE2 authentication (ADR 0004). TLS configurations
+//! generate independent identities and never use the app's stored key.
+//! Peer ids hash the compressed public key; library device ids are unrelated.
 
 use std::fmt;
 
@@ -81,6 +76,22 @@ impl Identity {
         peer_id_of(&self.key)
     }
 
+    /// Prove this permanent key only inside an authenticated encrypted channel.
+    pub(crate) fn proof(&self, message: &[u8]) -> Result<Vec<u8>, IdentityError> {
+        use ring::signature::KeyPair;
+        let rng = ring::rand::SystemRandom::new();
+        let pair = ring::signature::EcdsaKeyPair::from_pkcs8(
+            &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+            &self.pkcs8,
+            &rng,
+        )
+        .map_err(|_| IdentityError("invalid signing key".into()))?;
+        let signature = pair
+            .sign(&rng, message)
+            .map_err(|_| IdentityError("signature failed".into()))?;
+        Ok([pair.public_key().as_ref(), signature.as_ref()].concat())
+    }
+
     pub(crate) fn certificate(&self) -> CertificateDer<'static> {
         self.certificate.clone()
     }
@@ -119,6 +130,18 @@ fn compress(uncompressed: &[u8]) -> Option<DeviceKey> {
     key[0] = 0x02 | (y[31] & 1);
     key[1..].copy_from_slice(x);
     Some(DeviceKey(key))
+}
+
+/// Verify a fixed-size public point and signature, before trusting the key.
+pub(crate) fn verify_proof(proof: &[u8], message: &[u8]) -> Option<DeviceKey> {
+    if proof.len() != 129 {
+        return None;
+    }
+    let (point, signature) = proof.split_at(65);
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_FIXED, point)
+        .verify(message, signature)
+        .ok()?;
+    compress(point)
 }
 
 /// The DER prefix of a P-256 SubjectPublicKeyInfo, up to the point.

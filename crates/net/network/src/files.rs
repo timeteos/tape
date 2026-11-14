@@ -4,8 +4,8 @@
 //! authenticated connection, for a token covering a list of files (the
 //! ticket protocol is `tape-transfer`'s), then fetches each one with
 //! `GET /t/<token>/<64 hex digits>`. Platform downloaders (WorkManager,
-//! background `URLSession`) cannot present our client certificate, so these
-//! requests come over TLS *without* one: the token is the authorization.
+//! background `URLSession`) do not implement our application authentication,
+//! so HTTP/1.1 ticket requests use the token as authorization.
 //! Such connections reach this route and nothing else.
 //!
 //! The network only routes: whether a token is good for a file, and where
@@ -73,7 +73,7 @@ pub fn ticket_path(token: &str, blob: BlobId) -> String {
     format!("/t/{token}/{blob}")
 }
 
-/// Answer a request on a connection without a client certificate: only
+/// Answer a request on an HTTP/1.1 connection: only
 /// `GET /t/<token>/<blob>`.
 pub(crate) async fn serve<B>(
     tickets: Option<Arc<dyn Tickets>>,

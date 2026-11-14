@@ -179,7 +179,10 @@ impl TapeAppInner {
         let finished = state.start_shutdown(&self.runtime, deadline);
         run_on_runtime(&self.runtime, deadline, wait_for_shutdown(finished));
         if let Some(network) = &state.device.network {
-            network.peers.set_members(&[]);
+            network.peers.clear();
+            if let Some(discovery) = &network.discovery {
+                discovery.set_library(None, vec![]);
+            }
         }
     }
 }
@@ -401,7 +404,11 @@ impl TapeApp {
         state.start_command_workers(&self.inner.runtime);
         state.start_playback(&self.inner.runtime);
         state.start_projections(&self.inner.runtime);
-        start_library_sync(&state, &self.inner.runtime);
+        start_library_sync(
+            &state,
+            &self.inner.runtime,
+            self.command_sender(self.session(), RuntimeCommand::App),
+        );
         crate::files::downloads::start_marks(&state, changes, &self.inner.runtime);
         crate::files::downloads::start_downloads(&state, &self.inner.runtime);
         crate::files::reports::start_file_reports(&state, &self.inner.runtime);

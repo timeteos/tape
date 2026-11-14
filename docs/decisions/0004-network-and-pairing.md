@@ -1,396 +1,259 @@
 # 0004. Network and pairing
 
-- Status: Accepted; transport, pairing and both mobile downloaders are implemented
-  ([0005](0005-downloads.md)). Not implemented: peer address exchange, and
-  letting the user choose the interface when a device has several (the
-  inviter takes the default route's). iOS LAN permission declarations and
-  prompt support are implemented; real-iPhone validation of Rust mDNS and
-  the need for Apple's multicast entitlement remain open.
+- Status: Accepted; implemented in `tape-network` with feature `lan`.
+  Real-iPhone multicast behavior remains to be validated.
 
 ## Context
 
-The replication protocol talks to peers through the `Network` trait of
-`tape-network`, which, when this was decided, only had a simulated
-implementation.
-To sync two real devices we need:
-
-- a real transport, where every request comes from a device the user paired;
-- pairing: how a new device becomes trusted;
-- addresses: how devices find each other;
-- later, transfers of audio files, which on mobile must survive the app
-  being suspended ([0003](0003-device-storage.md)).
-
-Separate `identity`, `discovery` and `network` crates were planned at
-first; this ADR puts them in one crate (section 1).
+Members must find each other after arbitrary offline periods and restarts.
+Remembered addresses are hints: every process binds an OS-assigned port.
+Rotating a discovery secret strands an offline member: discovery needs the
+new secret, which needs a sync, which needs discovery. Permanent TLS
+certificates also defeat anonymous discovery: anyone can probe the advertised
+port and follow the certificate's key across networks.
 
 ## Decision
 
-### 1. Crate layout
+### 1. Ownership and API
 
-```text
-crates/net/
-  network/       tape-network      the Network trait, the simulated network, and the real one:
-                                   identity, trusted peers, TLS transport, pairing, addresses
-  replication/   tape-replication  unchanged
-  transfer/      tape-transfer     downloading files: tickets, peers in turn, checking (0005)
-  downloader/    tape-downloader   the Downloader trait, compiled per platform (0005)
-```
+`tape-network` owns identity, TLS, pairing, discovery and HTTP routing.
+Replication owns the operation exchange ([0001](0001-operation-log-and-replication.md));
+tickets and file authorization belong to [0005](0005-downloads.md).
+The crate layout is in [0002](0002-crate-layout.md).
 
-Identity, pairing and transport live in one crate because pairing is the
-only moment two devices talk without being authenticated yet. In one crate
-that unauthenticated channel stays private: the public API can open a
-connection to a trusted peer, or run the pairing ceremony, and nothing else.
-Split in several crates, the transport would have to export it.
+`Network` supplies requests, listeners, ping and reachable peers.
+`Incoming::from()` is a proven identity: the first eight bytes of BLAKE3 of
+the compressed P-256 public key, rendered as 16 hex digits.
+This permanent key differs from the random device id of each library membership
+([0001](0001-operation-log-and-replication.md), “Device id”).
 
-Modules of `tape-network`:
+The app implements `Peers`: the open library's secret, known keys and address
+hints, and whether a key is allowed. A connection proves the secret and the
+device key. Unknown keys are allowed; keys with removed memberships and no
+active membership are denied. An active membership permits a re-paired key.
+The same authorization, including the connection's library secret, is checked
+on every HTTP request. Switching or closing the library revokes authorization
+on existing connections; their sockets and reachable entries may remain until
+closed, and outgoing caches are discarded on reuse. Removal propagation and
+membership rows are specified in 0001.
 
-| Module | What | Platform specific |
-|--------|------|-------------------|
-| `lib.rs` | `Network` trait, `PeerId`, `Protocol`, errors | no |
-| `sim` | simulated network | no |
-| `identity` | this device's key pair and certificate | no |
-| `lan` | `LanNetwork`: TLS over TCP, HTTP/2 (and HTTP/1.1 for ticket downloads, 0005), implements `Network`; the `Peers` trait (trusted keys and addresses, implemented by the app) | no |
-| `files` | `GET /t/<token>/<blob>` for ticket holders, without a client certificate (0005); the `Tickets` trait implemented by `tape-transfer` | no |
-| `tls` | TLS configuration and certificate checks (private) | no |
-| `pairing_code` | encoding of the pairing code (IP + port + token), pure functions | no |
-| `pairing` | the pairing ceremony over the transport; the local addresses to put in a code | no |
-| `discovery` | finding members again on the local network: mDNS announcements only members recognize | permissions (see below) |
+This permits a member that missed `AddDevice` to sync with the new device
+without reaching their inviter. A known-member-only rule would recreate the
+discovery deadlock at authentication.
 
-Nothing in it is platform specific apart from permissions. The heavy dependencies (TLS, HTTP)
-sit behind a cargo feature, so
-`tape-replication` and its tests only compile the trait and the simulation.
+### 2. One library credential
 
-### 2. API
+A library has one random 32-byte discovery secret for its lifetime. Its creation
+and persistence are specified in [0001](0001-operation-log-and-replication.md),
+`InitializeDiscoverySecret`. Pairing includes it in the welcome so the joiner
+can authenticate its first sync, even if it restarts first.
 
-The `Network` trait is what protocols need from the network, specified in
-[0001](0001-operation-log-and-replication.md), section 7. `LanNetwork` implements it;
-on the real network:
+The secret is a credential, protected like the device private key: never logged,
+never announced, exchanged only inside authenticated encrypted channels.
+Knowing it permits sync under an unknown signed key; removal is friendly, not
+a defense against a hostile former member choosing another key.
 
-- **A peer's id is the hash of its public key** (16 hex digits). It is
-  proven by the TLS handshake: `Incoming::from()` is a verified identity,
-  never a claim. It is not the device id its operations carry, which is
-  per library (below).
-- **`peers()` lists peers with an open authenticated connection**, not
-  every device on the network. Only trusted peers can open one, but a peer
-  removed from the library may stay listed until its connection closes; its
-  requests are refused meanwhile, since trust is checked on each request.
+### 3. TLS conceals identity; application proofs authenticate
 
-Everything else is concrete API of `LanNetwork`, not trait methods, because
-only the app calls it:
+All connections use TLS 1.3 over TCP, with a fresh self-signed P-256 server
+certificate for each connection and no client certificate. The certificate
+contains no permanent device fields. TLS verifies the server's handshake
+signature but does not establish membership. Client certificates would provide
+no additional authentication: the application proofs already authenticate both
+sides, so omitting them removes a key generation and verifier per connection.
+Fresh server configurations prevent a certificate or resumption state from
+identifying the process when it changes networks.
 
-```rust
-impl LanNetwork {
-    pub async fn start(identity: Identity, peers: Arc<dyn Peers>, config: LanConfig)
-        -> Result<Self, LanError>;
+ALPN routes the encrypted channel:
 
-    /// "Add a device": the code to show (`invitation.code.to_display()`),
-    /// and the devices that proved it (`invitation.requests`), which the app
-    /// adds to the library before accepting them.
-    pub fn invite(&self, library: InvitedLibrary, inviter_name: &str, address: Ipv4Addr)
-        -> Result<Invitation, PairingError>;
-    /// "Join a library" on the new device, with the code typed by the user.
-    pub async fn join(&self, code: &str, device_name: &str) -> Result<Joined, PairingError>;
-}
+| ALPN | Before application traffic | Application |
+|---|---|---|
+| `tape/2` | secret proofs, then signed device keys | HTTP/2 |
+| `tape-pair/3` | SPAKE2, confirmation, then signed device keys | pairing frames |
+| `http/1.1` or absent | none | ticket downloads only |
 
-/// Implemented by the app: the members of its libraries, and the addresses
-/// it remembers (config store).
-pub trait Peers: Send + Sync + 'static {
-    fn trusted_key(&self, peer: &PeerId) -> Option<DeviceKey>;
-    fn addresses(&self, peer: &PeerId) -> Vec<SocketAddr>;
-    fn remember_address(&self, peer: &PeerId, address: SocketAddr);
-}
-```
+Unknown ALPNs are refused. Anonymous HTTP/1.1 never reaches sync or pairing.
 
-Pairing is tested over the real transport on localhost (fast, no network
-needed). Protocols keep being tested over the simulation.
+For sync, both sides derive 32 bytes with TLS exporter label
+`EXPORTER-tape-sync-2`, without context. The membership proofs are full
+HMAC-SHA256 tags keyed by the library secret over the ASCII role label followed
+by those exporter bytes. Role labels are `client membership` and
+`server membership`. The server sends nothing until it verifies the client
+tag. No library id or peer id precedes the proofs.
 
-### 3. Identity, pairing and addresses
-
-**Identity.** Each device generates an ECDSA P-256 key pair once and keeps
-it in its config store, with a fingerprint of its machine: redrawn when the
-data directory turns up on another machine. P-256 rather than Ed25519
-because platform HTTP stacks must complete a TLS handshake with it (see 4),
-and iOS's does not handle Ed25519 certificates well.
-
-The key is the device on the network, the same for all its libraries. The
-**device id** its operations carry is another thing: drawn at random each
-time the device becomes a member of a library, recorded with the key by
-`AddDevice`. A device removed from a library and paired again comes back
-under a new device id, with the same key, so it never reuses an operation
-id it wrote before (the reason is in
-[0001](0001-operation-log-and-replication.md), "Device id"), and its other
-libraries are not touched.
-
-**Who is trusted: library members, replicated (decided).** Trust is
-transitive: a device paired with any member is trusted by all of them.
-Pairing is done for a library ("add a device to this library"), and the
-members of a library are recorded in the library itself, by the operations
-`AddDevice`, `RenameDevice` and `RemoveDevice`
-([0001](0001-operation-log-and-replication.md), section 4). A key is trusted
-by a library while it has a member row there.
-
-**Every member has every right.** The devices of a library belong to one
-user or one group (a family): any member may write any operation,
-including adding or removing a device, and operations are not signed. A
-member trusts what another member relays.
-
-Consequences: pairing once with any member is enough, every other member
-learns the new device at its next sync; removing a device reaches everyone
-the same way; and the trust store is a query on the libraries
-(`tape-app` implements `Peers`). For now a device syncs only the library
-it has open, so it accepts connections from the members of that library;
-trust is checked on every request, so a removed device is refused at once,
-even on an open connection. The replication server checks the library of
-each request (already in every message).
-
-**The pairing code.** The inviting device shows a code of 12 characters
-that carries its local address, listening port and a one-time token, so the joining
-device needs no discovery and the user types a single thing:
-
-```text
-[25 bits: private IPv4 address][16 bits: port][19 bits: random token] = 60 bits = 12 characters
-```
-
-- **Address:** any private IPv4 address (RFC 1918), encoded as its offset
-  in the three ranges laid end to end: `10.0.0.0/8` from 0,
-  `172.16.0.0/12` from 16,777,216, `192.168.0.0/16` from 17,825,792. That
-  is 17,891,328 addresses, 25 bits, with no assumption on the subnet mask.
-  Other addresses (public, link-local, IPv6) cannot be encoded.
-- **Token:** the remaining bits, from a cryptographically secure generator.
-- **Text:** Crockford Base32 (5 bits per character, no `I L O U`,
-  case-insensitive; `O` is read as `0`, `I` and `L` as `1`), fixed length,
-  shown as `XXXX-XXXX-XXXX`. Separators are ignored when typed.
-- **Port:** the OS allocates a free TCP port when the app binds port `0`.
-  The full nonzero 16-bit port is carried in the code. Discovery also
-  advertises the actual port, so members can find each other after restart.
-- **Length:** exactly 12 characters, with 19 token bits. Old 8–12 character
-  codes without a port are incompatible; regenerate invitations and update
-  both apps together. Existing library memberships do not change.
-- **Several interfaces:** the inviter picks the private address of the
-  interface that carries its default route, and lets the user choose when
-  there are several (Wi-Fi and Ethernet, a VPN).
-
-**Why 19 bits of token are enough.** The token is never sent: both devices
-use the code as the password of SPAKE2 (a password-authenticated key
-exchange). Someone listening learns nothing they can test offline; someone
-impersonating a device gets one guess per attempt. The inviter accepts 3
-attempts per code (a typo should not force a new code), so an attacker
-present on the network during those minutes succeeds with probability
-3 / 524,288. Without SPAKE2, sending the token in clear, the code would
-protect nothing against an attacker on the same network.
-
-**The ceremony.**
+Identity messages are 129 bytes: a 65-byte SEC1 uncompressed P-256 point,
+then a 64-byte fixed-width ECDSA-P256-SHA256 signature. The signed message is
+`server identity` or `client identity` followed by the exporter bytes.
+The receiver verifies the signature before deriving the compressed device key.
+Different exporter labels separate pairing and sync. Different role labels
+prevent reflection; fresh exporters prevent replay across TLS sessions.
 
 ```mermaid
 sequenceDiagram
-    participant L as Laptop (member)
-    participant P as Phone (joining)
-    Note over L: "Add a device": shows XXXX-XXXX-XXXX,<br/>listens on an OS-assigned port
-    Note over P: "Join a library": the user types the code,<br/>decodes the local IP, port and token
-    P->>L: TLS connection (certificates not checked yet)
-    Note over L,P: SPAKE2 on the code, bound to the TLS session: each side<br/>proves it knows the code and sees the same two certificates,<br/>so no one sits in the middle
-    P->>L: its device name
-    Note over L: draws the phone's device id, writes<br/>AddDevice(that id, its key, its name),<br/>and RemoveDevice of the phone's previous id<br/>if it was a member already
-    L->>P: library id and name, its own name and device id,<br/>the phone's device id
-    Note over P: creates the library locally (replacing a copy<br/>kept from a previous membership),<br/>writes AddDevice for the laptop
-    P->>L: syncs: the whole log, then files on demand
+    participant C as Client
+    participant S as Server
+    C->>S: TLS 1.3, fresh server certificate, ALPN tape/2
+    C->>S: HMAC(secret, client membership | exporter)
+    Note over S: Verify before disclosing identity
+    S->>C: HMAC(secret, server membership | exporter)
+    Note over C: Verify membership
+    S->>C: Public key + signature(server identity | exporter)
+    Note over C: Verify signature, expected dialed key, local removal status
+    C->>S: Public key + signature(client identity | exporter)
+    Note over S: Verify signature and local removal status
+    C->>S: HTTP/2 requests
+    Note over S: Recheck credential and removal status on every request
 ```
 
-The code expires after 5 minutes, after 3 failed attempts, or once used.
-It is never logged. Incoming pairing attempts are rate-limited.
+A stale or forged address can therefore receive only a session-specific
+membership tag, with no client certificate. Even a different member answering there
+cannot make the client reveal its permanent identity.
 
-**Finding members again.** To the protocol a member is its key, whatever
-its address: the laptop and the phone synced at home, then at the office,
-then over a cable, are the same two members throughout. Addresses are only
-where to knock, and the network layer finds them again on its own:
+Handshake and sync authentication have bounded timeouts and concurrency.
+HTTP/2 connections are pinged every 20 seconds and dropped after a 10-second
+missed response. Ticket connections have separate concurrency and write limits.
 
-What reaching a member means, and who then sends what, is in
-[0001](0001-operation-log-and-replication.md), section 5.
+### 4. Pairing
 
-1. **Remembered addresses first.** Each device remembers the last
-   addresses of its peers (`Peers`, kept in its config store: addresses are
-   facts of a local network, not replicated). Every request carries the
-   port its sender listens on, so a device that calls us is remembered at
-   an address we can call back. If only one side moved, the moved device
-   reaches the other at its remembered address, and the other learns the new
-   address from that request.
-2. **Discovery when they are all stale** (both moved, a new network). Each
-   device announces itself over mDNS / DNS-SD as an instance of
-   `_tape._tcp`, and listens for the others' announcements. A member that
-   recognizes one remembers its addresses and syncs at once.
-3. **TLS proves the key** at every connection, as always: an announcement
-   only says where a member might be.
+The invitation code is 12 Crockford Base32 characters, displayed
+`XXXX-XXXX-XXXX`: 25 bits of private IPv4 address, 16 bits of nonzero listening
+port and 19 random token bits. The three RFC 1918 ranges are concatenated to
+encode the address. Separators and case are ignored; O means 0, I and L mean 1.
+IPv6, public and link-local addresses cannot be encoded.
 
-The announcement must not identify the device to everyone else on the
-network: a fixed name (its key, its id, its host name) would let anyone
-follow a phone from the café to the office. So each library has a
-**discovery secret**, 32 random bytes in its log (`SetDiscoverySecret` in
-[0001](0001-operation-log-and-replication.md)), and a device announces itself under
+SPAKE2 uses Ed25519Group, the normalized full code as password, and identities
+`tape inviter` (side A) and `tape joiner` (side B).
+Confirmation tags are HMAC-SHA256 keyed by the SPAKE2 shared key over
+`joiner` or `inviter` followed by 32 exporter bytes from
+`EXPORTER-tape-pairing`, without context.
+No permanent key is exchanged until both confirmation tags have been checked.
+Then the same identity proof format as sync is used, inviter first.
+SPAKE2 authenticates the session; the signatures prove possession of the keys.
+
+```mermaid
+sequenceDiagram
+    participant J as Joiner
+    participant I as Inviter
+    J->>I: TLS 1.3, fresh server certificate, ALPN tape-pair/3
+    J->>I: SPAKE2 B
+    I->>J: SPAKE2 A
+    J->>I: HMAC(shared key, joiner | exporter)
+    Note over I: Reserve attempt, verify, consume invitation
+    I->>J: HMAC(shared key, inviter | exporter)
+    I->>J: Signed inviter key
+    J->>I: Signed joiner key, device name
+    Note over I: App records AddDevice before accepting
+    I->>J: Library id/name/secret, inviter name/id, joiner id
+    J->>I: Normal authenticated sync
+```
+
+Pairing frames have a little-endian u16 length, at most 4096 bytes.
+The welcome contains three u16-length UTF-8 strings (library id, library name,
+inviter name), two little-endian u64 device ids (inviter, joiner), and the
+32-byte secret. Identity proofs use their fixed size, without a frame prefix.
+An invitation expires after five minutes, three checked guesses, or one success.
+Concurrent attempts share that budget. An active guess succeeds with probability
+at most 3 / 524,288; passive traffic gives no offline code test.
+
+The inviter uses the default route's private IPv4 address; selecting a different
+interface in the UI remains unimplemented.
+
+### 5. Finding members again
+
+Remembered addresses are tried first, but they are not required to survive.
+Every request advertises its sender's listening port so a peer can be called
+back. mDNS/DNS-SD advertises `_tape._tcp.local.` with:
 
 ```text
-instance name = hex(nonce | HMAC-SHA256(secret, "tape discovery" | nonce | peer id)[..8])
-host name     = tape-<hex(nonce)>.local.
+instance = hex(nonce | HMAC-SHA256(secret, "tape discovery" | nonce | peer id)[..8])
+host     = tape-<hex(nonce)>.local.
 ```
 
-with a fresh random 8-byte nonce each time it announces: at start, when
-the secret changes, and when the device's IPv4 addresses change (it left
-or joined a network), so that a laptop moved without restarting does not
-carry one name from home to the office. Members try the tag against each member they know (a
-handful of HMACs); to everyone else two announcements of one device look
-like two unrelated devices. The secret grants nothing: it is not a
-credential, only a way to be discreet.
+The nonce is eight random bytes, renewed at startup, when switching libraries,
+and on IPv4 address changes. Only the open library is announced.
+Members try the tag against known peer ids, remember recognized addresses,
+and start sync. A newer member can recognize an older one even if the older
+one missed its addition; incoming authentication accepts that unknown key.
+Beacons only suggest addresses: the subsequent proofs authenticate them.
 
-- **One secret per library, not per pair:** with transitive trust a tablet
-  added by the phone has never paired with the laptop, so a secret
-  exchanged at pairing would not cover it. In the log it reaches every
-  member through normal sync, and a joining device gets it at its first
-  sync.
-- **Rotated when a device is removed**
-  ([0001](0001-operation-log-and-replication.md), `RemoveDevice`): the removed
-  device no longer receives the log, so it can no longer recognize the members.
-- **Only the open library is announced** (only the open library syncs).
-- **Same local network only.** Two devices on different networks (phone on
-  4G, laptop at home) cannot find each other this way: that is the
-  Tailscale question below.
-- **Not implemented yet:** when two devices connect, each could tell the
-  other the last addresses it knows of their common peers, which helps
-  where multicast is filtered.
+Two devices paired through different offline members can know neither key.
+For unrecognized, well-formed beacons, a bounded worker performs the existing
+sync handshake only through the server's signed identity, then closes without
+sending its own identity. It verifies that the returned key matches the beacon's
+HMAC, checks the current library and removal policy, remembers the key temporarily,
+and triggers normal sync with that expected key pinned. The log then supplies its
+membership. Switching libraries clears temporary keys; late responses from another
+library, withdrawn beacons or changed addresses are discarded.
 
-**Does the code differ per platform?** No. Transport, pairing and reading
-the local interfaces (`getifaddrs`) are the same Rust code on desktop,
-Android and iOS. What differs is permissions: on iOS a local-network prompt
-(Info.plist), on recent Android versions a local-network permission
-(manifest). Pairing needs no multicast. Discovery does:
+The worker wakes on beacon/library changes, probe completion or the next retry
+deadline. There is no periodic idle wakeup. Four probes can run concurrently,
+with four addresses per beacon. Failures back off from 30 seconds, doubling up to
+ten minutes; changed beacons or addresses are tried immediately. Untried candidates
+precede retries; oldest deadlines go first. The existing 256-beacon bound also
+bounds scheduling state. Probes share the normal connection timeout.
 
-- desktop: the Rust implementation (`mdns-sd`) as is;
-- Android: the same, but most phones drop multicast packets unless the app
-  holds a Wi-Fi `MulticastLock`, taken by the Kotlin side while the app
-  runs;
-- iOS: raw multicast sockets need an entitlement Apple must grant, Bonjour
-  (`NWBrowser` / `NWListener`) does not. If needed, the platform announces
-  and browses with Bonjour, and Rust keeps building and recognizing the
-  names (`beacon_name`, `recognize`).
-  The current implementation uses Rust mDNS with a native local-network prompt;
-  real-iPhone tests must establish whether the multicast entitlement is required.
-  It has not been requested; a native Bonjour replacement is not implemented.
+```mermaid
+sequenceDiagram
+    participant D as Discoverer
+    participant U as Unknown member
+    U-->>D: Nonce + HMAC beacon
+    D->>U: Fresh TLS, client membership proof
+    U->>D: Server membership proof, signed server key
+    D->>U: Close without client identity
+    Note over D: Check key against beacon and current library/removals
+    D->>U: Normal sync pinned to discovered key
+```
 
-### 4. Files: one server, tickets for downloads
-
-Rust decides, the platform only carries bytes while the app is suspended.
-The details are in [0005](0005-downloads.md).
-
-- **Everything speaks HTTP over TLS, on one server and one port.** A
-  protocol request is `POST /p/tape.replication/3` with the binary message
-  as body, on a connection where both sides present a certificate made
-  from their device key and check the other's against the trust store.
-- **Files are downloaded with a ticket**, on every platform. System
-  downloaders (background `URLSession` on iOS, WorkManager on Android)
-  cannot present our client certificate, so Rust first asks the peer, over
-  the authenticated connection, for a ticket: a token valid a few hours for
-  a list of blobs. Then each file is `GET /t/<token>/<blob>`, over TLS
-  without a client certificate; such connections reach nothing else. The
-  desktop downloads the same way, so that it tests what mobile uses.
-- **The platform part is one trait**, `Downloader` in `tape-downloader`,
-  compiled per platform: it takes jobs (a URL and a destination) and
-  reports when each ends. Choosing the peer, retrying, checking the file's
-  hash and recording it in the storage stay in Rust, the same everywhere.
-- **The server's certificate is not checked** by downloaders, for now:
-  the hash check means an impersonator cannot make us keep a wrong file,
-  only read the ticket's files ([0005](0005-downloads.md), section 6).
-
-What is platform specific in the end: the `Downloader` implementations and
-permissions.
+Transport, SPAKE2 and interface enumeration share Rust code across platforms.
+Android holds a Wi-Fi multicast lock. iOS declares local-network usage and
+prompts for access; real-device tests must determine whether Rust mDNS needs
+Apple's multicast entitlement. A native Bonjour replacement is not implemented.
+Peer address exchange and internet rendezvous are not implemented.
 
 ## Alternatives considered
 
-- **QUIC (quinn) instead of TCP + TLS.** Multiplexing and connection
-  migration, but platform downloaders cannot speak it, so files would
-  need a second server anyway.
-- **iroh** (QUIC with public-key addressing, hole punching, relays). The
-  natural choice if devices must sync over the internet, not only on the
-  local network; same objection for background downloads.
-- **Noise (snow) over TCP.** Small and simple for Rust-to-Rust, but no
-  platform HTTP client speaks it.
-- **Trust per device, kept locally** (each device has its own list of
-  paired keys). Simpler, but every pair of devices must pair directly, and
-  a lost phone must be removed on every device.
-- **mDNS discovery for pairing** (devices announce themselves, the joining
-  device picks the inviter from a list). More moving parts, multicast is
-  filtered by many Wi-Fi networks, and it differs per platform: Android
-  needs a multicast lock (held for the process by
-  `crates/net/network/android/`, acquired by the mobile bridge), iOS an entitlement Apple must grant (or its
-  Bonjour API). The code carries the address instead. mDNS is used only to
-  find members again, as a fallback after remembered addresses.
-- **Announcing the device id in clear** (or the key) to find members again:
-  simpler, needs no secret, but lets anyone on a network follow a device
-  from one network to the next.
-- **A secret per pair of devices**, exchanged at pairing: does not cover
-  members added by someone else (transitive trust), and cannot be rotated
-  when a device is removed.
-- **Scanning the subnet** on the default port: works where multicast is
-  filtered, but slow on large subnets and noisy; may be added as a last
-  resort.
-- **Sending the token in clear** over the connection. An attacker on the
-  network can intercept it or sit in the middle; SPAKE2 costs nothing more
-  to the user.
-- **A QR code.** Convenient on phones, useless between two desktops; it can
-  carry the same code later.
-- **Comparing a short string on both screens** (as Bluetooth does). Needs
-  both devices in front of the user and relies on them actually comparing.
+- Rotating secrets on removal: strands offline members. Static credentials fit
+  friendly removal and make recognition independent of missed operations.
+- Permanent TLS identities: expose a stable identifier before authentication.
+- Checking only known keys after secret proof: strands members that missed additions.
+- Pairwise secrets: do not cover transitive membership without more exchanges.
+- QUIC / iroh / Noise: platform background downloaders require HTTP over TLS;
+  a second transport adds complexity without solving a current need.
+- Sending the pairing token directly: permits interception and offline guessing.
+  SPAKE2 provides password authentication without disclosing the code.
+- A separate membership certificate chain: unnecessary under the accepted shared
+  credential and friendly-removal model.
 
 ## Known limits
 
-- **Waking up on another network can show the previous name there,
-  briefly.** The mDNS library notices new addresses before we do and
-  announces the current name on them once, before the fresh one replaces
-  it. Moving while awake (the old address goes first) is covered.
-- **A removal reaches each member when it syncs.** A member that was off
-  (a phone with a flat battery, a laptop shut) when a device was removed
-  still accepts that device until it learns the removal. Nothing can warn
-  a device that is off.
+- A removed device keeps the secret. Accepted: removal is friendly; hostile
+  former members can recognize beacons and can use another key to bypass a
+  key-based removal. Devices wipe their library when they learn their removal.
+  Delivery of that operation is not guaranteed: refusing a removed key also
+  blocks its sync, so even an online removed peer in a two-device library may
+  never learn it. It can still receive the operation via an unaware third member.
+  A removal-notification protocol is outside this change.
+- Anyone possessing the secret can sync unless their signed key is locally
+  removed. Members and stored credentials are trusted; operations are not signed.
+- `_tape._tcp` reveals that Tape runs on a device. The port is constant for the
+  life of the process. Traffic analysis, MAC addresses and other services are
+  outside Tape's identity protection.
+- mdns-sd may briefly advertise the old nonce before reporting an address change,
+  especially on wake on another network. This pre-existing discovery limitation
+  remains; there is no durable TLS identity to probe.
+- Discovery requires multicast reachability on the same local network and an
+  open shared library. Firewalls, multicast filtering and disconnected networks
+  cannot be solved by authentication.
+- An active man-in-the-middle can steal a download ticket because platform
+  downloaders verify no server certificate. File hashes protect integrity,
+  not ticket confidentiality ([0005](0005-downloads.md)).
+- No compatibility or migration is provided for the previous protocol.
 
-## Open questions
+## Validation
 
-- **The device's private key is stored in clear** in its config database,
-  like the rest of the app's data. A platform keystore (Android Keystore,
-  macOS Keychain) would protect it from other apps; not done.
-
-- **Over the internet: Tailscale, later.** Local network only for now
-  (decided). Tailscale looks cheap to support: devices of a tailnet reach
-  each other directly at stable `100.64.0.0/10` addresses, so the transport
-  needs no change. The code only has to encode that range too: appended
-  after `192.168.0.0/16` (offset 17,891,328), the four ranges total
-  22,085,632 addresses, still within 25 bits, and existing codes keep
-  their meaning.
-- **Networks where devices cannot reach each other** (guest Wi-Fi with
-  client isolation, firewalls): pairing fails with a clear message; nothing
-  in this design works around it.
-- **Joining a large library**: the whole log is sent at the first sync
-  (about 2 MB for 10,000 tracks). A database snapshot can come later if
-  that is too slow.
-
-## Implementation
-
-- `tape-network` (feature `lan`): `identity`, `lan`, `tls`, `pairing`,
-  `pairing_code`; tested over localhost (`tests/lan.rs`), including
-  untrusted devices, an impostor at a known address, wrong codes and the
-  attempt limit; `discovery` is tested without the network (recognition,
-  rotation, reporting a member only at a new address) and over real mDNS on
-  loopback and a private port (`tests/discovery.rs`). `tape-replication/tests/lan.rs` pairs two devices and
-  replicates over the real network.
-- `tape-app` (`src/devices/sync.rs`, `src/device.rs`): the device's key in the config store, each
-  library's global id, `Peers` from the members of the open library;
-  `InviteDevice` / `JoinLibrary`; the sync rounds of each open library
-  ([0001](0001-operation-log-and-replication.md), section 5). Tests run two apps that pair and exchange edits, then restart
-  both on new ports and find each other again through discovery.
-- Desktop: "Join a library" on the setup screen; devices, "Add a device"
-  and "Remove" in the library info. `--offline` disables networking.
-
-## Consequences
-
-- No `identity` or `discovery` crate: both are modules of `tape-network`;
-  discovery is used only to find members again.
-- Membership is replicated: `AddDevice`, `RenameDevice`, `RemoveDevice` and
-  `SetDiscoverySecret` are operations ([0001](0001-operation-log-and-replication.md),
-  section 4).
-- `PeerId` changes type; the simulation derives keys from node names.
+Network tests exercise pairing, downloads, fresh server certificates under every ALPN,
+wrong-server privacy, replay/reflection rejection and request revocation.
+App tests cover an offline member missing a removal and both restarting on new
+ports, a member missing an addition while the inviter is unavailable, and two
+members paired independently through offline inviters. Simulations exercise probe
+loss, reordered completions, retry fairness, removals, library switches and restarts.

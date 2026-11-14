@@ -31,7 +31,11 @@ pub(crate) async fn join_at(
     let device_name = device.name.current();
     log::debug!("joining a library from {address}");
     let joined = network.lan.join_at(code, address, &device_name).await?;
-    network.peers.trust_inviter(joined.inviter, joined.address);
+    tape_network::lan::Peers::remember_address(
+        &*network.peers,
+        &tape_network::identity::peer_id_of(&joined.inviter),
+        joined.address,
+    );
 
     // A new folder for this membership: a copy kept from a previous one
     // (this device was removed, or reset) stays the library's record until
@@ -54,10 +58,12 @@ pub(crate) async fn join_at(
         joined.device,
         device.identity.key(),
         device_name,
+        joined.library.secret,
         app.inner.services.library_storage.clone(),
         device.store.files.clone(),
     )
     .await?;
+
     // The inviter is a member: recorded at once, so that this device keeps
     // trusting it even if the app stops before the first sync.
     library

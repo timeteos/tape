@@ -95,7 +95,7 @@ fn every_kind() -> Vec<OperationKind> {
         OperationKind::RemoveDevice {
             device: DeviceId(77),
         },
-        OperationKind::SetDiscoverySecret {
+        OperationKind::InitializeDiscoverySecret {
             secret: DiscoverySecret([9; 32]),
         },
         OperationKind::AcquiredFile {
@@ -169,7 +169,7 @@ fn fixed_sizes_match_the_spec() {
         HEADER_SIZE + 8 + 33 + 2 + 5
     );
     assert_eq!(
-        size(OperationKind::SetDiscoverySecret {
+        size(OperationKind::InitializeDiscoverySecret {
             secret: DiscoverySecret([1; 32])
         }),
         HEADER_SIZE + 32

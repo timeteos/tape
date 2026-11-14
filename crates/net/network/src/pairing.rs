@@ -1,29 +1,9 @@
-//! Pairing (ADR 0004): a member of a library shows a code, the new device
-//! types it, and both learn each other's key.
-//!
-//! Over a TLS connection whose certificates are not trusted yet (ALPN
-//! `tape-pair/1`):
-//!
-//! ```text
-//! joiner                                         inviter
-//!   SPAKE2 message (side B)            ------>
-//!                                      <------   SPAKE2 message (side A)
-//!   both derive a key K from the code; nobody without the code can
-//!   confirm K: one guess per attempt, nothing to test offline
-//!   tag_B = HMAC(K, "joiner" | exporter | key_A | key_B)  ------>
-//!                                      <------   tag_A, once tag_B is right
-//!   device name                        ------>
-//!                                      <------   library id and name, once
-//!                                                the app accepted the device
-//! ```
-//!
-//! The exporter is a secret of this TLS session, and the tags cover both
-//! certificates' keys: a device in the middle would hold two sessions with
-//! different exporters, and cannot produce matching tags.
-//!
-//! An invitation expires after [`INVITATION_LIFETIME`], after
-//! [`MAX_ATTEMPTS`] wrong codes, or once used. The token never leaves the
-//! device and is never logged.
+//! Pairing with SPAKE2 on the normalized invitation code (ADR 0004).
+//! Fresh TLS certificates disclose no device identity. SPAKE2 confirmation
+//! binds its shared key to this session's TLS exporter and distinct role labels.
+//! Only after confirmation are permanent signed keys exchanged, inviter first.
+//! The welcome carries the library's static credential for the first sync.
+//! Invitations expire after five minutes, three guesses, or one success.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
@@ -33,14 +13,13 @@ use std::time::Duration;
 
 use ring::hmac;
 use spake2::{Ed25519Group, Identity as SpakeIdentity, Password, Spake2};
-use tape_core::ops::{DeviceId, DeviceKey};
+use tape_core::ops::{DeviceId, DeviceKey, DiscoverySecret};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 
-use crate::identity::key_of_certificate;
 use crate::lan::{Inner, LanNetwork, lock};
 use crate::pairing_code::{self, DEFAULT_LENGTH, PairingCode, PairingCodeError};
 use crate::tls::{self, ALPN_PAIR};
@@ -104,6 +83,7 @@ pub struct InvitedLibrary {
     /// The inviter's device id in that library, so that the joining
     /// device records it as a member before its first sync.
     pub inviter: DeviceId,
+    pub secret: DiscoverySecret,
 }
 
 /// An open invitation: show `code`, then wait for a device on `requests`.
@@ -261,20 +241,17 @@ async fn join(
         .ok()
         .and_then(Result::ok)
         .ok_or(PairingError::Unreachable(address))?;
-    let config = tls::client_config(&inner.identity, ALPN_PAIR)
-        .map_err(|error| PairingError::Protocol(error.to_string()))?;
+    let config =
+        tls::client_config(ALPN_PAIR).map_err(|error| PairingError::Protocol(error.to_string()))?;
     let mut stream = TlsConnector::from(Arc::new(config))
         .connect(tls::server_name(), tcp)
         .await
         .map_err(|_| PairingError::Unreachable(address))?;
     let (_, connection) = stream.get_ref();
-    let inviter = connection
-        .peer_certificates()
-        .and_then(|certificates| certificates.first())
-        .and_then(key_of_certificate)
-        .ok_or_else(|| PairingError::Protocol("the inviter has no device key".to_owned()))?;
+    if connection.alpn_protocol() != Some(ALPN_PAIR) {
+        return Err(PairingError::WrongCode);
+    }
     let exporter = exporter(connection.export_keying_material([0; 32], EXPORTER_LABEL, None))?;
-    let joiner = inner.identity.key();
 
     let (spake, message) = Spake2::<Ed25519Group>::start_b(
         &Password::new(code.to_text()),
@@ -291,21 +268,19 @@ async fn join(
         .map_err(|_| PairingError::Protocol("bad key exchange message".to_owned()))?;
     let key = hmac::Key::new(hmac::HMAC_SHA256, &key);
 
-    write_frame(
-        &mut stream,
-        tag(&key, b"joiner", &exporter, &inviter, &joiner).as_ref(),
-    )
-    .await?;
+    write_frame(&mut stream, tag(&key, b"joiner", &exporter).as_ref()).await?;
     let their_tag = read_frame(&mut stream)
         .await
         .map_err(|_| PairingError::WrongCode)?;
-    hmac::verify(
-        &key,
-        &transcript(b"inviter", &exporter, &inviter, &joiner),
-        &their_tag,
-    )
-    .map_err(|_| PairingError::Protocol("the inviter could not prove the code".to_owned()))?;
+    hmac::verify(&key, &transcript(b"inviter", &exporter), &their_tag)
+        .map_err(|_| PairingError::Protocol("the inviter could not prove the code".to_owned()))?;
 
+    let inviter = crate::auth::receive_identity(&mut stream, &exporter, true)
+        .await
+        .ok_or_else(|| PairingError::Protocol("invalid inviter proof".into()))?;
+    crate::auth::send_identity(&mut stream, &inner.identity, &exporter, false)
+        .await
+        .ok_or_else(|| PairingError::Protocol("identity exchange failed".into()))?;
     write_frame(&mut stream, device_name.as_bytes()).await?;
     let welcome = read_frame(&mut stream)
         .await
@@ -324,7 +299,6 @@ async fn join(
 pub(crate) async fn serve<S>(
     inner: Arc<Inner>,
     mut stream: tokio_rustls::server::TlsStream<S>,
-    joiner: DeviceKey,
     remote: SocketAddr,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -333,9 +307,8 @@ pub(crate) async fn serve<S>(
         refuse(&mut stream).await;
         return;
     };
-    let exchange =
-        tokio::time::timeout(EXCHANGE_TIMEOUT, prove(&inner, &mut stream, &turn, joiner));
-    let Ok(Ok((name, (requests, library, inviter_name)))) = exchange.await else {
+    let exchange = tokio::time::timeout(EXCHANGE_TIMEOUT, prove(&inner, &mut stream, &turn));
+    let Ok(Ok((joiner, name, (requests, library, inviter_name)))) = exchange.await else {
         return;
     };
     let (decision, decided) = oneshot::channel();
@@ -374,15 +347,13 @@ async fn prove<S>(
     inner: &Inner,
     stream: &mut tokio_rustls::server::TlsStream<S>,
     turn: &Turn,
-    joiner: DeviceKey,
-) -> Result<(String, Claimed), PairingError>
+) -> Result<(DeviceKey, String, Claimed), PairingError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let broken = |_| PairingError::Protocol("pairing exchange failed".to_owned());
     let (_, connection) = stream.get_ref();
     let exporter = exporter(connection.export_keying_material([0; 32], EXPORTER_LABEL, None))?;
-    let inviter = inner.identity.key();
 
     let message = read_frame(stream).await?;
     let (spake, reply) = Spake2::<Ed25519Group>::start_a(
@@ -399,27 +370,25 @@ where
     if !inner.pairing.reserve_attempt(turn.generation) {
         return Err(PairingError::WrongCode);
     }
-    hmac::verify(
-        &key,
-        &transcript(b"joiner", &exporter, &inviter, &joiner),
-        &their_tag,
-    )
-    .map_err(|_| PairingError::WrongCode)?;
+    hmac::verify(&key, &transcript(b"joiner", &exporter), &their_tag)
+        .map_err(|_| PairingError::WrongCode)?;
     let (requests, library, inviter_name) = inner
         .pairing
         .claim(turn.generation)
         .ok_or(PairingError::WrongCode)?;
-    write_frame(
-        stream,
-        tag(&key, b"inviter", &exporter, &inviter, &joiner).as_ref(),
-    )
-    .await?;
+    write_frame(stream, tag(&key, b"inviter", &exporter).as_ref()).await?;
+    crate::auth::send_identity(stream, &inner.identity, &exporter, true)
+        .await
+        .ok_or_else(|| PairingError::Protocol("identity exchange failed".into()))?;
+    let joiner = crate::auth::receive_identity(stream, &exporter, false)
+        .await
+        .ok_or_else(|| PairingError::Protocol("invalid joiner proof".into()))?;
     let name = read_frame(stream).await?;
     let name = String::from_utf8(name)
         .ok()
         .filter(|name| !name.trim().is_empty())
         .ok_or_else(|| PairingError::Protocol("no device name".to_owned()))?;
-    Ok((name, (requests, library, inviter_name)))
+    Ok((joiner, name, (requests, library, inviter_name)))
 }
 
 /// What an exchange gets from [`Host::claim`] to finish.
@@ -513,33 +482,20 @@ fn exporter(result: Result<[u8; 32], rustls::Error>) -> Result<[u8; 32], Pairing
     result.map_err(|error| PairingError::Protocol(error.to_string()))
 }
 
-fn transcript(
-    role: &[u8],
-    exporter: &[u8; 32],
-    inviter: &DeviceKey,
-    joiner: &DeviceKey,
-) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(role.len() + 32 + 66);
+fn transcript(role: &[u8], exporter: &[u8; 32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(role.len() + 32);
     bytes.extend_from_slice(role);
     bytes.extend_from_slice(exporter);
-    bytes.extend_from_slice(&inviter.0);
-    bytes.extend_from_slice(&joiner.0);
     bytes
 }
 
-fn tag(
-    key: &hmac::Key,
-    role: &[u8],
-    exporter: &[u8; 32],
-    inviter: &DeviceKey,
-    joiner: &DeviceKey,
-) -> hmac::Tag {
-    hmac::sign(key, &transcript(role, exporter, inviter, joiner))
+fn tag(key: &hmac::Key, role: &[u8], exporter: &[u8; 32]) -> hmac::Tag {
+    hmac::sign(key, &transcript(role, exporter))
 }
 
 /// The library's id and name and the inviter's name (each a length on two
 /// bytes, then UTF-8), then the inviter's and the joiner's device ids (8
-/// bytes each), little-endian.
+/// bytes each), little-endian, followed by the 32-byte library credential.
 fn encode_welcome(library: &InvitedLibrary, inviter_name: &str, joiner: DeviceId) -> Vec<u8> {
     let mut bytes = Vec::new();
     for text in [library.id.as_str(), library.name.as_str(), inviter_name] {
@@ -548,6 +504,7 @@ fn encode_welcome(library: &InvitedLibrary, inviter_name: &str, joiner: DeviceId
     }
     bytes.extend_from_slice(&library.inviter.0.to_le_bytes());
     bytes.extend_from_slice(&joiner.0.to_le_bytes());
+    bytes.extend_from_slice(&library.secret.0);
     bytes
 }
 
@@ -562,6 +519,7 @@ fn decode_welcome(mut bytes: &[u8]) -> Option<(InvitedLibrary, String, DeviceId)
     }
     let (inviter, rest) = bytes.split_first_chunk::<8>()?;
     let (joiner, rest) = rest.split_first_chunk::<8>()?;
+    let (secret, rest) = rest.split_first_chunk::<32>()?;
     if !rest.is_empty() {
         return None;
     }
@@ -572,6 +530,7 @@ fn decode_welcome(mut bytes: &[u8]) -> Option<(InvitedLibrary, String, DeviceId)
         id,
         name,
         inviter: DeviceId(u64::from_le_bytes(*inviter)),
+        secret: DiscoverySecret(*secret),
     };
     Some((library, inviter_name, DeviceId(u64::from_le_bytes(*joiner))))
 }

@@ -130,7 +130,7 @@ impl Network {
             };
         let port = lan.local_addr().port();
         log::info!("listening for other devices on port {port}");
-        let discovery = discovery.and_then(|config| {
+        let mut discovery = discovery.and_then(|config| {
             let trusted: Arc<dyn Peers> = peers.clone();
             Discovery::start(identity.peer_id(), port, trusted, config)
                 .inspect_err(|error| {
@@ -138,6 +138,9 @@ impl Network {
                 })
                 .ok()
         });
+        if let Some(discovery) = &mut discovery {
+            discovery.enable_probing(lan.clone());
+        }
         let downloads = crate::files::downloads::start_device_downloads(
             &lan,
             store.files.clone(),

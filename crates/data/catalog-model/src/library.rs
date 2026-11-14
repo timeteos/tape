@@ -209,7 +209,7 @@ impl Library {
             | OperationKind::RegisterTrack(_)
             | OperationKind::RegisterTag { .. }
             | OperationKind::AddDevice { .. }
-            | OperationKind::SetDiscoverySecret { .. }
+            | OperationKind::InitializeDiscoverySecret { .. }
             | OperationKind::AcquiredFile { .. }
             | OperationKind::ReleasedFile { .. } => {}
             OperationKind::RenameDevice { device, .. } | OperationKind::RemoveDevice { device } => {
@@ -322,8 +322,13 @@ impl Library {
                 self.devices.remove(device);
                 self.removed_devices.insert(*device);
             }
-            OperationKind::SetDiscoverySecret { secret } => match &mut self.discovery_secret {
-                Some(current) => current.set(*secret, version),
+            OperationKind::InitializeDiscoverySecret { secret } => match &mut self.discovery_secret
+            {
+                Some(current) => {
+                    if version < current.version {
+                        *current = Lww::new(*secret, version);
+                    }
+                }
                 None => self.discovery_secret = Some(Lww::new(*secret, version)),
             },
             OperationKind::AcquiredFile { blob } => {

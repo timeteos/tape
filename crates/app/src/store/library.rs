@@ -67,17 +67,21 @@ impl Library {
         device_id: DeviceId,
         device_key: DeviceKey,
         device_name: impl Into<String>,
+        secret: ops::DiscoverySecret,
         storage: Arc<dyn LibraryStorageService>,
         files: Storage,
     ) -> AppResult<Self> {
-        let catalog = Catalog::create(CatalogConfig {
-            db_path: info.db_path.clone(),
-            device_id,
-            device_key,
-            device_name: device_name.into(),
-            library_id: info.library_id.clone(),
-            library_name: info.name.clone(),
-        })
+        let catalog = Catalog::create_with_secret(
+            CatalogConfig {
+                db_path: info.db_path.clone(),
+                device_id,
+                device_key,
+                device_name: device_name.into(),
+                library_id: info.library_id.clone(),
+                library_name: info.name.clone(),
+            },
+            secret,
+        )
         .await?;
         Ok(Self::new(info, catalog, storage, files))
     }

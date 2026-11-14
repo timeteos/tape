@@ -87,13 +87,32 @@ impl Catalog {
     /// Create a new catalog, whose first operation adds this device's
     /// membership (ADR 0001, `AddDevice`).
     pub async fn create(config: CatalogConfig) -> Result<Self, CatalogError> {
+        Self::create_initial(config, None).await
+    }
+
+    /// The app's creation path: membership and credential commit together.
+    pub async fn create_with_secret(
+        config: CatalogConfig,
+        secret: DiscoverySecret,
+    ) -> Result<Self, CatalogError> {
+        Self::create_initial(config, Some(secret)).await
+    }
+
+    async fn create_initial(
+        config: CatalogConfig,
+        secret: Option<DiscoverySecret>,
+    ) -> Result<Self, CatalogError> {
         let membership = OperationKind::AddDevice {
             device: config.device_id,
             key: config.device_key,
             name: config.device_name.clone(),
         };
         let catalog = Self::create_empty(config).await?;
-        catalog.write(vec![membership]).await?;
+        let mut operations = vec![membership];
+        if let Some(secret) = secret {
+            operations.push(OperationKind::InitializeDiscoverySecret { secret });
+        }
+        catalog.write(operations).await?;
         Ok(catalog)
     }
 
@@ -1263,30 +1282,36 @@ impl Catalog {
         .map(drop)
     }
 
-    /// This membership ends, for good: the device may no longer sync this
-    /// library, unless it is paired again (under a new id). The discovery
-    /// secret is replaced in the same write, so that the removed device no
-    /// longer recognizes the members on a network; `new_secret` must be
-    /// freshly drawn.
-    pub async fn remove_device(
-        &self,
-        device: DeviceId,
-        new_secret: DiscoverySecret,
-    ) -> Result<(), CatalogError> {
-        self.write(vec![
-            OperationKind::RemoveDevice { device },
-            OperationKind::SetDiscoverySecret { secret: new_secret },
-        ])
-        .await
-        .map(drop)
-    }
-
-    /// Replace the library's discovery secret (freshly drawn), as when the
-    /// library is created.
-    pub async fn set_discovery_secret(&self, secret: DiscoverySecret) -> Result<(), CatalogError> {
-        self.write(vec![OperationKind::SetDiscoverySecret { secret }])
+    /// End this membership without changing the library credential.
+    pub async fn remove_device(&self, device: DeviceId) -> Result<(), CatalogError> {
+        self.write(vec![OperationKind::RemoveDevice { device }])
             .await
             .map(drop)
+    }
+
+    /// Persist the creation credential, or the identical credential from pairing.
+    /// It is immutable; subsequent calls with a different secret are refused.
+    pub async fn initialize_discovery_secret(
+        &self,
+        secret: DiscoverySecret,
+    ) -> Result<(), CatalogError> {
+        let mut author = self.inner.author.lock().await;
+        if let Some(existing) = self.discovery_secret().await? {
+            return if existing == secret {
+                Ok(())
+            } else {
+                Err(CatalogError::Database(
+                    "library credential is immutable".into(),
+                ))
+            };
+        }
+        self.write_locked(
+            &mut author,
+            Timestamp(now_ms()),
+            vec![OperationKind::InitializeDiscoverySecret { secret }],
+        )
+        .await
+        .map(drop)
     }
 
     /// The library's discovery secret, if one was set.
@@ -1303,6 +1328,22 @@ impl Catalog {
         let secret = <[u8; 32]>::try_from(secret.as_slice())
             .map_err(|_| CatalogError::Database("discovery secret of the wrong size".to_owned()))?;
         Ok(Some(DiscoverySecret(secret)))
+    }
+
+    /// Keys with removed memberships and no active membership (re-pairing).
+    pub async fn removed_keys(&self) -> Result<Vec<DeviceKey>, CatalogError> {
+        let mut rows = self.inner.readers.query(
+            "SELECT DISTINCT key FROM devices WHERE removed = 1 AND key NOT IN (SELECT key FROM devices WHERE removed = 0)", ()
+        ).await?;
+        let mut keys = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let bytes: Vec<u8> = row.get(0)?;
+            let key = bytes
+                .try_into()
+                .map_err(|_| CatalogError::Database("bad device key".into()))?;
+            keys.push(DeviceKey(key));
+        }
+        Ok(keys)
     }
 
     /// The members of the library, by name.
@@ -1451,7 +1492,7 @@ async fn check_live_targets(
         | OperationKind::AddDevice { .. }
         | OperationKind::RenameDevice { .. }
         | OperationKind::RemoveDevice { .. }
-        | OperationKind::SetDiscoverySecret { .. }
+        | OperationKind::InitializeDiscoverySecret { .. }
         | OperationKind::AcquiredFile { .. }
         | OperationKind::ReleasedFile { .. } => (None, None),
     };

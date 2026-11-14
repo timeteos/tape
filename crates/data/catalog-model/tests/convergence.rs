@@ -84,7 +84,7 @@ fn every_device_converges_on_random_histories() {
         "AddDevice",
         "RenameDevice",
         "RemoveDevice",
-        "SetDiscoverySecret",
+        "InitializeDiscoverySecret",
         "AcquiredFile",
         "ReleasedFile",
     ] {

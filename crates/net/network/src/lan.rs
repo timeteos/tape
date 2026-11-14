@@ -2,12 +2,12 @@
 //!
 //! - A request of a protocol is `POST /p/<protocol>` with the payload as
 //!   body; the response body is the reply. `404` means no listener.
-//! - A connection for syncing is accepted only from a trusted key
-//!   ([`Peers::trusted_key`]), and only made to the key expected for the
-//!   peer: a peer's id is proven by the handshake, never claimed.
+//! - Sync authenticates the library secret before exchanging signed keys.
+//!   Unknown secret holders are allowed unless their keys are removed.
+//!   Clients check the expected key before disclosing their own.
 //! - Pairing connections (another ALPN) are handed to [`crate::pairing`].
-//! - Connections without a client certificate (platform downloaders,
-//!   HTTP/1.1) only reach `GET /t/<token>/<blob>`, a few at a time
+//! - HTTP/1.1 connections (platform downloaders) only reach
+//!   `GET /t/<token>/<blob>`, a few at a time
 //!   ([`crate::files`]).
 //! - Each side tells the other the port it listens on, so a device that
 //!   connects to us is remembered at an address we can call back.
@@ -27,14 +27,14 @@ use hyper::client::conn::http2::SendRequest;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-use tape_core::ops::DeviceKey;
+use tape_core::ops::{DeviceKey, DiscoverySecret};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 pub(crate) use crate::PORT_HEADER_NAME as PORT_HEADER;
-use crate::identity::{Identity, key_of_certificate, peer_id_of};
+use crate::identity::{Identity, peer_id_of};
 use crate::tls::{self, ALPN_PAIR, ALPN_SYNC};
 use crate::{Incoming, Network, NetworkError, PeerId, Protocol};
 
@@ -66,10 +66,21 @@ const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(10);
 /// What the network needs to know about other devices. Implemented by the
 /// app from the members of its libraries and the addresses it remembers.
 pub trait Peers: Send + Sync + 'static {
-    /// The key of a peer this device trusts (a member of one of its
-    /// libraries, or the device it is joining a library from); `None` for
-    /// anyone else.
-    fn trusted_key(&self, peer: &PeerId) -> Option<DeviceKey>;
+    /// Credential of the open library. None disables sync.
+    fn discovery_secret(&self) -> Option<DiscoverySecret>;
+    /// After proof of the secret: allow unknown keys, refuse removed keys.
+    fn allows(&self, key: &DeviceKey) -> bool;
+    /// A known key to pin when dialing this peer. Incoming secret holders
+    /// need not already be known.
+    fn known_key(&self, peer: &PeerId) -> Option<DeviceKey>;
+    /// Record a proven discovery key only if its library is still open
+    /// and its key is not removed.
+    fn remember_discovered(
+        &self,
+        secret: DiscoverySecret,
+        key: DeviceKey,
+        address: SocketAddr,
+    ) -> bool;
     /// Addresses to try for a peer, the most likely first.
     fn addresses(&self, peer: &PeerId) -> Vec<SocketAddr>;
     /// The peer was reached at this address, or connected from it.
@@ -80,6 +91,8 @@ pub trait Peers: Send + Sync + 'static {
 #[derive(Debug, Default)]
 pub struct MemoryPeers {
     peers: Mutex<HashMap<PeerId, (DeviceKey, Vec<SocketAddr>)>>,
+    secret: Mutex<Option<DiscoverySecret>>,
+    removed: Mutex<std::collections::HashSet<DeviceKey>>,
 }
 
 impl MemoryPeers {
@@ -87,7 +100,12 @@ impl MemoryPeers {
         Self::default()
     }
 
+    pub fn set_secret(&self, secret: Option<DiscoverySecret>) {
+        *lock(&self.secret) = secret;
+    }
+
     pub fn trust(&self, key: DeviceKey, address: Option<SocketAddr>) {
+        lock(&self.removed).remove(&key);
         let mut peers = lock(&self.peers);
         let entry = peers
             .entry(peer_id_of(&key))
@@ -100,13 +118,32 @@ impl MemoryPeers {
     }
 
     pub fn forget(&self, key: &DeviceKey) {
+        lock(&self.removed).insert(*key);
         lock(&self.peers).remove(&peer_id_of(key));
     }
 }
 
 impl Peers for MemoryPeers {
-    fn trusted_key(&self, peer: &PeerId) -> Option<DeviceKey> {
+    fn discovery_secret(&self) -> Option<DiscoverySecret> {
+        *lock(&self.secret)
+    }
+    fn allows(&self, key: &DeviceKey) -> bool {
+        !lock(&self.removed).contains(key)
+    }
+    fn known_key(&self, peer: &PeerId) -> Option<DeviceKey> {
         lock(&self.peers).get(peer).map(|(key, _)| *key)
+    }
+    fn remember_discovered(
+        &self,
+        secret: DiscoverySecret,
+        key: DeviceKey,
+        address: SocketAddr,
+    ) -> bool {
+        if self.discovery_secret() != Some(secret) || !self.allows(&key) {
+            return false;
+        }
+        self.trust(key, Some(address));
+        true
     }
 
     fn addresses(&self, peer: &PeerId) -> Vec<SocketAddr> {
@@ -142,14 +179,12 @@ impl Default for LanConfig {
 #[derive(Debug)]
 pub enum LanError {
     Bind(std::io::Error),
-    Tls(rustls::Error),
 }
 
 impl fmt::Display for LanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Bind(error) => write!(f, "cannot listen for other devices: {error}"),
-            Self::Tls(error) => write!(f, "TLS configuration: {error}"),
         }
     }
 }
@@ -176,11 +211,10 @@ pub(crate) struct Inner {
     pub(crate) local_addr: SocketAddr,
     listeners: Mutex<HashMap<String, mpsc::Sender<Incoming>>>,
     /// Open outgoing connections, with the key they were made to.
-    connections: Mutex<HashMap<PeerId, (DeviceKey, Sender)>>,
+    connections: Mutex<HashMap<PeerId, (DeviceKey, DiscoverySecret, Sender)>>,
     /// Open sync connections per peer, both directions.
     open: Mutex<HashMap<PeerId, usize>>,
     reachable: watch::Sender<BTreeSet<PeerId>>,
-    acceptor: TlsAcceptor,
     handshakes: Arc<Semaphore>,
     anonymous: Arc<Semaphore>,
     pub(crate) pairing: crate::pairing::Host,
@@ -200,9 +234,6 @@ impl LanNetwork {
             .await
             .map_err(LanError::Bind)?;
         let local_addr = listener.local_addr().map_err(LanError::Bind)?;
-        let acceptor = TlsAcceptor::from(Arc::new(
-            tls::server_config(&identity).map_err(LanError::Tls)?,
-        ));
         let inner = Arc::new(Inner {
             local_peer: identity.peer_id(),
             identity,
@@ -213,7 +244,6 @@ impl LanNetwork {
             connections: Mutex::new(HashMap::new()),
             open: Mutex::new(HashMap::new()),
             reachable: watch::Sender::new(BTreeSet::new()),
-            acceptor,
             handshakes: Arc::new(Semaphore::new(MAX_HANDSHAKES)),
             anonymous: Arc::new(Semaphore::new(MAX_ANONYMOUS)),
             pairing: crate::pairing::Host::default(),
@@ -231,6 +261,21 @@ impl LanNetwork {
 
     pub fn identity(&self) -> &Identity {
         &self.inner.identity
+    }
+
+    /// Read only the server's authenticated identity; never disclose ours.
+    pub(crate) async fn probe(
+        &self,
+        address: SocketAddr,
+        secret: DiscoverySecret,
+    ) -> Option<DeviceKey> {
+        let (_, _, key) = tokio::time::timeout(
+            self.inner.config.connect_timeout,
+            self.inner.authenticate_server(address, secret),
+        )
+        .await
+        .ok()??;
+        Some(key)
     }
 
     pub(crate) fn inner(&self) -> &Arc<Inner> {
@@ -330,10 +375,18 @@ impl Inner {
     /// An open connection to a trusted peer, made if needed. A cached
     /// connection is reused only while its key is still trusted.
     async fn connection(self: &Arc<Self>, peer: &PeerId) -> Result<Sender, NetworkError> {
-        let trusted = self.peers.trusted_key(peer);
+        let secret = self
+            .peers
+            .discovery_secret()
+            .ok_or_else(|| NetworkError::Unreachable(peer.clone()))?;
+        let trusted = self.peers.known_key(peer);
         let cached = lock(&self.connections).get(peer).cloned();
-        if let Some((key, mut sender)) = cached {
-            if Some(key) == trusted && sender.ready().await.is_ok() {
+        if let Some((key, credential, mut sender)) = cached {
+            if Some(key) == trusted
+                && credential == secret
+                && self.peers.allows(&key)
+                && sender.ready().await.is_ok()
+            {
                 return Ok(sender);
             }
             lock(&self.connections).remove(peer);
@@ -342,11 +395,11 @@ impl Inner {
         for address in self.peers.addresses(peer) {
             let attempt = tokio::time::timeout(
                 self.config.connect_timeout,
-                self.connect(peer, address, key),
+                self.connect(peer, address, key, secret),
             );
             if let Ok(Some(sender)) = attempt.await {
                 self.peers.remember_address(peer, address);
-                lock(&self.connections).insert(peer.clone(), (key, sender.clone()));
+                lock(&self.connections).insert(peer.clone(), (key, secret, sender.clone()));
                 return Ok(sender);
             }
         }
@@ -358,22 +411,16 @@ impl Inner {
         peer: &PeerId,
         address: SocketAddr,
         expected: DeviceKey,
+        secret: DiscoverySecret,
     ) -> Option<Sender> {
-        let tcp = TcpStream::connect(address).await.ok()?;
-        tcp.set_nodelay(true).ok()?;
-        let config = tls::client_config(&self.identity, ALPN_SYNC).ok()?;
-        let tls = TlsConnector::from(Arc::new(config))
-            .connect(tls::server_name(), tcp)
-            .await
-            .ok()?;
-        let (_, connection) = tls.get_ref();
-        let key = connection
-            .peer_certificates()
-            .and_then(|certificates| certificates.first())
-            .and_then(key_of_certificate);
-        if key != Some(expected) || connection.alpn_protocol() != Some(ALPN_SYNC) {
+        let (mut tls, exporter, key) = self.authenticate_server(address, secret).await?;
+        if key != expected
+            || !self.peers.allows(&key)
+            || self.peers.discovery_secret() != Some(secret)
+        {
             return None;
         }
+        crate::auth::send_identity(&mut tls, &self.identity, &exporter, false).await?;
         let (sender, connection) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
             .timer(TokioTimer::new())
             // Files are large: let the window grow with the link.
@@ -392,6 +439,34 @@ impl Inner {
             this.closed(&peer);
         });
         Some(sender)
+    }
+
+    async fn authenticate_server(
+        &self,
+        address: SocketAddr,
+        secret: DiscoverySecret,
+    ) -> Option<(
+        tokio_rustls::client::TlsStream<TcpStream>,
+        [u8; 32],
+        DeviceKey,
+    )> {
+        let tcp = TcpStream::connect(address).await.ok()?;
+        tcp.set_nodelay(true).ok()?;
+        let config = tls::client_config(ALPN_SYNC).ok()?;
+        let mut stream = TlsConnector::from(Arc::new(config))
+            .connect(tls::server_name(), tcp)
+            .await
+            .ok()?;
+        let connection = stream.get_ref().1;
+        if connection.alpn_protocol() != Some(ALPN_SYNC) {
+            return None;
+        }
+        let exporter = connection
+            .export_keying_material([0; 32], crate::auth::EXPORTER, None)
+            .ok()?;
+        crate::auth::membership(&mut stream, secret, &exporter, false).await?;
+        let key = crate::auth::receive_identity(&mut stream, &exporter, true).await?;
+        Some((stream, exporter, key))
     }
 
     // ---- Server side ----------------------------------------------------
@@ -418,23 +493,44 @@ impl Inner {
         permit: tokio::sync::OwnedSemaphorePermit,
     ) {
         let _ = tcp.set_nodelay(true);
-        let handshake = tokio::time::timeout(HANDSHAKE_TIMEOUT, self.acceptor.accept(tcp)).await;
-        drop(permit);
-        let Ok(Ok(tls)) = handshake else {
+        let Ok(config) = tls::server_config() else {
+            return;
+        };
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let handshake = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await;
+        let Ok(Ok(mut tls)) = handshake else {
             return;
         };
         let (_, connection) = tls.get_ref();
-        let key = connection
-            .peer_certificates()
-            .and_then(|certificates| certificates.first())
-            .and_then(key_of_certificate);
         let alpn = connection.alpn_protocol().map(<[u8]>::to_vec);
-        match (alpn.as_deref(), key) {
-            (Some(ALPN_SYNC), Some(key)) => self.serve_sync(tls, key, remote.ip()).await,
-            (Some(ALPN_PAIR), Some(key)) => crate::pairing::serve(self, tls, key, remote).await,
-            // Syncing and pairing need a device key.
-            (Some(ALPN_SYNC | ALPN_PAIR), None) => {}
-            (_, _) => self.serve_tickets(tls).await,
+        match alpn.as_deref() {
+            Some(ALPN_SYNC) => {
+                let Some(secret) = self.peers.discovery_secret() else {
+                    return;
+                };
+                let Ok(exporter) =
+                    connection.export_keying_material([0; 32], crate::auth::EXPORTER, None)
+                else {
+                    return;
+                };
+                let authenticate = async {
+                    crate::auth::membership(&mut tls, secret, &exporter, true).await?;
+                    crate::auth::send_identity(&mut tls, &self.identity, &exporter, true).await?;
+                    crate::auth::receive_identity(&mut tls, &exporter, false).await
+                };
+                let Ok(Some(key)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, authenticate).await
+                else {
+                    return;
+                };
+                drop(permit);
+                self.serve_sync(tls, key, secret, remote.ip()).await;
+            }
+            Some(ALPN_PAIR) => crate::pairing::serve(self, tls, remote).await,
+            Some(tls::ALPN_HTTP1) | None => {
+                drop(permit);
+                self.serve_tickets(tls).await;
+            }
+            _ => {}
         }
     }
 
@@ -471,10 +567,11 @@ impl Inner {
         self: Arc<Self>,
         tls: tokio_rustls::server::TlsStream<TcpStream>,
         key: DeviceKey,
+        secret: DiscoverySecret,
         remote: IpAddr,
     ) {
         let peer = peer_id_of(&key);
-        if self.peers.trusted_key(&peer) != Some(key) {
+        if !self.peers.allows(&key) || self.peers.discovery_secret() != Some(secret) {
             return;
         }
         self.opened(&peer);
@@ -483,7 +580,7 @@ impl Inner {
         let service = service_fn(move |request| {
             let this = Arc::clone(&this);
             let caller = caller.clone();
-            async move { Ok::<_, Infallible>(this.handle(&caller, key, remote, request).await) }
+            async move { Ok::<_, Infallible>(this.handle(&caller, key, secret, remote, request).await) }
         });
         let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
             .timer(TokioTimer::new())
@@ -499,19 +596,21 @@ impl Inner {
         &self,
         peer: &PeerId,
         key: DeviceKey,
+        secret: DiscoverySecret,
         remote: IpAddr,
         request: Request<Body>,
     ) -> Response<ResponseBody> {
         // Trust is checked on every request, not only when the connection
         // opened: a device removed from the library is refused at once.
-        if self.peers.trusted_key(peer) != Some(key) {
+        if !self.peers.allows(&key) || self.peers.discovery_secret() != Some(secret) {
             return status(StatusCode::FORBIDDEN);
         }
-        if let Some(port) = request
-            .headers()
-            .get(PORT_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse::<u16>().ok())
+        if self.peers.known_key(peer) == Some(key)
+            && let Some(port) = request
+                .headers()
+                .get(PORT_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<u16>().ok())
         {
             self.peers
                 .remember_address(peer, SocketAddr::new(remote, port));

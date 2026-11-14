@@ -542,11 +542,11 @@ is that of the screen, not of the queue.
 
 ### 5. The protocol: tickets
 
-A platform downloader cannot present our client certificate, so every
+A platform downloader does not implement our application authentication, so every
 download, desktop included, goes through a ticket: one way to download,
 and what the desktop tests is what mobile uses.
 
-- **`POST /p/tape.tickets/1`**, on the sync connection (mutual TLS, a
+- **`POST /p/tape.tickets/1`**, on the authenticated sync connection (a
   trusted member): a library id and a list of blobs. The answer: a token
   (256 random bits), and for each blob the device has *and that library
   uses*, its extension: a member of one library gets nothing of another
@@ -555,10 +555,11 @@ and what the desktop tests is what mobile uses.
 - **`GET /t/<token>/<blob>`**: the file, if the ticket covers it, its
   requester is still trusted, and the file is still `present`: checked at
   every request, not only when the ticket was made. On the
-  same port, over TLS, **without a client certificate**: the token is the
-  authorization. The server therefore accepts connections without a client
-  certificate, and refuses them anything but this route; the sync routes
-  still require a trusted certificate. Since anyone may open such a
+  same port, over TLS and HTTP/1.1: the token is the authorization.
+  ALPN restricts HTTP/1.1 to this route; the sync routes
+  require the application proofs specified in [0004](0004-network-and-pairing.md).
+  TLS certificates are fresh per connection and expose no permanent key.
+  Since anyone may open such a
   connection, they are kept cheap: HTTP/1.1 (every platform downloader
   speaks it), one request each, headers within seconds, a file dropped when
   the downloader stops reading, and a few at once.
@@ -578,11 +579,11 @@ the Wi-Fi intercepts the traffic) can:
   until it expires;
 - see which files we download.
 
-To add later if wanted: each downloader checks the server's certificate
-against the peer's key, which the trust store already has ("pinning");
-the job would carry the key. Easy on desktop and with OkHttp; on
-iOS, a background `URLSession` must wake the app to answer the TLS
-challenge.
+Pinning the certificate to the permanent peer key cannot fix this under
+the current protocol: certificates are fresh for each connection and contain
+no device identity ([0004](0004-network-and-pairing.md)). Protecting tickets
+against an active intermediary would require a different download authentication
+mechanism compatible with platform background downloaders. None is implemented.
 
 ## Alternatives considered
 
@@ -705,7 +706,7 @@ challenge.
 
   A file no other member reported having (a last copy) is deleted too;
   the confirmation warns first, from `plan_removal`. The track stays.
-- One server, one port; connections without a client certificate reach
+- One server, one port; HTTP/1.1 connections reach
   only `/t/`.
 - Tests: the common part against a fake downloader (jobs that finish,
   fail on either side or with a full disk, are cancelled, send a wrong

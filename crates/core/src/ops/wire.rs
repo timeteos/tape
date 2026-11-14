@@ -100,7 +100,7 @@ mod kind {
     pub const ADD_DEVICE: u8 = 12;
     pub const RENAME_DEVICE: u8 = 13;
     pub const REMOVE_DEVICE: u8 = 14;
-    pub const SET_DISCOVERY_SECRET: u8 = 15;
+    pub const INITIALIZE_DISCOVERY_SECRET: u8 = 15;
     pub const ACQUIRED_FILE: u8 = 16;
     pub const RELEASED_FILE: u8 = 17;
 }
@@ -124,7 +124,7 @@ pub fn kind_code(kind: &OperationKind) -> u8 {
         OperationKind::AddDevice { .. } => kind::ADD_DEVICE,
         OperationKind::RenameDevice { .. } => kind::RENAME_DEVICE,
         OperationKind::RemoveDevice { .. } => kind::REMOVE_DEVICE,
-        OperationKind::SetDiscoverySecret { .. } => kind::SET_DISCOVERY_SECRET,
+        OperationKind::InitializeDiscoverySecret { .. } => kind::INITIALIZE_DISCOVERY_SECRET,
         OperationKind::AcquiredFile { .. } => kind::ACQUIRED_FILE,
         OperationKind::ReleasedFile { .. } => kind::RELEASED_FILE,
     }
@@ -327,8 +327,8 @@ impl Encoder {
                 self.u8(kind::REMOVE_DEVICE);
                 self.u64(device.0);
             }
-            OperationKind::SetDiscoverySecret { secret } => {
-                self.u8(kind::SET_DISCOVERY_SECRET);
+            OperationKind::InitializeDiscoverySecret { secret } => {
+                self.u8(kind::INITIALIZE_DISCOVERY_SECRET);
                 self.bytes.extend_from_slice(&secret.0);
             }
             OperationKind::AcquiredFile { blob } => {
@@ -547,7 +547,7 @@ impl<'a> Decoder<'a> {
             kind::REMOVE_DEVICE => OperationKind::RemoveDevice {
                 device: DeviceId(self.u64()?),
             },
-            kind::SET_DISCOVERY_SECRET => OperationKind::SetDiscoverySecret {
+            kind::INITIALIZE_DISCOVERY_SECRET => OperationKind::InitializeDiscoverySecret {
                 secret: DiscoverySecret(self.take()?),
             },
             kind::ACQUIRED_FILE => OperationKind::AcquiredFile { blob: self.blob()? },

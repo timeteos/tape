@@ -61,6 +61,12 @@ pub(crate) async fn invite(state: &AppState) -> AppResult<()> {
         id: state.library.info.library_id.clone(),
         name: state.library.info.name.clone(),
         inviter: state.library.device_id(),
+        secret: state
+            .library
+            .catalog
+            .discovery_secret()
+            .await?
+            .ok_or(AppError::Unavailable("library has no discovery secret"))?,
     };
     let mut invitation = lan.invite(library, &state.device.name.current(), address)?;
     state.publish_invitation(Some(invitation.code.to_display()), None);
@@ -135,11 +141,7 @@ pub(crate) async fn remove(state: &AppState, device_id: &str) -> AppResult<()> {
             "this device cannot remove itself".to_owned(),
         ));
     }
-    state
-        .library
-        .catalog
-        .remove_device(device, crate::devices::sync::new_discovery_secret())
-        .await?;
+    state.library.catalog.remove_device(device).await?;
     refresh_members(state).await;
     Ok(())
 }

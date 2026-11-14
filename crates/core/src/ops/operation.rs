@@ -74,7 +74,7 @@ impl Operation {
                 }
             }
             OperationKind::RemoveDevice { .. }
-            | OperationKind::SetDiscoverySecret { .. }
+            | OperationKind::InitializeDiscoverySecret { .. }
             | OperationKind::DeleteTrack { .. }
             | OperationKind::RecordListen { .. }
             | OperationKind::RecordListeningTime { .. }
@@ -193,10 +193,9 @@ pub enum OperationKind {
     RemoveDevice {
         device: DeviceId,
     },
-    /// The library's discovery secret, last writer wins. Drawn when the
-    /// library is created, drawn again when a device is removed so that it
-    /// no longer recognizes the members' announcements.
-    SetDiscoverySecret {
+    /// The lifetime library credential, drawn at creation and copied at pairing.
+    /// Lowest version wins; every legitimate initialization has the same secret.
+    InitializeDiscoverySecret {
         secret: DiscoverySecret,
     },
     /// The author reports having the audio file `blob`.

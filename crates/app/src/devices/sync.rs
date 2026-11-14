@@ -1,10 +1,9 @@
 //! Syncing with other devices (ADR 0004), over the device's network
 //! (`crate::device::Network`).
 //!
-//! - [`AppPeers`]: what the network trusts. The members of the open library
-//!   (its `devices` table), plus the device a library is being joined from
-//!   until its first sync brings the member list; addresses are remembered
-//!   in the config store.
+//! - [`AppPeers`]: the open library's credential, known peers and removed keys.
+//!   Pairing persists the inviter and credential before the first sync.
+//!   Addresses are remembered in the config store.
 //! - [`start_library_sync`]: one per open library. Serves the replication
 //!   protocol and syncs with every member: at once, then every
 //!   [`SYNC_INTERVAL`], shortly after each local change, and when discovery
@@ -42,8 +41,7 @@ pub(crate) const MAX_ADDRESSES: usize = 4;
 /// not hold up the others.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// A new discovery secret for the open library (ADR 0001,
-/// SetDiscoverySecret): when it is created, and when a device is removed.
+/// The lifetime library credential, drawn only at creation (ADR 0001).
 pub(crate) fn new_discovery_secret() -> DiscoverySecret {
     DiscoverySecret(rand::random())
 }
@@ -73,9 +71,9 @@ pub(crate) struct AppPeers {
 struct Trust {
     /// The members of the open library.
     members: HashMap<PeerId, DeviceKey>,
-    /// The device a library is being joined from, until the library's
-    /// member list arrives.
-    inviter: Option<(PeerId, DeviceKey)>,
+    secret: Option<DiscoverySecret>,
+    removed: Vec<DeviceKey>,
+    discovered: HashMap<PeerId, DeviceKey>,
 }
 
 impl AppPeers {
@@ -102,8 +100,11 @@ impl AppPeers {
         }
     }
 
-    /// The members of the open library. The inviter is dropped once it is
-    /// one of them.
+    pub(crate) fn clear(&self) {
+        *write(&self.trust) = Trust::default();
+    }
+
+    /// Known peers to dial and recognize through discovery.
     pub(crate) fn set_members(&self, devices: &[Device]) {
         let members: HashMap<PeerId, DeviceKey> = devices
             .iter()
@@ -111,24 +112,13 @@ impl AppPeers {
             .map(|device| (peer_id_of(&device.key), device.key))
             .collect();
         let mut trust = write(&self.trust);
-        if let Some((peer, _)) = &trust.inviter
-            && members.contains_key(peer)
-        {
-            trust.inviter = None;
-        }
+        trust
+            .discovered
+            .retain(|peer, _| !members.contains_key(peer));
         trust.members = members;
     }
 
-    /// Trust the device a library is being joined from, until the library's
-    /// member list arrives.
-    pub(crate) fn trust_inviter(&self, key: DeviceKey, address: SocketAddr) {
-        let peer = peer_id_of(&key);
-        write(&self.trust).inviter = Some((peer.clone(), key));
-        self.remember_address(&peer, address);
-    }
-
-    /// Whether `peer` is a member of the open library (the device it is
-    /// being joined from is not, yet).
+    /// Whether the open library has an active membership for this peer.
     pub(crate) fn is_member(&self, peer: &PeerId) -> bool {
         read(&self.trust).members.contains_key(peer)
     }
@@ -136,28 +126,52 @@ impl AppPeers {
     /// Every peer to sync with.
     pub(crate) fn sync_targets(&self) -> Vec<PeerId> {
         let trust = read(&self.trust);
-        let mut peers: Vec<PeerId> = trust.members.keys().cloned().collect();
-        peers.extend(trust.inviter.iter().map(|(peer, _)| peer.clone()));
+        let mut peers: Vec<PeerId> = trust
+            .members
+            .keys()
+            .chain(trust.discovered.keys())
+            .cloned()
+            .collect();
         peers.sort();
-        peers.dedup();
         peers
     }
 }
 
 impl Peers for AppPeers {
-    fn trusted_key(&self, peer: &PeerId) -> Option<DeviceKey> {
+    fn discovery_secret(&self) -> Option<DiscoverySecret> {
+        read(&self.trust).secret
+    }
+    fn allows(&self, key: &DeviceKey) -> bool {
+        *key != self.own && !read(&self.trust).removed.contains(key)
+    }
+    fn known_key(&self, peer: &PeerId) -> Option<DeviceKey> {
         let trust = read(&self.trust);
-        let inviter = trust
-            .inviter
-            .as_ref()
-            .filter(|(inviter, _)| inviter == peer)
-            .map(|(_, key)| key);
         trust
             .members
             .get(peer)
-            .or(inviter)
+            .or_else(|| trust.discovered.get(peer))
             .copied()
-            .filter(|key| *key != self.own)
+    }
+
+    fn remember_discovered(
+        &self,
+        secret: DiscoverySecret,
+        key: DeviceKey,
+        address: SocketAddr,
+    ) -> bool {
+        let mut trust = write(&self.trust);
+        if trust.secret != Some(secret) || key == self.own || trust.removed.contains(&key) {
+            return false;
+        }
+        let peer = peer_id_of(&key);
+        if !trust.members.contains_key(&peer) {
+            if trust.discovered.len() >= 256 && !trust.discovered.contains_key(&peer) {
+                return false;
+            }
+            trust.discovered.insert(peer.clone(), key);
+        }
+        self.remember_address(&peer, address);
+        true
     }
 
     fn addresses(&self, peer: &PeerId) -> Vec<SocketAddr> {
@@ -190,7 +204,11 @@ impl Drop for AbortOnDrop {
 }
 
 /// Serve and sync the open library, for as long as its session lives.
-pub(crate) fn start_library_sync(state: &AppState, runtime: &Handle) {
+pub(crate) fn start_library_sync(
+    state: &AppState,
+    runtime: &Handle,
+    commands: crate::CommandSender<crate::AppCommand>,
+) {
     let Some(network) = &state.device.network else {
         return;
     };
@@ -214,7 +232,7 @@ pub(crate) fn start_library_sync(state: &AppState, runtime: &Handle) {
     let found = network.discovery.as_ref().map(Discovery::found);
     state.spawn_session_task(runtime, async move {
         let _server = server;
-        run_sync_loop(state_for_task, peers, found, replicator).await;
+        run_sync_loop(state_for_task, peers, found, replicator, commands).await;
     });
 }
 
@@ -224,6 +242,7 @@ async fn run_sync_loop(
     peers: Arc<AppPeers>,
     mut found: Option<broadcast::Receiver<PeerId>>,
     replicator: Arc<Replicator<CatalogLog, LanNetwork>>,
+    commands: crate::CommandSender<crate::AppCommand>,
 ) {
     let library = &state.library;
     let store = &state.device.store;
@@ -239,6 +258,15 @@ async fn run_sync_loop(
         }
     };
     loop {
+        if library
+            .catalog
+            .devices()
+            .await
+            .is_ok_and(|devices| !devices.iter().any(|d| d.id == own))
+        {
+            let _ = commands.dispatch(crate::AppCommand::LeaveLibrary);
+            return;
+        }
         let synced = sync_round(&state, &peers, &replicator).await;
         if synced && covers_wanted {
             // Kept for a later round if the catalog could not be read.
@@ -272,6 +300,15 @@ async fn run_sync_loop(
                 change.add(&event, own);
             }
             if change.remote {
+                if library
+                    .catalog
+                    .devices()
+                    .await
+                    .is_ok_and(|devices| !devices.iter().any(|d| d.id == own))
+                {
+                    let _ = commands.dispatch(crate::AppCommand::LeaveLibrary);
+                    return;
+                }
                 refresh_members(&state).await;
                 state.data_changed();
             }
@@ -464,17 +501,32 @@ pub(crate) async fn refresh_members(state: &AppState) {
     match library.catalog.devices().await {
         Ok(devices) => {
             if let Some(network) = &state.device.network {
+                let secret = match library.catalog.discovery_secret().await {
+                    Ok(secret) => secret,
+                    Err(error) => {
+                        log::warn!("cannot read library credential: {error}");
+                        return;
+                    }
+                };
+                let removed = match library.catalog.removed_keys().await {
+                    Ok(keys) => keys,
+                    Err(error) => {
+                        log::warn!("cannot read removals: {error}");
+                        return;
+                    }
+                };
+                {
+                    let mut trust = write(&network.peers.trust);
+                    if trust.secret != secret {
+                        trust.discovered.clear();
+                    }
+                    trust.secret = secret;
+                    trust.discovered.retain(|_, key| !removed.contains(key));
+                    trust.removed = removed;
+                }
                 network.peers.set_members(&devices);
                 if let Some(discovery) = &network.discovery {
-                    match library.catalog.discovery_secret().await {
-                        Ok(secret) => {
-                            let members = devices.iter().map(|device| peer_id_of(&device.key));
-                            discovery.set_library(secret, members.collect());
-                        }
-                        Err(error) => {
-                            log::warn!("cannot read the discovery secret: {error:?}");
-                        }
-                    }
+                    discovery.set_library(secret, network.peers.sync_targets());
                 }
             }
             let own = state.device.identity.key();

@@ -19,8 +19,8 @@
 //!
 //! A member that recognizes an announcement ([`recognize`]) remembers the
 //! addresses it carries ([`Peers::remember_address`]) and reports the peer
-//! as [found](Discovery::found). The secret grants nothing: connecting
-//! still proves the device's key, as always.
+//! as [found](Discovery::found). The secret also authenticates sync; connecting
+//! still verifies the expected peer's signed key before revealing our own.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -44,7 +44,7 @@ const TAG_BYTES: usize = 8;
 const CONTEXT: &[u8] = b"tape discovery";
 /// Announcements kept, to recognize them again when the member list or the
 /// secret changes (the device that just joined learns the secret at its
-/// first sync).
+/// pairing welcome).
 const MAX_SEEN: usize = 256;
 /// Address changes come in bursts (an interface going down drops several
 /// addresses, a new network brings them back): the name is drawn again once
@@ -142,10 +142,11 @@ impl From<mdns_sd::Error> for DiscoveryError {
 /// Stops when dropped.
 pub struct Discovery {
     announcer: Arc<Announcer>,
+    probes: Option<tokio::task::JoinHandle<()>>,
 }
 
-/// Announces this device under a fresh name: when the library's secret
-/// changes, and when this device's addresses change.
+/// Announces this device under a fresh name when the open library or
+/// this device's addresses change.
 struct Announcer {
     daemon: ServiceDaemon,
     shared: Arc<Shared>,
@@ -161,6 +162,7 @@ struct Shared {
     port: u16,
     peers: Arc<dyn Peers>,
     found: broadcast::Sender<PeerId>,
+    changed: tokio::sync::Notify,
     state: Mutex<State>,
 }
 
@@ -235,7 +237,10 @@ impl Discovery {
                 }
             })
             .map_err(|error| DiscoveryError(error.to_string()))?;
-        Ok(Self { announcer })
+        Ok(Self {
+            announcer,
+            probes: None,
+        })
     }
 
     /// The open library: its secret and its members. Called on every sync
@@ -247,6 +252,18 @@ impl Discovery {
         if announcer.shared.set_library(secret, members) {
             announcer.replace(&mut announced, secret.as_ref());
         }
+    }
+
+    /// Probe unrecognized beacons without revealing this device's identity.
+    /// Requires a Tokio runtime; dropping discovery stops the probes.
+    pub fn enable_probing(&mut self, network: Arc<crate::lan::LanNetwork>) {
+        if let Some(task) = self.probes.take() {
+            task.abort();
+        }
+        self.probes = Some(tokio::spawn(probe::run(
+            self.announcer.shared.clone(),
+            network,
+        )));
     }
 
     /// Members found at an address this device did not know yet.
@@ -313,6 +330,9 @@ impl Announcer {
 
 impl Drop for Discovery {
     fn drop(&mut self) {
+        if let Some(task) = &self.probes {
+            task.abort();
+        }
         // Ends both threads, which hold the announcer.
         let _ = self.announcer.daemon.shutdown();
     }
@@ -326,13 +346,14 @@ impl Shared {
             port,
             peers,
             found,
+            changed: tokio::sync::Notify::new(),
             state: Mutex::new(State::default()),
         }
     }
 
     /// Returns whether the secret changed (announce again). When the
     /// secret or the members changed, recognizes the announcements already
-    /// seen: a device that just joined learns the secret at its first sync.
+    /// seen: a device that just joined learns the secret at its pairing welcome.
     fn set_library(&self, secret: Option<DiscoverySecret>, members: Vec<PeerId>) -> bool {
         let mut members: Vec<PeerId> = members
             .into_iter()
@@ -353,6 +374,7 @@ impl Shared {
             .map(|(name, addresses)| (name.clone(), addresses.clone()))
             .collect();
         drop(state);
+        self.changed.notify_one();
         for (name, addresses) in seen {
             self.recognize(&name, &addresses);
         }
@@ -393,13 +415,18 @@ impl Shared {
             if state.seen.len() >= MAX_SEEN && !state.seen.contains_key(name) {
                 state.seen.clear();
             }
-            state.seen.insert(name.to_owned(), addresses.clone());
+            if state.seen.get(name) != Some(&addresses) {
+                state.seen.insert(name.to_owned(), addresses.clone());
+                self.changed.notify_one();
+            }
         }
         self.recognize(name, &addresses);
     }
 
     fn removed(&self, name: &str) {
-        lock(&self.state).seen.remove(name);
+        if lock(&self.state).seen.remove(name).is_some() {
+            self.changed.notify_one();
+        }
     }
 
     /// If a member announced itself under `name`, remember its addresses;
@@ -441,6 +468,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
+
+mod probe;
 
 #[cfg(test)]
 mod tests;

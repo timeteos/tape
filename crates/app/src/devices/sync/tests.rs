@@ -58,45 +58,32 @@ fn a_device_listed_twice_is_trusted_until_its_last_row_goes() {
     };
     let peer = peer_id_of(&tablet);
     peers.set_members(&[row(1), row(2)]);
-    assert_eq!(peers.trusted_key(&peer), Some(tablet));
+    assert_eq!(peers.known_key(&peer), Some(tablet));
     assert_eq!(peers.sync_targets(), vec![peer.clone()]);
     peers.set_members(&[row(2)]);
     assert!(peers.is_member(&peer));
     peers.set_members(&[]);
-    assert_eq!(peers.trusted_key(&peer), None);
+    assert_eq!(peers.known_key(&peer), None);
     assert!(!peers.is_member(&peer));
 }
 
 #[test]
-fn the_inviter_is_trusted_until_it_is_a_member() {
+fn secret_holders_with_unknown_keys_are_allowed_until_removed() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let store = runtime
         .block_on(ConfigStore::open(dir.path().join("config.db")))
         .unwrap();
     let own = Identity::generate().unwrap().key();
-    let inviter = Identity::generate().unwrap().key();
     let other = Identity::generate().unwrap().key();
     let peers = AppPeers::new(own, HashMap::new(), store, runtime.handle());
-    let device = |key: DeviceKey| Device {
-        id: DeviceId(u64::from_str_radix(&peer_id_of(&key).0, 16).unwrap()),
-        key,
-        name: "device".to_owned(),
-    };
-
-    peers.trust_inviter(inviter, SocketAddr::from(([192, 168, 1, 2], 47474)));
-    assert_eq!(peers.trusted_key(&peer_id_of(&inviter)), Some(inviter));
-    // A member list without it (not synced yet) keeps trusting it.
-    peers.set_members(&[device(own), device(other)]);
-    assert_eq!(peers.trusted_key(&peer_id_of(&inviter)), Some(inviter));
-    assert_eq!(peers.sync_targets().len(), 2);
-    // Once it is a member, it is trusted as such, and only as long.
-    peers.set_members(&[device(own), device(inviter)]);
-    peers.set_members(&[device(own)]);
-    assert_eq!(peers.trusted_key(&peer_id_of(&inviter)), None);
-    // This device never trusts itself.
-    assert_eq!(peers.trusted_key(&peer_id_of(&own)), None);
-    assert!(peers.sync_targets().is_empty());
+    write(&peers.trust).secret = Some(DiscoverySecret([7; 32]));
+    assert!(peers.allows(&other));
+    assert!(!peers.allows(&own));
+    write(&peers.trust).removed.push(other);
+    assert!(!peers.allows(&other));
+    peers.clear();
+    assert_eq!(peers.discovery_secret(), None);
 }
 
 #[test]

@@ -27,6 +27,7 @@ impl Device {
         let identity = Identity::generate().unwrap();
         let log = Arc::new(MemoryLog::new(device));
         let peers = Arc::new(MemoryPeers::new());
+        peers.set_secret(Some(tape_core::ops::DiscoverySecret([7; 32])));
         let config = LanConfig {
             connect_timeout: Duration::from_secs(2),
             request_timeout: Duration::from_secs(10),
@@ -74,6 +75,7 @@ async fn two_devices_pair_then_replicate() {
                 id: "library-1".into(),
                 name: "Music".into(),
                 inviter: LAPTOP,
+                secret: tape_core::ops::DiscoverySecret([7; 32]),
             },
             "Laptop",
             Ipv4Addr::new(192, 168, 1, 20),

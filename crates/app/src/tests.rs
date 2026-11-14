@@ -1169,7 +1169,7 @@ fn a_device_joins_with_the_code_and_edits_flow_both_ways() {
     let drawn = secret(&laptop).expect("the creator draws a secret");
     assert_eq!(secret(&phone), Some(drawn));
 
-    // Removing the phone draws a new one.
+    // Removing the phone preserves the creation credential.
     let phone_id = crate::tape::device_text(library_catalog(&phone).device_id());
     laptop_view
         .commands
@@ -1182,8 +1182,7 @@ fn a_device_joins_with_the_code_and_edits_flow_both_ways() {
     wait_for(laptop_view.views.library_info.updates.clone(), |info| {
         members(info) == ["Laptop"]
     });
-    let rotated = secret(&laptop).unwrap();
-    assert_ne!(rotated, drawn);
+    assert_eq!(secret(&laptop), Some(drawn));
 }
 
 /// A removed device paired again comes back under a new device id, with
@@ -1286,7 +1285,7 @@ fn a_removed_device_paired_again_syncs_under_a_new_device_id() {
 /// works any more (as after moving to another network): discovery finds
 /// them again, and edits flow as before.
 #[test]
-fn members_whose_addresses_all_changed_find_each_other_again() {
+fn offline_member_after_removal_finds_members_again_on_new_ports() {
     let laptop_dir = tempfile::tempdir().unwrap();
     let phone_dir = tempfile::tempdir().unwrap();
     // A private mDNS port on loopback, away from the real network.
@@ -1312,9 +1311,28 @@ fn members_whose_addresses_all_changed_find_each_other_again() {
             .port()
     };
     let old_ports = (port(&laptop), port(&phone));
-    drop((laptop_view, phone_view));
-    drop(laptop);
+    drop(phone_view);
     drop(phone);
+    // The phone misses a removal, which used to rotate the secret.
+    let library = open_library(&laptop);
+    laptop.inner.runtime.block_on(async {
+        let catalog = &library.catalog;
+        let before = catalog.discovery_secret().await.unwrap();
+        let removed = tape_core::ops::DeviceId(0xdead);
+        catalog
+            .add_device(
+                removed,
+                tape_network::identity::Identity::generate().unwrap().key(),
+                "Old device",
+            )
+            .await
+            .unwrap();
+        catalog.remove_device(removed).await.unwrap();
+        assert_eq!(catalog.discovery_secret().await.unwrap(), before);
+    });
+    drop(library);
+    drop(laptop_view);
+    drop(laptop);
 
     let laptop = open(laptop_dir.path(), "Laptop");
     let phone = open(phone_dir.path(), "Phone");
@@ -1345,6 +1363,107 @@ fn members_whose_addresses_all_changed_find_each_other_again() {
         known.first().map(|address| address.port()),
         Some(port(&phone))
     );
+}
+
+#[test]
+fn a_member_that_missed_an_addition_syncs_without_the_inviter() {
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let tablet_dir = tempfile::tempdir().unwrap();
+    let discovery = tape_network::discovery::DiscoveryConfig {
+        mdns_port: 40_000 + (std::process::id() % 10_000) as u16,
+        loopback: true,
+    };
+    let open = |dir: &Path, name: &str| open_networked_with(dir, name, Some(discovery.clone()));
+    let laptop = open(laptop_dir.path(), "Laptop");
+    let phone = open(phone_dir.path(), "Phone");
+    let (laptop_view, phone_view) = create_and_join(&laptop, &phone);
+    drop(laptop_view);
+    drop(laptop);
+    let tablet = open(tablet_dir.path(), "Tablet");
+    let tablet_view = invite_and_join(&phone, &phone_view, &tablet);
+    wait_for(tablet_view.views.library_info.updates.clone(), |info| {
+        members(info) == ["Laptop", "Phone", "Tablet"]
+    });
+    drop(phone_view);
+    drop(phone);
+    let laptop = open(laptop_dir.path(), "Laptop");
+    let laptop_view = app_view(&laptop);
+    tablet_view
+        .commands
+        .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
+            name: "without inviter".into(),
+            track_id: None,
+        }))
+        .unwrap();
+    wait_for(laptop_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["jazz", "without inviter"]
+    });
+    wait_for(laptop_view.views.library_info.updates.clone(), |info| {
+        members(info) == ["Laptop", "Phone", "Tablet"]
+    });
+}
+
+#[test]
+fn independently_paired_devices_find_each_other_without_knowing_eithers_key() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let c_dir = tempfile::tempdir().unwrap();
+    let d_dir = tempfile::tempdir().unwrap();
+    // Pair through two isolated copies of the original library.
+    let a = open_networked(a_dir.path(), "A");
+    let b = open_networked(b_dir.path(), "B");
+    let (a_view, b_view) = create_and_join(&a, &b);
+    drop(b_view);
+    drop(b);
+    let c = open_networked(c_dir.path(), "C");
+    let c_view = invite_and_join(&a, &a_view, &c);
+    wait_for(c_view.views.library_info.updates.clone(), |info| {
+        members(info) == ["A", "B", "C"]
+    });
+    wait_for(c_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["jazz"]
+    });
+    drop((a_view, c_view));
+    drop(a);
+    drop(c);
+    let b = open_networked(b_dir.path(), "B");
+    let b_view = app_view(&b);
+    let d = open_networked(d_dir.path(), "D");
+    let d_view = invite_and_join(&b, &b_view, &d);
+    wait_for(d_view.views.library_info.updates.clone(), |info| {
+        members(info) == ["A", "B", "D"]
+    });
+    wait_for(d_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["jazz"]
+    });
+    drop((b_view, d_view));
+    drop(b);
+    drop(d);
+    // Neither inviter is online. C and D share only the credential.
+    let discovery = tape_network::discovery::DiscoveryConfig {
+        mdns_port: 50_000 + (std::process::id() % 10_000) as u16,
+        loopback: true,
+    };
+    let c = open_networked_with(c_dir.path(), "C", Some(discovery.clone()));
+    let d = open_networked_with(d_dir.path(), "D", Some(discovery));
+    let c_view = app_view(&c);
+    let d_view = app_view(&d);
+    c_view
+        .commands
+        .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
+            name: "found".into(),
+            track_id: None,
+        }))
+        .unwrap();
+    wait_for(d_view.views.tags.updates.clone(), |tags| {
+        tag_names(tags) == ["found", "jazz"]
+    });
+    for view in [&c_view, &d_view] {
+        wait_for(view.views.library_info.updates.clone(), |info| {
+            members(info) == ["A", "B", "C", "D"]
+        });
+    }
 }
 
 /// The laptop imported two tracks; the phone joins, sees them, cannot play
@@ -3510,6 +3629,28 @@ fn the_other_device_sees_the_one_that_left_as_removed() {
 }
 
 #[test]
+fn learning_own_removal_wipes_the_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_networked(dir.path(), "Laptop");
+    let view = app_with_library(&app);
+    let library = open_library(&app);
+    let path = library.info.db_path.clone();
+    app.inner
+        .runtime
+        .block_on(library.catalog.remove_device(library.device_id()))
+        .unwrap();
+    drop(library);
+    wait_for(app.watch_session(), |session| {
+        session.mode == TapeMode::Setup
+    });
+    until("removed library deleted", || !path.exists());
+    drop(view);
+    drop(app);
+    let reopened = open_networked(dir.path(), "Laptop");
+    assert_eq!(reopened.mode(), TapeMode::Setup);
+}
+
+#[test]
 fn leaving_with_a_member_that_cannot_be_reached_ends_within_the_deadline() {
     use tape_network::lan::Peers;
 
@@ -3612,6 +3753,7 @@ fn record_other_library(
             device,
             app.device().identity.key(),
             "Other",
+            crate::devices::sync::new_discovery_secret(),
             app.inner.services.library_storage.clone(),
             store.files.clone(),
         )

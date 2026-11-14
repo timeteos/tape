@@ -50,8 +50,9 @@ impl fmt::Debug for DeviceKey {
 
 /// A library's discovery secret (ADR 0004): 32 random bytes shared by its
 /// members, so that they recognize each other's announcements on a local
-/// network without telling anyone else who they are. It grants nothing:
-/// connections still prove device keys.
+/// network without telling anyone else who they are. It also grants sync
+/// access, subject to signed device identity and local removal checks.
+/// Never log it; protect it like a device private key.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DiscoverySecret(pub [u8; 32]);
 

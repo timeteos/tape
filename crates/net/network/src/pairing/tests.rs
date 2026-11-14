@@ -6,6 +6,7 @@ fn welcome_messages_round_trip() {
         id: "lib-1".into(),
         name: "Musique é".into(),
         inviter: DeviceId(u64::MAX - 1),
+        secret: tape_core::ops::DiscoverySecret([7; 32]),
     };
     let welcome = encode_welcome(&library, "Laptop", DeviceId(3));
     assert_eq!(
@@ -40,6 +41,7 @@ async fn an_expired_invitation_is_refused() {
         id: "l".into(),
         name: "Music".into(),
         inviter: DeviceId(1),
+        secret: tape_core::ops::DiscoverySecret([7; 32]),
     };
     let invitation = laptop
         .invite(library, "Laptop", Ipv4Addr::new(10, 0, 0, 2))
@@ -62,6 +64,7 @@ mod invitation {
             id: "l".into(),
             name: "Music".into(),
             inviter: DeviceId(1),
+            secret: tape_core::ops::DiscoverySecret([7; 32]),
         };
         let (requests, _) = mpsc::channel(1);
         host.open("CODE".into(), library, "Laptop".into(), requests)

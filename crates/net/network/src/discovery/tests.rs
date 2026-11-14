@@ -223,18 +223,18 @@ mod transitions {
     }
 
     #[test]
-    fn after_a_rotation_only_the_new_secret_is_recognized() {
+    fn after_a_library_switch_only_its_secret_is_recognized() {
         let mut f = fixture();
-        let rotated = DiscoverySecret([8; 32]);
+        let other_library = DiscoverySecret([8; 32]);
         f.shared.set_library(Some(SECRET), f.members());
-        assert!(f.shared.set_library(Some(rotated), f.members()));
+        assert!(f.shared.set_library(Some(other_library), f.members()));
         // The removed device still announces with the old secret.
         f.shared
             .resolved(&f.phone_name(&SECRET, 1), vec![address(20, 47_474)]);
         assert_eq!(found(&mut f), Vec::<PeerId>::new());
         assert!(f.peers.addresses(&f.phone).is_empty());
         f.shared
-            .resolved(&f.phone_name(&rotated, 2), vec![address(21, 47_474)]);
+            .resolved(&f.phone_name(&other_library, 2), vec![address(21, 47_474)]);
         assert_eq!(found(&mut f), [f.phone.clone()]);
     }
 

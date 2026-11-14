@@ -29,7 +29,7 @@ use turso::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 15;
+pub const CATALOG_SCHEMA_VERSION: i64 = 16;
 
 const KEPT_SQL: &str = r#"
 CREATE TABLE schema_meta (

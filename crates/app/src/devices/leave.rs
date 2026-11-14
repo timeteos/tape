@@ -37,14 +37,18 @@ pub(crate) async fn handle(app: &TapeApp, state: &AppState) -> AppResult<()> {
     let device = state.device.clone();
 
     let own = state.library.device_id();
-    // Also writes a new discovery secret, which the members get along with
-    // the removal; harmless for a device that leaves.
-    state
+    // A removal learned through replication already ended this membership.
+    if state
         .library
         .catalog
-        .remove_device(own, crate::devices::sync::new_discovery_secret())
-        .await?;
-    crate::devices::sync::final_round(state, LAST_SYNC).await;
+        .devices()
+        .await?
+        .iter()
+        .any(|member| member.id == own)
+    {
+        state.library.catalog.remove_device(own).await?;
+        crate::devices::sync::final_round(state, LAST_SYNC).await;
+    }
     device.store.forget_library(&info.library_id).await?;
     if let Some(network) = &device.network {
         let mut progress = network.downloads.state();

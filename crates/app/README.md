@@ -274,7 +274,7 @@ enter app mode; a catalog command only needs `AppState`.
   `AppStore` puts downloads in the app's folders and records them in the
   device storage (`tape-storage`), for the device; `MemberSources`, given
   with each request, says which library tickets are asked for and gives
-  the trusted members and their addresses;
+  the open library credential, known peers, removed keys and remembered addresses;
 - `AppStore` tells each change of a `downloading` row (`RowChange`:
   began, finished, abandoned) on one broadcast, `Device::row_changes`; the
   open library's `downloading` table is its session's to keep:

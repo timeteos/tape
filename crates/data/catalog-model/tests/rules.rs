@@ -582,38 +582,38 @@ fn removing_an_old_membership_concurrently_with_a_new_one_keeps_the_new_one() {
 }
 
 #[test]
-fn the_latest_discovery_secret_wins() {
-    // ADR 0001, SetDiscoverySecret.
+fn the_first_discovery_secret_wins() {
+    // ADR 0001, InitializeDiscoverySecret.
     let mut phone = Replica::new(PHONE);
     let mut laptop = Replica::new(LAPTOP);
     assert_eq!(phone.snapshot().discovery_secret, None);
     write(
         &mut laptop,
         1_000,
-        OperationKind::SetDiscoverySecret {
+        OperationKind::InitializeDiscoverySecret {
             secret: DiscoverySecret([1; 32]),
         },
     );
     sync(&laptop, &mut phone);
-    // Concurrent rotations: the later one wins everywhere.
+    // Conflicting later initializations cannot replace the creation secret.
     write(
         &mut phone,
         2_001,
-        OperationKind::SetDiscoverySecret {
+        OperationKind::InitializeDiscoverySecret {
             secret: DiscoverySecret([3; 32]),
         },
     );
     write(
         &mut laptop,
         2_000,
-        OperationKind::SetDiscoverySecret {
+        OperationKind::InitializeDiscoverySecret {
             secret: DiscoverySecret([2; 32]),
         },
     );
     sync_both(&mut phone, &mut laptop);
     assert_eq!(
         laptop.snapshot().discovery_secret,
-        Some(DiscoverySecret([3; 32]))
+        Some(DiscoverySecret([1; 32]))
     );
     assert_eq!(phone.snapshot(), laptop.snapshot());
 }

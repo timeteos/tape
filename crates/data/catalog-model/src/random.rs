@@ -86,7 +86,7 @@ pub fn kind_name(kind: &OperationKind) -> &'static str {
         OperationKind::AddDevice { .. } => "AddDevice",
         OperationKind::RenameDevice { .. } => "RenameDevice",
         OperationKind::RemoveDevice { .. } => "RemoveDevice",
-        OperationKind::SetDiscoverySecret { .. } => "SetDiscoverySecret",
+        OperationKind::InitializeDiscoverySecret { .. } => "InitializeDiscoverySecret",
         OperationKind::AcquiredFile { .. } => "AcquiredFile",
         OperationKind::ReleasedFile { .. } => "ReleasedFile",
     }
@@ -196,7 +196,7 @@ impl Sim {
             83 => OperationKind::RemoveDevice {
                 device: *rng.pick(&devices)?,
             },
-            84 => OperationKind::SetDiscoverySecret {
+            84 => OperationKind::InitializeDiscoverySecret {
                 secret: DiscoverySecret([rng.below(4) as u8; 32]),
             },
             // The same blobs as the imports, so that reports and tracks
