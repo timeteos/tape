@@ -1,7 +1,11 @@
 use std::f32::consts::PI;
+use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{Bounds, PathBuilder, Pixels, Point, Rgba, Window, canvas, point, px};
+use gpui::{
+    Animation, AnimationExt, Bounds, ElementId, PathBuilder, Pixels, Point, Rgba, Window, canvas,
+    div, point, px,
+};
 
 const STROKE: f32 = 1.6;
 
@@ -85,6 +89,52 @@ pub(crate) fn half_disc(size: f32, color: Rgba) -> impl IntoElement {
     )
     .size(px(size))
     .flex_none()
+}
+
+/// An endless spinner of `size` pixels: a quarter arc turning over a faint
+/// circle, for work whose length is unknown. `id` must be unique among its
+/// siblings; still under reduced motion.
+pub(crate) fn spinner(id: impl Into<ElementId>, size: f32, color: Rgba) -> impl IntoElement {
+    div().size(px(size)).flex_none().with_animation(
+        id,
+        Animation::new(Duration::from_millis(900)).repeat_synced(),
+        move |this, turn| {
+            this.child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let (center, radius) = circle_in(bounds);
+                        let mut track = PathBuilder::stroke(px(STROKE));
+                        circle(&mut track, center, radius);
+                        paint(
+                            track,
+                            Rgba {
+                                a: color.a * 0.3,
+                                ..color
+                            },
+                            window,
+                        );
+                        let start = -PI / 2.0 + turn * 2.0 * PI;
+                        let end = start + PI / 2.0;
+                        let mut arc = PathBuilder::stroke(px(STROKE));
+                        arc.move_to(point(
+                            center.x + radius * start.cos(),
+                            center.y + radius * start.sin(),
+                        ));
+                        arc.arc_to(
+                            point(radius, radius),
+                            px(0.),
+                            false,
+                            true,
+                            point(center.x + radius * end.cos(), center.y + radius * end.sin()),
+                        );
+                        paint(arc, color, window);
+                    },
+                )
+                .size_full(),
+            )
+        },
+    )
 }
 
 fn circle_in(bounds: Bounds<Pixels>) -> (Point<Pixels>, Pixels) {

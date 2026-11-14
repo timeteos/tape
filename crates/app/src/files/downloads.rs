@@ -282,6 +282,8 @@ fn in_progress(file: StoredFile) -> InProgress {
 pub(crate) struct MemberSources {
     pub(crate) library: String,
     pub(crate) peers: Arc<AppPeers>,
+    /// Asked by the app (covers), not by the user.
+    pub(crate) background: bool,
 }
 
 impl MemberSources {
@@ -290,6 +292,7 @@ impl MemberSources {
         Arc::new(Self {
             library: state.library.info.library_id.clone(),
             peers: Arc::clone(&network.peers),
+            background: false,
         })
     }
 }
@@ -311,6 +314,10 @@ impl Sources for MemberSources {
 
     fn member_failed(&self, _peer: &PeerId) {
         self.peers.sync_wanted.notify_one();
+    }
+
+    fn background(&self) -> bool {
+        self.background
     }
 }
 
@@ -652,23 +659,49 @@ fn wanted_files(files: Vec<tape_catalog::NeededFile>) -> Vec<Wanted> {
         .collect()
 }
 
-/// Download every cover this device does not have, for a library just
-/// joined (ADR 0005, section 1). Not a user command: no message, no error
-/// shown. Only queues; the downloads go on in the background.
+/// Download every cover of the library this device lacks, after
+/// each sync (ADR 0005, "Covers"). Not a user command: no message, and its
+/// failures are not shown (the next sync asks again). Only queues; the
+/// downloads go on in the background. Files already queued or being
+/// downloaded are not asked twice (`Downloads::request`).
 pub(crate) async fn download_covers(state: &AppState) -> AppResult<()> {
     let Some(network) = &state.device.network else {
         return Ok(());
     };
-    let covers = state
-        .library
-        .catalog
-        .files(TrackFilter::All)
-        .await?
-        .into_iter()
-        .filter(|file| file.role == FileRole::Cover)
-        .collect();
-    (network.downloads)
-        .request(wanted_files(covers), MemberSources::of(state, network))
+    let all = state.library.catalog.covers().await?;
+    let blobs: Vec<BlobId> = all.iter().map(|cover| cover.blob_id).collect();
+    let rows = state.library.files.get_many(&blobs).await?;
+    let mut covers = Vec::new();
+    for cover in all {
+        let Some(row) = rows.get(&cover.blob_id) else {
+            covers.push(cover);
+            continue;
+        };
+        let here = match row.status {
+            Status::Downloading => true,
+            // The usual case, with no database read.
+            Status::Present if tokio::fs::try_exists(&row.path).await.unwrap_or(false) => true,
+            // Marks a vanished file Missing, or finds a Missing one back.
+            _ => state.library.files.locate(cover.blob_id).await?.is_some(),
+        };
+        if !here {
+            // Artwork is always restored; missing audio still requires
+            // a user action. Forget only a confirmed Missing row.
+            state.library.files.forget_missing(cover.blob_id).await?;
+            covers.push(cover);
+        }
+    }
+    if covers.is_empty() {
+        return Ok(());
+    }
+    let sources = Arc::new(MemberSources {
+        library: state.library.info.library_id.clone(),
+        peers: Arc::clone(&network.peers),
+        background: true,
+    });
+    network
+        .downloads
+        .request(wanted_files(covers), sources)
         .await;
     Ok(())
 }

@@ -1,3 +1,4 @@
+mod care;
 mod catalog;
 mod commands;
 mod controller;
@@ -5,7 +6,13 @@ mod device;
 mod devices;
 mod error;
 mod files;
+mod metadata;
 mod notifications;
+#[cfg(feature = "online-lookup")]
+pub use metadata::CoverCandidate;
+pub use metadata::{
+    CareReport, EditResult, Finding, FindingKind, TrackDetails, TrackEdit, TrackField, TrackValue,
+};
 mod playback;
 mod projection;
 mod runtime;

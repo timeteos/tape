@@ -28,6 +28,8 @@ impl TapeRoot {
         self.close_library_info_modal();
         self.close_downloads_modal();
         self.removal_modal = None;
+        self.metadata_editor = None;
+        self.library_care = None;
         self.no_space = None;
         self.track_tag_menu = None;
         self.track_context_menu = None;

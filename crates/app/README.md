@@ -281,6 +281,10 @@ enter app mode; a catalog command only needs `AppState`.
   `open_downloading` subscribes, then sets the table from the device
   storage, and `start_marks` applies each change (`mark_downloading`),
   setting it from the storage again if it missed some;
+- after each successful sync round, and when a peer pushes a cover,
+  `download_covers` asks for every cover the library's tracks refer to that
+  the device storage has no row for, never audio, with `background`
+  sources: failures are not shown, the next sync asks again;
 - the downloader is the platform's (`tape_downloader::platform`), compiled
   per platform: the app does not choose it.
 
@@ -367,3 +371,17 @@ Shutdown runs once per session. Every concurrent close waits for that same
 drain-then-abort operation. Closing is permanent, so stale clones and late
 system controls cannot restart playback. A cancelled writer completion is
 logged as failure.
+
+## Metadata and library care
+
+`TapeApp::track_details` reads all editable fields and local artwork for the desktop
+editor. `edit_tracks` applies an optimistic, atomic patch through the catalog; any
+conflict rejects the entire patch. `prepare_cover` validates and places artwork
+before a patch refers to its blob. These methods run on the application runtime.
+`scan_library` performs local read-only checks; findings carry reasons and optional
+optimistic title-cleanup patches. Duplicate detection never removes anything.
+
+The desktop enables the `online-lookup` feature for `search_cover_previews` and
+`download_cover`: explicit album searches through `tape-lookup`, cached and
+throttled independently of peer sync. Mobile builds omit it, and with it these
+methods and `CoverCandidate`. See ADR 0011 for provider policy and current limits.

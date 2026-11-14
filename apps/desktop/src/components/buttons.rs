@@ -112,27 +112,7 @@ impl TapeRoot {
         label: impl Into<SharedString>,
         on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     ) -> gpui::AnyElement {
-        let t = theme();
-        div()
-            .id(id)
-            .flex_none()
-            .h(px(22.))
-            .px(px(6.))
-            .rounded_sm()
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .text_size(px(12.))
-            .font_weight(gpui::FontWeight::NORMAL)
-            .text_color(t.text_secondary)
-            .hover(|style| style.bg(theme().ghost_hover))
-            .active(|style| style.bg(theme().ghost_selected))
-            .child(label.into())
-            .on_click(move |event, window, cx| {
-                cx.stop_propagation();
-                on_click(event, window, cx);
-            })
-            .into_any_element()
+        crate::components::form::link_button(id, label, Some(Box::new(on_click)))
     }
 
     pub(crate) fn icon_image(icon: Icon, size_px: f32) -> gpui::AnyElement {

@@ -74,15 +74,8 @@ pub(crate) async fn join_at(
         .store
         .forget_other_copies(&library.info.library_id, library.info.id)
         .await?;
-    // The covers are requested after the first sync (ADR 0005); kept, so
-    // that quitting before it does not lose the request.
-    if let Err(error) = device
-        .store
-        .set_covers_wanted(&library.info.library_id, true)
-        .await
-    {
-        log::warn!("covers will not be downloaded: {error}");
-    }
+    // Its covers are requested after the first sync, as after every sync
+    // (ADR 0005, "Covers").
     if let Err(error) = app.enter_app_async(device.clone(), library).await {
         app.show_error(error.to_string());
     }

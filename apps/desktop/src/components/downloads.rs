@@ -6,19 +6,10 @@ use crate::components::file_status::fraction;
 use crate::components::modal::modal_layer;
 use crate::components::progress_ring::{half_disc, progress_ring};
 use crate::components::tooltip::Tooltip;
-use crate::helpers::format_bytes;
+use crate::helpers::{format_bytes, tracks_text};
 use crate::icons::Icon;
 use crate::root::TapeRoot;
 use crate::theme::theme;
-
-/// "1 track", "3 tracks".
-pub(crate) fn tracks_text(count: u32) -> String {
-    if count == 1 {
-        "1 track".to_owned()
-    } else {
-        format!("{count} tracks")
-    }
-}
 
 /// Whether a download fits in the free space (unknown: it may).
 fn fits(plan: &DownloadPlan) -> bool {
@@ -161,7 +152,7 @@ impl TapeRoot {
                 row.child(progress_ring(12., Some(fraction), t.accent))
                     .child(format!(
                         "Downloading {} · {local} of {tracks} on this device",
-                        tracks_text(downloading)
+                        tracks_text(downloading as usize)
                     ))
                     .child(Self::ghost_text_button(
                         (id, 2usize),
@@ -481,7 +472,7 @@ impl TapeRoot {
             .child(div().text_color(t.text_muted).child(format!(
                 "{} to download ({}), {} free on this device.",
                 format_bytes(plan.bytes),
-                tracks_text(plan.tracks),
+                tracks_text(plan.tracks as usize),
                 format_bytes(plan.free_bytes.unwrap_or_default())
             )))
             .child(div().flex().justify_end().child(Self::ghost_text_button(

@@ -409,7 +409,7 @@ impl Import {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Audio,
     Cover,
 }
@@ -419,7 +419,7 @@ enum Kind {
 ///
 /// On a task of its own: the session ending (another library opened)
 /// does not cut it between reserving the row and settling it.
-async fn place(library: &Library, file: &PreparedFile, kind: Kind) -> AppResult<()> {
+pub(crate) async fn place(library: &Library, file: &PreparedFile, kind: Kind) -> AppResult<()> {
     let (library, file) = (library.clone(), file.clone());
     tokio::spawn(async move { place_now(&library, &file, kind).await })
         .await

@@ -258,6 +258,99 @@ impl Catalog {
         self.write_at(Timestamp(now_ms()), kinds).await
     }
 
+    /// Atomically check every loaded field and apply a patch. Replication appends
+    /// take the same author lock, so no peer write can slip between check and commit.
+    /// A conflict rejects the entire patch; callers keep their draft and reload.
+    pub async fn edit_tracks(
+        &self,
+        edits: Vec<crate::TrackEdit>,
+    ) -> Result<crate::EditResult, CatalogError> {
+        let mut seen = HashSet::new();
+        for edit in &edits {
+            if !seen.insert((edit.track.clone(), edit.field)) {
+                return Err(CatalogError::InvalidInput(
+                    "Duplicate field in metadata patch".into(),
+                ));
+            }
+            for value in [&edit.before, &edit.after].into_iter().flatten() {
+                if value.field() != edit.field {
+                    return Err(CatalogError::InvalidInput(
+                        "Metadata field/value mismatch".into(),
+                    ));
+                }
+            }
+            if edit.after.is_none() && !edit.field.is_clearable() {
+                return Err(CatalogError::InvalidInput(
+                    "Title and artist are required".into(),
+                ));
+            }
+            match &edit.after {
+                Some(TrackValue::Title(s) | TrackValue::Artist(s)) if s.trim().is_empty() => {
+                    return Err(CatalogError::InvalidInput(
+                        "Title and artist are required".into(),
+                    ));
+                }
+                Some(
+                    TrackValue::TrackNumber(0) | TrackValue::DiscNumber(0) | TrackValue::Year(0),
+                ) => {
+                    return Err(CatalogError::InvalidInput(
+                        "Numbers must be positive".into(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let mut author = self.inner.author.lock().await;
+        let mut result = crate::EditResult::default();
+        let ids: Vec<_> = edits
+            .iter()
+            .map(|e| e.track.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let tracks = self
+            .tracks(TrackQuery::new().filter(TrackFilter::Ids(ids.clone())))
+            .await?;
+        let tracks: HashMap<_, _> = tracks.into_iter().map(|t| (t.id.clone(), t)).collect();
+        for edit in &edits {
+            if tracks
+                .get(&edit.track)
+                .is_none_or(|t| t.field(edit.field) != edit.before)
+            {
+                result.conflicts.push((edit.track.clone(), edit.field));
+            }
+        }
+        if !result.conflicts.is_empty() {
+            return Ok(result);
+        }
+        let mut kinds = Vec::new();
+        for edit in edits {
+            if edit.before == edit.after {
+                continue;
+            }
+            let track = track_op_id(&edit.track)?;
+            kinds.push(match edit.after {
+                Some(value) => OperationKind::SetTrackField { track, value },
+                None => OperationKind::ClearTrackField {
+                    track,
+                    field: edit.field,
+                },
+            });
+        }
+        result.written = kinds.len();
+        if !kinds.is_empty() {
+            self.write_locked(&mut author, Timestamp(now_ms()), kinds)
+                .await?;
+        }
+        result.albums = self
+            .tracks(TrackQuery::new().filter(TrackFilter::Ids(ids)))
+            .await?
+            .into_iter()
+            .map(|t| (t.id, t.album_id))
+            .collect();
+        Ok(result)
+    }
+
     /// [`Catalog::write`] at a given wall-clock time (tests).
     pub async fn write_at(
         &self,

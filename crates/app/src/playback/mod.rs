@@ -331,12 +331,16 @@ struct CachedTrack {
     album: Option<String>,
     duration_ms: Option<u64>,
     artwork_path: Option<std::path::PathBuf>,
+    artwork_blob: Option<ops::BlobId>,
 }
 
 /// Watches the state and publishes the player and tracklist views. The only
 /// publisher of those two nodes. The tracklist is rebuilt only when the
-/// version changes; the track is re-read only when it changes.
+/// version changes or track metadata is edited; current metadata stays cached
+/// across position updates.
 pub(crate) async fn publish_loop(state: AppState, mut states: watch::Receiver<PlaybackState>) {
+    let mut operations = state.library.catalog.subscribe_operations();
+    let mut files = state.device.row_changes.subscribe();
     let mut cached: Option<CachedTrack> = None;
     let mut version = u64::MAX;
     loop {
@@ -361,8 +365,35 @@ pub(crate) async fn publish_loop(state: AppState, mut states: watch::Receiver<Pl
                 Err(error) => state.publish_last_error(error),
             }
         }
-        if states.changed().await.is_err() {
-            return;
+        tokio::select! {
+            changed = states.changed() => if changed.is_err() { return; },
+            changed = files.recv() => {
+                match changed {
+                    Ok((blob, crate::files::downloads::RowChange::Finished)) => {
+                        if cached.as_ref().is_some_and(|t| t.artwork_blob == Some(blob)) { cached = None; }
+                        version = u64::MAX;
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => { cached = None; version = u64::MAX; }
+                    _ => {}
+                }
+            }
+            event = operations.recv() => {
+                match event {
+                    Ok(event) if matches!(event.operation.kind,
+                        ops::OperationKind::SetTrackField { .. } |
+                        ops::OperationKind::ClearTrackField { .. } |
+                        ops::OperationKind::DeleteTrack { .. }) => {
+                            cached = None;
+                            version = u64::MAX;
+                        }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        cached = None;
+                        version = u64::MAX;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                    _ => {}
+                }
+            }
         }
     }
 }
@@ -429,6 +460,7 @@ async fn current_track(
         album: track.album,
         duration_ms: duration_ms(track.duration_seconds),
         artwork_path,
+        artwork_blob: track.cover_art,
     }))
 }
 

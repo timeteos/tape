@@ -19,7 +19,9 @@ sections 4 and 5.
   downloader; when it
   ends, the size and BLAKE3 check, then the store takes it in. A failure on
   the peer's side moves to the next member (with none left, the file
-  failed); this device's fails it at once; a full disk pauses the queue
+  failed, kept in the failures unless its sources say `background()`:
+  the app asks again by itself); this device's fails it at once; a full
+  disk pauses the queue
   until a request queues a file; a cancellation drops it. At start, `downloading`
   rows the downloader no longer runs are settled by their content.
   `state()` is a `watch` of a small `DownloadState`: a generation bumped at
@@ -39,7 +41,8 @@ sections 4 and 5.
   in turn (one unreachable), a wrong file never kept, no members, cancelling
   some files then all, each failure kind (`Local`, `Cancelled`, `Peer`), a
   full disk pausing then resuming, the counters and bytes, a file asked
-  again leaving the failures, leftovers settled at start, a download that
+  again leaving the failures, a background request failing without a
+  failure kept and asked again, leftovers settled at start, a download that
   ended while the app was away, two requests asked of their own members
   for their own library, tickets limited to the library and checked at
   every download, expiry.

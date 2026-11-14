@@ -12,4 +12,4 @@ mod tags;
 
 pub use formats::Format;
 pub use list::list;
-pub use prepare::prepare;
+pub use prepare::{prepare, prepare_image};

@@ -590,6 +590,22 @@ async fn the_files_of_an_album_a_tag_or_the_library_are_listed_once_each() {
     );
     // The whole library.
     assert_eq!(catalog.files(TrackFilter::All).await.unwrap().len(), 6);
+    // Its covers, each once, a disc's own included: the second Discovery
+    // track gets one of its own.
+    catalog
+        .set_cover_arts(vec![(tracks[1].clone(), blob(7), 500)])
+        .await
+        .unwrap();
+    let mut covers = listed(catalog.covers().await.unwrap());
+    covers.sort_by_key(|cover| cover.0);
+    assert_eq!(
+        covers,
+        [
+            (blob(7), FileRole::Cover, 500),
+            (blob(8), FileRole::Cover, 600),
+            (blob(9), FileRole::Cover, 700)
+        ]
+    );
     // What it uses among some blobs: audio and covers, not the others.
     let used = catalog
         .used_among(&[blob(1), blob(9), blob(42)])
@@ -1921,4 +1937,139 @@ async fn pages_of_a_sorted_list_are_the_pages_of_the_whole_list() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn metadata_patch_is_atomic_replicated_and_regroups_albums() {
+    use tape_catalog::TrackEdit;
+    let catalog = memory_catalog(LAPTOP).await;
+    let peer = empty_catalog(PHONE).await;
+    let ids = catalog
+        .register_tracks(vec![new_track("A", "Old", 1), new_track("B", "Old", 2)])
+        .await
+        .unwrap();
+    let edits = ids
+        .iter()
+        .map(|id| TrackEdit {
+            track: id.clone(),
+            field: TrackField::Album,
+            before: Some(TrackValue::Album("Old".into())),
+            after: Some(TrackValue::Album("New".into())),
+        })
+        .collect();
+    let result = catalog.edit_tracks(edits).await.unwrap();
+    assert_eq!(result.written, 2);
+    assert!(result.conflicts.is_empty());
+    assert_eq!(result.albums[0].1, result.albums[1].1);
+    assert!(
+        catalog
+            .album_groups(AlbumGroupQuery::new())
+            .await
+            .unwrap()
+            .iter()
+            .all(|a| a.title == "New")
+    );
+    sync(&catalog, &peer).await;
+    assert_eq!(
+        catalog.tracks(TrackQuery::new()).await.unwrap(),
+        peer.tracks(TrackQuery::new()).await.unwrap()
+    );
+    catalog.rebuild().await.unwrap();
+    assert_eq!(
+        catalog.tracks(TrackQuery::new()).await.unwrap(),
+        peer.tracks(TrackQuery::new()).await.unwrap()
+    );
+}
+
+#[tokio::test]
+async fn metadata_patch_conflict_keeps_every_field_and_deleted_track_is_a_conflict() {
+    use tape_catalog::TrackEdit;
+    let catalog = memory_catalog(LAPTOP).await;
+    let ids = catalog
+        .register_tracks(vec![new_track("A", "Old", 1), new_track("B", "Old", 2)])
+        .await
+        .unwrap();
+    let edit = |id: tape_core::TrackId| TrackEdit {
+        track: id,
+        field: TrackField::Album,
+        before: Some(TrackValue::Album("Old".into())),
+        after: Some(TrackValue::Album("Draft".into())),
+    };
+    catalog
+        .set_track_field(&ids[0], TrackValue::Album("Peer edit".into()))
+        .await
+        .unwrap();
+    let count = catalog.operations().await.unwrap().len();
+    let result = catalog
+        .edit_tracks(vec![edit(ids[0].clone()), edit(ids[1].clone())])
+        .await
+        .unwrap();
+    assert_eq!(result.conflicts, vec![(ids[0].clone(), TrackField::Album)]);
+    assert_eq!(result.written, 0);
+    assert_eq!(catalog.operations().await.unwrap().len(), count);
+    assert_eq!(
+        catalog
+            .track(&ids[1])
+            .await
+            .unwrap()
+            .unwrap()
+            .album
+            .as_deref(),
+        Some("Old")
+    );
+    catalog.delete_track(&ids[1]).await.unwrap();
+    assert_eq!(
+        catalog
+            .edit_tracks(vec![edit(ids[1].clone())])
+            .await
+            .unwrap()
+            .conflicts
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn metadata_patch_rolls_back_invalid_values_and_does_not_write_noops() {
+    use tape_catalog::TrackEdit;
+    let catalog = memory_catalog(LAPTOP).await;
+    let id = catalog
+        .register_tracks(vec![new_track("A", "Old", 1)])
+        .await
+        .unwrap()
+        .remove(0);
+    let before = catalog.operations().await.unwrap().len();
+    let album = TrackEdit {
+        track: id.clone(),
+        field: TrackField::Album,
+        before: Some(TrackValue::Album("Old".into())),
+        after: Some(TrackValue::Album("New".into())),
+    };
+    let title = TrackEdit {
+        track: id.clone(),
+        field: TrackField::Title,
+        before: Some(TrackValue::Title("A".into())),
+        after: Some(TrackValue::Title("x".repeat(ops::MAX_TEXT_BYTES + 1))),
+    };
+    assert!(
+        catalog
+            .edit_tracks(vec![album.clone(), title])
+            .await
+            .is_err()
+    );
+    assert_eq!(catalog.operations().await.unwrap().len(), before);
+    assert_eq!(
+        catalog.track(&id).await.unwrap().unwrap().album.as_deref(),
+        Some("Old")
+    );
+    let mut noop = album.clone();
+    noop.after = noop.before.clone();
+    assert_eq!(catalog.edit_tracks(vec![noop]).await.unwrap().written, 0);
+    assert_eq!(catalog.operations().await.unwrap().len(), before);
+    assert!(
+        catalog
+            .edit_tracks(vec![album.clone(), album])
+            .await
+            .is_err()
+    );
 }

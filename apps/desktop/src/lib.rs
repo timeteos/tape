@@ -60,6 +60,15 @@ actions!(
         ShowAll,
         Minimize,
         Zoom,
+        EditMetadata,
+        SaveEdit,
+        CancelEdit,
+        FocusNextField,
+        FocusPreviousField,
+        CareBack,
+        CareOpen,
+        CareNext,
+        CarePrevious,
     ]
 );
 
@@ -84,7 +93,20 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                 KeyBinding::new("secondary-f", OpenSearch, Some("Tape")),
                 KeyBinding::new("space", TogglePlayback, Some("Tape")),
                 KeyBinding::new("escape", ClearSearch, Some("TapeSearch")),
+                KeyBinding::new("secondary-i", EditMetadata, Some("Tape")),
+                // The metadata editor, and Library care; deeper contexts
+                // than "TapeSearch", so their Escape wins.
+                KeyBinding::new("escape", CancelEdit, Some("TapeEditor")),
+                KeyBinding::new("enter", SaveEdit, Some("TapeEditor")),
+                KeyBinding::new("secondary-enter", SaveEdit, Some("TapeEditor")),
+                KeyBinding::new("tab", FocusNextField, Some("TapeEditor")),
+                KeyBinding::new("shift-tab", FocusPreviousField, Some("TapeEditor")),
+                KeyBinding::new("escape", CareBack, Some("TapeCare")),
+                KeyBinding::new("enter", CareOpen, Some("TapeCare")),
+                KeyBinding::new("down", CareNext, Some("TapeCare")),
+                KeyBinding::new("up", CarePrevious, Some("TapeCare")),
             ]);
+            components::text_input::bind_keys(cx);
 
             // No context: works in both the "Tape" and "TapeSearch" key contexts.
             #[cfg(feature = "frame-overlay")]

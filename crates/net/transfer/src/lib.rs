@@ -99,6 +99,11 @@ pub trait Sources: Send + Sync + 'static {
     /// A member failed us (no answer, a transfer cut short). It may be gone:
     /// worth checking now, without waiting.
     fn member_failed(&self, _peer: &PeerId) {}
+    /// Asked by the app itself, not by the user, and asked again later: its
+    /// files that fail leave the queue without being kept in the failures.
+    fn background(&self) -> bool {
+        false
+    }
 }
 
 /// What this device serves to ticket holders.

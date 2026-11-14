@@ -220,6 +220,32 @@ impl Catalog {
             .collect())
     }
 
+    /// Every cover a track of the library refers to, each once. An album
+    /// shows the cover of one of its tracks, so these are all the covers
+    /// shown, including a disc's own.
+    pub async fn covers(&self) -> Result<Vec<NeededFile>, CatalogError> {
+        let mut rows = self
+            .inner
+            .readers
+            .query(
+                "SELECT cover_blob_id, MAX(cover_size) FROM tracks \
+                 WHERE cover_blob_id IS NOT NULL AND cover_size IS NOT NULL \
+                 GROUP BY cover_blob_id",
+                (),
+            )
+            .await?;
+        let mut covers = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let blob: String = row.get(0)?;
+            covers.push(NeededFile {
+                blob_id: BlobId::parse_text(&blob).map_err(invalid_id)?,
+                role: FileRole::Cover,
+                size_bytes: row.get::<i64>(1)?.max(0) as u64,
+            });
+        }
+        Ok(covers)
+    }
+
     /// What to call each of these files: its track's title, or for a cover
     /// its album's. A blob no track uses has none.
     pub async fn file_titles(
