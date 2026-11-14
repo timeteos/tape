@@ -1,7 +1,9 @@
 # 0004. Network and pairing
 
 - Status: Accepted; implemented in `tape-network` with feature `lan`.
-  Real-iPhone multicast behavior remains to be validated.
+  On iOS, discovery goes through Bonjour (section 6) and needs no multicast
+  entitlement; it is tested through Bonjour on macOS, and a check on a real
+  iPhone remains to be done.
 
 ## Context
 
@@ -204,11 +206,72 @@ sequenceDiagram
     D->>U: Normal sync pinned to discovered key
 ```
 
-Transport, SPAKE2 and interface enumeration share Rust code across platforms.
-Android holds a Wi-Fi multicast lock. iOS declares local-network usage and
-prompts for access; real-device tests must determine whether Rust mDNS needs
-Apple's multicast entitlement. A native Bonjour replacement is not implemented.
 Peer address exchange and internet rendezvous are not implemented.
+
+### 6. Discovery transport per platform
+
+Beacon names, recognition, probing and renewal are the same Rust code everywhere.
+Only the mDNS/DNS-SD transport differs. It announces a beacon name, random host
+and listening port; reports resolved instances with IPv4 addresses and port, and
+removals; and signals non-loopback IPv4 address changes so the name is renewed.
+
+| Platform | Transport | Platform requirement |
+|---|---|---|
+| Desktop, Android | `mdns-sd`: its own UDP multicast sockets on port 5353, IPv4 interfaces; answers for the random host itself; reports address changes | Android: a Wi-Fi multicast lock held by Kotlin |
+| iOS | Bonjour: mDNSResponder through the `dns_sd` C API of libSystem | `NSBonjourServices` (`_tape._tcp`) and `NSLocalNetworkUsageDescription` |
+
+iOS refuses an app's own multicast sockets unless it has Apple's restricted
+`com.apple.developer.networking.multicast` entitlement, which Tape does not have:
+no mDNS packet left a real iPhone running `mdns-sd`. Bonjour needs only the two
+Info.plist keys ([TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)).
+Its first browse triggers the local network prompt; a denial arrives in the
+browse callback as `kDNSServiceErr_PolicyDenied`, logged once.
+
+The Bonjour transport runs one thread that owns a single shared daemon connection
+and makes every `dns_sd` call:
+
+- **Announce.** The random host has no address record, so the transport
+  registers one A record per IPv4 interface on that interface only
+  (`DNSServiceRegisterRecord`), then the instance with that host and the network's
+  port (`DNSServiceRegister`, no auto-rename). The daemon does not listen on the
+  port. Withdrawing deallocates the service and removes the records, which sends
+  goodbyes.
+- **Browse.** Each instance is resolved on each interface where it appears
+  (`DNSServiceResolve`, stopped at the first answer). Its host is then queried for
+  IPv4 addresses (`DNSServiceGetAddrInfo`, kept running). The union over
+  interfaces is reported. An instance is reported removed when it is gone from
+  every interface or has no address left. At most 256 instances are followed,
+  the beacon bound of section 5. Instances ignored while full are found again
+  by restarting the browse once one leaves.
+- **Addresses.** The daemon does not report this device's address changes, so
+  the transport compares the IPv4 addresses of running interfaces other than
+  loopback and point-to-point every 5 seconds.
+- **Failures.** iOS can drop a suspended app's daemon connection, and the daemon
+  can restart; a browse or registration can also fail in its callback (access
+  denied). Every operation then ends, followed instances are reported removed,
+  and the next 5-second tick reads the addresses, reconnects, browses and
+  re-registers the current name. A denial granted later in Settings is thus
+  picked up without a relaunch.
+
+```mermaid
+sequenceDiagram
+    participant R as Rust (tape-network)
+    participant M as mDNSResponder
+    participant P as Peer
+    R->>M: RegisterRecord A tape-nonce.local. per interface
+    R->>M: Register instance, host tape-nonce.local., listening port
+    M-->>P: mDNS announcements and answers
+    R->>M: Browse _tape._tcp
+    M-->>R: Instance added on interface i
+    R->>M: Resolve instance on i
+    M-->>R: Host and port
+    R->>M: GetAddrInfo IPv4 host on i
+    M-->>R: Addresses (added or removed)
+    Note over R: Report to discovery state: resolved, removed
+```
+
+The Bonjour transport is built on every Apple platform, so macOS tests exercise
+it; only iOS selects it by default. macOS desktop keeps `mdns-sd`.
 
 ## Alternatives considered
 
@@ -238,9 +301,14 @@ Peer address exchange and internet rendezvous are not implemented.
 - `_tape._tcp` reveals that Tape runs on a device. The port is constant for the
   life of the process. Traffic analysis, MAC addresses and other services are
   outside Tape's identity protection.
-- mdns-sd may briefly advertise the old nonce before reporting an address change,
-  especially on wake on another network. This pre-existing discovery limitation
-  remains; there is no durable TLS identity to probe.
+- The transport may advertise the old nonce before reporting an address change,
+  especially on wake on another network. `mdns-sd` does so until it notices.
+  On iOS, mDNSResponder answers for the registration, not the app: while the app
+  is suspended (not playing), the old name stays registered on whatever network
+  the phone joins, until iOS drops the app's daemon connection or the app resumes
+  and its next 5-second check renews the name. Withdrawing when the app goes to
+  the background would close this; it needs a lifecycle signal from Swift that
+  does not exist yet. There is no durable TLS identity to probe.
 - Discovery requires multicast reachability on the same local network and an
   open shared library. Firewalls, multicast filtering and disconnected networks
   cannot be solved by authentication.
@@ -257,3 +325,6 @@ App tests cover an offline member missing a removal and both restarting on new
 ports, a member missing an addition while the inviter is unavailable, and two
 members paired independently through offline inviters. Simulations exercise probe
 loss, reordered completions, retry fairness, removals, library switches and restarts.
+Real-network discovery tests run over `mdns-sd`; on macOS they also run over
+Bonjour with a private service type. They cover finding each other, renewal and
+withdrawal.

@@ -23,7 +23,7 @@ in the ADRs, which stay the reference:
 | `sim` | this crate | An in-memory `Network` for tests: links cut and healed, requests and responses lost or duplicated, with seeded probabilities (`SimRng`). |
 | `lan::LanNetwork` (feature `lan`) | this crate | The real `Network`: one TCP port given by the OS, TLS 1.3, three kinds of connections. |
 | `lan::Peers` trait | implemented by the app | What the network asks about the open library: its secret, known keys, whether a key is allowed, addresses. |
-| `discovery::Discovery` | this crate | mDNS announcements and the probes of unknown members. |
+| `discovery::Discovery` | this crate | mDNS announcements and the probes of unknown members, over a per-platform transport. |
 | `pairing`, `pairing_code` | this crate | Invitations, the code a user types, the SPAKE2 exchange. |
 | `files::Tickets` trait | implemented by `tape-transfer` | Whether a download token is good for a file. |
 | Payloads | protocol crates | The network transports request bodies without interpreting protocol payloads. |
@@ -209,6 +209,14 @@ go before retries.
 A key found by a probe is kept in memory only, for the open library, until the
 log brings its membership.
 
+**One state, two transports.** Everything above is the same code on every
+platform. Only the transport that carries the announcements differs, behind a
+small private `Transport` trait chosen by `DiscoveryConfig`: `mdns-sd` on
+desktop and Android, the system's Bonjour on iOS. Both feed the same state: an
+instance resolved to addresses at a port, an instance gone, this device's
+addresses changed. Why iOS differs, and how each works:
+[ADR 0004](../../../docs/decisions/0004-network-and-pairing.md), section 6.
+
 ## Downloads
 
 Platform downloaders (WorkManager, background `URLSession`) speak plain HTTPS
@@ -280,7 +288,8 @@ The ones to keep in mind when reading the code:
   stay until the connections close.
 - **mDNS still shows something.** `_tape._tcp` says that Tape runs here, the
   port is the same for the life of the process, and on waking up on another
-  network the old name can be announced briefly.
+  network the old name can be announced for a while (on iOS, as long as the
+  app stays suspended).
 - **A download ticket can be stolen** by someone in the middle, because
   platform downloaders check no certificate. File hashes protect what is kept,
   not the token ([ADR 0005](../../../docs/decisions/0005-downloads.md),
@@ -300,6 +309,7 @@ The ones to keep in mind when reading the code:
 | `src/identity.rs` | The permanent key, peer ids, signing and verifying a proof. |
 | `src/pairing.rs`, `src/pairing_code.rs` | Invitations and the exchange; the code's encoding. |
 | `src/discovery.rs`, `src/discovery/probe.rs` | Beacons and their recognition; the probe schedule. |
+| `src/discovery/mdns.rs`, `src/discovery/bonjour.rs` | The two transports: mdns-sd, and `dns_sd` (Apple platforms only). |
 | `src/files.rs` | The ticket download route. |
 
 ## Tests
@@ -326,7 +336,11 @@ The ones to keep in mind when reading the code:
 - `tests/anonymous.rs` (feature `lan`): HTTP/1.1 connections reach only ticket
   downloads, and only a few are served at once.
 - `tests/discovery.rs` (feature `lan`, real mDNS on loopback and a private
-  port): two members find each other's address.
+  port): two members find each other's address. On macOS, the same through
+  Bonjour under a private service type (`_tape-test._tcp`), on the machine's
+  real interfaces.
+- `src/discovery/tests.rs` also renews a name over real mDNS (and Bonjour on
+  macOS): the other member sees the new name and loses the old one.
 
 ## Does not
 

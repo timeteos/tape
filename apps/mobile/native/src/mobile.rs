@@ -53,8 +53,9 @@ pub fn native_open(
             config.device_name = device_name;
             config.files_path = files_path;
             config.sync = true;
-            // Needs a Wi-Fi multicast lock held by the Kotlin side to receive
-            // announcements on most phones (ADR 0004).
+            // The platform's transport (ADR 0004): mdns-sd on Android, which
+            // needs the Wi-Fi multicast lock held by the Kotlin side on most
+            // phones; Bonjour on iOS.
             config.discovery = Some(tape_network::discovery::DiscoveryConfig::default());
             *slot = Some(Arc::new(open_android_app_shell(config, cache_path)?));
             log::info!("nativeOpen completed");

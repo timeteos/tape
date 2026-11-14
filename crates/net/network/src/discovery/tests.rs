@@ -1,7 +1,11 @@
 use super::*;
+use std::net::IpAddr;
 
 #[test]
 fn only_ipv4_addresses_that_come_or_go_mean_a_move() {
+    use mdns::moves;
+    use mdns_sd::DaemonEvent;
+
     let lan: IpAddr = [192, 168, 1, 20].into();
     assert!(moves(&DaemonEvent::IpAdd(lan)));
     assert!(moves(&DaemonEvent::IpDel(lan)));
@@ -14,22 +18,36 @@ fn only_ipv4_addresses_that_come_or_go_mean_a_move() {
 /// simulated without privileges; what it triggers can.
 #[test]
 fn a_device_that_moves_is_announced_under_a_fresh_name() {
+    let mdns = 30_000 + (std::process::id() % 10_000) as u16;
+    let config = DiscoveryConfig::Mdns {
+        port: mdns,
+        loopback: true,
+    };
+    announced_under_a_fresh_name(&config, 47_011, 47_012);
+}
+
+/// The same through the system's Bonjour, under a private service type.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_device_that_moves_is_announced_under_a_fresh_name_with_bonjour() {
+    let config = DiscoveryConfig::Bonjour {
+        service_type: "_tape-test._tcp.local.",
+    };
+    announced_under_a_fresh_name(&config, 47_013, 47_014);
+}
+
+fn announced_under_a_fresh_name(config: &DiscoveryConfig, laptop_port: u16, phone_port: u16) {
     use crate::identity::Identity;
     use crate::lan::MemoryPeers;
 
-    let mdns = 30_000 + (std::process::id() % 10_000) as u16;
     let start = |port| {
         let identity = Identity::generate().unwrap();
         let peers = Arc::new(MemoryPeers::new());
-        let config = DiscoveryConfig {
-            mdns_port: mdns,
-            loopback: true,
-        };
-        let discovery = Discovery::start(identity.peer_id(), port, peers.clone(), config);
+        let discovery = Discovery::start(identity.peer_id(), port, peers.clone(), config.clone());
         (identity, peers, discovery.unwrap())
     };
-    let (laptop, laptop_peers, laptop_discovery) = start(47_011);
-    let (phone, phone_peers, phone_discovery) = start(47_012);
+    let (laptop, laptop_peers, laptop_discovery) = start(laptop_port);
+    let (phone, phone_peers, phone_discovery) = start(phone_port);
     laptop_peers.trust(phone.key(), None);
     phone_peers.trust(laptop.key(), None);
     let secret = DiscoverySecret([5; 32]);
@@ -37,15 +55,13 @@ fn a_device_that_moves_is_announced_under_a_fresh_name() {
     laptop_discovery.set_library(Some(secret), members.clone());
     phone_discovery.set_library(Some(secret), members);
 
-    let announced = |discovery: &Discovery| {
-        let fullname = lock(&discovery.announcer.announced).clone().unwrap();
-        instance_name(&fullname).unwrap().to_owned()
-    };
-    let seen_by_phone = |name: &str| {
+    let announced = |discovery: &Discovery| lock(&discovery.announcer.announced).clone().unwrap();
+    let seen_by_phone = |name: &str, seen: bool| {
         for _ in 0..200 {
             if lock(&phone_discovery.announcer.shared.state)
                 .seen
                 .contains_key(name)
+                == seen
             {
                 return true;
             }
@@ -54,12 +70,22 @@ fn a_device_that_moves_is_announced_under_a_fresh_name() {
         false
     };
     let before = announced(&laptop_discovery);
-    assert!(seen_by_phone(&before), "the phone never saw the laptop");
+    assert!(
+        seen_by_phone(&before, true),
+        "the phone never saw the laptop"
+    );
 
     laptop_discovery.announcer.renew();
     let after = announced(&laptop_discovery);
     assert_ne!(before, after);
-    assert!(seen_by_phone(&after), "the phone never saw the new name");
+    assert!(
+        seen_by_phone(&after, true),
+        "the phone never saw the new name"
+    );
+    assert!(
+        seen_by_phone(&before, false),
+        "the old name was never withdrawn"
+    );
     // Still recognized: same device, same secret.
     let state = lock(&phone_discovery.announcer.shared.state);
     assert_eq!(
@@ -118,6 +144,8 @@ fn malformed_names_are_ignored() {
 
 #[test]
 fn instance_names_are_read_from_full_names() {
+    use mdns::instance_name;
+
     assert_eq!(instance_name("abc._tape._tcp.local."), Some("abc"));
     assert_eq!(instance_name("abc._http._tcp.local."), None);
 }

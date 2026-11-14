@@ -1,5 +1,6 @@
-//! Finding members again over real mDNS, on loopback and a private port so
-//! that the test does not mix with the real network.
+//! Finding members again over real mDNS: mdns-sd on loopback and a private
+//! port, and on macOS the system's Bonjour under a private service type, so
+//! that the tests do not mix with real devices.
 
 #![cfg(feature = "lan")]
 
@@ -19,13 +20,9 @@ struct Device {
     discovery: Discovery,
 }
 
-fn device(port: u16, mdns_port: u16) -> Device {
+fn device(port: u16, config: DiscoveryConfig) -> Device {
     let identity = Identity::generate().unwrap();
     let peers = Arc::new(MemoryPeers::new());
-    let config = DiscoveryConfig {
-        mdns_port,
-        loopback: true,
-    };
     let discovery = Discovery::start(identity.peer_id(), port, peers.clone(), config).unwrap();
     Device {
         key: identity.key(),
@@ -61,9 +58,27 @@ async fn found(mut found: tokio::sync::broadcast::Receiver<PeerId>, peer: &PeerI
 /// end.
 #[tokio::test(flavor = "multi_thread")]
 async fn members_find_each_other_at_their_new_address() {
-    let mdns = mdns_port(0);
-    let laptop = device(47_001, mdns);
-    let phone = device(47_002, mdns);
+    let config = DiscoveryConfig::Mdns {
+        port: mdns_port(0),
+        loopback: true,
+    };
+    find_each_other(config, 47_001, 47_002).await;
+}
+
+/// The same through mDNSResponder, as on iOS. Announced on the machine's
+/// real interfaces: it needs one with an IPv4 address.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn members_find_each_other_through_bonjour() {
+    let config = DiscoveryConfig::Bonjour {
+        service_type: "_tape-test._tcp.local.",
+    };
+    find_each_other(config, 47_003, 47_004).await;
+}
+
+async fn find_each_other(config: DiscoveryConfig, laptop_port: u16, phone_port: u16) {
+    let laptop = device(laptop_port, config.clone());
+    let phone = device(phone_port, config);
     // They trust each other but have no address.
     laptop.peers.trust(phone.key, None);
     phone.peers.trust(laptop.key, None);
@@ -87,7 +102,7 @@ async fn members_find_each_other_at_their_new_address() {
     let addresses = laptop.peers.addresses(&phone.peer);
     assert!(!addresses.is_empty());
     assert!(
-        addresses.iter().all(|address| address.port() == 47_002),
+        addresses.iter().all(|address| address.port() == phone_port),
         "{addresses:?}"
     );
 }
