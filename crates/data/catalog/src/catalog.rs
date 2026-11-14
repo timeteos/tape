@@ -1138,21 +1138,6 @@ impl Catalog {
         Ok(files)
     }
 
-    /// The number of artists `artists` lists with `local_only`, without
-    /// pagination.
-    pub async fn count_artists(&self, local_only: bool) -> Result<usize, CatalogError> {
-        let mut sql = String::from("SELECT COUNT(*) FROM artists");
-        if local_only {
-            sql.push_str(" WHERE ");
-            sql.push_str(query_sql::local_artists_condition());
-        }
-        self.count(query_sql::SqlQuery {
-            sql,
-            params: Vec::new(),
-        })
-        .await
-    }
-
     /// Runs a `SELECT COUNT(...)` query.
     async fn count(&self, query: query_sql::SqlQuery) -> Result<usize, CatalogError> {
         let mut rows = self
@@ -1266,8 +1251,10 @@ impl Catalog {
         Ok(groups)
     }
 
+    /// Artists named, as track or album artist, on a track matching the
+    /// query's filter.
     pub async fn artists(&self, query: ArtistQuery) -> Result<Vec<Artist>, CatalogError> {
-        self.artists_where(None, query.local_only, query.limit, query.offset)
+        self.artists_where(None, &query.filter, query.limit, query.offset)
             .await
     }
 
@@ -1275,7 +1262,7 @@ impl Catalog {
     /// id is unknown.
     pub async fn artist(&self, id: &ArtistId) -> Result<Option<Artist>, CatalogError> {
         Ok(self
-            .artists_where(Some(id), false, None, None)
+            .artists_where(Some(id), &TrackFilter::All, None, None)
             .await?
             .into_iter()
             .next())
@@ -1284,18 +1271,19 @@ impl Catalog {
     async fn artists_where(
         &self,
         id: Option<&ArtistId>,
-        local_only: bool,
+        filter: &TrackFilter,
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<Vec<Artist>, CatalogError> {
         let mut sql = String::from("SELECT id, name, sort_name FROM artists");
         let mut values = Vec::new();
         let mut conditions = Vec::new();
-        if local_only {
-            conditions.push(query_sql::local_artists_condition());
+        if let Some(matching) = query_sql::matching_artists_condition(filter)? {
+            values = matching.params;
+            conditions.push(matching.sql);
         }
         if id.is_some() {
-            conditions.push("id = ?");
+            conditions.push("id = ?".to_owned());
         }
         if !conditions.is_empty() {
             sql.push_str(" WHERE ");

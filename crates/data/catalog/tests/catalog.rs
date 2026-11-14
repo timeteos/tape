@@ -1328,10 +1328,9 @@ async fn local_only_artists_are_those_named_on_a_local_track() {
         .await
         .unwrap();
     assert_eq!(all.len(), 4);
-    assert_eq!(catalog.count_artists(false).await.unwrap(), 4);
 
     let query = tape_core::ArtistQuery {
-        local_only: true,
+        filter: TrackFilter::local(),
         ..tape_core::ArtistQuery::new()
     };
     // "Various" is only the album artist of a local track.
@@ -1339,7 +1338,6 @@ async fn local_only_artists_are_those_named_on_a_local_track() {
         names(catalog.artists(query.clone()).await.unwrap()),
         ["Daft Punk", "Guest", "Various"]
     );
-    assert_eq!(catalog.count_artists(true).await.unwrap(), 3);
 
     // Pagination applies after the filter.
     let page = tape_core::ArtistQuery {
@@ -1937,6 +1935,76 @@ async fn pages_of_a_sorted_list_are_the_pages_of_the_whole_list() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn artist_filters_match_all_tags_and_local_status_on_the_same_track() {
+    use tape_core::ArtistQuery;
+    let catalog = memory_catalog(LAPTOP).await;
+    let mut first = new_track("Both tags, remote", "One", 41);
+    first.artist = "Alpha".into();
+    first.album_artist = Some("Credit".into());
+    let mut second = new_track("One tag, local", "Two", 42);
+    second.artist = "Alpha".into();
+    let mut third = new_track("Other artist", "Three", 43);
+    third.artist = "Beta".into();
+    let tracks = catalog
+        .register_tracks(vec![first, second, third])
+        .await
+        .unwrap();
+    catalog
+        .released_files(vec![blob(41), blob(42), blob(43)])
+        .await
+        .unwrap();
+    catalog
+        .acquired_files(vec![blob(42), blob(43)])
+        .await
+        .unwrap();
+    let a = catalog.create_tag("a").await.unwrap();
+    let b = catalog.create_tag("b").await.unwrap();
+    catalog.add_tag_to_tracks(&a, &tracks[..2]).await.unwrap();
+    catalog
+        .add_tag_to_tracks(&b, &[tracks[0].clone(), tracks[2].clone()])
+        .await
+        .unwrap();
+    let filter = TrackFilter::has_all_tags(vec![a, b]);
+    let names = |rows: Vec<tape_core::Artist>| {
+        rows.into_iter()
+            .map(|artist| artist.name)
+            .collect::<Vec<_>>()
+    };
+    let tagged = ArtistQuery {
+        filter: filter.clone(),
+        ..ArtistQuery::new()
+    };
+    assert_eq!(
+        names(catalog.artists(tagged).await.unwrap()),
+        ["Alpha", "Credit"]
+    );
+    let local = ArtistQuery {
+        filter: TrackFilter::and(vec![filter, TrackFilter::local()]),
+        ..ArtistQuery::new()
+    };
+    assert!(
+        catalog.artists(local.clone()).await.unwrap().is_empty(),
+        "another local track by Alpha must not satisfy the tags on its remote track"
+    );
+    catalog.acquired_files(vec![blob(41)]).await.unwrap();
+    assert_eq!(
+        names(catalog.artists(local.clone()).await.unwrap()),
+        ["Alpha", "Credit"]
+    );
+    let page = ArtistQuery {
+        limit: Some(1),
+        offset: Some(1),
+        ..local
+    };
+    assert_eq!(names(catalog.artists(page).await.unwrap()), ["Credit"]);
+    let untagged = ArtistQuery {
+        filter: TrackFilter::has_no_tags(),
+        ..ArtistQuery::new()
+    };
+    assert!(catalog.artists(untagged).await.unwrap().is_empty());
 }
 
 #[tokio::test]

@@ -224,11 +224,20 @@ pub fn tracks_where(
     })
 }
 
-/// The condition on the `artists` view for artists named on at least one
-/// track that is on this device, as its artist or album artist.
-pub fn local_artists_condition() -> &'static str {
-    "EXISTS (SELECT 1 FROM tracks WHERE tracks.availability = 'local' \
-     AND (tracks.artist = artists.name OR tracks.album_artist = artists.name))"
+/// Artists credited on a track matching this filter. Both constraints must
+/// match the same track (in particular, tags combined with local availability).
+/// `None` when the filter matches every track.
+pub fn matching_artists_condition(filter: &TrackFilter) -> Result<Option<SqlQuery>, CatalogError> {
+    let mut builder = SqlBuilder::new();
+    Ok(builder
+        .track_filter(filter, "tracks")?
+        .map(|condition| SqlQuery {
+            sql: format!(
+                "EXISTS (SELECT 1 FROM tracks WHERE \
+            (tracks.artist = artists.name OR tracks.album_artist = artists.name) AND ({condition}))"
+            ),
+            params: builder.params,
+        }))
 }
 
 struct SqlBuilder {

@@ -202,7 +202,7 @@ async fn measure(size: usize) {
     timed("artists, local only, a page of 200", async {
         catalog
             .artists(ArtistQuery {
-                local_only: true,
+                filter: TrackFilter::local(),
                 limit: Some(200),
                 ..ArtistQuery::new()
             })

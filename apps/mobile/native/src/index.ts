@@ -16,6 +16,20 @@ export async function setLibraryGroupBy(groupBy: string): Promise<void> {
   await TapeMobileBridgeModule.setLibraryGroupBy(groupBy);
 }
 
+/** Sort the `groupBy` listing ("track" or "album") by `attribute` first. */
+export async function setLibrarySort(
+  groupBy: string,
+  attribute: string,
+  ascending: boolean,
+): Promise<void> {
+  await TapeMobileBridgeModule.setLibrarySort(groupBy, attribute, ascending);
+}
+
+/** Close the album or artist page open over the listing. */
+export async function closePage(): Promise<void> {
+  await TapeMobileBridgeModule.closePage();
+}
+
 export async function setLibraryTrackVisibleRange(
   start: number,
   end: number,

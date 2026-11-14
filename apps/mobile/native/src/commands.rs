@@ -2,9 +2,10 @@ use std::future::Future;
 use std::sync::Mutex;
 
 use tape_app::{
-    AppCommand, AppView, CatalogCommand, CatalogViewModel, CollectionKind, CommandView,
-    DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT, DeviceCommand, DownloadScope, FileCommand,
-    NotificationCommand, Order, PlaybackCommand, SetupCommand, StateView, TapeApp,
+    AlbumSortAttribute, AlbumSortSpec, AppCommand, AppView, CatalogCommand, CatalogViewModel,
+    CollectionKind, CommandView, DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT, DeviceCommand,
+    DownloadScope, FileCommand, NotificationCommand, Order, PlaybackCommand, SetupCommand,
+    SortOrder, StateView, TapeApp, TrackSortAttribute, TrackSortSpec, prepend_track_sort,
 };
 use tape_core::TagId;
 
@@ -13,7 +14,7 @@ use crate::observer::{ObserverHandle, SnapshotCallback};
 use crate::{MobileBridgeError, MobileBridgeResult};
 
 /// A scope from the UI: its kind (`track`, `file`, `album`, `artist`,
-/// `tag`, `library`) and the id of what it names (none for the library).
+/// `tags` with a JSON list of tag ids, `library`) and the id of what it names (none for the library).
 pub fn parse_scope(kind: &str, id: String) -> MobileBridgeResult<DownloadScope> {
     Ok(match kind {
         "track" => DownloadScope::Track(id.into()),
@@ -23,7 +24,13 @@ pub fn parse_scope(kind: &str, id: String) -> MobileBridgeResult<DownloadScope> 
         ),
         "album" => DownloadScope::Album(id.into()),
         "artist" => DownloadScope::Artist(id.into()),
-        "tag" => DownloadScope::Tag(id.into()),
+        "tags" => DownloadScope::Tags(
+            serde_json::from_str::<Vec<String>>(&id)
+                .map_err(|error| MobileBridgeError::new(error.to_string()))?
+                .into_iter()
+                .map(TagId::from)
+                .collect(),
+        ),
         "library" => DownloadScope::Library,
         other => return Err(MobileBridgeError::new(format!("unknown scope: {other}"))),
     })
@@ -57,6 +64,64 @@ pub enum MobileLibraryGroupBy {
     Track,
     Album,
     Artist,
+}
+
+fn parse_track_sort(name: &str, order: SortOrder) -> MobileBridgeResult<TrackSortAttribute> {
+    Ok(match name {
+        "artist" => TrackSortAttribute::Artist(order),
+        "title" => TrackSortAttribute::Title(order),
+        "album" => TrackSortAttribute::Album(order),
+        "year" => TrackSortAttribute::Year(order),
+        "duration" => TrackSortAttribute::Duration(order),
+        other => {
+            return Err(MobileBridgeError::new(format!(
+                "unknown track sort: {other}"
+            )));
+        }
+    })
+}
+
+fn parse_album_sort(name: &str, order: SortOrder) -> MobileBridgeResult<AlbumSortAttribute> {
+    Ok(match name {
+        "title" => AlbumSortAttribute::Title(order),
+        "artist" => AlbumSortAttribute::Artist(order),
+        "year" => AlbumSortAttribute::Year(order),
+        other => {
+            return Err(MobileBridgeError::new(format!(
+                "unknown album sort: {other}"
+            )));
+        }
+    })
+}
+
+/// The rows of the track listing asked for when it is shown; the UI asks for
+/// others as it scrolls.
+const FIRST_TRACK_ROWS: std::ops::Range<usize> = 0..200;
+
+fn show_tracks(sort: TrackSortSpec) -> CatalogCommand {
+    CatalogCommand::ShowTracks {
+        sort,
+        range: FIRST_TRACK_ROWS,
+    }
+}
+
+fn show_albums(sort: AlbumSortSpec) -> CatalogCommand {
+    CatalogCommand::ShowAlbums { sort }
+}
+
+/// The track sort of the listing when it is the one shown, else the default.
+fn track_sort_shown(shown: &CatalogViewModel) -> TrackSortSpec {
+    match shown {
+        CatalogViewModel::Tracks(view) => view.sort,
+        _ => DEFAULT_TRACK_SORT,
+    }
+}
+
+fn album_sort_shown(shown: &CatalogViewModel) -> AlbumSortSpec {
+    match shown {
+        CatalogViewModel::Albums(view) => view.sort,
+        _ => DEFAULT_ALBUM_SORT,
+    }
 }
 
 pub struct MobileBridge {
@@ -138,22 +203,48 @@ impl MobileBridge {
     pub fn set_library_group_by(&self, group_by: MobileLibraryGroupBy) -> MobileBridgeResult<()> {
         let app = self.app_command_view()?;
         let shown = &app.views.catalog.view;
-        self.dispatch_app(match group_by {
-            MobileLibraryGroupBy::Track => AppCommand::Catalog(CatalogCommand::ShowTracks {
-                sort: match shown {
-                    CatalogViewModel::Tracks(view) => view.sort,
-                    _ => DEFAULT_TRACK_SORT,
-                },
-                range: 0..200,
-            }),
-            MobileLibraryGroupBy::Album => AppCommand::Catalog(CatalogCommand::ShowAlbums {
-                sort: match shown {
-                    CatalogViewModel::Albums(view) => view.sort,
-                    _ => DEFAULT_ALBUM_SORT,
-                },
-            }),
-            MobileLibraryGroupBy::Artist => AppCommand::Catalog(CatalogCommand::ShowArtists),
-        })
+        self.dispatch_app(AppCommand::Catalog(match group_by {
+            MobileLibraryGroupBy::Track => show_tracks(track_sort_shown(shown)),
+            MobileLibraryGroupBy::Album => show_albums(album_sort_shown(shown)),
+            MobileLibraryGroupBy::Artist => CatalogCommand::ShowArtists,
+        }))
+    }
+
+    /// Sort the `group_by` listing (tracks or albums) by this attribute
+    /// first, the previous order breaking ties, as on the desktop. The
+    /// previous order is that of the listing when it is the one shown, the
+    /// default otherwise.
+    pub fn set_library_sort(
+        &self,
+        group_by: MobileLibraryGroupBy,
+        attribute: &str,
+        ascending: bool,
+    ) -> MobileBridgeResult<()> {
+        let app = self.app_command_view()?;
+        let shown = &app.views.catalog.view;
+        let order = if ascending {
+            SortOrder::Up
+        } else {
+            SortOrder::Down
+        };
+        self.dispatch_app(AppCommand::Catalog(match group_by {
+            MobileLibraryGroupBy::Track => show_tracks(prepend_track_sort(
+                parse_track_sort(attribute, order)?,
+                track_sort_shown(shown),
+            )),
+            MobileLibraryGroupBy::Album => show_albums([
+                parse_album_sort(attribute, order)?,
+                album_sort_shown(shown)[0],
+            ]),
+            MobileLibraryGroupBy::Artist => {
+                return Err(MobileBridgeError::new("artists have no sort"));
+            }
+        }))
+    }
+
+    /// Go back from an album or artist page to the listing.
+    pub fn close_page(&self) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Catalog(CatalogCommand::ClosePage))
     }
 
     pub fn set_library_track_visible_range(&self, start: u32, end: u32) -> MobileBridgeResult<()> {

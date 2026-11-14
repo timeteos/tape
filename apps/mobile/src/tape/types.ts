@@ -25,6 +25,8 @@ export type LibraryGroupOptionDto = {
 
 export type LibraryHeaderDto = {
   groups: LibraryGroupOptionDto[];
+  durationSeconds: number;
+  downloadedBytes: number;
 };
 
 export type EmptyLibraryDto = Record<string, never>;
@@ -37,7 +39,7 @@ export type LibraryErrorDto = {
 /** A track's audio file on this device; the desktop's vocabulary. */
 export type FileStatusDto = "local" | "downloading" | "failed" | "remote" | "missing";
 
-export type TrackSortAttributeDto = "title" | "album" | "artist" | "duration";
+export type TrackSortAttributeDto = "title" | "album" | "artist" | "year" | "duration";
 
 export type TrackRowDto = {
   id: string;
@@ -72,7 +74,7 @@ export type TrackDataDto = {
   sortAscending: boolean;
 };
 
-export type AlbumSortAttributeDto = "name" | "artist";
+export type AlbumSortAttributeDto = "title" | "artist" | "year";
 
 export type AlbumRowDto = {
   albumId: string | null;

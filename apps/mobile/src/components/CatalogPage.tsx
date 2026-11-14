@@ -8,7 +8,9 @@ import {
   Text,
   View,
 } from "react-native";
-import Svg, { Path } from "react-native-svg";
+import Pill from "./Pill";
+import SharedIcon from "./SharedIcon";
+import { colors } from "./theme";
 
 import {
   act,
@@ -21,6 +23,7 @@ import {
   type ActionsTarget,
 } from "@/src/components/Downloads";
 import { pressFile } from "@/src/tape/downloads";
+import { plural } from "@/src/tape/format";
 import { imageUri } from "@/src/tape/useAppSnapshot";
 import type {
   AlbumRowDto,
@@ -91,7 +94,7 @@ export default function CatalogPage(props: Props) {
     artworkPath = page.album?.artworkPath ?? null;
     title = page.album?.albumTitle || title;
     files = page.album?.files ?? null;
-    subtitle = [page.album?.artistName, countLabel(page.tracks.length, "track")]
+    subtitle = [page.album?.artistName, plural(page.tracks.length, "track")]
       .filter(Boolean)
       .join(" · ");
   } else if (page?.kind === "artistDetail") {
@@ -105,8 +108,8 @@ export default function CatalogPage(props: Props) {
     title = page.artist?.artistName || title;
     files = page.artist?.files ?? null;
     subtitle = [
-      countLabel(page.artist?.albumCount ?? 0, "album"),
-      countLabel(page.artist?.files.tracks ?? tracks.length, "track"),
+      plural(page.artist?.albumCount ?? 0, "album"),
+      plural(page.artist?.files.tracks ?? tracks.length, "track"),
     ].join(" · ");
   }
 
@@ -123,9 +126,7 @@ export default function CatalogPage(props: Props) {
           onPress={onBack}
           style={({ pressed }) => [styles.backButton, pressed && styles.pressed]}
         >
-          <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
-            <Path d="M15 5l-7 7 7 7" stroke="#F4F7F5" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
-          </Svg>
+          <View style={{ transform: [{ rotate: "180deg" }] }}><SharedIcon name="chevron" /></View>
           <Text style={styles.backText}>{props.backLabel}</Text>
         </Pressable>
         <DownloadsButton />
@@ -160,8 +161,8 @@ export default function CatalogPage(props: Props) {
                   <Text numberOfLines={2} style={styles.title}>{title}</Text>
                   {subtitle ? <Text numberOfLines={1} style={styles.muted}>{subtitle}</Text> : null}
                   <View style={styles.playRow}>
-                    <PlayButton label="Play" disabled={!playable} onPress={() => props.onPlayAll(false)} />
-                    <PlayButton label="Random" disabled={!playable} onPress={() => props.onPlayAll(true)} />
+                    <Pill icon="play" label="Play" primary disabled={!playable} onPress={() => props.onPlayAll(false)} />
+                    <Pill icon="shuffle" label="Shuffle" disabled={!playable} onPress={() => props.onPlayAll(true)} />
                   </View>
                 </View>
               </View>
@@ -192,29 +193,12 @@ export default function CatalogPage(props: Props) {
   );
 }
 
-function countLabel(count: number, noun: string) {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
-}
-
 function Artwork({ path, size }: { path: string | null; size: number }) {
   const box = { width: size, height: size };
   return path ? (
     <Image source={{ uri: imageUri(path) }} style={[styles.artwork, box]} />
   ) : (
     <View style={[styles.artwork, box]} />
-  );
-}
-
-function PlayButton({ label, disabled, onPress }: { label: string; disabled: boolean; onPress: () => void }) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => [styles.playButton, pressed && styles.pressed, disabled && styles.disabled]}
-    >
-      <Text style={styles.playButtonText}>{label}</Text>
-    </Pressable>
   );
 }
 
@@ -232,7 +216,7 @@ function AlbumHeader({ album, onLongPress }: { album: AlbumRowDto; onLongPress: 
       <Artwork path={album.artworkPath} size={40} />
       <View style={styles.headerText}>
         <Text numberOfLines={1} style={styles.rowTitle}>{album.albumTitle}</Text>
-        <Text numberOfLines={1} style={styles.rowSubtitle}>{countLabel(album.files.tracks, "track")}</Text>
+        <Text numberOfLines={1} style={styles.rowSubtitle}>{plural(album.files.tracks, "track")}</Text>
       </View>
       <CollectionBadge files={album.files} />
     </Pressable>
@@ -269,13 +253,11 @@ const TrackRow = React.memo(function TrackRow({
     >
       <View style={styles.trackIcon}>
         {local ? (
-          <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
-            {current && playing ? (
-              <Path d="M6 4h4v16H6zM14 4h4v16h-4z" fill="#4ADE80" />
-            ) : (
-              <Path d="M5 3l14 9-14 9V3Z" fill={current ? "#4ADE80" : "#8A9B8E"} />
-            )}
-          </Svg>
+          <SharedIcon
+            name={current && playing ? "pause" : "play"}
+            size={current ? 14 : 12}
+            color={current ? colors.accent : colors.faint}
+          />
         ) : null}
       </View>
       <View style={styles.headerText}>
@@ -316,15 +298,6 @@ const styles = StyleSheet.create({
   error: { color: "#F87171", fontSize: 13 },
   errorTitle: { color: "#F4F7F5", fontSize: 16, fontWeight: "600" },
   playRow: { flexDirection: "row", gap: 8, marginTop: 6 },
-  playButton: {
-    backgroundColor: "#1E2329",
-    borderColor: "#2C3440",
-    borderRadius: 8,
-    borderWidth: 1,
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-  },
-  playButtonText: { color: "#F4F7F5", fontSize: 14, fontWeight: "600" },
   artwork: { backgroundColor: "#1E2329", borderRadius: 6 },
   albumHeader: {
     alignItems: "center",
@@ -348,10 +321,9 @@ const styles = StyleSheet.create({
   trackIcon: { width: 16, alignItems: "center" },
   rowTitle: { color: "#F4F7F5", fontSize: 15 },
   rowSubtitle: { color: "#7E8895", fontSize: 12 },
-  currentText: { color: "#4ADE80" },
+  currentText: { color: colors.accent },
   remoteText: { color: "#7E8895" },
   duration: { color: "#7E8895", fontSize: 12, fontVariant: ["tabular-nums"] },
   trackAction: { width: 28, alignItems: "center" },
   pressed: { opacity: 0.6 },
-  disabled: { opacity: 0.4 },
 });

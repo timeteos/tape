@@ -16,12 +16,7 @@ import Svg, { Circle, Path } from "react-native-svg";
 
 import CatalogPage, { type CatalogPageTarget } from "@/src/components/CatalogPage";
 import { tapeMobileClient } from "@/src/tape/client";
-import type {
-  AppDto,
-  LibraryGroupByDto,
-  SearchDto,
-  TrackRowDto,
-} from "@/src/tape/types";
+import type { SearchDto, TrackRowDto } from "@/src/tape/types";
 import { errorMessage, imageUri, useAppSnapshot } from "@/src/tape/useAppSnapshot";
 
 /** A section shows this many results until it is expanded (as on desktop). */
@@ -103,7 +98,6 @@ export default function SearchScreen() {
   // shares. While this tab is away or no page is open, the library listing
   // it showed before comes back.
   const shownPage = useRef<CatalogPageTarget | null>(null);
-  const libraryGroup = useRef<LibraryGroupByDto>("track");
 
   useFocusEffect(
     useCallback(() => {
@@ -131,24 +125,18 @@ export default function SearchScreen() {
     shownPage.current = wanted;
     if (wanted == null) {
       if (was != null) {
-        tapeMobileClient
-          .setLibraryGroupBy(libraryGroup.current)
-          .catch((error) => setSearchError(errorMessage(error)));
+        tapeMobileClient.closePage().catch((error) => setSearchError(errorMessage(error)));
       }
       return;
     }
-    if (was == null) {
-      // The listing to come back to (the Library tab may have changed it).
-      libraryGroup.current = listingGroup(app) ?? libraryGroup.current;
-    }
     const show = wanted.kind === "album" ? tapeMobileClient.showAlbum : tapeMobileClient.showArtist;
     show(wanted.id).catch((error) => setPageError(errorMessage(error)));
-  }, [app, focused, page]);
+  }, [focused, page]);
 
   useEffect(
     () => () => {
       if (shownPage.current != null) {
-        void tapeMobileClient.setLibraryGroupBy(libraryGroup.current).catch(() => {});
+        void tapeMobileClient.closePage().catch(() => {});
       }
     },
     [],
@@ -318,13 +306,6 @@ export default function SearchScreen() {
       )}
     </View>
   );
-}
-
-/** The library listing's group, when the catalog shows a listing. */
-function listingGroup(app: AppDto | null): LibraryGroupByDto | null {
-  const kind = app?.library.data.kind;
-  if (kind !== "track" && kind !== "album" && kind !== "artist") return null;
-  return app?.library.header.groups.find((group) => group.selected)?.kind ?? null;
 }
 
 function resultSections(search: SearchDto, expanded: readonly SectionKind[]): ResultSection[] {

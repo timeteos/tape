@@ -5057,6 +5057,140 @@ fn clearing_the_tracklist_from_the_ui_keeps_the_current_song_playing() {
 }
 
 #[test]
+fn catalog_play_buttons_work_from_grouped_views_and_skip_missing_files() {
+    for grouped in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (_app, view, players) = app_with_players(dir.path());
+        let all = rows(&view);
+        let crate::FileStatus::Local(path) = &all[1].file else {
+            unreachable!()
+        };
+        std::fs::remove_file(path).unwrap();
+        dispatch(
+            &view,
+            crate::AppCommand::Catalog(crate::CatalogCommand::RefreshLibrary),
+        );
+        wait_for(view.views.catalog.updates.clone(), |catalog| {
+            track_rows(catalog)[1].file == crate::FileStatus::Missing
+        });
+        if grouped {
+            dispatch(
+                &view,
+                crate::AppCommand::Catalog(crate::CatalogCommand::ShowArtists),
+            );
+            wait_for(view.views.catalog.updates.clone(), |catalog| {
+                matches!(catalog, crate::CatalogViewModel::Artists(_))
+            });
+        } else {
+            dispatch(
+                &view,
+                crate::AppCommand::Catalog(crate::CatalogCommand::SetTrackRange(1..2)),
+            );
+            wait_for(view.views.catalog.updates.clone(), |catalog| {
+                track_rows(catalog).len() == 1
+            });
+        }
+        dispatch(
+            &view,
+            crate::AppCommand::Playback(crate::PlaybackCommand::Play(if grouped {
+                crate::Order::Random
+            } else {
+                crate::Order::Canonic
+            })),
+        );
+        until("the catalog's player window", || {
+            players.made() == 1 && !players.handle(0).windows().is_empty()
+        });
+        let given: Vec<_> = players
+            .handle(0)
+            .items_given()
+            .into_iter()
+            .map(|item| tape_core::TrackId::from(item.track))
+            .collect();
+        assert!(given.contains(&all[0].id));
+        assert!(given.contains(&all[2].id));
+        assert!(!given.contains(&all[1].id));
+        let tracklist = wait_for(view.views.tracklist.updates.clone(), |list| {
+            list.total_count > 0
+        });
+        assert_eq!(tracklist.total_count, 2);
+    }
+}
+
+#[test]
+fn catalog_playback_and_download_plans_share_the_tag_intersection() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, view, players) = app_with_players(dir.path());
+    let all = rows(&view);
+    for name in ["one", "two"] {
+        dispatch(
+            &view,
+            crate::AppCommand::Tags(crate::TagCommand::CreateTag {
+                name: name.into(),
+                track_id: Some(all[0].id.clone()),
+            }),
+        );
+    }
+    let tags = wait_for(view.views.tags.updates.clone(), |tags| tags.tags.len() == 2);
+    let ids: Vec<_> = tags.tags.iter().map(|tag| tag.id.clone()).collect();
+    for (i, id) in ids.iter().enumerate() {
+        dispatch(
+            &view,
+            crate::AppCommand::Tags(crate::TagCommand::AddTracksToTag {
+                tag_id: id.clone(),
+                track_ids: vec![all[i + 1].id.clone()],
+            }),
+        );
+    }
+    wait_for(view.views.tags.updates.clone(), |tags| {
+        tags.tags.iter().all(|tag| tag.files.tracks == 2)
+    });
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::SetTagFilter {
+            tag_ids: Some(ids.clone()),
+        }),
+    );
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::ShowArtists),
+    );
+    wait_for(view.views.catalog.updates.clone(), |catalog| {
+        matches!(catalog, crate::CatalogViewModel::Artists(_))
+    });
+    let removal = app
+        .inner
+        .runtime
+        .block_on(app.plan_removal(crate::DownloadScope::Tags(ids)))
+        .unwrap();
+    assert_eq!(removal.tracks, 1);
+    let filtered = view.views.catalog.updates.borrow().clone();
+    let crate::CatalogViewModel::Artists(filtered) = filtered else {
+        unreachable!()
+    };
+    assert_eq!(filtered.totals.downloaded_bytes, removal.bytes);
+    assert_eq!(
+        filtered.totals.duration_seconds,
+        all[0].duration_ms.unwrap_or(0) / 1000
+    );
+
+    dispatch(
+        &view,
+        crate::AppCommand::Playback(crate::PlaybackCommand::Play(crate::Order::Canonic)),
+    );
+    until("filtered catalog's player window", || {
+        players.made() == 1 && !players.handle(0).windows().is_empty()
+    });
+    let given: Vec<_> = players
+        .handle(0)
+        .items_given()
+        .into_iter()
+        .map(|item| tape_core::TrackId::from(item.track))
+        .collect();
+    assert_eq!(given, [all[0].id.clone()]);
+}
+
+#[test]
 fn metadata_api_reads_remote_tracks_edits_without_audio_and_refreshes_views() {
     let dir = tempfile::tempdir().unwrap();
     let app = open_with_storage(dir.path());

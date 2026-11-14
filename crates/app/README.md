@@ -156,7 +156,8 @@ the listing, which it leaves untouched. The UI sends only what changes:
   track listing shown), it is dropped.
 
 The catalog view and "play this track" read the tracks shown from the same function,
-`catalog::listing_tracks_query`.
+`catalog::listing_tracks_query`. The albums and artists listings list their tracks in one fixed
+order (artist, album, track number, title), whatever their own sort.
 
 ## Controllers
 

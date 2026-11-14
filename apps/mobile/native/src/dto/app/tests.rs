@@ -77,3 +77,20 @@ fn rows_say_where_their_file_is_with_the_desktop_vocabulary() {
     );
     assert_eq!(json["reportedOn"][0], "1");
 }
+
+#[test]
+fn library_header_carries_full_listing_totals_without_loaded_rows() {
+    let view = tape_app::CatalogViewModel::Tracks(tape_app::TracksViewModel {
+        total_count: 400,
+        totals: tape_app::ListingTotals {
+            duration_seconds: 12345,
+            downloaded_bytes: 987654321,
+        },
+        ..Default::default()
+    });
+    let json = serde_json::to_value(LibraryViewDto::try_from(view).unwrap()).unwrap();
+    assert_eq!(json["header"]["durationSeconds"], 12345);
+    assert_eq!(json["header"]["downloadedBytes"], 987654321);
+    assert_eq!(json["data"]["totalCount"], 400);
+    assert_eq!(json["data"]["rows"], serde_json::json!([]));
+}

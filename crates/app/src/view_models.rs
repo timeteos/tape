@@ -47,6 +47,11 @@ pub const FALLBACK_TRACK_SORT: TrackSortSpec = [
     TrackSortAttribute::TrackNumber(SortOrder::Down),
 ];
 
+/// `sort`, with `first` ahead of it: the previous order breaks ties.
+pub fn prepend_track_sort(first: TrackSortAttribute, sort: TrackSortSpec) -> TrackSortSpec {
+    [first, sort[0], sort[1], sort[2]]
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlbumSortAttribute {
     Title(SortOrder),

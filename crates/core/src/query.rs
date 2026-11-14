@@ -233,9 +233,9 @@ impl AlbumGroupQuery {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtistQuery {
     pub sort: Vec<ArtistSort>,
-    /// Only artists named on at least one track that is on this device,
-    /// as its artist or album artist.
-    pub local_only: bool,
+    /// Only artists named, as track or album artist, on a track matching
+    /// this filter.
+    pub filter: TrackFilter,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
 }
@@ -250,7 +250,7 @@ impl ArtistQuery {
     pub fn new() -> Self {
         Self {
             sort: Vec::new(),
-            local_only: false,
+            filter: TrackFilter::All,
             limit: None,
             offset: None,
         }

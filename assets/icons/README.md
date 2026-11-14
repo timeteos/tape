@@ -1,7 +1,8 @@
-# Desktop icons
+# Shared icons
 
-Every icon the desktop app draws lives here and is declared in
-`src/icons.rs`. `cargo test -p tape` checks the rules below.
+The canonical SVGs for desktop and mobile live here. Desktop declarations
+are in `apps/desktop/src/icons.rs`; mobile renders the same files through
+`SharedIcon.tsx` and its Metro SVG source transformer. `cargo test -p tape` checks the rules below.
 
 - **Name**: `snake_case.svg`, the `Icon` variant in snake case
   (`Icon::ChevronDown` → `chevron_down.svg`). Name the drawing, not where it
@@ -13,7 +14,8 @@ Every icon the desktop app draws lives here and is declared in
   solid details (a dot, a light `opacity` fill) are fine. Playback controls
   (`player_*`) are filled, by convention.
 - **Color**: draw in `black`. gpui uses the SVG as a mask and paints it with
-  the theme color, so other colors and `currentColor` have no effect.
+  the theme color, so other colors and `currentColor` have no effect on desktop. Mobile
+  replaces black with its theme tint when rendering.
 - **Sources**: Zed's icon set first, then Lucide redrawn on the 16 grid
   (licenses in `LICENSES`).
 - A file not declared in `src/icons.rs` fails the tests. Delete icons the

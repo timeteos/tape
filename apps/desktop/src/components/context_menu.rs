@@ -253,7 +253,7 @@ impl TapeRoot {
             return div().into_any_element();
         };
         let files = menu.tag.files;
-        let scope = DownloadScope::Tag(menu.tag.id.clone());
+        let scope = DownloadScope::Tags(vec![menu.tag.id.clone()]);
         let download = {
             let scope = scope.clone();
             cx.listener(move |this, _: &ClickEvent, _, cx| {

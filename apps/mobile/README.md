@@ -218,16 +218,35 @@ and [SDK 58 Router migration](https://docs.expo.dev/router/migrate/sdk-57-to-58/
 2. On the phone's setup screen, type that code and tap **Join library**.
    Joining dispatches `SetupCommand::JoinLibrary { code }`. Errors come from
    `setup.status.lastError`; the phone enters the library after joining.
-3. In **Library → Titles**, tap a track's download icon (a download that does
-   not fit on the phone offers to manage storage instead). The button under the
-   library name can download the whole library, and the header's Downloads
-   button shows progress and failures. Android hands each blob
-   to WorkManager, which can continue after the app closes, with a foreground
-   progress notification. Reopen the app to settle completed files and refresh
-   the library. OS scheduling limits and user force-stop still apply.
-4. Once a track is local (its row shows no download mark), tap it to play. Remote/missing
-   rows have no play/queue action. Playback never streams or downloads.
-   The bottom bar shows the track, play/pause, Previous and Next.
+3. **Library** has **Tags / Songs / Albums / Artists** below the Play,
+   Shuffle and Download buttons. Tap a tab or swipe the catalog horizontally
+   to switch (the pager is a native paging `ScrollView`).
+   The player remains accessible. Vertical scrolling stays inside each list.
+4. In **Tags**, tap a name to select that tag alone and open the last catalog
+   tab (Songs initially). Its adjacent +/check toggles it without leaving
+   Tags, so several tags can be selected before swiping to the catalog.
+   Selection applies immediately and matches all selected tags, as on desktop;
+   there is no Apply step. The ✕ in the header (shown while tags are selected)
+   returns to All music. The Tags tab shows the number selected, and the header
+   names the active selection.
+5. Each catalog listing shows its full count, duration and downloaded size.
+   Play and Shuffle queue local files across the full selection, including
+   rows not loaded on screen. Download offers download or removal for the
+   selection (the whole library without tags), with the existing plans and
+   confirmations. Long-press a track, album, artist or tag for file actions.
+   The download progress button joins the actions while downloads are active.
+6. The bottom player's Previous / Play-Pause / Next controls remain available
+   while browsing tags or switching catalog tabs. Playback never streams or
+   downloads.
+
+The tracklist is persisted. Starting a new selection asks for
+confirmation when tracks remain queued; cancelling leaves playback untouched.
+Android downloads use WorkManager and may continue after the app closes;
+force-stop and system scheduling restrictions still apply.
+
+The canonical SVG icons live in the workspace's `assets/icons/`. Desktop
+loads them as masks; mobile's Metro transformer bundles their source and
+`SharedIcon` renders them with `react-native-svg`, applying the desired tint.
 
 **Search** sends the typed text to the app's search palette command (the
 desktop's `CatalogCommand::SearchPalette`) and shows the snapshot's `search` answer only

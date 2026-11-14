@@ -27,6 +27,8 @@ pub struct LibraryGroupOptionDto {
 #[serde(rename_all = "camelCase")]
 pub struct LibraryHeaderDto {
     pub groups: Vec<LibraryGroupOptionDto>,
+    pub duration_seconds: u64,
+    pub downloaded_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +95,7 @@ pub enum TrackSortAttributeDto {
     Title,
     Album,
     Artist,
+    Year,
     Duration,
 }
 
@@ -127,8 +130,9 @@ pub struct TrackDataDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AlbumSortAttributeDto {
-    Name,
+    Title,
     Artist,
+    Year,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -474,8 +478,17 @@ impl TryFrom<CatalogViewModel> for LibraryViewDto {
 
     fn try_from(value: CatalogViewModel) -> MobileBridgeResult<Self> {
         let group = catalog_group(&value);
+        let totals = match &value {
+            CatalogViewModel::Tracks(view) => view.totals,
+            CatalogViewModel::Albums(view) => view.totals,
+            CatalogViewModel::Artists(view) => view.totals,
+            _ => Default::default(),
+        };
+        let mut header = header_for(group);
+        header.duration_seconds = totals.duration_seconds;
+        header.downloaded_bytes = totals.downloaded_bytes;
         Ok(Self {
-            header: header_for(group),
+            header,
             selected_track_id: None,
             data: value.try_into()?,
         })
@@ -552,9 +565,8 @@ impl From<TrackSortAttribute> for TrackSortAttributeDto {
             TrackSortAttribute::Title(_) => Self::Title,
             TrackSortAttribute::Artist(_) => Self::Artist,
             TrackSortAttribute::Duration(_) => Self::Duration,
-            TrackSortAttribute::Album(_)
-            | TrackSortAttribute::Year(_)
-            | TrackSortAttribute::TrackNumber(_) => Self::Album,
+            TrackSortAttribute::Year(_) => Self::Year,
+            TrackSortAttribute::Album(_) | TrackSortAttribute::TrackNumber(_) => Self::Album,
         }
     }
 }
@@ -598,7 +610,8 @@ impl From<AlbumSortAttribute> for AlbumSortAttributeDto {
     fn from(value: AlbumSortAttribute) -> Self {
         match value {
             AlbumSortAttribute::Artist(_) => Self::Artist,
-            AlbumSortAttribute::Title(_) | AlbumSortAttribute::Year(_) => Self::Name,
+            AlbumSortAttribute::Title(_) => Self::Title,
+            AlbumSortAttribute::Year(_) => Self::Year,
         }
     }
 }
@@ -748,6 +761,8 @@ impl TryFrom<TracklistViewModel> for TracklistDto {
 
 fn header_for(selected: LibraryGroupByDto) -> LibraryHeaderDto {
     LibraryHeaderDto {
+        duration_seconds: 0,
+        downloaded_bytes: 0,
         groups: [
             (LibraryGroupByDto::Track, "Titles"),
             (LibraryGroupByDto::Album, "Albums"),

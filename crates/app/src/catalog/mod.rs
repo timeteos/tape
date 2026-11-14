@@ -77,14 +77,24 @@ pub(crate) fn listing_totals_of(view: &CatalogViewModel) -> Option<ListingTotals
 }
 
 /// The tracks the catalog shows for `state`, all of them, in their order.
-/// `None` for the albums and artists listings, which list no tracks. The
-/// track listing takes the rows asked for; playback adds `local()`.
-pub(crate) fn listing_tracks_query(state: &CatalogState) -> Option<TrackQuery> {
+/// The albums and artists listings list their tracks in one fixed order.
+/// The track listing takes the rows asked for; playback adds `local()`.
+pub(crate) fn listing_tracks_query(state: &CatalogState) -> TrackQuery {
     match (&state.page, &state.library.shown) {
-        (Some(Page::Album(id)), _) => Some(album_tracks(id)),
-        (Some(Page::Artist(id)), _) => Some(artist_tracks(id)),
-        (None, Shown::Tracks { sort, .. }) => Some(library_tracks(&state.library, *sort)),
-        (None, Shown::Albums { .. } | Shown::Artists) => None,
+        (Some(Page::Album(id)), _) => album_tracks(id),
+        (Some(Page::Artist(id)), _) => artist_tracks(id),
+        (None, Shown::Tracks { sort, .. }) => library_tracks(&state.library, *sort),
+        (None, Shown::Albums { .. } | Shown::Artists) => TrackQuery::new()
+            .filter(track_filter(
+                &state.library.selected_tags,
+                state.library.local_only,
+            ))
+            .sort([
+                TrackSort::Artist,
+                TrackSort::Album,
+                TrackSort::TrackNumber,
+                TrackSort::Title,
+            ]),
     }
 }
 
@@ -135,9 +145,7 @@ pub(crate) async fn catalog_view(
         (None, Shown::Albums { sort }) => {
             album_list_view(library, listing, *sort, known_totals).await?
         }
-        (None, Shown::Artists) => {
-            artist_list_view(library, listing.local_only, known_totals).await?
-        }
+        (None, Shown::Artists) => artist_list_view(library, listing, known_totals).await?,
     };
     log::debug!("catalog view loaded {}", catalog_view_summary(&view));
     Ok(view)
@@ -235,32 +243,24 @@ async fn album_list_view(
 
 async fn artist_list_view(
     library: &Library,
-    local_only: bool,
+    listing: &Listing,
     known_totals: Option<ListingTotals>,
 ) -> AppResult<CatalogViewModel> {
-    let total_count = library.catalog.count_artists(local_only).await?;
-    // Every track has an artist: the artists listing covers every track
-    // (every local track, with `local_only`).
+    let filter = track_filter(&listing.selected_tags, listing.local_only);
     let totals = match known_totals {
         Some(totals) => totals,
-        None => {
-            let tracks = if local_only {
-                TrackFilter::local()
-            } else {
-                TrackFilter::All
-            };
-            listing_totals(library, &tracks, TotalsOf::Tracks).await?
-        }
+        None => listing_totals(library, &filter, TotalsOf::Tracks).await?,
     };
     let artists = library
         .catalog
         .artists(ArtistQuery {
             sort: vec![ArtistSort::Name],
-            local_only,
+            filter,
             limit: None,
             offset: None,
         })
         .await?;
+    let total_count = artists.len();
     let ids: Vec<ArtistId> = artists.iter().map(|artist| artist.id.clone()).collect();
     let files = library.catalog.artist_files(&ids).await?;
     let rows: Vec<ArtistRowViewModel> = artists

@@ -87,6 +87,25 @@ pub fn native_set_library_group_by(group_by: String) -> MobileBridgeResult<()> {
 }
 
 #[uniffi::export]
+pub fn native_set_library_sort(
+    group_by: String,
+    attribute: String,
+    ascending: bool,
+) -> MobileBridgeResult<()> {
+    run_catching("nativeSetLibrarySort", || {
+        let group_by = parse_group_by(group_by)?;
+        with_bridge(|bridge| bridge.set_library_sort(group_by, &attribute, ascending))
+    })
+}
+
+#[uniffi::export]
+pub fn native_close_page() -> MobileBridgeResult<()> {
+    run_catching("nativeClosePage", || {
+        with_bridge(|bridge| bridge.close_page())
+    })
+}
+
+#[uniffi::export]
 pub fn native_set_library_track_visible_range(start: i32, end: i32) -> MobileBridgeResult<()> {
     run_catching("nativeSetLibraryTrackVisibleRange", || {
         let (start, end) = checked_range(start, end)?;

@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use tape_app::{
     AppCommand, CatalogCommand, CatalogViewModel, FALLBACK_TRACK_SORT, TrackSortAttribute,
-    TrackSortSpec,
+    prepend_track_sort,
 };
 
 use super::TapeRoot;
@@ -23,8 +23,4 @@ impl TapeRoot {
             range: ALL,
         }));
     }
-}
-
-fn prepend_track_sort(attribute: TrackSortAttribute, sort: TrackSortSpec) -> TrackSortSpec {
-    [attribute, sort[0], sort[1], sort[2]]
 }
