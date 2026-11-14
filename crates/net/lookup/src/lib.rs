@@ -1,0 +1,363 @@
+//! Explicit album artwork lookup. MusicBrainz traffic is serialized process-wide,
+//! paced below one request/second, identified, cached and backed off on overload.
+use reqwest::{Client, StatusCode, Url};
+use serde::{Deserialize, Serialize};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime},
+};
+use tokio::{sync::Mutex, time::Instant};
+
+const TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const MAX_BODY: usize = 16 * 1024 * 1024;
+const UA: &str = concat!(
+    "Tape/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://gitlab.com/timete_OS/track)"
+);
+/// The longest server cooldown a request waits out instead of failing.
+const MAX_WAIT: Duration = Duration::from_secs(30);
+const BUSY: &str = "Artwork service is busy; please try again later";
+static GATE: OnceLock<Mutex<Instant>> = OnceLock::new();
+static SEARCH: OnceLock<Mutex<()>> = OnceLock::new();
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoverCandidate {
+    pub release_mbid: String,
+    pub release_title: String,
+    pub artist_credit: String,
+    pub date: Option<String>,
+    pub country: Option<String>,
+    pub track_count: Option<u32>,
+    pub score: u8,
+    pub thumbnail_path: PathBuf,
+    pub image_id: String,
+}
+
+pub struct Lookup {
+    client: Client,
+    cache: PathBuf,
+}
+impl Lookup {
+    pub fn new(cache: PathBuf) -> Result<Self, String> {
+        let client = Client::builder()
+            .user_agent(UA)
+            .timeout(Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5 {
+                    attempt.error("Too many redirects")
+                } else if allowed(attempt.url()) {
+                    attempt.follow()
+                } else {
+                    attempt.error("Untrusted artwork redirect")
+                }
+            }))
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(Self { client, cache })
+    }
+    /// Publish each preview as soon as it is ready; no full-size images here.
+    /// Only call after an explicit user request. Never called by library scans.
+    pub async fn find_covers_with_progress(
+        &self,
+        artist: &str,
+        album: &str,
+        mut on_candidate: impl FnMut(CoverCandidate) + Send,
+    ) -> Result<(), String> {
+        if artist.trim().is_empty() || album.trim().is_empty() {
+            return Err("Artist and album are required".into());
+        }
+        if artist.len() > 4096 || album.len() > 4096 {
+            return Err("Search text is too long".into());
+        }
+        // One album at a time, including across separate application handles.
+        let _search = SEARCH.get_or_init(|| Mutex::new(())).lock().await;
+        tokio::fs::create_dir_all(&self.cache)
+            .await
+            .map_err(|e| e.to_string())?;
+        let query = format!(
+            "artist:\"{}\" AND release:\"{}\"",
+            escape(artist.trim()),
+            escape(album.trim())
+        );
+        let mut url = Url::parse("https://musicbrainz.org/ws/2/release/").unwrap();
+        url.query_pairs_mut()
+            .append_pair("query", &query)
+            .append_pair("fmt", "json")
+            .append_pair("limit", "4");
+        let bytes = self
+            .cached(url, 2 * 1024 * 1024)
+            .await?
+            .ok_or("MusicBrainz search was not found")?;
+        let data: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        for release in data["releases"].as_array().into_iter().flatten().take(4) {
+            let Some(id) = release["id"].as_str().filter(|id| valid_mbid(id)) else {
+                continue;
+            };
+            let caa = Url::parse(&format!("https://coverartarchive.org/release/{id}/")).unwrap();
+            let Some(bytes) = self.cached(caa, 2 * 1024 * 1024).await? else {
+                continue;
+            };
+            let art: serde_json::Value =
+                serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            let Some(front) = art["images"].as_array().and_then(|xs| {
+                xs.iter()
+                    .find(|x| x["front"] == true && x["approved"] == true)
+            }) else {
+                continue;
+            };
+            // Download only a small preview until the user chooses this image.
+            let Some(image_id) = front["id"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| front["id"].as_u64().map(|n| n.to_string()))
+            else {
+                continue;
+            };
+            if !image_id.bytes().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            let image_url = Url::parse(&format!(
+                "https://coverartarchive.org/release/{id}/{image_id}-250.jpg"
+            ))
+            .unwrap();
+            let Some(image) = self.cached(image_url, MAX_BODY).await? else {
+                continue;
+            };
+            let hash = blake3::hash(&image).to_hex().to_string();
+            let thumbnail_path = self.cache.join(format!("{hash}-250.png"));
+            if !thumbnail_path.exists() {
+                let preview = image.clone();
+                let preview = tokio::task::spawn_blocking(move || thumbnail(preview))
+                    .await
+                    .map_err(|e| e.to_string())??;
+                atomic_write(&thumbnail_path, &preview).await?;
+            }
+            let credit = release["artist-credit"]
+                .as_array()
+                .map(|xs| {
+                    xs.iter()
+                        .map(|x| {
+                            format!(
+                                "{}{}",
+                                x["name"]
+                                    .as_str()
+                                    .or_else(|| x["artist"]["name"].as_str())
+                                    .unwrap_or(""),
+                                x["joinphrase"].as_str().unwrap_or("")
+                            )
+                        })
+                        .collect::<String>()
+                })
+                .unwrap_or_default();
+            on_candidate(CoverCandidate {
+                release_mbid: id.into(),
+                release_title: release["title"].as_str().unwrap_or(album).into(),
+                artist_credit: credit,
+                date: release["date"].as_str().map(str::to_owned),
+                country: release["country"].as_str().map(str::to_owned),
+                track_count: release["track-count"]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok()),
+                score: release["score"]
+                    .as_u64()
+                    .or_else(|| release["score"].as_str().and_then(|s| s.parse().ok()))
+                    .unwrap_or(0)
+                    .min(100) as u8,
+                thumbnail_path,
+                image_id,
+            });
+        }
+        Ok(())
+    }
+
+    /// Fetch the bounded 1200px source only for the selected candidate.
+    pub async fn download_cover(&self, candidate: &CoverCandidate) -> Result<PathBuf, String> {
+        if !valid_mbid(&candidate.release_mbid)
+            || candidate.image_id.is_empty()
+            || !candidate.image_id.bytes().all(|c| c.is_ascii_digit())
+        {
+            return Err("Invalid cover identity".into());
+        }
+        let url = Url::parse(&format!(
+            "https://coverartarchive.org/release/{}/{}-1200.jpg",
+            candidate.release_mbid, candidate.image_id
+        ))
+        .map_err(|e| e.to_string())?;
+        tokio::fs::create_dir_all(&self.cache)
+            .await
+            .map_err(|e| e.to_string())?;
+        self.cached(url.clone(), MAX_BODY)
+            .await?
+            .ok_or("Cover is no longer available")?;
+        Ok(self
+            .cache
+            .join(blake3::hash(url.as_str().as_bytes()).to_hex()))
+    }
+    async fn cached(&self, url: Url, limit: usize) -> Result<Option<Vec<u8>>, String> {
+        let key = blake3::hash(url.as_str().as_bytes()).to_hex().to_string();
+        let path = self.cache.join(key);
+        if let Ok(meta) = tokio::fs::metadata(&path).await
+            && meta.len() <= limit as u64
+            && meta
+                .modified()
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age < TTL)
+        {
+            return tokio::fs::read(&path)
+                .await
+                .map(|b| if b.is_empty() { None } else { Some(b) })
+                .map_err(|e| e.to_string());
+        }
+        let result = self.fetch(url, limit).await?;
+        atomic_write(&path, result.as_deref().unwrap_or(&[])).await?;
+        Ok(result)
+    }
+    async fn fetch(&self, url: Url, limit: usize) -> Result<Option<Vec<u8>>, String> {
+        if !allowed(&url) {
+            return Err("Untrusted artwork URL".into());
+        }
+        // Hold the gate through response handling: concurrent callers cannot
+        // ignore a server's Retry-After or an overload response.
+        let mut next = GATE.get_or_init(|| Mutex::new(Instant::now())).lock().await;
+        for attempt in 0..2 {
+            pace(&mut next).await?;
+            let mut response = self
+                .client
+                .get(url.clone())
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if matches!(
+                response.status(),
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+            ) {
+                let delay = retry_delay(
+                    response
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok()),
+                );
+                *next = Instant::now()
+                    .checked_add(delay)
+                    .unwrap_or_else(|| Instant::now() + Duration::from_secs(365 * 24 * 60 * 60));
+                if attempt == 0 && delay <= MAX_WAIT {
+                    continue;
+                }
+                return Err(BUSY.into());
+            }
+            if response.status() == StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            response.error_for_status_ref().map_err(|e| e.to_string())?;
+            if response.content_length().is_some_and(|n| n > limit as u64) {
+                return Err("Artwork response is too large".into());
+            }
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+                if bytes.len() + chunk.len() > limit {
+                    return Err("Artwork response is too large".into());
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            return Ok(Some(bytes));
+        }
+        unreachable!()
+    }
+}
+fn thumbnail(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(10_000);
+    limits.max_image_height = Some(10_000);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let decoded = reader
+        .decode()
+        .map_err(|e| format!("Invalid online artwork: {e}"))?;
+    let mut preview = std::io::Cursor::new(Vec::new());
+    decoded
+        .thumbnail(250, 250)
+        .write_to(&mut preview, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok(preview.into_inner())
+}
+
+/// Waits for the next request slot. A server cooldown longer than
+/// `MAX_WAIT` fails at once and stays in place for later requests.
+async fn pace(next: &mut Instant) -> Result<(), String> {
+    if next.saturating_duration_since(Instant::now()) > MAX_WAIT {
+        return Err(BUSY.into());
+    }
+    tokio::time::sleep_until(*next).await;
+    *next = Instant::now() + Duration::from_millis(1100);
+    Ok(())
+}
+
+fn allowed(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none_or(|p| p == 443)
+        && url.host_str().is_some_and(|h| {
+            matches!(h, "musicbrainz.org" | "coverartarchive.org" | "archive.org")
+                || h.ends_with(".archive.org")
+        })
+}
+fn valid_mbid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| {
+            if [8, 13, 18, 23].contains(&i) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+fn escape(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if "+-&|!(){}[]^\"~*?:\\/".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+fn retry_delay(value: Option<&str>) -> Duration {
+    value
+        .and_then(|v| {
+            v.parse::<u64>().ok().map(Duration::from_secs).or_else(|| {
+                httpdate::parse_http_date(v)
+                    .ok()
+                    .map(|t| t.duration_since(SystemTime::now()).unwrap_or_default())
+            })
+        })
+        .unwrap_or(Duration::from_secs(5))
+        .max(Duration::from_millis(1100))
+}
+/// Each write has its own temporary file: concurrent writers of one cache
+/// entry never interleave, the last rename wins with a whole body.
+async fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_extension(format!("{}-{n}.part", std::process::id()));
+    let result = async {
+        tokio::fs::write(&temp, bytes).await?;
+        tokio::fs::rename(&temp, path).await
+    }
+    .await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&temp).await;
+    }
+    result.map_err(|e| e.to_string())
+}
+#[cfg(test)]
+mod tests;

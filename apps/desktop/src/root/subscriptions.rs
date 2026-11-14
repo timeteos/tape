@@ -20,6 +20,11 @@ impl TapeRoot {
         cx.spawn(async move |this, cx| {
             while sessions.changed().await.is_ok() {
                 let updated = this.update(cx, |this, cx| {
+                    // Their tracks belong to the session that ended; late
+                    // answers to it are ignored.
+                    this.metadata_editor = None;
+                    this.library_care = None;
+                    this.ui_generation += 1;
                     let state = this.app_shell.view_state();
                     this.apply_state_snapshot(&state);
                     this.spawn_state_subscriptions(state, cx);

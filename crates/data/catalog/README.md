@@ -24,7 +24,7 @@ from it. See [ADR 0001](../../../docs/decisions/0001-operation-log-and-replicati
 - **Rebuilds** the tables from the log (`rebuild`).
 
 It does not know where files are: `files(filter)` says which blobs a scope
-needs, and the device storage (`tape-storage`, [ADR 0003](../../../docs/decisions/0003-device-storage.md))
+needs (`covers()`: every cover of the library, each once), and the device storage (`tape-storage`, [ADR 0003](../../../docs/decisions/0003-device-storage.md))
 says which of them this device has. What it knows is what this device
 reported (`availability`) and, for the open library, what it is downloading
 (`downloading`, kept by the app: `set_downloading`, `mark_downloading`);
@@ -77,3 +77,8 @@ both computed by the SQL that writes a track and by the one UPDATE that edits a 
   syncing, refusals, paging).
 - `tests/performance.rs`: timings at the size of a large library; ignored by
   default (`--ignored`).
+
+`edit_tracks` compares loaded field values while holding the author lock (also
+used by replication), then writes only changed fields in one transaction. Any
+conflict rejects the complete patch. It uses existing replicated field operations;
+no projection rule changes are involved.

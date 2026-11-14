@@ -8,6 +8,14 @@ use tape_app::{ImportError, Importer, Prepared, Source};
 pub(crate) struct DesktopImporter;
 
 impl Importer for DesktopImporter {
+    fn prepare_image(
+        &self,
+        path: &Path,
+        scratch: &Path,
+    ) -> Result<tape_app::PreparedFile, ImportError> {
+        tape_import::prepare_image(path, scratch)
+    }
+
     fn list(&self, root: &Path) -> Result<Vec<Source>, ImportError> {
         tape_import::list(root)
     }

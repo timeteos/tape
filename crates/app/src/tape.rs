@@ -342,7 +342,7 @@ impl TapeApp {
             .map_err(|error| AppError::Failed(error.to_string()))?
     }
 
-    fn app_state(&self) -> AppResult<AppState> {
+    pub(crate) fn app_state(&self) -> AppResult<AppState> {
         match self.inner.state.current() {
             TapeState::App(state) => Ok(state),
             _ => Err(AppError::Stale("no library is open")),

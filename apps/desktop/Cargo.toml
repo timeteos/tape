@@ -24,7 +24,7 @@ gpui.workspace = true
 gpui_platform.workspace = true
 log.workspace = true
 smallvec = "1"
-tape-app.workspace = true
+tape-app = { workspace = true, features = ["online-lookup"] }
 tape-notifications = { workspace = true, features = ["native"] }
 tape-core.workspace = true
 tape-import.workspace = true

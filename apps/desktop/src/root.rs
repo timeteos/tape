@@ -14,13 +14,15 @@ use tape_app::{
     TracklistViewModel,
 };
 
+use crate::components::library_care::LibraryCare;
+use crate::components::metadata_editor::{EditorOrigin, MetadataEditor};
 pub(crate) use crate::components::removal_modal::RemovalModal;
 use tape_core::TrackId;
 
 use crate::components::scrollbar::{ScrollbarDrag, new_scrollbar_drag};
 
 use crate::theme::theme;
-use crate::{ImportMusic, Minimize, OpenSettings, Zoom};
+use crate::{EditMetadata, ImportMusic, Minimize, OpenSettings, Zoom};
 
 pub(crate) mod catalog;
 mod commands;
@@ -110,6 +112,12 @@ pub(crate) struct TapeRoot {
     pub(crate) library_setup_modal: Option<LibrarySetupModal>,
     pub(crate) new_tag_modal: Option<NewTagContext>,
     pub(crate) removal_modal: Option<RemovalModal>,
+    pub(crate) metadata_editor: Option<MetadataEditor>,
+    pub(crate) library_care: Option<LibraryCare>,
+    /// Bumped by every opening of the editor, Library care or a cover
+    /// search, and by a session change: an async answer counts only if its
+    /// generation is still shown.
+    pub(crate) ui_generation: u64,
     /// A download refused for the space it needs.
     pub(crate) no_space: Option<DownloadPlan>,
     pub(crate) is_downloads_modal_open: bool,
@@ -327,6 +335,9 @@ impl TapeRoot {
             library_setup_modal: None,
             new_tag_modal: None,
             removal_modal: None,
+            metadata_editor: None,
+            library_care: None,
+            ui_generation: 0,
             no_space: None,
             is_downloads_modal_open: false,
             new_tag_draft: String::new(),
@@ -501,6 +512,8 @@ impl Render for TapeRoot {
                     || self.is_downloads_modal_open
                     || self.is_settings_modal_open
                     || self.is_library_info_modal_open
+                    || self.metadata_editor.is_some()
+                    || self.library_care.is_some()
                 {
                     "TapeSearch"
                 } else {
@@ -522,6 +535,14 @@ impl Render for TapeRoot {
                 // into an open library.
                 if this.app_mode == TapeMode::App && this.status_view.can_import {
                     this.open_library_setup_modal(LibrarySetupModal::ImportMusic);
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &EditMetadata, window, cx| {
+                // The selection of the track list, if any.
+                if this.app_mode == TapeMode::App && !this.selected_tracks.is_empty() {
+                    let tracks = this.selected_tracks.clone();
+                    this.open_metadata_editor(tracks, EditorOrigin::Library, window, cx);
                     cx.notify();
                 }
             }))
@@ -650,6 +671,9 @@ impl Render for TapeRoot {
             .child(self.render_new_tag_modal(cx))
             .child(self.render_downloads_modal(cx))
             .child(self.render_removal_modal(cx))
+            .child(self.render_library_care(cx))
+            // Last: it can sit over Library care.
+            .child(self.render_metadata_editor(cx))
             .child(self.render_no_space_modal(cx))
             .child(self.render_playback_confirmation(cx));
 

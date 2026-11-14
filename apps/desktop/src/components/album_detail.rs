@@ -4,6 +4,7 @@ use tape_app::{
     AppCommand, CatalogCommand, CatalogViewModel, DownloadScope, PlaybackCommand, QueueSource,
 };
 
+use crate::components::metadata_editor::EditorOrigin;
 use crate::helpers::format_millis;
 use crate::root::TapeRoot;
 use crate::theme::theme;
@@ -97,6 +98,23 @@ impl TapeRoot {
                         )
                     },
                 )
+                .child(div().flex().child({
+                    let id = album.id.clone();
+                    let tracks: Vec<_> = album.tracks.iter().map(|t| t.id.clone()).collect();
+                    Self::ghost_text_button(
+                        "album-edit",
+                        "Edit album",
+                        cx.listener(move |this, _, window, cx| {
+                            this.open_metadata_editor(
+                                tracks.clone(),
+                                EditorOrigin::Album(id.clone()),
+                                window,
+                                cx,
+                            );
+                            cx.notify();
+                        }),
+                    )
+                }))
                 .children(self.render_collection_files(
                     "album-files",
                     DownloadScope::Album(album.id.clone()),

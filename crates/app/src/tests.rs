@@ -1650,12 +1650,39 @@ fn file_row(app: &TapeApp, blob: tape_core::ops::BlobId) -> Option<tape_storage:
         .unwrap()
 }
 
-fn covers_wanted(app: &TapeApp) -> bool {
-    let id = open_library(app).info.library_id;
-    app.inner
+fn has_file(app: &TapeApp, blob: tape_core::ops::BlobId) -> bool {
+    file_row(app, blob).is_some_and(|file| file.status == present())
+}
+
+/// A local change: the phone syncs at once, instead of at its next round.
+fn sync_now(view: &AppCommandView, tag: &str) {
+    view.commands
+        .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
+            name: tag.to_owned(),
+            track_id: None,
+        }))
+        .unwrap();
+}
+
+/// Sets the track's cover on `app`, as an edit.
+fn set_cover(app: &TapeApp, cover: tape_core::ops::BlobId, size: u64) {
+    let track = app
+        .inner
         .runtime
-        .block_on(app.device().store.covers_wanted(&id))
+        .block_on(library_catalog(app).tracks(tape_core::TrackQuery::new()))
         .unwrap()
+        .remove(0);
+    let result = app
+        .inner
+        .runtime
+        .block_on(app.edit_tracks(vec![crate::TrackEdit {
+            track: track.id.clone(),
+            field: crate::TrackField::Cover,
+            before: track.field(crate::TrackField::Cover),
+            after: Some(crate::TrackValue::Cover { blob: cover, size }),
+        }]))
+        .unwrap();
+    assert_eq!(result.written, 1);
 }
 
 /// The files the device's downloads did, and their generation (which any
@@ -1667,7 +1694,8 @@ fn downloaded(app: &TapeApp) -> (usize, u64) {
 }
 
 /// The laptop has a track and its cover; the phone joins and, without any
-/// command, gets the cover and not the audio. Later rounds ask for nothing.
+/// command, gets the cover and not the audio. A cover it lost is asked for
+/// again at a later round; the audio never is.
 #[test]
 fn joining_a_library_downloads_its_covers_and_nothing_else() {
     let laptop_dir = tempfile::tempdir().unwrap();
@@ -1675,8 +1703,6 @@ fn joining_a_library_downloads_its_covers_and_nothing_else() {
     let laptop = open_networked(laptop_dir.path(), "Laptop");
     let phone = open_networked(phone_dir.path(), "Phone");
     let laptop_view = app_with_library(&laptop);
-    // Creating a library asks for nothing.
-    assert!(!covers_wanted(&laptop));
     let (audio, cover) = track_with_cover(&laptop);
     let phone_view = invite_and_join(&laptop, &laptop_view, &phone);
 
@@ -1688,44 +1714,52 @@ fn joining_a_library_downloads_its_covers_and_nothing_else() {
         std::fs::read(&file.path).unwrap(),
         std::fs::read(file_row(&laptop, cover).unwrap().path).unwrap()
     );
-    // The request is done once, and the views show the track.
-    until_synced("the request done", || !covers_wanted(&phone));
+    // The views show the track.
     until_reported("the track on the phone", &phone_view, |rows| {
         rows.len() == 1 && matches!(rows[0].file, crate::FileStatus::Remote)
     });
     std::thread::sleep(Duration::from_millis(500));
     assert!(file_row(&phone, audio).is_none(), "the audio came too");
-    let after_join = downloaded(&phone);
-    assert_eq!(after_join.0, 1);
-    // The laptop created its library: nothing was requested there.
+    assert_eq!(downloaded(&phone).0, 1);
+    // The laptop has every cover: nothing was requested there.
     assert_eq!(downloaded(&laptop), (0, 0));
 
-    // A later round, with the cover gone, does not ask for it again.
+    // A later round, with the cover gone, asks for it again, and only it.
     std::fs::remove_file(&file.path).unwrap();
     phone
         .inner
         .runtime
         .block_on(phone.device().store.files.remove(cover))
         .unwrap();
-    phone_view
-        .commands
-        .dispatch(crate::AppCommand::Tags(crate::TagCommand::CreateTag {
-            name: "blues".to_owned(),
-            track_id: None,
-        }))
-        .unwrap();
-    // The tag reaches the laptop in a round of the phone's.
-    wait_for(laptop_view.views.tags.updates.clone(), |tags| {
-        tag_names(tags) == ["blues"]
-    });
+    sync_now(&phone_view, "blues");
+    until_synced("the cover back on the phone", || has_file(&phone, cover));
     std::thread::sleep(Duration::from_millis(500));
-    assert!(file_row(&phone, cover).is_none());
-    assert_eq!(downloaded(&phone), after_join);
+    assert!(file_row(&phone, audio).is_none(), "the audio came too");
+    // A new batch: the cover alone.
+    assert_eq!(downloaded(&phone).0, 1);
+
+    // An actual lost file is restored even when its storage row remains.
+    let file = file_row(&phone, cover).unwrap();
+    std::fs::remove_file(&file.path).unwrap();
+    phone
+        .inner
+        .runtime
+        .block_on(phone.device().store.files.locate(cover))
+        .unwrap();
+    assert_eq!(
+        file_row(&phone, cover).unwrap().status,
+        tape_storage::Status::Missing
+    );
+    sync_now(&phone_view, "restore-artwork");
+    until_synced("the missing cover restored", || has_file(&phone, cover));
+    assert!(file_row(&phone, audio).is_none(), "the audio came too");
 }
 
-/// Quitting before the first sync does not lose the request.
+/// A cover the phone knows of but lacks when it starts (its app stopped
+/// before the download, or the edit arrived while it was off) comes at its
+/// first sync, with no new operation to tell it.
 #[test]
-fn the_request_for_covers_survives_a_restart() {
+fn a_missing_cover_is_fetched_at_the_first_sync_after_a_restart() {
     let laptop_dir = tempfile::tempdir().unwrap();
     let phone_dir = tempfile::tempdir().unwrap();
     let laptop = open_networked(laptop_dir.path(), "Laptop");
@@ -1733,21 +1767,13 @@ fn the_request_for_covers_survives_a_restart() {
     let laptop_view = app_with_library(&laptop);
     let (_, cover) = track_with_cover(&laptop);
     let phone_view = invite_and_join(&laptop, &laptop_view, &phone);
-    until_synced("the cover on the phone", || {
-        file_row(&phone, cover).is_some_and(|file| file.status == tape_storage::Status::Present)
-    });
-    until_synced("the request done", || !covers_wanted(&phone));
+    until_synced("the cover on the phone", || has_file(&phone, cover));
 
-    // As if the app had stopped before the first sync.
-    let id = open_library(&phone).info.library_id;
     let path = file_row(&phone, cover).unwrap().path;
     phone
         .inner
         .runtime
-        .block_on(async {
-            phone.device().store.files.remove(cover).await.unwrap();
-            phone.device().store.set_covers_wanted(&id, true).await
-        })
+        .block_on(phone.device().store.files.remove(cover))
         .unwrap();
     std::fs::remove_file(path).unwrap();
     phone.shutdown();
@@ -1756,43 +1782,70 @@ fn the_request_for_covers_survives_a_restart() {
 
     let phone = open_networked(phone_dir.path(), "Phone");
     assert_eq!(phone.mode(), TapeMode::App);
-    until_synced("the cover back on the phone", || {
-        file_row(&phone, cover).is_some_and(|file| file.status == tape_storage::Status::Present)
-    });
-    until_synced("the request done", || !covers_wanted(&phone));
+    until_synced("the cover back on the phone", || has_file(&phone, cover));
 }
 
+/// The phone learns of a new cover while the only device with the image
+/// cannot give it: the transfer fails, silently. Once the image is there,
+/// the next sync gets it, and the album and the player show it.
 #[test]
-fn the_request_for_covers_is_kept_until_done_and_forgotten_with_the_library() {
-    let dir = tempfile::tempdir().unwrap();
-    let app = open_with_storage(dir.path());
-    app_with_library(&app);
-    let id = open_library(&app).info.library_id;
-    let store = app.device().store.clone();
-    assert!(
-        !app.inner
-            .runtime
-            .block_on(store.covers_wanted(&id))
-            .unwrap()
-    );
-    app.inner
-        .runtime
-        .block_on(store.set_covers_wanted(&id, true))
-        .unwrap();
-    drop(app);
+fn a_cover_that_failed_to_download_comes_at_a_later_sync_and_is_shown() {
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let laptop = open_networked(laptop_dir.path(), "Laptop");
+    let phone = open_networked(phone_dir.path(), "Phone");
+    let laptop_view = app_with_library(&laptop);
+    let (audio, old_cover) = track_with_cover(&laptop);
+    let phone_view = invite_and_join(&laptop, &laptop_view, &phone);
+    until_synced("the first cover", || has_file(&phone, old_cover));
 
-    let app = open_with_storage(dir.path());
-    let store = app.device().store.clone();
-    assert!(
-        app.inner
+    // The cover is set before its image is on the laptop.
+    let picture: Vec<u8> = (0..1500u32).map(|i| (i * 31) as u8).collect();
+    let new_cover = tape_core::ops::BlobId(*blake3::hash(&picture).as_bytes());
+    set_cover(&laptop, new_cover, picture.len() as u64);
+    let phone_catalog = library_catalog(&phone);
+    until_synced("the edit on the phone", || {
+        phone
+            .inner
             .runtime
-            .block_on(store.covers_wanted(&id))
-            .unwrap()
-    );
-    app.inner.runtime.block_on(async {
-        store.forget_library(&id).await.unwrap();
-        assert!(!store.covers_wanted(&id).await.unwrap());
+            .block_on(phone_catalog.tracks(tape_core::TrackQuery::new()))
+            .unwrap()[0]
+            .cover_art
+            == Some(new_cover)
     });
+    // The phone asks for it in vain.
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(
+        (phone.device().network.as_ref().unwrap().downloads.state())
+            .borrow()
+            .is_idle()
+    );
+    assert!(file_row(&phone, new_cover).is_none());
+    // Not shown as a failure: the app asked, not the user.
+    assert!(
+        (phone.device().network.as_ref().unwrap().downloads.state())
+            .borrow()
+            .failures
+            .is_empty()
+    );
+
+    // The image arrives on the laptop; the phone's next sync gets it.
+    assert_eq!(real_file(&laptop, &picture, true), new_cover);
+    sync_now(&phone_view, "later");
+    until_synced("the cover on the phone", || has_file(&phone, new_cover));
+    assert!(file_row(&phone, audio).is_none(), "the audio came too");
+    // The track's row shows it (a thumbnail of it, or the original), with
+    // no refresh asked.
+    let paths = phone.inner.services.library_storage.clone();
+    let mut shown: Vec<_> = (paths.artwork_thumbnail_specs().into_iter())
+        .map(|spec| paths.artwork_thumbnail_path(&new_cover, spec))
+        .collect();
+    shown.push(file_row(&phone, new_cover).unwrap().path);
+    let is_shown = || {
+        let rows = rows(&phone_view);
+        rows.len() == 1 && (rows[0].artwork_path.as_ref()).is_some_and(|path| shown.contains(path))
+    };
+    until_synced("the new cover shown", is_shown);
 }
 
 /// ADR 0006, section 5: an unchanged file imported before is not read
@@ -5001,4 +5054,158 @@ fn clearing_the_tracklist_from_the_ui_keeps_the_current_song_playing() {
     );
     assert_eq!(players.handle(0).position_ms(), 400);
     assert_eq!(players.handle(0).state(), tape_player::PlayerState::Playing);
+}
+
+#[test]
+fn metadata_api_reads_remote_tracks_edits_without_audio_and_refreshes_views() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let catalog = library_catalog(&app);
+    let ids = app
+        .inner
+        .runtime
+        .block_on(catalog.register_tracks(vec![plain_track(1)]))
+        .unwrap();
+    let loaded = app
+        .inner
+        .runtime
+        .block_on(app.track_details(ids.clone()))
+        .unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert!(!loaded[0].local);
+    let patch = crate::TrackEdit {
+        track: ids[0].clone(),
+        field: crate::TrackField::Title,
+        before: Some(crate::TrackValue::Title(loaded[0].track.title.clone())),
+        after: Some(crate::TrackValue::Title("Edited remotely".into())),
+    };
+    let outcome = app
+        .inner
+        .runtime
+        .block_on(app.edit_tracks(vec![patch.clone()]))
+        .unwrap();
+    assert_eq!(outcome.written, 1);
+    wait_for(view.views.catalog.updates, |view| match view {
+        crate::CatalogViewModel::Tracks(tracks) => {
+            tracks.rows.iter().any(|t| t.title == "Edited remotely")
+        }
+        _ => false,
+    });
+    assert_eq!(
+        app.inner
+            .runtime
+            .block_on(app.edit_tracks(vec![patch]))
+            .unwrap()
+            .conflicts
+            .len(),
+        1
+    );
+    let report = app.inner.runtime.block_on(app.scan_library()).unwrap();
+    assert_eq!(report.scanned, 1);
+    assert_eq!(
+        app.inner
+            .runtime
+            .block_on(app.track_details(ids.clone()))
+            .unwrap()[0]
+            .track
+            .blob_id,
+        loaded[0].track.blob_id
+    );
+    app.enter_setup(app.device());
+    assert!(app.inner.runtime.block_on(app.track_details(ids)).is_err());
+}
+
+#[test]
+fn artwork_edits_after_join_download_new_images_without_audio() {
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let laptop = open_networked(laptop_dir.path(), "Laptop");
+    let phone = open_networked(phone_dir.path(), "Phone");
+    let laptop_view = app_with_library(&laptop);
+    let (audio, old_cover) = track_with_cover(&laptop);
+    let _phone_view = invite_and_join(&laptop, &laptop_view, &phone);
+    until_synced("initial cover and completed join", || {
+        has_file(&phone, old_cover)
+    });
+    let bytes = vec![43; 1234];
+    let new_cover = real_file(&laptop, &bytes, true);
+    set_cover(&laptop, new_cover, bytes.len() as u64);
+    until_synced("edited artwork on existing member", || {
+        file_row(&phone, new_cover).is_some_and(|f| f.status == present())
+    });
+    assert!(file_row(&phone, audio).is_none());
+}
+
+#[test]
+fn playing_track_metadata_and_late_artwork_refresh_without_restarting_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, view, players) = app_with_players(dir.path());
+    let row = rows(&view)[0].clone();
+    play(&view, &row);
+    wait_for(view.views.player.updates.clone(), |p| {
+        p.as_ref()
+            .is_some_and(|p| p.track_id.as_ref() == Some(&row.id))
+    });
+    let catalog = library_catalog(&app);
+    let track = app
+        .inner
+        .runtime
+        .block_on(catalog.track(&row.id))
+        .unwrap()
+        .unwrap();
+    let picture = vec![19; 1400];
+    let cover = tape_core::BlobId(*blake3::hash(&picture).as_bytes());
+    let patch = vec![
+        crate::TrackEdit {
+            track: row.id.clone(),
+            field: crate::TrackField::Title,
+            before: track.field(crate::TrackField::Title),
+            after: Some(crate::TrackValue::Title("Now edited".into())),
+        },
+        crate::TrackEdit {
+            track: row.id.clone(),
+            field: crate::TrackField::Cover,
+            before: track.field(crate::TrackField::Cover),
+            after: Some(crate::TrackValue::Cover {
+                blob: cover,
+                size: picture.len() as u64,
+            }),
+        },
+    ];
+    assert_eq!(
+        app.inner
+            .runtime
+            .block_on(app.edit_tracks(patch))
+            .unwrap()
+            .written,
+        2
+    );
+    wait_for(view.views.player.updates.clone(), |p| {
+        p.as_ref()
+            .is_some_and(|p| p.title == "Now edited" && p.artwork_path.is_none())
+    });
+    assert_eq!(real_file(&app, &picture, true), cover);
+    app.device()
+        .row_changes
+        .send((cover, crate::files::downloads::RowChange::Finished))
+        .unwrap();
+    wait_for(view.views.player.updates.clone(), |p| {
+        p.as_ref().is_some_and(|p| {
+            p.title == "Now edited" && p.artwork_path.as_ref().is_some_and(|p| p.exists())
+        })
+    });
+    // The tracklist shows the edit and the late artwork of its rows too.
+    wait_for(view.views.tracklist.updates.clone(), |t| {
+        t.rows.iter().any(|r| {
+            r.id == row.id
+                && r.title == "Now edited"
+                && r.artwork_path.as_ref().is_some_and(|p| p.exists())
+        })
+    });
+    assert_eq!(players.made(), 1);
+    assert_eq!(
+        players.handle(0).current(),
+        Some(tape_core::ops::TrackId::try_from(&row.id).unwrap())
+    );
 }

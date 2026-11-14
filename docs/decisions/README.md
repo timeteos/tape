@@ -20,6 +20,7 @@ yet says so in its status.
 | [0008](0008-native-bindings.md) | Native bindings: UniFFI between Rust and Kotlin or Swift | Accepted; implemented for Android and iOS; notification host on Android |
 | [0009](0009-database-engine-and-search.md) | Database engine and search: Turso, materialized views, trigram full-text search | Accepted, implemented in `tape-catalog`; desktop search palette uses `Catalog::search` |
 | [0010](0010-changing-library.md) | Changing library stops the world | Accepted, implemented (`tape-app`, `TapeApp::set_state`) |
+| [0011](0011-metadata-and-library-care.md) | Desktop metadata editing, local library checks and explicit online artwork lookup | Accepted; fingerprinting and duplicate merging deferred |
 
 ## Template
 

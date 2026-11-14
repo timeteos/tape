@@ -35,6 +35,8 @@ pub(crate) struct Theme {
     pub border: Rgba,
     pub border_modal: Rgba,
     pub border_input: Rgba,
+    /// A focused input's border.
+    pub border_focus: Rgba,
     /// Very light rule between sections inside a panel.
     pub divider: Rgba,
 
@@ -63,6 +65,16 @@ pub(crate) struct Theme {
 
     // -- Accent & decorative --
     pub accent: Rgba,
+    /// A primary (accent-filled) button on hover.
+    pub accent_hover: Rgba,
+    /// Label on `accent`.
+    pub accent_on_fill: Rgba,
+    /// Selected text in an input.
+    pub selection: Rgba,
+    /// Something done well: "Saved", a "Same file" badge.
+    pub success: Rgba,
+    /// The bar beside a field the user changed.
+    pub field_dirty: Rgba,
     pub artwork_fallback_bg: Rgba,
     pub artwork_fallback_text: Rgba,
 
@@ -118,6 +130,7 @@ impl Theme {
             border: rgb(0x202833),
             border_modal: rgb(0x304055),
             border_input: rgb(0x465a75),
+            border_focus: rgb(0xa6583b),
             divider: rgba(0xffffff0f),
 
             // Text
@@ -139,6 +152,11 @@ impl Theme {
 
             // Accent & decorative
             accent: rgb(0xa6583b),
+            accent_hover: rgb(0xb8653f),
+            accent_on_fill: rgb(0xfff4f1),
+            selection: rgba(0xa6583b59),
+            success: rgb(0x8bba92),
+            field_dirty: rgb(0xa6583b),
             artwork_fallback_bg: rgb(0x49566c),
             artwork_fallback_text: rgb(0xe7e2d7),
 

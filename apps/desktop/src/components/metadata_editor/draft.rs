@@ -1,0 +1,189 @@
+//! The editor's logic, without GPUI: what each field holds now, what its
+//! text means (Keep, Set or Clear) and the edits a save writes.
+
+use tape_app::{TrackDetails, TrackEdit, TrackField, TrackValue};
+use tape_core::ops::MAX_TEXT_BYTES;
+
+/// The text fields, in the form's Tab order.
+pub(crate) const TEXT_FIELDS: [TrackField; 7] = [
+    TrackField::Title,
+    TrackField::Artist,
+    TrackField::AlbumArtist,
+    TrackField::Album,
+    TrackField::TrackNumber,
+    TrackField::DiscNumber,
+    TrackField::Year,
+];
+
+pub(crate) fn label(field: TrackField) -> &'static str {
+    match field {
+        TrackField::Title => "Title",
+        TrackField::Artist => "Artist",
+        TrackField::Album => "Album",
+        TrackField::AlbumArtist => "Album artist",
+        TrackField::TrackNumber => "Track",
+        TrackField::DiscNumber => "Disc",
+        TrackField::Year => "Year",
+        TrackField::Cover => "Cover",
+    }
+}
+
+/// A value as the form shows it; a cover shows nothing.
+pub(crate) fn display(value: &TrackValue) -> String {
+    match value {
+        TrackValue::Title(text)
+        | TrackValue::Artist(text)
+        | TrackValue::Album(text)
+        | TrackValue::AlbumArtist(text) => text.clone(),
+        TrackValue::TrackNumber(number)
+        | TrackValue::DiscNumber(number)
+        | TrackValue::Year(number) => number.to_string(),
+        TrackValue::Cover { .. } => String::new(),
+    }
+}
+
+/// The field's distinct values on these tracks, most frequent first, with
+/// their counts. One entry: every track has the same.
+pub(crate) fn distinct(
+    details: &[TrackDetails],
+    field: TrackField,
+) -> Vec<(Option<String>, usize)> {
+    let mut values: Vec<(Option<String>, usize)> = Vec::new();
+    for details in details {
+        let value = details.track.field(field).map(|value| display(&value));
+        match values.iter_mut().find(|(known, _)| *known == value) {
+            Some((_, count)) => *count += 1,
+            None => values.push((value, 1)),
+        }
+    }
+    // Stable: equal counts keep the tracks' order.
+    values.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    values
+}
+
+/// The text a field starts with, and its placeholder.
+pub(crate) fn initial_text(current: &[(Option<String>, usize)], tracks: usize) -> (String, String) {
+    match current {
+        [(value, _)] => (value.clone().unwrap_or_default(), String::new()),
+        values => (
+            String::new(),
+            format!("Mixed · {} values on {tracks} tracks", values.len()),
+        ),
+    }
+}
+
+/// Whether the user edited a field: its text means a Set or a Clear, or is
+/// not valid yet. When the tracks are read again after a conflict, only
+/// these fields keep their text; any other shows the new values, so that
+/// saving again cannot write back the values first loaded over another
+/// device's edit.
+pub(crate) fn is_edited(
+    field: TrackField,
+    current: &[(Option<String>, usize)],
+    text: &str,
+    cleared: bool,
+) -> bool {
+    change(field, current, text, cleared) != Ok(Change::Keep)
+}
+
+/// Whether a new cover goes only to the tracks without one: a choice only
+/// when some tracks have a cover and some do not. `choice`: the user's,
+/// kept when the tracks are read again; by default, yes for mixed covers.
+pub(crate) fn only_missing(with_cover: usize, tracks: usize, choice: Option<bool>) -> bool {
+    choice.unwrap_or(with_cover > 0 && with_cover < tracks)
+}
+
+/// What saving does to a field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Change {
+    Keep,
+    Set(TrackValue),
+    Clear,
+}
+
+/// The value typed for `field`, trimmed: a required field must not be
+/// empty, a number is a whole number above 0, text fits an operation.
+pub(crate) fn parse(field: TrackField, text: &str) -> Result<TrackValue, &'static str> {
+    let text = text.trim();
+    let number = || match text.parse::<u32>() {
+        Ok(number) if number > 0 => Ok(number),
+        _ => Err("A whole number above 0"),
+    };
+    if text.len() > MAX_TEXT_BYTES {
+        return Err("Too long");
+    }
+    match field {
+        TrackField::Title | TrackField::Artist if text.is_empty() => Err("Required"),
+        TrackField::Title => Ok(TrackValue::Title(text.to_owned())),
+        TrackField::Artist => Ok(TrackValue::Artist(text.to_owned())),
+        TrackField::Album => Ok(TrackValue::Album(text.to_owned())),
+        TrackField::AlbumArtist => Ok(TrackValue::AlbumArtist(text.to_owned())),
+        TrackField::TrackNumber => number().map(TrackValue::TrackNumber),
+        TrackField::DiscNumber => number().map(TrackValue::DiscNumber),
+        TrackField::Year => number().map(TrackValue::Year),
+        TrackField::Cover => Err("Not a text field"),
+    }
+}
+
+/// What the text typed in a field means.
+///
+/// `current`: [`distinct`] of the field. `cleared`: the field's Clear was
+/// clicked and nothing typed since.
+///
+/// One current value: the text starts as it; the same value again is Keep,
+/// nothing is Clear. Several (mixed): the text starts empty and empty is
+/// Keep, unless cleared.
+pub(crate) fn change(
+    field: TrackField,
+    current: &[(Option<String>, usize)],
+    text: &str,
+    cleared: bool,
+) -> Result<Change, &'static str> {
+    let mixed = current.len() > 1;
+    if text.trim().is_empty() {
+        let all_empty = current.iter().all(|(value, _)| value.is_none());
+        if all_empty || (mixed && !cleared) {
+            return Ok(Change::Keep);
+        }
+        return if field.is_clearable() {
+            Ok(Change::Clear)
+        } else {
+            Err("Required")
+        };
+    }
+    let value = parse(field, text)?;
+    let shown = display(&value);
+    if !mixed && current.first().and_then(|(value, _)| value.as_deref()) == Some(shown.as_str()) {
+        return Ok(Change::Keep);
+    }
+    Ok(Change::Set(value))
+}
+
+/// The edits that apply `change` to these tracks: one per track whose
+/// value differs, with the value loaded as `before`.
+pub(crate) fn field_edits<'a>(
+    details: impl IntoIterator<Item = &'a TrackDetails>,
+    field: TrackField,
+    change: &Change,
+) -> Vec<TrackEdit> {
+    let after = match change {
+        Change::Keep => return Vec::new(),
+        Change::Set(value) => Some(value.clone()),
+        Change::Clear => None,
+    };
+    details
+        .into_iter()
+        .filter_map(|details| {
+            let before = details.track.field(field);
+            (before != after).then(|| TrackEdit {
+                track: details.track.id.clone(),
+                field,
+                before,
+                after: after.clone(),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

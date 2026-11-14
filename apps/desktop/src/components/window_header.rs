@@ -135,7 +135,7 @@ impl TapeRoot {
             .into_any_element()
     }
 
-    /// App settings, music import and the library: the same order on every
+    /// App settings, music import, library care and the library: the same order on every
     /// platform, whichever end of the header they sit at.
     fn render_header_actions(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
@@ -171,6 +171,15 @@ impl TapeRoot {
                     cx.listener(|this, _, _, cx| {
                         this.open_library_setup_modal(LibrarySetupModal::ImportMusic);
                         cx.notify();
+                    }),
+                ))
+            })
+            .when(self.app_mode == TapeMode::App, |d| {
+                d.child(Self::ghost_text_button(
+                    "header-library-care",
+                    "Library care",
+                    cx.listener(|this, _, window, cx| {
+                        this.open_library_care(window, cx);
                     }),
                 ))
             })

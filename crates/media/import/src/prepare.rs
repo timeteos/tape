@@ -71,12 +71,19 @@ fn folder_cover(path: &Path, scratch: &Path) -> Result<Option<PreparedFile>, Imp
 
 /// `bytes` written as a cover, if they are an image.
 fn cover(bytes: &[u8], scratch: &Path) -> Result<Option<PreparedFile>, ImportError> {
-    let Some(extension) = image_extension(bytes) else {
-        return Ok(None);
-    };
+    image_extension(bytes)
+        .map(|extension| write_cover(bytes, extension, scratch))
+        .transpose()
+}
+
+fn write_cover(
+    bytes: &[u8],
+    extension: &'static str,
+    scratch: &Path,
+) -> Result<PreparedFile, ImportError> {
     let mut file = Scratch::create(scratch)?;
     file.writer.write_all(bytes).map_err(write_error)?;
-    file.finish(extension).map(Some)
+    file.finish(extension)
 }
 
 fn image_extension(bytes: &[u8]) -> Option<&'static str> {
@@ -176,4 +183,34 @@ impl<W: Write> Write for Hashing<W> {
 
 fn write_error(error: io::Error) -> ImportError {
     ImportError::Failed(format!("cannot write: {error}"))
+}
+
+/// A cover the user chose for a metadata edit, copied to `scratch`: a JPEG,
+/// PNG, GIF or WebP file under 32 MiB that decodes within bounded
+/// dimensions and memory.
+pub fn prepare_image(path: &Path, scratch: &Path) -> Result<PreparedFile, ImportError> {
+    fs::create_dir_all(scratch).map_err(write_error)?;
+    let read_error = |error: io::Error| ImportError::Failed(format!("cannot read: {error}"));
+    let file = File::open(path).map_err(read_error)?;
+    let mut bytes = Vec::new();
+    io::Read::read_to_end(&mut io::Read::take(file, MAX_COVER + 1), &mut bytes)
+        .map_err(read_error)?;
+    let Some(extension) = image_extension(&bytes).filter(|_| bytes.len() as u64 <= MAX_COVER)
+    else {
+        return Err(ImportError::Failed(
+            "Choose a JPEG, PNG, GIF or WebP image smaller than 32 MiB".into(),
+        ));
+    };
+    let mut reader = image::ImageReader::new(io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .map_err(read_error)?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(10_000);
+    limits.max_image_height = Some(10_000);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    reader
+        .decode()
+        .map_err(|e| ImportError::Failed(format!("Invalid artwork: {e}")))?;
+    write_cover(&bytes, extension, scratch)
 }

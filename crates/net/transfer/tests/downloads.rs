@@ -642,6 +642,66 @@ async fn without_members_a_batch_fails_at_once() {
     assert_eq!(state.failures[0].reason, "no device to download from");
 }
 
+/// The app's own requests (covers) are asked again at each sync: their
+/// failures are not shown, and a later request is not refused for them.
+#[tokio::test]
+async fn a_background_request_fails_silently_and_can_be_asked_again() {
+    struct Background(Arc<Members>);
+    impl Sources for Background {
+        fn library(&self) -> String {
+            self.0.library()
+        }
+        fn peers(&self) -> Vec<PeerId> {
+            self.0.peers()
+        }
+        fn address(&self, peer: &PeerId) -> Option<SocketAddr> {
+            self.0.address(peer)
+        }
+        fn background(&self) -> bool {
+            true
+        }
+    }
+    let network = network();
+    let one = song(1);
+    let laptop = server(&network.add_node("laptop"), &[&one], MEMBERS);
+    let phone = setup(&network, vec![("laptop", &laptop)]).start(tempfile::tempdir().unwrap());
+    let background = Arc::new(Background(phone.members.clone()));
+    // Nobody has the file.
+    assert_eq!(
+        (phone.downloads)
+            .request(vec![wanted(&song(2))], background.clone())
+            .await,
+        1
+    );
+    // The transfer fails.
+    phone
+        .downloader
+        .failures
+        .lock()
+        .unwrap()
+        .insert(blob_of(&one), Failure::Peer("cut short".into()));
+    assert_eq!(
+        (phone.downloads)
+            .request(vec![wanted(&one)], background.clone())
+            .await,
+        1
+    );
+    let state = idle(&phone.downloads).await;
+    assert_eq!((state.done, state.failures.len()), (0, 0));
+    assert_eq!(phone.store.rows.lock().unwrap().len(), 0);
+
+    // Asked again at the next sync, it comes.
+    phone.downloader.failures.lock().unwrap().clear();
+    assert_eq!(
+        (phone.downloads)
+            .request(vec![wanted(&one)], background)
+            .await,
+        1
+    );
+    let state = idle(&phone.downloads).await;
+    assert_eq!((state.done, state.failures.len()), (1, 0));
+}
+
 #[tokio::test]
 async fn cancelling_stops_only_the_files_named_and_deletes_what_they_started() {
     let network = network();

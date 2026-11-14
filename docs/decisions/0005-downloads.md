@@ -32,8 +32,10 @@ trait and does not know which.
 Decided with the user:
 
 - **On demand only**, in batches: a track, an album, a tag, or the whole
-  library. Nothing downloads by itself, with one exception: joining a
-  library fetches its covers, once (section 4, "Covers at join").
+  library. Nothing downloads by itself, with one exception: covers.
+  **Every cover the library's database refers to must be on every
+  device**, always, whatever the user downloaded; after each sync a device
+  fetches the covers it lacks (section 4, "Covers").
 - **No streaming playback**: a track plays from a file on disk or not at
   all. On a local network a whole file arrives in a second or two.
 - **No resuming.** A download that fails is deleted and done again from
@@ -382,7 +384,9 @@ In `tape-transfer`, the same on every platform, around the `Downloader`:
    | `NoSpace` | no | no | `paused` (below) |
    | `Cancelled` (by the system, not by `cancel`) | no | no | nothing; it leaves the queue |
 
-   Nothing is retried on its own after a failure: the user asks again.
+   Nothing is retried on its own after a failure: the user asks again
+   (covers are asked again by the next sync, "Covers" below; their
+   failures are not shown).
    `member_failed` makes the app start a sync at once, so that the UI
    learns the member is gone
    ([0001](0001-operation-log-and-replication.md), "Who starts a sync").
@@ -403,19 +407,33 @@ In `tape-transfer`, the same on every platform, around the `Downloader`:
    its row, or a job ending between `active()` and the check, loses
    nothing.
 
-**Covers at join.** A device that joins a library has an empty album grid
-until its covers arrive, so it fetches them by itself, covers only, never
-audio. Joining sets a flag in the device database (`covers_wanted:<library
-id>`, `config_store_meta`). The sync loop reads it when the library opens;
-after the first round in which a sync succeeded (`sync_with` pulls the
-member's whole log before it returns, so the catalog lists the covers), it
-requests every cover of the catalog in one batch and clears the flag. A
-round without a success keeps it for a later one. The flag is persisted, so
-quitting before the first sync does not lose the request: the next open
-reads it again. Creating a library sets no flag, and a later open of a
-joined library asks for nothing. This is not a user command: no "Nothing to
-download" message and no error shown; failures are those of any download
-(item 5). Leaving a library clears the flag.
+**Covers.** The rule: every cover the catalog refers to (any track's
+`cover_blob_id`, so every album's and every disc's) is downloaded on every
+device of the library, without being asked, and kept there. Covers are
+small, and without them the album grid of a device that joined, or that
+missed an edit, stays empty; a cover set on one device must appear on the
+others. So a device fetches covers by itself: covers only, never audio.
+The rule is reached eventually, not kept at every instant: a cover whose
+image no reachable member has waits for the next sync.
+After every round of the sync loop in which a sync succeeded (`sync_with`
+pulls the member's whole log before it returns, so the catalog lists the
+covers), it reconciles: every cover a track refers to
+(`Catalog::covers`, one row per blob, so a disc's own cover is included)
+whose original file is absent is requested in one batch. Confirmed missing
+artwork rows are forgotten before requesting, so deleted cover files are restored too. A
+cover received between rounds (pushed by a peer) is requested at once the
+same way. Nothing is persisted: the catalog and the storage are the
+state, so whatever was missed (an edit received while the app was closed,
+a download cut by a quit, the only member with the image offline, an
+earlier failure) is caught at the next sync. Covers are the exception to item 3: a `missing` cover is restored automatically;
+missing audio still requires a user action.
+The batch skips files already queued or downloading (`request`), so the
+rounds and the pushed covers never download a file twice. A round started
+by `member_failed` does not reconcile: it would ask again, at once, for
+what just failed. These requests are not a user command: no "Nothing to
+download" message, and their sources say `background()`, so a failure
+leaves the queue without being kept in the failures (no row, no
+notification); the next sync asks again.
 
 Writing directly to the final path needs no rename: the row's status, not
 the file's name, says whether it can be read. The extension a peer sends

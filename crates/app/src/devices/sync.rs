@@ -8,7 +8,9 @@
 //!   protocol and syncs with every member: at once, then every
 //!   [`SYNC_INTERVAL`], shortly after each local change, and when discovery
 //!   finds a member. When operations arrive, the views are refreshed; the
-//!   replicator's activity is shown per device ([`device_sync`]).
+//!   replicator's activity is shown per device ([`device_sync`]). After
+//!   each round with a successful sync, the covers this device lacks are
+//!   asked for (ADR 0005, "Covers").
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -245,18 +247,11 @@ async fn run_sync_loop(
     commands: crate::CommandSender<crate::AppCommand>,
 ) {
     let library = &state.library;
-    let store = &state.device.store;
     let own = library.device_id();
     let mut events = library.catalog.subscribe_operations();
-    let library_id = library.info.library_id.clone();
-    // A joined library asks for its covers once, after its first sync.
-    let mut covers_wanted = match store.covers_wanted(&library_id).await {
-        Ok(wanted) => wanted,
-        Err(error) => {
-            log::warn!("cannot read the covers request: {error}");
-            false
-        }
-    };
+    // Not after a round a failed download started: it would ask again, at
+    // once, for what just failed.
+    let mut covers_due = true;
     loop {
         if library
             .catalog
@@ -268,18 +263,16 @@ async fn run_sync_loop(
             return;
         }
         let synced = sync_round(&state, &peers, &replicator).await;
-        if synced && covers_wanted {
-            // Kept for a later round if the catalog could not be read.
-            match crate::files::downloads::download_covers(&state).await {
-                Ok(()) => {
-                    covers_wanted = false;
-                    if let Err(error) = store.set_covers_wanted(&library_id, false).await {
-                        log::warn!("cannot clear the covers request: {error}");
-                    }
-                }
-                Err(error) => log::warn!("cannot request the covers: {error}"),
-            }
+        // After each sync the catalog lists every cover its tracks show: the
+        // missing ones are asked for, whatever was missed meanwhile (an
+        // edit received while closed, a member offline, a failed transfer).
+        if synced
+            && covers_due
+            && let Err(error) = crate::files::downloads::download_covers(&state).await
+        {
+            log::warn!("cannot request the covers: {error}");
         }
+        covers_due = true;
         let next_round = tokio::time::Instant::now() + SYNC_INTERVAL;
         // Until the next round: refresh the views when operations arrive
         // (pulled by the round, or pushed by a peer); a local change, a
@@ -289,7 +282,10 @@ async fn run_sync_loop(
             let change = tokio::select! {
                 _ = tokio::time::sleep_until(next_round) => break,
                 () = next_found(&mut found) => break,
-                () = peers.sync_wanted.notified() => break,
+                () = peers.sync_wanted.notified() => {
+                    covers_due = false;
+                    break;
+                }
                 change = next_change(&mut events, own) => change,
             };
             let Some(mut change) = change else {
@@ -311,6 +307,11 @@ async fn run_sync_loop(
                 }
                 refresh_members(&state).await;
                 state.data_changed();
+                if change.covers
+                    && let Err(error) = crate::files::downloads::download_covers(&state).await
+                {
+                    log::warn!("cannot request updated artwork: {error}");
+                }
             }
             if change.local {
                 break;
@@ -450,6 +451,9 @@ struct Change {
     local: bool,
     /// Received from others: to show.
     remote: bool,
+    /// Covers received (pushed by a peer between rounds): their images are
+    /// asked for at once, not at the next round.
+    covers: bool,
 }
 
 impl Change {
@@ -458,6 +462,13 @@ impl Change {
             self.local = true;
         } else {
             self.remote = true;
+            self.covers |= matches!(
+                event.operation.kind,
+                tape_core::ops::OperationKind::SetTrackField {
+                    value: tape_core::ops::TrackValue::Cover { .. },
+                    ..
+                }
+            );
         }
     }
 }
@@ -488,6 +499,7 @@ async fn next_change(
         Err(broadcast::error::RecvError::Lagged(_)) => {
             change.local = true;
             change.remote = true;
+            change.covers = true;
         }
         Err(broadcast::error::RecvError::Closed) => return None,
     }

@@ -4,7 +4,11 @@ edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
+[features]
+online-lookup = ["dep:tape-lookup"]
+
 [dependencies]
+tape-lookup = { workspace = true, optional = true }
 tape-device-name.workspace = true
 tape-notifications.workspace = true
 blake3.workspace = true

@@ -1,3 +1,12 @@
+/// "1 track", "3 tracks".
+pub(crate) fn tracks_text(count: usize) -> String {
+    if count == 1 {
+        "1 track".to_owned()
+    } else {
+        format!("{count} tracks")
+    }
+}
+
 pub(crate) fn format_millis(value_ms: u64) -> String {
     format_seconds(value_ms / 1_000)
 }

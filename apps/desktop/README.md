@@ -85,13 +85,18 @@ Inspirations concrètes retenues du repo observé :
 - le modal `Join a library` saisit le code affiché par l'autre appareil ;
 - les vues album/artiste et la liste des pistes affichent les pochettes locales, avec fallback visuel ;
 - les boutons de téléchargement existent sur les pistes, albums, artistes et tags ; ils appellent les commandes de `tape-app` ;
+- l'éditeur de métadonnées s'ouvre par `Edit metadata…` (une piste), `Edit N tracks…` (sélection), Ctrl-I / ⌘I (sélection) ou `Edit album` (page album) : chaque champ (titre, artiste, artiste d'album, album, piste, disque, année, pochette) est Keep / Set / Clear, un champ dont les pistes diffèrent affiche « Mixed » et reste Keep tant qu'on n'y tape rien ; titre et artiste sont requis, les nombres sont des entiers positifs ;
+- `Save` écrit seulement ce qui diffère, en une transaction comparée aux valeurs chargées (`TapeApp::edit_tracks`) : si un champ a changé ailleurs, rien n'est écrit, le modal reste ouvert et montre la nouvelle valeur ; Escape avec des changements demande un second Escape ;
+- une pochette vient d'un fichier (`Choose image…`) ou, si l'appareil sait importer, d'une recherche MusicBrainz / Cover Art Archive lancée seulement par un clic (`Find online…`, attribution et MBID affichés) ; l'image est préparée par `TapeApp::prepare_cover` au moment du `Save` ;
+- `Library care` (barre supérieure) lance un scan local (`TapeApp::scan_library`, jamais le réseau) : infos manquantes et albums partagés entre plusieurs crédits (ouvrent l'éditeur), suggestions (tableau avant / après, `Apply`, `Keep current`, `Skip`), pochettes manquantes (fichier ou recherche en ligne), doublons comparés côte à côte (`Keep both` ou `Skip` : rien n'est supprimé ni fusionné) ; ce qui est traité ou gardé ne revient qu'au scan suivant ;
+- `src/components/text_input.rs` est un vrai champ texte (IME, sélection, presse-papiers, Tab), porté de l'exemple `input.rs` de GPUI ; l'éditeur l'utilise ;
 
 TODO proche :
 - renommer un tag ;
 - travailler la navigation, l'input de recherche et les surfaces avant de discuter polish visuel sérieux.
 
 Dette technique actuelle :
-- la recherche, la création de tag, le nom de bibliothèque et le code d'invitation reposent encore sur une édition clavier manuelle ;
+- la recherche, la création de tag, le nom de bibliothèque et le code d'invitation reposent encore sur une édition clavier manuelle (`TextInput` pourrait les remplacer) ;
 - la couche de style reste codée en dur dans les vues ;
 - `src/root.rs` est encore un gros fichier (état de la vue racine, fenêtre, rendu).
 

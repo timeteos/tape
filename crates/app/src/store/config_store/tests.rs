@@ -94,14 +94,12 @@ async fn a_library_whose_database_is_missing_is_forgotten_at_open() {
     let db_path = tempdir.path().join("device.db");
     let store = ConfigStore::open(db_path.clone()).await.unwrap();
     library(&store, ID, 1).await;
-    store.set_covers_wanted(ID, true).await.unwrap();
     assert!(store.active_library().await.unwrap().is_some());
     drop(store);
 
     let store = ConfigStore::open(db_path).await.unwrap();
     assert!(store.libraries().await.unwrap().is_empty());
     assert!(store.active_library().await.unwrap().is_none());
-    assert!(!store.covers_wanted(ID).await.unwrap());
 }
 
 #[tokio::test]

@@ -181,3 +181,36 @@ pub struct NeededFile {
     pub role: FileRole,
     pub size_bytes: u64,
 }
+
+/// One optimistic field edit. None clears an optional field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackEdit {
+    pub track: TrackId,
+    pub field: tape_core::ops::TrackField,
+    pub before: Option<tape_core::ops::TrackValue>,
+    pub after: Option<tape_core::ops::TrackValue>,
+}
+#[derive(Debug, Clone, Default)]
+pub struct EditResult {
+    pub written: usize,
+    pub conflicts: Vec<(TrackId, tape_core::ops::TrackField)>,
+    pub albums: Vec<(TrackId, Option<AlbumId>)>,
+}
+impl Track {
+    pub fn field(&self, field: tape_core::ops::TrackField) -> Option<tape_core::ops::TrackValue> {
+        use tape_core::ops::{TrackField as F, TrackValue as V};
+        match field {
+            F::Title => Some(V::Title(self.title.clone())),
+            F::Artist => Some(V::Artist(self.artist.clone())),
+            F::Album => self.album.clone().map(V::Album),
+            F::AlbumArtist => self.album_artist.clone().map(V::AlbumArtist),
+            F::TrackNumber => self.track_number.map(V::TrackNumber),
+            F::DiscNumber => self.disc_number.map(V::DiscNumber),
+            F::Year => self.year.map(V::Year),
+            F::Cover => self
+                .cover_art
+                .zip(self.cover_art_size_bytes)
+                .map(|(blob, size)| V::Cover { blob, size }),
+        }
+    }
+}

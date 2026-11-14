@@ -11,8 +11,9 @@ use tape_app::{
 };
 use tape_core::TrackId;
 
-use crate::components::downloads::tracks_text;
+use crate::components::metadata_editor::EditorOrigin;
 use crate::helpers::format_bytes;
+use crate::helpers::tracks_text;
 use crate::root::{TagContextMenu, TapeRoot, TrackContextMenuContext};
 use crate::theme::theme;
 
@@ -151,7 +152,7 @@ fn download_entry(plan: Option<&DownloadPlan>) -> (String, bool) {
         Some(plan) if plan.tracks > 0 => (
             format!(
                 "Download {} · {}",
-                tracks_text(plan.tracks),
+                tracks_text(plan.tracks as usize),
                 format_bytes(plan.bytes)
             ),
             true,
@@ -382,15 +383,29 @@ impl TapeRoot {
                 cx.notify();
             })
         };
+        let edit = {
+            let tracks = menu.tracks.clone();
+            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.track_context_menu = None;
+                this.open_metadata_editor(tracks.clone(), EditorOrigin::Library, window, cx);
+                cx.notify();
+            })
+        };
         let files = [
             Entry::item(download_label, can_download, download),
             Entry::item(removal_label, can_remove, remove),
         ];
         let entries: Vec<Entry> = if menu.tracks.len() > 1 {
             let header = format!("{} tracks selected", menu.tracks.len());
-            std::iter::once(Entry::item(header, false, |_, _, _| {}))
-                .chain(files)
-                .collect()
+            let edit_label = format!("Edit {} tracks…", menu.tracks.len());
+            [
+                Entry::item(header, false, |_, _, _| {}),
+                Entry::item(edit_label, true, edit),
+                Entry::Separator,
+            ]
+            .into_iter()
+            .chain(files)
+            .collect()
         } else {
             vec![
                 Entry::item("Play", playable, play),
@@ -408,7 +423,11 @@ impl TapeRoot {
             ]
             .into_iter()
             .chain(files)
-            .chain([Entry::Separator, Entry::item("Tags…", true, tags)])
+            .chain([
+                Entry::Separator,
+                Entry::item("Edit metadata…", true, edit),
+                Entry::item("Tags…", true, tags),
+            ])
             .collect()
         };
 

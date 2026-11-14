@@ -56,6 +56,7 @@ crates/
     network/            tape-network       the Network trait, the simulated and the real network (0004)
     replication/        tape-replication   operation-log sync protocol (0001)
     transfer/           tape-transfer      downloading files from other devices (0005)
+    lookup/             tape-lookup        explicit public metadata/artwork HTTP, desktop feature (0011)
     downloader/         tape-downloader    the platform's downloader, compiled per platform (0005)
   platform/
     device-name/        tape-device-name   the OS's display name for this device
@@ -103,6 +104,8 @@ flowchart TD
     mobile --> downloader
     mobile --> network
     mobile --> notifications
+    lookup[lookup<br/>public metadata HTTP, desktop feature]
+    app --> lookup
     app --> libraries
     app --> network
     app --> devicename
@@ -129,6 +132,10 @@ Every crate may depend on `tape-core`; it is omitted from the graph.
    `tape-catalog` to it. `tape-transfer` likewise defines what it needs of
    the storage and the catalog as traits. This is what allows testing the
    protocols with in-memory fakes.
+Public MusicBrainz/Cover Art Archive requests live in `tape-lookup`, an optional
+desktop feature of the app ([0011](0011-metadata-and-library-care.md)); they do not
+use the trusted peer network or give the catalog a network dependency.
+
 3. **All peer communication goes through `tape-network`.** No protocol crate
    opens sockets itself. The network trait has a real implementation and a
    simulated one used by tests. The one exception is the file downloads

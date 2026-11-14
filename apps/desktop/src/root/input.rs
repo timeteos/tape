@@ -13,6 +13,11 @@ impl TapeRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Their keys come from their own actions, and text from the focused
+        // input's handler: the root must not eat them.
+        if self.metadata_editor.is_some() || self.library_care.is_some() {
+            return;
+        }
         if let Some(request_id) = self.tracklist_view.replacement {
             if event.keystroke.key.as_str() == "escape" {
                 self.dispatch(tape_app::AppCommand::Playback(

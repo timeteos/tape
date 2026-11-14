@@ -767,7 +767,11 @@ impl<N: Network> Engine<N> {
     }
 
     fn fail(&mut self, blob: BlobId, reason: String) {
-        if self.take(blob).is_none() {
+        let Some(tracked) = self.take(blob) else {
+            return;
+        };
+        if (tracked.sources.as_ref()).is_some_and(|sources| sources.background()) {
+            log::debug!("background download of {blob:?} failed: {reason}");
             return;
         }
         self.state.failures.push(FailedFile { blob, reason });

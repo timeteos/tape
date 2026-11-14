@@ -12,6 +12,11 @@ pub use tape_core::import::{ImportError, Prepared, PreparedFile, Source};
 /// Both calls are slow (disk, CPU) and blocking: the app makes them on
 /// threads of its own, one file per `prepare`.
 pub trait Importer: Send + Sync {
+    /// Validate a user-selected image and write a content-addressed scratch copy.
+    fn prepare_image(&self, _path: &Path, _scratch: &Path) -> Result<PreparedFile, ImportError> {
+        Err(ImportError::Failed("Artwork editing is unavailable".into()))
+    }
+
     /// The files under `root` (or `root` itself) that may be audio, sorted
     /// by path, without opening any.
     fn list(&self, root: &Path) -> Result<Vec<Source>, ImportError>;
