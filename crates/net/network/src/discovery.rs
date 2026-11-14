@@ -21,14 +21,20 @@
 //! addresses it carries ([`Peers::remember_address`]) and reports the peer
 //! as [found](Discovery::found). The secret also authenticates sync; connecting
 //! still verifies the expected peer's signed key before revealing our own.
+//!
+//! Only the transport differs per platform ([`DiscoveryConfig`]): mdns-sd's
+//! own multicast sockets on desktop and Android ([`mdns`]), the system's
+//! Bonjour daemon on iOS ([`bonjour`]), where an app may not open multicast
+//! sockets without a restricted entitlement. Both sit behind [`Transport`]
+//! and report to the same [`Shared`] state.
 
 use std::collections::HashMap;
 use std::fmt;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use mdns_sd::{DaemonEvent, IfKind, ServiceDaemon, ServiceEvent, ServiceInfo};
 use ring::hmac;
 use tape_core::ops::DiscoverySecret;
 use tokio::sync::broadcast;
@@ -103,22 +109,60 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// How announcements travel. The default is the platform's: Bonjour on
+/// iOS, mdns-sd elsewhere.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiscoveryConfig {
-    /// The mDNS port: 5353, or another one for tests that must not mix with
-    /// the real network.
-    pub mdns_port: u16,
-    /// Announce and listen on the loopback interface too (tests).
-    pub loopback: bool,
+pub enum DiscoveryConfig {
+    /// mdns-sd's own UDP multicast sockets (desktop, Android).
+    Mdns {
+        /// 5353, or another port for tests that must not mix with the real
+        /// network.
+        port: u16,
+        /// Announce and listen on the loopback interface too (tests).
+        loopback: bool,
+    },
+    /// The system's Bonjour daemon (mDNSResponder), through `dns_sd`. iOS
+    /// lets apps use it without the multicast entitlement. Built on every
+    /// Apple platform so that macOS tests it.
+    #[cfg(target_vendor = "apple")]
+    Bonjour {
+        /// [`SERVICE_TYPE`], or another `_name._tcp.local.` type for tests
+        /// that must not mix with real devices.
+        service_type: &'static str,
+    },
 }
 
 impl Default for DiscoveryConfig {
+    #[cfg(target_os = "ios")]
     fn default() -> Self {
-        Self {
-            mdns_port: mdns_sd::MDNS_PORT,
+        Self::Bonjour {
+            service_type: SERVICE_TYPE,
+        }
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    fn default() -> Self {
+        Self::Mdns {
+            port: mdns_sd::MDNS_PORT,
             loopback: false,
         }
     }
+}
+
+/// What [`Discovery`] needs from mDNS / DNS-SD. A transport reports the
+/// instances of the service type it resolves, and loses, to
+/// [`Shared::resolved`] and [`Shared::removed`], and sends `()` on its
+/// `moved` channel whenever an IPv4 address it announces this device under
+/// comes or goes.
+trait Transport: Send + Sync {
+    /// Announce this device as instance `name` on host `host`
+    /// (`tape-<hex>.local.`, with this device's IPv4 addresses), at `port`.
+    /// Called only when nothing is announced.
+    fn announce(&self, name: &str, host: &str, port: u16) -> Result<(), DiscoveryError>;
+    /// Withdraw the current announcement.
+    fn withdraw(&self);
+    /// Stop announcing and listening. Ends the `moved` channel.
+    fn shutdown(&self);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,6 +182,12 @@ impl From<mdns_sd::Error> for DiscoveryError {
     }
 }
 
+impl From<std::io::Error> for DiscoveryError {
+    fn from(error: std::io::Error) -> Self {
+        Self(error.to_string())
+    }
+}
+
 /// Announces this device and recognizes the members of the open library.
 /// Stops when dropped.
 pub struct Discovery {
@@ -148,9 +198,9 @@ pub struct Discovery {
 /// Announces this device under a fresh name when the open library or
 /// this device's addresses change.
 struct Announcer {
-    daemon: ServiceDaemon,
+    transport: Box<dyn Transport>,
     shared: Arc<Shared>,
-    /// The full name of this device's current announcement. Also
+    /// The instance name of this device's current announcement. Also
     /// serializes announcing.
     announced: Mutex<Option<String>>,
 }
@@ -182,38 +232,32 @@ impl Discovery {
     /// [`Discovery::set_library`] gives a secret.
     ///
     /// When this device's IPv4 addresses change, it announces itself under
-    /// a fresh name. mdns-sd notices the change first and announces the
-    /// current name once on the new network before the new one replaces
-    /// it: moving while awake (the old address goes, then a new one comes)
-    /// is covered, but waking up on another network can still show the old
-    /// name there, briefly.
+    /// a fresh name. The transport notices the change first and can
+    /// announce the current name once on the new network before the new
+    /// one replaces it: moving while awake (the old address goes, then a
+    /// new one comes) is covered, but waking up on another network can
+    /// still show the old name there, briefly.
     pub fn start(
         own: PeerId,
         port: u16,
         peers: Arc<dyn Peers>,
         config: DiscoveryConfig,
     ) -> Result<Self, DiscoveryError> {
-        let daemon = ServiceDaemon::new_with_port(config.mdns_port)?;
-        if config.loopback {
-            daemon.enable_interface(IfKind::LoopbackV4)?;
-        }
-        // The network listens on IPv4 only.
-        daemon.disable_interface(IfKind::IPv6)?;
         let shared = Arc::new(Shared::new(own, port, peers));
-        let events = daemon.browse(SERVICE_TYPE)?;
-        let monitor = daemon.monitor()?;
-        let listener = Arc::clone(&shared);
-        std::thread::Builder::new()
-            .name("tape-discovery".to_owned())
-            .spawn(move || {
-                // Ends when the daemon shuts down.
-                while let Ok(event) = events.recv() {
-                    listener.handle(&event);
-                }
-            })
-            .map_err(|error| DiscoveryError(error.to_string()))?;
+        let (moved, moves) = mpsc::channel();
+        let transport: Box<dyn Transport> = match config {
+            DiscoveryConfig::Mdns { port, loopback } => {
+                Box::new(mdns::Mdns::start(port, loopback, shared.clone(), moved)?)
+            }
+            #[cfg(target_vendor = "apple")]
+            DiscoveryConfig::Bonjour { service_type } => Box::new(bonjour::Bonjour::start(
+                service_type,
+                shared.clone(),
+                moved,
+            )?),
+        };
         let announcer = Arc::new(Announcer {
-            daemon,
+            transport,
             shared,
             announced: Mutex::new(None),
         });
@@ -221,22 +265,22 @@ impl Discovery {
         std::thread::Builder::new()
             .name("tape-discovery-addresses".to_owned())
             .spawn(move || {
-                // Ends when the daemon shuts down.
-                while let Ok(event) = monitor.recv() {
-                    if !moves(&event) {
-                        continue;
-                    }
+                // Ends when the transport shuts down.
+                while moves.recv().is_ok() {
                     loop {
-                        match monitor.recv_timeout(SETTLE) {
-                            Ok(_) => continue,
-                            Err(mdns_sd::RecvTimeoutError::Timeout) => break,
-                            Err(mdns_sd::RecvTimeoutError::Disconnected) => return,
+                        match moves.recv_timeout(SETTLE) {
+                            Ok(()) => continue,
+                            Err(mpsc::RecvTimeoutError::Timeout) => break,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return,
                         }
                     }
                     watcher.renew();
                 }
             })
-            .map_err(|error| DiscoveryError(error.to_string()))?;
+            .map_err(|error| {
+                announcer.transport.shutdown();
+                DiscoveryError(error.to_string())
+            })?;
         Ok(Self {
             announcer,
             probes: None,
@@ -272,15 +316,6 @@ impl Discovery {
     }
 }
 
-/// Whether this daemon event means this device moved: an IPv4 address
-/// other than loopback came or went.
-fn moves(event: &DaemonEvent) -> bool {
-    match event {
-        DaemonEvent::IpAdd(ip) | DaemonEvent::IpDel(ip) => ip.is_ipv4() && !ip.is_loopback(),
-        _ => false,
-    }
-}
-
 impl Announcer {
     /// This device's addresses changed: announce it under a fresh name, if
     /// it is announced at all.
@@ -295,36 +330,20 @@ impl Announcer {
 
     /// Withdraw the current announcement and, with a secret, make a new one.
     fn replace(&self, announced: &mut Option<String>, secret: Option<&DiscoverySecret>) {
-        if let Some(previous) = announced.take() {
-            // Its receiver only reports when it is done; nobody waits.
-            let _ = self.daemon.unregister(&previous);
+        if announced.take().is_some() {
+            self.transport.withdraw();
         }
         if let Some(secret) = secret {
-            match self.announce(secret) {
-                Ok(fullname) => *announced = Some(fullname),
+            let nonce: [u8; NONCE_BYTES] = rand::random();
+            let name = beacon_name(secret, &self.shared.own, nonce);
+            // The host name is random too: a fixed one would identify the
+            // device as well as its id.
+            let host = format!("tape-{}.local.", hex(&nonce));
+            match self.transport.announce(&name, &host, self.shared.port) {
+                Ok(()) => *announced = Some(name),
                 Err(error) => log::warn!("{error}"),
             }
         }
-    }
-
-    fn announce(&self, secret: &DiscoverySecret) -> Result<String, DiscoveryError> {
-        let nonce: [u8; NONCE_BYTES] = rand::random();
-        let name = beacon_name(secret, &self.shared.own, nonce);
-        // The host name is random too: a fixed one would identify the
-        // device as well as its id.
-        let host = format!("tape-{}.local.", hex(&nonce));
-        let info = ServiceInfo::new(
-            SERVICE_TYPE,
-            &name,
-            &host,
-            (),
-            self.shared.port,
-            None::<HashMap<String, String>>,
-        )?
-        .enable_addr_auto();
-        let fullname = info.get_fullname().to_owned();
-        self.daemon.register(info)?;
-        Ok(fullname)
     }
 }
 
@@ -333,8 +352,9 @@ impl Drop for Discovery {
         if let Some(task) = &self.probes {
             task.abort();
         }
-        // Ends both threads, which hold the announcer.
-        let _ = self.announcer.daemon.shutdown();
+        // Ends the transport's threads and the address watcher, which
+        // holds the announcer.
+        self.announcer.transport.shutdown();
     }
 }
 
@@ -381,31 +401,8 @@ impl Shared {
         secret_changed
     }
 
-    fn handle(&self, event: &ServiceEvent) {
-        match event {
-            ServiceEvent::ServiceResolved(service) => {
-                let Some(name) = instance_name(&service.fullname) else {
-                    return;
-                };
-                let addresses: Vec<SocketAddr> = service
-                    .addresses
-                    .iter()
-                    .map(|address| address.to_ip_addr())
-                    .filter(IpAddr::is_ipv4)
-                    .map(|ip| SocketAddr::new(ip, service.port))
-                    .collect();
-                self.resolved(name, addresses);
-            }
-            ServiceEvent::ServiceRemoved(_, fullname) => {
-                if let Some(name) = instance_name(fullname) {
-                    self.removed(name);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// An announcement was resolved to these addresses.
+    /// An announcement was resolved to these addresses (IPv4, at its
+    /// port).
     fn resolved(&self, name: &str, addresses: Vec<SocketAddr>) {
         if addresses.is_empty() {
             return;
@@ -456,19 +453,15 @@ impl Shared {
     }
 }
 
-/// `<instance>._tape._tcp.local.` to `<instance>`.
-fn instance_name(fullname: &str) -> Option<&str> {
-    fullname
-        .strip_suffix(SERVICE_TYPE)
-        .and_then(|rest| rest.strip_suffix('.'))
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+#[cfg(target_vendor = "apple")]
+mod bonjour;
+mod mdns;
 mod probe;
 
 #[cfg(test)]

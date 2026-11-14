@@ -1289,8 +1289,8 @@ fn offline_member_after_removal_finds_members_again_on_new_ports() {
     let laptop_dir = tempfile::tempdir().unwrap();
     let phone_dir = tempfile::tempdir().unwrap();
     // A private mDNS port on loopback, away from the real network.
-    let discovery = tape_network::discovery::DiscoveryConfig {
-        mdns_port: 30_000 + (std::process::id() % 10_000) as u16,
+    let discovery = tape_network::discovery::DiscoveryConfig::Mdns {
+        port: 30_000 + (std::process::id() % 10_000) as u16,
         loopback: true,
     };
     let open = |dir: &Path, name: &str| open_networked_with(dir, name, Some(discovery.clone()));
@@ -1370,8 +1370,8 @@ fn a_member_that_missed_an_addition_syncs_without_the_inviter() {
     let laptop_dir = tempfile::tempdir().unwrap();
     let phone_dir = tempfile::tempdir().unwrap();
     let tablet_dir = tempfile::tempdir().unwrap();
-    let discovery = tape_network::discovery::DiscoveryConfig {
-        mdns_port: 40_000 + (std::process::id() % 10_000) as u16,
+    let discovery = tape_network::discovery::DiscoveryConfig::Mdns {
+        port: 40_000 + (std::process::id() % 10_000) as u16,
         loopback: true,
     };
     let open = |dir: &Path, name: &str| open_networked_with(dir, name, Some(discovery.clone()));
@@ -1441,8 +1441,8 @@ fn independently_paired_devices_find_each_other_without_knowing_eithers_key() {
     drop(b);
     drop(d);
     // Neither inviter is online. C and D share only the credential.
-    let discovery = tape_network::discovery::DiscoveryConfig {
-        mdns_port: 50_000 + (std::process::id() % 10_000) as u16,
+    let discovery = tape_network::discovery::DiscoveryConfig::Mdns {
+        port: 50_000 + (std::process::id() % 10_000) as u16,
         loopback: true,
     };
     let c = open_networked_with(c_dir.path(), "C", Some(discovery.clone()));

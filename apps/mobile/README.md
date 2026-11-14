@@ -62,11 +62,13 @@ Metro cache may need clearing after module changes: `npx expo start --dev-client
 
 ### `../../crates/net/network/`
 
-Android holds a process-wide Wi-Fi multicast lock for Rust's private mDNS
-member discovery, with the permissions declared by this feature's manifest.
-The bridge acquires it before starting Rust networking. Joining does not
-scan for libraries: the desktop's invitation code carries its address.
-The legacy NSD experiment is not used by the join flow.
+Member discovery is Rust's on both platforms; only its transport differs
+(ADR 0004, section 6). Android holds a process-wide Wi-Fi multicast lock for
+Rust's own mDNS sockets, with the permissions declared by this feature's
+manifest; the bridge acquires it before starting Rust networking. iOS goes
+through the system's Bonjour from Rust, with nothing in Swift. Joining does not
+scan for libraries: the desktop's invitation code carries its address. The
+legacy NSD experiment and the empty `TapeDiscovery` Swift module are not used.
 
 ### `native/`
 
@@ -109,11 +111,14 @@ or its interface are picked up by the next build. Only arm64 simulators and
 arm64 devices are included. First builds compile all Rust dependencies.
 
 The generated Info.plist declares local network access and `_tape._tcp` Bonjour
-services. Rust uses its own UDP multicast mDNS implementation: on real iOS
-devices this additionally needs Apple's restricted
-`com.apple.developer.networking.multicast` entitlement. It has not been requested
-or added; simulator discovery does not establish device entitlement readiness.
-See [Apple's local network privacy note](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy).
+services. Rust discovers members through the system's Bonjour, which needs only
+those two keys and no multicast entitlement (ADR 0004, section 6).
+The first launch asks for local network access; if it was denied, the logs say
+`local network access denied`, and Settings → Privacy & Security → Local Network
+turns it back on (discovery retries every 5 seconds). From a Mac on the same Wi-Fi, `dns-sd -B _tape._tcp` lists
+the phone once a library is open, and `dns-sd -L <instance> _tape._tcp`
+resolves it to the port in the app's log line `listening for other devices on
+port …`.
 Downloads live under Application Support with backup exclusion on the files
 directory. The downloader uses one Live Activity for aggregate progress, with one optional
 completion notification if Live Activities are unavailable.
