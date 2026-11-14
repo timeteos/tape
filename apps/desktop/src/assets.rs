@@ -20,7 +20,7 @@ impl UiAssets {
             .filter(|assets| assets.is_dir());
         Self {
             base: bundled
-                .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets")),
+                .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets")),
         }
     }
 }

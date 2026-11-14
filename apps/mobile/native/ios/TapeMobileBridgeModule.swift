@@ -74,6 +74,14 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("setLibraryGroupBy") { (groupBy: String) throws in
       try self.bridge { try nativeSetLibraryGroupBy(groupBy: groupBy) }
     }
+    AsyncFunction("setLibrarySort") { (groupBy: String, attribute: String, ascending: Bool) throws in
+      try self.bridge {
+        try nativeSetLibrarySort(groupBy: groupBy, attribute: attribute, ascending: ascending)
+      }
+    }
+    AsyncFunction("closePage") { () throws in
+      try self.bridge { try nativeClosePage() }
+    }
     AsyncFunction("setLibraryTrackVisibleRange") { (start: Int32, end: Int32) throws in
       try self.bridge { try nativeSetLibraryTrackVisibleRange(start: start, end: end) }
     }

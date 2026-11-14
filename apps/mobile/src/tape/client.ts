@@ -3,9 +3,12 @@ import * as bridge from "tape-mobile-bridge";
 
 /** What a download or a removal is about: a kind and an id ("" for the library). */
 export type Scope = {
-  kind: "track" | "file" | "album" | "artist" | "tag" | "library";
+  kind: "track" | "file" | "album" | "artist" | "tags" | "library";
   id: string;
 };
+
+/** The scope of one tag: the tracks with all of the tags in the list. */
+export const tagScope = (id: string): Scope => ({ kind: "tags", id: JSON.stringify([id]) });
 
 export type StorageKind = "album" | "artist" | "tag";
 

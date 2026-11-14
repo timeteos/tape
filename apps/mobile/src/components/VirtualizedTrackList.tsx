@@ -2,6 +2,7 @@ import React, {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -12,8 +13,9 @@ import {
   Text,
   View,
 } from "react-native";
-import Svg, { Path } from "react-native-svg";
-import { FlashList } from "@shopify/flash-list";
+import SharedIcon from "./SharedIcon";
+import { colors } from "./theme";
+import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import { act, fileLabel, TrackFileIcon } from "@/src/components/Downloads";
 import { pressFile } from "@/src/tape/downloads";
 import type { TrackDataDto, TrackRowDto } from "@/src/tape/types";
@@ -30,6 +32,8 @@ type ListItem = TrackRowDto | PlaceholderItem;
 
 type VirtualizedTrackListProps = {
   trackData: TrackDataDto;
+  /** Whether this list is the one shown: it starts at the top then. */
+  active: boolean;
   currentTrackId: string | null;
   onPlay: (track: TrackRowDto) => void;
   onLongPress: (track: TrackRowDto) => void;
@@ -50,8 +54,12 @@ const TrackListContext = createContext<TrackListContextValue | null>(null);
 
 // --- PlaceholderRow ---
 const PlaceholderRow = React.memo<{ index: number }>(({ index }) => (
-  <View style={styles.placeholderRow}>
-    <Text style={styles.placeholderText}>Loading #{index}...</Text>
+  <View style={styles.trackRow}>
+    <View style={styles.playButton} />
+    <View style={styles.trackInfo}>
+      <View style={[styles.skeleton, { width: `${45 + ((index * 37) % 35)}%` }]} />
+      <View style={[styles.skeleton, styles.skeletonShort]} />
+    </View>
   </View>
 ));
 PlaceholderRow.displayName = "PlaceholderRow";
@@ -72,22 +80,25 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean }>(
       >
         <View style={styles.playButton}>
           {!local ? null : current ? (
-            <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
-              <Path d="M6 4h4v16H6zM14 4h4v16h-4z" fill="#4ADE80" />
-            </Svg>
+            <SharedIcon name="pause" size={14} color={colors.accent} />
           ) : (
-            <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
-              <Path d="M5 3l14 9-14 9V3Z" fill="#8A9B8E" />
-            </Svg>
+            <SharedIcon name="play" size={12} color={colors.faint} />
           )}
         </View>
 
         <View style={styles.trackInfo}>
-          <Text style={[styles.trackTitle, !local && styles.remoteText]} numberOfLines={1}>
+          <Text
+            style={[
+              styles.trackTitle,
+              !local && styles.remoteText,
+              current && styles.currentText,
+            ]}
+            numberOfLines={1}
+          >
             {track.title ?? "Unknown Title"}
           </Text>
           <Text style={styles.trackSubtitle} numberOfLines={1}>
-            {[track.artist, track.album].filter(Boolean).join(" - ") ||
+            {[track.artist, track.album].filter(Boolean).join(" · ") ||
               "Unknown Artist"}
           </Text>
         </View>
@@ -118,11 +129,20 @@ MemoizedTrackRow.displayName = "MemoizedTrackRow";
 // --- VirtualizedTrackList ---
 function VirtualizedTrackList({
   trackData,
+  active,
   currentTrackId,
   onPlay,
   onLongPress,
   onVisibleRangeChange,
 }: VirtualizedTrackListProps) {
+  // The core shows the first rows again when the listing is shown or sorted
+  // anew, so the list goes back to them rather than keep its offset.
+  const list = useRef<FlashListRef<ListItem>>(null);
+  const { sortAttribute, sortAscending } = trackData;
+  useEffect(() => {
+    if (active) list.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [active, sortAttribute, sortAscending]);
+
   // The list does not take a new viewability callback: it reads the latest.
   const onVisibleRangeChangeRef = useRef(onVisibleRangeChange);
   useLayoutEffect(() => {
@@ -190,6 +210,7 @@ function VirtualizedTrackList({
   return (
     <TrackListContext.Provider value={contextValue}>
       <FlashList<ListItem>
+        ref={list}
         data={listData}
         renderItem={renderItem}
         keyExtractor={keyExtractor}
@@ -210,81 +231,40 @@ const styles = StyleSheet.create({
   trackRow: {
     flexDirection: "row",
     alignItems: "center",
-    minHeight: TRACK_ROW_HEIGHT,
     height: TRACK_ROW_HEIGHT,
-    paddingHorizontal: 12,
-    backgroundColor: "#1A1D1B",
+    paddingLeft: 8,
+    paddingRight: 16,
   },
-  trackRowCurrent: {
-    backgroundColor: "#1E2E22",
-  },
+  trackRowCurrent: { backgroundColor: colors.accentTint },
   playButton: {
     width: 32,
     height: 32,
     justifyContent: "center",
     alignItems: "center",
   },
-  playButtonText: {
-    color: "#F4F7F5",
-    fontSize: 16,
-    fontWeight: "bold",
-  },
-  trackInfo: {
-    flex: 1,
-    marginLeft: 8,
-    justifyContent: "center",
-  },
-  trackTitle: {
-    color: "#F4F7F5",
-    fontSize: 14,
-    fontWeight: "500",
-  },
-  trackSubtitle: {
-    color: "#8A9B8E",
-    fontSize: 12,
-    marginTop: 2,
-  },
+  trackInfo: { flex: 1, minWidth: 0, marginLeft: 8, justifyContent: "center" },
+  trackTitle: { color: colors.text, fontSize: 15, fontWeight: "500" },
+  currentText: { color: colors.accent },
+  trackSubtitle: { color: colors.muted, fontSize: 12, marginTop: 2 },
   trackRight: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
+    gap: 10,
+    marginLeft: 12,
   },
   trackDuration: {
-    color: "#8A9B8E",
+    color: colors.muted,
     fontSize: 12,
+    fontVariant: ["tabular-nums"],
   },
-  remoteText: {
-    color: "#7E8895",
+  remoteText: { color: colors.muted },
+  fileIcon: { width: 20, alignItems: "center" },
+  skeleton: {
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: colors.surface,
   },
-  fileIcon: {
-    width: 20,
-    alignItems: "center",
-  },
-  placeholderRow: {
-    height: TRACK_ROW_HEIGHT,
-    backgroundColor: "#2A1A1A",
-    justifyContent: "center" as const,
-    paddingHorizontal: 12,
-  },
-  placeholderText: {
-    color: "#FF6666",
-    fontSize: 12,
-    fontWeight: "bold" as const,
-  },
-  separator: {
-    height: 1,
-    backgroundColor: "#2A2D2B",
-  },
-  emptyContainer: {
-    flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-    paddingVertical: 40,
-  },
-  emptyText: {
-    color: "#8A9B8E",
-    fontSize: 14,
-  },
+  skeletonShort: { width: "30%", marginTop: 8 },
 });
 
 export default VirtualizedTrackList;

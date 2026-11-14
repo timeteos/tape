@@ -34,14 +34,14 @@ const TRACKLIST_ROWS: usize = 50;
 
 #[derive(Default)]
 pub(crate) struct PlayConfirmation {
-    pending: Option<(u64, Option<TrackQuery>, Order)>,
+    pending: Option<(u64, TrackQuery, Order)>,
 }
 
 /// A UI intent enriched with the app's state before entering the worker queue.
 #[derive(Debug)]
 pub(crate) enum PlaybackRequest {
     Play {
-        source: Option<TrackQuery>,
+        source: TrackQuery,
         order: Order,
     },
     PlayNext(QueueSource),
@@ -221,7 +221,7 @@ async fn prepare_source(
 
 async fn play_from_view(
     state: &AppState,
-    source: Option<TrackQuery>,
+    source: TrackQuery,
     order: Order,
 ) -> Result<(), AppError> {
     let selected = if let Order::StartingAt(id) = &order {
@@ -231,18 +231,7 @@ async fn play_from_view(
     } else {
         None
     };
-    let (mut source, mut start) = match source {
-        Some(query) => prepare_source(state, query, selected).await?,
-        None => (
-            state
-                .playback
-                .source()
-                .await
-                .finish()
-                .map_err(storage_error)?,
-            None,
-        ),
-    };
+    let (mut source, mut start) = prepare_source(state, source, selected).await?;
     if let Some(track) = selected
         && start.is_none()
     {

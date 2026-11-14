@@ -259,3 +259,34 @@ fn scopes_and_storage_kinds_come_from_the_ui_by_name() {
     assert_eq!(parse_collection_kind("tag").unwrap(), CollectionKind::Tag);
     assert!(parse_collection_kind("track").is_err());
 }
+
+#[test]
+fn selected_tags_downloads_keep_the_whole_selection() {
+    assert_eq!(
+        parse_scope("tags", r#"["a","b"]"#.into()).unwrap(),
+        DownloadScope::Tags(vec!["a".into(), "b".into()])
+    );
+    assert!(parse_scope("tags", "a,b".into()).is_err());
+}
+
+#[test]
+fn a_chosen_sort_goes_first_with_its_order() {
+    let sort = prepend_track_sort(
+        parse_track_sort("year", SortOrder::Down).unwrap(),
+        DEFAULT_TRACK_SORT,
+    );
+    assert_eq!(
+        sort,
+        [
+            TrackSortAttribute::Year(SortOrder::Down),
+            DEFAULT_TRACK_SORT[0],
+            DEFAULT_TRACK_SORT[1],
+            DEFAULT_TRACK_SORT[2],
+        ]
+    );
+    assert_eq!(
+        parse_album_sort("artist", SortOrder::Up).unwrap(),
+        AlbumSortAttribute::Artist(SortOrder::Up)
+    );
+    assert!(parse_track_sort("name", SortOrder::Up).is_err());
+}

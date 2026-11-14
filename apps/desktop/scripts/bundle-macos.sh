@@ -11,7 +11,7 @@ cargo build -p tape
 bundle_path="$repo_root/target/desktop/Tape.app"
 mkdir -p "$bundle_path/Contents/MacOS" "$bundle_path/Contents/Resources"
 cp target/debug/tape "$bundle_path/Contents/MacOS/tape"
-cp -R apps/desktop/assets "$bundle_path/Contents/Resources/"
+cp -R assets "$bundle_path/Contents/Resources/"
 cat > "$bundle_path/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

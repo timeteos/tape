@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Path } from "react-native-svg";
 
 import { act, Icon } from "@/src/components/Downloads";
-import { tapeMobileClient, type StorageKind } from "@/src/tape/client";
+import { tagScope, tapeMobileClient, type StorageKind } from "@/src/tape/client";
 import { confirmRemoval, formatBytes, tracksText } from "@/src/tape/downloads";
 import type { StorageDto } from "@/src/tape/types";
 import { errorMessage, useApp } from "@/src/tape/useAppSnapshot";
@@ -124,7 +124,14 @@ export default function StorageScreen() {
                       accessibilityLabel={`Remove ${collection.name} from this phone`}
                       hitSlop={8}
                       onPress={() =>
-                        act(() => confirmRemoval({ kind, id: collection.id }, collection.name))
+                        act(() =>
+                          confirmRemoval(
+                            kind === "tag"
+                              ? tagScope(collection.id)
+                              : { kind, id: collection.id },
+                            collection.name,
+                          ),
+                        )
                       }
                       style={({ pressed }) => [styles.minus, pressed && styles.pressed]}
                     >

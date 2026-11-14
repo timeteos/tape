@@ -1,6 +1,7 @@
 import { Tabs } from "expo-router";
 import type { ColorValue } from "react-native";
-import Svg, { Circle, Path } from "react-native-svg";
+import Svg, { Path } from "react-native-svg";
+import SharedIcon from "@/src/components/SharedIcon";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 function HomeIcon({ color, size }: { color: ColorValue; size: number }) {
@@ -12,43 +13,6 @@ function HomeIcon({ color, size }: { color: ColorValue; size: number }) {
         strokeWidth={2}
         strokeLinejoin="round"
       />
-    </Svg>
-  );
-}
-
-function LibraryIcon({ color, size }: { color: ColorValue; size: number }) {
-  return (
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-      <Path
-        d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"
-        stroke={color}
-        strokeWidth={2}
-        strokeLinejoin="round"
-      />
-    </Svg>
-  );
-}
-
-function SearchIcon({ color, size }: { color: ColorValue; size: number }) {
-  return (
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-      <Circle cx={11} cy={11} r={7} stroke={color} strokeWidth={2} />
-      <Path
-        d="M16.5 16.5L21 21"
-        stroke={color}
-        strokeWidth={2}
-        strokeLinecap="round"
-      />
-    </Svg>
-  );
-}
-
-function SettingsIcon({ color, size }: { color: ColorValue; size: number }) {
-  return (
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-      <Path d="M4 7h16M4 17h16" stroke={color} strokeWidth={2} strokeLinecap="round" />
-      <Circle cx={9} cy={7} r={3} fill="#101214" stroke={color} strokeWidth={2} />
-      <Circle cx={15} cy={17} r={3} fill="#101214" stroke={color} strokeWidth={2} />
     </Svg>
   );
 }
@@ -89,21 +53,27 @@ export default function TabLayout() {
         name="library"
         options={{
           title: "Library",
-          tabBarIcon: ({ color }) => <LibraryIcon color={color} size={22} />,
+          tabBarIcon: ({ color }) => (
+            <SharedIcon name="library" color={color} size={22} />
+          ),
         }}
       />
       <Tabs.Screen
         name="settings"
         options={{
           title: "Settings",
-          tabBarIcon: ({ color }) => <SettingsIcon color={color} size={22} />,
+          tabBarIcon: ({ color }) => (
+            <SharedIcon name="settings" color={color} size={22} />
+          ),
         }}
       />
       <Tabs.Screen
         name="search"
         options={{
           title: "Search",
-          tabBarIcon: ({ color }) => <SearchIcon color={color} size={22} />,
+          tabBarIcon: ({ color }) => (
+            <SharedIcon name="search" color={color} size={22} />
+          ),
         }}
       />
     </Tabs>

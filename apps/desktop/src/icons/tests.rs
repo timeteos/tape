@@ -17,7 +17,7 @@ fn snake_case(name: &str) -> String {
 /// The icon set follows one style guide (assets/icons/README.md).
 #[test]
 fn icons_follow_the_style_guide() {
-    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     for icon in Icon::ALL {
         let path = icon.asset_path();
         assert_eq!(
@@ -52,7 +52,7 @@ fn icons_follow_the_style_guide() {
 /// Every file in assets/icons is declared as an `Icon`.
 #[test]
 fn no_unused_icon_files() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/icons");
     for entry in std::fs::read_dir(dir).unwrap() {
         let name = entry.unwrap().file_name().into_string().unwrap();
         if name.ends_with(".svg") {

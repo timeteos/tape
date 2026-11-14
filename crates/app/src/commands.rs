@@ -216,7 +216,8 @@ pub enum DownloadScope {
     File(BlobId),
     Album(AlbumId),
     Artist(ArtistId),
-    Tag(TagId),
+    /// The tracks that have all these tags, as in the catalog.
+    Tags(Vec<TagId>),
     /// The whole library.
     Library,
 }

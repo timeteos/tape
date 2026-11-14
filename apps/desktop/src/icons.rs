@@ -1,4 +1,4 @@
-/// Declares the icons: each variant is drawn by `assets/icons/<file>.svg`,
+/// Declares the icons: each variant is drawn by the shared `assets/icons/<file>.svg` at the workspace root,
 /// where `<file>` is the variant name in snake_case.
 macro_rules! icons {
     ($($variant:ident => $file:literal,)*) => {
@@ -22,6 +22,7 @@ macro_rules! icons {
 
 icons! {
     ArrowDown => "arrow_down",
+    ArrowUpDown => "arrow_up_down",
     AudioOn => "audio_on",
     BookCopy => "book_copy",
     Check => "check",
@@ -47,6 +48,7 @@ icons! {
     PlayerPrevious => "player_previous",
     Plus => "plus",
     Settings => "settings",
+    Shuffle => "shuffle",
     Tag => "tag",
     Warning => "warning",
 }

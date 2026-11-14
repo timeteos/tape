@@ -80,7 +80,7 @@ Inspirations concrètes retenues du repo observé :
 - la vue pistes expose un bouton tag par piste, avec un menu scrollable qui place les tags déjà assignés en tête et permet d'ajouter/retirer un tag ;
 - le menu tag de piste peut ouvrir le modal `New tag` ;
 - les icônes passent par un `AssetSource` GPUI dédié et un module `icons` ;
-- les SVG restent éditables directement dans `assets/icons/*.svg` et se dessinent en `black` (GPUI les utilise comme masque, voir `assets/icons/README.md`) ;
+- les SVG restent éditables directement dans `../../assets/icons/*.svg` et se dessinent en `black` (GPUI les utilise comme masque, voir `../../assets/icons/README.md`) ;
 - le modal d'import choisit un dossier, compte les fichiers audio, puis affiche une barre de progression et un message par phase pendant l'import ; `Stop importing` l'interrompt ;
 - le modal `Join a library` saisit le code affiché par l'autre appareil ;
 - les vues album/artiste et la liste des pistes affichent les pochettes locales, avec fallback visuel ;
@@ -102,7 +102,7 @@ Dette technique actuelle :
 
 Flux icônes actuel :
 - le code UI référence des `Icon` logiques, pas des noms de fichiers dispersés ;
-- `assets.rs` branche `GPUI::AssetSource` sur `assets/` ;
+- `assets.rs` branche `GPUI::AssetSource` sur `../../assets/` (partagé avec mobile) ;
 - `icons.rs` mappe chaque icône logique vers `icons/*.svg` ;
 - le rendu passe par `svg().path(...)` avec `text_color(...)`, donc la couleur vient du style plutôt que du fichier SVG.
 

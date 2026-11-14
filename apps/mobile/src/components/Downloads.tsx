@@ -1,3 +1,4 @@
+import SharedIcon from "./SharedIcon";
 import React, { useEffect, useState } from "react";
 import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -30,13 +31,9 @@ export function act(action: () => Promise<unknown>) {
   action().catch((error) => Alert.alert("Tape", errorMessage(error)));
 }
 
-// --- Icons (14-unit grid, as in the mock) ---------------------------------
+// Shared catalog icons; file-specific marks use a 14-unit grid.
 
 const PATHS = {
-  down: "M7 2v7M4 6.5L7 9.5 10 6.5M2.5 12h9",
-  check: "M3 7.5l2.5 2.5L11 4.5",
-  warn: "M7 2L12.5 11.8H1.5ZM7 6v2.6M7 10.2v.1",
-  x: "M4 4l6 6M10 4l-6 6",
   retry: "M11.5 7a4.5 4.5 0 1 1-1.3-3.2M11.5 2v2.5H9",
   trash: "M2.5 4h9M5.5 4V2.5h3V4M3.8 4l.6 7.5h5.2l.6-7.5",
   minus: "M4 7h6",
@@ -126,11 +123,11 @@ export const TrackFileIcon = React.memo(function TrackFileIcon({ track }: { trac
     case "downloading":
       return <ProgressRing size={16} share={received} />;
     case "failed":
-      return <Icon name="warn" color={RED} />;
+      return <SharedIcon name="warning" size={14} color={RED} />;
     case "missing":
-      return <Icon name="warn" color={WARN} />;
+      return <SharedIcon name="warning" size={14} color={WARN} />;
     case "remote":
-      return unavailable(track, devices) ? <OffIcon /> : <Icon name="down" />;
+      return unavailable(track, devices) ? <OffIcon /> : <SharedIcon name="download" size={14} />;
   }
 });
 
@@ -154,7 +151,7 @@ export function fileLabel(track: TrackRowDto) {
 
 /** A small mark on an album: ✓ all here, half-disc some, nothing when none. */
 export function CollectionBadge({ files }: { files: CollectionFilesDto }) {
-  if (files.tracks > 0 && files.local >= files.tracks) return <Icon name="check" size={12} color={MUTED} />;
+  if (files.tracks > 0 && files.local >= files.tracks) return <SharedIcon name="check" size={12} color={MUTED} />;
   if (files.local > 0) return <HalfDisc />;
   return null;
 }
@@ -174,7 +171,7 @@ export function CollectionButton({ scope, name, files }: { scope: Scope; name: s
   let label: string;
   switch (state.kind) {
     case "partial":
-      icon = <Icon name="down" size={18} />;
+      icon = <SharedIcon name="download" size={18} />;
       lines = [`${state.local} of ${state.tracks} on this phone`, `${state.toDownload} more · ${formatBytes(state.bytes)}`];
       onPress = () => act(() => requestDownload(scope));
       label = `Download ${tracksText(state.toDownload)}, ${formatBytes(state.bytes)}`;
@@ -186,7 +183,7 @@ export function CollectionButton({ scope, name, files }: { scope: Scope; name: s
       label = "Stop downloading";
       break;
     case "allHere":
-      icon = <Icon name="check" size={18} />;
+      icon = <SharedIcon name="check" size={18} />;
       lines = ["On this phone", formatBytes(state.bytes)];
       onPress = remove;
       label = "On this phone. Remove from this phone";
@@ -215,6 +212,16 @@ export function CollectionButton({ scope, name, files }: { scope: Scope; name: s
 
 export type ActionsTarget = { scope: Scope; name: string };
 
+/** What "Play next" and "Add to queue" take: a track, an album or one tag. */
+function queueSource(scope: Scope): { kind: "track" | "album" | "tag"; id: string } | null {
+  if (scope.kind === "track" || scope.kind === "album") return { kind: scope.kind, id: scope.id };
+  if (scope.kind === "tags") {
+    const ids = JSON.parse(scope.id) as string[];
+    if (ids.length === 1) return { kind: "tag", id: ids[0] };
+  }
+  return null;
+}
+
 /**
  * Both verbs of a track, an album, an artist or a tag, with their sizes
  * from the plans: download what is missing, remove what is here.
@@ -222,8 +229,7 @@ export type ActionsTarget = { scope: Scope; name: string };
 export function FileActions({ target, onClose }: { target: ActionsTarget | null; onClose: () => void }) {
   const insets = useSafeAreaInsets();
   const app = useApp();
-  const queueKind = target?.scope.kind;
-  const queueable = queueKind === "track" || queueKind === "album" || queueKind === "tag";
+  const queue = target == null ? null : queueSource(target.scope);
   // The plans of the target they were counted for.
   const [counted, setCounted] = useState<{
     target: ActionsTarget;
@@ -260,15 +266,15 @@ export function FileActions({ target, onClose }: { target: ActionsTarget | null;
           <Text style={styles.muted}>Counting the files…</Text>
         ) : (
           <>
-            {queueable && (app?.tracklist.totalCount ?? 0) > 0 && plans.removal.tracks > 0 && target != null ? (
+            {queue != null && (app?.tracklist.totalCount ?? 0) > 0 && plans.removal.tracks > 0 ? (
               <>
-                <ActionRow icon={<Icon name="down" />} text="Play next" onPress={() => choose(() => tapeMobileClient.queueSource(queueKind, target.scope.id, true))} />
-                <ActionRow icon={<Icon name="down" />} text="Add to queue" onPress={() => choose(() => tapeMobileClient.queueSource(queueKind, target.scope.id, false))} />
+                <ActionRow icon={<SharedIcon name="download" size={14} />} text="Play next" onPress={() => choose(() => tapeMobileClient.queueSource(queue.kind, queue.id, true))} />
+                <ActionRow icon={<SharedIcon name="download" size={14} />} text="Add to queue" onPress={() => choose(() => tapeMobileClient.queueSource(queue.kind, queue.id, false))} />
               </>
             ) : null}
             {plans.download.tracks > 0 && target != null ? (
               <ActionRow
-                icon={<Icon name="down" />}
+                icon={<SharedIcon name="download" size={14} />}
                 text={`Download ${tracksText(plans.download.tracks)}`}
                 detail={formatBytes(plans.download.bytes)}
                 onPress={() => choose(() => requestDownload(target.scope))}
@@ -343,7 +349,7 @@ export function DownloadsButton() {
         >
           <ProgressRing size={26} share={done} />
           <View style={styles.slotArrow}>
-            <Icon name="down" size={11} />
+            <SharedIcon name="download" size={11} />
           </View>
           {downloads.failures.length > 0 ? <View style={styles.dot} /> : null}
         </Pressable>
@@ -393,13 +399,13 @@ function DownloadsSheet({ onClose }: { onClose: () => void }) {
                 hitSlop={10}
                 onPress={() => act(() => cancelDownloads({ kind: "file", id: file.blob }))}
               >
-                <Icon name="x" color={MUTED} />
+                <SharedIcon name="close" size={14} color={MUTED} />
               </Pressable>
             </View>
           ))}
           {downloads.failures.map((file) => (
             <View key={file.blob} style={styles.fileRow}>
-              <Icon name="warn" color={RED} />
+              <SharedIcon name="warning" size={14} color={RED} />
               <View style={styles.fileText}>
                 <Text numberOfLines={1} style={styles.actionText}>{file.title}</Text>
                 <Text numberOfLines={2} style={[styles.small, { color: RED }]}>{file.reason}</Text>
