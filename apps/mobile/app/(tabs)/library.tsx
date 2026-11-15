@@ -137,6 +137,7 @@ export default function LibraryScreen() {
       router.replace("/setup");
   }, [app.state, router]);
   // Small libraries need no placeholders. Large ones request a window as they scroll.
+  // The core sends at most MAX_TRACK_ROWS (1024) rows in one view: keep this the same.
   useEffect(() => {
     if (
       trackData &&

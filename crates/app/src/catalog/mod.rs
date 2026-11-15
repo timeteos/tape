@@ -284,12 +284,14 @@ async fn track_list_view(
         .into_iter()
         .map(|track| track_row_view(library, &local, failures, &reported, track))
         .collect::<Vec<_>>();
+    let visible_range = range.start..range.start + rows.len();
+    log::info!("track rows {visible_range:?} of {total_count} loaded");
 
     Ok(CatalogViewModel::Tracks(TracksViewModel {
         total_count,
         totals,
         sort,
-        visible_range: range.start..range.start + rows.len(),
+        visible_range,
         rows,
     }))
 }
