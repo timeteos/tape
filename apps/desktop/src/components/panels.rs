@@ -2,9 +2,7 @@ use std::collections::HashSet;
 
 use gpui::prelude::*;
 use gpui::{Context, div, px};
-use tape_app::{
-    AppCommand, CatalogCommand, CatalogViewModel, DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT,
-};
+use tape_app::{AppCommand, CatalogCommand, CatalogViewModel};
 use tape_core::TagId;
 
 use crate::components::file_status::fraction;
@@ -40,12 +38,7 @@ impl TapeRoot {
                 "Tracks",
                 Icon::AudioOn,
                 matches!(view, CatalogViewModel::Tracks(_)),
-                || {
-                    AppCommand::Catalog(CatalogCommand::ShowTracks {
-                        sort: DEFAULT_TRACK_SORT,
-                        range: ALL,
-                    })
-                },
+                || AppCommand::Catalog(CatalogCommand::ShowTracks { range: ALL }),
             ),
             (
                 "Albums",
@@ -54,11 +47,7 @@ impl TapeRoot {
                     view,
                     CatalogViewModel::Albums(_) | CatalogViewModel::Album(_)
                 ),
-                || {
-                    AppCommand::Catalog(CatalogCommand::ShowAlbums {
-                        sort: DEFAULT_ALBUM_SORT,
-                    })
-                },
+                || AppCommand::Catalog(CatalogCommand::ShowAlbums),
             ),
             (
                 "Artists",

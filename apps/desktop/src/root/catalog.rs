@@ -2,10 +2,7 @@
 
 use std::ops::Range;
 
-use tape_app::{
-    AppCommand, CatalogCommand, CatalogViewModel, FALLBACK_TRACK_SORT, TrackSortAttribute,
-    prepend_track_sort,
-};
+use tape_app::{AppCommand, CatalogCommand, TrackSortAttribute};
 
 use super::TapeRoot;
 
@@ -14,13 +11,6 @@ pub(crate) const ALL: Range<usize> = 0..usize::MAX;
 
 impl TapeRoot {
     pub(crate) fn update_sort(&mut self, attribute: TrackSortAttribute) {
-        let sort = match &self.catalog_view {
-            CatalogViewModel::Tracks(tracks) => tracks.sort,
-            _ => FALLBACK_TRACK_SORT,
-        };
-        self.dispatch(AppCommand::Catalog(CatalogCommand::ShowTracks {
-            sort: prepend_track_sort(attribute, sort),
-            range: ALL,
-        }));
+        self.dispatch(AppCommand::Catalog(CatalogCommand::SetTrackSort(attribute)));
     }
 }

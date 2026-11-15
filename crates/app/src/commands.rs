@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackId};
 
-use crate::{AlbumSortSpec, TrackSortSpec};
+use crate::{AlbumSortAttribute, TrackSortAttribute};
 
 /// What a frontend asks of the app, grouped by who handles it.
 #[derive(Debug)]
@@ -43,16 +43,14 @@ pub enum CatalogCommand {
 
     // catalog: what it shows. The tag selection and the local filter stay
     // until changed; an album or artist page opens over the listing.
-    /// List the library's tracks in this order, these rows of them. Closes
-    /// any page.
+    /// List the library's tracks, these rows of them, in the order this view
+    /// (the tag selection) was last given on this device. Closes any page.
     ShowTracks {
-        sort: TrackSortSpec,
         range: Range<usize>,
     },
-    /// List the library's albums, all of them. Closes any page.
-    ShowAlbums {
-        sort: AlbumSortSpec,
-    },
+    /// List the library's albums, all of them, in the order this view was
+    /// last given on this device. Closes any page.
+    ShowAlbums,
     /// List the library's artists, all of them. Closes any page.
     ShowArtists,
     OpenAlbum(AlbumId),
@@ -62,6 +60,14 @@ pub enum CatalogCommand {
     /// Other rows of the tracks listed. Dropped when tracks are not shown:
     /// it comes from a screen that is gone.
     SetTrackRange(Range<usize>),
+    /// Sort the tracks listed by this attribute first, the previous order
+    /// breaking ties, and remember it for this view on this device. Dropped
+    /// when tracks are not shown, or a page is open.
+    SetTrackSort(TrackSortAttribute),
+    /// Sort the albums listed by this attribute first, the previous first
+    /// attribute breaking ties, and remember it for this view on this
+    /// device. Dropped when albums are not shown, or a page is open.
+    SetAlbumSort(AlbumSortAttribute),
     /// Show only the tracks, albums and artists that are on this device.
     /// Closes any page; the tracks listed restart at the first row.
     SetLocalOnly(bool),

@@ -17,7 +17,9 @@ impl TapeRoot {
             command,
             AppCommand::Catalog(
                 CatalogCommand::ShowTracks { .. }
-                    | CatalogCommand::ShowAlbums { .. }
+                    | CatalogCommand::ShowAlbums
+                    | CatalogCommand::SetTrackSort(_)
+                    | CatalogCommand::SetAlbumSort(_)
                     | CatalogCommand::ShowArtists
                     | CatalogCommand::OpenAlbum(_)
                     | CatalogCommand::OpenArtist(_)

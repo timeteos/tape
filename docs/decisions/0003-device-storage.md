@@ -21,7 +21,7 @@ where it is.
 ## Decision
 
 Each device has one device database, `device.db` (named `config.db` until
-the storage is implemented), next to its library databases. It starts with two tables:
+the storage is implemented), next to its library databases. Among its tables:
 
 - **`libraries`**: one row per library on this device (id, name, where its
   database is).
@@ -30,6 +30,9 @@ the storage is implemented), next to its library databases. It starts with two t
   records is in the app's own folders: downloads, copies made at import
   ([0006](0006-importing-files.md)), covers. Its columns are given in
   [0005](0005-downloads.md), section 3.
+- **`listing_views`**: one row per tag selection (all music, untagged, or a
+  set of tags), with the listing it last showed (tracks, albums or artists)
+  and the sort of each listing. Per device, never replicated.
 
 Library databases only ever mention blob ids ([0001](0001-operation-log-and-replication.md),
 section 1). To play a track, the app asks the storage for the file behind

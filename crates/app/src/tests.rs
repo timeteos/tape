@@ -445,10 +445,11 @@ fn opening_shows_the_library_with_its_content() {
     let StateView::App(view) = app.view_state() else {
         panic!("expected the library");
     };
-    let crate::CatalogViewModel::Albums(albums) = &view.views.catalog.view else {
-        panic!("a library opens on its albums");
+    // The tests show the tracks: the library opens on them.
+    let crate::CatalogViewModel::Tracks(tracks) = &view.views.catalog.view else {
+        panic!("a library opens on the listing it last showed");
     };
-    assert!(!albums.library_is_empty);
+    assert_eq!(tracks.total_count, 2);
     assert_eq!(view.views.tags.view.library_files.tracks, 2);
 }
 
@@ -899,7 +900,7 @@ fn imported_tracks_can_be_tagged_and_survive_a_reopen() {
     };
     assert!(matches!(
         again.views.catalog.view,
-        crate::CatalogViewModel::Albums(_)
+        crate::CatalogViewModel::Tracks(_)
     ));
     show_tracks(&again);
     let reopened = wait_for(again.views.catalog.updates.clone(), |catalog| {
@@ -993,10 +994,7 @@ fn app_view(app: &TapeApp) -> AppCommandView {
 fn show_tracks(view: &AppCommandView) {
     view.commands
         .dispatch(crate::AppCommand::Catalog(
-            crate::CatalogCommand::ShowTracks {
-                sort: crate::DEFAULT_TRACK_SORT,
-                range: 0..200,
-            },
+            crate::CatalogCommand::ShowTracks { range: 0..200 },
         ))
         .unwrap();
 }
@@ -3517,11 +3515,7 @@ fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
         &view,
         crate::AppCommand::Catalog(crate::CatalogCommand::SetLocalOnly(true)),
     );
-    let by_album = || {
-        crate::AppCommand::Catalog(crate::CatalogCommand::ShowAlbums {
-            sort: crate::DEFAULT_ALBUM_SORT,
-        })
-    };
+    let by_album = || crate::AppCommand::Catalog(crate::CatalogCommand::ShowAlbums);
     dispatch(&view, by_album());
     wait_for(catalog.clone(), |shown| albums(shown) == Some(1));
     dispatch(
@@ -5342,4 +5336,258 @@ fn playing_track_metadata_and_late_artwork_refresh_without_restarting_audio() {
         players.handle(0).current(),
         Some(tape_core::ops::TrackId::try_from(&row.id).unwrap())
     );
+}
+
+fn tracks_sort_and_total(
+    catalog: &crate::CatalogViewModel,
+) -> Option<(crate::TrackSortSpec, usize)> {
+    match catalog {
+        crate::CatalogViewModel::Tracks(view) => Some((view.sort, view.total_count)),
+        _ => None,
+    }
+}
+
+fn albums_sort(catalog: &crate::CatalogViewModel) -> Option<crate::AlbumSortSpec> {
+    match catalog {
+        crate::CatalogViewModel::Albums(view) => Some(view.sort),
+        _ => None,
+    }
+}
+
+fn catalog_command(view: &AppCommandView, command: crate::CatalogCommand) {
+    dispatch(view, crate::AppCommand::Catalog(command));
+}
+
+#[test]
+fn each_listing_view_remembers_its_sort_across_views_and_restarts() {
+    use crate::{AlbumSortAttribute, CatalogCommand, SortOrder, TrackSortAttribute};
+    let (dir, app, view) = app_with_two_local_tracks();
+    let catalog = view.views.catalog.updates.clone();
+    let by_duration = TrackSortAttribute::Duration(SortOrder::Up);
+    let by_year = AlbumSortAttribute::Year(SortOrder::Up);
+
+    catalog_command(&view, CatalogCommand::RefreshLibrary);
+    catalog_command(&view, CatalogCommand::ShowTracks { range: 0..200 });
+    wait_for(catalog.clone(), |shown| {
+        tracks_sort_and_total(shown) == Some((crate::DEFAULT_TRACK_SORT, 4))
+    });
+    catalog_command(&view, CatalogCommand::SetTrackSort(by_duration));
+    wait_for(catalog.clone(), |shown| {
+        tracks_sort_and_total(shown).is_some_and(|(sort, _)| sort[0] == by_duration)
+    });
+
+    catalog_command(&view, CatalogCommand::ShowAlbums);
+    wait_for(catalog.clone(), |shown| {
+        albums_sort(shown) == Some(crate::DEFAULT_ALBUM_SORT)
+    });
+    catalog_command(&view, CatalogCommand::SetAlbumSort(by_year));
+    wait_for(catalog.clone(), |shown| {
+        albums_sort(shown).is_some_and(|sort| sort[0] == by_year)
+    });
+
+    catalog_command(&view, CatalogCommand::ShowTracks { range: 0..200 });
+    wait_for(catalog.clone(), |shown| {
+        tracks_sort_and_total(shown).is_some_and(|(sort, _)| {
+            sort == [
+                by_duration,
+                crate::DEFAULT_TRACK_SORT[0],
+                crate::DEFAULT_TRACK_SORT[1],
+                crate::DEFAULT_TRACK_SORT[2],
+            ]
+        })
+    });
+
+    drop(catalog);
+    drop(view);
+    drop(app);
+    let reopened = open_with_storage(dir.path());
+    let StateView::App(view) = reopened.view_state() else {
+        panic!("reopening should enter the app directly");
+    };
+    // The library opens on the listing it last showed, as last sorted.
+    let catalog = view.views.catalog.updates.clone();
+    wait_for(catalog.clone(), |shown| {
+        tracks_sort_and_total(shown).is_some_and(|(sort, _)| sort[0] == by_duration)
+    });
+    catalog_command(&view, CatalogCommand::ShowAlbums);
+    wait_for(catalog, |shown| {
+        albums_sort(shown).is_some_and(|sort| sort[0] == by_year)
+    });
+}
+
+#[test]
+fn a_tag_selection_remembers_the_listing_it_showed() {
+    use crate::{CatalogCommand, SortOrder, TrackSortAttribute};
+    let (_dir, _app, view) = app_with_two_local_tracks();
+    let catalog = view.views.catalog.updates.clone();
+    let by_duration = TrackSortAttribute::Duration(SortOrder::Up);
+
+    catalog_command(&view, CatalogCommand::RefreshLibrary);
+    catalog_command(&view, CatalogCommand::ShowTracks { range: 0..200 });
+    let shown = wait_for(catalog.clone(), |shown| track_rows(shown).len() == 4);
+    let rows = track_rows(&shown);
+    for (name, row) in [("x", &rows[0]), ("y", &rows[1])] {
+        dispatch(
+            &view,
+            crate::AppCommand::Tags(crate::TagCommand::CreateTag {
+                name: name.to_owned(),
+                track_id: Some(row.id.clone()),
+            }),
+        );
+    }
+    let tags = wait_for(view.views.tags.updates.clone(), |tags| tags.tags.len() == 2);
+    let (x, y) = (tags.tags[0].id.clone(), tags.tags[1].id.clone());
+    let select = |tag_ids| catalog_command(&view, CatalogCommand::SetTagFilter { tag_ids });
+    let wait_albums = |sort: Option<crate::AlbumSortSpec>| {
+        wait_for(catalog.clone(), |shown| {
+            albums_sort(shown).is_some_and(|shown| sort.is_none_or(|sort| shown == sort))
+        });
+    };
+
+    // X, by tracks, by duration.
+    select(Some(vec![x.clone()]));
+    wait_for(catalog.clone(), |shown| {
+        tracks_sort_and_total(shown).is_some_and(|(_, n)| n == 1)
+    });
+    catalog_command(&view, CatalogCommand::SetTrackSort(by_duration));
+    wait_for(catalog.clone(), |shown| {
+        tracks_sort_and_total(shown).is_some_and(|(sort, _)| sort[0] == by_duration)
+    });
+
+    // All the music, by albums.
+    select(None);
+    catalog_command(&view, CatalogCommand::ShowAlbums);
+    wait_albums(None);
+
+    // X is back as it was; all the music too.
+    select(Some(vec![x.clone()]));
+    wait_for(catalog.clone(), |shown| {
+        tracks_sort_and_total(shown).is_some_and(|(sort, n)| n == 1 && sort[0] == by_duration)
+    });
+    select(None);
+    wait_albums(Some(crate::DEFAULT_ALBUM_SORT));
+
+    // Y was never seen: the albums stay, in their default sort.
+    select(Some(vec![y.clone()]));
+    wait_albums(Some(crate::DEFAULT_ALBUM_SORT));
+    wait_for(view.views.tags.updates.clone(), |tags| {
+        tags.selected_tags
+            .as_ref()
+            .is_some_and(|tags| tags.len() == 1)
+    });
+
+    // A selection only looked at, never grouped or sorted, remembers its
+    // listing too: X+Y seen with tracks shows tracks again after Y's albums.
+    select(None);
+    catalog_command(&view, CatalogCommand::ShowTracks { range: 0..200 });
+    wait_for(catalog.clone(), |shown| {
+        tracks_sort_and_total(shown).is_some_and(|(_, n)| n == 4)
+    });
+    select(Some(vec![x.clone(), y.clone()]));
+    wait_for(catalog.clone(), |shown| {
+        tracks_sort_and_total(shown).is_some_and(|(_, n)| n == 0)
+    });
+    select(Some(vec![y.clone()]));
+    wait_albums(None);
+    select(Some(vec![x, y]));
+    wait_for(catalog.clone(), |shown| {
+        tracks_sort_and_total(shown).is_some_and(|(_, n)| n == 0)
+    });
+}
+
+#[test]
+fn each_tag_selection_has_its_own_sort() {
+    use crate::{CatalogCommand, SortOrder, TrackSortAttribute};
+    let (_dir, _app, view) = app_with_two_local_tracks();
+    let catalog = view.views.catalog.updates.clone();
+    let by_duration = TrackSortAttribute::Duration(SortOrder::Up);
+    let by_title = TrackSortAttribute::Title(SortOrder::Up);
+
+    catalog_command(&view, CatalogCommand::RefreshLibrary);
+    catalog_command(&view, CatalogCommand::ShowTracks { range: 0..200 });
+    let shown = wait_for(catalog.clone(), |shown| track_rows(shown).len() == 4);
+    let rows = track_rows(&shown);
+    for (name, row) in [("x", &rows[0]), ("y", &rows[1])] {
+        dispatch(
+            &view,
+            crate::AppCommand::Tags(crate::TagCommand::CreateTag {
+                name: name.to_owned(),
+                track_id: Some(row.id.clone()),
+            }),
+        );
+    }
+    let tags = wait_for(view.views.tags.updates.clone(), |tags| tags.tags.len() == 2);
+    let (x, y) = (tags.tags[0].id.clone(), tags.tags[1].id.clone());
+    let select = |tag_ids| catalog_command(&view, CatalogCommand::SetTagFilter { tag_ids });
+    let wait_sorted = |total: usize, first: Option<TrackSortAttribute>| {
+        wait_for(catalog.clone(), |shown| {
+            tracks_sort_and_total(shown).is_some_and(|(sort, count)| {
+                count == total
+                    && match first {
+                        Some(first) => sort[0] == first,
+                        None => sort == crate::DEFAULT_TRACK_SORT,
+                    }
+            })
+        });
+    };
+
+    catalog_command(&view, CatalogCommand::SetTrackSort(by_duration));
+    wait_sorted(4, Some(by_duration));
+
+    // X was never sorted; then by title.
+    select(Some(vec![x.clone()]));
+    wait_sorted(1, None);
+    catalog_command(&view, CatalogCommand::SetTrackSort(by_title));
+    wait_sorted(1, Some(by_title));
+
+    // Each selection keeps its sort.
+    select(None);
+    wait_sorted(4, Some(by_duration));
+    select(Some(vec![x.clone()]));
+    wait_sorted(1, Some(by_title));
+
+    // A combination of tags is its own view.
+    select(Some(vec![x, y]));
+    wait_sorted(0, None);
+}
+
+#[test]
+fn a_saved_sort_that_cannot_be_read_is_not_one() {
+    use crate::{
+        AlbumSortAttribute, DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT, SortOrder, decode_album_sort,
+        decode_track_sort, encode_album_sort, encode_track_sort,
+    };
+    assert_eq!(
+        encode_track_sort(&DEFAULT_TRACK_SORT),
+        "artist+,year+,album+,track+"
+    );
+    assert_eq!(
+        decode_track_sort("artist+,year+,album+,track+"),
+        Some(DEFAULT_TRACK_SORT)
+    );
+    let albums = [
+        AlbumSortAttribute::Year(SortOrder::Up),
+        AlbumSortAttribute::Artist(SortOrder::Down),
+    ];
+    assert_eq!(decode_album_sort(&encode_album_sort(&albums)), Some(albums));
+    assert_eq!(
+        decode_album_sort(&encode_album_sort(&DEFAULT_ALBUM_SORT)),
+        Some(DEFAULT_ALBUM_SORT)
+    );
+
+    for garbage in [
+        "",
+        "garbage",
+        "artist,year,album,track",
+        "artist+,year+,album+",
+        "artist+,year+,album+,track+,title+",
+        "artist+,year+,album+,nope+",
+        "artist+,year+,album+,é",
+        "year+,duration-",
+    ] {
+        assert_eq!(decode_track_sort(garbage), None, "{garbage:?}");
+    }
+    assert_eq!(decode_album_sort("year+"), None);
+    assert_eq!(decode_album_sort("duration+,year+"), None);
+    assert_eq!(decode_album_sort("title+,year*"), None);
 }

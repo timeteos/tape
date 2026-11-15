@@ -13,29 +13,67 @@ use tape_core::{
 use crate::CatalogCommand;
 use crate::files::downloads::Failures;
 use crate::state::app::AppState;
-use crate::state::catalog_state::{CatalogState, Listing, Page, Shown};
+use crate::state::catalog_state::{CatalogState, Listing, Page, Shown, selection_key};
 use crate::store::Library;
+use crate::store::config_store::ListingViewColumn as Column;
 use crate::store::library::LocalFiles;
 use crate::{
     AlbumRowViewModel, AlbumSortAttribute, AlbumSortSpec, AlbumViewModel, AlbumsViewModel,
-    AppResult, ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogViewModel, FileHolder,
-    ListingTotals, SortOrder, TrackRowViewModel, TrackSortAttribute, TrackSortSpec,
-    TracksViewModel, duration_ms,
+    AppResult, ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogViewModel,
+    DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT, FileHolder, ListingTotals, SortOrder,
+    TrackRowViewModel, TrackSortAttribute, TrackSortSpec, TracksViewModel, decode_album_sort,
+    decode_track_sort, duration_ms, encode_album_sort, encode_track_sort, prepend_track_sort,
 };
 
 /// These only say what to show: the views follow, computed by the session's
 /// projections, and the next command does not wait.
-pub(crate) fn handle(state: &AppState, command: CatalogCommand) {
+pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResult<()> {
     match command {
         CatalogCommand::SearchPalette(text) => state.projections().search(text),
-        CatalogCommand::ShowTracks { sort, range } => {
-            state.update_catalog_state(|catalog| catalog.show(Shown::Tracks { sort, range }));
+        CatalogCommand::ShowTracks { range } => {
+            show(state, "tracks", range).await?;
         }
-        CatalogCommand::ShowAlbums { sort } => {
-            state.update_catalog_state(|catalog| catalog.show(Shown::Albums { sort }));
+        CatalogCommand::ShowAlbums => show(state, "albums", ALL_ROWS).await?,
+        CatalogCommand::ShowArtists => show(state, "artists", ALL_ROWS).await?,
+        CatalogCommand::SetTrackSort(attribute) => {
+            let shown = state
+                .catalog_state
+                .read(|catalog| match &catalog.library.shown {
+                    Shown::Tracks { sort, .. } if catalog.page.is_none() => Some((
+                        selection_key(&catalog.library.selected_tags),
+                        prepend_track_sort(attribute, *sort),
+                    )),
+                    _ => None,
+                });
+            if let Some((key, sort)) = shown {
+                let sort_text = encode_track_sort(&sort);
+                state
+                    .device
+                    .store
+                    .set_listing_view(&key, Column::TrackSort, &sort_text)
+                    .await?;
+                state.update_catalog_state(|catalog| catalog.set_track_sort(sort));
+            }
         }
-        CatalogCommand::ShowArtists => {
-            state.update_catalog_state(|catalog| catalog.show(Shown::Artists));
+        CatalogCommand::SetAlbumSort(attribute) => {
+            let shown = state
+                .catalog_state
+                .read(|catalog| match &catalog.library.shown {
+                    Shown::Albums { sort } if catalog.page.is_none() => Some((
+                        selection_key(&catalog.library.selected_tags),
+                        [attribute, sort[0]],
+                    )),
+                    _ => None,
+                });
+            if let Some((key, sort)) = shown {
+                let sort_text = encode_album_sort(&sort);
+                state
+                    .device
+                    .store
+                    .set_listing_view(&key, Column::AlbumSort, &sort_text)
+                    .await?;
+                state.update_catalog_state(|catalog| catalog.set_album_sort(sort));
+            }
         }
         CatalogCommand::OpenAlbum(id) => {
             state.update_catalog_state(|catalog| catalog.open(Page::Album(id)));
@@ -50,9 +88,67 @@ pub(crate) fn handle(state: &AppState, command: CatalogCommand) {
         CatalogCommand::SetLocalOnly(local_only) => {
             state.update_catalog_state(|catalog| catalog.set_local_only(local_only));
         }
-        CatalogCommand::SetTagFilter { tag_ids } => tags::set_filter(state, tag_ids),
+        CatalogCommand::SetTagFilter { tag_ids } => return tags::set_filter(state, tag_ids).await,
         CatalogCommand::RefreshLibrary => state.data_changed(),
     }
+    Ok(())
+}
+
+/// Every row of the tracks, until the UI asks for fewer.
+pub(crate) const ALL_ROWS: Range<usize> = 0..usize::MAX;
+
+/// Show `kind` (`tracks`, `albums`, `artists`) for the tag selection, in the
+/// sort this device remembers for it, and remember it as the selection's
+/// listing.
+async fn show(state: &AppState, kind: &str, range: Range<usize>) -> AppResult<()> {
+    let selection = state
+        .catalog_state
+        .read(|catalog| catalog.library.selected_tags.clone());
+    let shown = listing(state, &selection, kind, true, range).await?;
+    let key = selection_key(&selection);
+    let store = &state.device.store;
+    store.set_listing_view(&key, Column::Shown, kind).await?;
+    state.update_catalog_state(|catalog| catalog.show(shown));
+    Ok(())
+}
+
+/// The listing of a tag selection with its remembered sort: `kind` when
+/// `forced`, else the listing the selection last showed, and `kind` if it
+/// never showed one. `range` is the tracks' rows, when tracks.
+pub(crate) async fn listing(
+    state: &AppState,
+    selection: &Option<Vec<TagId>>,
+    kind: &str,
+    forced: bool,
+    range: Range<usize>,
+) -> AppResult<Shown> {
+    let row = state
+        .device
+        .store
+        .listing_view(&selection_key(selection))
+        .await?;
+    let kind = match (forced, row.shown.as_deref()) {
+        (false, Some(remembered @ ("tracks" | "albums" | "artists"))) => remembered,
+        _ => kind,
+    };
+    Ok(match kind {
+        "tracks" => Shown::Tracks {
+            sort: row
+                .track_sort
+                .as_deref()
+                .and_then(decode_track_sort)
+                .unwrap_or(DEFAULT_TRACK_SORT),
+            range,
+        },
+        "albums" => Shown::Albums {
+            sort: row
+                .album_sort
+                .as_deref()
+                .and_then(decode_album_sort)
+                .unwrap_or(DEFAULT_ALBUM_SORT),
+        },
+        _ => Shown::Artists,
+    })
 }
 
 pub(crate) const TRACK_ARTWORK_EDGE_PX: u32 = 64;

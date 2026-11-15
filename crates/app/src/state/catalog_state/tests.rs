@@ -17,7 +17,7 @@ fn browsing_an_album_keeps_sort_page_and_tag_selection() {
         TrackSortAttribute::Duration(SortOrder::Down),
     ];
     let mut state = CatalogState::default();
-    state.set_selected_tags(Some(vec![TagId::from("tag:b")]));
+    state.set_selected_tags(Some(vec![TagId::from("tag:b")]), Shown::Artists);
     state.show(Shown::Tracks {
         sort,
         range: 400..600,
@@ -74,8 +74,8 @@ fn a_track_range_applies_only_while_tracks_are_shown() {
 fn a_tag_change_keeps_the_number_of_rows_asked_for() {
     let mut state = CatalogState::default();
     for (asked, kept) in [(400..600, 0..200), (0..usize::MAX, 0..usize::MAX)] {
-        state.show(tracks(asked));
-        state.set_selected_tags(None);
+        state.show(tracks(asked.clone()));
+        state.set_selected_tags(None, tracks(asked));
         assert_eq!(state.library.shown, tracks(kept));
     }
 }
@@ -83,10 +83,50 @@ fn a_tag_change_keeps_the_number_of_rows_asked_for() {
 #[test]
 fn deleting_a_selected_tag_only_drops_that_tag() {
     let mut state = CatalogState::default();
-    state.set_selected_tags(Some(vec![TagId::from("tag:b"), TagId::from("tag:a")]));
+    state.set_selected_tags(
+        Some(vec![TagId::from("tag:b"), TagId::from("tag:a")]),
+        Shown::Artists,
+    );
     state.retain_tags(|tag| tag.0 != "tag:a");
     assert_eq!(
         state.library.selected_tags,
         Some(vec![TagId::from("tag:b")])
     );
+}
+
+#[test]
+fn a_view_is_a_tag_selection() {
+    let tags = |ids: &[&str]| Some(ids.iter().map(|id| TagId::from(*id)).collect());
+    assert_eq!(selection_key(&None), "");
+    assert_eq!(selection_key(&tags(&[])), ":");
+    assert_eq!(selection_key(&tags(&["a", "b"])), ":a,b");
+}
+
+#[test]
+fn a_sort_applies_only_to_its_listing_without_a_page() {
+    let sort = [TrackSortAttribute::Duration(SortOrder::Up); 4];
+    let mut state = CatalogState::default();
+    let albums = state.clone();
+    state.set_track_sort(sort);
+    assert_eq!(state, albums);
+
+    state.show(tracks(0..200));
+    state.open(Page::Album(AlbumId::from("album:1")));
+    let page = state.clone();
+    state.set_track_sort(sort);
+    assert_eq!(state, page);
+
+    state.close_page();
+    state.set_track_sort(sort);
+    assert_eq!(
+        state.library.shown,
+        Shown::Tracks {
+            sort,
+            range: 0..200
+        }
+    );
+    let by_year = [AlbumSortAttribute::Year(SortOrder::Up); 2];
+    let tracks_shown = state.clone();
+    state.set_album_sort(by_year);
+    assert_eq!(state, tracks_shown);
 }

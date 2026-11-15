@@ -40,6 +40,26 @@ impl Default for Listing {
     }
 }
 
+/// The selected tags, sorted and de-duplicated, as a listing keeps them.
+pub(crate) fn sorted_tags(mut tags: Vec<TagId>) -> Vec<TagId> {
+    tags.sort();
+    tags.dedup();
+    tags
+}
+
+/// What the device database remembers a view by: the tag selection, empty
+/// for none, `:` for the tracks without tags. The local filter is not part
+/// of it.
+pub(crate) fn selection_key(selected_tags: &Option<Vec<TagId>>) -> String {
+    match selected_tags {
+        None => String::new(),
+        Some(tags) => {
+            let ids: Vec<&str> = tags.iter().map(|tag| tag.0.as_str()).collect();
+            format!(":{}", ids.join(","))
+        }
+    }
+}
+
 /// What a listing lists. Only tracks come by pages; albums and artists come
 /// whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +72,17 @@ pub(crate) enum Shown {
         sort: AlbumSortSpec,
     },
     Artists,
+}
+
+impl Shown {
+    /// How the device database names the listing.
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Shown::Tracks { .. } => "tracks",
+            Shown::Albums { .. } => "albums",
+            Shown::Artists => "artists",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,14 +116,26 @@ impl CatalogState {
         }
     }
 
-    /// `SetTagFilter`.
-    pub(crate) fn set_selected_tags(&mut self, tags: Option<Vec<TagId>>) {
-        self.library.selected_tags = tags.map(|mut tags| {
-            tags.sort();
-            tags.dedup();
-            tags
-        });
+    /// `SetTagFilter`: the listing shows `shown`, the sort the new selection's
+    /// view has.
+    pub(crate) fn set_selected_tags(&mut self, tags: Option<Vec<TagId>>, shown: Shown) {
+        self.library.selected_tags = tags.map(sorted_tags);
+        self.library.shown = shown;
         self.show_listing_from_start();
+    }
+
+    /// `SetTrackSort`: dropped unless tracks are shown without a page.
+    pub(crate) fn set_track_sort(&mut self, sort: TrackSortSpec) {
+        if let (None, Shown::Tracks { sort: shown, .. }) = (&self.page, &mut self.library.shown) {
+            *shown = sort;
+        }
+    }
+
+    /// `SetAlbumSort`: dropped unless albums are shown without a page.
+    pub(crate) fn set_album_sort(&mut self, sort: AlbumSortSpec) {
+        if let (None, Shown::Albums { sort: shown }) = (&self.page, &mut self.library.shown) {
+            *shown = sort;
+        }
     }
 
     /// `SetLocalOnly`.

@@ -77,7 +77,8 @@ export default function LibraryScreen() {
   const trackData = data?.kind === "track" ? data : null;
   const [actionError, setActionError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<LibraryTab>("tags");
-  const [catalogTab, setCatalogTab] = useState<LibraryGroupByDto>("track");
+  // The listing the user asked for, until the core shows it.
+  const requestedGroup = useRef<LibraryGroupByDto | null>(null);
   const [listings, setListings] = useState<Listings>({});
   useEffect(() => {
     if (
@@ -94,6 +95,16 @@ export default function LibraryScreen() {
   const [page, setPage] = useState<CatalogPageTarget | null>(null);
   const currentGroup =
     snapshot?.library.header.groups.find((g) => g.selected)?.kind ?? "track";
+  // The core restores the listing a tag selection last showed: the tab follows it,
+  // except while a listing the user asked for is on its way.
+  useEffect(() => {
+    if (requestedGroup.current) {
+      if (requestedGroup.current === currentGroup) requestedGroup.current = null;
+    } else if (activeTab !== "tags") {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setActiveTab(currentGroup);
+    }
+  }, [currentGroup, activeTab]);
   const runAction = useCallback((action: () => Promise<void>) => {
     setActionError(null);
     action().catch((e) => setActionError(errorMessage(e)));
@@ -102,8 +113,13 @@ export default function LibraryScreen() {
     (tab: LibraryTab) => {
       setActiveTab(tab);
       if (tab !== "tags") {
-        setCatalogTab(tab);
-        runAction(() => tapeMobileClient.setLibraryGroupBy(tab));
+        requestedGroup.current = tab;
+        runAction(() =>
+          tapeMobileClient.setLibraryGroupBy(tab).catch((e) => {
+            requestedGroup.current = null;
+            throw e;
+          }),
+        );
       }
     },
     [runAction],
@@ -404,7 +420,7 @@ export default function LibraryScreen() {
           <TagsList
             tags={tags.tags}
             onSelect={selectTags}
-            onOpenCatalog={() => chooseTab(catalogTab)}
+            onOpenCatalog={() => setActiveTab(currentGroup)}
             onLongPress={(tag) =>
               setActions({ scope: tagScope(tag.id), name: tag.name })
             }
