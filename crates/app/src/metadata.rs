@@ -3,6 +3,7 @@ use crate::{AppResult, TapeApp};
 use std::path::PathBuf;
 pub use tape_catalog::{EditResult, TrackEdit};
 use tape_core::TrackId;
+use tape_core::ops::BlobId;
 pub use tape_core::ops::{TrackField, TrackValue};
 
 #[derive(Debug, Clone)]
@@ -94,6 +95,13 @@ impl TapeApp {
     }
     /// Validate and place artwork before a subsequent metadata patch. No track is edited here.
     pub async fn prepare_cover(&self, path: PathBuf) -> AppResult<TrackValue> {
+        let (blob, size) = self.prepare_image(path).await?;
+        Ok(TrackValue::Cover { blob, size })
+    }
+
+    /// Validate and place an image as artwork (a track's cover, a tag's
+    /// image): its blob and size.
+    pub(crate) async fn prepare_image(&self, path: PathBuf) -> AppResult<(BlobId, u64)> {
         let state = self.app_state()?;
         let importer = self
             .inner
@@ -118,10 +126,7 @@ impl TapeApp {
                     crate::files::imports::Kind::Cover,
                 )
                 .await?;
-                Ok(TrackValue::Cover {
-                    blob: file.blob,
-                    size: file.size,
-                })
+                Ok((file.blob, file.size))
             })
             .await
             .map_err(|e| crate::AppError::Failed(e.to_string()))?

@@ -20,6 +20,25 @@ fn op(kind: OperationKind) -> Operation {
 
 fn every_kind() -> Vec<OperationKind> {
     vec![
+        OperationKind::SetTagField {
+            tag: TAG,
+            value: TagValue::Description("Late night é".into()),
+        },
+        OperationKind::SetTagField {
+            tag: TAG,
+            value: TagValue::Image {
+                blob: BlobId([9; 32]),
+                size: 8192,
+            },
+        },
+        OperationKind::ClearTagField {
+            tag: TAG,
+            field: TagField::Description,
+        },
+        OperationKind::ClearTagField {
+            tag: TAG,
+            field: TagField::Image,
+        },
         OperationKind::Observed {
             clock: [(DeviceId(5), 3), (DeviceId(9), 1)].into_iter().collect(),
         },
@@ -75,9 +94,16 @@ fn every_kind() -> Vec<OperationKind> {
             name: "Jazz".into(),
         },
         OperationKind::DeleteTag { tag: TAG },
+        OperationKind::MoveTrackInTag {
+            track: TRACK,
+            tag: TAG,
+            position: Position::between(&Position::first(), &Position::first().after().unwrap())
+                .unwrap(),
+        },
         OperationKind::AddTagToTrack {
             track: TRACK,
             tag: TAG,
+            position: Position::first(),
         },
         OperationKind::RemoveTagFromTrack {
             track: TRACK,
@@ -105,6 +131,77 @@ fn every_kind() -> Vec<OperationKind> {
             blob: BlobId([6; 32]),
         },
     ]
+}
+
+#[test]
+fn tag_fields_use_the_specified_bytes_and_general_text_limit() {
+    for (kind, code, field) in [
+        (
+            OperationKind::SetTagField {
+                tag: TAG,
+                value: TagValue::Description("a".into()),
+            },
+            19,
+            0,
+        ),
+        (
+            OperationKind::SetTagField {
+                tag: TAG,
+                value: TagValue::Image {
+                    blob: BlobId([2; 32]),
+                    size: 10,
+                },
+            },
+            19,
+            1,
+        ),
+        (
+            OperationKind::ClearTagField {
+                tag: TAG,
+                field: TagField::Description,
+            },
+            20,
+            0,
+        ),
+        (
+            OperationKind::ClearTagField {
+                tag: TAG,
+                field: TagField::Image,
+            },
+            20,
+            1,
+        ),
+    ] {
+        let operation = op(kind);
+        let mut bytes = encode(&operation).unwrap();
+        assert_eq!(bytes[HEADER_SIZE - 1], code);
+        assert_eq!(bytes[HEADER_SIZE + 12], field);
+        assert_eq!(decode(&bytes).unwrap(), operation);
+        bytes[HEADER_SIZE + 12] = 2;
+        assert!(matches!(
+            decode(&bytes),
+            Err(DecodeError::UnknownTag {
+                what: "tag field",
+                tag: 2
+            })
+        ));
+    }
+    assert!(
+        op(OperationKind::SetTagField {
+            tag: TAG,
+            value: TagValue::Description("x".repeat(241))
+        })
+        .validate()
+        .is_ok()
+    );
+    assert!(matches!(
+        op(OperationKind::SetTagField {
+            tag: TAG,
+            value: TagValue::Description("x".repeat(super::super::MAX_TEXT_BYTES + 1))
+        })
+        .validate(),
+        Err(super::super::InvalidOperation::TextTooLong(_))
+    ));
 }
 
 #[test]
@@ -143,9 +240,10 @@ fn fixed_sizes_match_the_spec() {
     assert_eq!(
         size(OperationKind::AddTagToTrack {
             track: TRACK,
-            tag: TAG
+            tag: TAG,
+            position: Position::first()
         }),
-        45
+        55
     );
     assert_eq!(
         size(OperationKind::RemoveTagFromTrack {
@@ -247,4 +345,19 @@ fn oversized_text_is_refused() {
         encode(&op(OperationKind::RegisterTag { name })),
         Err(EncodeError::TextTooLong(_))
     ));
+}
+#[test]
+fn invalid_positions_do_not_decode() {
+    for bytes in [vec![0; 7], vec![0; 9]] {
+        let mut encoded = encode(&op(OperationKind::MoveTrackInTag {
+            track: TRACK,
+            tag: TAG,
+            position: Position::first(),
+        }))
+        .unwrap();
+        encoded.truncate(HEADER_SIZE + 24);
+        encoded.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+        encoded.extend(bytes);
+        assert_eq!(decode(&encoded), Err(DecodeError::InvalidPosition));
+    }
 }

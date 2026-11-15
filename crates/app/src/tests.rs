@@ -629,6 +629,13 @@ struct TestImporter {
 }
 
 impl crate::Importer for TestImporter {
+    fn prepare_image(
+        &self,
+        path: &Path,
+        scratch: &Path,
+    ) -> Result<crate::PreparedFile, crate::ImportError> {
+        tape_import::prepare_image(path, scratch)
+    }
     fn list(&self, root: &Path) -> Result<Vec<crate::Source>, crate::ImportError> {
         tape_import::list(root)
     }
@@ -656,6 +663,158 @@ fn storage_services(dir: &Path, importer: Option<Arc<TestImporter>>) -> TapeAppS
 
 fn open_with_storage(dir: &Path) -> TapeApp {
     open_with_importer(dir, Arc::default())
+}
+
+#[test]
+fn tag_description_and_image_commands() {
+    use crate::{AppCommand, TagCommand};
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    dispatch(
+        &view,
+        AppCommand::Tags(TagCommand::CreateTag {
+            name: "Night".into(),
+            track_id: None,
+        }),
+    );
+    let tags = wait_for(view.views.tags.updates.clone(), |tags| tags.tags.len() == 1);
+    let id = tags.tags[0].id.clone();
+    let state = app.app_state().unwrap();
+    app.inner.runtime.block_on(async {
+        let set = |description| TagCommand::SetDescription {
+            tag_id: id.clone(),
+            description,
+        };
+        crate::catalog::tags::handle(&app, &state, set(Some("  Night\n\t music  ".into())))
+            .await
+            .unwrap();
+        assert_eq!(
+            state
+                .library
+                .catalog
+                .tag(&id)
+                .await
+                .unwrap()
+                .unwrap()
+                .description
+                .as_deref(),
+            Some("Night music")
+        );
+        let before = state.library.catalog.clock().await.unwrap();
+        crate::catalog::tags::handle(&app, &state, set(Some("Night music".into())))
+            .await
+            .unwrap();
+        assert_eq!(state.library.catalog.clock().await.unwrap(), before);
+        crate::catalog::tags::handle(&app, &state, set(Some("é".repeat(240))))
+            .await
+            .unwrap();
+        assert!(matches!(
+            crate::catalog::tags::handle(&app, &state, set(Some("é".repeat(241)))).await,
+            Err(crate::AppError::Invalid(_))
+        ));
+        crate::catalog::tags::handle(&app, &state, set(Some("\n\t ".into())))
+            .await
+            .unwrap();
+        assert!(
+            state
+                .library
+                .catalog
+                .tag(&id)
+                .await
+                .unwrap()
+                .unwrap()
+                .description
+                .is_none()
+        );
+        let image = dir.path().join("cover.png");
+        image::RgbImage::from_pixel(10, 10, image::Rgb([40, 60, 80]))
+            .save(&image)
+            .unwrap();
+        crate::catalog::tags::handle(
+            &app,
+            &state,
+            TagCommand::SetImage {
+                tag_id: id.clone(),
+                image: Some(image.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        let tag = state.library.catalog.tag(&id).await.unwrap().unwrap();
+        let (blob, _) = tag.image.unwrap();
+        assert!(state.library.files.locate(blob).await.unwrap().is_some());
+        let shown = crate::catalog::tags::tags_view(&state.library)
+            .await
+            .unwrap();
+        assert!(shown.tags[0].image_path.as_ref().unwrap().exists());
+        let before = state.library.catalog.clock().await.unwrap();
+        crate::catalog::tags::handle(
+            &app,
+            &state,
+            TagCommand::SetImage {
+                tag_id: id.clone(),
+                image: Some(image),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(state.library.catalog.clock().await.unwrap(), before);
+        crate::catalog::tags::handle(
+            &app,
+            &state,
+            TagCommand::SetImage {
+                tag_id: id.clone(),
+                image: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            state
+                .library
+                .catalog
+                .tag(&id)
+                .await
+                .unwrap()
+                .unwrap()
+                .image
+                .is_none()
+        );
+    });
+}
+
+#[test]
+fn tag_image_requires_an_importer() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_app(
+        TapeAppConfig::new("test", dir.path().join("tape.db")),
+        storage_services(dir.path(), None),
+    );
+    let view = app_with_library(&app);
+    dispatch(
+        &view,
+        crate::AppCommand::Tags(crate::TagCommand::CreateTag {
+            name: "Tag".into(),
+            track_id: None,
+        }),
+    );
+    let tags = wait_for(view.views.tags.updates.clone(), |tags| tags.tags.len() == 1);
+    let state = app.app_state().unwrap();
+    app.inner.runtime.block_on(async {
+        let before = state.library.catalog.clock().await.unwrap();
+        let result = crate::catalog::tags::handle(
+            &app,
+            &state,
+            crate::TagCommand::SetImage {
+                tag_id: tags.tags[0].id.clone(),
+                image: Some(dir.path().join("image.png")),
+            },
+        )
+        .await;
+        assert!(matches!(result, Err(crate::AppError::Unavailable(_))));
+        assert_eq!(state.library.catalog.clock().await.unwrap(), before);
+    });
 }
 
 fn open_with_importer(dir: &Path, importer: Arc<TestImporter>) -> TapeApp {
@@ -5527,9 +5686,11 @@ fn each_tag_selection_has_its_own_sort() {
     catalog_command(&view, CatalogCommand::SetTrackSort(by_duration));
     wait_sorted(4, Some(by_duration));
 
-    // X was never sorted; then by title.
+    // X was never sorted: its tracks come in the tag's order. Then by title.
     select(Some(vec![x.clone()]));
-    wait_sorted(1, None);
+    wait_for(catalog.clone(), |shown| {
+        tracks_sort_and_total(shown) == Some((crate::TAG_TRACK_SORT, 1))
+    });
     catalog_command(&view, CatalogCommand::SetTrackSort(by_title));
     wait_sorted(1, Some(by_title));
 
@@ -5545,14 +5706,138 @@ fn each_tag_selection_has_its_own_sort() {
 }
 
 #[test]
+fn a_tag_order_is_only_for_a_selection_of_one_tag() {
+    use crate::{CatalogCommand, SortOrder, TrackSortAttribute};
+    let (_dir, _app, view) = app_with_two_local_tracks();
+    let catalog = view.views.catalog.updates.clone();
+    let by_tag = TrackSortAttribute::TagOrder;
+    let by_title = TrackSortAttribute::Title(SortOrder::Up);
+    let (x, y) = two_tags(&view);
+    let select = |tag_ids| catalog_command(&view, CatalogCommand::SetTagFilter { tag_ids });
+    let default = crate::DEFAULT_TRACK_SORT;
+
+    // Commands are handled in order: the title comes first, and the tag's
+    // order that came before it was dropped.
+    for tag_ids in [None, Some(vec![x.clone(), y]), Some(vec![])] {
+        select(tag_ids.clone());
+        catalog_command(&view, CatalogCommand::SetTrackSort(by_tag));
+        catalog_command(&view, CatalogCommand::SetTrackSort(by_title));
+        wait_for(catalog.clone(), |shown| {
+            tracks_sort_and_total(shown)
+                .is_some_and(|(sort, _)| sort == [by_title, default[0], default[1], default[2]])
+        });
+    }
+
+    // One tag: its tracks come in the tag's order by default, and it can be
+    // asked for again after another sort.
+    select(Some(vec![x]));
+    wait_for(catalog.clone(), |shown| {
+        tracks_sort_and_total(shown) == Some((crate::TAG_TRACK_SORT, 1))
+    });
+    catalog_command(&view, CatalogCommand::SetTrackSort(by_title));
+    catalog_command(&view, CatalogCommand::SetTrackSort(by_tag));
+    wait_for(catalog, |shown| {
+        tracks_sort_and_total(shown).is_some_and(|(sort, _)| {
+            sort == [
+                by_tag,
+                by_title,
+                crate::TAG_TRACK_SORT[0],
+                crate::TAG_TRACK_SORT[1],
+            ]
+        })
+    });
+}
+
+#[test]
+fn moving_tracks_in_a_tag_reorders_its_listing() {
+    use crate::{CatalogCommand, TagCommand};
+    use tape_core::Placement;
+    let (_dir, _app, view) = app_with_two_local_tracks();
+    let catalog = view.views.catalog.updates.clone();
+    let (x, _) = two_tags(&view);
+    let all = track_rows(&wait_for(catalog.clone(), |shown| {
+        track_rows(shown).len() == 4
+    }));
+    catalog_command(
+        &view,
+        CatalogCommand::SetTagFilter {
+            tag_ids: Some(vec![x.clone()]),
+        },
+    );
+    let first = track_rows(&wait_for(catalog.clone(), |shown| {
+        track_rows(shown).len() == 1
+    }))[0]
+        .id
+        .clone();
+    // X holds `first`; the other tracks come after it, in this order.
+    let others: Vec<_> = all
+        .iter()
+        .map(|row| row.id.clone())
+        .filter(|id| *id != first)
+        .collect();
+    dispatch(
+        &view,
+        crate::AppCommand::Tags(TagCommand::AddTracksToTag {
+            tag_id: x.clone(),
+            track_ids: others.clone(),
+        }),
+    );
+    let order = [&first, &others[0], &others[1], &others[2]];
+    let listed = |expected: [&tape_core::TrackId; 4]| {
+        wait_for(catalog.clone(), |shown| {
+            let rows = track_rows(shown);
+            rows.len() == 4 && rows.iter().zip(expected).all(|(row, id)| row.id == *id)
+        });
+    };
+    listed(order);
+
+    let move_tracks = |track_ids: Vec<&tape_core::TrackId>, placement| {
+        dispatch(
+            &view,
+            crate::AppCommand::Tags(TagCommand::MoveTracks {
+                tag_id: x.clone(),
+                track_ids: track_ids.into_iter().cloned().collect(),
+                placement,
+            }),
+        );
+    };
+    move_tracks(vec![order[3]], Placement::Before(order[0].clone()));
+    listed([order[3], order[0], order[1], order[2]]);
+    move_tracks(vec![order[3], order[0]], Placement::After(order[2].clone()));
+    listed([order[1], order[2], order[3], order[0]]);
+}
+
+#[test]
 fn a_saved_sort_that_cannot_be_read_is_not_one() {
     use crate::{
-        AlbumSortAttribute, DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT, SortOrder, decode_album_sort,
-        decode_track_sort, encode_album_sort, encode_track_sort,
+        AlbumSortAttribute, DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT, SortOrder, TAG_TRACK_SORT,
+        TrackSortAttribute, decode_album_sort, decode_track_sort, encode_album_sort,
+        encode_track_sort,
     };
     assert_eq!(
         encode_track_sort(&DEFAULT_TRACK_SORT),
         "artist+,year+,album+,track+"
+    );
+    assert_eq!(
+        encode_track_sort(&TAG_TRACK_SORT),
+        "tag+,artist+,year+,album+"
+    );
+    let tag_order = [
+        TrackSortAttribute::Title(SortOrder::Down),
+        TrackSortAttribute::TagOrder,
+        TrackSortAttribute::Artist(SortOrder::Up),
+        TrackSortAttribute::Year(SortOrder::Up),
+    ];
+    assert_eq!(encode_track_sort(&tag_order), "title-,tag+,artist+,year+");
+    assert_eq!(
+        decode_track_sort(&encode_track_sort(&tag_order)),
+        Some(tag_order)
+    );
+    // A tag's order is never reversed.
+    assert_eq!(decode_track_sort("tag-,title+,artist+,year+"), None);
+    assert_eq!(
+        decode_track_sort(&encode_track_sort(&TAG_TRACK_SORT)),
+        Some(TAG_TRACK_SORT)
     );
     assert_eq!(
         decode_track_sort("artist+,year+,album+,track+"),

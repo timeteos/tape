@@ -9,10 +9,75 @@ use tape_core::ops::{
     self, Clock, DeviceId, NewTrack, OpId, Operation, OperationKind, Timestamp, TrackField,
     TrackValue,
 };
-use tape_core::{AlbumGroupQuery, ArtistId, BlobId, TagQuery, TrackFilter, TrackQuery, TrackSort};
+use tape_core::{
+    AlbumGroupQuery, ArtistId, BlobId, Placement, TagQuery, TrackFilter, TrackQuery, TrackSort,
+};
 
 const LAPTOP: DeviceId = DeviceId(0x1a);
 const PHONE: DeviceId = DeviceId(0x2b);
+
+#[tokio::test]
+async fn tag_fields_merge_independently_and_images_are_covers() {
+    use ops::{TagField, TagValue};
+    let a = memory_catalog(LAPTOP).await;
+    let b = empty_catalog(PHONE).await;
+    let tag = a.create_tag("Evening").await.unwrap();
+    sync(&a, &b).await;
+    let blob = BlobId([67; 32]);
+    let description = |text: &str| Some(TagValue::Description(text.into()));
+    let image = Some(TagValue::Image { blob, size: 500 });
+    assert!(
+        a.edit_tag_field(&tag, TagField::Description, description("Quiet music"))
+            .await
+            .unwrap()
+    );
+    assert!(
+        b.edit_tag_field(&tag, TagField::Image, image.clone())
+            .await
+            .unwrap()
+    );
+    // The same value again writes nothing.
+    assert!(
+        !b.edit_tag_field(&tag, TagField::Image, image.clone())
+            .await
+            .unwrap()
+    );
+    sync(&a, &b).await;
+    sync(&b, &a).await;
+    let read = a.tag(&tag).await.unwrap().unwrap();
+    assert_eq!(read.description.as_deref(), Some("Quiet music"));
+    assert_eq!(read.image, Some((blob, 500)));
+    assert_eq!(a.list_tags().await.unwrap()[0], read);
+    assert_eq!(a.covers().await.unwrap()[0].blob_id, blob);
+    assert!(a.used_among(&[blob]).await.unwrap().contains(&blob));
+    assert_eq!(a.file_titles(&[blob]).await.unwrap()[&blob], "Evening");
+    a.edit_tag_field(&tag, TagField::Description, None)
+        .await
+        .unwrap();
+    b.edit_tag_field(&tag, TagField::Description, description("New"))
+        .await
+        .unwrap();
+    sync(&a, &b).await;
+    sync(&b, &a).await;
+    assert_eq!(a.tag(&tag).await.unwrap(), b.tag(&tag).await.unwrap());
+    a.edit_tag_field(&tag, TagField::Image, None).await.unwrap();
+    assert!(a.covers().await.unwrap().is_empty());
+    assert!(a.used_among(&[blob]).await.unwrap().is_empty());
+    a.edit_tag_field(&tag, TagField::Image, image)
+        .await
+        .unwrap();
+    sync(&a, &b).await;
+    a.delete_tag(&tag).await.unwrap();
+    b.edit_tag_field(&tag, TagField::Description, description("Too late"))
+        .await
+        .unwrap();
+    sync(&b, &a).await;
+    sync(&a, &b).await;
+    assert!(a.tag(&tag).await.unwrap().is_none());
+    assert!(b.tag(&tag).await.unwrap().is_none());
+    assert!(a.covers().await.unwrap().is_empty());
+    assert!(a.used_among(&[blob]).await.unwrap().is_empty());
+}
 
 #[tokio::test]
 async fn creation_commits_membership_and_credential_before_the_first_sync() {
@@ -260,6 +325,7 @@ async fn two_catalogs_converge_on_concurrent_renames_and_untags() {
                 OperationKind::AddTagToTrack {
                     track: track_op,
                     tag: tag_op,
+                    position: tape_core::ops::Position::first(),
                 },
             ],
         )
@@ -2140,4 +2206,310 @@ async fn metadata_patch_rolls_back_invalid_values_and_does_not_write_noops() {
             .await
             .is_err()
     );
+}
+async fn tag_order(catalog: &Catalog, tag: &tape_core::TagId) -> Vec<tape_core::TrackId> {
+    catalog
+        .tracks(
+            TrackQuery::new()
+                .filter(TrackFilter::has_tag(tag.clone()))
+                .sort([TrackSort::TagOrder]),
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|t| t.id)
+        .collect()
+}
+
+#[tokio::test]
+async fn tag_order_appends_moves_retags_and_pages() {
+    let catalog = memory_catalog(LAPTOP).await;
+    let t = catalog
+        .register_tracks(
+            (0..6)
+                .map(|i| new_track(&format!("Song {i}"), "Album", i))
+                .collect(),
+        )
+        .await
+        .unwrap();
+    let tag = catalog.create_tag("playlist").await.unwrap();
+    catalog.add_tag_to_tracks(&tag, &t[..3]).await.unwrap();
+    catalog.add_tag_to_tracks(&tag, &t[1..]).await.unwrap();
+    assert_eq!(tag_order(&catalog, &tag).await, t);
+    // Nested, as playback narrows a listing's filter.
+    let same_tag = TrackFilter::and(vec![
+        TrackFilter::and(vec![
+            TrackFilter::has_tag(tag.clone()),
+            TrackFilter::or(vec![TrackFilter::Ids(t.clone()), TrackFilter::Local]),
+        ]),
+        TrackFilter::Ids(t.clone()),
+    ]);
+    let ids: Vec<_> = catalog
+        .tracks(
+            TrackQuery::new()
+                .filter(same_tag)
+                .sort([TrackSort::TagOrder]),
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|track| track.id)
+        .collect();
+    assert_eq!(ids, t);
+    catalog
+        .move_tracks_in_tag(&tag, &t[4..], &Placement::Before(t[0].clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        tag_order(&catalog, &tag).await,
+        vec![
+            t[4].clone(),
+            t[5].clone(),
+            t[0].clone(),
+            t[1].clone(),
+            t[2].clone(),
+            t[3].clone()
+        ]
+    );
+    catalog
+        .move_tracks_in_tag(&tag, &t[4..], &Placement::After(t[3].clone()))
+        .await
+        .unwrap();
+    assert_eq!(tag_order(&catalog, &tag).await, t);
+    // Given in another order, they keep theirs.
+    catalog
+        .move_tracks_in_tag(
+            &tag,
+            &[t[5].clone(), t[4].clone()],
+            &Placement::Before(t[2].clone()),
+        )
+        .await
+        .unwrap();
+    let expected = vec![
+        t[0].clone(),
+        t[1].clone(),
+        t[4].clone(),
+        t[5].clone(),
+        t[2].clone(),
+        t[3].clone(),
+    ];
+    assert_eq!(tag_order(&catalog, &tag).await, expected);
+    for ascending in [true, false] {
+        let mut expected = expected.clone();
+        if !ascending {
+            expected.reverse();
+        }
+        let page = catalog
+            .tracks(
+                TrackQuery::new()
+                    .filter(TrackFilter::and(vec![
+                        TrackFilter::All,
+                        TrackFilter::has_tag(tag.clone()),
+                    ]))
+                    .sort([TrackSort::TagOrder])
+                    .sort_ascending(ascending)
+                    .offset(1)
+                    .limit(3),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            page.into_iter().map(|t| t.id).collect::<Vec<_>>(),
+            expected[1..4]
+        );
+    }
+    let clock = catalog.clock().await.unwrap();
+    catalog.add_tag_to_tracks(&tag, &t).await.unwrap();
+    assert_eq!(catalog.clock().await.unwrap(), clock);
+    catalog.remove_tag_from_track(&tag, &t[1]).await.unwrap();
+    assert_eq!(snapshot(&catalog).await.positions.len(), 6);
+    catalog.add_tag_to_tracks(&tag, &t[1..2]).await.unwrap();
+    assert_eq!(tag_order(&catalog, &tag).await.last(), Some(&t[1]));
+    for (moved, placement) in [
+        (
+            vec![t[0].clone(), t[0].clone()],
+            Placement::After(t[1].clone()),
+        ),
+        (vec![t[0].clone()], Placement::Before(t[0].clone())),
+        (vec![t[0].clone()], Placement::After(t[0].clone())),
+    ] {
+        assert!(matches!(
+            catalog.move_tracks_in_tag(&tag, &moved, &placement).await,
+            Err(CatalogError::InvalidInput(_))
+        ));
+    }
+    catalog.remove_tag_from_track(&tag, &t[0]).await.unwrap();
+    assert!(matches!(
+        catalog
+            .move_tracks_in_tag(&tag, &t[..1], &Placement::After(t[1].clone()))
+            .await,
+        Err(CatalogError::InvalidInput(_))
+    ));
+    for placement in [
+        Placement::Before(t[0].clone()),
+        Placement::After(t[0].clone()),
+    ] {
+        assert!(matches!(
+            catalog.move_tracks_in_tag(&tag, &t[1..2], &placement).await,
+            Err(CatalogError::InvalidInput(_))
+        ));
+    }
+    catalog.delete_track(&t[0]).await.unwrap();
+    assert_eq!(snapshot(&catalog).await.positions.len(), 5);
+    catalog.delete_tag(&tag).await.unwrap();
+    assert!(snapshot(&catalog).await.positions.is_empty());
+    for filter in [
+        TrackFilter::All,
+        TrackFilter::has_any_tag(vec![tag.clone()]),
+        TrackFilter::or(vec![TrackFilter::has_tag(tag.clone())]),
+        TrackFilter::and(vec![
+            TrackFilter::has_tag(tag.clone()),
+            TrackFilter::has_tag("other"),
+        ]),
+    ] {
+        assert!(matches!(
+            catalog
+                .tracks(TrackQuery::new().filter(filter).sort([TrackSort::TagOrder]))
+                .await,
+            Err(CatalogError::InvalidInput(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn tag_order_appends_after_tracks_still_tagged() {
+    let catalog = memory_catalog(LAPTOP).await;
+    let t = catalog
+        .register_tracks(vec![new_track("A", "Album", 1), new_track("B", "Album", 2)])
+        .await
+        .unwrap();
+    let tag = catalog.create_tag("playlist").await.unwrap();
+    catalog.add_tag_to_tracks(&tag, &t[..1]).await.unwrap();
+    catalog.remove_tag_from_track(&tag, &t[0]).await.unwrap();
+    // The tag is empty again: the untagged track's row does not count.
+    catalog.add_tag_to_tracks(&tag, &t[1..]).await.unwrap();
+    let key = (
+        ops::TagId::try_from(&tag).unwrap(),
+        ops::TrackId::try_from(&t[1]).unwrap(),
+    );
+    assert_eq!(
+        snapshot(&catalog).await.positions[&key].0,
+        ops::Position::first()
+    );
+}
+
+#[tokio::test]
+async fn tag_order_splits_concurrent_ties() {
+    let a = memory_catalog(LAPTOP).await;
+    let b = memory_catalog(PHONE).await;
+    let t = a
+        .register_tracks((0..6).map(|i| new_track("Song", "Album", i)).collect())
+        .await
+        .unwrap();
+    let tag = a.create_tag("playlist").await.unwrap();
+    a.add_tag_to_tracks(&tag, &t).await.unwrap();
+    sync(&a, &b).await;
+    let middle = ops::Position::first().after().unwrap();
+    let kind = |i| OperationKind::MoveTrackInTag {
+        track: ops::TrackId::try_from(&t[i]).unwrap(),
+        tag: ops::TagId::try_from(&tag).unwrap(),
+        position: middle.clone(),
+    };
+    let wall = Timestamp(
+        a.operations()
+            .await
+            .unwrap()
+            .iter()
+            .map(|o| o.timestamp.0)
+            .max()
+            .unwrap()
+            + 100,
+    );
+    a.write_at(wall, vec![kind(1), kind(2)]).await.unwrap();
+    b.write_at(wall, vec![kind(3)]).await.unwrap();
+    sync(&a, &b).await;
+    sync(&b, &a).await;
+    a.move_tracks_in_tag(&tag, &t[5..], &Placement::Before(t[2].clone()))
+        .await
+        .unwrap();
+    let expected = vec![
+        t[0].clone(),
+        t[1].clone(),
+        t[5].clone(),
+        t[2].clone(),
+        t[3].clone(),
+        t[4].clone(),
+    ];
+    assert_eq!(tag_order(&a, &tag).await, expected);
+    sync(&a, &b).await;
+    assert_eq!(snapshot(&a).await, snapshot(&b).await);
+    let state = snapshot(&a).await;
+    let positions: Vec<_> = expected
+        .iter()
+        .map(|id| {
+            &state.positions[&(
+                ops::TagId::try_from(&tag).unwrap(),
+                ops::TrackId::try_from(id).unwrap(),
+            )]
+                .0
+        })
+        .collect();
+    assert!(positions.windows(2).all(|p| p[0] < p[1]));
+}
+
+#[tokio::test]
+async fn tag_order_moves_after_a_track() {
+    let a = memory_catalog(LAPTOP).await;
+    let b = memory_catalog(PHONE).await;
+    let t = a
+        .register_tracks((0..6).map(|i| new_track("Song", "Album", i)).collect())
+        .await
+        .unwrap();
+    let tag = a.create_tag("playlist").await.unwrap();
+    a.add_tag_to_tracks(&tag, &t).await.unwrap();
+    let ids = |order: [usize; 6]| order.map(|i| t[i].clone()).to_vec();
+
+    a.move_tracks_in_tag(&tag, &t[..2], &Placement::After(t[5].clone()))
+        .await
+        .unwrap();
+    assert_eq!(tag_order(&a, &tag).await, ids([2, 3, 4, 5, 0, 1]));
+    a.move_tracks_in_tag(&tag, &t[4..5], &Placement::After(t[2].clone()))
+        .await
+        .unwrap();
+    assert_eq!(tag_order(&a, &tag).await, ids([2, 4, 3, 5, 0, 1]));
+
+    // Tracks 1, 2 and 3 end up at equal positions, as after two offline appends.
+    sync(&a, &b).await;
+    let middle = ops::Position::first().after().unwrap();
+    let kind = |i| OperationKind::MoveTrackInTag {
+        track: ops::TrackId::try_from(&t[i]).unwrap(),
+        tag: ops::TagId::try_from(&tag).unwrap(),
+        position: middle.clone(),
+    };
+    let wall = Timestamp(
+        a.operations()
+            .await
+            .unwrap()
+            .iter()
+            .map(|o| o.timestamp.0)
+            .max()
+            .unwrap()
+            + 100,
+    );
+    a.write_at(wall, vec![kind(1), kind(2)]).await.unwrap();
+    b.write_at(wall, vec![kind(3)]).await.unwrap();
+    sync(&a, &b).await;
+    sync(&b, &a).await;
+    let tied = tag_order(&a, &tag).await;
+    assert_eq!(tag_order(&b, &tag).await, tied);
+    // After the first track of the run: the run is split around the moved track.
+    let run: Vec<_> = tied.iter().filter(|id| t[1..4].contains(id)).collect();
+    let mut expected = tied.clone();
+    expected.retain(|id| *id != t[5]);
+    let at = expected.iter().position(|id| id == run[0]).unwrap() + 1;
+    expected.insert(at, t[5].clone());
+    a.move_tracks_in_tag(&tag, &t[5..], &Placement::After(run[0].clone()))
+        .await
+        .unwrap();
+    assert_eq!(tag_order(&a, &tag).await, expected);
 }

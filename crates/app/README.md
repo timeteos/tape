@@ -155,6 +155,17 @@ untouched. The UI sends only what changes:
   listing.
 - `SetTrackSort`, `SetAlbumSort` put an attribute first in the sort shown and remember it for the
   view. Dropped when that listing is not shown, or a page is open.
+- `TrackSortAttribute::TagOrder` (`tag+` in the device database) is the order of a tag's tracks
+  ([ADR 0001](../../docs/decisions/0001-operation-log-and-replication.md), "Positions in a tag"),
+  for a selection of exactly one tag. It has no direction: a reversed playlist means nothing to
+  the user, and rows are dragged in its order. A selection of one tag never seen sorts by
+  `TAG_TRACK_SORT` (tag order, artist, year, album); every other keeps `DEFAULT_TRACK_SORT`.
+  `SetTrackSort(TagOrder)` is dropped for any other selection, and a remembered `TagOrder` is
+  left out of the query when the selection is not one tag. A selection of one tag filters with
+  `has_tag`, the filter the catalog's tag order needs.
+- `TagCommand::MoveTracks { tag_id, track_ids, placement }` moves tracks of a tag (keeping
+  their order relative to each other) just before or after a track of it (`Placement`); the
+  listing follows.
 - `OpenAlbum`, `OpenArtist` open a page; `ClosePage` goes back to the listing as it was.
 - `SetTagFilter` and `SetLocalOnly` (only what is on this device) narrow the listing, close any
   page and restart the track rows at the first. Album and artist pages ignore both and show the
@@ -381,6 +392,13 @@ system controls cannot restart playback. A cancelled writer completion is
 logged as failure.
 
 ## Metadata and library care
+
+Tags expose an optional description and local image path in `TagViewModel`.
+`TagCommand::SetDescription` collapses whitespace, trims, clears empty text,
+and rejects more than 240 Unicode characters. `SetImage` uses `prepare_cover`
+and the importer to place a cover, or clears it with `None`. Unchanged values
+write no operation. Tag images participate in the same downloads and thumbnails
+as track covers; mobile displays them without editing.
 
 `TapeApp::track_details` reads all editable fields and local artwork for the desktop
 editor. `edit_tracks` applies an optimistic, atomic patch through the catalog; any

@@ -19,6 +19,10 @@ pub enum SortOrder {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrackSortAttribute {
+    /// The order of a tag's tracks; only for a selection of exactly one tag.
+    /// Never reversed: it is the order the user arranged, and the one its
+    /// rows are dragged in.
+    TagOrder,
     Title(SortOrder),
     Artist(SortOrder),
     Album(SortOrder),
@@ -38,6 +42,14 @@ pub const DEFAULT_TRACK_SORT: TrackSortSpec = [
     TrackSortAttribute::Year(SortOrder::Up),
     TrackSortAttribute::Album(SortOrder::Up),
     TrackSortAttribute::TrackNumber(SortOrder::Up),
+];
+
+/// What a selection of one tag shows when it never showed tracks before.
+pub const TAG_TRACK_SORT: TrackSortSpec = [
+    TrackSortAttribute::TagOrder,
+    TrackSortAttribute::Artist(SortOrder::Up),
+    TrackSortAttribute::Year(SortOrder::Up),
+    TrackSortAttribute::Album(SortOrder::Up),
 ];
 
 /// The most rows of tracks one view holds, whatever range is asked.
@@ -81,6 +93,7 @@ fn decode_sort<T, const N: usize>(
 
 pub(crate) fn encode_track_sort(sort: &TrackSortSpec) -> String {
     encode_sort(sort.map(|attribute| match attribute {
+        TrackSortAttribute::TagOrder => ("tag", SortOrder::Up),
         TrackSortAttribute::Title(order) => ("title", order),
         TrackSortAttribute::Artist(order) => ("artist", order),
         TrackSortAttribute::Album(order) => ("album", order),
@@ -92,6 +105,7 @@ pub(crate) fn encode_track_sort(sort: &TrackSortSpec) -> String {
 
 pub(crate) fn decode_track_sort(text: &str) -> Option<TrackSortSpec> {
     decode_sort(text, |name, order| match name {
+        "tag" if order == SortOrder::Up => Some(TrackSortAttribute::TagOrder),
         "title" => Some(TrackSortAttribute::Title(order)),
         "artist" => Some(TrackSortAttribute::Artist(order)),
         "album" => Some(TrackSortAttribute::Album(order)),
@@ -372,6 +386,10 @@ pub struct TagsViewModel {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagViewModel {
+    pub description: Option<String>,
+    pub image_path: Option<PathBuf>,
+    /// The image may exist in the catalog before its local download finishes.
+    pub has_image: bool,
     pub id: TagId,
     pub name: String,
     /// The audio files of the tracks carrying it.

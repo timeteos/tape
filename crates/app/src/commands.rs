@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
-use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackId};
+use tape_core::{AlbumId, ArtistId, BlobId, Placement, TagId, TrackId};
 
 use crate::{AlbumSortAttribute, TrackSortAttribute};
 
@@ -151,6 +151,14 @@ pub enum PlaybackCommand {
 
 #[derive(Debug)]
 pub enum TagCommand {
+    SetDescription {
+        tag_id: TagId,
+        description: Option<String>,
+    },
+    SetImage {
+        tag_id: TagId,
+        image: Option<std::path::PathBuf>,
+    },
     /// Read the tags of this track and publish them on the track tags node;
     /// a change to them is published again while it is the track there.
     LoadTrackTags(TrackId),
@@ -172,6 +180,13 @@ pub enum TagCommand {
     AddTracksToTag {
         tag_id: TagId,
         track_ids: Vec<TrackId>,
+    },
+    /// Move these tracks of the tag, in this order, to the gap `placement`
+    /// names: just before or after a track of the tag that is not moved.
+    MoveTracks {
+        tag_id: TagId,
+        track_ids: Vec<TrackId>,
+        placement: Placement,
     },
 }
 

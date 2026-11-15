@@ -47,7 +47,11 @@ async fn a_relayed_removal_arrives_after_the_addition_it_cancels() {
     let tag_id = TagId(zeta.record(tag("g")).id);
     // The log does not check targets; any track id will do.
     let track = TrackId(OpId::new(device("zeta"), 99));
-    let add = zeta.record(OperationKind::AddTagToTrack { track, tag: tag_id });
+    let add = zeta.record(OperationKind::AddTagToTrack {
+        track,
+        tag: tag_id,
+        position: tape_core::ops::Position::first(),
+    });
     alpha.replicator.sync_with(&zeta.id).await.unwrap();
     let remove = alpha.record(OperationKind::RemoveTagFromTrack { track, tag: tag_id });
 

@@ -6,7 +6,200 @@ use tape_core::{TagId, TrackId};
 
 use super::{NewTagContext, TapeRoot, TrackTagMenuContext};
 
+use crate::components::form::{primary_button, secondary_button};
+use crate::components::modal::modal_layer;
+use crate::components::text_input::{Edited, TextInput};
+use crate::theme::theme;
+use gpui::prelude::*;
+use gpui::{Context, Entity, Subscription, Window, div, img, px};
+
+pub(crate) struct TagEditor {
+    original: tape_app::TagViewModel,
+    name: Entity<TextInput>,
+    description: Entity<TextInput>,
+    image: Option<Option<std::path::PathBuf>>,
+    _subscriptions: Vec<Subscription>,
+}
+
 impl TapeRoot {
+    pub(crate) fn open_tag_editor(
+        &mut self,
+        tag: tape_app::TagViewModel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_menus_and_modals();
+        let name = cx.new(|cx| TextInput::new(tag.name.clone(), cx));
+        let description =
+            cx.new(|cx| TextInput::new(tag.description.clone().unwrap_or_default(), cx));
+        let subscriptions = vec![
+            cx.subscribe(&description, |_, _, _: &Edited, cx| cx.notify()),
+            cx.subscribe(&name, |_, _, _: &Edited, cx| cx.notify()),
+        ];
+        use gpui::Focusable;
+        name.read(cx).focus_handle(cx).focus(window, cx);
+        self.tag_editor = Some(TagEditor {
+            original: tag,
+            name,
+            description,
+            image: None,
+            _subscriptions: subscriptions,
+        });
+        cx.notify();
+    }
+
+    fn save_tag_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.tag_editor.as_ref() else {
+            return;
+        };
+        let name = editor.name.read(cx).text().trim().to_owned();
+        let description = editor
+            .description
+            .read(cx)
+            .text()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if name.is_empty() || description.chars().count() > 240 {
+            return;
+        }
+        let description = (!description.is_empty()).then_some(description);
+        let id = editor.original.id.clone();
+        let rename = name != editor.original.name;
+        let describe = description != editor.original.description;
+        let image = editor.image.clone().filter(|image| match image {
+            None => editor.original.has_image,
+            Some(path) => Some(path) != editor.original.image_path.as_ref(),
+        });
+        if rename {
+            self.dispatch(AppCommand::Tags(TagCommand::RenameTag {
+                tag_id: id.clone(),
+                name,
+            }));
+        }
+        if describe {
+            self.dispatch(AppCommand::Tags(TagCommand::SetDescription {
+                tag_id: id.clone(),
+                description,
+            }));
+        }
+        if let Some(image) = image {
+            self.dispatch(AppCommand::Tags(TagCommand::SetImage { tag_id: id, image }));
+        }
+        self.tag_editor = None;
+        cx.notify();
+    }
+
+    pub(crate) fn render_tag_editor(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(editor) = &self.tag_editor else {
+            return div().into_any_element();
+        };
+        let t = theme();
+        let count = editor
+            .description
+            .read(cx)
+            .text()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .count();
+        let image = editor
+            .image
+            .clone()
+            .unwrap_or_else(|| editor.original.image_path.clone());
+        let can_save = count <= 240 && !editor.name.read(cx).text().trim().is_empty();
+        let card = div()
+            .w(px(440.))
+            .p_5()
+            .rounded_lg()
+            .bg(t.bg_surface)
+            .border_1()
+            .border_color(t.border_modal)
+            .flex()
+            .flex_col()
+            .gap_3()
+            .text_color(t.text_primary)
+            .child(div().text_lg().child("Edit tag"))
+            .child("Name")
+            .child(editor.name.clone())
+            .child(format!(
+                "Description · {} / 240 remaining",
+                240_i64 - count as i64
+            ))
+            .child(editor.description.clone())
+            .when_some(image, |card, path| {
+                card.child(
+                    img(path)
+                        .size(px(96.))
+                        .rounded_lg()
+                        .object_fit(gpui::ObjectFit::Cover),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(secondary_button(
+                        "tag-image-choose",
+                        "Choose image…",
+                        Some(Box::new(cx.listener(|this, _, _, cx| {
+                            let id = this.tag_editor.as_ref().map(|e| e.original.id.clone());
+                            this.choose_image(cx, move |this, path, cx| {
+                                if let Some(editor) = this
+                                    .tag_editor
+                                    .as_mut()
+                                    .filter(|e| Some(&e.original.id) == id.as_ref())
+                                {
+                                    editor.image = Some(Some(path));
+                                    cx.notify();
+                                }
+                            });
+                        }))),
+                    ))
+                    .child(secondary_button(
+                        "tag-image-remove",
+                        "Remove image",
+                        Some(Box::new(cx.listener(|this, _, _, cx| {
+                            if let Some(editor) = this.tag_editor.as_mut() {
+                                editor.image = Some(None);
+                                cx.notify();
+                            }
+                        }))),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(secondary_button(
+                        "tag-edit-cancel",
+                        "Cancel",
+                        Some(Box::new(cx.listener(|this, _, _, cx| {
+                            this.tag_editor = None;
+                            cx.notify();
+                        }))),
+                    ))
+                    .child(primary_button(
+                        "tag-edit-save",
+                        "Save",
+                        can_save.then(|| {
+                            Box::new(cx.listener(|this, _, _, cx| this.save_tag_editor(cx)))
+                                as crate::components::form::OnClick
+                        }),
+                    )),
+            );
+        modal_layer(
+            "tag-edit-backdrop",
+            card,
+            Some(Box::new(cx.listener(|this, _, _, cx| {
+                this.tag_editor = None;
+                cx.notify();
+            }))),
+        )
+    }
+
     pub(crate) fn open_new_tag_modal(&mut self, track_id: Option<TrackId>) {
         self.new_tag_modal = Some(NewTagContext { track_id });
         self.new_tag_draft.clear();
@@ -23,6 +216,7 @@ impl TapeRoot {
     /// Before another modal opens.
     pub(crate) fn close_menus_and_modals(&mut self) {
         self.close_new_tag_modal();
+        self.tag_editor = None;
         self.close_search_modal();
         self.is_settings_modal_open = false;
         self.close_library_info_modal();

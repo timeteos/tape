@@ -17,6 +17,8 @@ mod causal;
 mod clock;
 mod ids;
 mod operation;
+pub mod position;
+pub use position::{Position, PositionError};
 pub mod wire;
 
 pub use author::{Author, MAX_CLOCK_LEAD_MS, WriteError, is_from_the_future};
@@ -24,6 +26,6 @@ pub use causal::{Bases, Ordered, Readiness, causal_order, readiness};
 pub use clock::{Clock, Timestamp, Version};
 pub use ids::{BlobId, DeviceId, DeviceKey, DiscoverySecret, OpId, ParseIdError, TagId, TrackId};
 pub use operation::{
-    InvalidOperation, MAX_DEVICES, MAX_TEXT_BYTES, NewTrack, Operation, OperationKind, TrackField,
-    TrackValue,
+    InvalidOperation, MAX_DEVICES, MAX_TEXT_BYTES, NewTrack, Operation, OperationKind, TagField,
+    TagValue, TrackField, TrackValue,
 };

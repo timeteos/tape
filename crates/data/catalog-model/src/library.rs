@@ -3,7 +3,8 @@ use std::fmt;
 
 use tape_core::ops::{
     Bases, BlobId, Clock, DeviceId, DeviceKey, DiscoverySecret, InvalidOperation, OpId, Operation,
-    OperationKind, Readiness, TagId, TrackField, TrackId, TrackValue, Version, readiness,
+    OperationKind, Position, Readiness, TagField, TagId, TagValue, TrackField, TrackId, TrackValue,
+    Version, readiness,
 };
 
 use crate::snapshot::{self, Snapshot};
@@ -48,6 +49,8 @@ pub(crate) struct TrackState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TagState {
     pub(crate) name: Lww<String>,
+    pub(crate) description: Lww<Option<String>>,
+    pub(crate) image: Lww<Option<(BlobId, u64)>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +98,7 @@ impl std::error::Error for ApplyError {}
 /// A library: the result of applying a set of operations.
 #[derive(Debug, Clone, Default)]
 pub struct Library {
+    pub(crate) positions: BTreeMap<(TagId, TrackId), (Position, Version)>,
     applied: Clock,
     bases: Bases,
     pub(crate) tracks: BTreeMap<TrackId, TrackState>,
@@ -222,16 +226,33 @@ impl Library {
             | OperationKind::RecordListeningTime { track, .. } => {
                 self.track(id, *track)?;
             }
-            OperationKind::RenameTag { tag, .. } | OperationKind::DeleteTag { tag } => {
+            OperationKind::SetTagField { tag, .. }
+            | OperationKind::ClearTagField { tag, .. }
+            | OperationKind::RenameTag { tag, .. }
+            | OperationKind::DeleteTag { tag } => {
                 self.tag(id, *tag)?;
             }
-            OperationKind::AddTagToTrack { track, tag }
+            OperationKind::AddTagToTrack { track, tag, .. }
+            | OperationKind::MoveTrackInTag { track, tag, .. }
             | OperationKind::RemoveTagFromTrack { track, tag } => {
                 self.track(id, *track)?;
                 self.tag(id, *tag)?;
             }
         }
         Ok(())
+    }
+
+    fn set_position(&mut self, tag: TagId, track: TrackId, position: &Position, version: Version) {
+        if self.tracks.contains_key(&track)
+            && self.tags.contains_key(&tag)
+            && self
+                .positions
+                .get(&(tag, track))
+                .is_none_or(|(_, v)| version > *v)
+        {
+            self.positions
+                .insert((tag, track), (position.clone(), version));
+        }
     }
 
     /// The rules of ADR 0001, one arm per operation kind.
@@ -269,6 +290,7 @@ impl Library {
                 }
             }
             OperationKind::DeleteTrack { track } => {
+                self.positions.retain(|(_, t), _| t != track);
                 self.tracks.remove(track);
                 self.deleted_tracks.insert(*track);
                 self.tag_adds.retain(|(tagged, _), _| tagged != track);
@@ -286,6 +308,8 @@ impl Library {
             OperationKind::RegisterTag { name } => {
                 let tag = TagState {
                     name: Lww::new(name.clone(), version),
+                    description: Lww::new(None, version),
+                    image: Lww::new(None, version),
                 };
                 self.tags.insert(TagId(operation.id), tag);
             }
@@ -294,7 +318,28 @@ impl Library {
                     tag.name.set(name.clone(), version);
                 }
             }
+            OperationKind::SetTagField { tag, value } => {
+                if let Some(tag) = self.tags.get_mut(tag) {
+                    match value {
+                        TagValue::Description(text) => {
+                            tag.description.set(Some(text.clone()), version)
+                        }
+                        TagValue::Image { blob, size } => {
+                            tag.image.set(Some((*blob, *size)), version)
+                        }
+                    }
+                }
+            }
+            OperationKind::ClearTagField { tag, field } => {
+                if let Some(tag) = self.tags.get_mut(tag) {
+                    match field {
+                        TagField::Description => tag.description.set(None, version),
+                        TagField::Image => tag.image.set(None, version),
+                    }
+                }
+            }
             OperationKind::DeleteTag { tag } => {
+                self.positions.retain(|(t, _), _| t != tag);
                 self.tags.remove(tag);
                 self.deleted_tags.insert(*tag);
                 self.tag_adds.retain(|(_, tagged), _| tagged != tag);
@@ -337,13 +382,23 @@ impl Library {
             OperationKind::ReleasedFile { blob } => {
                 self.remote_storage.remove(&(*blob, operation.author()));
             }
-            OperationKind::AddTagToTrack { track, tag } => {
+            OperationKind::AddTagToTrack {
+                track,
+                tag,
+                position,
+            } => {
+                self.set_position(*tag, *track, position, version);
                 if self.tracks.contains_key(track) && self.tags.contains_key(tag) {
                     let latest = self.tag_adds.entry((*track, *tag)).or_default();
                     let sequence = latest.entry(operation.author()).or_insert(0);
                     *sequence = (*sequence).max(operation.id.sequence);
                 }
             }
+            OperationKind::MoveTrackInTag {
+                track,
+                tag,
+                position,
+            } => self.set_position(*tag, *track, position, version),
             OperationKind::RemoveTagFromTrack { track, tag } => {
                 let basis = self.bases.basis(operation);
                 if let Some(latest) = self.tag_adds.get_mut(&(*track, *tag)) {

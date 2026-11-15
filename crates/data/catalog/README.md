@@ -41,6 +41,7 @@ download or a removal would involve (`to_download`, `last_copies`).
 | `library_info` | the library's id and name |
 | `tracks`, `tags` | current values, each editable field with its version (`*_v`, 16 bytes, compared as bytes); a deleted track or tag has no row; `tracks.availability` (`local` or `remote`, not replicated) says whether this device reported having the track's file |
 | `track_tag_associations` | per (track, tag, device), that device's latest addition; `track_tags` is a view over it |
+| `track_tag_positions` | last-writer-wins position per (tag, track), retained while untagged; indexed by (tag, position, track) |
 | `devices` | every membership ever added: device id, key, name; `removed` ones never come back (the device may be paired again under a new id); `local` marks this copy's own |
 | `discovery_secret` | creation credential for discovery and sync; lowest-version initialization wins, including a forged earlier initialization by a hostile member (ADR 0001) |
 | `remote_storage` | per (blob, device), a device that reported having the audio file (`AcquiredFile`); rows of removed devices stay, readers ignore them |
@@ -82,3 +83,7 @@ both computed by the SQL that writes a track and by the one UPDATE that edits a 
 used by replication), then writes only changed fields in one transaction. Any
 conflict rejects the complete patch. It uses existing replicated field operations;
 no projection rule changes are involved.
+`add_tag_to_tracks` appends newly tagged tracks under the author lock.
+`move_tracks_in_tag` moves an ordered batch just before or just after a track
+(`Placement`), splitting equal-position runs when needed. `TrackSort::TagOrder` requires one
+`HasTag` filter, alone or within `And`, and orders by position then track id.

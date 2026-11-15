@@ -8,6 +8,7 @@ use crate::library::Library;
 /// that applied the same operations must produce equal snapshots.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Snapshot {
+    pub positions: BTreeMap<(TagId, TrackId), (tape_core::ops::Position, tape_core::ops::Version)>,
     pub tracks: BTreeMap<TrackId, TrackView>,
     pub tags: BTreeMap<TagId, TagView>,
     pub albums: BTreeSet<AlbumView>,
@@ -43,6 +44,8 @@ pub struct TrackView {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagView {
+    pub description: Option<String>,
+    pub image: Option<(BlobId, u64)>,
     pub name: String,
     /// `name`, or `name - k` when `k` live tags with the same name have a
     /// lower name version.
@@ -109,6 +112,8 @@ pub(crate) fn build(library: &Library) -> Snapshot {
             tags.insert(
                 id,
                 TagView {
+                    description: library.tags[&id].description.value.clone(),
+                    image: library.tags[&id].image.value,
                     name: name.to_owned(),
                     display_name,
                 },
@@ -159,6 +164,7 @@ pub(crate) fn build(library: &Library) -> Snapshot {
         .collect();
 
     Snapshot {
+        positions: library.positions.clone(),
         tracks,
         tags,
         albums,

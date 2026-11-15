@@ -1,3 +1,4 @@
+use super::{Position, PositionError};
 use std::fmt;
 
 use super::clock::{Clock, Timestamp, Version};
@@ -73,13 +74,18 @@ impl Operation {
                     return Err(InvalidOperation::EmptyRequiredText);
                 }
             }
+            OperationKind::AddTagToTrack { position, .. }
+            | OperationKind::MoveTrackInTag { position, .. } => {
+                position.validate().map_err(InvalidOperation::Position)?
+            }
             OperationKind::RemoveDevice { .. }
+            | OperationKind::SetTagField { .. }
+            | OperationKind::ClearTagField { .. }
             | OperationKind::InitializeDiscoverySecret { .. }
             | OperationKind::DeleteTrack { .. }
             | OperationKind::RecordListen { .. }
             | OperationKind::RecordListeningTime { .. }
             | OperationKind::DeleteTag { .. }
-            | OperationKind::AddTagToTrack { .. }
             | OperationKind::RemoveTagFromTrack { .. }
             | OperationKind::AcquiredFile { .. }
             | OperationKind::ReleasedFile { .. } => {}
@@ -105,6 +111,10 @@ impl Operation {
                     | TrackValue::Artist(text)
                     | TrackValue::Album(text)
                     | TrackValue::AlbumArtist(text),
+                ..
+            } => vec![text.as_str()],
+            OperationKind::SetTagField {
+                value: TagValue::Description(text),
                 ..
             } => vec![text.as_str()],
             OperationKind::RegisterTag { name }
@@ -164,12 +174,26 @@ pub enum OperationKind {
         tag: TagId,
         name: String,
     },
+    SetTagField {
+        tag: TagId,
+        value: TagValue,
+    },
+    ClearTagField {
+        tag: TagId,
+        field: TagField,
+    },
     DeleteTag {
         tag: TagId,
     },
     AddTagToTrack {
         track: TrackId,
         tag: TagId,
+        position: Position,
+    },
+    MoveTrackInTag {
+        track: TrackId,
+        tag: TagId,
+        position: Position,
     },
     /// Cancels the additions of this tag to this track that the author had
     /// seen (its basis).
@@ -206,6 +230,28 @@ pub enum OperationKind {
     ReleasedFile {
         blob: BlobId,
     },
+}
+
+/// The optional editable fields of a tag, each with its own version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TagField {
+    Description,
+    Image,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TagValue {
+    Description(String),
+    Image { blob: BlobId, size: u64 },
+}
+
+impl TagValue {
+    pub fn field(&self) -> TagField {
+        match self {
+            Self::Description(_) => TagField::Description,
+            Self::Image { .. } => TagField::Image,
+        }
+    }
 }
 
 /// The fields of an imported track.
@@ -285,6 +331,7 @@ impl TrackValue {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InvalidOperation {
+    Position(PositionError),
     ZeroSequence,
     /// An `Observed` clock with an entry for its own author.
     ObservedOwnOperations,
@@ -300,6 +347,7 @@ pub enum InvalidOperation {
 impl fmt::Display for InvalidOperation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Position(error) => error.fmt(f),
             Self::ZeroSequence => f.write_str("sequence numbers start at 1"),
             Self::ObservedOwnOperations => {
                 f.write_str("an Observed clock cannot list its author's own operations")

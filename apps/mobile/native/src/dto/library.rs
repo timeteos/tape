@@ -564,7 +564,8 @@ impl TryFrom<tape_app::TracksViewModel> for TrackDataDto {
 impl From<TrackSortAttribute> for TrackSortAttributeDto {
     fn from(value: TrackSortAttribute) -> Self {
         match value {
-            TrackSortAttribute::Title(_) => Self::Title,
+            // The mobile app never sets it.
+            TrackSortAttribute::TagOrder | TrackSortAttribute::Title(_) => Self::Title,
             TrackSortAttribute::Artist(_) => Self::Artist,
             TrackSortAttribute::Duration(_) => Self::Duration,
             TrackSortAttribute::Year(_) => Self::Year,
@@ -800,6 +801,7 @@ fn duration_label(duration_ms: Option<u64>) -> String {
 
 fn sort_is_up(sort: TrackSortAttribute) -> bool {
     match sort {
+        TrackSortAttribute::TagOrder => true,
         TrackSortAttribute::Title(order)
         | TrackSortAttribute::Artist(order)
         | TrackSortAttribute::Album(order)

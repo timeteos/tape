@@ -67,8 +67,16 @@ impl TrackFilter {
     }
 }
 
+/// A gap in a tag's order: just before or just after a track of the tag.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Placement {
+    Before(TrackId),
+    After(TrackId),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TrackSort {
+    TagOrder,
     Title,
     Album,
     /// The track's own year, not its album's.

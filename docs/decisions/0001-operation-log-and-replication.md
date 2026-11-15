@@ -1,6 +1,6 @@
 # 0001. Operation log and replication
 
-- Status: Accepted, implemented (`tape.replication/3`). Not implemented:
+- Status: Accepted, implemented (`tape.replication/4`). Not implemented:
   rebuilding the tables from the log on a schema change (a catalog of an
   older schema is refused), and starting a device from a snapshot
 - Date: 2026-11-08
@@ -98,7 +98,7 @@ These rules follow, and must hold in the code:
   (`AcquiredFile`, section 4). That is a report: to play a file or to send it to
   a peer, the app always asks the storage.
 - **Only these columns may differ between devices:** local preferences
-  (`tags.last_used`, `tags.sort_by`), bookkeeping timestamps (`created_at_ms`),
+  (`tags.last_used`), bookkeeping timestamps (`created_at_ms`),
   which membership is the device's own (`devices.local`) and
   whether this device reported having a track's file (`tracks.availability`).
   They are excluded from convergence checks. Any new one is added to this list.
@@ -268,9 +268,14 @@ tracks          id, blob_id, size, duration_seconds,  set once, by the import
                 cover_blob_id, cover_size, cover_v,
                 listen_count, listening_seconds
 tags            id, name, name_v,
-                display_name                          name, or "name - 1" if taken
+                display_name,                         name, or "name - 1" if taken
+                description,   description_v,        optional, one version per
+                image_blob_id, image_size, image_v    editable field
 track_tag_associations
                 track_id, tag_id, device, last_add    one row per device that tagged it
+track_tag_positions
+                tag_id, track_id,                     where the track sits in the tag,
+                position, position_v                  one row per (tag, track)
 observed        author, device, sequence              each author's latest Observed clock
 devices         id, key, name, name_v, removed        every membership ever added
 discovery_secret secret, secret_v                     one row at most
@@ -304,6 +309,13 @@ A track carries a tag when it has at least one row in
 device made for this `(track, tag)`: that is all a removal needs to decide
 whether it saw that device's additions (see `RemoveTagFromTrack`). The table
 has at most one row per device for each tagged track.
+
+A tag's tracks are in the order of their `track_tag_positions` row:
+`ORDER BY position, track_id`, the track id breaking ties. Membership and
+position are kept apart: a track's position row stays when it is untagged
+(see "Positions in a tag"), and a listing only shows the tracks
+`track_tags` says carry the tag. An index on `(tag_id, position, track_id)`
+lets a tag be listed in order by reading the index, without sorting.
 
 Albums and artists are not replicated: they are groupings of tracks. Their
 ids are made from the fields that group them (`<album artist>` NUL `<album>`,
@@ -372,9 +384,10 @@ title and artist cannot be cleared.
 
 Fields: track id.
 
-- Deletes the `tracks` row and its `track_tag_associations` rows.
-  Operations on that track that arrive later (edits, tags, listens made
-  concurrently on another device) change nothing.
+- Deletes the `tracks` row and its `track_tag_associations` and
+  `track_tag_positions` rows. Operations on that track that arrive later
+  (edits, tags, moves, listens made concurrently on another device) change
+  nothing.
 - Deletes no file: whether the blob can go is the app's decision
   ([0003](0003-device-storage.md)).
 
@@ -427,7 +440,9 @@ pending then may be lost.
 
 Fields: name. The tag id is this operation's id.
 
-- Inserts the `tags` row with `name_v` = this operation's version.
+- Inserts the `tags` row with `name_v` = this operation's version, and
+  `description_v` and `image_v` too: no description, no image, and any
+  later edit wins over them.
 - If another live tag has the same name, the one with the higher version
   gets the display name "jazz - 1" ("jazz - 2" for a third, and so on).
   This is recomputed whenever a tag is created, renamed or deleted, so it
@@ -445,23 +460,128 @@ Fields: tag id, new name.
   then the display names of tags sharing the old or new name are recomputed.
 - Ignored if the tag was deleted.
 
+#### `SetTagField` / `ClearTagField`: a tag's description or image changed
+
+Fields: tag id, which field (`u8`), and for `SetTagField` the new value:
+a `String` for the description, a blob id and size for the image. One
+operation per field, since each field has its own version.
+`ClearTagField` removes the field.
+
+- `UPDATE tags SET field = ?, field_v = ? WHERE id = ? AND ? > field_v`
+  (`NULL` for a clear). The image is stored in two columns
+  (`image_blob_id`, `image_size`) under one version, `image_v`.
+- Both are optional and shown with the tag, on every device. The app
+  keeps a description to one line of plain text, at most 240 characters
+  (line breaks become spaces); the operation itself only has the general
+  text limit.
+- The image is a cover: a blob, prepared and stored like a track's cover
+  art (only a device with an importer, the desktop, sets one), and
+  downloaded by every device of the library ([0005](0005-downloads.md),
+  "Covers").
+- Ignored if the tag was deleted.
+
 #### `DeleteTag`: the user deleted a tag
 
 Fields: tag id.
 
-- Deletes the `tags` row and its `track_tag_associations` rows. The
-  deletion wins over everything done to the tag concurrently: later
-  operations that target it (tag, untag, rename, delete
-  again) change nothing and do not fail.
+- Deletes the `tags` row and its `track_tag_associations` and
+  `track_tag_positions` rows. The deletion wins over everything done to the
+  tag concurrently: later operations that target it (tag, untag, move,
+  rename, delete again) change nothing and do not fail.
+
+#### Positions in a tag
+
+A tag orders its tracks: it is what a playlist is. Each track of a tag has
+a **position**, chosen by the device that adds or moves it, and the newest
+position wins (`position_v`, the version of the operation that wrote it).
+
+A position is a byte string, compared byte by byte (a string that is a
+prefix of another comes first), which is what SQLite and Turso do for
+`BLOB`s and what `ORDER BY position` uses:
+
+```text
+position = whole       8 bytes: an i64, big-endian, sign bit flipped
+         + fraction    0 or more bytes, never ending with a 0 byte
+
+  whole 0, no fraction          80 00 00 00 00 00 00 00
+  whole 1, no fraction          80 00 00 00 00 00 00 01
+  whole 0, fraction 0.5         80 00 00 00 00 00 00 00 80
+  whole -1, no fraction         7f ff ff ff ff ff ff ff
+```
+
+Flipping the sign bit makes the byte order of the whole part its numeric
+order. A fraction never ends with a 0 byte, so two different strings are
+two different numbers, and between any two positions there is another
+one (within the limits below). The author picks positions as follows
+(`tape_core::ops::position`):
+
+- **The first track of an empty tag**: whole 0.
+- **After the last track** (adding, moving to the end): the last position's
+  whole part + 1, no fraction. Appending never makes positions longer.
+- **Before the first track**: its whole part − 1, no fraction.
+- **Between two tracks `a < b`**: whole(a) + 1 with no fraction if that is
+  below `b`; otherwise whole(a) with a fraction between a's fraction and b's
+  (or 1, when b's whole part is larger). The fraction is built digit by digit:
+  where the two bounds' digits differ by 2 or more, take the middle digit and
+  stop; otherwise copy the lower bound's digit and go on (once a copied
+  digit is below the upper bound's, the upper bound becomes 256 for the next
+  digits).
+- **n tracks moved into one gap**: the middle one first, then each half the
+  same way, so the positions grow by log₂(n) bits, not n.
+
+A position only grows when tracks keep being moved into the same gap: about
+one bit per move there, so a byte for 8 moves. Its encoding bounds it
+(65,535 bytes, a whole part within i64): about half a million moves into
+one gap, or 2^63 appends. Past that the app refuses the change with an
+error; it does not renumber.
+
+Two devices that add tracks to the same tag while offline both append after
+the same last track: their tracks get equal positions and are ordered by
+track id. To move a track between two tracks with equal positions, the app
+first gives the run of tracks sharing that position distinct positions,
+in their current order, between the positions around the run (one
+`MoveTrackInTag` each, in the same write).
+
+Membership and position are separate. A `RemoveTagFromTrack` leaves the
+position row: deleting it would make the result depend on arrival order (an
+untag, then a concurrent move, would leave a row; the move, then the untag,
+would not). The row is not shown, since the track is not in `track_tags`;
+tagging the track again writes a new position. Only `DeleteTrack` and
+`DeleteTag` delete position rows.
+
+Both `AddTagToTrack` and `MoveTrackInTag` write a position the same way:
+
+```sql
+INSERT INTO track_tag_positions (tag_id, track_id, position, position_v)
+SELECT ?tag, ?track, ?position, ?version
+WHERE EXISTS (SELECT 1 FROM tracks WHERE id = ?track)
+  AND EXISTS (SELECT 1 FROM tags WHERE id = ?tag)
+ON CONFLICT (tag_id, track_id) DO UPDATE
+  SET position = excluded.position, position_v = excluded.position_v
+  WHERE excluded.position_v > track_tag_positions.position_v;
+```
 
 #### `AddTagToTrack`: the user tagged a track
 
-Fields: track id, tag id.
+Fields: track id, tag id, position.
 
 - Sets `last_add` to this operation's sequence in the row
   `(track, tag, author device)` of `track_tag_associations`, creating it
   if needed.
-  Ignored if the track or the tag was deleted.
+- Writes the position (see "Positions in a tag"): the author appends the
+  track after the tag's last track. The app does not write it for a track
+  that already carries the tag, which would move it to the end.
+- Ignored if the track or the tag was deleted.
+
+#### `MoveTrackInTag`: the user moved a track within a tag
+
+Fields: track id, tag id, position.
+
+- Writes the position (see "Positions in a tag"), whether or not the track
+  carries the tag when the operation arrives: membership must not decide,
+  since a concurrent untag may arrive before or after it.
+- Ignored if the track or the tag was deleted.
+- Moving a track to another place is one operation; moving n tracks is n.
 
 #### `RemoveTagFromTrack`: the user untagged a track
 
@@ -900,6 +1020,7 @@ error. The building blocks:
 | `clock` | `u16` count, then that many `op_id`s (device, last sequence): devices strictly increasing, no sequence 0 |
 | `operations` | `u32` count, then that many operations |
 | `blob` | 32 bytes (the content hash) |
+| `position` | `u16` length, then that many bytes: at least 8, and when more than 8, the last one is not 0 (section 4, "Positions in a tag") |
 
 Messages start with a tag byte:
 
@@ -928,7 +1049,7 @@ the kind's fields:
 | `RegisterTag` | 7 | `name: text` |
 | `RenameTag` | 8 | `tag: op_id`, `name: text` |
 | `DeleteTag` | 9 | `tag: op_id` |
-| `AddTagToTrack` | 10 | `track: op_id`, `tag: op_id` |
+| `AddTagToTrack` | 10 | `track: op_id`, `tag: op_id`, `position` |
 | `RemoveTagFromTrack` | 11 | `track: op_id`, `tag: op_id` |
 | `AddDevice` | 12 | `device: u64`, `key`: 33 bytes, `name: text` |
 | `RenameDevice` | 13 | `device: u64`, `name: text` |
@@ -936,9 +1057,13 @@ the kind's fields:
 | `InitializeDiscoverySecret` | 15 | `secret`: 32 bytes |
 | `AcquiredFile` | 16 | `blob` |
 | `ReleasedFile` | 17 | `blob` |
+| `MoveTrackInTag` | 18 | `track: op_id`, `tag: op_id`, `position` |
+| `SetTagField` | 19 | `tag: op_id`, `field: u8`, then the value: `text` for field 0, `blob` and `size: u64` for 1 |
+| `ClearTagField` | 20 | `tag: op_id`, `field: u8` |
 
 Track fields: 0 title, 1 artist, 2 album, 3 album artist, 4 track number,
-5 disc number, 6 year, 7 cover. A track or a tag is the `op_id` of the
+5 disc number, 6 year, 7 cover. Tag fields: 0 description, 1 image. A
+track or a tag is the `op_id` of the
 operation that created it. An unknown tag, kind or field byte is an error.
 The same encoding is what the log stores.
 
@@ -1114,10 +1239,28 @@ are refused all the same, since trust is checked on each one.
 - **Which device has which file outside the log**: a table filled from the storage,
   and a separate route asking each peer what it has. A second path to get right,
   and a device would only know about the peers it has reached.
+- **The order of a tag**, other ways than positions:
+  - *An index numbered by each device as additions arrive* (auto-increment per
+    tag): two devices that append offline number each other's tracks in
+    opposite orders, for good.
+  - *A position column in `track_tag_associations`*: that table has one row
+    per device that tagged the track, and a removal deletes only some of
+    them. Which row holds the position, and what survives a partial removal,
+    would depend on arrival order.
+  - *The whole order rewritten by each change* (one operation with the
+    list of tracks, newest wins): each move sends the whole list to every
+    device, a concurrent reorder is lost entirely, and tracks added since
+    need an order of their own.
+  - *Integer positions*: moving tracks one after the other into the same
+    gap uses one bit each, so a 64-bit integer runs out after about 30
+    such moves and the app must renumber neighbours, which two devices may
+    do concurrently and interleave. Listing a tag costs the same with byte
+    strings: it reads an index in order and compares nothing.
+  - *A sequence CRDT* (each track placed after another): moving a track
+    would drag the tracks placed after it; more than a playlist needs.
 
 ## Not done yet
 
-- The order of tracks in a playlist. Unordered playlists are tags.
 - Renaming the library.
 - Switching the open library. The switch will wait for the writes to the log in
   progress. A file that finishes afterwards is reported when its library next
@@ -1153,7 +1296,8 @@ are refused all the same, since trust is checked on each one.
 ## Implementation
 
 - `tape_core::ops`: the operations, clocks, the writing side (`Author`), the
-  receiving side (`readiness`, `Bases`) and the binary encoding (`wire`).
+  receiving side (`readiness`, `Bases`), the binary encoding (`wire`) and
+  how positions in a tag are picked (`position`).
 - `crates/data/catalog-model`: the rules of section 4 in memory, the
   reference (test-only).
 - `crates/data/catalog`: the rules in SQL, all in `src/projection.rs`, the

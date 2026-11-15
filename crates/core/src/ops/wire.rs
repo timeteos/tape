@@ -13,6 +13,7 @@
 //! [`Encoder`] and [`Decoder`] are public so that protocol crates can frame
 //! their messages the same way.
 
+use super::{Position, TagField, TagValue};
 use std::fmt;
 
 use super::clock::{Clock, Timestamp};
@@ -42,6 +43,7 @@ impl std::error::Error for EncodeError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
     Truncated,
+    InvalidPosition,
     UnknownTag {
         what: &'static str,
         tag: u8,
@@ -56,6 +58,7 @@ pub enum DecodeError {
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidPosition => f.write_str("invalid position"),
             Self::Truncated => f.write_str("input ends in the middle of a value"),
             Self::UnknownTag { what, tag } => write!(f, "unknown {what} {tag}"),
             Self::InvalidText => f.write_str("text is not valid UTF-8"),
@@ -103,6 +106,9 @@ mod kind {
     pub const INITIALIZE_DISCOVERY_SECRET: u8 = 15;
     pub const ACQUIRED_FILE: u8 = 16;
     pub const RELEASED_FILE: u8 = 17;
+    pub const MOVE_TRACK_IN_TAG: u8 = 18;
+    pub const SET_TAG_FIELD: u8 = 19;
+    pub const CLEAR_TAG_FIELD: u8 = 20;
 }
 
 /// The byte that identifies an operation's kind in its encoding (the last
@@ -118,7 +124,10 @@ pub fn kind_code(kind: &OperationKind) -> u8 {
         OperationKind::RecordListeningTime { .. } => kind::RECORD_LISTENING_TIME,
         OperationKind::RegisterTag { .. } => kind::REGISTER_TAG,
         OperationKind::RenameTag { .. } => kind::RENAME_TAG,
+        OperationKind::SetTagField { .. } => kind::SET_TAG_FIELD,
+        OperationKind::ClearTagField { .. } => kind::CLEAR_TAG_FIELD,
         OperationKind::DeleteTag { .. } => kind::DELETE_TAG,
+        OperationKind::MoveTrackInTag { .. } => kind::MOVE_TRACK_IN_TAG,
         OperationKind::AddTagToTrack { .. } => kind::ADD_TAG_TO_TRACK,
         OperationKind::RemoveTagFromTrack { .. } => kind::REMOVE_TAG_FROM_TRACK,
         OperationKind::AddDevice { .. } => kind::ADD_DEVICE,
@@ -143,6 +152,24 @@ fn field_tag(field: TrackField) -> u8 {
         TrackField::DiscNumber => 5,
         TrackField::Year => 6,
         TrackField::Cover => 7,
+    }
+}
+
+fn tag_field_code(field: TagField) -> u8 {
+    match field {
+        TagField::Description => 0,
+        TagField::Image => 1,
+    }
+}
+
+fn tag_field_from_code(tag: u8) -> Result<TagField, DecodeError> {
+    match tag {
+        0 => Ok(TagField::Description),
+        1 => Ok(TagField::Image),
+        tag => Err(DecodeError::UnknownTag {
+            what: "tag field",
+            tag,
+        }),
     }
 }
 
@@ -231,6 +258,12 @@ impl Encoder {
         Ok(())
     }
 
+    pub fn position(&mut self, position: &Position) {
+        self.bytes
+            .extend_from_slice(&(position.as_bytes().len() as u16).to_le_bytes());
+        self.bytes.extend_from_slice(position.as_bytes());
+    }
+
     pub fn operation(&mut self, operation: &Operation) -> Result<(), EncodeError> {
         self.op_id(operation.id);
         self.u64(operation.timestamp.0);
@@ -302,10 +335,37 @@ impl Encoder {
                 self.u8(kind::DELETE_TAG);
                 self.op_id(tag.0);
             }
-            OperationKind::AddTagToTrack { track, tag } => {
-                self.u8(kind::ADD_TAG_TO_TRACK);
+            OperationKind::SetTagField { tag, value } => {
+                self.u8(kind::SET_TAG_FIELD);
+                self.op_id(tag.0);
+                self.u8(tag_field_code(value.field()));
+                match value {
+                    TagValue::Description(text) => self.text(text)?,
+                    TagValue::Image { blob, size } => {
+                        self.bytes.extend_from_slice(&blob.0);
+                        self.u64(*size);
+                    }
+                }
+            }
+            OperationKind::ClearTagField { tag, field } => {
+                self.u8(kind::CLEAR_TAG_FIELD);
+                self.op_id(tag.0);
+                self.u8(tag_field_code(*field));
+            }
+            OperationKind::AddTagToTrack {
+                track,
+                tag,
+                position,
+            }
+            | OperationKind::MoveTrackInTag {
+                track,
+                tag,
+                position,
+            } => {
+                self.u8(kind_code(&operation.kind));
                 self.op_id(track.0);
                 self.op_id(tag.0);
+                self.position(position);
             }
             OperationKind::RemoveTagFromTrack { track, tag } => {
                 self.u8(kind::REMOVE_TAG_FROM_TRACK);
@@ -462,6 +522,12 @@ impl<'a> Decoder<'a> {
         self.op_id().map(TagId)
     }
 
+    pub fn position(&mut self) -> Result<Position, DecodeError> {
+        let len = u16::from_le_bytes(self.take()?) as usize;
+        Position::from_bytes(self.take_slice(len)?.to_vec())
+            .map_err(|_| DecodeError::InvalidPosition)
+    }
+
     pub fn operation(&mut self) -> Result<Operation, DecodeError> {
         let id = self.op_id()?;
         let timestamp = Timestamp(self.u64()?);
@@ -527,9 +593,30 @@ impl<'a> Decoder<'a> {
                 name: self.text()?,
             },
             kind::DELETE_TAG => OperationKind::DeleteTag { tag: self.tag()? },
+            kind::SET_TAG_FIELD => {
+                let tag = self.tag()?;
+                let value = match tag_field_from_code(self.u8()?)? {
+                    TagField::Description => TagValue::Description(self.text()?),
+                    TagField::Image => TagValue::Image {
+                        blob: self.blob()?,
+                        size: self.u64()?,
+                    },
+                };
+                OperationKind::SetTagField { tag, value }
+            }
+            kind::CLEAR_TAG_FIELD => OperationKind::ClearTagField {
+                tag: self.tag()?,
+                field: tag_field_from_code(self.u8()?)?,
+            },
             kind::ADD_TAG_TO_TRACK => OperationKind::AddTagToTrack {
                 track: self.track()?,
                 tag: self.tag()?,
+                position: self.position()?,
+            },
+            kind::MOVE_TRACK_IN_TAG => OperationKind::MoveTrackInTag {
+                track: self.track()?,
+                tag: self.tag()?,
+                position: self.position()?,
             },
             kind::REMOVE_TAG_FROM_TRACK => OperationKind::RemoveTagFromTrack {
                 track: self.track()?,

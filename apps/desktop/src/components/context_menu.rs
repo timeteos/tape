@@ -303,6 +303,12 @@ impl TapeRoot {
                     },
                 ),
                 Entry::item("Download tag", missing, download),
+                Entry::item("Edit…", true, {
+                    let tag = menu.tag.clone();
+                    cx.listener(move |this, _, window, cx| {
+                        this.open_tag_editor(tag.clone(), window, cx);
+                    })
+                }),
                 Entry::item("Remove from this device", files.local > 0, remove),
             ],
             cx.listener(|this, _: &MouseDownEvent, _, cx| {

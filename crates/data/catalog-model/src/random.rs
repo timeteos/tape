@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use tape_core::ops::{
     BlobId, DeviceId, DeviceKey, DiscoverySecret, NewTrack, Operation, OperationKind, Readiness,
-    Timestamp, TrackField, TrackValue, readiness,
+    TagField, TagValue, Timestamp, TrackField, TrackValue, readiness,
 };
 
 use crate::{Library, Replica};
@@ -80,8 +80,11 @@ pub fn kind_name(kind: &OperationKind) -> &'static str {
         OperationKind::RecordListeningTime { .. } => "RecordListeningTime",
         OperationKind::RegisterTag { .. } => "RegisterTag",
         OperationKind::RenameTag { .. } => "RenameTag",
+        OperationKind::SetTagField { .. } => "SetTagField",
+        OperationKind::ClearTagField { .. } => "ClearTagField",
         OperationKind::DeleteTag { .. } => "DeleteTag",
         OperationKind::AddTagToTrack { .. } => "AddTagToTrack",
+        OperationKind::MoveTrackInTag { .. } => "MoveTrackInTag",
         OperationKind::RemoveTagFromTrack { .. } => "RemoveTagFromTrack",
         OperationKind::AddDevice { .. } => "AddDevice",
         OperationKind::RenameDevice { .. } => "RenameDevice",
@@ -167,16 +170,43 @@ impl Sim {
                 track: *rng.pick(&tracks)?,
                 seconds: rng.below(300) as u32,
             },
-            55..=62 => OperationKind::RenameTag {
+            55..=57 => OperationKind::SetTagField {
+                tag: *rng.pick(&tags)?,
+                value: if rng.chance(0.5) {
+                    TagValue::Description(format!("Description {}", rng.below(3)))
+                } else {
+                    TagValue::Image {
+                        blob: BlobId([100 + rng.below(3) as u8; 32]),
+                        size: 500,
+                    }
+                },
+            },
+            58..=59 => OperationKind::ClearTagField {
+                tag: *rng.pick(&tags)?,
+                field: if rng.chance(0.5) {
+                    TagField::Description
+                } else {
+                    TagField::Image
+                },
+            },
+            60..=62 => OperationKind::RenameTag {
                 tag: *rng.pick(&tags)?,
                 name: rng.pick(&TAG_NAMES)?.to_string(),
             },
             63..=65 => OperationKind::DeleteTag {
                 tag: *rng.pick(&tags)?,
             },
-            66..=79 => OperationKind::AddTagToTrack {
+            66..=74 => OperationKind::AddTagToTrack {
                 track: *rng.pick(&tracks)?,
                 tag: *rng.pick(&tags)?,
+                position: tape_core::ops::Position::spread(None, None, 4).unwrap()[rng.below(4)]
+                    .clone(),
+            },
+            75..=79 => OperationKind::MoveTrackInTag {
+                track: *rng.pick(&tracks)?,
+                tag: *rng.pick(&tags)?,
+                position: tape_core::ops::Position::spread(None, None, 4).unwrap()[rng.below(4)]
+                    .clone(),
             },
             // A small pool of ids and keys: the same membership is
             // sometimes added twice (the joiner and the member that paired

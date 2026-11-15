@@ -408,7 +408,8 @@ In `tape-transfer`, the same on every platform, around the `Downloader`:
    nothing.
 
 **Covers.** The rule: every cover the catalog refers to (any track's
-`cover_blob_id`, so every album's and every disc's) is downloaded on every
+`cover_blob_id`, so every album's and every disc's, and any tag's
+`image_blob_id`) is downloaded on every
 device of the library, without being asked, and kept there. Covers are
 small, and without them the album grid of a device that joined, or that
 missed an edit, stays empty; a cover set on one device must appear on the
@@ -417,7 +418,7 @@ The rule is reached eventually, not kept at every instant: a cover whose
 image no reachable member has waits for the next sync.
 After every round of the sync loop in which a sync succeeded (`sync_with`
 pulls the member's whole log before it returns, so the catalog lists the
-covers), it reconciles: every cover a track refers to
+covers), it reconciles: every cover a track or a tag refers to
 (`Catalog::covers`, one row per blob, so a disc's own cover is included)
 whose original file is absent is requested in one batch. Confirmed missing
 artwork rows are forgotten before requesting, so deleted cover files are restored too. A

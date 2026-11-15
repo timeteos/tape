@@ -9,6 +9,7 @@ to check it against its blob id.
   ([ADR 0001](../../docs/decisions/0001-operation-log-and-replication.md)):
   - ids (`DeviceId`, `OpId`, `TrackId`, `TagId`, `BlobId`), `Clock`,
     `Timestamp`, `Version`;
+  - `Position`: ordered byte keys for tracks in a tag;
   - `Operation` and its kinds;
   - `Author`, the writing side: sequences, hybrid timestamps, `Observed`;
   - `readiness`, `Bases`, `causal_order`, the receiving side;
