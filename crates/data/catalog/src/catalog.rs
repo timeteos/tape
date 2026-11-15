@@ -342,12 +342,25 @@ impl Catalog {
             self.write_locked(&mut author, Timestamp(now_ms()), kinds)
                 .await?;
         }
-        result.albums = self
-            .tracks(TrackQuery::new().filter(TrackFilter::Ids(ids)))
-            .await?
-            .into_iter()
-            .map(|t| (t.id, t.album_id))
-            .collect();
+        let query = query_sql::tracks_where(
+            &format!(
+                "SELECT tracks.id, {} FROM tracks",
+                query_sql::album_key("tracks")
+            ),
+            &TrackFilter::Ids(ids),
+            &[],
+        )?;
+        let mut rows = self
+            .inner
+            .readers
+            .query(&query.sql, params_from_iter(query.params))
+            .await?;
+        while let Some(row) = rows.next().await? {
+            result.albums.push((
+                TrackId(row.get(0)?),
+                option_id(row.get::<Option<String>>(1)?),
+            ));
+        }
         Ok(result)
     }
 
@@ -939,6 +952,8 @@ impl Catalog {
                 cover_art_size_bytes: row.get::<Option<i64>>(14)?.map(|value| value as u64),
                 listen_count: row.get::<i64>(15)? as u64,
                 listening_seconds: row.get::<i64>(16)? as u64,
+                artist_sort: row.get(17)?,
+                album_artist_sort: row.get(18)?,
             });
         }
         Ok(tracks)
@@ -1045,7 +1060,10 @@ impl Catalog {
         let wanted: Vec<String> = tracks
             .iter()
             .filter(|track| track.artwork_blob_id.is_none() || track.artwork_size_bytes.is_none())
-            .filter_map(|track| track.album_id.as_ref().map(|album| album.0.clone()))
+            .filter_map(|track| track.album_id.as_ref())
+            // Loose tracks do not share artwork just because they share a virtual group.
+            .filter(|album| album.0.contains('\0') || !album.0.starts_with("unknown-album:"))
+            .map(|album| album.0.clone())
             .collect();
         let covers = self.album_covers(wanted).await?;
         for track in &mut tracks {
@@ -1115,8 +1133,9 @@ impl Catalog {
         let album_key = query_sql::album_key("tracks");
         let artist_key = query_sql::artist_key("artist");
         let track_fields = format!("id, title, artist, {artist_key}, {album_key}, cover_blob_id");
+        let blank_album = query_sql::blank_name("album");
         let album_fields = format!(
-            "CASE WHEN album IS NOT NULL AND trim(album) != '' THEN {album_key} END, album, COALESCE(album_artist, artist), cover_blob_id"
+            "CASE WHEN album IS NOT NULL AND NOT ({blank_album}) THEN {album_key} END, album, COALESCE(album_artist, artist), cover_blob_id"
         );
         let artist_fields = format!("{artist_key}, artist");
         let (tracks, albums, artists) = tokio::join!(

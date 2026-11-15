@@ -26,8 +26,9 @@ pub fn album_key(alias: &str) -> String {
     let credit = format!("COALESCE({alias}.album_artist, {alias}.artist)");
     let artist = artist_key(&credit);
     let blank = blank_name(&credit);
+    let blank_album = blank_name(&format!("{alias}.album"));
     format!(
-        "CASE WHEN {alias}.album IS NULL OR trim({alias}.album) = '' THEN 'unknown-album:' || hex({artist}) WHEN {blank} THEN 'unknown-artist-album:' || hex({alias}.album) ELSE {alias}.album_id END"
+        "CASE WHEN {alias}.album IS NULL OR {blank_album} THEN 'unknown-album:' || hex({artist}) WHEN {blank} THEN 'unknown-artist-album:' || hex({alias}.album) ELSE {alias}.album_id END"
     )
 }
 
@@ -37,12 +38,14 @@ pub fn albums_cte() -> String {
     let artist = artist_key(credit);
     let blank = blank_name(credit);
     let blank_view_artist = blank_name("artist");
+    let blank_album = blank_name("album");
+    let blank_title = blank_name("title");
     format!(
-        "WITH browsing_albums AS (SELECT * FROM albums WHERE trim(title) != '' AND NOT ({blank_view_artist}) UNION ALL \
-        SELECT {key}, CASE WHEN album IS NULL OR trim(album) = '' THEN 'Unknown album' ELSE album END, {artist}, \
+        "WITH browsing_albums AS (SELECT * FROM albums WHERE NOT ({blank_title}) AND NOT ({blank_view_artist}) UNION ALL \
+        SELECT {key}, CASE WHEN album IS NULL OR {blank_album} THEN 'Unknown album' ELSE album END, {artist}, \
         CASE WHEN {blank} THEN 'Unknown artist' ELSE {credit} END, \
         MIN(COALESCE(album_artist_sort, artist_sort)), MIN(year), MIN(created_at_ms), COUNT(*), SUM(duration_seconds) \
-        FROM tracks WHERE album IS NULL OR trim(album) = '' OR {blank} GROUP BY {key}) "
+        FROM tracks WHERE album IS NULL OR {blank_album} OR {blank} GROUP BY {key}) "
     )
 }
 
@@ -63,7 +66,8 @@ pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
         SELECT tracks.id, tracks.blob_id, tracks.size, tracks.duration_seconds, tracks.title,
                tracks.artist_id, tracks.artist, tracks.album_id, tracks.album, tracks.album_artist,
                tracks.track_number, tracks.disc_number, tracks.year,
-               tracks.cover_blob_id, tracks.cover_size, tracks.listen_count, tracks.listening_seconds
+               tracks.cover_blob_id, tracks.cover_size, tracks.listen_count, tracks.listening_seconds,
+               tracks.artist_sort, tracks.album_artist_sort
         FROM {from}
         "#,
     );
@@ -116,7 +120,7 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
             {artist_key},
             CASE WHEN {blank_artist} THEN 'Unknown artist' ELSE tracks.artist END,
             {album_key},
-            CASE WHEN tracks.album IS NULL OR trim(tracks.album) = '' THEN 'Unknown album' ELSE tracks.album END,
+            CASE WHEN tracks.album IS NULL OR {blank_album} THEN 'Unknown album' ELSE tracks.album END,
             tracks.cover_blob_id,
             tracks.cover_size,
             tracks.duration_seconds
@@ -125,6 +129,7 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
         album_key = album_key("tracks"),
         artist_key = artist_key("tracks.artist"),
         blank_artist = blank_name("tracks.artist"),
+        blank_album = blank_name("tracks.album"),
     );
     if let Some(where_sql) = where_sql {
         sql.push_str(" WHERE ");

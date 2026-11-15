@@ -114,16 +114,16 @@ impl Catalog {
     ) -> Result<Vec<StoredCollection>, CatalogError> {
         let album_key = query_sql::album_key("tracks");
         let artist_key = query_sql::artist_key("tracks.artist");
+        let album_name = format!(
+            "CASE WHEN MIN(tracks.album) IS NULL OR {} THEN 'Unknown album' ELSE MIN(tracks.album) END",
+            query_sql::blank_name("MIN(tracks.album)")
+        );
         let artist_name = format!(
             "CASE WHEN {} THEN 'Unknown artist' ELSE MIN(tracks.artist) END",
             query_sql::blank_name("MIN(tracks.artist)")
         );
         let (key, name, from) = match kind {
-            CollectionKind::Album => (
-                album_key.as_str(),
-                "COALESCE(NULLIF(trim(MIN(tracks.album)), ''), 'Unknown album')",
-                "tracks",
-            ),
+            CollectionKind::Album => (album_key.as_str(), album_name.as_str(), "tracks"),
             CollectionKind::Artist => (artist_key.as_str(), artist_name.as_str(), "tracks"),
             CollectionKind::Tag => (
                 "track_tags.tag_id",

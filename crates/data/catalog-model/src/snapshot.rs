@@ -63,6 +63,11 @@ pub struct AlbumView {
     pub tracks: usize,
 }
 
+// Match the catalog SQL's explicit whitespace set.
+fn blank_name(name: &str) -> bool {
+    name.trim_matches([' ', '\t', '\n', '\r']).is_empty()
+}
+
 pub(crate) fn build(library: &Library) -> Snapshot {
     let mut tracks: BTreeMap<TrackId, TrackView> = library
         .tracks
@@ -125,24 +130,24 @@ pub(crate) fn build(library: &Library) -> Snapshot {
         BTreeMap::new();
     let mut artists = BTreeSet::new();
     for track in tracks.values() {
-        artists.insert(if track.artist.trim().is_empty() {
+        artists.insert(if blank_name(&track.artist) {
             "Unknown artist".into()
         } else {
             track.artist.clone()
         });
         if let Some(album_artist) = &track.album_artist {
-            artists.insert(if album_artist.trim().is_empty() {
+            artists.insert(if blank_name(album_artist) {
                 "Unknown artist".into()
             } else {
                 album_artist.clone()
             });
         }
-        let title = track.album.clone().filter(|title| !title.trim().is_empty());
+        let title = track.album.clone().filter(|title| !blank_name(title));
         let artist = track
             .album_artist
             .clone()
             .unwrap_or_else(|| track.artist.clone());
-        let artist = if artist.trim().is_empty() {
+        let artist = if blank_name(&artist) {
             None
         } else {
             Some(artist)

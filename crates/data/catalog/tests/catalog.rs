@@ -2741,3 +2741,95 @@ async fn blank_artist_variants_share_one_browsing_identity() {
         3
     );
 }
+
+#[tokio::test]
+async fn virtual_albums_keep_loose_artwork_and_edit_navigation_correct() {
+    use tape_catalog::TrackEdit;
+    let catalog = memory_catalog(LAPTOP).await;
+    let mut tracks = Vec::new();
+    for (index, album) in [
+        None,
+        Some("\t\n\r"),
+        Some("Named album"),
+        Some("Named album"),
+        Some("\u{a0}"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut track = new_track(&format!("Artwork track {index}"), "", 230 + index as u8);
+        track.album = album.map(str::to_owned);
+        track.artist = if index == 3 { "\t".into() } else { " ".into() };
+        tracks.push(track);
+    }
+    let ids = catalog.register_tracks(tracks).await.unwrap();
+    let loose_cover = BlobId([240; 32]);
+    let album_cover = BlobId([241; 32]);
+    catalog
+        .set_cover_arts(vec![
+            (ids[0].clone(), loose_cover, 20),
+            (ids[2].clone(), album_cover, 30),
+        ])
+        .await
+        .unwrap();
+    let rows = catalog.track_view_rows(TrackQuery::new()).await.unwrap();
+    let row = |index: usize| rows.iter().find(|row| row.track_id == ids[index]).unwrap();
+    assert_eq!(row(0).album_id, row(1).album_id);
+    assert_eq!(row(0).artwork_blob_id, Some(loose_cover));
+    assert_eq!(
+        row(1).artwork_blob_id,
+        None,
+        "loose tracks must not borrow unrelated artwork"
+    );
+    assert_eq!(row(1).album_title.as_deref(), Some("Unknown album"));
+    assert_eq!(row(2).album_id, row(3).album_id);
+    assert_eq!(
+        row(3).artwork_blob_id,
+        Some(album_cover),
+        "named albums still share artwork"
+    );
+    assert_ne!(
+        row(4).album_id,
+        row(0).album_id,
+        "nonbreaking space is a literal name under the shared whitespace rule"
+    );
+    let found = catalog.search("artwork", 20).await.unwrap();
+    for index in 0..2 {
+        let found = found
+            .tracks
+            .iter()
+            .find(|track| track.id == ids[index])
+            .unwrap();
+        assert_eq!(found.album_id, row(index).album_id);
+        assert!(
+            catalog
+                .album(found.album_id.as_ref().unwrap())
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+    let result = catalog
+        .edit_tracks(vec![TrackEdit {
+            track: ids[2].clone(),
+            field: TrackField::Album,
+            before: Some(TrackValue::Album("Named album".into())),
+            after: None,
+        }])
+        .await
+        .unwrap();
+    assert_eq!(
+        result.albums,
+        vec![(ids[2].clone(), row(0).album_id.clone())]
+    );
+    assert!(
+        catalog
+            .album(result.albums[0].1.as_ref().unwrap())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let raw = catalog.track(&ids[2]).await.unwrap().unwrap();
+    assert_eq!(raw.album, None);
+    assert_eq!(raw.album_id, None);
+}
