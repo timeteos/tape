@@ -3657,7 +3657,7 @@ fn the_album_listing_tells_an_empty_library_from_tracks_without_albums() {
     );
     wait_for(catalog.clone(), |shown| albums(shown) == Some((0, true)));
 
-    // A track without an album: no album to list, but not an empty library.
+    // An album-less track appears under its virtual album.
     let library = open_library(&app);
     app.inner
         .runtime
@@ -3667,7 +3667,26 @@ fn the_album_listing_tells_an_empty_library_from_tracks_without_albums() {
         &view,
         crate::AppCommand::Catalog(crate::CatalogCommand::RefreshLibrary),
     );
-    wait_for(catalog, |shown| albums(shown) == Some((0, false)));
+    let shown = wait_for(catalog.clone(), |shown| albums(shown) == Some((1, false)));
+    let crate::CatalogViewModel::Albums(shown) = shown else {
+        unreachable!()
+    };
+    assert_eq!(shown.rows[0].title, "Unknown album");
+    let album_id = shown.rows[0].id.clone();
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::OpenAlbum(album_id.clone())),
+    );
+    let shown = wait_for(
+        catalog,
+        |shown| matches!(shown, crate::CatalogViewModel::Album(page) if page.id == album_id),
+    );
+    let crate::CatalogViewModel::Album(page) = shown else {
+        unreachable!()
+    };
+    assert_eq!(page.name, "Unknown album");
+    assert_eq!(page.tracks.len(), 1);
+    assert_eq!(page.tracks[0].title, "Track 1");
 }
 
 #[test]
@@ -3689,7 +3708,7 @@ fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
     );
     let by_album = || crate::AppCommand::Catalog(crate::CatalogCommand::ShowAlbums);
     dispatch(&view, by_album());
-    wait_for(catalog.clone(), |shown| albums(shown) == Some(1));
+    wait_for(catalog.clone(), |shown| albums(shown) == Some(2));
     dispatch(
         &view,
         crate::AppCommand::Catalog(crate::CatalogCommand::ShowArtists),
@@ -3748,12 +3767,12 @@ fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
         &view,
         crate::AppCommand::Catalog(crate::CatalogCommand::ClosePage),
     );
-    wait_for(catalog.clone(), |shown| albums(shown) == Some(1));
+    wait_for(catalog.clone(), |shown| albums(shown) == Some(2));
     dispatch(
         &view,
         crate::AppCommand::Catalog(crate::CatalogCommand::SetLocalOnly(false)),
     );
-    wait_for(catalog, |shown| albums(shown) == Some(2));
+    wait_for(catalog, |shown| albums(shown) == Some(3));
 }
 
 /// Leave the library and wait until the app is back in setup.
