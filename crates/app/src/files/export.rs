@@ -143,7 +143,7 @@ fn write(
             year: track.year,
             cover,
         };
-        let result = fs::create_dir_all(&dir)
+        let result = create_export_dirs(folder, &relative)
             .map_err(|error| error.to_string())
             .and_then(|()| {
                 importer
@@ -169,7 +169,7 @@ fn write(
             let seconds = track.duration_seconds.map_or(-1, i64::from);
             let path: Vec<_> = path.iter().map(|part| part.to_string_lossy()).collect();
             text.push_str(&format!(
-                "#EXTINF:{seconds},{}\n{}\n",
+                "#EXTINF:{seconds},{}\n./{}\n",
                 one_line(&label(track)),
                 path.join("/")
             ));
@@ -180,6 +180,27 @@ fn write(
         }
     }
     report
+}
+
+/// Create only real directories beneath the selected root. Existing symlinks
+/// must not redirect exported audio outside that folder.
+fn create_export_dirs(root: &Path, relative: &Path) -> io::Result<()> {
+    let mut path = root.to_path_buf();
+    for component in relative.components() {
+        path.push(component);
+        match fs::create_dir(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if !fs::symlink_metadata(&path)?.file_type().is_dir() {
+                    return Err(io::Error::other(
+                        "Export path contains a symlink or non-directory",
+                    ));
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 /// `NN Title`, `D-NN Title` past the first disc, or `Title` without a
@@ -272,6 +293,18 @@ fn write_new(dir: &Path, stem: &str, extension: &str, text: &str) -> io::Result<
 #[cfg(test)]
 mod tests {
     use super::safe_name;
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_symlinks_cannot_redirect_export() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("Artist")).unwrap();
+        assert!(
+            super::create_export_dirs(root.path(), std::path::Path::new("Artist/Album")).is_err()
+        );
+        assert!(!outside.path().join("Album").exists());
+    }
 
     #[test]
     fn safe_name_keeps_names_portable() {

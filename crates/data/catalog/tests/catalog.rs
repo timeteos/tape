@@ -1679,7 +1679,7 @@ async fn a_track_without_an_album_adds_no_album() {
         .unwrap();
     let found = catalog.search("standalone", 50).await.unwrap();
     assert_eq!(track_titles(&found), ["Standalone Song"]);
-    assert!(found.tracks[0].album_id.is_none());
+    assert!(found.tracks[0].album_id.is_some());
     assert!(found.albums.is_empty());
     let found = catalog.search("lonely", 50).await.unwrap();
     assert_eq!(artist_names(&found), ["Lonely Artist"]);
@@ -2721,6 +2721,16 @@ async fn blank_artist_variants_share_one_browsing_identity() {
         .unwrap();
     assert_eq!(known.track_count, 3);
     assert_eq!(known.artist_id.as_ref(), Some(&unknown.id));
+    let found = catalog.search("Named album", 20).await.unwrap();
+    assert_eq!(found.albums.len(), 1);
+    assert_eq!(Some(&found.albums[0].id), known.album_id.as_ref());
+    assert!(
+        found
+            .tracks
+            .iter()
+            .filter(|track| ids[..3].contains(&track.id))
+            .all(|track| track.album_id == known.album_id)
+    );
     let album = known.album_id.clone().unwrap();
     catalog.rebuild().await.unwrap();
     assert_eq!(

@@ -6107,11 +6107,11 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
         lines,
         vec![
             format!(
-                "{}/Unknown Album/{}",
+                "./{}/Unknown Album/{}",
                 kept.artist,
                 kept_file.to_string_lossy()
             ),
-            "AC_DC/Live/03 Song_One (2).flac".to_owned(),
+            "./AC_DC/Live/03 Song_One (2).flac".to_owned(),
         ]
     );
 }

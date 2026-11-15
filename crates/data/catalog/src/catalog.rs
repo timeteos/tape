@@ -1112,10 +1112,17 @@ impl Catalog {
             return Ok(SearchResults::default());
         }
         let albums = [("search_album", 2), ("search_credit", 1)];
+        let album_key = query_sql::album_key("tracks");
+        let artist_key = query_sql::artist_key("artist");
+        let track_fields = format!("id, title, artist, {artist_key}, {album_key}, cover_blob_id");
+        let album_fields = format!(
+            "CASE WHEN album IS NOT NULL AND trim(album) != '' THEN {album_key} END, album, COALESCE(album_artist, artist), cover_blob_id"
+        );
+        let artist_fields = format!("{artist_key}, artist");
         let (tracks, albums, artists) = tokio::join!(
             self.search_section(
                 search::query(text),
-                "id, title, artist, artist_id, album_id, cover_blob_id",
+                &track_fields,
                 limit,
                 true, // a track is a row: the index can stop at `limit`
                 |row| Ok(FoundTrack {
@@ -1129,7 +1136,7 @@ impl Catalog {
             ),
             self.search_section(
                 search::query_in(text, &albums),
-                "album_id, album, COALESCE(album_artist, artist), cover_blob_id",
+                &album_fields,
                 limit,
                 false,
                 |row| Ok(FoundAlbum {
@@ -1141,7 +1148,7 @@ impl Catalog {
             ),
             self.search_section(
                 search::query_in(text, &[("search_artist", 1)]),
-                "artist_id, artist",
+                &artist_fields,
                 limit,
                 false,
                 |row| Ok(FoundArtist {
