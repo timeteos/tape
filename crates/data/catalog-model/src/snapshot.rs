@@ -121,31 +121,42 @@ pub(crate) fn build(library: &Library) -> Snapshot {
         }
     }
 
-    let mut albums: BTreeMap<(String, String), (Option<u32>, usize)> = BTreeMap::new();
+    let mut albums: BTreeMap<(String, Option<String>), (Option<u32>, usize)> = BTreeMap::new();
     let mut artists = BTreeSet::new();
     for track in tracks.values() {
-        artists.insert(track.artist.clone());
+        artists.insert(if track.artist.trim().is_empty() {
+            "Unknown artist".into()
+        } else {
+            track.artist.clone()
+        });
         if let Some(album_artist) = &track.album_artist {
-            artists.insert(album_artist.clone());
+            artists.insert(if album_artist.trim().is_empty() {
+                "Unknown artist".into()
+            } else {
+                album_artist.clone()
+            });
         }
-        if let Some(title) = &track.album {
-            let artist = track
-                .album_artist
-                .clone()
-                .unwrap_or_else(|| track.artist.clone());
-            let entry = albums.entry((artist, title.clone())).or_insert((None, 0));
-            entry.0 = match (entry.0, track.year) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
-            entry.1 += 1;
-        }
+        let title = track.album.clone().filter(|title| !title.trim().is_empty());
+        let artist = track
+            .album_artist
+            .clone()
+            .unwrap_or_else(|| track.artist.clone());
+        let entry = albums.entry((artist, title)).or_insert((None, 0));
+        entry.0 = match (entry.0, track.year) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        entry.1 += 1;
     }
     let albums = albums
         .into_iter()
         .map(|((artist, title), (year, tracks))| AlbumView {
-            artist,
-            title,
+            artist: if artist.trim().is_empty() {
+                "Unknown artist".into()
+            } else {
+                artist
+            },
+            title: title.unwrap_or_else(|| "Unknown album".into()),
             year,
             tracks,
         })

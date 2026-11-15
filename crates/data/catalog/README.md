@@ -87,3 +87,9 @@ no projection rule changes are involved.
 `move_tracks_in_tag` moves an ordered batch just before or just after a track
 (`Placement`), splitting equal-position runs when needed. `TrackSort::TagOrder` requires one
 `HasTag` filter, alone or within `And`, and orders by position then track id.
+
+Browsing includes tracks without an album in a virtual `Unknown album` per
+credited artist. The read queries expose stable IDs in the `unknown-album:`
+namespace; filtering, playback sources and file totals use the same key.
+Missing artist names display as `Unknown artist`. These labels never change
+the stored or replicated metadata, and existing databases need no migration.

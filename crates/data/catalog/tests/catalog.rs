@@ -2513,3 +2513,97 @@ async fn tag_order_moves_after_a_track() {
         .unwrap();
     assert_eq!(tag_order(&a, &tag).await, expected);
 }
+
+#[tokio::test]
+async fn missing_metadata_remains_browsable_without_changing_track_metadata() {
+    use tape_core::{AlbumQuery, ArtistQuery};
+    let catalog = memory_catalog(LAPTOP).await;
+    let mut missing = new_track("Untitled album track", "", 201);
+    missing.album = None;
+    missing.artist = " ".into();
+    let mut blank = new_track("Blank album track", "   ", 202);
+    blank.artist = " ".into();
+    let other_artist = new_track("Another artist", "", 203);
+    let ids = catalog
+        .register_tracks(vec![missing, blank, other_artist])
+        .await
+        .unwrap();
+    let cover = BlobId([222; 32]);
+    catalog
+        .set_cover_arts(vec![(ids[0].clone(), cover, 500)])
+        .await
+        .unwrap();
+    let groups = catalog.album_groups(AlbumGroupQuery::new()).await.unwrap();
+    assert_eq!(groups.len(), 2);
+    assert!(groups.iter().all(|group| group.title == "Unknown album"));
+    let unknown = groups
+        .iter()
+        .find(|group| group.artist_name.as_deref() == Some("Unknown artist"))
+        .unwrap();
+    let album_id = unknown.album_id.clone().unwrap();
+    assert_eq!(unknown.track_count, 2);
+    assert_eq!(unknown.cover_art, Some(cover));
+    assert_eq!(
+        catalog.count_album_groups(&TrackFilter::All).await.unwrap(),
+        2
+    );
+    assert_eq!(catalog.albums(AlbumQuery::new()).await.unwrap().len(), 2);
+    assert_eq!(
+        catalog.album(&album_id).await.unwrap().unwrap().title,
+        "Unknown album"
+    );
+    assert_eq!(
+        catalog
+            .count_tracks(TrackFilter::Album(album_id.clone()))
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        catalog.album_files(&[album_id.clone()]).await.unwrap()[&album_id].tracks,
+        2
+    );
+    assert_eq!(
+        catalog
+            .album_track_files(&TrackFilter::All)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+    let artists = catalog.artists(ArtistQuery::new()).await.unwrap();
+    let artist = artists
+        .iter()
+        .find(|artist| artist.name == "Unknown artist")
+        .unwrap();
+    assert_eq!(
+        catalog
+            .count_tracks(TrackFilter::Artist(artist.id.clone()))
+            .await
+            .unwrap(),
+        2
+    );
+    let rows = catalog.track_view_rows(TrackQuery::new()).await.unwrap();
+    assert!(rows.iter().all(|row| row.album_id.is_some()));
+    let raw = catalog
+        .tracks(TrackQuery::new().filter(TrackFilter::Ids(vec![ids[0].clone()])))
+        .await
+        .unwrap();
+    assert_eq!(raw[0].album, None);
+    assert_eq!(raw[0].artist, " ");
+    let tag = catalog.create_tag("selected").await.unwrap();
+    catalog.add_tag_to_tracks(&tag, &ids[..1]).await.unwrap();
+    let filtered = catalog
+        .album_groups(AlbumGroupQuery::new().tracks_matching(TrackFilter::has_tag(tag.clone())))
+        .await
+        .unwrap();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].track_count, 1);
+    assert_eq!(
+        catalog
+            .count_album_groups(&TrackFilter::has_tag(tag))
+            .await
+            .unwrap(),
+        1
+    );
+}

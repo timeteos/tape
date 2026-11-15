@@ -9,6 +9,27 @@ pub struct SqlQuery {
     pub params: Vec<Value>,
 }
 
+// Missing albums have a separate namespace: real album IDs contain a NUL.
+// Keep the original metadata and projected IDs intact, including on old databases.
+pub fn album_key(alias: &str) -> String {
+    format!(
+        "CASE WHEN {alias}.album IS NULL OR trim({alias}.album) = '' THEN 'unknown-album:' || COALESCE({alias}.album_artist, {alias}.artist) ELSE {alias}.album_id END"
+    )
+}
+
+pub fn albums_cte() -> String {
+    let key = album_key("tracks");
+    format!(
+        "WITH browsing_albums AS (SELECT id, title, artist_id, \
+        CASE WHEN trim(artist) = '' THEN 'Unknown artist' ELSE artist END AS artist, \
+        artist_sort, year, created_at_ms, tracks, duration FROM albums WHERE trim(title) != '' UNION ALL \
+        SELECT {key}, 'Unknown album', 'artist:' || COALESCE(album_artist, artist), \
+        CASE WHEN trim(COALESCE(album_artist, artist)) = '' THEN 'Unknown artist' ELSE COALESCE(album_artist, artist) END, \
+        MIN(COALESCE(album_artist_sort, artist_sort)), MIN(year), MIN(created_at_ms), COUNT(*), SUM(duration_seconds) \
+        FROM tracks WHERE album IS NULL OR trim(album) = '' GROUP BY {key}) "
+    )
+}
+
 pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
     let mut builder = SqlBuilder::new();
     let from = tracks_from(&query, &mut builder.params)?;
@@ -69,14 +90,15 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
             tracks.size,
             tracks.title,
             tracks.artist_id,
-            tracks.artist,
-            tracks.album_id,
-            tracks.album,
+            CASE WHEN trim(tracks.artist) = '' THEN 'Unknown artist' ELSE tracks.artist END,
+            {album_key},
+            CASE WHEN tracks.album IS NULL OR trim(tracks.album) = '' THEN 'Unknown album' ELSE tracks.album END,
             tracks.cover_blob_id,
             tracks.cover_size,
             tracks.duration_seconds
         FROM {from}
         "#,
+        album_key = album_key("tracks"),
     );
     if let Some(where_sql) = where_sql {
         sql.push_str(" WHERE ");
@@ -92,24 +114,19 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
     })
 }
 
-/// The audio file and length of every track matching `filter`; with
-/// `in_albums`, only of those in an album (the tracks of the album groups).
-pub fn track_files_query(filter: &TrackFilter, in_albums: bool) -> Result<SqlQuery, CatalogError> {
+/// The audio file and length of every matching track. Every track belongs
+/// to a browsing album, including the virtual unknown albums.
+pub fn track_files_query(filter: &TrackFilter) -> Result<SqlQuery, CatalogError> {
     let mut builder = SqlBuilder::new();
     let where_sql = builder.track_filter(filter, "tracks")?;
     let mut sql = String::from(
         "SELECT tracks.blob_id, tracks.size, tracks.duration_seconds, \
          tracks.availability = 'local' FROM tracks",
     );
-    if in_albums {
-        sql.push_str(" JOIN albums ON albums.id = tracks.album_id");
-    }
-
     if let Some(where_sql) = where_sql {
         sql.push_str(" WHERE ");
         sql.push_str(&where_sql);
     }
-
     Ok(SqlQuery {
         sql,
         params: builder.params,
@@ -140,18 +157,19 @@ pub fn album_group_count_query(filter: &TrackFilter) -> Result<SqlQuery, Catalog
     let Some(where_sql) = where_sql else {
         // Every track counts: every album does.
         return Ok(SqlQuery {
-            sql: "SELECT COUNT(*) FROM albums".to_owned(),
+            sql: format!("{}SELECT COUNT(*) FROM browsing_albums", albums_cte()),
             params: Vec::new(),
         });
     };
     let mut sql = String::from(
-        "SELECT COUNT(DISTINCT albums.id) FROM albums JOIN tracks ON tracks.album_id = albums.id",
+        "SELECT COUNT(DISTINCT albums.id) FROM browsing_albums AS albums JOIN tracks ON ",
     );
+    sql.push_str(&format!("{} = albums.id", album_key("tracks")));
     sql.push_str(" WHERE ");
     sql.push_str(&where_sql);
 
     Ok(SqlQuery {
-        sql,
+        sql: format!("{}{sql}", albums_cte()),
         params: builder.params,
     })
 }
@@ -171,25 +189,26 @@ pub fn album_groups_query(
             r#"
             SELECT albums.id, albums.title, albums.artist_id, albums.artist, albums.year,
                    albums.tracks, albums.duration
-            FROM albums
+            FROM browsing_albums AS albums
             "#,
         ),
         Some(where_sql) => format!(
             r#"
             SELECT albums.id, albums.title, albums.artist_id, albums.artist, albums.year,
                    COUNT(tracks.id), SUM(tracks.duration_seconds)
-            FROM albums
-            JOIN tracks ON tracks.album_id = albums.id
+            FROM browsing_albums AS albums
+            JOIN tracks ON {album_key} = albums.id
             WHERE {where_sql}
             GROUP BY albums.id
-            "#
+            "#,
+            album_key = album_key("tracks")
         ),
     };
     sql.push_str(&album_order_by(sort));
     append_pagination(&mut sql, &mut builder.params, limit, offset);
 
     Ok(SqlQuery {
-        sql,
+        sql: format!("{}{sql}", albums_cte()),
         params: builder.params,
     })
 }
@@ -309,7 +328,7 @@ impl SqlBuilder {
             ))),
             TrackFilter::Album(album_id) => {
                 self.params.push(Value::Text(album_id.0.clone()));
-                Ok(Some(format!("{track_alias}.album_id = ?")))
+                Ok(Some(format!("{} = ?", album_key(track_alias))))
             }
             TrackFilter::Artist(artist_id) => {
                 self.params.push(Value::Text(artist_id.0.clone()));

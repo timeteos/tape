@@ -1080,9 +1080,10 @@ impl Catalog {
         for chunk in album_ids.chunks(400) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
             let sql = format!(
-                "SELECT album_id, cover_blob_id, cover_size FROM tracks \
-                 WHERE album_id IN ({placeholders}) AND cover_blob_id IS NOT NULL \
-                 ORDER BY album_id, disc_number, track_number, id"
+                "SELECT {key}, cover_blob_id, cover_size FROM tracks \
+                 WHERE {key} IN ({placeholders}) AND cover_blob_id IS NOT NULL \
+                 ORDER BY {key}, disc_number, track_number, id",
+                key = query_sql::album_key("tracks")
             );
             let mut rows = self
                 .inner
@@ -1231,18 +1232,17 @@ impl Catalog {
     /// The audio file and length of every track matching `filter`, for
     /// totals over a listing.
     pub async fn track_files(&self, filter: &TrackFilter) -> Result<Vec<TrackFile>, CatalogError> {
-        self.query_track_files(query_sql::track_files_query(filter, false)?)
+        self.query_track_files(query_sql::track_files_query(filter)?)
             .await
     }
 
     /// The same, for the tracks of the album groups `album_groups` lists
-    /// with this filter: tracks without an album are left out.
+    /// with this filter, including tracks in virtual unknown albums.
     pub async fn album_track_files(
         &self,
         filter: &TrackFilter,
     ) -> Result<Vec<TrackFile>, CatalogError> {
-        self.query_track_files(query_sql::track_files_query(filter, true)?)
-            .await
+        self.track_files(filter).await
     }
 
     async fn query_track_files(
@@ -1303,7 +1303,10 @@ impl Catalog {
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<Vec<Album>, CatalogError> {
-        let mut sql = String::from("SELECT id, title, artist_id, year FROM albums");
+        let mut sql = format!(
+            "{}SELECT id, title, artist_id, year FROM browsing_albums",
+            query_sql::albums_cte()
+        );
         let mut values = Vec::new();
         if let Some(id) = id {
             sql.push_str(" WHERE id = ?");
@@ -1406,7 +1409,9 @@ impl Catalog {
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<Vec<Artist>, CatalogError> {
-        let mut sql = String::from("SELECT id, name, sort_name FROM artists");
+        let mut sql = String::from(
+            "SELECT id, CASE WHEN trim(name) = '' THEN 'Unknown artist' ELSE name END, sort_name FROM artists",
+        );
         let mut values = Vec::new();
         let mut conditions = Vec::new();
         if let Some(matching) = query_sql::matching_artists_condition(filter)? {
