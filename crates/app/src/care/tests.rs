@@ -1,6 +1,8 @@
 use super::*;
 fn track(id: u64, title: &str, artist: &str, duration: Option<u32>, blob: u8) -> Track {
     Track {
+        artist_sort: None,
+        album_artist_sort: None,
         id: tape_core::TrackId(format!("0000000000000001-{id}")),
         blob_id: tape_core::BlobId([blob; 32]),
         size_bytes: 100,

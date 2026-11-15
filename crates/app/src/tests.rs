@@ -6002,7 +6002,7 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
             ),
             edit(
                 crate::TrackField::Artist,
-                crate::TrackValue::Artist("AC/DC".into()),
+                crate::TrackValue::Artist("#AC/DC".into()),
             ),
             edit(
                 crate::TrackField::Album,
@@ -6065,13 +6065,18 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
 
     // A file of the user's where the FLAC's copy goes.
     let out = dir.path().join("export");
-    let album = out.join("AC_DC/Live");
+    let album = out.join("#AC_DC/Live");
     std::fs::create_dir_all(&album).unwrap();
     std::fs::write(album.join("03 Song_One.flac"), b"mine").unwrap();
 
+    rt.block_on(catalog.create_tag("Empty")).unwrap();
     let report = rt.block_on(app.export_library(out.clone())).unwrap();
 
-    assert_eq!((report.exported, report.playlists), (2, 1));
+    assert_eq!((report.exported, report.playlists), (2, 2));
+    assert_eq!(
+        std::fs::read_to_string(out.join("Empty.m3u8")).unwrap(),
+        "#EXTM3U\n#PLAYLIST:Empty\n"
+    );
     assert_eq!(
         report.missing,
         vec![format!("{} – {}", lost.artist, lost.title)]
@@ -6087,7 +6092,7 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
         .iter()
         .find(|tags| tags.title == "Song/One")
         .unwrap();
-    assert_eq!(flac_tags.artist, "AC/DC");
+    assert_eq!(flac_tags.artist, "#AC/DC");
     assert_eq!(flac_tags.album.as_deref(), Some("Live"));
     assert_eq!(flac_tags.track_number, Some(3));
 
@@ -6111,7 +6116,7 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
                 kept.artist,
                 kept_file.to_string_lossy()
             ),
-            "./AC_DC/Live/03 Song_One (2).flac".to_owned(),
+            "./#AC_DC/Live/03 Song_One (2).flac".to_owned(),
         ]
     );
 }

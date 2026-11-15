@@ -16,6 +16,7 @@ const LEAVE_CONFIRM_DELAY: Duration = Duration::from_millis(600);
 
 /// The library export (`TapeApp::export_library`).
 pub(crate) enum Export {
+    Choosing,
     Running(std::path::PathBuf),
     Done(
         std::path::PathBuf,
@@ -27,6 +28,7 @@ impl Export {
     /// What the Files section says of it.
     fn message(&self) -> String {
         match self {
+            Self::Choosing => "Choose an export folder…".into(),
             Self::Running(folder) => format!("Exporting to {}…", folder.display()),
             Self::Done(_, Err(error)) => format!("Export failed: {error}"),
             Self::Done(folder, Ok(report)) => {
@@ -67,9 +69,11 @@ fn first_few(items: &[String]) -> String {
 impl TapeRoot {
     /// Asks for a folder, then exports the library into it.
     fn export_library(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.export, Some(Export::Running(_))) {
+        if matches!(self.export, Some(Export::Choosing | Export::Running(_))) {
             return;
         }
+        self.export = Some(Export::Choosing);
+        cx.notify();
         let folder = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: false,
             directories: true,
@@ -78,8 +82,21 @@ impl TapeRoot {
         });
         let app = self.app_shell.clone();
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = folder.await else {
-                return;
+            let paths = match folder.await {
+                Ok(Ok(Some(paths))) => paths,
+                result => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.export = match result {
+                            Ok(Err(error)) => Some(Export::Done(
+                                std::path::PathBuf::new(),
+                                Err(tape_app::AppError::Failed(error.to_string())),
+                            )),
+                            _ => None,
+                        };
+                        cx.notify();
+                    });
+                    return;
+                }
             };
             let Some(folder) = paths.into_iter().next() else {
                 return;
@@ -507,7 +524,7 @@ impl TapeRoot {
         };
         // Exporting needs the importer, as importing does (ADR 0006).
         let export = self.status_view.can_import.then(|| {
-            let running = matches!(self.export, Some(Export::Running(_)));
+            let running = matches!(self.export, Some(Export::Choosing | Export::Running(_)));
             Self::ghost_text_button(
                 "export-library",
                 if running { "Exporting…" } else { "Export…" },

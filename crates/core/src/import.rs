@@ -79,6 +79,8 @@ pub struct AudioProperties {
 pub struct ExportTags {
     pub title: String,
     pub artist: String,
+    pub artist_sort: Option<String>,
+    pub album_artist_sort: Option<String>,
     pub album: Option<String>,
     pub album_artist: Option<String>,
     pub track_number: Option<u32>,

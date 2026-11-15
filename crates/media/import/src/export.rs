@@ -43,7 +43,7 @@ pub fn export(
     let (path, mut out) = create_new(dir, stem, extension)?;
     let copied = File::open(audio)
         .and_then(|input| io::copy(&mut BufReader::new(input), &mut out))
-        .and_then(|_| out.sync_all())
+        .map(|_| ())
         .map_err(|error| failed(audio, error))
         .and_then(|()| write_tags(&path, file_type, tags));
     if let Err(error) = copied {
@@ -75,6 +75,12 @@ fn write_tags(path: &Path, file_type: FileType, fields: &ExportTags) -> Result<(
     let mut tag = Tag::new(file_type.primary_tag_type());
     tag.set_title(fields.title.clone());
     tag.set_artist(fields.artist.clone());
+    if let Some(sort) = &fields.artist_sort {
+        tag.insert_text(ItemKey::TrackArtistSortOrder, sort.clone());
+    }
+    if let Some(sort) = &fields.album_artist_sort {
+        tag.insert_text(ItemKey::AlbumArtistSortOrder, sort.clone());
+    }
     if let Some(album) = &fields.album {
         tag.set_album(album.clone());
     }

@@ -20,7 +20,7 @@ use crate::{AppError, AppResult, TapeApp};
 pub struct ExportReport {
     /// Tracks copied.
     pub exported: usize,
-    /// Playlists written: the tags with at least one track copied.
+    /// Playlists written, including tags with no locally available tracks.
     pub playlists: usize,
     /// "Artist – Title" of the tracks whose file is not on this device.
     pub missing: Vec<String>,
@@ -136,6 +136,8 @@ fn write(
         let tags = ExportTags {
             title: track.title.clone(),
             artist: track.artist.clone(),
+            artist_sort: track.artist_sort.clone(),
+            album_artist_sort: track.album_artist_sort.clone(),
             album: track.album.clone(),
             album_artist: track.album_artist.clone(),
             track_number: track.track_number,
@@ -161,9 +163,6 @@ fn write(
     }
     for (name, tracks) in playlists {
         let entries: Vec<_> = tracks.iter().filter_map(|id| copied.get(id)).collect();
-        if entries.is_empty() {
-            continue;
-        }
         let mut text = format!("#EXTM3U\n#PLAYLIST:{}\n", one_line(&name));
         for (path, track) in entries {
             let seconds = track.duration_seconds.map_or(-1, i64::from);

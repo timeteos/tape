@@ -314,8 +314,8 @@ this device has into `folder` at `Artist/Album/NN Title.ext` (the album
 artist, else the artist; `Unknown Artist`, `Unknown Album` when there is
 none; `D-NN` past disc 1), names made safe for any file system. The
 importer's `export` copies the stored audio as it is and writes the
-library's current fields and cover into the copy. Each tag with a track
-copied becomes `Tag.m3u8` at the root, in the tag's order, with relative
+library's current fields, sort names and available cover into the copy. Each tag
+(including an empty tag) becomes `Tag.m3u8` at the root, in the tag's order, with relative
 paths. No file is ever replaced: a name taken gets ` (2)`, ` (3)`... A
 folder inside the app's own files is refused. `ExportReport` counts the
 copies and playlists and names the tracks whose file is not on this device

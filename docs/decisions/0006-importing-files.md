@@ -258,6 +258,18 @@ Every file the storage records is now in the app's folders. Its `origin`
 column, which told the user's files (imported in place) from the app's,
 is removed.
 
+### Exporting the library
+
+Desktop can export the library to a chosen folder through the same optional
+importer service. The app snapshots current metadata and tag order, copies
+locally available audio into `Artist/Album/tracks`, and writes current fields,
+sort names and available artwork into those copies. Missing audio is reported.
+Every tag becomes a relative M3U8 playlist, including empty tags.
+
+Sources remain unchanged. Existing files are never replaced: repeated exports
+create numbered copies. Folder components cannot be symlinks, and exporting
+inside the app's file storage is refused. Export runs on a blocking worker.
+
 ## Alternatives considered
 
 - **Copying files as they are, hashing the whole file** (today's blob id).
