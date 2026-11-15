@@ -773,7 +773,30 @@ impl TapeRoot {
                         one.track
                             .duration_seconds
                             .map(|seconds| format_seconds(u64::from(seconds))),
-                        Some(format_bytes(one.track.size_bytes)),
+                        Some(format!("Size: {}", format_bytes(one.track.size_bytes))),
+                        Some(format!(
+                            "Type: {}",
+                            one.audio_properties
+                                .as_ref()
+                                .map(|p| p.file_type.as_str())
+                                .unwrap_or("Unavailable")
+                        )),
+                        Some(format!(
+                            "Bitrate: {}",
+                            one.audio_properties
+                                .as_ref()
+                                .and_then(|p| p.bitrate_kbps)
+                                .map(|v| format!("{v} kb/s"))
+                                .unwrap_or_else(|| "Unavailable".into())
+                        )),
+                        Some(format!(
+                            "Sample rate: {}",
+                            one.audio_properties
+                                .as_ref()
+                                .and_then(|p| p.sample_rate_hz)
+                                .map(|v| format!("{v} Hz"))
+                                .unwrap_or_else(|| "Unavailable".into())
+                        )),
                         Some(
                             if one.local {
                                 "On this device"

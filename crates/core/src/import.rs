@@ -64,3 +64,11 @@ impl fmt::Display for ImportError {
 }
 
 impl std::error::Error for ImportError {}
+
+/// Technical properties read from the audio file on this device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioProperties {
+    pub file_type: String,
+    pub bitrate_kbps: Option<u32>,
+    pub sample_rate_hz: Option<u32>,
+}

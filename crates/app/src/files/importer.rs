@@ -12,6 +12,11 @@ pub use tape_core::import::{ImportError, Prepared, PreparedFile, Source};
 /// Both calls are slow (disk, CPU) and blocking: the app makes them on
 /// threads of its own, one file per `prepare`.
 pub trait Importer: Send + Sync {
+    /// Read technical audio properties. Called on a blocking worker.
+    fn audio_properties(&self, _path: &Path) -> Option<tape_core::import::AudioProperties> {
+        None
+    }
+
     /// Validate a user-selected image and write a content-addressed scratch copy.
     fn prepare_image(&self, _path: &Path, _scratch: &Path) -> Result<PreparedFile, ImportError> {
         Err(ImportError::Failed("Artwork editing is unavailable".into()))

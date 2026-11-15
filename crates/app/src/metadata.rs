@@ -10,6 +10,7 @@ pub struct TrackDetails {
     pub track: tape_catalog::Track,
     pub artwork_path: Option<PathBuf>,
     pub local: bool,
+    pub audio_properties: Option<tape_core::import::AudioProperties>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FindingKind {
@@ -36,6 +37,7 @@ pub struct CareReport {
 impl TapeApp {
     pub async fn track_details(&self, ids: Vec<TrackId>) -> AppResult<Vec<TrackDetails>> {
         let state = self.app_state()?;
+        let importer = self.inner.services.importer.clone();
         self.inner
             .runtime
             .spawn(async move {
@@ -45,7 +47,17 @@ impl TapeApp {
                         state.library.catalog.track(&id).await?.ok_or_else(|| {
                             crate::AppError::Invalid("Track no longer exists".into())
                         })?;
-                    let local = state.library.files.locate(track.blob_id).await?.is_some();
+                    let path = state.library.files.locate(track.blob_id).await?;
+                    let local = path.is_some();
+                    let audio_properties = match (path, importer.clone()) {
+                        (Some(path), Some(importer)) => {
+                            tokio::task::spawn_blocking(move || importer.audio_properties(&path))
+                                .await
+                                .ok()
+                                .flatten()
+                        }
+                        _ => None,
+                    };
                     let original = if let Some(blob) = track.cover_art {
                         state.library.files.locate(blob).await?
                     } else {
@@ -60,6 +72,7 @@ impl TapeApp {
                         track,
                         artwork_path,
                         local,
+                        audio_properties,
                     });
                 }
                 Ok(result)

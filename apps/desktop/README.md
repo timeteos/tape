@@ -116,3 +116,7 @@ Le remplacement d'une tracklist avec des pistes encore à jouer demande confirma
 (Cancel / Erase and play). Les clics dans la tracklist déplacent la tête sans confirmation.
 Les flèches du panneau et de Queue parcourent les pages ; le glisser-déposer échange les
 pistes entre historique, pistes à venir et ajouts, sauf la piste courante.
+
+The single-track metadata editor shows read-only file size, format, bitrate (kb/s)
+and sample rate (Hz). Technical audio properties are probed from the local file
+on a blocking worker; unavailable properties are labeled “Unavailable”.

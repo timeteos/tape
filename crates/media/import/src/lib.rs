@@ -13,3 +13,24 @@ mod tags;
 pub use formats::Format;
 pub use list::list;
 pub use prepare::{prepare, prepare_image};
+
+/// Read technical properties by probing the contents, including extensionless blobs.
+pub fn audio_properties(path: &std::path::Path) -> Option<tape_core::import::AudioProperties> {
+    use lofty::prelude::{AudioFile, TaggedFileExt};
+    let file = lofty::probe::Probe::open(path)
+        .ok()?
+        .guess_file_type()
+        .ok()?
+        .read()
+        .ok()?;
+    let properties = file.properties();
+    Some(tape_core::import::AudioProperties {
+        file_type: match file.file_type() {
+            lofty::file::FileType::Mpeg => "MP3".to_owned(),
+            lofty::file::FileType::Mp4 => "MP4".to_owned(),
+            other => format!("{other:?}").to_uppercase(),
+        },
+        bitrate_kbps: properties.audio_bitrate().filter(|value| *value > 0),
+        sample_rate_hz: properties.sample_rate().filter(|value| *value > 0),
+    })
+}
