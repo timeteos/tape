@@ -13,7 +13,7 @@ pub struct SqlQuery {
 // Keep the original metadata and projected IDs intact, including on old databases.
 pub fn album_key(alias: &str) -> String {
     format!(
-        "CASE WHEN {alias}.album IS NULL OR trim({alias}.album) = '' THEN 'unknown-album:' || COALESCE({alias}.album_artist, {alias}.artist) ELSE {alias}.album_id END"
+        "CASE WHEN {alias}.album IS NULL OR trim({alias}.album) = '' THEN 'unknown-album:' || hex(COALESCE({alias}.album_artist, {alias}.artist)) ELSE {alias}.album_id END"
     )
 }
 
