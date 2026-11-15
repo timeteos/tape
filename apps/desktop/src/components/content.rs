@@ -1,17 +1,24 @@
 use gpui::prelude::*;
-use gpui::{Context, div, px, relative};
+use gpui::{Context, Focusable, Window, div, px, relative};
 
-use tape_app::{CatalogViewModel, FALLBACK_TRACK_SORT, SortOrder, TrackSortAttribute};
+use tape_app::{
+    AppCommand, CatalogViewModel, FALLBACK_TRACK_SORT, SortOrder, TagCommand, TrackSortAttribute,
+};
 
 use crate::icons::Icon;
 use crate::root::TapeRoot;
+use crate::root::tags::{DESCRIPTION_LIMIT, collapsed};
 use crate::theme::theme;
 
 impl TapeRoot {
     /// Title header for the selected tags. Only rendered in library listings
     /// while a tag selection is active. Its back arrow clears the selection,
     /// as the tags panel's "Reset" does.
-    pub(crate) fn render_content_header(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    pub(crate) fn render_content_header(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
         if !matches!(
             self.catalog_view,
             CatalogViewModel::Tracks(_)
@@ -59,43 +66,169 @@ impl TapeRoot {
                                 cx.notify();
                             }),
                         ))
-                        .when_some(tag.and_then(|tag| tag.image_path.clone()), |row, path| {
-                            row.child(
-                                gpui::img(path)
-                                    .size(px(96.))
-                                    .rounded_lg()
-                                    .object_fit(gpui::ObjectFit::Cover),
-                            )
-                        })
-                        .child(
+                        .children(tag.zip(self.tag_header.as_ref()).map(|(tag, header)| {
+                            self.render_tag_header_edit(tag, header, window, cx)
+                        }))
+                        .children(tag.is_none().then(|| {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_size(px(20.))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(t.text_primary)
-                                        .child(title),
-                                )
-                                .when_some(
-                                    tag.and_then(|tag| tag.description.clone()),
-                                    |column, text| {
-                                        column.child(
-                                            div()
-                                                .text_sm()
-                                                .text_color(t.text_secondary)
-                                                .child(text),
-                                        )
-                                    },
-                                ),
-                        ),
+                                .text_size(px(20.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child(title)
+                        })),
                 )
                 .into_any_element(),
         )
+    }
+
+    /// The image, name and description of the one selected tag, edited in place.
+    fn render_tag_header_edit(
+        &self,
+        tag: &tape_app::TagViewModel,
+        header: &crate::root::tags::TagHeader,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = theme();
+        let tag_id = tag.id.clone();
+        let remove_id = tag.id.clone();
+        let count = collapsed(header.description.read(cx).text())
+            .chars()
+            .count();
+        let description_focused = header
+            .description
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let choose = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+            // For the tag it was opened for, whatever is selected when a file
+            // is chosen.
+            let tag_id = tag_id.clone();
+            this.choose_image(cx, move |this, path, _| {
+                this.dispatch(AppCommand::Tags(TagCommand::SetImage {
+                    tag_id,
+                    image: Some(path),
+                }));
+            });
+        });
+        // The image, or while it downloads an empty square; without one, a
+        // small "Add image" under the description.
+        let (square, add_image) = if tag.has_image {
+            let square = div()
+                .id("tag-header-image")
+                .group("tag-header-image")
+                .relative()
+                .flex_none()
+                .size(px(96.))
+                .rounded_lg()
+                .overflow_hidden()
+                .cursor_pointer()
+                .bg(t.bg_surface)
+                .when_some(tag.image_path.clone(), |square, path| {
+                    square.child(
+                        gpui::img(path)
+                            .size_full()
+                            .object_fit(gpui::ObjectFit::Cover),
+                    )
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .top_1()
+                        .right_1()
+                        .rounded_sm()
+                        .bg(t.bg_surface)
+                        .invisible()
+                        .group_hover("tag-header-image", |style| style.visible())
+                        .child(Self::ghost_icon_button(
+                            "tag-header-image-remove",
+                            Icon::Close,
+                            cx.listener(move |this, _, _, _| {
+                                this.dispatch(AppCommand::Tags(TagCommand::SetImage {
+                                    tag_id: remove_id.clone(),
+                                    image: None,
+                                }));
+                            }),
+                        )),
+                )
+                .on_click(choose);
+            (Some(square), None)
+        } else {
+            let add = div()
+                .id("tag-header-add-image")
+                .px(px(9.))
+                .text_sm()
+                .text_color(t.text_muted)
+                .cursor_pointer()
+                .hover(|style| style.text_color(t.text_primary))
+                .child("Add image")
+                .on_click(choose);
+            (None, Some(add))
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_3()
+            .children(square)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .key_context("TapeTagHeader")
+                    .on_action(cx.listener(Self::save_tag_header))
+                    .on_action(cx.listener(Self::cancel_tag_header))
+                    .child(header.name.clone())
+                    // The input is one line: the text wraps until it is clicked.
+                    .map(|column| {
+                        if description_focused {
+                            return column.child(header.description.clone());
+                        }
+                        let text = header.description.read(cx).text().to_owned();
+                        let focus = header.description.read(cx).focus_handle(cx);
+                        column.child(
+                            div()
+                                .id("tag-header-description")
+                                .px(px(8.))
+                                .py(px(6.))
+                                .border_1()
+                                .border_color(gpui::transparent_black())
+                                .rounded_sm()
+                                .cursor_text()
+                                .hover(|style| style.bg(t.bg_input).border_color(t.border_input))
+                                .text_size(px(14.))
+                                .line_height(px(19.))
+                                .map(|text_div| {
+                                    if text.is_empty() {
+                                        text_div.text_color(t.text_muted).child("Add a description")
+                                    } else {
+                                        text_div.text_color(t.text_secondary).child(text)
+                                    }
+                                })
+                                .on_click(move |_, window, cx| focus.focus(window, cx)),
+                        )
+                    })
+                    .when(description_focused, |column| {
+                        column.child(
+                            div()
+                                .px_2()
+                                .text_xs()
+                                .text_color(if count > DESCRIPTION_LIMIT {
+                                    t.text_error
+                                } else {
+                                    t.text_muted
+                                })
+                                .child(format!("{count} / {DESCRIPTION_LIMIT}")),
+                        )
+                    })
+                    .children(add_image),
+            )
+            .into_any_element()
     }
 
     pub(crate) fn render_sort_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
