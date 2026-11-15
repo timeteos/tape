@@ -614,7 +614,7 @@ impl Render for TapeRoot {
                                                 .overflow_hidden()
                                                 .flex()
                                                 .flex_col()
-                                                .children(self.render_content_header())
+                                                .children(self.render_content_header(cx))
                                                 .when_some(
                                                     self.local_error.clone().or_else(|| {
                                                         self.status_view
