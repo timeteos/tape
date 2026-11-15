@@ -93,3 +93,7 @@ credited artist. The read queries expose stable IDs in the `unknown-album:`
 namespace; filtering, playback sources and file totals use the same key.
 Missing artist names display as `Unknown artist`. These labels never change
 the stored or replicated metadata, and existing databases need no migration.
+
+Whitespace-only artist names share the reserved `unknown-artist` browsing ID,
+including their unknown albums. An artist literally named `Unknown artist`
+keeps its ordinary `artist:` ID and remains a separate artist.

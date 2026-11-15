@@ -55,7 +55,9 @@ impl Catalog {
         artists: &[ArtistId],
     ) -> Result<HashMap<ArtistId, CollectionFiles>, CatalogError> {
         let ids = artists.iter().map(|artist| artist.0.clone()).collect();
-        let files = self.files_by("tracks.artist_id", "tracks", ids).await?;
+        let files = self
+            .files_by(&query_sql::artist_key("tracks.artist"), "tracks", ids)
+            .await?;
         Ok(files.into_iter().map(|(id, f)| (ArtistId(id), f)).collect())
     }
 
@@ -111,17 +113,18 @@ impl Catalog {
         kind: CollectionKind,
     ) -> Result<Vec<StoredCollection>, CatalogError> {
         let album_key = query_sql::album_key("tracks");
+        let artist_key = query_sql::artist_key("tracks.artist");
+        let artist_name = format!(
+            "CASE WHEN {} THEN 'Unknown artist' ELSE MIN(tracks.artist) END",
+            query_sql::blank_name("MIN(tracks.artist)")
+        );
         let (key, name, from) = match kind {
             CollectionKind::Album => (
                 album_key.as_str(),
                 "COALESCE(NULLIF(trim(MIN(tracks.album)), ''), 'Unknown album')",
                 "tracks",
             ),
-            CollectionKind::Artist => (
-                "tracks.artist_id",
-                "COALESCE(NULLIF(trim(MIN(tracks.artist)), ''), 'Unknown artist')",
-                "tracks",
-            ),
+            CollectionKind::Artist => (artist_key.as_str(), artist_name.as_str(), "tracks"),
             CollectionKind::Tag => (
                 "track_tags.tag_id",
                 "MIN(tags.display_name)",

@@ -121,7 +121,8 @@ pub(crate) fn build(library: &Library) -> Snapshot {
         }
     }
 
-    let mut albums: BTreeMap<(String, Option<String>), (Option<u32>, usize)> = BTreeMap::new();
+    let mut albums: BTreeMap<(Option<String>, Option<String>), (Option<u32>, usize)> =
+        BTreeMap::new();
     let mut artists = BTreeSet::new();
     for track in tracks.values() {
         artists.insert(if track.artist.trim().is_empty() {
@@ -141,6 +142,11 @@ pub(crate) fn build(library: &Library) -> Snapshot {
             .album_artist
             .clone()
             .unwrap_or_else(|| track.artist.clone());
+        let artist = if artist.trim().is_empty() {
+            None
+        } else {
+            Some(artist)
+        };
         let entry = albums.entry((artist, title)).or_insert((None, 0));
         entry.0 = match (entry.0, track.year) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -151,11 +157,7 @@ pub(crate) fn build(library: &Library) -> Snapshot {
     let albums = albums
         .into_iter()
         .map(|((artist, title), (year, tracks))| AlbumView {
-            artist: if artist.trim().is_empty() {
-                "Unknown artist".into()
-            } else {
-                artist
-            },
+            artist: artist.unwrap_or_else(|| "Unknown artist".into()),
             title: title.unwrap_or_else(|| "Unknown album".into()),
             year,
             tracks,

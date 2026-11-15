@@ -1409,8 +1409,9 @@ impl Catalog {
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<Vec<Artist>, CatalogError> {
-        let mut sql = String::from(
-            "SELECT id, CASE WHEN trim(name) = '' THEN 'Unknown artist' ELSE name END, sort_name FROM artists",
+        let mut sql = format!(
+            "SELECT id, name, sort_name FROM {}",
+            query_sql::artists_source()
         );
         let mut values = Vec::new();
         let mut conditions = Vec::new();
