@@ -20,7 +20,7 @@ use crate::store::library::LocalFiles;
 use crate::{
     AlbumRowViewModel, AlbumSortAttribute, AlbumSortSpec, AlbumViewModel, AlbumsViewModel,
     AppResult, ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogViewModel,
-    DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT, FileHolder, ListingTotals, SortOrder,
+    DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT, FileHolder, ListingTotals, MAX_TRACK_ROWS, SortOrder,
     TrackRowViewModel, TrackSortAttribute, TrackSortSpec, TracksViewModel, decode_album_sort,
     decode_track_sort, duration_ms, encode_album_sort, encode_track_sort, prepend_track_sort,
 };
@@ -33,8 +33,8 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
         CatalogCommand::ShowTracks { range } => {
             show(state, "tracks", range).await?;
         }
-        CatalogCommand::ShowAlbums => show(state, "albums", ALL_ROWS).await?,
-        CatalogCommand::ShowArtists => show(state, "artists", ALL_ROWS).await?,
+        CatalogCommand::ShowAlbums => show(state, "albums", FIRST_TRACK_ROWS).await?,
+        CatalogCommand::ShowArtists => show(state, "artists", FIRST_TRACK_ROWS).await?,
         CatalogCommand::SetTrackSort(attribute) => {
             let shown = state
                 .catalog_state
@@ -94,8 +94,8 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
     Ok(())
 }
 
-/// Every row of the tracks, until the UI asks for fewer.
-pub(crate) const ALL_ROWS: Range<usize> = 0..usize::MAX;
+/// The rows of the tracks the core asks for when the UI did not say.
+pub(crate) const FIRST_TRACK_ROWS: Range<usize> = 0..MAX_TRACK_ROWS;
 
 /// Show `kind` (`tracks`, `albums`, `artists`) for the tag selection, in the
 /// sort this device remembers for it, and remember it as the selection's
@@ -120,7 +120,7 @@ pub(crate) async fn first_listing(state: &AppState) -> Shown {
     let remembered = async {
         let key = selection_key(&None);
         let row = store.listing_view(&key).await?;
-        let shown = shown(&row, remembered_kind(&row, "albums"), ALL_ROWS);
+        let shown = shown(&row, remembered_kind(&row, "albums"), FIRST_TRACK_ROWS);
         store
             .set_listing_view(&key, Column::Shown, shown.kind())
             .await?;
@@ -128,7 +128,7 @@ pub(crate) async fn first_listing(state: &AppState) -> Shown {
     };
     remembered.await.unwrap_or_else(|error| {
         log::warn!("cannot read the listing last shown: {error}");
-        shown(&ListingView::default(), "albums", ALL_ROWS)
+        shown(&ListingView::default(), "albums", FIRST_TRACK_ROWS)
     })
 }
 
@@ -666,8 +666,10 @@ fn track_row_view(
     }
 }
 
+/// The rows read for `range`: at most `MAX_TRACK_ROWS`, whatever is asked.
 fn range_limit(range: &Range<usize>) -> u32 {
-    u32::try_from(range.end.saturating_sub(range.start)).unwrap_or(u32::MAX)
+    let rows = range.end.saturating_sub(range.start).min(MAX_TRACK_ROWS);
+    u32::try_from(rows).unwrap_or(u32::MAX)
 }
 
 fn range_offset(range: &Range<usize>) -> u32 {
@@ -690,6 +692,14 @@ fn catalog_view_summary(view: &CatalogViewModel) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_view_reads_at_most_max_track_rows() {
+        assert_eq!(range_limit(&(10..20)), 10);
+        assert_eq!(range_limit(&(0..MAX_TRACK_ROWS)), MAX_TRACK_ROWS as u32);
+        assert_eq!(range_limit(&(500..usize::MAX)), MAX_TRACK_ROWS as u32);
+        assert_eq!(range_limit(&Range { start: 20, end: 10 }), 0);
+    }
 
     #[test]
     fn local_only_combines_with_tags() {

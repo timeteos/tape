@@ -1,6 +1,11 @@
+use std::ops::Range;
+
 use gpui::prelude::*;
 use gpui::{Context, ObjectFit, div, img, px, relative};
-use tape_app::{CatalogViewModel, TrackRowViewModel, TracksViewModel};
+use tape_app::{
+    AppCommand, CatalogCommand, CatalogViewModel, MAX_TRACK_ROWS, TrackRowViewModel,
+    TracksViewModel,
+};
 use tape_core::{TagId, TrackId};
 
 use crate::components::scrollbar::render_scrollbar;
@@ -110,9 +115,12 @@ impl TapeRoot {
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                 let modifiers = event.modifiers();
                 if modifiers.secondary() || modifiers.shift {
-                    let rows = this.track_data().map_or(&[][..], |data| &data.rows);
+                    let (first, rows) = this
+                        .track_data()
+                        .map_or((0, &[][..]), |data| (data.visible_range.start, &data.rows));
                     (this.selected_tracks, this.selection_anchor) = select(
                         rows,
+                        first,
                         &this.selected_tracks,
                         this.selection_anchor,
                         index,
@@ -136,7 +144,7 @@ impl TapeRoot {
             return div().into_any_element();
         };
 
-        if track_data.rows.is_empty() {
+        if track_data.total_count == 0 {
             return div()
                 .flex_1()
                 .p_3()
@@ -150,8 +158,10 @@ impl TapeRoot {
 
         let notify_id = cx.entity().entity_id();
         let rows = track_data.rows.clone();
-        let row_count = rows.len();
+        let loaded_from = track_data.visible_range.start;
+        let row_count = track_data.total_count;
         let entity = cx.entity().clone();
+        let window_entity = entity.clone();
         let base_handle = self.track_scroll_handle.0.borrow().base_handle.clone();
 
         div()
@@ -165,17 +175,26 @@ impl TapeRoot {
                     .flex_1()
                     .relative()
                     .overflow_hidden()
-                    .child(uniform_list(
-                        "track-scroll",
-                        row_count,
-                        px(36.),
-                        self.track_scroll_handle.clone(),
-                        move |index, _window, cx| {
-                            entity.update(cx, |this, cx| {
-                                this.render_track_row(index, &rows[index], cx)
-                            })
-                        },
-                    ))
+                    .child(
+                        uniform_list(
+                            "track-scroll",
+                            row_count,
+                            px(36.),
+                            self.track_scroll_handle.clone(),
+                            move |index, _window, cx| {
+                                entity.update(cx, |this, cx| {
+                                    match index.checked_sub(loaded_from).and_then(|at| rows.get(at))
+                                    {
+                                        Some(track) => this.render_track_row(index, track, cx),
+                                        None => track_placeholder(index),
+                                    }
+                                })
+                            },
+                        )
+                        .on_visible_range(move |visible, _window, cx| {
+                            window_entity.update(cx, |this, _| this.request_track_rows(visible));
+                        }),
+                    )
                     .child(render_scrollbar(
                         &base_handle,
                         &self.scrollbar_drag,
@@ -347,23 +366,80 @@ impl TapeRoot {
     }
 }
 
+/// The rows of the listing to ask for, when the `visible` ones are not all in
+/// the `loaded` window: a window starting a quarter of its size before the
+/// first visible row, not past the `total` rows. `None` when the visible rows
+/// are loaded, or this window is `requested` already.
+fn window_to_request(
+    visible: &Range<usize>,
+    loaded: &Range<usize>,
+    total: usize,
+    requested: Option<&Range<usize>>,
+) -> Option<Range<usize>> {
+    if visible.is_empty() || (loaded.start <= visible.start && visible.end <= loaded.end) {
+        return None;
+    }
+    let start = visible
+        .start
+        .saturating_sub(MAX_TRACK_ROWS / 4)
+        .min(total.saturating_sub(MAX_TRACK_ROWS));
+    let window = start..start + MAX_TRACK_ROWS;
+    (requested != Some(&window)).then_some(window)
+}
+
+impl TapeRoot {
+    /// The track list shows these rows: ask for others if they are not loaded.
+    fn request_track_rows(&mut self, visible: Range<usize>) {
+        let Some(data) = self.track_data() else {
+            return;
+        };
+        let window = window_to_request(
+            &visible,
+            &data.visible_range,
+            data.total_count,
+            self.requested_track_rows.as_ref(),
+        );
+        if let Some(window) = window {
+            self.requested_track_rows = Some(window.clone());
+            self.dispatch(AppCommand::Catalog(CatalogCommand::SetTrackRange(window)));
+        }
+    }
+}
+
+/// A row whose track is not loaded yet.
+fn track_placeholder(index: usize) -> gpui::AnyElement {
+    div()
+        .id(("track-row", index))
+        .w_full()
+        .h(px(36.))
+        .border_b_1()
+        .border_color(theme().border)
+        .into_any_element()
+}
+
 /// The selection after a Ctrl/Cmd-click on row `index` (toggles it, and
 /// anchors there) or a Shift-click (`extend`: the rows from the anchor to
-/// it). Returns the selection and its anchor.
+/// it). Rows are indices into the whole listing; `rows` are those loaded,
+/// from index `first`. A Shift-click range covering rows that are not loaded
+/// selects only the loaded rows of it. Returns the selection and its anchor.
 fn select(
     rows: &[TrackRowViewModel],
+    first: usize,
     selected: &[TrackId],
     anchor: Option<usize>,
     index: usize,
     extend: bool,
 ) -> (Vec<TrackId>, Option<usize>) {
-    let Some(row) = rows.get(index) else {
+    let Some(row) = index.checked_sub(first).and_then(|at| rows.get(at)) else {
         return (selected.to_vec(), anchor);
     };
     match anchor.filter(|_| extend) {
         Some(anchor) => {
-            let range = anchor.min(index)..=anchor.max(index);
-            let ids = rows.get(range).unwrap_or_default();
+            let from = anchor.min(index).max(first);
+            let to = (anchor.max(index) + 1).min(first + rows.len());
+            let ids = rows
+                .get(from - first..to.saturating_sub(first))
+                .unwrap_or_default();
             (ids.iter().map(|row| row.id.clone()).collect(), Some(anchor))
         }
         None => {

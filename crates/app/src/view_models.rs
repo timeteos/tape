@@ -40,6 +40,9 @@ pub const DEFAULT_TRACK_SORT: TrackSortSpec = [
     TrackSortAttribute::TrackNumber(SortOrder::Up),
 ];
 
+/// The most rows of tracks one view holds, whatever range is asked.
+pub const MAX_TRACK_ROWS: usize = 1024;
+
 pub const FALLBACK_TRACK_SORT: TrackSortSpec = [
     TrackSortAttribute::Title(SortOrder::Down),
     TrackSortAttribute::Artist(SortOrder::Down),

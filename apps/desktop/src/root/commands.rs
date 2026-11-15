@@ -30,6 +30,7 @@ impl TapeRoot {
         ) {
             self.track_scroll_handle
                 .scroll_to_item(0, ScrollStrategy::Top);
+            self.requested_track_rows = None;
         }
 
         // Dispatch only enqueues: the command runs on the app's controller task,

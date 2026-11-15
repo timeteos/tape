@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use gpui::prelude::*;
 use gpui::{Context, div, px};
-use tape_app::{AppCommand, CatalogCommand, CatalogViewModel};
+use tape_app::{AppCommand, CatalogCommand, CatalogViewModel, MAX_TRACK_ROWS};
 use tape_core::TagId;
 
 use crate::components::file_status::fraction;
@@ -10,7 +10,6 @@ use crate::components::progress_ring::progress_ring;
 use crate::helpers::{format_bytes, format_total_duration};
 use crate::icons::Icon;
 use crate::root::TapeRoot;
-use crate::root::catalog::ALL;
 use crate::theme::theme;
 
 type LibraryRow = (&'static str, Icon, bool, fn() -> AppCommand);
@@ -38,7 +37,11 @@ impl TapeRoot {
                 "Tracks",
                 Icon::AudioOn,
                 matches!(view, CatalogViewModel::Tracks(_)),
-                || AppCommand::Catalog(CatalogCommand::ShowTracks { range: ALL }),
+                || {
+                    AppCommand::Catalog(CatalogCommand::ShowTracks {
+                        range: 0..MAX_TRACK_ROWS,
+                    })
+                },
             ),
             (
                 "Albums",

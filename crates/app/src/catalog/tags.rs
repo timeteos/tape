@@ -132,7 +132,7 @@ pub(crate) async fn set_filter(state: &AppState, tag_ids: Option<Vec<TagId>>) ->
         .read(|catalog| catalog.library.shown.clone());
     let range = match &current {
         Shown::Tracks { range, .. } => range.clone(),
-        _ => super::ALL_ROWS,
+        _ => super::FIRST_TRACK_ROWS,
     };
     let key = selection_key(&valid_tag_ids);
     let store = &state.device.store;

@@ -143,8 +143,9 @@ enum Shown { Tracks { sort, range }, Albums { sort }, Artists }
 enum Page { Album(AlbumId), Artist(ArtistId) }
 ```
 
-Only the track listing comes by ranges of rows; albums and artists come whole. A page opens over
-the listing, which it leaves untouched. The UI sends only what changes:
+Only the track listing comes by ranges of rows, at most `MAX_TRACK_ROWS` in one view whatever
+range is asked; albums and artists come whole. A page opens over the listing, which it leaves
+untouched. The UI sends only what changes:
 
 - `ShowTracks { range }`, `ShowAlbums`, `ShowArtists` replace what the listing
   shows and close any page. The sort is not the UI's to choose: each tag selection remembers, in
