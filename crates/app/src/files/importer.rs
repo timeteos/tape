@@ -2,9 +2,9 @@
 //! desktop app gives one, built on `tape-import`; mobile gives none, and
 //! the app then cannot import.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-pub use tape_core::import::{ImportError, Prepared, PreparedFile, Source};
+pub use tape_core::import::{ExportTags, ImportError, Prepared, PreparedFile, Source};
 
 /// Turns a user's file into a normalized copy and the fields of its track.
 /// Touches no database and no network.
@@ -20,6 +20,19 @@ pub trait Importer: Send + Sync {
     /// Validate a user-selected image and write a content-addressed scratch copy.
     fn prepare_image(&self, _path: &Path, _scratch: &Path) -> Result<PreparedFile, ImportError> {
         Err(ImportError::Failed("Artwork editing is unavailable".into()))
+    }
+
+    /// Copies the stored `audio` file into `dir`, named `stem` and the
+    /// extension of its format, numbered when that name is taken, and
+    /// writes `tags` into the copy. Never replaces a file. Blocking.
+    fn export(
+        &self,
+        _audio: &Path,
+        _dir: &Path,
+        _stem: &str,
+        _tags: &ExportTags,
+    ) -> Result<PathBuf, ImportError> {
+        Err(ImportError::Unsupported("exporting".into()))
     }
 
     /// The files under `root` (or `root` itself) that may be audio, sorted

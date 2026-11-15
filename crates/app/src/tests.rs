@@ -626,9 +626,22 @@ impl LibraryStorageService for TempLibraryStorage {
 #[derive(Default)]
 struct TestImporter {
     prepared: std::sync::atomic::AtomicUsize,
+    /// The tags of each file exported.
+    exported: std::sync::Mutex<Vec<crate::ExportTags>>,
 }
 
 impl crate::Importer for TestImporter {
+    fn export(
+        &self,
+        audio: &Path,
+        dir: &Path,
+        stem: &str,
+        tags: &crate::ExportTags,
+    ) -> Result<PathBuf, crate::ImportError> {
+        self.exported.lock().unwrap().push(tags.clone());
+        tape_import::export(audio, dir, stem, tags)
+    }
+
     fn prepare_image(
         &self,
         path: &Path,
@@ -5932,4 +5945,154 @@ fn deleting_a_selected_tag_shows_what_the_remaining_selection_last_showed() {
         tags.selected_tags.as_deref() == Some(std::slice::from_ref(&x))
     });
     assert_eq!(tags.tags.len(), 1);
+}
+
+/// Exporting copies each track this device has with the library's current
+/// fields under `Artist/Album`, writes each tag as a playlist in its order,
+/// reports the tracks whose file is missing, and replaces no file.
+#[test]
+fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let importer = Arc::new(TestImporter::default());
+    let app = open_with_importer(&dir.path().join("app"), Arc::clone(&importer));
+    let view = app_with_library(&app);
+    let catalog = library_catalog(&app);
+    let rt = &app.inner.runtime;
+    let tracks = |app: &TapeApp| {
+        app.inner
+            .runtime
+            .block_on(library_catalog(app).tracks(tape_core::TrackQuery::new()))
+            .unwrap()
+    };
+
+    // The FLAC, edited after its import.
+    let music = music(dir.path(), &["sine.flac"]);
+    import(&view, &music, |import| import.imported == 1);
+    let flac = tracks(&app).remove(0);
+    let edit = |field, after| crate::TrackEdit {
+        track: flac.id.clone(),
+        field,
+        before: flac.field(field),
+        after: Some(after),
+    };
+    let result = rt
+        .block_on(app.edit_tracks(vec![
+            edit(
+                crate::TrackField::Title,
+                crate::TrackValue::Title("Song/One".into()),
+            ),
+            edit(
+                crate::TrackField::Artist,
+                crate::TrackValue::Artist("AC/DC".into()),
+            ),
+            edit(
+                crate::TrackField::Album,
+                crate::TrackValue::Album("Live".into()),
+            ),
+            edit(
+                crate::TrackField::TrackNumber,
+                crate::TrackValue::TrackNumber(3),
+            ),
+        ]))
+        .unwrap();
+    assert_eq!(result.written, 4);
+
+    // Two untagged files; one of them then lost.
+    for file in ["sine.mp3", "sine.ogg"] {
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../media/import/tests/fixtures")
+                .join(file),
+            music.join(file),
+        )
+        .unwrap();
+    }
+    import(&view, &music, |import| import.imported == 2);
+    let others: Vec<_> = tracks(&app)
+        .into_iter()
+        .filter(|track| track.id != flac.id)
+        .collect();
+    let (lost, kept) = (&others[0], &others[1]);
+    let state = app.app_state().unwrap();
+    let path = rt
+        .block_on(state.library.files.locate(lost.blob_id))
+        .unwrap()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+
+    // A tag of all three, in an order of its own.
+    dispatch(
+        &view,
+        crate::AppCommand::Tags(crate::TagCommand::CreateTag {
+            name: "Road: trip".into(),
+            track_id: None,
+        }),
+    );
+    let tags = wait_for(view.views.tags.updates.clone(), |tags| tags.tags.len() == 1);
+    let ids = vec![kept.id.clone(), lost.id.clone(), flac.id.clone()];
+    dispatch(
+        &view,
+        crate::AppCommand::Tags(crate::TagCommand::AddTracksToTag {
+            tag_id: tags.tags[0].id.clone(),
+            track_ids: ids.clone(),
+        }),
+    );
+    let tagged = tape_core::TrackQuery::new()
+        .filter(tape_core::TrackFilter::has_tag(tags.tags[0].id.clone()))
+        .sort([tape_core::TrackSort::TagOrder]);
+    until_synced("the tag's tracks", || {
+        rt.block_on(catalog.track_ids(tagged.clone())).unwrap() == ids
+    });
+
+    // A file of the user's where the FLAC's copy goes.
+    let out = dir.path().join("export");
+    let album = out.join("AC_DC/Live");
+    std::fs::create_dir_all(&album).unwrap();
+    std::fs::write(album.join("03 Song_One.flac"), b"mine").unwrap();
+
+    let report = rt.block_on(app.export_library(out.clone())).unwrap();
+
+    assert_eq!((report.exported, report.playlists), (2, 1));
+    assert_eq!(
+        report.missing,
+        vec![format!("{} – {}", lost.artist, lost.title)]
+    );
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(
+        std::fs::read(album.join("03 Song_One.flac")).unwrap(),
+        b"mine"
+    );
+    assert!(album.join("03 Song_One (2).flac").is_file());
+    let exported = importer.exported.lock().unwrap().clone();
+    let flac_tags = exported
+        .iter()
+        .find(|tags| tags.title == "Song/One")
+        .unwrap();
+    assert_eq!(flac_tags.artist, "AC/DC");
+    assert_eq!(flac_tags.album.as_deref(), Some("Live"));
+    assert_eq!(flac_tags.track_number, Some(3));
+
+    let kept_dir = out.join(format!("{}/Unknown Album", kept.artist));
+    let kept_file = std::fs::read_dir(&kept_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name();
+    let playlist = std::fs::read_to_string(out.join("Road_ trip.m3u8")).unwrap();
+    let lines: Vec<_> = playlist
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    assert_eq!(
+        lines,
+        vec![
+            format!(
+                "{}/Unknown Album/{}",
+                kept.artist,
+                kept_file.to_string_lossy()
+            ),
+            "AC_DC/Live/03 Song_One (2).flac".to_owned(),
+        ]
+    );
 }

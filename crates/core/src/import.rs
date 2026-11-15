@@ -72,3 +72,17 @@ pub struct AudioProperties {
     pub bitrate_kbps: Option<u32>,
     pub sample_rate_hz: Option<u32>,
 }
+
+/// What an exported copy's tags say: the library's current fields of its
+/// track, and its cover's file on this device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportTags {
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
+    pub year: Option<u32>,
+    pub cover: Option<PathBuf>,
+}

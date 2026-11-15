@@ -20,6 +20,16 @@ impl Importer for DesktopImporter {
         tape_import::prepare_image(path, scratch)
     }
 
+    fn export(
+        &self,
+        audio: &Path,
+        dir: &Path,
+        stem: &str,
+        tags: &tape_app::ExportTags,
+    ) -> Result<std::path::PathBuf, ImportError> {
+        tape_import::export(audio, dir, stem, tags)
+    }
+
     fn list(&self, root: &Path) -> Result<Vec<Source>, ImportError> {
         tape_import::list(root)
     }

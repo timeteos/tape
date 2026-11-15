@@ -14,7 +14,89 @@ use crate::theme::theme;
 /// so that a double click does not skip the warning.
 const LEAVE_CONFIRM_DELAY: Duration = Duration::from_millis(600);
 
+/// The library export (`TapeApp::export_library`).
+pub(crate) enum Export {
+    Running(std::path::PathBuf),
+    Done(
+        std::path::PathBuf,
+        tape_app::AppResult<tape_app::ExportReport>,
+    ),
+}
+
+impl Export {
+    /// What the Files section says of it.
+    fn message(&self) -> String {
+        match self {
+            Self::Running(folder) => format!("Exporting to {}…", folder.display()),
+            Self::Done(_, Err(error)) => format!("Export failed: {error}"),
+            Self::Done(folder, Ok(report)) => {
+                let mut text = format!(
+                    "Exported {} tracks and {} playlists to {}.",
+                    report.exported,
+                    report.playlists,
+                    folder.display()
+                );
+                if !report.missing.is_empty() {
+                    text.push_str(&format!(
+                        " {} not on this device, skipped: {}.",
+                        report.missing.len(),
+                        first_few(&report.missing)
+                    ));
+                }
+                if !report.failed.is_empty() {
+                    text.push_str(&format!(
+                        " {} failed: {}.",
+                        report.failed.len(),
+                        first_few(&report.failed)
+                    ));
+                }
+                text
+            }
+        }
+    }
+}
+
+fn first_few(items: &[String]) -> String {
+    let mut text = items.iter().take(3).cloned().collect::<Vec<_>>().join("; ");
+    if items.len() > 3 {
+        text.push_str(&format!("; and {} more", items.len() - 3));
+    }
+    text
+}
+
 impl TapeRoot {
+    /// Asks for a folder, then exports the library into it.
+    fn export_library(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.export, Some(Export::Running(_))) {
+            return;
+        }
+        let folder = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Export".into()),
+        });
+        let app = self.app_shell.clone();
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = folder.await else {
+                return;
+            };
+            let Some(folder) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.export = Some(Export::Running(folder.clone()));
+                cx.notify();
+            });
+            let report = app.export_library(folder.clone()).await;
+            let _ = this.update(cx, |this, cx| {
+                this.export = Some(Export::Done(folder, report));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn open_settings_modal(&mut self) {
         self.close_search_modal();
         self.library_setup_modal = None;
@@ -423,13 +505,29 @@ impl TapeRoot {
                 .text_color(t.text_muted)
                 .child(text)
         };
+        // Exporting needs the importer, as importing does (ADR 0006).
+        let export = self.status_view.can_import.then(|| {
+            let running = matches!(self.export, Some(Export::Running(_)));
+            Self::ghost_text_button(
+                "export-library",
+                if running { "Exporting…" } else { "Export…" },
+                cx.listener(|this, _, _, cx| this.export_library(cx)),
+            )
+        });
+        let export_message = self.export.as_ref().map(|export| {
+            div()
+                .w_full()
+                .text_size(px(12.))
+                .text_color(t.text_muted)
+                .child(export.message())
+        });
         div()
             .px(px(10.))
             .pb_1()
             .flex()
             .flex_col()
             .gap_1()
-            .child(Self::modal_section_title("Files", None))
+            .child(Self::modal_section_title("Files", export))
             .child(muted(
                 self.library_info_view.files_path.display().to_string(),
             ))
@@ -441,6 +539,7 @@ impl TapeRoot {
                 cx,
             ))
             .children(self.downloads_view.message.clone().map(muted))
+            .children(export_message)
             .into_any_element()
     }
 

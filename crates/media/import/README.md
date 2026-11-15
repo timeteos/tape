@@ -1,7 +1,7 @@
 # `tape-import`
 
 Importing files ([ADR 0006](../../../docs/decisions/0006-importing-files.md)),
-desktop only: the desktop app adapts these two functions to the app's
+desktop only: the desktop app adapts these functions to the app's
 `Importer` trait. Nothing here touches a database or the network.
 
 - `list(root)`: the files under a folder that may be audio, sorted by
@@ -11,6 +11,10 @@ desktop only: the desktop app adapts these two functions to the app's
   writes into `scratch` its normalized copy (its audio, without its
   metadata), hashed as it is written, and its cover; returns them with the
   fields of its track, read from its tags (`lofty`).
+- `export(audio, dir, stem, tags)`: for exporting the library, copies a
+  stored file as it is to `dir/stem.ext` (the extension told by its
+  content; ` (2)`, ` (3)`... when the name is taken, never replacing a
+  file) and writes the library's fields and cover into the copy.
 
 ## Normalized copies
 
@@ -27,5 +31,6 @@ a damaged file as `Failed`, never a panic.
   the copy decodes (symphonia, and ffmpeg when installed); crafted files
   refused.
 - `tests/import.rs`: `list` and `prepare`.
+- `tests/export.rs`: `export` of each format's stored copy.
 - `examples/import_folder.rs`: makes the copies of a real folder and says
   how long it took and what was refused.
