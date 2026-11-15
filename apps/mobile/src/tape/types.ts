@@ -46,6 +46,7 @@ export type TrackRowDto = {
   title: string;
   album: string;
   artist: string;
+  artworkPath: string | null;
   durationLabel: string;
   /** The audio file: `DownloadsDto.running` is keyed by it. */
   blob: string | null;

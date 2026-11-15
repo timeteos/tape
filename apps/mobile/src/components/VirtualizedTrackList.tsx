@@ -8,6 +8,7 @@ import React, {
   useRef,
 } from "react";
 import {
+  Image,
   Pressable,
   StyleSheet,
   Text,
@@ -18,6 +19,7 @@ import { colors } from "./theme";
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import { act, fileLabel, TrackFileIcon } from "@/src/components/Downloads";
 import { pressFile } from "@/src/tape/downloads";
+import { imageUri } from "@/src/tape/useAppSnapshot";
 import type { TrackDataDto, TrackRowDto } from "@/src/tape/types";
 
 const TRACK_ROW_HEIGHT = 64;
@@ -55,7 +57,7 @@ const TrackListContext = createContext<TrackListContextValue | null>(null);
 // --- PlaceholderRow ---
 const PlaceholderRow = React.memo<{ index: number }>(({ index }) => (
   <View style={styles.trackRow}>
-    <View style={styles.playButton} />
+    <View style={styles.artwork} />
     <View style={styles.trackInfo}>
       <View style={[styles.skeleton, { width: `${45 + ((index * 37) % 35)}%` }]} />
       <View style={[styles.skeleton, styles.skeletonShort]} />
@@ -78,12 +80,15 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean }>(
         onPress={() => (local ? ctx.onPlay(track) : act(() => pressFile(track)))}
         onLongPress={() => ctx.onLongPress(track)}
       >
-        <View style={styles.playButton}>
-          {!local ? null : current ? (
-            <SharedIcon name="pause" size={14} color={colors.accent} />
-          ) : (
-            <SharedIcon name="play" size={12} color={colors.faint} />
-          )}
+        <View style={styles.artwork}>
+          {track.artworkPath ? (
+            <Image source={{ uri: imageUri(track.artworkPath) }} style={styles.artworkImage} />
+          ) : null}
+          {current ? (
+            <View style={styles.artworkOverlay}>
+              <SharedIcon name="pause" size={16} color={colors.accent} />
+            </View>
+          ) : null}
         </View>
 
         <View style={styles.trackInfo}>
@@ -118,6 +123,7 @@ const MemoizedTrackRow = React.memo<{ track: TrackRowDto; current: boolean }>(
     prev.track.title === next.track.title &&
     prev.track.artist === next.track.artist &&
     prev.track.album === next.track.album &&
+    prev.track.artworkPath === next.track.artworkPath &&
     prev.track.durationLabel === next.track.durationLabel &&
     prev.track.blob === next.track.blob &&
     prev.track.file === next.track.file &&
@@ -236,13 +242,21 @@ const styles = StyleSheet.create({
     paddingRight: 16,
   },
   trackRowCurrent: { backgroundColor: colors.accentTint },
-  playButton: {
-    width: 32,
-    height: 32,
+  artwork: {
+    width: 44,
+    height: 44,
+    borderRadius: 6,
+    overflow: "hidden",
+    backgroundColor: colors.surface,
+  },
+  artworkImage: { width: "100%", height: "100%" },
+  artworkOverlay: {
+    ...StyleSheet.absoluteFill,
     justifyContent: "center",
     alignItems: "center",
+    backgroundColor: "rgba(0, 0, 0, 0.55)",
   },
-  trackInfo: { flex: 1, minWidth: 0, marginLeft: 8, justifyContent: "center" },
+  trackInfo: { flex: 1, minWidth: 0, marginLeft: 12, justifyContent: "center" },
   trackTitle: { color: colors.text, fontSize: 15, fontWeight: "500" },
   currentText: { color: colors.accent },
   trackSubtitle: { color: colors.muted, fontSize: 12, marginTop: 2 },
