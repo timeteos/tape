@@ -35,7 +35,6 @@ import { errorMessage, useAppSnapshot } from "@/src/tape/useAppSnapshot";
 import type {
   AlbumRowDto,
   ArtistRowDto,
-  LibraryGroupByDto,
   AlbumDataDto,
   ArtistDataDto,
   TrackDataDto,
@@ -77,8 +76,7 @@ export default function LibraryScreen() {
   const trackData = data?.kind === "track" ? data : null;
   const [actionError, setActionError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<LibraryTab>("tags");
-  // The listing the user asked for, until the core shows it.
-  const requestedGroup = useRef<LibraryGroupByDto | null>(null);
+  const followCore = useRef(false);
   const [listings, setListings] = useState<Listings>({});
   useEffect(() => {
     if (
@@ -95,13 +93,10 @@ export default function LibraryScreen() {
   const [page, setPage] = useState<CatalogPageTarget | null>(null);
   const currentGroup =
     snapshot?.library.header.groups.find((g) => g.selected)?.kind ?? "track";
-  // The core restores the listing a tag selection last showed: the tab follows it,
-  // except while a listing the user asked for is on its way.
+  // After a tag tap the core restores the listing that selection last showed, and
+  // the tab follows it; the user's own tab choice turns following off.
   useEffect(() => {
-    if (requestedGroup.current) {
-      if (requestedGroup.current === currentGroup) requestedGroup.current = null;
-    } else if (activeTab !== "tags") {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (followCore.current && activeTab !== "tags") {
       setActiveTab(currentGroup);
     }
   }, [currentGroup, activeTab]);
@@ -111,15 +106,10 @@ export default function LibraryScreen() {
   }, []);
   const chooseTab = useCallback(
     (tab: LibraryTab) => {
+      followCore.current = false;
       setActiveTab(tab);
       if (tab !== "tags") {
-        requestedGroup.current = tab;
-        runAction(() =>
-          tapeMobileClient.setLibraryGroupBy(tab).catch((e) => {
-            requestedGroup.current = null;
-            throw e;
-          }),
-        );
+        runAction(() => tapeMobileClient.setLibraryGroupBy(tab));
       }
     },
     [runAction],
@@ -420,7 +410,10 @@ export default function LibraryScreen() {
           <TagsList
             tags={tags.tags}
             onSelect={selectTags}
-            onOpenCatalog={() => setActiveTab(currentGroup)}
+            onOpenCatalog={() => {
+              followCore.current = true;
+              setActiveTab(currentGroup);
+            }}
             onLongPress={(tag) =>
               setActions({ scope: tagScope(tag.id), name: tag.name })
             }

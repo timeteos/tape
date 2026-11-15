@@ -81,20 +81,6 @@ fn a_tag_change_keeps_the_number_of_rows_asked_for() {
 }
 
 #[test]
-fn deleting_a_selected_tag_only_drops_that_tag() {
-    let mut state = CatalogState::default();
-    state.set_selected_tags(
-        Some(vec![TagId::from("tag:b"), TagId::from("tag:a")]),
-        Shown::Artists,
-    );
-    state.retain_tags(|tag| tag.0 != "tag:a");
-    assert_eq!(
-        state.library.selected_tags,
-        Some(vec![TagId::from("tag:b")])
-    );
-}
-
-#[test]
 fn a_view_is_a_tag_selection() {
     let tags = |ids: &[&str]| Some(ids.iter().map(|id| TagId::from(*id)).collect());
     assert_eq!(selection_key(&None), "");

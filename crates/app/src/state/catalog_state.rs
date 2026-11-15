@@ -151,13 +151,6 @@ impl CatalogState {
             *range = 0..range.len();
         }
     }
-
-    /// Drop selected tags that no longer exist.
-    pub(crate) fn retain_tags(&mut self, exists: impl Fn(&TagId) -> bool) {
-        if let Some(tags) = self.library.selected_tags.as_mut() {
-            tags.retain(|tag| exists(tag));
-        }
-    }
 }
 
 #[cfg(test)]

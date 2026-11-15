@@ -134,9 +134,10 @@ pub(crate) async fn set_filter(state: &AppState, tag_ids: Option<Vec<TagId>>) ->
         Shown::Tracks { range, .. } => range.clone(),
         _ => super::ALL_ROWS,
     };
-    let shown = super::listing(state, &valid_tag_ids, current.kind(), false, range).await?;
     let key = selection_key(&valid_tag_ids);
     let store = &state.device.store;
+    let row = store.listing_view(&key).await?;
+    let shown = super::shown(&row, super::remembered_kind(&row, current.kind()), range);
     store
         .set_listing_view(&key, Column::Shown, shown.kind())
         .await?;
@@ -170,15 +171,23 @@ pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
 /// data changed (`crate::projection`).
 pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
     let fresh = tags_view(&state.library).await?;
-    // The selection lives in the catalog state; drop tags that no longer
-    // exist there. The tag view's `selected_tags` follows the catalog view.
-    state.update_catalog_state(|catalog| {
-        catalog.retain_tags(|selected| fresh.tags.iter().any(|tag| tag.id == *selected))
-    });
+    // A selection holding a deleted tag becomes the one without it, which
+    // shows the listing that selection remembers.
+    let deleted = state
+        .catalog_state
+        .read(|catalog| catalog.library.selected_tags.clone())
+        .filter(|selected| {
+            selected
+                .iter()
+                .any(|id| !fresh.tags.iter().any(|tag| tag.id == *id))
+        });
     state.tags.update(|tags| {
         tags.tags = fresh.tags;
         tags.library_files = fresh.library_files;
     });
+    if deleted.is_some() {
+        set_filter(state, deleted).await?;
+    }
     // A menu may be open on a track whose tags just changed.
     if let Some(track_id) = state.track_tags.current().track_id {
         load_track_tags(state, track_id).await?;

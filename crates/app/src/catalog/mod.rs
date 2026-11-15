@@ -15,7 +15,7 @@ use crate::files::downloads::Failures;
 use crate::state::app::AppState;
 use crate::state::catalog_state::{CatalogState, Listing, Page, Shown, selection_key};
 use crate::store::Library;
-use crate::store::config_store::ListingViewColumn as Column;
+use crate::store::config_store::{ListingView, ListingViewColumn as Column};
 use crate::store::library::LocalFiles;
 use crate::{
     AlbumRowViewModel, AlbumSortAttribute, AlbumSortSpec, AlbumViewModel, AlbumsViewModel,
@@ -104,34 +104,47 @@ async fn show(state: &AppState, kind: &str, range: Range<usize>) -> AppResult<()
     let selection = state
         .catalog_state
         .read(|catalog| catalog.library.selected_tags.clone());
-    let shown = listing(state, &selection, kind, true, range).await?;
     let key = selection_key(&selection);
     let store = &state.device.store;
+    let shown = shown(&store.listing_view(&key).await?, kind, range);
     store.set_listing_view(&key, Column::Shown, kind).await?;
     state.update_catalog_state(|catalog| catalog.show(shown));
     Ok(())
 }
 
-/// The listing of a tag selection with its remembered sort: `kind` when
-/// `forced`, else the listing the selection last showed, and `kind` if it
-/// never showed one. `range` is the tracks' rows, when tracks.
-pub(crate) async fn listing(
-    state: &AppState,
-    selection: &Option<Vec<TagId>>,
-    kind: &str,
-    forced: bool,
-    range: Range<usize>,
-) -> AppResult<Shown> {
-    let row = state
-        .device
-        .store
-        .listing_view(&selection_key(selection))
-        .await?;
-    let kind = match (forced, row.shown.as_deref()) {
-        (false, Some(remembered @ ("tracks" | "albums" | "artists"))) => remembered,
-        _ => kind,
+/// What a library opens on: the listing all the music last showed on this
+/// device, albums the first time, which is then remembered. The default when
+/// the device database cannot say: opening never depends on it.
+pub(crate) async fn first_listing(state: &AppState) -> Shown {
+    let store = &state.device.store;
+    let remembered = async {
+        let key = selection_key(&None);
+        let row = store.listing_view(&key).await?;
+        let shown = shown(&row, remembered_kind(&row, "albums"), ALL_ROWS);
+        store
+            .set_listing_view(&key, Column::Shown, shown.kind())
+            .await?;
+        AppResult::Ok(shown)
     };
-    Ok(match kind {
+    remembered.await.unwrap_or_else(|error| {
+        log::warn!("cannot read the listing last shown: {error}");
+        shown(&ListingView::default(), "albums", ALL_ROWS)
+    })
+}
+
+/// The listing a view last showed, `default` if it never showed one (or the
+/// text is not a listing).
+pub(crate) fn remembered_kind<'a>(row: &'a ListingView, default: &'a str) -> &'a str {
+    match row.shown.as_deref() {
+        Some(kind @ ("tracks" | "albums" | "artists")) => kind,
+        _ => default,
+    }
+}
+
+/// The listing `kind` (as [`remembered_kind`] gives it) with the sort the
+/// view remembers for it, the default otherwise. `range` is the tracks' rows.
+pub(crate) fn shown(row: &ListingView, kind: &str, range: Range<usize>) -> Shown {
+    match kind {
         "tracks" => Shown::Tracks {
             sort: row
                 .track_sort
@@ -148,7 +161,7 @@ pub(crate) async fn listing(
                 .unwrap_or(DEFAULT_ALBUM_SORT),
         },
         _ => Shown::Artists,
-    })
+    }
 }
 
 pub(crate) const TRACK_ARTWORK_EDGE_PX: u32 = 64;
