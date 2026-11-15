@@ -270,19 +270,10 @@ fn selected_tags_downloads_keep_the_whole_selection() {
 }
 
 #[test]
-fn a_chosen_sort_goes_first_with_its_order() {
-    let sort = prepend_track_sort(
-        parse_track_sort("year", SortOrder::Down).unwrap(),
-        DEFAULT_TRACK_SORT,
-    );
+fn a_chosen_sort_attribute_has_its_order() {
     assert_eq!(
-        sort,
-        [
-            TrackSortAttribute::Year(SortOrder::Down),
-            DEFAULT_TRACK_SORT[0],
-            DEFAULT_TRACK_SORT[1],
-            DEFAULT_TRACK_SORT[2],
-        ]
+        parse_track_sort("year", SortOrder::Down).unwrap(),
+        TrackSortAttribute::Year(SortOrder::Down)
     );
     assert_eq!(
         parse_album_sort("artist", SortOrder::Up).unwrap(),

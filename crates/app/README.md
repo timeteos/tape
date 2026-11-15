@@ -143,11 +143,18 @@ enum Shown { Tracks { sort, range }, Albums { sort }, Artists }
 enum Page { Album(AlbumId), Artist(ArtistId) }
 ```
 
-Only the track listing comes by ranges of rows; albums and artists come whole. A page opens over
-the listing, which it leaves untouched. The UI sends only what changes:
+Only the track listing comes by ranges of rows, at most `MAX_TRACK_ROWS` in one view whatever
+range is asked; albums and artists come whole. A page opens over the listing, which it leaves
+untouched. The UI sends only what changes:
 
-- `ShowTracks { sort, range }`, `ShowAlbums { sort }`, `ShowArtists` replace what the listing
-  shows and close any page.
+- `ShowTracks { range }`, `ShowAlbums`, `ShowArtists` replace what the listing
+  shows and close any page. The sort is not the UI's to choose: each tag selection remembers, in
+  the device database (`listing_views`, never replicated), the listing it last showed and the sort
+  of each listing. `SetTagFilter` shows the new selection's listing; a selection never seen keeps
+  the listing shown, in its default sort. Showing a selection, by either command, remembers its
+  listing.
+- `SetTrackSort`, `SetAlbumSort` put an attribute first in the sort shown and remember it for the
+  view. Dropped when that listing is not shown, or a page is open.
 - `OpenAlbum`, `OpenArtist` open a page; `ClosePage` goes back to the listing as it was.
 - `SetTagFilter` and `SetLocalOnly` (only what is on this device) narrow the listing, close any
   page and restart the track rows at the first. Album and artist pages ignore both and show the

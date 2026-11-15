@@ -20,6 +20,9 @@ export default function CatalogPager({
 }) {
   const [width, setWidth] = useState(0);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  // Only a swipe is the user's choice: the scrolls made for `index` also end
+  // in a momentum event, which must not choose a page in return.
+  const dragged = useRef(false);
   useEffect(() => {
     scroll.current?.scrollTo({ x: index * width, animated: true });
   }, [index, width]);
@@ -31,7 +34,12 @@ export default function CatalogPager({
       showsHorizontalScrollIndicator={false}
       style={styles.pager}
       onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
+      onScrollBeginDrag={() => {
+        dragged.current = true;
+      }}
       onMomentumScrollEnd={(event) => {
+        if (!dragged.current) return;
+        dragged.current = false;
         const page = Math.round(event.nativeEvent.contentOffset.x / width);
         if (page !== index) onChange(page);
       }}

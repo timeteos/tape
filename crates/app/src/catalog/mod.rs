@@ -13,29 +13,67 @@ use tape_core::{
 use crate::CatalogCommand;
 use crate::files::downloads::Failures;
 use crate::state::app::AppState;
-use crate::state::catalog_state::{CatalogState, Listing, Page, Shown};
+use crate::state::catalog_state::{CatalogState, Listing, Page, Shown, selection_key};
 use crate::store::Library;
+use crate::store::config_store::{ListingView, ListingViewColumn as Column};
 use crate::store::library::LocalFiles;
 use crate::{
     AlbumRowViewModel, AlbumSortAttribute, AlbumSortSpec, AlbumViewModel, AlbumsViewModel,
-    AppResult, ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogViewModel, FileHolder,
-    ListingTotals, SortOrder, TrackRowViewModel, TrackSortAttribute, TrackSortSpec,
-    TracksViewModel, duration_ms,
+    AppResult, ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogViewModel,
+    DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT, FileHolder, ListingTotals, MAX_TRACK_ROWS, SortOrder,
+    TrackRowViewModel, TrackSortAttribute, TrackSortSpec, TracksViewModel, decode_album_sort,
+    decode_track_sort, duration_ms, encode_album_sort, encode_track_sort, prepend_track_sort,
 };
 
 /// These only say what to show: the views follow, computed by the session's
 /// projections, and the next command does not wait.
-pub(crate) fn handle(state: &AppState, command: CatalogCommand) {
+pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResult<()> {
     match command {
         CatalogCommand::SearchPalette(text) => state.projections().search(text),
-        CatalogCommand::ShowTracks { sort, range } => {
-            state.update_catalog_state(|catalog| catalog.show(Shown::Tracks { sort, range }));
+        CatalogCommand::ShowTracks { range } => {
+            show(state, "tracks", range).await?;
         }
-        CatalogCommand::ShowAlbums { sort } => {
-            state.update_catalog_state(|catalog| catalog.show(Shown::Albums { sort }));
+        CatalogCommand::ShowAlbums => show(state, "albums", FIRST_TRACK_ROWS).await?,
+        CatalogCommand::ShowArtists => show(state, "artists", FIRST_TRACK_ROWS).await?,
+        CatalogCommand::SetTrackSort(attribute) => {
+            let shown = state
+                .catalog_state
+                .read(|catalog| match &catalog.library.shown {
+                    Shown::Tracks { sort, .. } if catalog.page.is_none() => Some((
+                        selection_key(&catalog.library.selected_tags),
+                        prepend_track_sort(attribute, *sort),
+                    )),
+                    _ => None,
+                });
+            if let Some((key, sort)) = shown {
+                let sort_text = encode_track_sort(&sort);
+                state
+                    .device
+                    .store
+                    .set_listing_view(&key, Column::TrackSort, &sort_text)
+                    .await?;
+                state.update_catalog_state(|catalog| catalog.set_track_sort(sort));
+            }
         }
-        CatalogCommand::ShowArtists => {
-            state.update_catalog_state(|catalog| catalog.show(Shown::Artists));
+        CatalogCommand::SetAlbumSort(attribute) => {
+            let shown = state
+                .catalog_state
+                .read(|catalog| match &catalog.library.shown {
+                    Shown::Albums { sort } if catalog.page.is_none() => Some((
+                        selection_key(&catalog.library.selected_tags),
+                        [attribute, sort[0]],
+                    )),
+                    _ => None,
+                });
+            if let Some((key, sort)) = shown {
+                let sort_text = encode_album_sort(&sort);
+                state
+                    .device
+                    .store
+                    .set_listing_view(&key, Column::AlbumSort, &sort_text)
+                    .await?;
+                state.update_catalog_state(|catalog| catalog.set_album_sort(sort));
+            }
         }
         CatalogCommand::OpenAlbum(id) => {
             state.update_catalog_state(|catalog| catalog.open(Page::Album(id)));
@@ -50,8 +88,79 @@ pub(crate) fn handle(state: &AppState, command: CatalogCommand) {
         CatalogCommand::SetLocalOnly(local_only) => {
             state.update_catalog_state(|catalog| catalog.set_local_only(local_only));
         }
-        CatalogCommand::SetTagFilter { tag_ids } => tags::set_filter(state, tag_ids),
+        CatalogCommand::SetTagFilter { tag_ids } => return tags::set_filter(state, tag_ids).await,
         CatalogCommand::RefreshLibrary => state.data_changed(),
+    }
+    Ok(())
+}
+
+/// The rows of the tracks the core asks for when the UI did not say.
+pub(crate) const FIRST_TRACK_ROWS: Range<usize> = 0..MAX_TRACK_ROWS;
+
+/// Show `kind` (`tracks`, `albums`, `artists`) for the tag selection, in the
+/// sort this device remembers for it, and remember it as the selection's
+/// listing.
+async fn show(state: &AppState, kind: &str, range: Range<usize>) -> AppResult<()> {
+    let selection = state
+        .catalog_state
+        .read(|catalog| catalog.library.selected_tags.clone());
+    let key = selection_key(&selection);
+    let store = &state.device.store;
+    let shown = shown(&store.listing_view(&key).await?, kind, range);
+    store.set_listing_view(&key, Column::Shown, kind).await?;
+    state.update_catalog_state(|catalog| catalog.show(shown));
+    Ok(())
+}
+
+/// What a library opens on: the listing all the music last showed on this
+/// device, albums the first time, which is then remembered. The default when
+/// the device database cannot say: opening never depends on it.
+pub(crate) async fn first_listing(state: &AppState) -> Shown {
+    let store = &state.device.store;
+    let remembered = async {
+        let key = selection_key(&None);
+        let row = store.listing_view(&key).await?;
+        let shown = shown(&row, remembered_kind(&row, "albums"), FIRST_TRACK_ROWS);
+        store
+            .set_listing_view(&key, Column::Shown, shown.kind())
+            .await?;
+        AppResult::Ok(shown)
+    };
+    remembered.await.unwrap_or_else(|error| {
+        log::warn!("cannot read the listing last shown: {error}");
+        shown(&ListingView::default(), "albums", FIRST_TRACK_ROWS)
+    })
+}
+
+/// The listing a view last showed, `default` if it never showed one (or the
+/// text is not a listing).
+pub(crate) fn remembered_kind<'a>(row: &'a ListingView, default: &'a str) -> &'a str {
+    match row.shown.as_deref() {
+        Some(kind @ ("tracks" | "albums" | "artists")) => kind,
+        _ => default,
+    }
+}
+
+/// The listing `kind` (as [`remembered_kind`] gives it) with the sort the
+/// view remembers for it, the default otherwise. `range` is the tracks' rows.
+pub(crate) fn shown(row: &ListingView, kind: &str, range: Range<usize>) -> Shown {
+    match kind {
+        "tracks" => Shown::Tracks {
+            sort: row
+                .track_sort
+                .as_deref()
+                .and_then(decode_track_sort)
+                .unwrap_or(DEFAULT_TRACK_SORT),
+            range,
+        },
+        "albums" => Shown::Albums {
+            sort: row
+                .album_sort
+                .as_deref()
+                .and_then(decode_album_sort)
+                .unwrap_or(DEFAULT_ALBUM_SORT),
+        },
+        _ => Shown::Artists,
     }
 }
 
@@ -175,12 +284,14 @@ async fn track_list_view(
         .into_iter()
         .map(|track| track_row_view(library, &local, failures, &reported, track))
         .collect::<Vec<_>>();
+    let visible_range = range.start..range.start + rows.len();
+    log::info!("track rows {visible_range:?} of {total_count} loaded");
 
     Ok(CatalogViewModel::Tracks(TracksViewModel {
         total_count,
         totals,
         sort,
-        visible_range: range.start..range.start + rows.len(),
+        visible_range,
         rows,
     }))
 }
@@ -557,8 +668,10 @@ fn track_row_view(
     }
 }
 
+/// The rows read for `range`: at most `MAX_TRACK_ROWS`, whatever is asked.
 fn range_limit(range: &Range<usize>) -> u32 {
-    u32::try_from(range.end.saturating_sub(range.start)).unwrap_or(u32::MAX)
+    let rows = range.end.saturating_sub(range.start).min(MAX_TRACK_ROWS);
+    u32::try_from(rows).unwrap_or(u32::MAX)
 }
 
 fn range_offset(range: &Range<usize>) -> u32 {
@@ -581,6 +694,14 @@ fn catalog_view_summary(view: &CatalogViewModel) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_view_reads_at_most_max_track_rows() {
+        assert_eq!(range_limit(&(10..20)), 10);
+        assert_eq!(range_limit(&(0..MAX_TRACK_ROWS)), MAX_TRACK_ROWS as u32);
+        assert_eq!(range_limit(&(500..usize::MAX)), MAX_TRACK_ROWS as u32);
+        assert_eq!(range_limit(&Range { start: 20, end: 10 }), 0);
+    }
 
     #[test]
     fn local_only_combines_with_tags() {

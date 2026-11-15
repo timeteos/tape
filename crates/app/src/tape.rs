@@ -385,7 +385,10 @@ impl TapeApp {
                 .unwrap_or_default(),
         ));
         let state = AppState::new(library, playback, device, notifications);
-        // The library is shown with its content from the start.
+        // The library is shown with its content from the start, in the
+        // listing and order all the music last had on this device.
+        let shown = crate::catalog::first_listing(&state).await;
+        state.catalog_state.update(|catalog| catalog.show(shown));
         crate::projection::compute_library(&state)
             .await
             .map_err(|error| AppError::Failed(format!("failed to load the library: {error}")))?;

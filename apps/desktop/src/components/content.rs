@@ -3,13 +3,15 @@ use gpui::{Context, div, px, relative};
 
 use tape_app::{CatalogViewModel, FALLBACK_TRACK_SORT, SortOrder, TrackSortAttribute};
 
+use crate::icons::Icon;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
 impl TapeRoot {
     /// Title header for the selected tags. Only rendered in library listings
-    /// while a tag selection is active.
-    pub(crate) fn render_content_header(&self) -> Option<gpui::AnyElement> {
+    /// while a tag selection is active. Its back arrow clears the selection,
+    /// as the tags panel's "Reset" does.
+    pub(crate) fn render_content_header(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if !matches!(
             self.catalog_view,
             CatalogViewModel::Tracks(_)
@@ -43,11 +45,27 @@ impl TapeRoot {
                 .child(
                     div()
                         .w_full()
-                        .truncate()
-                        .text_size(px(20.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(t.text_primary)
-                        .child(title),
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(Self::ghost_icon_button(
+                            "tag-header-back",
+                            Icon::ArrowLeft,
+                            cx.listener(|this, _, _, cx| {
+                                this.set_tag_filter(None);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(20.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child(title),
+                        ),
                 )
                 // TODO: description line under the title. Tags only have an id
                 // and a name for now, so there is nothing to show yet.

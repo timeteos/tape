@@ -22,6 +22,7 @@ macro_rules! icons {
 
 icons! {
     ArrowDown => "arrow_down",
+    ArrowLeft => "arrow_left",
     ArrowUpDown => "arrow_up_down",
     AudioOn => "audio_on",
     BookCopy => "book_copy",

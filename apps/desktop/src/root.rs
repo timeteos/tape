@@ -144,6 +144,9 @@ pub(crate) struct TapeRoot {
     pub(crate) progress_bar_bounds: Option<Bounds<Pixels>>,
     pub(crate) local_error: Option<String>,
     pub(crate) track_scroll_handle: UniformListScrollHandle,
+    /// The rows of the track listing last asked for while scrolling; not
+    /// asked again. Forgotten when a new listing or sort is asked for.
+    pub(crate) requested_track_rows: Option<std::ops::Range<usize>>,
     pub(crate) tracklist_scroll_handle: UniformListScrollHandle,
     pub(crate) scrollbar_drag: ScrollbarDrag,
     /// Separate from `scrollbar_drag`: every scrollbar's mouse-move handler
@@ -357,6 +360,7 @@ impl TapeRoot {
             progress_bar_bounds: None,
             local_error: None,
             track_scroll_handle: UniformListScrollHandle::default(),
+            requested_track_rows: None,
             tracklist_scroll_handle: UniformListScrollHandle::default(),
             scrollbar_drag: new_scrollbar_drag(),
             tracklist_scrollbar_drag: new_scrollbar_drag(),
@@ -614,7 +618,7 @@ impl Render for TapeRoot {
                                                 .overflow_hidden()
                                                 .flex()
                                                 .flex_col()
-                                                .children(self.render_content_header())
+                                                .children(self.render_content_header(cx))
                                                 .when_some(
                                                     self.local_error.clone().or_else(|| {
                                                         self.status_view

@@ -59,9 +59,9 @@ impl TapeRoot {
                             .cursor_pointer()
                             .child(format!("{}{}", album_sort_label(next), suffix))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.dispatch(AppCommand::Catalog(CatalogCommand::ShowAlbums {
-                                    sort: [next, current],
-                                }));
+                                this.dispatch(AppCommand::Catalog(CatalogCommand::SetAlbumSort(
+                                    next,
+                                )));
                                 cx.notify();
                             }))
                     }),

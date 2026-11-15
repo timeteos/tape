@@ -3,7 +3,9 @@ use std::collections::HashSet;
 use tape_core::{TagId, TrackId};
 
 use crate::state::app::AppState;
+use crate::state::catalog_state::{Shown, selection_key, sorted_tags};
 use crate::store::Library;
+use crate::store::config_store::ListingViewColumn as Column;
 use crate::{AppError, AppResult, TagCommand, TagViewModel, TagsViewModel, TrackTagsViewModel};
 
 pub(crate) async fn handle(state: &AppState, command: TagCommand) -> AppResult<()> {
@@ -105,7 +107,10 @@ pub(crate) async fn add_tracks(
     Ok(())
 }
 
-pub(crate) fn set_filter(state: &AppState, tag_ids: Option<Vec<TagId>>) {
+/// Select these tags (the unknown ones dropped): the listing shown is the one
+/// the new selection last showed, with its sort; the one shown now when it
+/// has none, and the selection remembers it.
+pub(crate) async fn set_filter(state: &AppState, tag_ids: Option<Vec<TagId>>) -> AppResult<()> {
     let known_tags: HashSet<_> = state
         .tags
         .current()
@@ -114,13 +119,30 @@ pub(crate) fn set_filter(state: &AppState, tag_ids: Option<Vec<TagId>>) {
         .map(|tag| tag.id)
         .collect();
     let valid_tag_ids = tag_ids.map(|tag_ids| {
-        tag_ids
-            .into_iter()
-            .filter(|tag_id| known_tags.contains(tag_id))
-            .collect()
+        sorted_tags(
+            tag_ids
+                .into_iter()
+                .filter(|tag_id| known_tags.contains(tag_id))
+                .collect(),
+        )
     });
 
-    state.update_catalog_state(|catalog| catalog.set_selected_tags(valid_tag_ids));
+    let current = state
+        .catalog_state
+        .read(|catalog| catalog.library.shown.clone());
+    let range = match &current {
+        Shown::Tracks { range, .. } => range.clone(),
+        _ => super::FIRST_TRACK_ROWS,
+    };
+    let key = selection_key(&valid_tag_ids);
+    let store = &state.device.store;
+    let row = store.listing_view(&key).await?;
+    let shown = super::shown(&row, super::remembered_kind(&row, current.kind()), range);
+    store
+        .set_listing_view(&key, Column::Shown, shown.kind())
+        .await?;
+    state.update_catalog_state(|catalog| catalog.set_selected_tags(valid_tag_ids, shown));
+    Ok(())
 }
 
 /// The tags, and the files of each and of the library.
@@ -149,15 +171,23 @@ pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
 /// data changed (`crate::projection`).
 pub(crate) async fn refresh(state: &AppState) -> Result<(), AppError> {
     let fresh = tags_view(&state.library).await?;
-    // The selection lives in the catalog state; drop tags that no longer
-    // exist there. The tag view's `selected_tags` follows the catalog view.
-    state.update_catalog_state(|catalog| {
-        catalog.retain_tags(|selected| fresh.tags.iter().any(|tag| tag.id == *selected))
-    });
+    // A selection holding a deleted tag becomes the one without it, which
+    // shows the listing that selection remembers.
+    let deleted = state
+        .catalog_state
+        .read(|catalog| catalog.library.selected_tags.clone())
+        .filter(|selected| {
+            selected
+                .iter()
+                .any(|id| !fresh.tags.iter().any(|tag| tag.id == *id))
+        });
     state.tags.update(|tags| {
         tags.tags = fresh.tags;
         tags.library_files = fresh.library_files;
     });
+    if deleted.is_some() {
+        set_filter(state, deleted).await?;
+    }
     // A menu may be open on a track whose tags just changed.
     if let Some(track_id) = state.track_tags.current().track_id {
         load_track_tags(state, track_id).await?;

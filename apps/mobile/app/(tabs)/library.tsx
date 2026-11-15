@@ -35,7 +35,6 @@ import { errorMessage, useAppSnapshot } from "@/src/tape/useAppSnapshot";
 import type {
   AlbumRowDto,
   ArtistRowDto,
-  LibraryGroupByDto,
   AlbumDataDto,
   ArtistDataDto,
   TrackDataDto,
@@ -77,7 +76,7 @@ export default function LibraryScreen() {
   const trackData = data?.kind === "track" ? data : null;
   const [actionError, setActionError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<LibraryTab>("tags");
-  const [catalogTab, setCatalogTab] = useState<LibraryGroupByDto>("track");
+  const followCore = useRef(false);
   const [listings, setListings] = useState<Listings>({});
   useEffect(() => {
     if (
@@ -94,15 +93,22 @@ export default function LibraryScreen() {
   const [page, setPage] = useState<CatalogPageTarget | null>(null);
   const currentGroup =
     snapshot?.library.header.groups.find((g) => g.selected)?.kind ?? "track";
+  // After a tag tap the core restores the listing that selection last showed, and
+  // the tab follows it; the user's own tab choice turns following off.
+  useEffect(() => {
+    if (followCore.current && activeTab !== "tags") {
+      setActiveTab(currentGroup);
+    }
+  }, [currentGroup, activeTab]);
   const runAction = useCallback((action: () => Promise<void>) => {
     setActionError(null);
     action().catch((e) => setActionError(errorMessage(e)));
   }, []);
   const chooseTab = useCallback(
     (tab: LibraryTab) => {
+      followCore.current = false;
       setActiveTab(tab);
       if (tab !== "tags") {
-        setCatalogTab(tab);
         runAction(() => tapeMobileClient.setLibraryGroupBy(tab));
       }
     },
@@ -131,6 +137,7 @@ export default function LibraryScreen() {
       router.replace("/setup");
   }, [app.state, router]);
   // Small libraries need no placeholders. Large ones request a window as they scroll.
+  // The core sends at most MAX_TRACK_ROWS (1024) rows in one view: keep this the same.
   useEffect(() => {
     if (
       trackData &&
@@ -404,7 +411,10 @@ export default function LibraryScreen() {
           <TagsList
             tags={tags.tags}
             onSelect={selectTags}
-            onOpenCatalog={() => chooseTab(catalogTab)}
+            onOpenCatalog={() => {
+              followCore.current = true;
+              setActiveTab(currentGroup);
+            }}
             onLongPress={(tag) =>
               setActions({ scope: tagScope(tag.id), name: tag.name })
             }
