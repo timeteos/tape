@@ -83,6 +83,9 @@ pub(crate) struct TextInput {
     /// The IME composition.
     marked_range: Option<Range<usize>>,
     read_only: bool,
+    /// Text size, color and weight of an input that reads as plain text: its
+    /// box shows only on hover and focus.
+    bare: Option<(f32, gpui::Rgba, gpui::FontWeight)>,
     /// How far the line is scrolled left, so the cursor stays visible.
     scroll_x: Pixels,
     last_layout: Option<ShapedLine>,
@@ -104,6 +107,7 @@ impl TextInput {
             selection_reversed: false,
             marked_range: None,
             read_only: false,
+            bare: None,
             scroll_x: px(0.),
             last_layout: None,
             last_bounds: None,
@@ -114,6 +118,12 @@ impl TextInput {
     /// Its place in the Tab order.
     pub(crate) fn with_tab_index(mut self, index: isize) -> Self {
         self.focus_handle = self.focus_handle.tab_index(index);
+        self
+    }
+
+    /// Draws the input as plain text of this size, color and weight.
+    pub(crate) fn bare(mut self, size: f32, color: gpui::Rgba, weight: gpui::FontWeight) -> Self {
+        self.bare = Some((size, color, weight));
         self
     }
 
@@ -772,9 +782,19 @@ impl Element for TextElement {
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme();
+        let (size, color, weight) = self.bare.unwrap_or((
+            13.,
+            if self.read_only {
+                t.text_muted
+            } else {
+                t.text_primary
+            },
+            gpui::FontWeight::NORMAL,
+        ));
+        let line_height = px(size + 5.);
         div()
             .w_full()
-            .h(px(30.))
+            .h(line_height + px(12.))
             .px(px(8.))
             .flex()
             .items_center()
@@ -800,18 +820,26 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .bg(t.bg_input)
             .border_1()
-            .border_color(t.border_input)
             .rounded_sm()
-            .focus(|style| style.border_color(theme().border_focus))
-            .text_size(px(13.))
-            .line_height(px(18.))
-            .text_color(if self.read_only {
-                t.text_muted
-            } else {
-                t.text_primary
+            .map(|input| {
+                if self.bare.is_some() {
+                    input
+                        .border_color(gpui::transparent_black())
+                        .hover(|style| {
+                            style
+                                .bg(theme().bg_input)
+                                .border_color(theme().border_input)
+                        })
+                } else {
+                    input.bg(t.bg_input).border_color(t.border_input)
+                }
             })
+            .focus(|style| style.border_color(theme().border_focus))
+            .text_size(px(size))
+            .line_height(line_height)
+            .font_weight(weight)
+            .text_color(color)
             .overflow_hidden()
             .child(TextElement { input: cx.entity() })
     }

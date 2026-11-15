@@ -91,7 +91,8 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                 KeyBinding::new("secondary-alt-b", ToggleTracklist, Some("Tape")),
                 KeyBinding::new("secondary-p", OpenSearch, Some("Tape")),
                 KeyBinding::new("secondary-f", OpenSearch, Some("Tape")),
-                KeyBinding::new("space", TogglePlayback, Some("Tape")),
+                // Not in a text input: there, a space is text.
+                KeyBinding::new("space", TogglePlayback, Some("Tape && !TapeTextInput")),
                 KeyBinding::new("escape", ClearSearch, Some("TapeSearch")),
                 KeyBinding::new("secondary-i", EditMetadata, Some("Tape")),
                 // The metadata editor, and Library care; deeper contexts
@@ -101,6 +102,9 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                 KeyBinding::new("secondary-enter", SaveEdit, Some("TapeEditor")),
                 KeyBinding::new("tab", FocusNextField, Some("TapeEditor")),
                 KeyBinding::new("shift-tab", FocusPreviousField, Some("TapeEditor")),
+                // The selected tag's header, inside "Tape".
+                KeyBinding::new("escape", CancelEdit, Some("TapeTagHeader")),
+                KeyBinding::new("enter", SaveEdit, Some("TapeTagHeader")),
                 KeyBinding::new("escape", CareBack, Some("TapeCare")),
                 KeyBinding::new("enter", CareOpen, Some("TapeCare")),
                 KeyBinding::new("down", CareNext, Some("TapeCare")),

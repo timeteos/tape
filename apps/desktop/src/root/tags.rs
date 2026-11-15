@@ -1,4 +1,5 @@
-//! Tags and the menus and modals around them: new tag, track tag menu, tag filter, closing all overlays.
+//! Tags and the menus and modals around them: new tag, track tag menu, tag filter, the
+//! header that edits the selected tag, closing all overlays.
 
 use gpui::Pixels;
 use tape_app::{AppCommand, CatalogCommand, TagCommand};
@@ -6,198 +7,195 @@ use tape_core::{TagId, TrackId};
 
 use super::{NewTagContext, TapeRoot, TrackTagMenuContext};
 
-use crate::components::form::{primary_button, secondary_button};
-use crate::components::modal::modal_layer;
 use crate::components::text_input::{Edited, TextInput};
 use crate::theme::theme;
-use gpui::prelude::*;
-use gpui::{Context, Entity, Subscription, Window, div, img, px};
+use crate::{CancelEdit, SaveEdit};
+use gpui::{AppContext, Context, Entity, Focusable, Subscription, Window};
 
-pub(crate) struct TagEditor {
-    original: tape_app::TagViewModel,
-    name: Entity<TextInput>,
-    description: Entity<TextInput>,
-    image: Option<Option<std::path::PathBuf>>,
+pub(crate) const DESCRIPTION_LIMIT: usize = 240;
+
+/// The description as the app stores it: whitespace collapsed.
+pub(crate) fn collapsed(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The inputs of the header of the one selected tag. The values are what the
+/// inputs were last set to or saved as: a tag that differs from them changed
+/// elsewhere.
+pub(crate) struct TagHeader {
+    pub(crate) tag_id: TagId,
+    pub(crate) name: Entity<TextInput>,
+    pub(crate) description: Entity<TextInput>,
+    name_value: String,
+    description_value: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl TapeRoot {
-    pub(crate) fn open_tag_editor(
+    /// Keeps `tag_header` for the one selected tag: new inputs when the tag
+    /// changes, none otherwise; the text follows the tag unless being edited.
+    pub(crate) fn sync_tag_header(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tag = self
+            .tags_view
+            .selected_tags
+            .as_ref()
+            .filter(|selected| selected.len() == 1)
+            .and_then(|selected| self.tags_view.tags.iter().find(|tag| tag.id == selected[0]))
+            .cloned();
+        // Another tag, or none: what is being typed in the old header is kept.
+        if self
+            .tag_header
+            .as_ref()
+            .is_some_and(|h| tag.as_ref().is_none_or(|tag| tag.id != h.tag_id))
+        {
+            self.commit_tag_name(cx);
+            self.commit_tag_description(cx);
+            self.tag_header = None;
+        }
+        let Some(tag) = tag else {
+            return;
+        };
+        if self.tag_header.is_none() {
+            let t = theme();
+            let name = cx.new(|cx| {
+                TextInput::new(tag.name.clone(), cx).bare(
+                    20.,
+                    t.text_primary,
+                    gpui::FontWeight::SEMIBOLD,
+                )
+            });
+            let description = cx.new(|cx| {
+                let mut input = TextInput::new(tag.description.clone().unwrap_or_default(), cx)
+                    .bare(14., t.text_secondary, gpui::FontWeight::NORMAL);
+                input.set_placeholder("Add a description");
+                input
+            });
+            let name_focus = name.read(cx).focus_handle(cx);
+            let description_focus = description.read(cx).focus_handle(cx);
+            let subscriptions = vec![
+                // The counter follows the text.
+                cx.subscribe(&description, |_, _, _: &Edited, cx| cx.notify()),
+                cx.on_focus_out(&name_focus, window, |this, _, _, cx| {
+                    this.commit_tag_name(cx);
+                }),
+                cx.on_focus_out(&description_focus, window, |this, _, _, cx| {
+                    this.commit_tag_description(cx);
+                    cx.notify();
+                }),
+                // The counter shows while focused.
+                cx.on_focus_in(&description_focus, window, |_, _, cx| cx.notify()),
+            ];
+            self.tag_header = Some(TagHeader {
+                tag_id: tag.id.clone(),
+                name,
+                description,
+                name_value: tag.name.clone(),
+                description_value: tag.description.clone(),
+                _subscriptions: subscriptions,
+            });
+        }
+        let Some(header) = self.tag_header.as_mut() else {
+            return;
+        };
+        if header.name_value != tag.name
+            && !header.name.read(cx).focus_handle(cx).is_focused(window)
+        {
+            header
+                .name
+                .update(cx, |input, cx| input.set_text(tag.name.clone(), cx));
+            header.name_value = tag.name;
+        }
+        if header.description_value != tag.description
+            && !header
+                .description
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        {
+            header.description.update(cx, |input, cx| {
+                input.set_text(tag.description.clone().unwrap_or_default(), cx)
+            });
+            header.description_value = tag.description;
+        }
+    }
+
+    /// Saves the name, or puts the saved one back when empty or unchanged.
+    fn commit_tag_name(&mut self, cx: &mut Context<Self>) {
+        let Some(header) = self.tag_header.as_mut() else {
+            return;
+        };
+        let name = header.name.read(cx).text().trim().to_owned();
+        if name.is_empty() || name == header.name_value {
+            let value = header.name_value.clone();
+            header
+                .name
+                .update(cx, |input, cx| input.set_text(value, cx));
+            return;
+        }
+        let tag_id = header.tag_id.clone();
+        header.name_value = name.clone();
+        self.dispatch(AppCommand::Tags(TagCommand::RenameTag { tag_id, name }));
+    }
+
+    /// Saves the description, or puts the saved one back when over the limit
+    /// or unchanged.
+    fn commit_tag_description(&mut self, cx: &mut Context<Self>) {
+        let Some(header) = self.tag_header.as_mut() else {
+            return;
+        };
+        let text = collapsed(header.description.read(cx).text());
+        let description = (!text.is_empty()).then_some(text);
+        let length = description.as_ref().map_or(0, |text| text.chars().count());
+        if length > DESCRIPTION_LIMIT || description == header.description_value {
+            let value = header.description_value.clone().unwrap_or_default();
+            header
+                .description
+                .update(cx, |input, cx| input.set_text(value, cx));
+            return;
+        }
+        let tag_id = header.tag_id.clone();
+        header.description_value = description.clone();
+        self.dispatch(AppCommand::Tags(TagCommand::SetDescription {
+            tag_id,
+            description,
+        }));
+    }
+
+    /// Enter in the header: leaving the input saves it, unless the
+    /// description is too long, which stays to be shortened.
+    pub(crate) fn save_tag_header(
         &mut self,
-        tag: tape_app::TagViewModel,
+        _: &SaveEdit,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_menus_and_modals();
-        let name = cx.new(|cx| TextInput::new(tag.name.clone(), cx));
-        let description =
-            cx.new(|cx| TextInput::new(tag.description.clone().unwrap_or_default(), cx));
-        let subscriptions = vec![
-            cx.subscribe(&description, |_, _, _: &Edited, cx| cx.notify()),
-            cx.subscribe(&name, |_, _, _: &Edited, cx| cx.notify()),
-        ];
-        use gpui::Focusable;
-        name.read(cx).focus_handle(cx).focus(window, cx);
-        self.tag_editor = Some(TagEditor {
-            original: tag,
-            name,
-            description,
-            image: None,
-            _subscriptions: subscriptions,
+        let too_long = self.tag_header.as_ref().is_some_and(|header| {
+            collapsed(header.description.read(cx).text())
+                .chars()
+                .count()
+                > DESCRIPTION_LIMIT
         });
-        cx.notify();
+        if !too_long {
+            self.focus_handle.focus(window, cx);
+        }
     }
 
-    fn save_tag_editor(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = self.tag_editor.as_ref() else {
-            return;
-        };
-        let name = editor.name.read(cx).text().trim().to_owned();
-        let description = editor
-            .description
-            .read(cx)
-            .text()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        if name.is_empty() || description.chars().count() > 240 {
-            return;
+    /// Escape in the header: puts the saved texts back and leaves.
+    pub(crate) fn cancel_tag_header(
+        &mut self,
+        _: &CancelEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(header) = &self.tag_header {
+            let name = header.name_value.clone();
+            let description = header.description_value.clone().unwrap_or_default();
+            header.name.update(cx, |input, cx| input.set_text(name, cx));
+            header
+                .description
+                .update(cx, |input, cx| input.set_text(description, cx));
         }
-        let description = (!description.is_empty()).then_some(description);
-        let id = editor.original.id.clone();
-        let rename = name != editor.original.name;
-        let describe = description != editor.original.description;
-        let image = editor.image.clone().filter(|image| match image {
-            None => editor.original.has_image,
-            Some(path) => Some(path) != editor.original.image_path.as_ref(),
-        });
-        if rename {
-            self.dispatch(AppCommand::Tags(TagCommand::RenameTag {
-                tag_id: id.clone(),
-                name,
-            }));
-        }
-        if describe {
-            self.dispatch(AppCommand::Tags(TagCommand::SetDescription {
-                tag_id: id.clone(),
-                description,
-            }));
-        }
-        if let Some(image) = image {
-            self.dispatch(AppCommand::Tags(TagCommand::SetImage { tag_id: id, image }));
-        }
-        self.tag_editor = None;
-        cx.notify();
-    }
-
-    pub(crate) fn render_tag_editor(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let Some(editor) = &self.tag_editor else {
-            return div().into_any_element();
-        };
-        let t = theme();
-        let count = editor
-            .description
-            .read(cx)
-            .text()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .count();
-        let image = editor
-            .image
-            .clone()
-            .unwrap_or_else(|| editor.original.image_path.clone());
-        let can_save = count <= 240 && !editor.name.read(cx).text().trim().is_empty();
-        let card = div()
-            .w(px(440.))
-            .p_5()
-            .rounded_lg()
-            .bg(t.bg_surface)
-            .border_1()
-            .border_color(t.border_modal)
-            .flex()
-            .flex_col()
-            .gap_3()
-            .text_color(t.text_primary)
-            .child(div().text_lg().child("Edit tag"))
-            .child("Name")
-            .child(editor.name.clone())
-            .child(format!(
-                "Description · {} / 240 remaining",
-                240_i64 - count as i64
-            ))
-            .child(editor.description.clone())
-            .when_some(image, |card, path| {
-                card.child(
-                    img(path)
-                        .size(px(96.))
-                        .rounded_lg()
-                        .object_fit(gpui::ObjectFit::Cover),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(secondary_button(
-                        "tag-image-choose",
-                        "Choose image…",
-                        Some(Box::new(cx.listener(|this, _, _, cx| {
-                            let id = this.tag_editor.as_ref().map(|e| e.original.id.clone());
-                            this.choose_image(cx, move |this, path, cx| {
-                                if let Some(editor) = this
-                                    .tag_editor
-                                    .as_mut()
-                                    .filter(|e| Some(&e.original.id) == id.as_ref())
-                                {
-                                    editor.image = Some(Some(path));
-                                    cx.notify();
-                                }
-                            });
-                        }))),
-                    ))
-                    .child(secondary_button(
-                        "tag-image-remove",
-                        "Remove image",
-                        Some(Box::new(cx.listener(|this, _, _, cx| {
-                            if let Some(editor) = this.tag_editor.as_mut() {
-                                editor.image = Some(None);
-                                cx.notify();
-                            }
-                        }))),
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(secondary_button(
-                        "tag-edit-cancel",
-                        "Cancel",
-                        Some(Box::new(cx.listener(|this, _, _, cx| {
-                            this.tag_editor = None;
-                            cx.notify();
-                        }))),
-                    ))
-                    .child(primary_button(
-                        "tag-edit-save",
-                        "Save",
-                        can_save.then(|| {
-                            Box::new(cx.listener(|this, _, _, cx| this.save_tag_editor(cx)))
-                                as crate::components::form::OnClick
-                        }),
-                    )),
-            );
-        modal_layer(
-            "tag-edit-backdrop",
-            card,
-            Some(Box::new(cx.listener(|this, _, _, cx| {
-                this.tag_editor = None;
-                cx.notify();
-            }))),
-        )
+        self.focus_handle.focus(window, cx);
     }
 
     pub(crate) fn open_new_tag_modal(&mut self, track_id: Option<TrackId>) {
@@ -216,7 +214,6 @@ impl TapeRoot {
     /// Before another modal opens.
     pub(crate) fn close_menus_and_modals(&mut self) {
         self.close_new_tag_modal();
-        self.tag_editor = None;
         self.close_search_modal();
         self.is_settings_modal_open = false;
         self.close_library_info_modal();

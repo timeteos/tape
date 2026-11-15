@@ -30,7 +30,7 @@ mod input;
 mod progress;
 mod search;
 mod subscriptions;
-mod tags;
+pub(crate) mod tags;
 
 // TODO(ui-maint): split this monolithic root view into smaller modules once the surface
 // stabilizes. It currently owns window chrome, player controls, library list and modal state.
@@ -111,7 +111,7 @@ pub(crate) struct TapeRoot {
     pub(crate) is_leaving_library: bool,
     pub(crate) library_setup_modal: Option<LibrarySetupModal>,
     pub(crate) new_tag_modal: Option<NewTagContext>,
-    pub(crate) tag_editor: Option<crate::root::tags::TagEditor>,
+    pub(crate) tag_header: Option<crate::root::tags::TagHeader>,
     pub(crate) removal_modal: Option<RemovalModal>,
     pub(crate) metadata_editor: Option<MetadataEditor>,
     pub(crate) library_care: Option<LibraryCare>,
@@ -338,7 +338,7 @@ impl TapeRoot {
             is_leaving_library: false,
             library_setup_modal: None,
             new_tag_modal: None,
-            tag_editor: None,
+            tag_header: None,
             removal_modal: None,
             metadata_editor: None,
             library_care: None,
@@ -409,6 +409,7 @@ impl Render for TapeRoot {
         // TODO(ui-maint): the root view still mixes command dispatch, transient UI state and
         // service-backed state. Push more of this into `tape-app` as view models/commands.
         let t = theme();
+        self.sync_tag_header(window, cx);
         let decorations = window.window_decorations();
         let rounding = px(8.);
 
@@ -512,7 +513,6 @@ impl Render for TapeRoot {
                 if self.is_search_modal_open
                     || self.library_setup_modal.is_some()
                     || self.new_tag_modal.is_some()
-                    || self.tag_editor.is_some()
                     || self.removal_modal.is_some()
                     || self.tracklist_view.replacement.is_some()
                     || self.no_space.is_some()
@@ -621,7 +621,7 @@ impl Render for TapeRoot {
                                                 .overflow_hidden()
                                                 .flex()
                                                 .flex_col()
-                                                .children(self.render_content_header(cx))
+                                                .children(self.render_content_header(window, cx))
                                                 .when_some(
                                                     self.local_error.clone().or_else(|| {
                                                         self.status_view
@@ -676,7 +676,6 @@ impl Render for TapeRoot {
             .child(self.render_settings_modal(cx))
             .child(self.render_library_info_modal(cx))
             .child(self.render_new_tag_modal(cx))
-            .child(self.render_tag_editor(cx))
             .child(self.render_downloads_modal(cx))
             .child(self.render_removal_modal(cx))
             .child(self.render_library_care(cx))
