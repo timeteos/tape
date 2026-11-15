@@ -1,4 +1,4 @@
-//! Wire messages of `tape.replication/3`, in the binary encoding of
+//! Wire messages of `tape.replication/4`, in the binary encoding of
 //! [`tape_core::ops::wire`].
 
 use std::fmt;
@@ -8,7 +8,7 @@ use tape_core::ops::{Clock, OpId, Operation};
 use tape_network::Protocol;
 
 /// Protocol identifier. Bump the version on any incompatible message change.
-pub const PROTOCOL: Protocol = Protocol("tape.replication/3");
+pub const PROTOCOL: Protocol = Protocol("tape.replication/4");
 
 /// Identifies the library being replicated. A device can host several
 /// libraries; requests for another library are rejected.

@@ -102,6 +102,8 @@ pub async fn snapshot(catalog: &Catalog) -> Snapshot {
             (
                 ops::TagId::try_from(&usage.tag.id).unwrap(),
                 TagView {
+                    description: usage.tag.description,
+                    image: usage.tag.image,
                     name: usage.tag.name,
                     display_name: usage.tag.display_name,
                 },
@@ -143,7 +145,28 @@ pub async fn snapshot(catalog: &Catalog) -> Snapshot {
         })
         .collect();
     let discovery_secret = catalog.discovery_secret().await.unwrap();
+    let mut positions = BTreeMap::new();
+    let mut rows = catalog
+        .connection_for_tests()
+        .query(
+            "SELECT tag_id, track_id, position, position_v FROM track_tag_positions",
+            (),
+        )
+        .await
+        .unwrap();
+    while let Some(row) = rows.next().await.unwrap() {
+        let tag = ops::TagId::try_from(&tape_core::TagId(row.get(0).unwrap())).unwrap();
+        let track = ops::TrackId::try_from(&tape_core::TrackId(row.get(1).unwrap())).unwrap();
+        let position = ops::Position::from_bytes(row.get(2).unwrap()).unwrap();
+        let version: Vec<u8> = row.get(3).unwrap();
+        let version = ops::Version {
+            timestamp: ops::Timestamp(u64::from_be_bytes(version[..8].try_into().unwrap())),
+            device: DeviceId(u64::from_be_bytes(version[8..].try_into().unwrap())),
+        };
+        positions.insert((tag, track), (position, version));
+    }
     Snapshot {
+        positions,
         tracks,
         tags,
         albums,

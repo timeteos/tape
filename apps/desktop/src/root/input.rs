@@ -13,6 +13,13 @@ impl TapeRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.tag_editor.is_some() {
+            if event.keystroke.key.as_str() == "escape" {
+                self.tag_editor = None;
+                cx.notify();
+            }
+            return;
+        }
         // Their keys come from their own actions, and text from the focused
         // input's handler: the root must not eat them.
         if self.metadata_editor.is_some() || self.library_care.is_some() {

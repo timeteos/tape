@@ -11,8 +11,8 @@
 //! tag row means it was deleted, and the operation changes nothing.
 
 use tape_core::ops::{
-    BlobId, Clock, DeviceId, NewTrack, OpId, Operation, OperationKind, TagId, TrackField, TrackId,
-    TrackValue, Version,
+    BlobId, Clock, DeviceId, NewTrack, OpId, Operation, OperationKind, TagField, TagId, TagValue,
+    TrackField, TrackId, TrackValue, Version,
 };
 use turso::{Connection, Value, params};
 
@@ -83,8 +83,8 @@ pub(crate) async fn apply(
         OperationKind::RegisterTag { name } => {
             connection
                 .execute(
-                    r#"INSERT INTO tags (id, name, name_v, display_name, last_used)
-                       VALUES (?1, ?2, ?3, ?2, COALESCE((SELECT MAX(last_used) FROM tags), 0) + 1)"#,
+                    r#"INSERT INTO tags (id, name, name_v, description_v, image_v, display_name, last_used)
+                       VALUES (?1, ?2, ?3, ?3, ?3, ?2, COALESCE((SELECT MAX(last_used) FROM tags), 0) + 1)"#,
                     params![tag_key(TagId(operation.id)), name.as_str(), version],
                 )
                 .await?;
@@ -94,9 +94,44 @@ pub(crate) async fn apply(
             rename_tag(connection, *tag, name, &version).await
         }
         OperationKind::DeleteTag { tag } => delete_tag(connection, *tag).await,
-        OperationKind::AddTagToTrack { track, tag } => {
-            add_tag(connection, operation.id, *track, *tag).await
+        OperationKind::SetTagField { tag, value } => {
+            match value {
+                TagValue::Description(text) => {
+                    connection.execute("UPDATE tags SET description = ?1, description_v = ?2 WHERE id = ?3 AND ?2 > description_v", params![text.as_str(), version, tag_key(*tag)]).await?;
+                }
+                TagValue::Image { blob, size } => {
+                    connection.execute("UPDATE tags SET image_blob_id = ?1, image_size = ?2, image_v = ?3 WHERE id = ?4 AND ?3 > image_v", params![blob_key(*blob), *size as i64, version, tag_key(*tag)]).await?;
+                }
+            }
+            Ok(())
         }
+        OperationKind::ClearTagField { tag, field } => {
+            let sql = match field {
+                TagField::Description => {
+                    "UPDATE tags SET description = NULL, description_v = ?1 WHERE id = ?2 AND ?1 > description_v"
+                }
+                TagField::Image => {
+                    "UPDATE tags SET image_blob_id = NULL, image_size = NULL, image_v = ?1 WHERE id = ?2 AND ?1 > image_v"
+                }
+            };
+            connection
+                .execute(sql, params![version, tag_key(*tag)])
+                .await?;
+            Ok(())
+        }
+        OperationKind::AddTagToTrack {
+            track,
+            tag,
+            position,
+        } => {
+            add_tag(connection, operation.id, *track, *tag).await?;
+            set_position(connection, *track, *tag, position, &version).await
+        }
+        OperationKind::MoveTrackInTag {
+            track,
+            tag,
+            position,
+        } => set_position(connection, *track, *tag, position, &version).await,
         OperationKind::RemoveTagFromTrack { track, tag } => {
             remove_tag(connection, operation, *track, *tag).await
         }
@@ -373,6 +408,12 @@ async fn delete_track(connection: &Connection, track: TrackId) -> Result<(), Cat
     let key = track_key(track);
     connection
         .execute(
+            "DELETE FROM track_tag_positions WHERE track_id = ?1",
+            [key.as_str()],
+        )
+        .await?;
+    connection
+        .execute(
             "DELETE FROM track_tag_associations WHERE track_id = ?1",
             [key.as_str()],
         )
@@ -410,6 +451,12 @@ async fn rename_tag(
 
 async fn delete_tag(connection: &Connection, tag: TagId) -> Result<(), CatalogError> {
     let key = tag_key(tag);
+    connection
+        .execute(
+            "DELETE FROM track_tag_positions WHERE tag_id = ?1",
+            [key.as_str()],
+        )
+        .await?;
     let mut rows = connection
         .query("SELECT name FROM tags WHERE id = ?1", [key.as_str()])
         .await?;
@@ -563,5 +610,31 @@ async fn refresh_display_names(connection: &Connection, name: &str) -> Result<()
             )
             .await?;
     }
+    Ok(())
+}
+async fn set_position(
+    connection: &Connection,
+    track: TrackId,
+    tag: TagId,
+    position: &tape_core::ops::Position,
+    version: &[u8],
+) -> Result<(), CatalogError> {
+    connection
+        .execute(
+            "INSERT INTO track_tag_positions (tag_id, track_id, position, position_v)
+         SELECT ?1, ?2, ?3, ?4
+         WHERE EXISTS (SELECT 1 FROM tracks WHERE id = ?2)
+           AND EXISTS (SELECT 1 FROM tags WHERE id = ?1)
+         ON CONFLICT (tag_id, track_id) DO UPDATE
+         SET position = excluded.position, position_v = excluded.position_v
+         WHERE excluded.position_v > track_tag_positions.position_v",
+            params![
+                tag_key(tag),
+                track_key(track),
+                position.as_bytes().to_vec(),
+                version.to_vec()
+            ],
+        )
+        .await?;
     Ok(())
 }

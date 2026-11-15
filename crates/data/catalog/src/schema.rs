@@ -29,7 +29,7 @@ use turso::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 16;
+pub const CATALOG_SCHEMA_VERSION: i64 = 17;
 
 const KEPT_SQL: &str = r#"
 CREATE TABLE schema_meta (
@@ -118,8 +118,12 @@ CREATE TABLE tags (
     name TEXT NOT NULL,
     name_v BLOB NOT NULL,
     display_name TEXT NOT NULL,
-    last_used INTEGER NOT NULL DEFAULT 0,
-    sort_by TEXT NOT NULL DEFAULT 'track'
+    description TEXT,
+    description_v BLOB NOT NULL,
+    image_blob_id TEXT,
+    image_size INTEGER,
+    image_v BLOB NOT NULL,
+    last_used INTEGER NOT NULL DEFAULT 0
 );
 
 -- Every device that was ever a member of the library. `removed`: no longer
@@ -151,6 +155,17 @@ CREATE TABLE track_tag_associations (
     last_add INTEGER NOT NULL,
     PRIMARY KEY (track_id, tag_id, device)
 );
+
+-- Where each track sits in a tag; kept when the track is untagged
+-- (ADR 0001, Positions in a tag).
+CREATE TABLE track_tag_positions (
+    tag_id TEXT NOT NULL,
+    track_id TEXT NOT NULL,
+    position BLOB NOT NULL,
+    position_v BLOB NOT NULL,
+    PRIMARY KEY (tag_id, track_id)
+);
+CREATE INDEX idx_track_tag_positions_order ON track_tag_positions(tag_id, position, track_id);
 
 -- Which device reported having which audio file (ADR 0001, AcquiredFile).
 CREATE TABLE remote_storage (
@@ -225,6 +240,7 @@ pub const PROJECTION_TABLES: &[&str] = &[
     "tracks",
     "tags",
     "track_tag_associations",
+    "track_tag_positions",
     "devices",
     "discovery_secret",
     "remote_storage",
@@ -238,6 +254,7 @@ const REQUIRED_TABLES: &[&str] = &[
     "tracks",
     "tags",
     "track_tag_associations",
+    "track_tag_positions",
     "devices",
     "discovery_secret",
     "remote_storage",

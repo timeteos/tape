@@ -7,8 +7,8 @@ pub mod query;
 pub use album::{Album, AlbumGroup, AlbumSort};
 pub use artist::{Artist, ArtistSort};
 pub use query::{
-    AlbumGroupQuery, AlbumQuery, ArtistQuery, TagQuery, TrackFilter, TrackQuery, TrackSort,
-    TrackSortOrder,
+    AlbumGroupQuery, AlbumQuery, ArtistQuery, Placement, TagQuery, TrackFilter, TrackQuery,
+    TrackSort, TrackSortOrder,
 };
 
 use serde::{Deserialize, Serialize};

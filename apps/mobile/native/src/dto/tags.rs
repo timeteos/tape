@@ -9,6 +9,8 @@ use crate::dto::CollectionFilesDto;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TagDto {
+    pub description: Option<String>,
+    pub image_uri: Option<String>,
     pub id: String,
     pub name: String,
     pub selected: bool,
@@ -49,6 +51,10 @@ impl TagDto {
         let selected = selected_tags.is_some_and(|tags| tags.contains(&value.id));
         Self {
             id: value.id.0,
+            description: value.description,
+            image_uri: value
+                .image_path
+                .map(|path| format!("file://{}", path.display())),
             name: value.name,
             selected,
             files: value.files.into(),

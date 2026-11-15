@@ -21,8 +21,9 @@ use crate::{
     AlbumRowViewModel, AlbumSortAttribute, AlbumSortSpec, AlbumViewModel, AlbumsViewModel,
     AppResult, ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogViewModel,
     DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT, FileHolder, ListingTotals, MAX_TRACK_ROWS, SortOrder,
-    TrackRowViewModel, TrackSortAttribute, TrackSortSpec, TracksViewModel, decode_album_sort,
-    decode_track_sort, duration_ms, encode_album_sort, encode_track_sort, prepend_track_sort,
+    TAG_TRACK_SORT, TrackRowViewModel, TrackSortAttribute, TrackSortSpec, TracksViewModel,
+    decode_album_sort, decode_track_sort, duration_ms, encode_album_sort, encode_track_sort,
+    prepend_track_sort,
 };
 
 /// These only say what to show: the views follow, computed by the session's
@@ -39,10 +40,16 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
             let shown = state
                 .catalog_state
                 .read(|catalog| match &catalog.library.shown {
-                    Shown::Tracks { sort, .. } if catalog.page.is_none() => Some((
-                        selection_key(&catalog.library.selected_tags),
-                        prepend_track_sort(attribute, *sort),
-                    )),
+                    Shown::Tracks { sort, .. }
+                        if catalog.page.is_none()
+                            && (attribute != TrackSortAttribute::TagOrder
+                                || is_one_tag(&catalog.library.selected_tags)) =>
+                    {
+                        Some((
+                            selection_key(&catalog.library.selected_tags),
+                            prepend_track_sort(attribute, *sort),
+                        ))
+                    }
                     _ => None,
                 });
             if let Some((key, sort)) = shown {
@@ -97,6 +104,11 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
 /// The rows of the tracks the core asks for when the UI did not say.
 pub(crate) const FIRST_TRACK_ROWS: Range<usize> = 0..MAX_TRACK_ROWS;
 
+/// Whether the selection is exactly one tag: the only one a tag's order applies to.
+fn is_one_tag(selected_tags: &Option<Vec<TagId>>) -> bool {
+    matches!(selected_tags, Some(tags) if tags.len() == 1)
+}
+
 /// Show `kind` (`tracks`, `albums`, `artists`) for the tag selection, in the
 /// sort this device remembers for it, and remember it as the selection's
 /// listing.
@@ -106,7 +118,7 @@ async fn show(state: &AppState, kind: &str, range: Range<usize>) -> AppResult<()
         .read(|catalog| catalog.library.selected_tags.clone());
     let key = selection_key(&selection);
     let store = &state.device.store;
-    let shown = shown(&store.listing_view(&key).await?, kind, range);
+    let shown = shown(&store.listing_view(&key).await?, &selection, kind, range);
     store.set_listing_view(&key, Column::Shown, kind).await?;
     state.update_catalog_state(|catalog| catalog.show(shown));
     Ok(())
@@ -120,7 +132,12 @@ pub(crate) async fn first_listing(state: &AppState) -> Shown {
     let remembered = async {
         let key = selection_key(&None);
         let row = store.listing_view(&key).await?;
-        let shown = shown(&row, remembered_kind(&row, "albums"), FIRST_TRACK_ROWS);
+        let shown = shown(
+            &row,
+            &None,
+            remembered_kind(&row, "albums"),
+            FIRST_TRACK_ROWS,
+        );
         store
             .set_listing_view(&key, Column::Shown, shown.kind())
             .await?;
@@ -128,7 +145,7 @@ pub(crate) async fn first_listing(state: &AppState) -> Shown {
     };
     remembered.await.unwrap_or_else(|error| {
         log::warn!("cannot read the listing last shown: {error}");
-        shown(&ListingView::default(), "albums", FIRST_TRACK_ROWS)
+        shown(&ListingView::default(), &None, "albums", FIRST_TRACK_ROWS)
     })
 }
 
@@ -142,15 +159,25 @@ pub(crate) fn remembered_kind<'a>(row: &'a ListingView, default: &'a str) -> &'a
 }
 
 /// The listing `kind` (as [`remembered_kind`] gives it) with the sort the
-/// view remembers for it, the default otherwise. `range` is the tracks' rows.
-pub(crate) fn shown(row: &ListingView, kind: &str, range: Range<usize>) -> Shown {
+/// view remembers for it, the default otherwise (the tag's order for one tag).
+/// `range` is the tracks' rows.
+pub(crate) fn shown(
+    row: &ListingView,
+    selected_tags: &Option<Vec<TagId>>,
+    kind: &str,
+    range: Range<usize>,
+) -> Shown {
     match kind {
         "tracks" => Shown::Tracks {
             sort: row
                 .track_sort
                 .as_deref()
                 .and_then(decode_track_sort)
-                .unwrap_or(DEFAULT_TRACK_SORT),
+                .unwrap_or(if is_one_tag(selected_tags) {
+                    TAG_TRACK_SORT
+                } else {
+                    DEFAULT_TRACK_SORT
+                }),
             range,
         },
         "albums" => Shown::Albums {
@@ -220,9 +247,14 @@ fn artist_tracks(id: &ArtistId) -> TrackQuery {
 }
 
 fn library_tracks(listing: &Listing, sort: TrackSortSpec) -> TrackQuery {
+    // A remembered sort can outlive its tag, and the catalog refuses a
+    // tag's order without exactly one tag.
+    let one_tag = is_one_tag(&listing.selected_tags);
+    let mut orders = track_sort_orders(sort);
+    orders.retain(|order| one_tag || order.sort != TrackSort::TagOrder);
     TrackQuery::new()
         .filter(track_filter(&listing.selected_tags, listing.local_only))
-        .sort_orders(track_sort_orders(sort))
+        .sort_orders(orders)
 }
 
 /// `filter`, narrowed to what is on this device.
@@ -513,6 +545,8 @@ fn track_filter(selected_tags: &Option<Vec<TagId>>, local_only: bool) -> TrackFi
     let mut parts = vec![match selected_tags {
         None => TrackFilter::All,
         Some(tags) if tags.is_empty() => TrackFilter::has_no_tags(),
+        // Alone, it is what a tag's order sorts on.
+        Some(tags) if tags.len() == 1 => TrackFilter::has_tag(tags[0].clone()),
         Some(tags) => TrackFilter::has_all_tags(tags.clone()),
     }];
     if local_only {
@@ -529,6 +563,7 @@ fn track_filter(selected_tags: &Option<Vec<TagId>>, local_only: bool) -> TrackFi
 fn track_sort_orders(sort: TrackSortSpec) -> Vec<TrackSortOrder> {
     sort.into_iter()
         .map(|sort| match sort {
+            TrackSortAttribute::TagOrder => TrackSortOrder::new(TrackSort::TagOrder, true),
             TrackSortAttribute::Title(order) => TrackSortOrder::new(TrackSort::Title, is_up(order)),
             TrackSortAttribute::Artist(order) => {
                 TrackSortOrder::new(TrackSort::Artist, is_up(order))
@@ -711,9 +746,14 @@ mod tests {
         assert_eq!(
             track_filter(&tags, true),
             TrackFilter::and(vec![
-                TrackFilter::has_all_tags(vec![TagId::from("tag:jazz")]),
+                TrackFilter::has_tag(TagId::from("tag:jazz")),
                 TrackFilter::local(),
             ])
+        );
+        let tags = Some(vec![TagId::from("tag:jazz"), TagId::from("tag:rock")]);
+        assert_eq!(
+            track_filter(&tags, false),
+            TrackFilter::has_all_tags(vec![TagId::from("tag:jazz"), TagId::from("tag:rock")])
         );
     }
 }

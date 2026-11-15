@@ -33,6 +33,9 @@ impl TapeRoot {
                 .join(" & ")
         };
         let t = theme();
+        let tag = (selected.len() == 1)
+            .then(|| self.tags_view.tags.iter().find(|tag| tag.id == selected[0]))
+            .flatten();
         Some(
             div()
                 .w_full()
@@ -56,19 +59,41 @@ impl TapeRoot {
                                 cx.notify();
                             }),
                         ))
+                        .when_some(tag.and_then(|tag| tag.image_path.clone()), |row, path| {
+                            row.child(
+                                gpui::img(path)
+                                    .size(px(96.))
+                                    .rounded_lg()
+                                    .object_fit(gpui::ObjectFit::Cover),
+                            )
+                        })
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
-                                .text_size(px(20.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(t.text_primary)
-                                .child(title),
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_size(px(20.))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary)
+                                        .child(title),
+                                )
+                                .when_some(
+                                    tag.and_then(|tag| tag.description.clone()),
+                                    |column, text| {
+                                        column.child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(t.text_secondary)
+                                                .child(text),
+                                        )
+                                    },
+                                ),
                         ),
                 )
-                // TODO: description line under the title. Tags only have an id
-                // and a name for now, so there is nothing to show yet.
                 .into_any_element(),
         )
     }
@@ -92,7 +117,34 @@ impl TapeRoot {
             .text_sm()
             .text_color(t.text_secondary)
             // The row's status icon (20), its gap (gap_2 = 8) and the artwork (28).
-            .child(div().w(px(20. + 8. + 28.)).flex_none())
+            .child({
+                let cell = div().w(px(20. + 8. + 28.)).flex_none();
+                // A tag's own order: only a selection of one tag has one.
+                if self
+                    .tags_view
+                    .selected_tags
+                    .as_ref()
+                    .is_some_and(|tags| tags.len() == 1)
+                {
+                    // It has no direction: no arrow, and a click while it
+                    // sorts changes nothing.
+                    let active = sort_attribute == TrackSortAttribute::TagOrder;
+                    cell.id("sort-tag-order")
+                        .truncate()
+                        .cursor_pointer()
+                        .when(active, |cell| cell.text_color(t.text_primary))
+                        .child("#")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !active {
+                                this.update_sort(TrackSortAttribute::TagOrder);
+                                cx.notify();
+                            }
+                        }))
+                        .into_any_element()
+                } else {
+                    cell.into_any_element()
+                }
+            })
             .children(
                 [
                     (TrackSortKey::Title, 0.38_f32),
@@ -162,6 +214,7 @@ enum TrackSortKey {
 
 fn track_sort_label(attribute: TrackSortAttribute) -> &'static str {
     match attribute {
+        TrackSortAttribute::TagOrder => "Order",
         TrackSortAttribute::Title(_) => "Title",
         TrackSortAttribute::Album(_) => "Album",
         TrackSortAttribute::Year(_) => "Year",
@@ -174,7 +227,8 @@ fn track_sort_label(attribute: TrackSortAttribute) -> &'static str {
 fn same_track_sort_key(left: TrackSortAttribute, right: TrackSortAttribute) -> bool {
     matches!(
         (left, right),
-        (TrackSortAttribute::Title(_), TrackSortAttribute::Title(_))
+        (TrackSortAttribute::TagOrder, TrackSortAttribute::TagOrder)
+            | (TrackSortAttribute::Title(_), TrackSortAttribute::Title(_))
             | (TrackSortAttribute::Album(_), TrackSortAttribute::Album(_))
             | (TrackSortAttribute::Year(_), TrackSortAttribute::Year(_))
             | (TrackSortAttribute::Artist(_), TrackSortAttribute::Artist(_))
@@ -212,6 +266,7 @@ fn next_track_sort(key: TrackSortKey, current: TrackSortAttribute) -> TrackSortA
 
 fn track_sort_order(attribute: TrackSortAttribute) -> SortOrder {
     match attribute {
+        TrackSortAttribute::TagOrder => SortOrder::Up,
         TrackSortAttribute::Title(order)
         | TrackSortAttribute::Album(order)
         | TrackSortAttribute::Year(order)

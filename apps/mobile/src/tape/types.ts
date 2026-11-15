@@ -239,6 +239,8 @@ export type TracklistDto = {
 };
 
 export type TagDto = {
+  description: string | null;
+  imageUri: string | null;
   id: string;
   name: string;
   selected: boolean;

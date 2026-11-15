@@ -80,6 +80,7 @@ fn every_device_converges_on_random_histories() {
         "RenameTag",
         "DeleteTag",
         "AddTagToTrack",
+        "MoveTrackInTag",
         "RemoveTagFromTrack",
         "AddDevice",
         "RenameDevice",

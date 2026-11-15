@@ -101,6 +101,11 @@ async fn catalogs_replicate_through_the_protocol() {
         .remove_tag_from_track(&jazz, &tracks[1])
         .await
         .unwrap();
+    // Re-tag after a local untag: adding an already tagged track is now a no-op.
+    laptop
+        .remove_tag_from_track(&jazz, &tracks[0])
+        .await
+        .unwrap();
     laptop.add_tag_to_tracks(&jazz, &tracks[..1]).await.unwrap();
     phone.create_tag("jazz").await.unwrap();
 

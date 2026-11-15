@@ -1,12 +1,12 @@
 use std::ops::Range;
 
 use gpui::prelude::*;
-use gpui::{Context, ObjectFit, div, img, px, relative};
+use gpui::{Context, ObjectFit, SharedString, div, img, px, relative};
 use tape_app::{
-    AppCommand, CatalogCommand, CatalogViewModel, MAX_TRACK_ROWS, TrackRowViewModel,
-    TracksViewModel,
+    AppCommand, CatalogCommand, CatalogViewModel, MAX_TRACK_ROWS, TagCommand, TrackRowViewModel,
+    TrackSortAttribute, TracksViewModel,
 };
-use tape_core::{TagId, TrackId};
+use tape_core::{Placement, TagId, TrackId};
 
 use crate::components::scrollbar::render_scrollbar;
 use crate::components::uniform_list::uniform_list;
@@ -15,11 +15,74 @@ use crate::icons::Icon;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
+/// What is carried while rows of a tag's listing are dragged: the tracks that
+/// move, in list order, and the row the drag started on.
+#[derive(Clone)]
+struct DraggedTracks {
+    from: usize,
+    tracks: Vec<TrackId>,
+    label: SharedString,
+}
+
+/// The small card that follows the pointer during a drag.
+struct DraggedTracksPreview {
+    label: SharedString,
+}
+
+impl Render for DraggedTracksPreview {
+    fn render(&mut self, _window: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme();
+        div()
+            .max_w(px(240.))
+            .px(px(10.))
+            .py(px(6.))
+            .rounded_md()
+            .bg(t.bg_panel)
+            .border_1()
+            .border_color(t.border_modal)
+            .shadow_md()
+            .truncate()
+            .text_sm()
+            .text_color(t.text_primary)
+            .child(self.label.clone())
+    }
+}
+
 impl TapeRoot {
     fn track_data(&self) -> Option<&TracksViewModel> {
         match &self.catalog_view {
             CatalogViewModel::Tracks(data) => Some(data),
             _ => None,
+        }
+    }
+
+    /// The tag whose order the rows can be dragged to change: the one tag
+    /// selected, when its tracks are listed in its order.
+    fn reorderable_tag(&self) -> Option<&TagId> {
+        let [tag] = self.tags_view.selected_tags.as_deref()? else {
+            return None;
+        };
+        let data = self.track_data()?;
+        (data.sort[0] == TrackSortAttribute::TagOrder).then_some(tag)
+    }
+
+    /// The tracks a drag of row `index` (`track`) moves: the whole selection
+    /// if it is part of it, rows not loaded included, otherwise only it. The
+    /// catalog keeps their order.
+    fn dragged_tracks(&self, index: usize, track: &TrackRowViewModel) -> DraggedTracks {
+        let tracks = if self.selected_tracks.contains(&track.id) {
+            self.selected_tracks.clone()
+        } else {
+            vec![track.id.clone()]
+        };
+        let label = match tracks.len() {
+            1 => track.title.clone().into(),
+            count => format!("{count} tracks").into(),
+        };
+        DraggedTracks {
+            from: index,
+            tracks,
+            label,
         }
     }
 
@@ -44,6 +107,10 @@ impl TapeRoot {
             .map(format_millis)
             .unwrap_or_else(|| "--:--".to_owned());
         let selected = self.selected_tracks.contains(&track.id);
+        let dragged = self
+            .reorderable_tag()
+            .map(|_| self.dragged_tracks(index, track));
+        let drop_track_id = track.id.clone();
 
         div()
             .id(("track-row", index))
@@ -112,6 +179,45 @@ impl TapeRoot {
                 gpui::MouseButton::Right,
                 Self::track_context_menu_opener(track, cx),
             )
+            .when_some(dragged, |row, dragged| {
+                let over_id = drop_track_id.clone();
+                row.on_drag(dragged, |dragged, _, _, cx| {
+                    let label = dragged.label.clone();
+                    cx.new(|_| DraggedTracksPreview { label })
+                })
+                // A line where the tracks would land: above the row when they
+                // come from below it, under it otherwise.
+                .drag_over::<DraggedTracks>(move |style, dragged, _, _| {
+                    let accent = theme().accent;
+                    if dragged.tracks.contains(&over_id) {
+                        style
+                    } else if index > dragged.from {
+                        style.border_b_2().border_color(accent)
+                    } else {
+                        style.border_t_2().border_b_0().border_color(accent)
+                    }
+                })
+                .on_drop(cx.listener(
+                    move |this, dragged: &DraggedTracks, _, _| {
+                        if dragged.tracks.contains(&drop_track_id) {
+                            return;
+                        }
+                        let Some(tag_id) = this.reorderable_tag().cloned() else {
+                            return;
+                        };
+                        let placement = if index > dragged.from {
+                            Placement::After(drop_track_id.clone())
+                        } else {
+                            Placement::Before(drop_track_id.clone())
+                        };
+                        this.dispatch(AppCommand::Tags(TagCommand::MoveTracks {
+                            tag_id,
+                            track_ids: dragged.tracks.clone(),
+                            placement,
+                        }));
+                    },
+                ))
+            })
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                 let modifiers = event.modifiers();
                 if modifiers.secondary() || modifiers.shift {

@@ -111,6 +111,7 @@ pub(crate) struct TapeRoot {
     pub(crate) is_leaving_library: bool,
     pub(crate) library_setup_modal: Option<LibrarySetupModal>,
     pub(crate) new_tag_modal: Option<NewTagContext>,
+    pub(crate) tag_editor: Option<crate::root::tags::TagEditor>,
     pub(crate) removal_modal: Option<RemovalModal>,
     pub(crate) metadata_editor: Option<MetadataEditor>,
     pub(crate) library_care: Option<LibraryCare>,
@@ -337,6 +338,7 @@ impl TapeRoot {
             is_leaving_library: false,
             library_setup_modal: None,
             new_tag_modal: None,
+            tag_editor: None,
             removal_modal: None,
             metadata_editor: None,
             library_care: None,
@@ -510,6 +512,7 @@ impl Render for TapeRoot {
                 if self.is_search_modal_open
                     || self.library_setup_modal.is_some()
                     || self.new_tag_modal.is_some()
+                    || self.tag_editor.is_some()
                     || self.removal_modal.is_some()
                     || self.tracklist_view.replacement.is_some()
                     || self.no_space.is_some()
@@ -673,6 +676,7 @@ impl Render for TapeRoot {
             .child(self.render_settings_modal(cx))
             .child(self.render_library_info_modal(cx))
             .child(self.render_new_tag_modal(cx))
+            .child(self.render_tag_editor(cx))
             .child(self.render_downloads_modal(cx))
             .child(self.render_removal_modal(cx))
             .child(self.render_library_care(cx))

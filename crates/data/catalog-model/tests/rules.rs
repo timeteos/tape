@@ -20,7 +20,11 @@ fn a_removal_keeps_an_addition_its_author_had_not_seen() {
     write(
         &mut phone,
         1_002,
-        OperationKind::AddTagToTrack { track, tag },
+        OperationKind::AddTagToTrack {
+            track,
+            tag,
+            position: tape_core::ops::Position::first(),
+        },
     );
     sync(&phone, &mut laptop);
 
@@ -39,7 +43,11 @@ fn a_removal_keeps_an_addition_its_author_had_not_seen() {
     write(
         &mut phone,
         2_002,
-        OperationKind::AddTagToTrack { track, tag },
+        OperationKind::AddTagToTrack {
+            track,
+            tag,
+            position: tape_core::ops::Position::first(),
+        },
     );
 
     // Arrival order differs on each side.
@@ -64,13 +72,21 @@ fn a_removal_cancels_every_addition_its_author_had_seen() {
     write(
         &mut phone,
         1_002,
-        OperationKind::AddTagToTrack { track, tag },
+        OperationKind::AddTagToTrack {
+            track,
+            tag,
+            position: tape_core::ops::Position::first(),
+        },
     );
     sync(&phone, &mut laptop);
     write(
         &mut laptop,
         1_003,
-        OperationKind::AddTagToTrack { track, tag },
+        OperationKind::AddTagToTrack {
+            track,
+            tag,
+            position: tape_core::ops::Position::first(),
+        },
     );
     sync(&laptop, &mut phone);
 
@@ -222,7 +238,11 @@ fn deleting_a_tag_wins_over_its_concurrent_uses() {
     write(
         &mut phone,
         3_000,
-        OperationKind::AddTagToTrack { track, tag },
+        OperationKind::AddTagToTrack {
+            track,
+            tag,
+            position: tape_core::ops::Position::first(),
+        },
     );
     write(
         &mut phone,
@@ -261,7 +281,11 @@ fn deleting_a_track_wins_over_its_concurrent_uses() {
     write(
         &mut phone,
         3_000,
-        OperationKind::AddTagToTrack { track, tag },
+        OperationKind::AddTagToTrack {
+            track,
+            tag,
+            position: tape_core::ops::Position::first(),
+        },
     );
     write(
         &mut phone,
@@ -291,7 +315,11 @@ fn importing_a_deleted_file_again_creates_a_new_untagged_track() {
     write(
         &mut laptop,
         1_002,
-        OperationKind::AddTagToTrack { track: old, tag },
+        OperationKind::AddTagToTrack {
+            track: old,
+            tag,
+            position: tape_core::ops::Position::first(),
+        },
     );
     write(
         &mut laptop,
@@ -728,4 +756,75 @@ fn the_rows_of_a_removed_device_stay() {
         laptop.library().remote_storage(),
         phone.library().remote_storage()
     );
+}
+#[test]
+fn positions_survive_untag_and_concurrent_moves_but_not_deletions() {
+    use tape_core::ops::Position;
+    let mut phone = Replica::new(PHONE);
+    let mut laptop = Replica::new(LAPTOP);
+    let track = register_track(&mut phone, 1000, "Song", 1);
+    let tag = register_tag(&mut phone, 1001, "playlist");
+    write(
+        &mut phone,
+        1002,
+        OperationKind::AddTagToTrack {
+            track,
+            tag,
+            position: Position::first(),
+        },
+    );
+    sync(&phone, &mut laptop);
+    let later = Position::first().after().unwrap();
+    write(
+        &mut phone,
+        2000,
+        OperationKind::RemoveTagFromTrack { track, tag },
+    );
+    write(
+        &mut laptop,
+        2001,
+        OperationKind::MoveTrackInTag {
+            track,
+            tag,
+            position: later.clone(),
+        },
+    );
+    sync_both(&mut phone, &mut laptop);
+    assert_eq!(phone.snapshot(), laptop.snapshot());
+    assert!(phone.snapshot().tracks[&track].tags.is_empty());
+    assert_eq!(phone.snapshot().positions[&(tag, track)].0, later);
+    let last = later.after().unwrap();
+    write(
+        &mut phone,
+        3000,
+        OperationKind::MoveTrackInTag {
+            track,
+            tag,
+            position: last.clone(),
+        },
+    );
+    assert_eq!(phone.snapshot().positions[&(tag, track)].0, last);
+    sync(&phone, &mut laptop);
+    for delete_track in [true, false] {
+        let mut deleting = phone.clone();
+        let mut moving = laptop.clone();
+        let kind = if delete_track {
+            OperationKind::DeleteTrack { track }
+        } else {
+            OperationKind::DeleteTag { tag }
+        };
+        write(&mut deleting, 4000, kind);
+        write(
+            &mut moving,
+            4001,
+            OperationKind::MoveTrackInTag {
+                track,
+                tag,
+                position: last.after().unwrap(),
+            },
+        );
+        sync_both(&mut deleting, &mut moving);
+        assert_eq!(deleting.snapshot(), moving.snapshot());
+        assert!(deleting.snapshot().positions.is_empty());
+    }
 }

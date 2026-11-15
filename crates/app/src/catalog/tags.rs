@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use tape_core::ops::{TagField, TagValue};
 use tape_core::{TagId, TrackId};
 
 use crate::state::app::AppState;
@@ -8,8 +9,29 @@ use crate::store::Library;
 use crate::store::config_store::ListingViewColumn as Column;
 use crate::{AppError, AppResult, TagCommand, TagViewModel, TagsViewModel, TrackTagsViewModel};
 
-pub(crate) async fn handle(state: &AppState, command: TagCommand) -> AppResult<()> {
+pub(crate) async fn handle(
+    app: &crate::TapeApp,
+    state: &AppState,
+    command: TagCommand,
+) -> AppResult<()> {
     match command {
+        TagCommand::SetDescription {
+            tag_id,
+            description,
+        } => {
+            let value = normalize_description(description)?.map(TagValue::Description);
+            edit_field(state, &tag_id, TagField::Description, value).await
+        }
+        TagCommand::SetImage { tag_id, image } => {
+            let value = match image {
+                Some(path) => {
+                    let (blob, size) = app.prepare_image(path).await?;
+                    Some(TagValue::Image { blob, size })
+                }
+                None => None,
+            };
+            edit_field(state, &tag_id, TagField::Image, value).await
+        }
         TagCommand::LoadTrackTags(track_id) => load_track_tags(state, track_id).await,
         TagCommand::ToggleTrackTag { track_id, tag_id } => {
             toggle_track_tag(state, track_id, tag_id).await
@@ -19,6 +41,19 @@ pub(crate) async fn handle(state: &AppState, command: TagCommand) -> AppResult<(
         TagCommand::DeleteTag { tag_id } => delete(state, tag_id).await,
         TagCommand::AddTracksToTag { tag_id, track_ids } => {
             add_tracks(state, tag_id, track_ids).await
+        }
+        TagCommand::MoveTracks {
+            tag_id,
+            track_ids,
+            placement,
+        } => {
+            state
+                .library
+                .catalog
+                .move_tracks_in_tag(&tag_id, &track_ids, &placement)
+                .await?;
+            state.data_changed();
+            Ok(())
         }
     }
 }
@@ -137,7 +172,12 @@ pub(crate) async fn set_filter(state: &AppState, tag_ids: Option<Vec<TagId>>) ->
     let key = selection_key(&valid_tag_ids);
     let store = &state.device.store;
     let row = store.listing_view(&key).await?;
-    let shown = super::shown(&row, super::remembered_kind(&row, current.kind()), range);
+    let shown = super::shown(
+        &row,
+        &valid_tag_ids,
+        super::remembered_kind(&row, current.kind()),
+        range,
+    );
     store
         .set_listing_view(&key, Column::Shown, shown.kind())
         .await?;
@@ -148,6 +188,12 @@ pub(crate) async fn set_filter(state: &AppState, tag_ids: Option<Vec<TagId>>) ->
 /// The tags, and the files of each and of the library.
 pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
     let tags = library.catalog.list_tags().await?;
+    let local = library
+        .local_files(
+            tags.iter()
+                .filter_map(|tag| tag.image.as_ref().map(|(blob, _)| blob)),
+        )
+        .await?;
     let ids: Vec<TagId> = tags.iter().map(|tag| tag.id.clone()).collect();
     let files = library.catalog.tag_files(&ids).await?;
     let all = tape_core::TrackFilter::All;
@@ -156,6 +202,11 @@ pub(crate) async fn tags_view(library: &Library) -> AppResult<TagsViewModel> {
         tags: tags
             .into_iter()
             .map(|tag| TagViewModel {
+                has_image: tag.image.is_some(),
+                description: tag.description,
+                image_path: tag.image.as_ref().and_then(|(blob, _)| {
+                    library.artwork_path_for_view(Some(blob), local.path(Some(blob)), 192)
+                }),
                 files: files.get(&tag.id).copied().unwrap_or_default(),
                 id: tag.id,
                 name: tag.display_name,
@@ -223,4 +274,37 @@ fn tag_name(name: String) -> Result<String, AppError> {
     } else {
         Ok(name)
     }
+}
+
+/// Set or clear a tag's description or image; nothing is written when it
+/// already has that value.
+async fn edit_field(
+    state: &AppState,
+    tag_id: &TagId,
+    field: TagField,
+    value: Option<TagValue>,
+) -> AppResult<()> {
+    if state
+        .library
+        .catalog
+        .edit_tag_field(tag_id, field, value)
+        .await?
+    {
+        state.data_changed();
+    }
+    Ok(())
+}
+
+fn normalize_description(description: Option<String>) -> AppResult<Option<String>> {
+    let text = description
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.chars().count() > 240 {
+        return Err(AppError::Invalid(
+            "Tag description exceeds 240 characters".into(),
+        ));
+    }
+    Ok((!text.is_empty()).then_some(text))
 }

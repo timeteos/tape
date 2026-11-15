@@ -4,11 +4,11 @@ use std::sync::Arc;
 
 use tape_core::ops::{
     self, Author, Clock, DeviceId, DeviceKey, DiscoverySecret, NewTrack, Operation, OperationKind,
-    Readiness, Timestamp, TrackField, TrackValue, readiness,
+    Readiness, TagField, TagValue, Timestamp, TrackField, TrackValue, readiness,
 };
 use tape_core::{
     Album, AlbumGroup, AlbumGroupQuery, AlbumId, AlbumQuery, Artist, ArtistId, ArtistQuery, BlobId,
-    TagId, TagQuery, TrackFilter, TrackId, TrackQuery,
+    Placement, TagId, TagQuery, TrackFilter, TrackId, TrackQuery,
 };
 use tokio::sync::{Mutex, broadcast};
 use turso::{Builder, Connection, params, params_from_iter};
@@ -697,15 +697,146 @@ impl Catalog {
         tag: &TagId,
         tracks: &[TrackId],
     ) -> Result<(), CatalogError> {
+        let mut author = self.inner.author.lock().await;
+        let mut rows = self
+            .inner
+            .connection
+            .query(
+                "SELECT track_id FROM track_tag_associations WHERE tag_id = ?1",
+                [tag.0.as_str()],
+            )
+            .await?;
+        let mut seen = HashSet::new();
+        while let Some(row) = rows.next().await? {
+            seen.insert(TrackId(row.get(0)?));
+        }
+        drop(rows);
+        let tracks: Vec<_> = tracks
+            .iter()
+            .filter(|t| seen.insert((*t).clone()))
+            .collect();
+        // After the last track carrying the tag: an untagged track keeps its
+        // position row, which must not count.
+        let mut rows = self
+            .inner
+            .connection
+            .query(
+                "SELECT position FROM track_tag_positions
+                 WHERE tag_id = ?1
+                   AND track_id IN (SELECT track_id FROM track_tag_associations WHERE tag_id = ?1)
+                 ORDER BY position DESC LIMIT 1",
+                [tag.0.as_str()],
+            )
+            .await?;
+        let max = rows
+            .next()
+            .await?
+            .map(|r| r.get::<Vec<u8>>(0))
+            .transpose()?
+            .map(ops::Position::from_bytes)
+            .transpose()
+            .map_err(position_error)?;
+        drop(rows);
+        let positions =
+            ops::Position::spread(max.as_ref(), None, tracks.len()).map_err(position_error)?;
         let tag = tag_op_id(tag)?;
         let mut kinds = Vec::with_capacity(tracks.len());
-        for track in tracks {
+        for (track, position) in tracks.into_iter().zip(positions) {
             kinds.push(OperationKind::AddTagToTrack {
                 track: track_op_id(track)?,
                 tag,
+                position,
             });
         }
-        self.write(kinds).await.map(drop)
+        self.write_locked(&mut author, Timestamp(now_ms()), kinds)
+            .await
+            .map(drop)
+    }
+
+    /// Move tracks just before or just after a track of the tag, keeping
+    /// their order relative to each other.
+    pub async fn move_tracks_in_tag(
+        &self,
+        tag: &TagId,
+        tracks: &[TrackId],
+        placement: &Placement,
+    ) -> Result<(), CatalogError> {
+        let mut author = self.inner.author.lock().await;
+        let mut rows = self.inner.connection.query(
+            "SELECT p.track_id, p.position FROM track_tag_positions p
+             WHERE p.tag_id = ?1 AND p.track_id IN (SELECT track_id FROM track_tag_associations WHERE tag_id = ?1)
+             ORDER BY p.position, p.track_id", [tag.0.as_str()]).await?;
+        let mut ordered = Vec::new();
+        while let Some(row) = rows.next().await? {
+            ordered.push((
+                TrackId(row.get(0)?),
+                ops::Position::from_bytes(row.get(1)?).map_err(position_error)?,
+            ));
+        }
+        drop(rows);
+        let old: HashMap<_, _> = ordered.iter().cloned().collect();
+        let mut moved = HashSet::new();
+        for track in tracks {
+            if !moved.insert(track.clone()) || !old.contains_key(track) {
+                return Err(CatalogError::InvalidInput(
+                    "Moved tracks must be distinct members of the tag".into(),
+                ));
+            }
+        }
+        let (Placement::Before(anchor) | Placement::After(anchor)) = placement;
+        if moved.contains(anchor) || !old.contains_key(anchor) {
+            return Err(CatalogError::InvalidInput(
+                "Destination must be an unmoved member of the tag".into(),
+            ));
+        }
+        if tracks.is_empty() {
+            return Ok(());
+        }
+        // The moved tracks keep their order relative to each other, whatever
+        // order they were given in (a selection is not in list order).
+        let (moving, rest): (Vec<_>, Vec<_>) =
+            ordered.into_iter().partition(|(id, _)| moved.contains(id));
+        let ordered = rest;
+        let anchor = ordered.iter().position(|(id, _)| id == anchor).unwrap();
+        let index = match placement {
+            Placement::Before(_) => anchor,
+            Placement::After(_) => anchor + 1,
+        };
+        let mut start = index;
+        let mut end = index;
+        if index > 0 && index < ordered.len() && ordered[index - 1].1 == ordered[index].1 {
+            let tied = &ordered[index].1;
+            while start > 0 && ordered[start - 1].1 == *tied {
+                start -= 1;
+            }
+            while end < ordered.len() && ordered[end].1 == *tied {
+                end += 1;
+            }
+        }
+        let mut sequence: Vec<_> = ordered[start..index]
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect();
+        sequence.extend(moving.into_iter().map(|(id, _)| id));
+        sequence.extend(ordered[index..end].iter().map(|(id, _)| id.clone()));
+        let lower = start.checked_sub(1).map(|i| &ordered[i].1);
+        let upper = ordered.get(end).map(|(_, p)| p);
+        let positions =
+            ops::Position::spread(lower, upper, sequence.len()).map_err(position_error)?;
+        let tag = tag_op_id(tag)?;
+        let mut kinds = Vec::new();
+        for (track, position) in sequence.into_iter().zip(positions) {
+            if old.get(&track) != Some(&position) {
+                kinds.push(OperationKind::MoveTrackInTag {
+                    track: track_op_id(&track)?,
+                    tag,
+                    position,
+                });
+            }
+        }
+        self.write_locked(&mut author, Timestamp(now_ms()), kinds)
+            .await
+            .map(drop)
     }
 
     pub async fn remove_tag_from_track(
@@ -1448,12 +1579,50 @@ impl Catalog {
         self.tags(TagQuery::new()).await
     }
 
+    /// Set a tag's `field` to `value`, or clear it (`None`), unless it
+    /// already is. Compared and written under the author lock, so no sync
+    /// changes it in between. Whether an operation was written.
+    pub async fn edit_tag_field(
+        &self,
+        tag: &TagId,
+        field: TagField,
+        value: Option<TagValue>,
+    ) -> Result<bool, CatalogError> {
+        if value.as_ref().is_some_and(|value| value.field() != field) {
+            return Err(CatalogError::InvalidInput(
+                "Tag field/value mismatch".into(),
+            ));
+        }
+        let mut author = self.inner.author.lock().await;
+        let current = self
+            .tag(tag)
+            .await?
+            .ok_or_else(|| CatalogError::InvalidInput("Tag no longer exists".into()))?;
+        let unchanged = match (&value, field) {
+            (None, TagField::Description) => current.description.is_none(),
+            (None, TagField::Image) => current.image.is_none(),
+            (Some(TagValue::Description(text)), _) => current.description.as_ref() == Some(text),
+            (Some(TagValue::Image { blob, size }), _) => current.image == Some((*blob, *size)),
+        };
+        if unchanged {
+            return Ok(false);
+        }
+        let tag = tag_op_id(tag)?;
+        let kind = match value {
+            Some(value) => OperationKind::SetTagField { tag, value },
+            None => OperationKind::ClearTagField { tag, field },
+        };
+        self.write_locked(&mut author, Timestamp(now_ms()), vec![kind])
+            .await?;
+        Ok(true)
+    }
+
     pub async fn tag(&self, id: &TagId) -> Result<Option<Tag>, CatalogError> {
         let mut rows = self
             .inner
             .readers
             .query(
-                "SELECT id, name, display_name FROM tags WHERE id = ?1",
+                "SELECT id, name, display_name, description, image_blob_id, image_size FROM tags WHERE id = ?1",
                 [id.0.as_str()],
             )
             .await?;
@@ -1464,6 +1633,8 @@ impl Catalog {
             id: TagId(row.get(0)?),
             name: row.get(1)?,
             display_name: row.get(2)?,
+            description: row.get(3)?,
+            image: option_blob(row.get(4)?)?.zip(row.get::<Option<i64>>(5)?.map(|n| n as u64)),
         }))
     }
 
@@ -1471,7 +1642,8 @@ impl Catalog {
     pub async fn tag_usage(&self, query: TagQuery) -> Result<Vec<TagUsage>, CatalogError> {
         let mut sql = String::from(
             r#"SELECT tags.id, tags.name, tags.display_name, tags.last_used,
-                      (SELECT COUNT(*) FROM track_tags WHERE track_tags.tag_id = tags.id)
+                      (SELECT COUNT(*) FROM track_tags WHERE track_tags.tag_id = tags.id),
+                      tags.description, tags.image_blob_id, tags.image_size
                FROM tags
                ORDER BY tags.last_used DESC, tags.display_name COLLATE NOCASE ASC, tags.id ASC"#,
         );
@@ -1489,6 +1661,9 @@ impl Catalog {
                     id: TagId(row.get(0)?),
                     name: row.get(1)?,
                     display_name: row.get(2)?,
+                    description: row.get(5)?,
+                    image: option_blob(row.get(6)?)?
+                        .zip(row.get::<Option<i64>>(7)?.map(|n| n as u64)),
                 },
                 last_used: row.get::<i64>(3)?.max(0) as u64,
                 track_count: i64_to_u32(row.get(4)?, "track_count")?,
@@ -1562,10 +1737,12 @@ async fn check_live_targets(
         | OperationKind::DeleteTrack { track }
         | OperationKind::RecordListen { track, .. }
         | OperationKind::RecordListeningTime { track, .. } => (Some(*track), None),
-        OperationKind::RenameTag { tag, .. } | OperationKind::DeleteTag { tag } => {
-            (None, Some(*tag))
-        }
-        OperationKind::AddTagToTrack { track, tag }
+        OperationKind::SetTagField { tag, .. }
+        | OperationKind::ClearTagField { tag, .. }
+        | OperationKind::RenameTag { tag, .. }
+        | OperationKind::DeleteTag { tag } => (None, Some(*tag)),
+        OperationKind::AddTagToTrack { track, tag, .. }
+        | OperationKind::MoveTrackInTag { track, tag, .. }
         | OperationKind::RemoveTagFromTrack { track, tag } => (Some(*track), Some(*tag)),
         OperationKind::Observed { .. }
         | OperationKind::RegisterTrack(_)
@@ -1608,4 +1785,7 @@ impl TrackIdRows {
             .map(|row| Ok(TrackId(row.get(0)?)))
             .transpose()
     }
+}
+fn position_error(error: ops::PositionError) -> CatalogError {
+    CatalogError::InvalidInput(error.to_string())
 }

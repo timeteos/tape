@@ -144,7 +144,7 @@ use the trusted peer network or give the catalog a network dependency.
    can only be given a URL; the ticket that URL carries is obtained through
    `tape-network` ([0005](0005-downloads.md)).
 4. **Each protocol crate owns its message types**, versioned by a protocol
-   identifier (e.g. `tape.replication/3`), so an old build fails cleanly
+   identifier (e.g. `tape.replication/4`), so an old build fails cleanly
    instead of misreading messages.
 5. **Each protocol crate implements both sides** (client and server); the
    server half is fed by the network's incoming requests.

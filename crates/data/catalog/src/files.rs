@@ -220,17 +220,15 @@ impl Catalog {
             .collect())
     }
 
-    /// Every cover a track of the library refers to, each once. An album
-    /// shows the cover of one of its tracks, so these are all the covers
-    /// shown, including a disc's own.
+    /// Every cover a track or tag refers to, each once, including disc covers.
     pub async fn covers(&self) -> Result<Vec<NeededFile>, CatalogError> {
         let mut rows = self
             .inner
             .readers
             .query(
-                "SELECT cover_blob_id, MAX(cover_size) FROM tracks \
-                 WHERE cover_blob_id IS NOT NULL AND cover_size IS NOT NULL \
-                 GROUP BY cover_blob_id",
+                "SELECT blob, MAX(size) FROM (SELECT cover_blob_id AS blob, cover_size AS size FROM tracks \
+                 UNION ALL SELECT image_blob_id AS blob, image_size AS size FROM tags) \
+                 WHERE blob IS NOT NULL AND size IS NOT NULL GROUP BY blob",
                 (),
             )
             .await?;
@@ -246,21 +244,21 @@ impl Catalog {
         Ok(covers)
     }
 
-    /// What to call each of these files: its track's title, or for a cover
-    /// its album's. A blob no track uses has none.
+    /// What to call each file: its track's title, album title, or tag display name.
     pub async fn file_titles(
         &self,
         blobs: &[BlobId],
     ) -> Result<HashMap<BlobId, String>, CatalogError> {
         let mut titles = HashMap::new();
-        for (column, title) in [
-            ("blob_id", "title"),
-            ("cover_blob_id", "COALESCE(album, title)"),
+        for (table, column, title) in [
+            ("tags", "image_blob_id", "display_name"),
+            ("tracks", "blob_id", "title"),
+            ("tracks", "cover_blob_id", "COALESCE(album, title)"),
         ] {
             for chunk in blobs.chunks(400) {
                 let placeholders = vec!["?"; chunk.len()].join(", ");
                 let sql = format!(
-                    "SELECT {column}, {title} FROM tracks WHERE {column} IN ({placeholders})"
+                    "SELECT {column}, {title} FROM {table} WHERE {column} IN ({placeholders})"
                 );
                 let ids: Vec<String> = chunk.iter().map(|blob| blob.to_text()).collect();
                 let mut rows = self
@@ -278,17 +276,19 @@ impl Catalog {
         Ok(titles)
     }
 
-    /// Of these blobs, those a live track uses, as its audio or its cover.
+    /// Of these blobs, those a live track or tag uses as audio or artwork.
     pub async fn used_among(&self, blobs: &[BlobId]) -> Result<HashSet<BlobId>, CatalogError> {
         let mut used = HashSet::new();
         for chunk in blobs.chunks(400) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
             let sql = format!(
                 "SELECT blob_id FROM tracks WHERE blob_id IN ({placeholders}) \
-                 UNION SELECT cover_blob_id FROM tracks WHERE cover_blob_id IN ({placeholders})"
+                 UNION SELECT cover_blob_id FROM tracks WHERE cover_blob_id IN ({placeholders}) \
+                 UNION SELECT image_blob_id FROM tags WHERE image_blob_id IN ({placeholders})"
             );
             let ids: Vec<String> = chunk
                 .iter()
+                .chain(chunk.iter())
                 .chain(chunk.iter())
                 .map(|blob| blob.to_text())
                 .collect();

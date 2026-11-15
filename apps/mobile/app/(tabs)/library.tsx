@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
 import { useFocusEffect, useRouter } from "expo-router";
+import { Image } from "expo-image";
 import {
   ActivityIndicator,
   BackHandler,
@@ -301,6 +302,9 @@ export default function LibraryScreen() {
       <View style={styles.catalog}>
         <View style={styles.header}>
           <View style={styles.titleRow}>
+            {selected.length === 1 && selected[0].imageUri && (
+              <Image source={{ uri: selected[0].imageUri }} style={{ width: 96, height: 96, borderRadius: 12, marginRight: 12 }} contentFit="cover" />
+            )}
             <Text numberOfLines={1} style={[styles.title, styles.titleText]}>
               {title}
             </Text>
@@ -318,6 +322,9 @@ export default function LibraryScreen() {
               </Pressable>
             )}
           </View>
+          {selected.length === 1 && selected[0].description && (
+            <Text style={{ color: colors.secondary, marginTop: 8 }}>{selected[0].description}</Text>
+          )}
           <Text numberOfLines={1} style={styles.stats}>
             {plural(count, noun)}
             {activeTab !== "tags" &&
