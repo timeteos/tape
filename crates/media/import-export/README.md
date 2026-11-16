@@ -15,10 +15,11 @@ desktop only: the desktop app adapts these functions to the app's
   writes into `scratch` its normalized copy (its audio, without its
   metadata), hashed as it is written, and its cover; returns them with the
   fields of its track, read from its tags (`lofty`).
-- `export(audio, dir, stem, tags)`: for exporting the library, copies a
-  stored file as it is to `dir/stem.ext` (the extension told by its
-  content; ` (2)`, ` (3)`... when the name is taken, never replacing a
-  file) and writes the library's fields and cover into the copy.
+- `export(folder, tracks, playlists, progress)`: writes a catalog snapshot into
+  artist/album folders, tags copies of the stored audio, and creates M3U8
+  playlists. This crate owns the layout, safe names, collision numbering and
+  progress; no existing file is replaced. Formats are detected from content,
+  including extensionless stored files.
 
 ## Normalized copies
 
@@ -36,6 +37,6 @@ a damaged file as `Failed`, never a panic.
   refused.
 - `tests/import.rs`: `list` and `prepare`.
 - `tests/playlists.rs`: bounded UTF-8 playlist parsing and local discovery.
-- `tests/export.rs`: `export` of each format's stored copy.
+- `tests/export.rs`: each format's stored copy, folder layout, playlists, missing files and collisions.
 - `examples/import_folder.rs`: makes the copies of a real folder and says
   how long it took and what was refused.

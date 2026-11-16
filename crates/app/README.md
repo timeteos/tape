@@ -309,12 +309,13 @@ enter app mode; a catalog command only needs `AppState`.
 
 ## Exporting the library
 
-`src/files/export.rs`: `TapeApp::export_library(folder)` copies each track
+`src/files/export.rs`: `TapeApp::export_library(folder, progress)` copies each track
 this device has into `folder` at `Artist/Album/NN Title.ext` (the album
 artist, else the artist; `Unknown Artist`, `Unknown Album` when there is
 none; `D-NN` past disc 1), names made safe for any file system. The
-importer's `export` copies the stored audio as it is and writes the
-library's current fields, sort names and available cover into the copy. Each tag
+app snapshots metadata and resolves local files; the platform
+importer's batch `export` owns the file layout and copies the stored audio as it is and writes the
+library's current fields and available cover into the copy. Each tag
 (including an empty tag) becomes `Tag.m3u8` at the root, in the tag's order, with relative
 paths. No file is ever replaced: a name taken gets ` (2)`, ` (3)`... A
 folder inside the app's own files is refused. `ExportReport` counts the

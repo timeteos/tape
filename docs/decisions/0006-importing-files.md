@@ -261,9 +261,12 @@ is removed.
 ### Exporting the library
 
 Desktop can export the library to a chosen folder through the same optional
-importer service. The app snapshots current metadata and tag order, copies
-locally available audio into `Artist/Album/tracks`, and writes current fields,
-sort names and available artwork into those copies. Missing audio is reported.
+importer service. The app snapshots current metadata and tag order and locates
+local files. The platform importer receives the whole export snapshot; it owns
+`Artist/Album/tracks`, safe filenames, numbered collisions, audio tagging and
+M3U8 writing, and reports progress after each copied, skipped or failed track.
+Only catalog metadata and available artwork are written, not internal search
+sort keys. Missing audio is reported.
 Every tag becomes a relative M3U8 playlist, including empty tags.
 
 Sources remain unchanged. Existing files are never replaced: repeated exports

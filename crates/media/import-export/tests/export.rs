@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use lofty::picture::PictureType;
 use lofty::prelude::{Accessor, TaggedFileExt};
 use lofty::tag::ItemKey;
-use tape_core::import::{ExportTags, Source};
+use tape_core::TrackId;
+use tape_core::import::{ExportPlaylist, ExportTags, ExportTrack, Source};
 use tape_import_export::{export, prepare};
 
 const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 9, 9];
@@ -60,18 +61,17 @@ fn export_copies_each_format_with_the_library_fields_and_cover() {
         let audio = stored(fixture, dir.path());
         let before = fs::read(&audio).unwrap();
 
-        let path = export(
-            &audio,
+        let report = export(
             dir.path(),
-            "07 Edited Title",
-            &tags(Some(cover.clone())),
+            vec![track(Some(audio.clone()), tags(Some(cover.clone())))],
+            vec![],
+            &|_| {},
         )
         .unwrap_or_else(|error| panic!("{fixture}: {error}"));
-
-        assert_eq!(
-            path,
-            dir.path().join(format!("07 Edited Title.{extension}"))
-        );
+        assert_eq!(report.exported, 1, "{:?}", report.failed);
+        let path = dir.path().join(format!(
+            "Various/Edited Album/2-07 Edited Title.{extension}"
+        ));
         assert_eq!(
             fs::read(&audio).unwrap(),
             before,
@@ -87,6 +87,16 @@ fn export_copies_each_format_with_the_library_fields_and_cover() {
             Some("Various"),
             "{fixture}"
         );
+        assert_eq!(
+            tag.get_string(ItemKey::TrackArtistSortOrder),
+            None,
+            "{fixture}"
+        );
+        assert_eq!(
+            tag.get_string(ItemKey::AlbumArtistSortOrder),
+            None,
+            "{fixture}"
+        );
         assert_eq!(tag.track(), Some(7), "{fixture}");
         assert_eq!(tag.disk(), Some(2), "{fixture}");
         assert_eq!(tag.date().map(|date| date.year), Some(1999), "{fixture}");
@@ -100,17 +110,59 @@ fn export_copies_each_format_with_the_library_fields_and_cover() {
     }
 }
 
+fn track(audio: Option<PathBuf>, tags: ExportTags) -> ExportTrack {
+    ExportTrack {
+        id: TrackId("0000000000000001-1".into()),
+        audio,
+        tags,
+        duration_seconds: Some(1),
+    }
+}
+
 #[test]
-fn export_never_replaces_an_existing_file() {
+fn export_layout_playlists_missing_audio_and_existing_files() {
     let dir = tempfile::tempdir().unwrap();
     let audio = stored("sine.flac", dir.path());
-    let taken = dir.path().join("Song.flac");
+    let mut fields = tags(None);
+    fields.artist = "#AC/DC".into();
+    fields.album_artist = None;
+    fields.album = None;
+    let album = dir.path().join("#AC_DC/Unknown Album");
+    fs::create_dir_all(&album).unwrap();
+    let taken = album.join("2-07 Edited Title.flac");
     fs::write(&taken, b"the user's own file").unwrap();
-
-    let first = export(&audio, dir.path(), "Song", &tags(None)).unwrap();
-    let second = export(&audio, dir.path(), "Song", &tags(None)).unwrap();
-
-    assert_eq!(first, dir.path().join("Song (2).flac"));
-    assert_eq!(second, dir.path().join("Song (3).flac"));
+    let item = track(Some(audio), fields.clone());
+    let playlist = ExportPlaylist {
+        name: "Road: trip".into(),
+        tracks: vec![item.id.clone()],
+    };
+    let empty = ExportPlaylist {
+        name: "Empty".into(),
+        tracks: vec![],
+    };
+    let mut missing = track(None, fields);
+    missing.id = TrackId("0000000000000001-2".into());
+    let report = export(
+        dir.path(),
+        vec![item.clone(), missing],
+        vec![playlist, empty],
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(
+        (report.exported, report.playlists, report.missing.len()),
+        (1, 2, 1)
+    );
+    assert!(report.failed.is_empty());
     assert_eq!(fs::read(&taken).unwrap(), b"the user's own file");
+    assert!(album.join("2-07 Edited Title (2).flac").is_file());
+    let text = fs::read_to_string(dir.path().join("Road_ trip.m3u8")).unwrap();
+    assert!(text.contains("./#AC_DC/Unknown Album/2-07 Edited Title (2).flac\n"));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("Empty.m3u8")).unwrap(),
+        "#EXTM3U\n#PLAYLIST:Empty\n"
+    );
+    let report = export(dir.path(), vec![item], vec![], &|_| {}).unwrap();
+    assert_eq!(report.exported, 1);
+    assert!(album.join("2-07 Edited Title (3).flac").is_file());
 }

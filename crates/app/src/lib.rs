@@ -29,9 +29,9 @@ pub use commands::{
 };
 pub use devices::replication::CatalogLog;
 pub use error::{AppError, AppResult};
-pub use files::export::{ExportPhase, ExportProgress, ExportReport};
 pub use files::importer::{
-    ExportTags, ImportError, ImportPlan, Importer, Playlist, Prepared, PreparedFile, Source,
+    ExportPhase, ExportPlaylist, ExportProgress, ExportReport, ExportTags, ExportTrack,
+    ImportError, ImportPlan, Importer, Playlist, Prepared, PreparedFile, Source,
 };
 pub use runtime::{CommandSender, CommandView, ViewNode};
 pub use state::app::AppView;

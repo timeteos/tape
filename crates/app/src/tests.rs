@@ -626,8 +626,6 @@ impl LibraryStorageService for TempLibraryStorage {
 #[derive(Default)]
 struct TestImporter {
     prepared: std::sync::atomic::AtomicUsize,
-    /// The tags of each file exported.
-    exported: std::sync::Mutex<Vec<crate::ExportTags>>,
 }
 
 impl crate::Importer for TestImporter {
@@ -637,13 +635,12 @@ impl crate::Importer for TestImporter {
 
     fn export(
         &self,
-        audio: &Path,
-        dir: &Path,
-        stem: &str,
-        tags: &crate::ExportTags,
-    ) -> Result<PathBuf, crate::ImportError> {
-        self.exported.lock().unwrap().push(tags.clone());
-        tape_import_export::export(audio, dir, stem, tags)
+        folder: &Path,
+        tracks: Vec<crate::ExportTrack>,
+        playlists: Vec<crate::ExportPlaylist>,
+        progress: &dyn Fn(crate::ExportProgress),
+    ) -> Result<crate::ExportReport, crate::ImportError> {
+        tape_import_export::export(folder, tracks, playlists, progress)
     }
 
     fn prepare_image(
@@ -653,10 +650,6 @@ impl crate::Importer for TestImporter {
     ) -> Result<crate::PreparedFile, crate::ImportError> {
         tape_import_export::prepare_image(path, scratch)
     }
-    fn list(&self, root: &Path) -> Result<Vec<crate::Source>, crate::ImportError> {
-        tape_import_export::list(root)
-    }
-
     fn prepare(
         &self,
         source: &crate::Source,
@@ -6078,11 +6071,9 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
     let progress = Arc::new(std::sync::Mutex::new(Vec::new()));
     let observed = Arc::clone(&progress);
     let report = rt
-        .block_on(
-            app.export_library_with_progress(out.clone(), move |current| {
-                observed.lock().unwrap().push(current);
-            }),
-        )
+        .block_on(app.export_library(out.clone(), move |current| {
+            observed.lock().unwrap().push(current);
+        }))
         .unwrap();
     let progress = progress.lock().unwrap();
     assert_eq!(
@@ -6121,15 +6112,6 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
         b"mine"
     );
     assert!(album.join("03 Song_One (2).flac").is_file());
-    let exported = importer.exported.lock().unwrap().clone();
-    let flac_tags = exported
-        .iter()
-        .find(|tags| tags.title == "Song/One")
-        .unwrap();
-    assert_eq!(flac_tags.artist, "#AC/DC");
-    assert_eq!(flac_tags.album.as_deref(), Some("Live"));
-    assert_eq!(flac_tags.track_number, Some(3));
-
     let kept_dir = out.join(format!("{}/Unknown Album", kept.artist));
     let kept_file = std::fs::read_dir(&kept_dir)
         .unwrap()
@@ -6162,11 +6144,9 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
     let progress = Arc::new(std::sync::Mutex::new(Vec::new()));
     let observed = Arc::clone(&progress);
     let report = rt
-        .block_on(
-            app.export_library_with_progress(failed_out, move |current| {
-                observed.lock().unwrap().push(current);
-            }),
-        )
+        .block_on(app.export_library(failed_out, move |current| {
+            observed.lock().unwrap().push(current);
+        }))
         .unwrap();
     assert_eq!(report.exported, 0);
     assert_eq!(report.failed.len(), 2);
@@ -6216,7 +6196,7 @@ fn exported_playlists_round_trip_tags_order_empty_tags_and_cached_sources() {
     let report = source
         .inner
         .runtime
-        .block_on(source.export_library(out.clone()))
+        .block_on(source.export_library(out.clone(), |_| {}))
         .unwrap();
     assert_eq!((report.exported, report.playlists), (3, 2));
     assert!(out.join("#été 🌿 (2).m3u8").is_file());

@@ -2,10 +2,11 @@
 //! desktop app gives one, built on `tape-import-export`; mobile gives none, and
 //! the app then cannot import.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub use tape_core::import::{
-    ExportTags, ImportError, ImportPlan, Playlist, Prepared, PreparedFile, Source,
+    ExportPhase, ExportPlaylist, ExportProgress, ExportReport, ExportTags, ExportTrack,
+    ImportError, ImportPlan, Playlist, Prepared, PreparedFile, Source,
 };
 
 /// Turns a user's file into a normalized copy and the fields of its track.
@@ -14,13 +15,8 @@ pub use tape_core::import::{
 /// Both calls are slow (disk, CPU) and blocking: the app makes them on
 /// threads of its own, one file per `prepare`.
 pub trait Importer: Send + Sync {
-    /// Find audio and local playlists. Legacy importers can keep listing audio only.
-    fn scan(&self, root: &Path) -> Result<ImportPlan, ImportError> {
-        Ok(ImportPlan {
-            sources: self.list(root)?,
-            ..ImportPlan::default()
-        })
-    }
+    /// Find audio and local playlists.
+    fn scan(&self, root: &Path) -> Result<ImportPlan, ImportError>;
 
     /// Read technical audio properties. Called on a blocking worker.
     fn audio_properties(&self, _path: &Path) -> Option<tape_core::import::AudioProperties> {
@@ -32,22 +28,16 @@ pub trait Importer: Send + Sync {
         Err(ImportError::Failed("Artwork editing is unavailable".into()))
     }
 
-    /// Copies the stored `audio` file into `dir`, named `stem` and the
-    /// extension of its format, numbered when that name is taken, and
-    /// writes `tags` into the copy. Never replaces a file. Blocking.
+    /// Export a catalog snapshot into a folder. Blocking; never replaces files.
     fn export(
         &self,
-        _audio: &Path,
-        _dir: &Path,
-        _stem: &str,
-        _tags: &ExportTags,
-    ) -> Result<PathBuf, ImportError> {
+        _folder: &Path,
+        _tracks: Vec<ExportTrack>,
+        _playlists: Vec<ExportPlaylist>,
+        _progress: &dyn Fn(ExportProgress),
+    ) -> Result<ExportReport, ImportError> {
         Err(ImportError::Unsupported("exporting".into()))
     }
-
-    /// The files under `root` (or `root` itself) that may be audio, sorted
-    /// by path, without opening any.
-    fn list(&self, root: &Path) -> Result<Vec<Source>, ImportError>;
 
     /// Reads `source` without changing it, and writes its normalized copy,
     /// and its cover if any, into `scratch`.

@@ -103,3 +103,49 @@ pub struct ExportTags {
     pub year: Option<u32>,
     pub cover: Option<PathBuf>,
 }
+
+/// What an export did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExportReport {
+    /// Tracks copied.
+    pub exported: usize,
+    /// Playlists written, including tags with no locally available tracks.
+    pub playlists: usize,
+    /// "Artist – Title" of the tracks whose file is not on this device.
+    pub missing: Vec<String>,
+    /// "Artist – Title: why" of the tracks that could not be copied.
+    pub failed: Vec<String>,
+}
+
+/// Work currently being done by the library export.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ExportPhase {
+    #[default]
+    Preparing,
+    Tracks,
+    Playlists,
+}
+
+/// Progress advances after each track is copied, skipped, or fails.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExportProgress {
+    pub phase: ExportPhase,
+    pub processed: usize,
+    pub total: usize,
+}
+
+/// A catalog track and the local files needed to export it.
+#[derive(Debug, Clone)]
+pub struct ExportTrack {
+    pub id: crate::TrackId,
+    pub audio: Option<PathBuf>,
+    pub tags: ExportTags,
+    pub duration_seconds: Option<u32>,
+}
+
+/// A tag's display name and ordered track identifiers.
+#[derive(Debug, Clone)]
+pub struct ExportPlaylist {
+    pub name: String,
+    pub tracks: Vec<crate::TrackId>,
+}

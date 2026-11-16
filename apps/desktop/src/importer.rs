@@ -26,16 +26,12 @@ impl Importer for DesktopImporter {
 
     fn export(
         &self,
-        audio: &Path,
-        dir: &Path,
-        stem: &str,
-        tags: &tape_app::ExportTags,
-    ) -> Result<std::path::PathBuf, ImportError> {
-        tape_import_export::export(audio, dir, stem, tags)
-    }
-
-    fn list(&self, root: &Path) -> Result<Vec<Source>, ImportError> {
-        tape_import_export::list(root)
+        folder: &Path,
+        tracks: Vec<tape_app::ExportTrack>,
+        playlists: Vec<tape_app::ExportPlaylist>,
+        progress: &dyn Fn(tape_app::ExportProgress),
+    ) -> Result<tape_app::ExportReport, ImportError> {
+        tape_import_export::export(folder, tracks, playlists, progress)
     }
 
     fn prepare(&self, source: &Source, scratch: &Path) -> Result<Prepared, ImportError> {

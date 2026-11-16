@@ -68,15 +68,18 @@ fn wait_for_snapshot(
 struct LargeArtistImporter;
 
 impl tape_app::Importer for LargeArtistImporter {
-    fn list(&self, root: &std::path::Path) -> Result<Vec<tape_app::Source>, tape_app::ImportError> {
-        Ok((0..202)
-            .map(|index| tape_app::Source {
-                path: root.join(index.to_string()),
-                size: 1,
-                modified: std::time::SystemTime::UNIX_EPOCH,
-                folder_cover: None,
-            })
-            .collect())
+    fn scan(&self, root: &std::path::Path) -> Result<tape_app::ImportPlan, tape_app::ImportError> {
+        Ok(tape_app::ImportPlan {
+            sources: (0..202)
+                .map(|index| tape_app::Source {
+                    path: root.join(index.to_string()),
+                    size: 1,
+                    modified: std::time::SystemTime::UNIX_EPOCH,
+                    folder_cover: None,
+                })
+                .collect(),
+            ..Default::default()
+        })
     }
 
     fn prepare(
