@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use tape_core::ops::{
     self, Author, Clock, DeviceId, DeviceKey, DiscoverySecret, NewTrack, Operation, OperationKind,
-    Readiness, TagField, TagValue, Timestamp, TrackField, TrackValue, readiness,
+    PlaySource, Readiness, TagField, TagValue, Timestamp, TrackField, TrackValue, readiness,
 };
 use tape_core::{
     Album, AlbumGroup, AlbumGroupQuery, AlbumId, AlbumQuery, Artist, ArtistId, ArtistQuery, BlobId,
@@ -659,6 +659,12 @@ impl Catalog {
             .map(drop)
     }
 
+    pub async fn record_play_intent(&self, source: PlaySource) -> Result<(), CatalogError> {
+        self.write(vec![OperationKind::RecordPlayIntent { source }])
+            .await
+            .map(drop)
+    }
+
     pub async fn record_listening_time(
         &self,
         track: &TrackId,
@@ -947,7 +953,6 @@ impl Catalog {
                 cover_art: option_blob(row.get(13)?)?,
                 cover_art_size_bytes: row.get::<Option<i64>>(14)?.map(|value| value as u64),
                 listen_count: row.get::<i64>(15)? as u64,
-                listening_seconds: row.get::<i64>(16)? as u64,
             });
         }
         Ok(tracks)
@@ -1747,7 +1752,11 @@ async fn check_live_targets(
         OperationKind::AddTagToTrack { track, tag, .. }
         | OperationKind::MoveTrackInTag { track, tag, .. }
         | OperationKind::RemoveTagFromTrack { track, tag } => (Some(*track), Some(*tag)),
-        OperationKind::Observed { .. }
+        OperationKind::RecordPlayIntent {
+            source: PlaySource::Tag(tag),
+        } => (None, Some(*tag)),
+        OperationKind::RecordPlayIntent { .. }
+        | OperationKind::Observed { .. }
         | OperationKind::RegisterTrack(_)
         | OperationKind::RegisterTag { .. }
         | OperationKind::AddDevice { .. }

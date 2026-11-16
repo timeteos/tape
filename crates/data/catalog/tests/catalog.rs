@@ -853,6 +853,71 @@ async fn a_member_renamed_while_removed_ends_the_same_everywhere() {
     assert!(laptop.devices().await.unwrap().is_empty());
 }
 
+/// ADR 0001: a listen and a listening time are one `plays` row each, none
+/// is kept for a deleted track whatever the order, a play intent keeps the
+/// latest time per source, and a deleted tag keeps no intent.
+#[tokio::test]
+async fn plays_and_play_intents_follow_the_log() {
+    use ops::PlaySource;
+    let a = memory_catalog(LAPTOP).await;
+    let b = empty_catalog(PHONE).await;
+    let track = a
+        .register_tracks_with_covers(vec![(new_track("Da Funk", "Homework", 3), None)])
+        .await
+        .unwrap()
+        .remove(0);
+    let gone = a
+        .register_tracks_with_covers(vec![(new_track("Aerodynamic", "Discovery", 4), None)])
+        .await
+        .unwrap()
+        .remove(0);
+    let tag = a.create_tag("Evening").await.unwrap();
+    sync(&a, &b).await;
+    assert!(snapshot(&a).await.plays.is_empty());
+    a.record_listening_time(&track, 5).await.unwrap();
+    a.record_listen(&track, 2).await.unwrap();
+    a.record_listen(&gone, 1).await.unwrap();
+    let plays = snapshot(&a).await.plays;
+    assert_eq!(plays.len(), 3);
+    let key = ops::TrackId::try_from(&track).unwrap();
+    let mine: Vec<_> = plays.values().filter(|play| play.track == key).collect();
+    assert_eq!(mine.len(), 2);
+    assert!(mine.iter().all(|play| play.device == LAPTOP));
+    assert_eq!(mine.iter().map(|play| play.listens).sum::<u32>(), 2);
+    assert_eq!(mine.iter().map(|play| play.seconds).sum::<u32>(), 5);
+    assert_eq!(a.track(&track).await.unwrap().unwrap().listen_count, 2);
+    // Deleted on one device while the other listens to it, then each applies
+    // the other's operation in the opposite order.
+    sync(&a, &b).await;
+    b.record_listen(&gone, 1).await.unwrap();
+    a.delete_track(&gone).await.unwrap();
+    assert_eq!(snapshot(&a).await.plays.len(), 2);
+
+    let album = PlaySource::Album(tape_core::AlbumId("Daft Punk\0Homework".into()));
+    let op_tag = ops::TagId::try_from(&tag).unwrap();
+    a.record_play_intent(album.clone()).await.unwrap();
+    a.record_play_intent(album).await.unwrap();
+    a.record_play_intent(PlaySource::Tag(op_tag)).await.unwrap();
+    assert_eq!(snapshot(&a).await.play_intents.len(), 2);
+    // Written concurrently with the deletion of the tag: no row either way.
+    sync(&a, &b).await;
+    b.record_play_intent(PlaySource::Tag(op_tag)).await.unwrap();
+    a.delete_tag(&tag).await.unwrap();
+    assert_eq!(snapshot(&a).await.play_intents.len(), 1);
+    assert!(matches!(
+        a.record_play_intent(PlaySource::Tag(op_tag)).await,
+        Err(CatalogError::NotFound(_))
+    ));
+    sync(&a, &b).await;
+    sync(&b, &a).await;
+    let expected = snapshot(&a).await;
+    assert_eq!(expected.play_intents.len(), 1);
+    assert_eq!(expected.plays.len(), 2);
+    assert_eq!(snapshot(&b).await, expected);
+    a.rebuild().await.unwrap();
+    assert_eq!(snapshot(&a).await, expected);
+}
+
 /// ADR 0006: an imported track and its cover are written together, the
 /// cover pointing at the track written just before it.
 #[tokio::test]
@@ -2970,7 +3035,7 @@ async fn previous_schema_is_rejected_without_legacy_support() {
         .unwrap();
     drop(catalog);
     match Catalog::open(path).await {
-        Err(CatalogError::Schema(message)) => assert!(message.contains("expected 19")),
+        Err(CatalogError::Schema(message)) => assert!(message.contains("expected 21")),
         _ => panic!("schema 18 must require recreating the library"),
     }
 }

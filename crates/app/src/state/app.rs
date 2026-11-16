@@ -15,6 +15,7 @@ use tokio::sync::{mpsc, watch};
 
 #[derive(Clone)]
 pub struct AppView {
+    pub listening_stats: ViewNode<crate::ListeningStatsViewModel>,
     pub player: ViewNode<Option<PlayerViewModel>>,
     pub catalog: ViewNode<CatalogViewModel>,
     pub tracklist: ViewNode<TracklistViewModel>,
@@ -28,6 +29,7 @@ pub struct AppView {
 
 #[derive(Clone)]
 pub(crate) struct AppState {
+    pub(crate) listening_stats: RuntimeNode<crate::ListeningStatsViewModel>,
     pub(crate) library: Library,
     pub(crate) playback: tape_player::Playback,
     pub(crate) tracklist_page: Arc<Mutex<(Option<usize>, usize)>>,
@@ -113,6 +115,10 @@ impl AppState {
             ),
             notifications,
             library_info: RuntimeNode::named("app.library_info", library_info),
+            listening_stats: RuntimeNode::named(
+                "app.listening_stats",
+                crate::ListeningStatsViewModel::default(),
+            ),
             downloads: RuntimeNode::named("app.downloads", DownloadsViewModel::default()),
             session_tasks: Arc::new(SessionTasks::default()),
             accounting_done: watch::channel(true).0,
@@ -248,6 +254,7 @@ impl AppState {
             track_tags: self.track_tags.view_node(),
             status: self.status.view_node(),
             library_info: self.library_info.view_node(),
+            listening_stats: self.listening_stats.view_node(),
             downloads: self.downloads.view_node(),
         }
     }

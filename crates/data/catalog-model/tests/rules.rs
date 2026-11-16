@@ -339,7 +339,7 @@ fn importing_a_deleted_file_again_creates_a_new_untagged_track() {
     assert_ne!(old, new);
     let view = &laptop.snapshot().tracks[&new];
     assert!(view.tags.is_empty());
-    assert_eq!(view.listen_count, 0);
+    assert!(laptop.snapshot().plays.is_empty());
     assert_eq!(laptop.snapshot().tracks.len(), 1);
 }
 
@@ -446,9 +446,22 @@ fn listens_add_up_across_devices() {
         OperationKind::RecordListeningTime { track, seconds: 60 },
     );
     sync_both(&mut laptop, &mut phone);
-    let view = &laptop.snapshot().tracks[&track];
-    assert_eq!(view.listen_count, 5);
-    assert_eq!(view.listening_seconds, 60);
+    let plays = laptop.snapshot().plays;
+    assert_eq!(plays.len(), 3);
+    assert_eq!(plays.values().map(|play| play.listens).sum::<u32>(), 5);
+    assert_eq!(plays.values().map(|play| play.seconds).sum::<u32>(), 60);
+    assert!(plays.values().all(|play| play.track == track));
+    assert_eq!(laptop.snapshot(), phone.snapshot());
+
+    // Listens recorded on another device are removed with the track, in any order.
+    write(&mut laptop, 3_000, OperationKind::DeleteTrack { track });
+    write(
+        &mut phone,
+        3_000,
+        OperationKind::RecordListen { track, count: 1 },
+    );
+    sync_both(&mut laptop, &mut phone);
+    assert!(laptop.snapshot().plays.is_empty());
     assert_eq!(laptop.snapshot(), phone.snapshot());
 }
 

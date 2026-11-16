@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use tape_core::ops::{
-    BlobId, DeviceId, DeviceKey, DiscoverySecret, NewTrack, Operation, OperationKind, Readiness,
-    TagField, TagValue, Timestamp, TrackField, TrackValue, readiness,
+    BlobId, DeviceId, DeviceKey, DiscoverySecret, NewTrack, Operation, OperationKind, PlaySource,
+    Readiness, TagField, TagValue, Timestamp, TrackField, TrackValue, readiness,
 };
 
 use crate::{Library, Replica};
@@ -78,6 +78,7 @@ pub fn kind_name(kind: &OperationKind) -> &'static str {
         OperationKind::DeleteTrack { .. } => "DeleteTrack",
         OperationKind::RecordListen { .. } => "RecordListen",
         OperationKind::RecordListeningTime { .. } => "RecordListeningTime",
+        OperationKind::RecordPlayIntent { .. } => "RecordPlayIntent",
         OperationKind::RegisterTag { .. } => "RegisterTag",
         OperationKind::RenameTag { .. } => "RenameTag",
         OperationKind::SetTagField { .. } => "SetTagField",
@@ -170,7 +171,19 @@ impl Sim {
                 track: *rng.pick(&tracks)?,
                 seconds: rng.below(300) as u32,
             },
-            55..=57 => OperationKind::SetTagField {
+            // Ids that sometimes name a grouping of the generated tracks
+            // and sometimes none. A tag is live here, and may be deleted
+            // concurrently elsewhere.
+            55 => OperationKind::RecordPlayIntent {
+                source: match rng.below(3) {
+                    0 => PlaySource::Album(
+                        format!("Artist {}\0Album {}", rng.below(4), rng.below(4)).into(),
+                    ),
+                    1 => PlaySource::Artist(format!("artist:Artist {}", rng.below(4)).into()),
+                    _ => PlaySource::Tag(*rng.pick(&tags)?),
+                },
+            },
+            56..=57 => OperationKind::SetTagField {
                 tag: *rng.pick(&tags)?,
                 value: if rng.chance(0.5) {
                     TagValue::Description(format!("Description {}", rng.below(3)))

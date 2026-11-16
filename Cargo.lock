@@ -7219,6 +7219,7 @@ name = "tape-app"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "chrono",
  "fs4",
  "image",
  "log",

@@ -49,9 +49,13 @@ fn icons_follow_the_style_guide() {
     }
 }
 
-/// Every file in assets/icons is declared as an `Icon`.
+/// Every shared icon is declared on desktop or referenced by mobile.
 #[test]
 fn no_unused_icon_files() {
+    let mobile = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../mobile/src/components/SharedIcon.tsx"
+    ));
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/icons");
     for entry in std::fs::read_dir(dir).unwrap() {
         let name = entry.unwrap().file_name().into_string().unwrap();
@@ -59,8 +63,9 @@ fn no_unused_icon_files() {
             assert!(
                 Icon::ALL
                     .iter()
-                    .any(|icon| icon.asset_path() == format!("icons/{name}")),
-                "{name} is not declared in icons.rs"
+                    .any(|icon| icon.asset_path() == format!("icons/{name}"))
+                    || mobile.contains(&format!("assets/icons/{name}\"")),
+                "{name} is not used by desktop or mobile"
             );
         }
     }

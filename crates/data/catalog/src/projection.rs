@@ -11,8 +11,8 @@
 //! tag row means it was deleted, and the operation changes nothing.
 
 use tape_core::ops::{
-    BlobId, Clock, DeviceId, NewTrack, OpId, Operation, OperationKind, TagField, TagId, TagValue,
-    TrackField, TrackId, TrackValue, Version,
+    BlobId, Clock, DeviceId, NewTrack, OpId, Operation, OperationKind, PlaySource, TagField, TagId,
+    TagValue, TrackField, TrackId, TrackValue, Version,
 };
 use turso::{Connection, Value, params};
 
@@ -63,19 +63,25 @@ pub(crate) async fn apply(
         }
         OperationKind::DeleteTrack { track } => delete_track(connection, *track).await,
         OperationKind::RecordListen { track, count } => {
-            connection
-                .execute(
-                    "UPDATE tracks SET listen_count = listen_count + ?1 WHERE id = ?2",
-                    params![i64::from(*count), track_key(*track)],
-                )
-                .await?;
-            Ok(())
+            record_play(connection, operation, *track, i64::from(*count), 0).await
         }
         OperationKind::RecordListeningTime { track, seconds } => {
+            record_play(connection, operation, *track, 0, i64::from(*seconds)).await
+        }
+        OperationKind::RecordPlayIntent { source } => {
+            let (kind, id) = match source {
+                PlaySource::Album(id) => ("album", id.0.clone()),
+                PlaySource::Artist(id) => ("artist", id.0.clone()),
+                PlaySource::Tag(tag) => ("tag", tag_key(*tag)),
+            };
+            // A tag that was deleted has no row: nothing to record.
             connection
                 .execute(
-                    "UPDATE tracks SET listening_seconds = listening_seconds + ?1 WHERE id = ?2",
-                    params![i64::from(*seconds), track_key(*track)],
+                    r#"INSERT INTO play_intents (kind, id, last_played_ms)
+                       SELECT ?1, ?2, ?3
+                       WHERE ?1 != 'tag' OR EXISTS (SELECT 1 FROM tags WHERE id = ?2)
+                       ON CONFLICT (kind, id) DO UPDATE SET last_played_ms = MAX(last_played_ms, excluded.last_played_ms)"#,
+                    params![kind, id, operation.timestamp.0 as i64],
                 )
                 .await?;
             Ok(())
@@ -435,7 +441,36 @@ async fn delete_track(connection: &Connection, track: TrackId) -> Result<(), Cat
         )
         .await?;
     connection
+        .execute("DELETE FROM plays WHERE track_id = ?1", [key.as_str()])
+        .await?;
+    connection
         .execute("DELETE FROM tracks WHERE id = ?1", [key.as_str()])
+        .await?;
+    Ok(())
+}
+
+/// One row for the operation, unless the track was deleted.
+async fn record_play(
+    connection: &Connection,
+    operation: &Operation,
+    track: TrackId,
+    listens: i64,
+    seconds: i64,
+) -> Result<(), CatalogError> {
+    connection
+        .execute(
+            r#"INSERT INTO plays (id, track_id, device, at_ms, listens, seconds)
+               SELECT ?1, ?2, ?3, ?4, ?5, ?6
+               WHERE EXISTS (SELECT 1 FROM tracks WHERE id = ?2)"#,
+            params![
+                operation.id.to_text(),
+                track_key(track),
+                device_to_sql(operation.author()),
+                operation.timestamp.0 as i64,
+                listens,
+                seconds
+            ],
+        )
         .await?;
     Ok(())
 }
@@ -470,6 +505,12 @@ async fn delete_tag(connection: &Connection, tag: TagId) -> Result<(), CatalogEr
     connection
         .execute(
             "DELETE FROM track_tag_positions WHERE tag_id = ?1",
+            [key.as_str()],
+        )
+        .await?;
+    connection
+        .execute(
+            "DELETE FROM play_intents WHERE kind = 'tag' AND id = ?1",
             [key.as_str()],
         )
         .await?;

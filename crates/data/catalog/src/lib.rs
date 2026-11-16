@@ -11,6 +11,8 @@ mod query_sql;
 mod readers;
 pub mod schema;
 mod search;
+mod stats;
+pub use stats::*;
 mod types;
 mod util;
 

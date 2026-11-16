@@ -1,0 +1,173 @@
+//! Listening statistics, read from `plays` (ADR 0001, `RecordListen`).
+//!
+//! Local time is `at_ms / 1000 + utc_offset_seconds`: one offset for the
+//! whole range, so days and hours across a daylight saving change are off
+//! by the change.
+use turso::{Connection, IntoParams, params};
+
+use crate::{Catalog, CatalogError};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatsBucket {
+    Day,
+    Month,
+}
+
+/// A row of a ranking, or a bucket of the chart.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StatsEntry {
+    pub name: String,
+    /// What else names it (an album's artist), or empty.
+    pub detail: String,
+    /// Listens for the rankings, seconds for buckets and devices.
+    pub value: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListeningStats {
+    pub seconds: i64,
+    pub listens: i64,
+    /// Distinct tracks listened to.
+    pub tracks: i64,
+    /// Distinct local days with any play.
+    pub days: i64,
+    pub library_tracks: i64,
+    /// The first play in the library, in any range.
+    pub first_at_ms: Option<i64>,
+    /// Named `YYYY-MM-DD` or `YYYY-MM`, in order; empty ones are missing.
+    pub buckets: Vec<StatsEntry>,
+    pub artists: Vec<StatsEntry>,
+    pub albums: Vec<StatsEntry>,
+    pub top_tracks: Vec<StatsEntry>,
+    /// Seconds by local weekday and hour: `weekday * 24 + hour`, Monday 0.
+    pub hours: Vec<i64>,
+    pub devices: Vec<StatsEntry>,
+}
+
+impl Catalog {
+    /// Statistics over the plays of `[from_ms, to_ms)`.
+    pub async fn listening_stats(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+        utc_offset_seconds: i32,
+        bucket: StatsBucket,
+    ) -> Result<ListeningStats, CatalogError> {
+        let reader = self.inner.readers.lease()?;
+        let mut rows = reader
+            .query(
+                r#"SELECT COALESCE(SUM(seconds), 0), COALESCE(SUM(listens), 0),
+                          COUNT(DISTINCT CASE WHEN listens > 0 THEN track_id END),
+                          COUNT(DISTINCT date(at_ms / 1000 + ?3, 'unixepoch')),
+                          (SELECT COUNT(*) FROM tracks),
+                          (SELECT MIN(at_ms) FROM plays)
+                   FROM plays WHERE at_ms >= ?1 AND at_ms < ?2"#,
+                params![from_ms, to_ms, utc_offset_seconds],
+            )
+            .await?;
+        let row = rows.next().await?.expect("an aggregate gives one row");
+        let mut stats = ListeningStats {
+            seconds: row.get(0)?,
+            listens: row.get(1)?,
+            tracks: row.get(2)?,
+            days: row.get(3)?,
+            library_tracks: row.get(4)?,
+            first_at_ms: row.get(5)?,
+            hours: vec![0; 7 * 24],
+            ..ListeningStats::default()
+        };
+        drop(rows);
+
+        let format = match bucket {
+            StatsBucket::Day => "%Y-%m-%d",
+            StatsBucket::Month => "%Y-%m",
+        };
+        stats.buckets = entries(
+            &reader,
+            &format!(
+                r#"SELECT strftime('{format}', at_ms / 1000 + ?3, 'unixepoch'), '', SUM(seconds)
+                   FROM plays WHERE at_ms >= ?1 AND at_ms < ?2
+                   GROUP BY 1 ORDER BY 1"#
+            ),
+            params![from_ms, to_ms, utc_offset_seconds],
+        )
+        .await?;
+        stats.artists = entries(
+            &reader,
+            r#"SELECT t.artist, '', SUM(p.listens)
+               FROM plays p JOIN tracks t ON t.id = p.track_id
+               WHERE p.at_ms >= ?1 AND p.at_ms < ?2
+               GROUP BY t.artist_id HAVING SUM(p.listens) > 0
+               ORDER BY 3 DESC, 1 LIMIT 5"#,
+            params![from_ms, to_ms],
+        )
+        .await?;
+        stats.albums = entries(
+            &reader,
+            r#"SELECT COALESCE(t.album, 'Unknown album'), COALESCE(t.album_artist, t.artist),
+                      SUM(p.listens)
+               FROM plays p JOIN tracks t ON t.id = p.track_id
+               WHERE p.at_ms >= ?1 AND p.at_ms < ?2
+               GROUP BY t.album_id HAVING SUM(p.listens) > 0
+               ORDER BY 3 DESC, 1 LIMIT 5"#,
+            params![from_ms, to_ms],
+        )
+        .await?;
+        stats.top_tracks = entries(
+            &reader,
+            r#"SELECT t.title, t.artist, SUM(p.listens)
+               FROM plays p JOIN tracks t ON t.id = p.track_id
+               WHERE p.at_ms >= ?1 AND p.at_ms < ?2
+               GROUP BY t.id HAVING SUM(p.listens) > 0
+               ORDER BY 3 DESC, 1 LIMIT 5"#,
+            params![from_ms, to_ms],
+        )
+        .await?;
+        stats.devices = entries(
+            &reader,
+            r#"SELECT COALESCE(d.name, 'Unknown device'), '', SUM(p.seconds)
+               FROM plays p LEFT JOIN devices d ON d.id = p.device
+               WHERE p.at_ms >= ?1 AND p.at_ms < ?2
+               GROUP BY p.device HAVING SUM(p.seconds) > 0
+               ORDER BY 3 DESC, 1"#,
+            params![from_ms, to_ms],
+        )
+        .await?;
+
+        // strftime('%w') counts from Sunday.
+        let mut rows = reader
+            .query(
+                r#"SELECT (CAST(strftime('%w', at_ms / 1000 + ?3, 'unixepoch') AS INTEGER) + 6) % 7,
+                          CAST(strftime('%H', at_ms / 1000 + ?3, 'unixepoch') AS INTEGER),
+                          SUM(seconds)
+                   FROM plays WHERE at_ms >= ?1 AND at_ms < ?2
+                   GROUP BY 1, 2"#,
+                params![from_ms, to_ms, utc_offset_seconds],
+            )
+            .await?;
+        while let Some(row) = rows.next().await? {
+            let weekday: i64 = row.get(0)?;
+            let hour: i64 = row.get(1)?;
+            stats.hours[(weekday * 24 + hour) as usize] = row.get(2)?;
+        }
+        Ok(stats)
+    }
+}
+
+/// The rows of a query giving name, detail and value.
+async fn entries(
+    connection: &Connection,
+    sql: &str,
+    params: impl IntoParams,
+) -> Result<Vec<StatsEntry>, CatalogError> {
+    let mut rows = connection.query(sql, params).await?;
+    let mut entries = Vec::new();
+    while let Some(row) = rows.next().await? {
+        entries.push(StatsEntry {
+            name: row.get(0)?,
+            detail: row.get(1)?,
+            value: row.get(2)?,
+        });
+    }
+    Ok(entries)
+}

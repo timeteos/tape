@@ -64,6 +64,15 @@ impl TapeRoot {
         )));
     }
 
+    /// Plays the view shown, in its order or shuffled.
+    pub(crate) fn play_view(&mut self, random: bool) {
+        self.dispatch(AppCommand::Playback(PlaybackCommand::Play(if random {
+            Order::Random
+        } else {
+            Order::Canonic
+        })));
+    }
+
     pub(crate) fn toggle_playback(&mut self) {
         self.dispatch(AppCommand::Playback(PlaybackCommand::TogglePlayback));
     }

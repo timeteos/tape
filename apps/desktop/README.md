@@ -59,7 +59,13 @@ Inspirations concrètes retenues du repo observé :
 État actuel :
 - cette crate ouvre une fenêtre native `GPUI` ;
 - `TapeApp::open` rend la main tout de suite : la fenêtre affiche « Opening… » tant que l'état est `Loading` ;
-- elle consomme des subscriptions séparées par surface (`player`, `catalog`, `tracklist`, `search_palette`, `tags`, `track_tags`, `status`, `library_info`, `downloads`) au lieu d'un snapshot applicatif unique ;
+- elle consomme des subscriptions séparées par surface (`player`, `catalog`, `tracklist`, `search_palette`, `tags`, `track_tags`, `status`, `library_info`, `listening_stats`, `downloads`) au lieu d'un snapshot applicatif unique ;
+
+Le nom de bibliothèque ouvre une fenêtre avec les sections Listening (par défaut),
+Devices, Downloads et Leave library. Listening affiche les statistiques de toute
+la bibliothèque par semaine, mois, année ou depuis le début. La période choisie
+reste en mémoire pendant l'exécution ; les données sont relues à l'ouverture et
+au changement de période, sans rafraîchissement continu.
 - elle affiche les vues pistes, albums, détail album, artistes et détail artiste (commandes `ShowTracks`, `ShowAlbums`, `ShowArtists`, `OpenAlbum`, `OpenArtist`, `ClosePage`) ;
 - le panneau de gauche contient la recherche (Ctrl-P / ⌘P), le filtre « On this device », les entrées Tracks / Albums / Artists et la liste des tags ;
 - la vue pistes est virtualisée, triable par titre, album, artiste ou durée, avec statut du fichier (local, distant, téléchargement) ; elle charge les pistes par fenêtres de 1024 lignes et ne redemande pas une fenêtre tant que les lignes visibles sont dans celle déjà demandée et qu'aucune vue n'est arrivée (sinon l'app abandonne chaque réponse pour la demande suivante) ;
@@ -72,6 +78,7 @@ Inspirations concrètes retenues du repo observé :
 - elle affiche un écran de démarrage dédié quand il n'y a pas de bibliothèque, avec `Create library` et `Join a library`, et un écran « Your library is empty » avec `Import music` quand elle est vide ;
 - le code d'invitation tapé reste local à la UI ; sa soumission passe par `SetupCommand::JoinLibrary { code }`, et une erreur revient par le statut de l'écran de démarrage ;
 - elle lance la lecture au clic sur une piste locale (`PlaybackCommand::Play(Order::StartingAt(track_id))`) ; les pistes absentes de l'appareil ne se lancent pas ;
+- les boutons `Play` et `Shuffle` (en-tête des listings, pages album et artiste) lancent la vue affichée (`Order::Canonic` ou `Order::Random`) et sont inactifs sans piste sur l'appareil ;
 - Ctrl/⌘-clic et Shift-clic sélectionnent plusieurs pistes ; le clic droit ouvre un menu (`Play`, `Play next`, `Add to queue`, `Download`, `Remove from this device`, `Tags…`) ;
 - elle affiche la piste courante, la position et quelques erreurs utilisateur simples ; la position avance par repaint toutes les 500 ms pendant la lecture, à partir de la position portée par l'état du player ;
 - elle permet de scrubber la barre de progression à la souris avec `seek` au relâchement ;

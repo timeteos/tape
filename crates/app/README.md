@@ -111,9 +111,19 @@ App mode publishes granular nodes:
 - track tags
 - status
 - library info
+- listening statistics (`listening_stats`)
 - downloads
 
 There is no root app view node.
+
+`CatalogCommand::ShowListeningStats { period, back }` publishes whole-library
+statistics on `listening_stats`, once per request. `StatsPeriod` selects Monday
+weeks, calendar months, calendar years or all time; `back` selects earlier periods.
+`ListeningStatsViewModel` carries totals, comparison seconds, labeled buckets,
+top five artists/albums/tracks, Monday-first hourly cells and named devices.
+It ignores listing filters and does not refresh on data changes. Calendar and SQL
+grouping use the current local UTC offset for the entire range, so historical
+hours and days across DST are approximate.
 
 The catalog, tags and search views are projections (`src/projection.rs`): a command never computes
 them. It changes what to show (`CatalogState`, the text searched) or the library's data, says so
@@ -220,8 +230,8 @@ when it handles `Play(Order)`, before queueing the internal `PlaybackRequest`. T
 play, show B" plays A even when the worker runs after B opens. It captures the query, not the
 database contents: the local track IDs are resolved when the worker runs.
 
-The controller still runs the other groups itself, in the order dispatched: catalog commands only
-change `CatalogState` or signal the projections, imports only queue, tags, devices and
+The controller still runs the other groups itself, in the order dispatched: catalog commands
+change `CatalogState` or signal the projections (statistics read and publish once), imports only queue, tags, devices and
 notifications are short. `LeaveLibrary` also runs there, and calls `files::downloads::cancel_all`
 directly: it stops the world ([ADR 0010](../../docs/decisions/0010-changing-library.md)) and does
 not wait behind the files queue.

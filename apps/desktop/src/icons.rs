@@ -48,6 +48,7 @@ icons! {
     PlayerPrevious => "player_previous",
     Plus => "plus",
     Settings => "settings",
+    Shuffle => "shuffle",
     Tag => "tag",
     Warning => "warning",
 }

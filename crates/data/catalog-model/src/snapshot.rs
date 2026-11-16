@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use tape_core::ops::{BlobId, DeviceId, DeviceKey, DiscoverySecret, TagId, TrackId};
+use tape_core::ops::{BlobId, DeviceId, DeviceKey, DiscoverySecret, OpId, TagId, TrackId};
 
-use crate::library::Library;
+use crate::library::{Library, Play};
 
 /// The replicated content of a library, as views would show it. Two devices
 /// that applied the same operations must produce equal snapshots.
@@ -16,6 +16,10 @@ pub struct Snapshot {
     /// Members of the library.
     pub devices: BTreeMap<DeviceId, DeviceView>,
     pub discovery_secret: Option<DiscoverySecret>,
+    /// `(kind, id)` to when it was last chosen to play.
+    pub play_intents: BTreeMap<(&'static str, String), u64>,
+    /// Listens and listening time, by the id of the recording operation.
+    pub plays: BTreeMap<OpId, Play>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,8 +41,6 @@ pub struct TrackView {
     pub disc_number: Option<u32>,
     pub year: Option<u32>,
     pub cover: Option<(BlobId, u64)>,
-    pub listen_count: u64,
-    pub listening_seconds: u64,
     pub tags: BTreeSet<TagId>,
 }
 
@@ -85,8 +87,6 @@ pub(crate) fn build(library: &Library) -> Snapshot {
                 disc_number: track.disc_number.value,
                 year: track.year.value,
                 cover: track.cover.value,
-                listen_count: track.listen_count,
-                listening_seconds: track.listening_seconds,
                 tags: BTreeSet::new(),
             };
             (*id, view)
@@ -189,5 +189,7 @@ pub(crate) fn build(library: &Library) -> Snapshot {
         artists,
         devices,
         discovery_secret: library.discovery_secret.as_ref().map(|secret| secret.value),
+        play_intents: library.play_intents.clone(),
+        plays: library.plays.clone(),
     }
 }

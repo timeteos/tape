@@ -39,6 +39,8 @@ impl TapeRoot {
         self.library_setup_modal = None;
         self.is_settings_modal_open = false;
         self.is_library_info_modal_open = true;
+        self.library_section = 0;
+        self.request_listening_stats(self.stats_period, 0);
         self.leave_armed_at = None;
         self.dispatch(AppCommand::Devices(DeviceCommand::RefreshDeviceName));
     }
@@ -177,8 +179,55 @@ impl TapeRoot {
         }
 
         let t = theme();
+        let mut navigation = div()
+            .w(px(138.))
+            .border_r_1()
+            .border_color(t.border_modal)
+            .flex_none()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1();
+        for (section, label) in ["Listening", "Devices", "Downloads", "Leave library"]
+            .into_iter()
+            .enumerate()
+        {
+            if section == 3 {
+                navigation = navigation.child(div().flex_1());
+            }
+            navigation = navigation.child(
+                div()
+                    .id(("library-section", section))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .when(self.library_section == section, |d| d.bg(t.bg_input))
+                    .text_color(if section == 3 {
+                        t.danger_text
+                    } else {
+                        t.text_primary
+                    })
+                    .cursor_pointer()
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.library_section = section;
+                        if section == 0 {
+                            this.request_listening_stats(this.stats_period, 0);
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        let pane = match self.library_section {
+            0 => self.render_listening_stats(cx),
+            1 => self.render_devices_section(cx),
+            2 => self.render_downloads_section(cx),
+            _ => self.render_leave_section(cx),
+        };
         let card = div()
-            .w(px(480.))
+            .w(px(690.))
+            .h(px(760.))
+            .max_h(gpui::relative(0.9))
             .max_w_full()
             .py_1()
             .bg(t.bg_surface)
@@ -190,11 +239,17 @@ impl TapeRoot {
             .flex_col()
             .child(self.render_library_info_header(cx))
             .child(Self::sidebar_divider())
-            .child(self.render_devices_section(cx))
-            .child(Self::sidebar_divider())
-            .child(self.render_downloads_section(cx))
-            .child(Self::sidebar_divider())
-            .child(self.render_leave_section(cx));
+            .child(
+                div().flex().flex_1().min_h_0().child(navigation).child(
+                    div()
+                        .id("library-pane")
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_y_scroll()
+                        .p_3()
+                        .child(pane),
+                ),
+            );
 
         modal_layer(
             "library-info-modal",

@@ -11,38 +11,70 @@ use crate::root::tags::{DESCRIPTION_LIMIT, collapsed};
 use crate::theme::theme;
 
 impl TapeRoot {
-    /// Title header for the selected tags. Only rendered in library listings
-    /// while a tag selection is active. Its back arrow clears the selection,
-    /// as the tags panel's "Reset" does.
+    /// Title header of the library listings: "All music", or the selected
+    /// tags, with Play and Shuffle for what is listed. With a selection, its
+    /// back arrow clears it, as the tags panel's "Reset" does.
     pub(crate) fn render_content_header(
         &self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        if !matches!(
-            self.catalog_view,
-            CatalogViewModel::Tracks(_)
-                | CatalogViewModel::Albums(_)
-                | CatalogViewModel::Artists(_)
-        ) {
-            return None;
-        }
-        let selected = self.tags_view.selected_tags.as_ref()?;
-        let title = if selected.is_empty() {
-            "Untagged".to_owned()
-        } else {
-            self.tags_view
+        let totals = match &self.catalog_view {
+            CatalogViewModel::Tracks(data) => data.totals,
+            CatalogViewModel::Albums(data) => data.totals,
+            CatalogViewModel::Artists(data) => data.totals,
+            _ => return None,
+        };
+        let selected = self.tags_view.selected_tags.as_ref();
+        let title = match selected {
+            None => "All music".to_owned(),
+            Some(selected) if selected.is_empty() => "Untagged".to_owned(),
+            Some(selected) => self
+                .tags_view
                 .tags
                 .iter()
                 .filter(|tag| selected.contains(&tag.id))
                 .map(|tag| tag.name.as_str())
                 .collect::<Vec<_>>()
-                .join(" & ")
+                .join(" & "),
         };
         let t = theme();
-        let tag = (selected.len() == 1)
-            .then(|| self.tags_view.tags.iter().find(|tag| tag.id == selected[0]))
-            .flatten();
+        let tag = selected
+            .filter(|selected| selected.len() == 1)
+            .and_then(|selected| self.tags_view.tags.iter().find(|tag| tag.id == selected[0]));
+        let buttons = self.render_play_buttons("content-play", totals.downloaded_bytes > 0, cx);
+        let row = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_2()
+            .when(selected.is_some(), |row| {
+                row.child(Self::ghost_icon_button(
+                    "tag-header-back",
+                    Icon::ArrowLeft,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_tag_filter(None);
+                        cx.notify();
+                    }),
+                ))
+            });
+        let row = match tag.zip(self.tag_header.as_ref()) {
+            Some((tag, header)) => {
+                row.child(self.render_tag_header_edit(tag, header, buttons, window, cx))
+            }
+            None => row
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(20.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child(title),
+                )
+                .child(buttons),
+        };
         Some(
             div()
                 .w_full()
@@ -52,33 +84,7 @@ impl TapeRoot {
                 .pb_2()
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(Self::ghost_icon_button(
-                            "tag-header-back",
-                            Icon::ArrowLeft,
-                            cx.listener(|this, _, _, cx| {
-                                this.set_tag_filter(None);
-                                cx.notify();
-                            }),
-                        ))
-                        .children(tag.zip(self.tag_header.as_ref()).map(|(tag, header)| {
-                            self.render_tag_header_edit(tag, header, window, cx)
-                        }))
-                        .children(tag.is_none().then(|| {
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(20.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(t.text_primary)
-                                .child(title)
-                        })),
-                )
+                .child(row)
                 .into_any_element(),
         )
     }
@@ -88,6 +94,7 @@ impl TapeRoot {
         &self,
         tag: &tape_app::TagViewModel,
         header: &crate::root::tags::TagHeader,
+        play_buttons: gpui::AnyElement,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -180,53 +187,71 @@ impl TapeRoot {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .key_context("TapeTagHeader")
-                    .on_action(cx.listener(Self::save_tag_header))
-                    .on_action(cx.listener(Self::cancel_tag_header))
-                    .child(header.name.clone())
-                    // The input is one line: the text wraps until it is clicked.
-                    .map(|column| {
-                        if description_focused {
-                            return column.child(header.description.clone());
-                        }
-                        let text = header.description.read(cx).text().to_owned();
-                        let focus = header.description.read(cx).focus_handle(cx);
-                        column.child(
-                            div()
-                                .id("tag-header-description")
-                                .px(px(8.))
-                                .py(px(6.))
-                                .border_1()
-                                .border_color(gpui::transparent_black())
-                                .rounded_sm()
-                                .cursor_text()
-                                .hover(|style| style.bg(t.bg_input).border_color(t.border_input))
-                                .text_size(px(14.))
-                                .line_height(px(19.))
-                                .map(|text_div| {
-                                    if text.is_empty() {
-                                        text_div.text_color(t.text_muted).child("Add a description")
-                                    } else {
-                                        text_div.text_color(t.text_secondary).child(text)
-                                    }
-                                })
-                                .on_click(move |_, window, cx| focus.focus(window, cx)),
-                        )
-                    })
-                    .when(description_focused, |column| {
-                        column.child(
-                            div()
-                                .px_2()
-                                .text_xs()
-                                .text_color(if count > DESCRIPTION_LIMIT {
-                                    t.text_error
-                                } else {
-                                    t.text_muted
-                                })
-                                .child(format!("{count} / {DESCRIPTION_LIMIT}")),
-                        )
-                    })
-                    .children(add_image),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .key_context("TapeTagHeader")
+                            .on_action(cx.listener(Self::save_tag_header))
+                            .on_action(cx.listener(Self::cancel_tag_header))
+                            .child(header.name.clone())
+                            // The input is one line: the text wraps until it is clicked.
+                            .map(|column| {
+                                if description_focused {
+                                    return column.child(header.description.clone());
+                                }
+                                let text = header.description.read(cx).text().to_owned();
+                                let focus = header.description.read(cx).focus_handle(cx);
+                                column.child(
+                                    div()
+                                        .id("tag-header-description")
+                                        .px(px(8.))
+                                        .py(px(6.))
+                                        .border_1()
+                                        .border_color(gpui::transparent_black())
+                                        .rounded_sm()
+                                        .cursor_text()
+                                        .hover(|style| {
+                                            style.bg(t.bg_input).border_color(t.border_input)
+                                        })
+                                        .text_size(px(14.))
+                                        .line_height(px(19.))
+                                        .map(|text_div| {
+                                            if text.is_empty() {
+                                                text_div
+                                                    .text_color(t.text_muted)
+                                                    .child("Add a description")
+                                            } else {
+                                                text_div.text_color(t.text_secondary).child(text)
+                                            }
+                                        })
+                                        .on_click(move |_, window, cx| focus.focus(window, cx)),
+                                )
+                            })
+                            .when(description_focused, |column| {
+                                column.child(
+                                    div()
+                                        .px_2()
+                                        .text_xs()
+                                        .text_color(if count > DESCRIPTION_LIMIT {
+                                            t.text_error
+                                        } else {
+                                            t.text_muted
+                                        })
+                                        .child(format!("{count} / {DESCRIPTION_LIMIT}")),
+                                )
+                            }),
+                    )
+                    // Outside the key context: Enter and Escape in the input never reach them.
+                    .child(
+                        div()
+                            .py_1()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(play_buttons)
+                            .children(add_image),
+                    ),
             )
             .into_any_element()
     }

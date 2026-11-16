@@ -36,6 +36,11 @@ pub enum NotificationCommand {
 
 #[derive(Debug)]
 pub enum CatalogCommand {
+    /// Read whole-library statistics once, independently of the listing.
+    ShowListeningStats {
+        period: crate::StatsPeriod,
+        back: u32,
+    },
     // search
     /// Search the library for this text: the answer is published on the
     /// search palette node, with the text it answers. It changes no listing.

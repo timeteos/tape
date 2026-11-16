@@ -8,6 +8,50 @@ use std::sync::Arc;
 
 use tape_core::BlobId;
 
+#[test]
+fn recorded_listen_is_published_in_requested_statistics() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let catalog = library_catalog(&app);
+    app.inner.runtime.block_on(async {
+        let ids = catalog.register_tracks(vec![plain_track(1)]).await.unwrap();
+        catalog.record_listen(&ids[0], 2).await.unwrap();
+        catalog.record_listening_time(&ids[0], 125).await.unwrap();
+    });
+    view.commands
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::ShowListeningStats {
+                period: crate::StatsPeriod::Month,
+                back: 0,
+            },
+        ))
+        .unwrap();
+    let stats = wait_for(view.views.listening_stats.updates.clone(), |v| {
+        v.totals.listens == 2
+    });
+    assert_eq!(
+        (
+            stats.totals.seconds,
+            stats.totals.tracks,
+            stats.totals.library_tracks
+        ),
+        (125, 1, 1)
+    );
+    assert!(!stats.can_go_forward);
+    view.commands
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::ShowListeningStats {
+                period: crate::StatsPeriod::Month,
+                back: 1,
+            },
+        ))
+        .unwrap();
+    let stats = wait_for(view.views.listening_stats.updates, |v| v.back == 1);
+    assert!(stats.can_go_forward);
+    assert_eq!(stats.totals.listens, 0);
+}
+
 use crate::{
     ArtworkThumbnailSpec, LibraryStorageService, SetupCommand, StateView, StatusViewModel, TapeApp,
     TapeAppConfig, TapeAppServices, TapeMode,

@@ -120,7 +120,7 @@ Couche d'orchestration interne du binaire final. Elle assemble la UI, le player,
 État actuel :
 - la crate ouvre la base de l'appareil et le catalogue local (Turso) ;
 - elle instancie le `catalog` et le `player` ;
-- elle expose des commandes UI non bloquantes, groupées par propriétaire (`AppCommand::Playback`, `Catalog`, `Files`, `Imports`, `Tags`, `Devices`, `Notifications`), et des subscriptions séparées par surface (`player`, `catalog`, `tracklist`, `search_palette`, `tags`, `track_tags`, `status`, `library_info`, `downloads`) ;
+- elle expose des commandes UI non bloquantes, groupées par propriétaire (`AppCommand::Playback`, `Catalog`, `Files`, `Imports`, `Tags`, `Devices`, `Notifications`), et des subscriptions séparées par surface (`player`, `catalog`, `tracklist`, `search_palette`, `tags`, `track_tags`, `status`, `library_info`, `listening_stats`, `downloads`) ;
 - elle prépare des view models dédiés pour les pistes, albums, artistes, la barre player et l'information de bibliothèque ;
 - elle porte une tracklist applicative explicite, calculée depuis la vue courante au clic ;
 - cette tracklist n'est plus entièrement envoyée à la UI ; seule une fenêtre utile de `500` entrées est projetée ;
@@ -183,7 +183,7 @@ La UI desktop sur `GPUI`, rangée dans `apps/desktop`.
 
 La communication entre appareils, réécrite pour être testable sans réseau réel :
 - `tape-network` définit le trait de transport et un réseau simulé (partitions, messages perdus ou dupliqués) ;
-- `tape-replication` implémente l'échange du journal d'opérations (`tape.replication/4`), testé par simulation.
+- `tape-replication` implémente l'échange du journal d'opérations (`tape.replication/5`), testé par simulation.
 
 Avec la feature `lan`, `tape-network` fournit aussi le vrai réseau : TLS 1.3 sur TCP entre appareils appairés, et le pairing par un code de 12 caractères qui contient l'adresse de l'appareil, son port et un jeton ([ADR 0004](docs/decisions/0004-network-and-pairing.md)). L'app synchronise la bibliothèque ouverte avec ses autres appareils (au démarrage, toutes les 30 s et après chaque modification) ; sur desktop, « Join a library » à l'accueil et « Add a device » dans les infos de la bibliothèque. Les fichiers audio se téléchargent à la demande depuis les autres appareils (un morceau, un album, un tag ou toute la bibliothèque), avec vérification de l'empreinte ([ADR 0005](docs/decisions/0005-downloads.md)) : `tape-transfer` fait le téléchargement et `tape-downloader` est le téléchargeur de la plateforme ; sur desktop, la section « Files » des infos de la bibliothèque télécharge toute la bibliothèque.
 

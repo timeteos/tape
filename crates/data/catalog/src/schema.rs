@@ -11,8 +11,9 @@
 //!   [`crate::projection`] alone: `observed` (each author's latest
 //!   `Observed` clock, which untags need), `tracks`, `tags`,
 //!   `track_tag_associations` (which tracks carry which tags), `devices`,
-//!   `discovery_secret` and `remote_storage` (which device reported which
-//!   audio file; `tracks.availability` is derived from it). Each editable
+//!   `discovery_secret`, `remote_storage` (which device reported which
+//!   audio file; `tracks.availability` is derived from it) and `plays`
+//!   (listens and listening time, one row per operation). Each editable
 //!   field has a version column (`*_v`): 16 bytes, timestamp then device id,
 //!   big-endian, so that SQLite's byte comparison orders versions.
 //! - Albums and artists are groupings of tracks: materialized views, which
@@ -29,7 +30,7 @@ use turso::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 19;
+pub const CATALOG_SCHEMA_VERSION: i64 = 21;
 
 const KEPT_SQL: &str = r#"
 CREATE TABLE schema_meta (
@@ -95,8 +96,6 @@ CREATE TABLE tracks (
     cover_blob_id TEXT,
     cover_size INTEGER,
     cover_v BLOB NOT NULL,
-    listen_count INTEGER NOT NULL DEFAULT 0,
-    listening_seconds INTEGER NOT NULL DEFAULT 0,
     created_at_ms INTEGER NOT NULL,
     -- How the artist and album artist sort (trimmed, Unicode lower case).
     artist_sort TEXT NOT NULL,
@@ -174,6 +173,29 @@ CREATE TABLE remote_storage (
     PRIMARY KEY (blob_id, device)
 );
 
+-- Albums, artists and tags the user chose to play (ADR 0001, RecordPlayIntent).
+-- `id` is the browsing id or the tag id.
+CREATE TABLE play_intents (
+    kind TEXT NOT NULL CHECK (kind IN ('album', 'artist', 'tag')),
+    id TEXT NOT NULL,
+    last_played_ms INTEGER NOT NULL,
+    PRIMARY KEY (kind, id)
+);
+
+-- Listens and listening time, one row per RecordListen or RecordListeningTime
+-- (ADR 0001): `id` is the operation's id, `at_ms` its timestamp, the count
+-- that does not apply is 0.
+CREATE TABLE plays (
+    id TEXT PRIMARY KEY,
+    track_id TEXT NOT NULL,
+    device INTEGER NOT NULL,
+    at_ms INTEGER NOT NULL,
+    listens INTEGER NOT NULL,
+    seconds INTEGER NOT NULL
+);
+CREATE INDEX idx_plays_track ON plays(track_id);
+CREATE INDEX idx_plays_at ON plays(at_ms);
+
 -- A track carries a tag while one addition remains.
 CREATE VIEW track_tags AS SELECT DISTINCT track_id, tag_id FROM track_tag_associations;
 
@@ -242,6 +264,8 @@ pub const PROJECTION_TABLES: &[&str] = &[
     "devices",
     "discovery_secret",
     "remote_storage",
+    "play_intents",
+    "plays",
 ];
 
 const REQUIRED_TABLES: &[&str] = &[
@@ -256,6 +280,8 @@ const REQUIRED_TABLES: &[&str] = &[
     "devices",
     "discovery_secret",
     "remote_storage",
+    "play_intents",
+    "plays",
 ];
 
 pub async fn initialize(connection: &Connection) -> Result<(), CatalogError> {

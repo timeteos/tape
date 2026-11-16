@@ -14,6 +14,7 @@ pub(crate) mod library_care;
 pub(crate) mod library_export;
 pub(crate) mod library_info_modal;
 mod library_setup_modal;
+mod listening_stats;
 pub(crate) mod metadata_editor;
 pub(crate) mod modal;
 mod panels;
