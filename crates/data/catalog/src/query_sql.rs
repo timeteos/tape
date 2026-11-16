@@ -9,54 +9,6 @@ pub struct SqlQuery {
     pub params: Vec<Value>,
 }
 
-// Real artist IDs start with `artist:`; these virtual identities cannot collide.
-pub fn blank_name(name: &str) -> String {
-    format!("trim({name}, ' ' || char(9) || char(10) || char(13)) = ''")
-}
-
-pub fn artist_key(name: &str) -> String {
-    format!(
-        "CASE WHEN {} THEN 'unknown-artist' ELSE 'artist:' || {name} END",
-        blank_name(name)
-    )
-}
-
-// Real album IDs contain a NUL; virtual IDs use hex-encoded names.
-pub fn album_key(alias: &str) -> String {
-    let credit = format!("COALESCE({alias}.album_artist, {alias}.artist)");
-    let artist = artist_key(&credit);
-    let blank = blank_name(&credit);
-    let blank_album = blank_name(&format!("{alias}.album"));
-    format!(
-        "CASE WHEN {alias}.album IS NULL OR {blank_album} THEN 'unknown-album:' || hex({artist}) WHEN {blank} THEN 'unknown-artist-album:' || hex({alias}.album) ELSE {alias}.album_id END"
-    )
-}
-
-pub fn albums_cte() -> String {
-    let key = album_key("tracks");
-    let credit = "COALESCE(album_artist, artist)";
-    let artist = artist_key(credit);
-    let blank = blank_name(credit);
-    let blank_view_artist = blank_name("artist");
-    let blank_album = blank_name("album");
-    let blank_title = blank_name("title");
-    format!(
-        "WITH browsing_albums AS (SELECT * FROM albums WHERE NOT ({blank_title}) AND NOT ({blank_view_artist}) UNION ALL \
-        SELECT {key}, CASE WHEN album IS NULL OR {blank_album} THEN 'Unknown album' ELSE album END, {artist}, \
-        CASE WHEN {blank} THEN 'Unknown artist' ELSE {credit} END, \
-        MIN(COALESCE(album_artist_sort, artist_sort)), MIN(year), MIN(created_at_ms), COUNT(*), SUM(duration_seconds) \
-        FROM tracks WHERE album IS NULL OR {blank_album} OR {blank} GROUP BY {key}) "
-    )
-}
-
-pub fn artists_source() -> String {
-    let key = artist_key("name");
-    let blank = blank_name("name");
-    format!(
-        "(SELECT {key} AS id, CASE WHEN {blank} THEN 'Unknown artist' ELSE name END AS name, MIN(sort_name) AS sort_name FROM artists GROUP BY {key}) AS artists"
-    )
-}
-
 pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
     let mut builder = SqlBuilder::new();
     let from = tracks_from(&query, &mut builder.params)?;
@@ -116,19 +68,17 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
             tracks.blob_id,
             tracks.size,
             tracks.title,
-            {artist_key},
+            tracks.artist_id,
             CASE WHEN {blank_artist} THEN 'Unknown artist' ELSE tracks.artist END,
-            {album_key},
+            tracks.album_id,
             CASE WHEN tracks.album IS NULL OR {blank_album} THEN 'Unknown album' ELSE tracks.album END,
             tracks.cover_blob_id,
             tracks.cover_size,
             tracks.duration_seconds
         FROM {from}
         "#,
-        album_key = album_key("tracks"),
-        artist_key = artist_key("tracks.artist"),
-        blank_artist = blank_name("tracks.artist"),
-        blank_album = blank_name("tracks.album"),
+        blank_artist = crate::grouping::blank_name("tracks.artist"),
+        blank_album = crate::grouping::blank_name("tracks.album"),
     );
     if let Some(where_sql) = where_sql {
         sql.push_str(" WHERE ");
@@ -187,19 +137,18 @@ pub fn album_group_count_query(filter: &TrackFilter) -> Result<SqlQuery, Catalog
     let Some(where_sql) = where_sql else {
         // Every track counts: every album does.
         return Ok(SqlQuery {
-            sql: format!("{}SELECT COUNT(*) FROM browsing_albums", albums_cte()),
+            sql: "SELECT COUNT(*) FROM albums".to_owned(),
             params: Vec::new(),
         });
     };
     let mut sql = String::from(
-        "SELECT COUNT(DISTINCT albums.id) FROM browsing_albums AS albums JOIN tracks ON ",
+        "SELECT COUNT(DISTINCT albums.id) FROM albums JOIN tracks ON tracks.album_id = albums.id",
     );
-    sql.push_str(&format!("{} = albums.id", album_key("tracks")));
     sql.push_str(" WHERE ");
     sql.push_str(&where_sql);
 
     Ok(SqlQuery {
-        sql: format!("{}{sql}", albums_cte()),
+        sql,
         params: builder.params,
     })
 }
@@ -217,28 +166,27 @@ pub fn album_groups_query(
         // Every track counts: the view has the totals.
         None => String::from(
             r#"
-            SELECT albums.id, albums.title, albums.artist_id, albums.artist, albums.year,
+            SELECT albums.id, COALESCE(albums.title, 'Unknown album'), albums.artist_id, COALESCE(albums.artist, 'Unknown artist'), albums.year,
                    albums.tracks, albums.duration
-            FROM browsing_albums AS albums
+            FROM albums
             "#,
         ),
         Some(where_sql) => format!(
             r#"
-            SELECT albums.id, albums.title, albums.artist_id, albums.artist, albums.year,
+            SELECT albums.id, COALESCE(albums.title, 'Unknown album'), albums.artist_id, COALESCE(albums.artist, 'Unknown artist'), albums.year,
                    COUNT(tracks.id), SUM(tracks.duration_seconds)
-            FROM browsing_albums AS albums
-            JOIN tracks ON {album_key} = albums.id
+            FROM albums
+            JOIN tracks ON tracks.album_id = albums.id
             WHERE {where_sql}
             GROUP BY albums.id
-            "#,
-            album_key = album_key("tracks")
+            "#
         ),
     };
     sql.push_str(&album_order_by(sort));
     append_pagination(&mut sql, &mut builder.params, limit, offset);
 
     Ok(SqlQuery {
-        sql: format!("{}{sql}", albums_cte()),
+        sql,
         params: builder.params,
     })
 }
@@ -286,9 +234,7 @@ pub fn matching_artists_condition(filter: &TrackFilter) -> Result<Option<SqlQuer
         .map(|condition| SqlQuery {
             sql: format!(
                 "EXISTS (SELECT 1 FROM tracks WHERE \
-            ({track_artist} = artists.id OR {album_artist} = artists.id) AND ({condition}))",
-                track_artist = artist_key("tracks.artist"),
-                album_artist = artist_key("tracks.album_artist"),
+            (tracks.artist_id = artists.id OR tracks.album_artist_id = artists.id) AND ({condition}))",
             ),
             params: builder.params,
         }))
@@ -360,14 +306,11 @@ impl SqlBuilder {
             ))),
             TrackFilter::Album(album_id) => {
                 self.params.push(Value::Text(album_id.0.clone()));
-                Ok(Some(format!("{} = ?", album_key(track_alias))))
+                Ok(Some(format!("{track_alias}.album_id = ?")))
             }
             TrackFilter::Artist(artist_id) => {
                 self.params.push(Value::Text(artist_id.0.clone()));
-                Ok(Some(format!(
-                    "{} = ?",
-                    artist_key(&format!("{track_alias}.artist"))
-                )))
+                Ok(Some(format!("{track_alias}.artist_id = ?")))
             }
             TrackFilter::Local => Ok(Some(format!("{track_alias}.availability = 'local'"))),
             TrackFilter::And(filters) => self.boolean_filters(filters, "AND", track_alias),
@@ -444,7 +387,9 @@ fn album_order_by(sort: &[AlbumSort]) -> String {
         match sort {
             AlbumSort::Artist => fields.push("albums.artist_sort ASC"),
             AlbumSort::Year => fields.push("albums.year ASC"),
-            AlbumSort::Title => fields.push("albums.title COLLATE NOCASE ASC"),
+            AlbumSort::Title => {
+                fields.push("COALESCE(albums.title, 'Unknown album') COLLATE NOCASE ASC")
+            }
             AlbumSort::RecentlyAdded => fields.push("albums.created_at_ms DESC"),
         }
     }
@@ -452,7 +397,7 @@ fn album_order_by(sort: &[AlbumSort]) -> String {
     if fields.is_empty() {
         fields.push("albums.artist_sort ASC");
         fields.push("albums.year ASC");
-        fields.push("albums.title COLLATE NOCASE ASC");
+        fields.push("COALESCE(albums.title, 'Unknown album') COLLATE NOCASE ASC");
     }
     fields.push("albums.id ASC");
 

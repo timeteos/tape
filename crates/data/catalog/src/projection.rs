@@ -244,20 +244,23 @@ async fn register_track(
     let added_at_ms = operation.timestamp.0 as i64;
     connection
         .execute(
-            r#"INSERT INTO tracks (
+            &format!(r#"INSERT INTO tracks (
                    id, blob_id, size, duration_seconds,
                    title, title_v, artist, artist_v, album, album_v, album_artist, album_artist_v,
                    track_number, track_number_v, disc_number, disc_number_v, year, year_v,
                    cover_blob_id, cover_size, cover_v, created_at_ms, artist_sort, album_artist_sort,
                    availability,
-                   artist_id, album_id, search_title, search_artist, search_album, search_credit)
+                   artist_id, album_id, album_artist_id, search_title, search_artist, search_album, search_credit)
                VALUES (?1, ?2, ?3, ?4, ?5, ?11, ?6, ?11, ?7, ?11, ?8, ?11, ?9, ?11, ?10, ?11, ?12, ?11,
                        NULL, NULL, ?11, ?13, ?14, ?15,
                        CASE WHEN EXISTS (SELECT 1 FROM remote_storage WHERE blob_id = ?2 AND device = ?16)
                             THEN 'local' ELSE 'remote' END,
-                       'artist:' || ?6,
-                       CASE WHEN ?7 IS NULL THEN NULL ELSE COALESCE(?8, ?6) || char(0) || ?7 END,
+                       {artist_id}, {album_id}, {album_artist_id},
                        ?17, ?18, ?19, ?20)"#,
+                artist_id = crate::grouping::artist_key("?6"),
+                album_id = crate::grouping::album_key("?6", "?7", "?8"),
+                album_artist_id = crate::grouping::artist_key("?8"),
+            ),
             params![
                 track_key(id),
                 blob_key(track.blob),
@@ -302,12 +305,11 @@ fn sort_key(name: &str) -> String {
 /// version, `?2` the track); and the field's version column. A right-hand
 /// side sees the row as it was: where the new name is needed, it is the
 /// parameter. Clearing is the same statement with NULLs.
-fn field_assignments(field: TrackField) -> (&'static str, usize, &'static str) {
-    match field {
+fn field_assignments(field: TrackField) -> (String, usize, &'static str) {
+    let (assignments, count, version) = match field {
         // ?3 name, ?4 sort key, ?5 folded name
         TrackField::Artist => (
-            "artist = ?3, artist_sort = ?4, artist_v = ?1, artist_id = 'artist:' || ?3,
-             album_id = CASE WHEN album IS NULL THEN NULL ELSE COALESCE(album_artist, ?3) || char(0) || album END,
+            "artist = ?3, artist_sort = ?4, artist_v = ?1,
              search_artist = ?5,
              search_credit = CASE WHEN album_artist IS NULL THEN ?5 ELSE search_credit END",
             3,
@@ -315,25 +317,23 @@ fn field_assignments(field: TrackField) -> (&'static str, usize, &'static str) {
         ),
         TrackField::AlbumArtist => (
             "album_artist = ?3, album_artist_sort = ?4, album_artist_v = ?1,
-             album_id = CASE WHEN album IS NULL THEN NULL ELSE COALESCE(?3, artist) || char(0) || album END,
              search_credit = COALESCE(?5, search_artist)",
             3,
             "album_artist_v",
         ),
         // ?3 title, ?4 folded title
-        TrackField::Title => (
-            "title = ?3, search_title = ?4, title_v = ?1",
-            2,
-            "title_v",
-        ),
+        TrackField::Title => ("title = ?3, search_title = ?4, title_v = ?1", 2, "title_v"),
         TrackField::Album => (
             "album = ?3, album_v = ?1,
-             album_id = CASE WHEN ?3 IS NULL THEN NULL ELSE COALESCE(album_artist, artist) || char(0) || ?3 END,
              search_album = COALESCE(?4, '')",
             2,
             "album_v",
         ),
-        TrackField::TrackNumber => ("track_number = ?3, track_number_v = ?1", 1, "track_number_v"),
+        TrackField::TrackNumber => (
+            "track_number = ?3, track_number_v = ?1",
+            1,
+            "track_number_v",
+        ),
         TrackField::DiscNumber => ("disc_number = ?3, disc_number_v = ?1", 1, "disc_number_v"),
         TrackField::Year => ("year = ?3, year_v = ?1", 1, "year_v"),
         TrackField::Cover => (
@@ -341,7 +341,23 @@ fn field_assignments(field: TrackField) -> (&'static str, usize, &'static str) {
             2,
             "cover_v",
         ),
-    }
+    };
+    let (artist, album, album_artist) = match field {
+        TrackField::Artist => ("?3", "album", "album_artist"),
+        TrackField::Album => ("artist", "?3", "album_artist"),
+        TrackField::AlbumArtist => ("artist", "album", "?3"),
+        _ => return (assignments.to_owned(), count, version),
+    };
+    (
+        format!(
+            "{assignments}, artist_id = {}, album_id = {}, album_artist_id = {}",
+            crate::grouping::artist_key(artist),
+            crate::grouping::album_key(artist, album, album_artist),
+            crate::grouping::artist_key(album_artist)
+        ),
+        count,
+        version,
+    )
 }
 
 async fn set_field(

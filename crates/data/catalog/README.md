@@ -65,8 +65,19 @@ album show the cover of the row found; there is no other lookup. No listing is f
 Every write keeps the index up to date, which costs a few milliseconds per track written. A rebuild
 drops it during the replay and builds it once.
 
-Album ids are `COALESCE(album_artist, artist) || char(0) || album`, artist ids `'artist:' || artist`,
-both computed by the SQL that writes a track and by the one UPDATE that edits a name.
+Browsing identities are plain indexed columns written atomically with metadata
+by `projection`: `artist_id`, `album_id` (always present) and the optional
+`album_artist_id` for an explicit album credit. Named albums use
+`COALESCE(album_artist, artist) || char(0) || album`, named artists
+`'artist:' || artist`. Missing names share reserved `unknown-artist`,
+`unknown-album:` and `unknown-artist-album:` identities (`src/grouping.rs`).
+Blank means space, tab, LF or CR only. Literal names such as `Unknown artist`
+remain distinct. Raw metadata is never replaced with these labels.
+
+`albums` and `artists` materialize groups directly from those columns. Readers,
+search results, playback filters, file totals and artwork lookups use the stored
+identities; queries do not reconstruct keys or union in missing-name groups.
+Schema changes require recreating libraries; no migrations are supported.
 
 ## Tests
 
@@ -87,13 +98,3 @@ no projection rule changes are involved.
 `move_tracks_in_tag` moves an ordered batch just before or just after a track
 (`Placement`), splitting equal-position runs when needed. `TrackSort::TagOrder` requires one
 `HasTag` filter, alone or within `And`, and orders by position then track id.
-
-Browsing includes tracks without an album in a virtual `Unknown album` per
-credited artist. The read queries expose stable IDs in the `unknown-album:`
-namespace; filtering, playback sources and file totals use the same key.
-Missing artist names display as `Unknown artist`. These labels never change
-the stored or replicated metadata, and existing databases need no migration.
-
-Whitespace-only artist names share the reserved `unknown-artist` browsing ID,
-including their unknown albums. An artist literally named `Unknown artist`
-keeps its ordinary `artist:` ID and remains a separate artist.

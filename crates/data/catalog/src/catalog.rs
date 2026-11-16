@@ -343,10 +343,7 @@ impl Catalog {
                 .await?;
         }
         let query = query_sql::tracks_where(
-            &format!(
-                "SELECT tracks.id, {} FROM tracks",
-                query_sql::album_key("tracks")
-            ),
+            "SELECT tracks.id, tracks.album_id FROM tracks",
             &TrackFilter::Ids(ids),
             &[],
         )?;
@@ -1096,10 +1093,9 @@ impl Catalog {
         for chunk in album_ids.chunks(400) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
             let sql = format!(
-                "SELECT {key}, cover_blob_id, cover_size FROM tracks \
-                 WHERE {key} IN ({placeholders}) AND cover_blob_id IS NOT NULL \
-                 ORDER BY {key}, disc_number, track_number, id",
-                key = query_sql::album_key("tracks")
+                "SELECT album_id, cover_blob_id, cover_size FROM tracks \
+                 WHERE album_id IN ({placeholders}) AND cover_blob_id IS NOT NULL \
+                 ORDER BY album_id, disc_number, track_number, id"
             );
             let mut rows = self
                 .inner
@@ -1128,18 +1124,16 @@ impl Catalog {
             return Ok(SearchResults::default());
         }
         let albums = [("search_album", 2), ("search_credit", 1)];
-        let album_key = query_sql::album_key("tracks");
-        let artist_key = query_sql::artist_key("artist");
-        let track_fields = format!("id, title, artist, {artist_key}, {album_key}, cover_blob_id");
-        let blank_album = query_sql::blank_name("album");
+        let track_fields = "id, title, artist, artist_id, album_id, cover_blob_id";
+        let blank_album = crate::grouping::blank_name("album");
         let album_fields = format!(
-            "CASE WHEN album IS NOT NULL AND NOT ({blank_album}) THEN {album_key} END, album, COALESCE(album_artist, artist), cover_blob_id"
+            "CASE WHEN album IS NOT NULL AND NOT ({blank_album}) THEN album_id END, album, COALESCE(album_artist, artist), cover_blob_id"
         );
-        let artist_fields = format!("{artist_key}, artist");
+        let artist_fields = "artist_id, artist";
         let (tracks, albums, artists) = tokio::join!(
             self.search_section(
                 search::query(text),
-                &track_fields,
+                track_fields,
                 limit,
                 true, // a track is a row: the index can stop at `limit`
                 |row| Ok(FoundTrack {
@@ -1165,7 +1159,7 @@ impl Catalog {
             ),
             self.search_section(
                 search::query_in(text, &[("search_artist", 1)]),
-                &artist_fields,
+                artist_fields,
                 limit,
                 false,
                 |row| Ok(FoundArtist {
@@ -1260,15 +1254,6 @@ impl Catalog {
             .await
     }
 
-    /// The same, for the tracks of the album groups `album_groups` lists
-    /// with this filter, including tracks in virtual unknown albums.
-    pub async fn album_track_files(
-        &self,
-        filter: &TrackFilter,
-    ) -> Result<Vec<TrackFile>, CatalogError> {
-        self.track_files(filter).await
-    }
-
     async fn query_track_files(
         &self,
         query: query_sql::SqlQuery,
@@ -1327,16 +1312,15 @@ impl Catalog {
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<Vec<Album>, CatalogError> {
-        let mut sql = format!(
-            "{}SELECT id, title, artist_id, year FROM browsing_albums",
-            query_sql::albums_cte()
+        let mut sql = String::from(
+            "SELECT id, COALESCE(title, 'Unknown album'), artist_id, year FROM albums",
         );
         let mut values = Vec::new();
         if let Some(id) = id {
             sql.push_str(" WHERE id = ?");
             values.push(turso::Value::Text(id.0.clone()));
         }
-        sql.push_str(" ORDER BY title COLLATE NOCASE ASC, id ASC");
+        sql.push_str(" ORDER BY COALESCE(title, 'Unknown album') COLLATE NOCASE ASC, id ASC");
         append_limit_offset(&mut sql, &mut values, limit, offset);
         let mut rows = self
             .inner
@@ -1433,10 +1417,8 @@ impl Catalog {
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<Vec<Artist>, CatalogError> {
-        let mut sql = format!(
-            "SELECT id, name, sort_name FROM {}",
-            query_sql::artists_source()
-        );
+        let mut sql =
+            String::from("SELECT id, COALESCE(name, 'Unknown artist'), sort_name FROM artists");
         let mut values = Vec::new();
         let mut conditions = Vec::new();
         if let Some(matching) = query_sql::matching_artists_condition(filter)? {

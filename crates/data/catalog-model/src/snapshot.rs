@@ -126,8 +126,8 @@ pub(crate) fn build(library: &Library) -> Snapshot {
         }
     }
 
-    let mut albums: BTreeMap<(Option<String>, Option<String>), (Option<u32>, usize)> =
-        BTreeMap::new();
+    type AlbumKey = (Option<String>, Option<String>);
+    let mut albums: BTreeMap<AlbumKey, (Option<u32>, usize)> = BTreeMap::new();
     let mut artists = BTreeSet::new();
     for track in tracks.values() {
         artists.insert(if blank_name(&track.artist) {

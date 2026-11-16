@@ -43,6 +43,7 @@ pub struct Track {
     pub title: String,
     pub artist_id: ArtistId,
     pub artist: String,
+    /// The stored browsing group, including an unknown album when metadata is missing.
     pub album_id: Option<AlbumId>,
     pub album: Option<String>,
     pub album_artist: Option<String>,

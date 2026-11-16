@@ -77,14 +77,19 @@ flowchart LR
 
 What Turso requires of them shaped the schema:
 
-- **No generated columns under a view.** `tracks.artist_id` and
-  `tracks.album_id` are plain columns, computed by the SQL of the statement
-  that writes the track and of the one `UPDATE` that edits a name (the row's
-  other names are read in that statement, so an edit is one write):
-  `'artist:' || artist`, and, when there is an album,
-  `COALESCE(album_artist, artist) || char(0) || album`. The NUL separates the
-  two names without escaping, and Turso stores, groups and compares such text
-  correctly.
+- **No generated columns under a view.** `tracks.artist_id`,
+  `tracks.album_id` and the optional `tracks.album_artist_id` are plain indexed
+  columns computed by the same statement that inserts or edits metadata.
+  Every track has an album browsing identity. Named groups use `'artist:' ||
+  artist` and `COALESCE(album_artist, artist) || char(0) || album`; the NUL
+  separates names without escaping. Blank names (space, tab, LF and CR) use
+  reserved unknown identities, with hex-encoded names keeping virtual album
+  IDs separate from real album IDs. `projection` owns these expressions;
+  reads, search, file counts and artwork use indexed keys directly.
+  Raw optional album metadata remains optional. Unknown labels are supplied
+  when presenting groups, not written into track metadata. Materialized
+  views group by the stored identities, without read-time fallback unions.
+  Schema version 18 requires recreating libraries; there is no legacy support.
 - **Every column grouped or aggregated, no subquery, no `ORDER BY`.** An
   album's cover ("the cover of its first track, by disc then number, that has
   one") was a correlated subquery; on Turso it made `SELECT * FROM albums`

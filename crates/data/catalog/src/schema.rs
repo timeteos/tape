@@ -29,7 +29,7 @@ use turso::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 17;
+pub const CATALOG_SCHEMA_VERSION: i64 = 18;
 
 const KEPT_SQL: &str = r#"
 CREATE TABLE schema_meta (
@@ -101,11 +101,11 @@ CREATE TABLE tracks (
     -- How the artist and album artist sort (trimmed, Unicode lower case).
     artist_sort TEXT NOT NULL,
     album_artist_sort TEXT,
-    -- Derived from the names, written with them by the statements of
-    -- `projection`: `'artist:' || artist`, and, if there is an album,
-    -- `COALESCE(album_artist, artist) || char(0) || album`.
+    -- Browsing identities, computed by projection with their metadata.
+    -- Missing names share reserved groups; the metadata above stays unchanged.
     artist_id TEXT NOT NULL,
-    album_id TEXT,
+    album_id TEXT NOT NULL,
+    album_artist_id TEXT,
     -- The names, folded and padded for the search index (`search::indexed`).
     search_title TEXT NOT NULL,
     search_artist TEXT NOT NULL,
@@ -181,8 +181,7 @@ CREATE UNIQUE INDEX idx_devices_local ON devices(local) WHERE local = 1;
 CREATE INDEX idx_track_tag_associations_tag ON track_tag_associations(tag_id, track_id);
 CREATE INDEX idx_tracks_album ON tracks(album_id);
 CREATE INDEX idx_tracks_artist ON tracks(artist_id);
-CREATE INDEX idx_tracks_artist_name ON tracks(artist);
-CREATE INDEX idx_tracks_album_artist ON tracks(album_artist);
+CREATE INDEX idx_tracks_album_artist ON tracks(album_artist_id);
 CREATE INDEX idx_tracks_blob ON tracks(blob_id);
 CREATE INDEX idx_tracks_cover ON tracks(cover_blob_id);
 CREATE INDEX idx_tracks_availability ON tracks(availability);
@@ -201,26 +200,25 @@ CREATE INDEX idx_tags_name ON tags(name);
 const ALBUMS_SQL: &str = r#"
 CREATE MATERIALIZED VIEW albums AS
 SELECT album_id AS id,
-       album AS title,
-       'artist:' || COALESCE(album_artist, artist) AS artist_id,
-       COALESCE(album_artist, artist) AS artist,
+       MIN(CASE WHEN trim(album, ' ' || char(9) || char(10) || char(13)) = '' THEN NULL ELSE album END) AS title,
+       COALESCE(album_artist_id, artist_id) AS artist_id,
+       MIN(CASE WHEN COALESCE(album_artist_id, artist_id) = 'unknown-artist' THEN NULL ELSE COALESCE(album_artist, artist) END) AS artist,
        MIN(COALESCE(album_artist_sort, artist_sort)) AS artist_sort,
        MIN(year) AS year,
        MIN(created_at_ms) AS created_at_ms,
        COUNT(*) AS tracks,
        SUM(duration_seconds) AS duration
 FROM tracks
-WHERE album_id IS NOT NULL
-GROUP BY album_id, album, COALESCE(album_artist, artist);
+GROUP BY album_id, COALESCE(album_artist_id, artist_id);
 "#;
 
 // Everyone named as a track's artist or album artist.
 const ARTISTS_SQL: &str = r#"
 CREATE MATERIALIZED VIEW artists AS
-SELECT 'artist:' || artist AS id, artist AS name, artist_sort AS sort_name FROM tracks
+SELECT artist_id AS id, CASE WHEN artist_id = 'unknown-artist' THEN NULL ELSE artist END AS name, artist_sort AS sort_name FROM tracks
 UNION
-SELECT 'artist:' || album_artist, album_artist, album_artist_sort FROM tracks
-WHERE album_artist IS NOT NULL;
+SELECT album_artist_id, CASE WHEN album_artist_id = 'unknown-artist' THEN NULL ELSE album_artist END, album_artist_sort FROM tracks
+WHERE album_artist_id IS NOT NULL;
 "#;
 
 const SEARCH_INDEX_NAME: &str = "tracks_search";
@@ -300,8 +298,8 @@ pub(crate) async fn drop_search_index(connection: &Connection) -> Result<(), Cat
     Ok(())
 }
 
-/// An error unless this is a catalog of this schema version. Older catalogs
-/// are not upgraded: there is nothing to stay compatible with.
+/// An error unless this is a catalog of this schema version. Schema changes
+/// require recreating libraries; catalogs are never migrated.
 pub async fn validate(connection: &Connection) -> Result<(), CatalogError> {
     for table in REQUIRED_TABLES {
         let mut rows = connection
