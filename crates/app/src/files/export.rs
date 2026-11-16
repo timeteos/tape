@@ -174,8 +174,6 @@ fn write(
         let tags = ExportTags {
             title: track.title.clone(),
             artist: track.artist.clone(),
-            artist_sort: track.artist_sort.clone(),
-            album_artist_sort: track.album_artist_sort.clone(),
             album: track.album.clone(),
             album_artist: track.album_artist.clone(),
             track_number: track.track_number,

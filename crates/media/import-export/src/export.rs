@@ -75,12 +75,6 @@ fn write_tags(path: &Path, file_type: FileType, fields: &ExportTags) -> Result<(
     let mut tag = Tag::new(file_type.primary_tag_type());
     tag.set_title(fields.title.clone());
     tag.set_artist(fields.artist.clone());
-    if let Some(sort) = &fields.artist_sort {
-        tag.insert_text(ItemKey::TrackArtistSortOrder, sort.clone());
-    }
-    if let Some(sort) = &fields.album_artist_sort {
-        tag.insert_text(ItemKey::AlbumArtistSortOrder, sort.clone());
-    }
     if let Some(album) = &fields.album {
         tag.set_album(album.clone());
     }

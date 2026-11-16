@@ -35,8 +35,6 @@ fn tags(cover: Option<PathBuf>) -> ExportTags {
     ExportTags {
         title: "Edited Title".into(),
         artist: "Edited Artist".into(),
-        artist_sort: Some("Artist, Edited".into()),
-        album_artist_sort: Some("Various sort".into()),
         album: Some("Edited Album".into()),
         album_artist: Some("Various".into()),
         track_number: Some(7),
@@ -87,16 +85,6 @@ fn export_copies_each_format_with_the_library_fields_and_cover() {
         assert_eq!(
             tag.get_string(ItemKey::AlbumArtist),
             Some("Various"),
-            "{fixture}"
-        );
-        assert_eq!(
-            tag.get_string(ItemKey::TrackArtistSortOrder),
-            Some("Artist, Edited"),
-            "{fixture}"
-        );
-        assert_eq!(
-            tag.get_string(ItemKey::AlbumArtistSortOrder),
-            Some("Various sort"),
             "{fixture}"
         );
         assert_eq!(tag.track(), Some(7), "{fixture}");

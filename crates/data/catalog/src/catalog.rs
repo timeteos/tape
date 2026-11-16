@@ -952,8 +952,6 @@ impl Catalog {
                 cover_art_size_bytes: row.get::<Option<i64>>(14)?.map(|value| value as u64),
                 listen_count: row.get::<i64>(15)? as u64,
                 listening_seconds: row.get::<i64>(16)? as u64,
-                artist_sort: row.get(17)?,
-                album_artist_sort: row.get(18)?,
             });
         }
         Ok(tracks)

@@ -66,8 +66,7 @@ pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
         SELECT tracks.id, tracks.blob_id, tracks.size, tracks.duration_seconds, tracks.title,
                tracks.artist_id, tracks.artist, tracks.album_id, tracks.album, tracks.album_artist,
                tracks.track_number, tracks.disc_number, tracks.year,
-               tracks.cover_blob_id, tracks.cover_size, tracks.listen_count, tracks.listening_seconds,
-               tracks.artist_sort, tracks.album_artist_sort
+               tracks.cover_blob_id, tracks.cover_size, tracks.listen_count, tracks.listening_seconds
         FROM {from}
         "#,
     );

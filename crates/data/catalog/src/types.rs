@@ -43,8 +43,6 @@ pub struct Track {
     pub title: String,
     pub artist_id: ArtistId,
     pub artist: String,
-    pub artist_sort: Option<String>,
-    pub album_artist_sort: Option<String>,
     pub album_id: Option<AlbumId>,
     pub album: Option<String>,
     pub album_artist: Option<String>,
