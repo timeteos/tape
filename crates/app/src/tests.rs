@@ -875,7 +875,8 @@ fn created_library_and_reopened_library_enter_the_app_the_same_way() {
 /// A folder of `files` from `tape-import-export`'s fixtures (one second of sine
 /// in each format, without tags: each is named after its file), in `dir`.
 fn music(dir: &Path, files: &[&str]) -> PathBuf {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../media/import-export/tests/fixtures");
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../media/import-export/tests/fixtures");
     let music = dir.join("music");
     std::fs::create_dir_all(&music).unwrap();
     for file in files {
@@ -6070,7 +6071,36 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
     std::fs::write(album.join("03 Song_One.flac"), b"mine").unwrap();
 
     rt.block_on(catalog.create_tag("Empty")).unwrap();
-    let report = rt.block_on(app.export_library(out.clone())).unwrap();
+    let progress = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = Arc::clone(&progress);
+    let report = rt
+        .block_on(
+            app.export_library_with_progress(out.clone(), move |current| {
+                observed.lock().unwrap().push(current);
+            }),
+        )
+        .unwrap();
+    let progress = progress.lock().unwrap();
+    assert_eq!(
+        progress.first().unwrap().phase,
+        crate::ExportPhase::Preparing
+    );
+    let tracks: Vec<_> = progress
+        .iter()
+        .filter(|current| current.phase == crate::ExportPhase::Tracks)
+        .map(|current| (current.processed, current.total))
+        .collect();
+    assert_eq!(
+        tracks,
+        [(0, 3), (1, 3), (2, 3), (3, 3)],
+        "each copied or missing track advances progress"
+    );
+    assert_eq!(
+        progress.last().unwrap().phase,
+        crate::ExportPhase::Playlists
+    );
+    assert_eq!(progress.last().unwrap().processed, 3);
+    drop(progress);
 
     assert_eq!((report.exported, report.playlists), (2, 2));
     assert_eq!(
@@ -6119,4 +6149,25 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
             "./#AC_DC/Live/03 Song_One (2).flac".to_owned(),
         ]
     );
+
+    // Failed copies also finish their unit of work instead of stalling the bar.
+    let failed_out = dir.path().join("failed-export");
+    std::fs::create_dir(&failed_out).unwrap();
+    std::fs::write(failed_out.join("#AC_DC"), b"occupied").unwrap();
+    std::fs::write(failed_out.join(&kept.artist), b"occupied").unwrap();
+    let progress = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = Arc::clone(&progress);
+    let report = rt
+        .block_on(
+            app.export_library_with_progress(failed_out, move |current| {
+                observed.lock().unwrap().push(current);
+            }),
+        )
+        .unwrap();
+    assert_eq!(report.exported, 0);
+    assert_eq!(report.failed.len(), 2);
+    let progress = progress.lock().unwrap();
+    let finished = progress.last().unwrap();
+    assert_eq!((finished.processed, finished.total), (3, 3));
+    assert_eq!(finished.phase, crate::ExportPhase::Playlists);
 }

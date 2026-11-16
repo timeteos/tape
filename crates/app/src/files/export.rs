@@ -28,6 +28,23 @@ pub struct ExportReport {
     pub failed: Vec<String>,
 }
 
+/// Work currently being done by the library export.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ExportPhase {
+    #[default]
+    Preparing,
+    Tracks,
+    Playlists,
+}
+
+/// Progress advances after each track is copied, skipped, or fails.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExportProgress {
+    pub phase: ExportPhase,
+    pub processed: usize,
+    pub total: usize,
+}
+
 /// A track to copy, with its files on this device.
 struct Export {
     track: Track,
@@ -39,6 +56,15 @@ impl TapeApp {
     /// Exports the open library into `folder` (see the module). Slow: it
     /// copies every file; runs on the app's runtime.
     pub async fn export_library(&self, folder: PathBuf) -> AppResult<ExportReport> {
+        self.export_library_with_progress(folder, |_| {}).await
+    }
+
+    /// Like `export_library`, reporting progress from the app's worker threads.
+    pub async fn export_library_with_progress(
+        &self,
+        folder: PathBuf,
+        progress: impl Fn(ExportProgress) + Send + Sync + 'static,
+    ) -> AppResult<ExportReport> {
         let state = self.app_state()?;
         let importer = self
             .inner
@@ -50,6 +76,7 @@ impl TapeApp {
             ))?;
         let files_path = self.inner.config.files_path.clone();
         let export = async move {
+            progress(ExportProgress::default());
             if !folder.is_dir() {
                 return Err(AppError::Invalid(format!(
                     "{} is not a folder",
@@ -64,9 +91,18 @@ impl TapeApp {
             let library = &state.library;
             let mut copies = Vec::new();
             let mut missing = Vec::new();
-            for track in library.catalog.tracks(TrackQuery::new()).await? {
+            let tracks = library.catalog.tracks(TrackQuery::new()).await?;
+            let mut current = ExportProgress {
+                phase: ExportPhase::Tracks,
+                processed: 0,
+                total: tracks.len(),
+            };
+            progress(current);
+            for track in tracks {
                 let Some(audio) = library.files.locate(track.blob_id).await? else {
                     missing.push(label(&track));
+                    current.processed += 1;
+                    progress(current);
                     continue;
                 };
                 let cover = match track.cover_art {
@@ -87,7 +123,7 @@ impl TapeApp {
                 playlists.push((tag.display_name, library.catalog.track_ids(query).await?));
             }
             tokio::task::spawn_blocking(move || {
-                let mut report = write(&*importer, &folder, copies, playlists);
+                let mut report = write(&*importer, &folder, copies, playlists, current, &progress);
                 report.missing = missing;
                 report
             })
@@ -117,6 +153,8 @@ fn write(
     folder: &Path,
     copies: Vec<Export>,
     playlists: Vec<(String, Vec<TrackId>)>,
+    mut current: ExportProgress,
+    progress: &dyn Fn(ExportProgress),
 ) -> ExportReport {
     let mut report = ExportReport::default();
     // Each track copied: its path under `folder`, and the track.
@@ -160,7 +198,11 @@ fn write(
             }
             Err(error) => report.failed.push(format!("{}: {error}", label(&track))),
         }
+        current.processed += 1;
+        progress(current);
     }
+    current.phase = ExportPhase::Playlists;
+    progress(current);
     for (name, tracks) in playlists {
         let entries: Vec<_> = tracks.iter().filter_map(|id| copied.get(id)).collect();
         let mut text = format!("#EXTM3U\n#PLAYLIST:{}\n", one_line(&name));

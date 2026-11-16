@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{Context, SharedString, div, px};
+use gpui::{Context, SharedString, div, px, relative};
 
 use tape_app::{AppCommand, DeviceCommand, NotificationCommand};
 
@@ -17,7 +17,7 @@ const LEAVE_CONFIRM_DELAY: Duration = Duration::from_millis(600);
 /// The library export (`TapeApp::export_library`).
 pub(crate) enum Export {
     Choosing,
-    Running(std::path::PathBuf),
+    Running(std::path::PathBuf, tape_app::ExportProgress),
     Done(
         std::path::PathBuf,
         tape_app::AppResult<tape_app::ExportReport>,
@@ -29,7 +29,17 @@ impl Export {
     fn message(&self) -> String {
         match self {
             Self::Choosing => "Choose an export folder…".into(),
-            Self::Running(folder) => format!("Exporting to {}…", folder.display()),
+            Self::Running(folder, progress) => {
+                let work = match progress.phase {
+                    tape_app::ExportPhase::Preparing => "Preparing export…".to_owned(),
+                    tape_app::ExportPhase::Tracks => format!(
+                        "Exporting tracks: {} / {}",
+                        progress.processed, progress.total
+                    ),
+                    tape_app::ExportPhase::Playlists => "Writing playlists…".to_owned(),
+                };
+                format!("{work} · {}", folder.display())
+            }
             Self::Done(_, Err(error)) => format!("Export failed: {error}"),
             Self::Done(folder, Ok(report)) => {
                 let mut text = format!(
@@ -69,7 +79,7 @@ fn first_few(items: &[String]) -> String {
 impl TapeRoot {
     /// Asks for a folder, then exports the library into it.
     fn export_library(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.export, Some(Export::Choosing | Export::Running(_))) {
+        if matches!(self.export, Some(Export::Choosing | Export::Running(..))) {
             return;
         }
         self.export = Some(Export::Choosing);
@@ -102,10 +112,31 @@ impl TapeRoot {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                this.export = Some(Export::Running(folder.clone()));
+                this.export = Some(Export::Running(
+                    folder.clone(),
+                    tape_app::ExportProgress::default(),
+                ));
                 cx.notify();
             });
-            let report = app.export_library(folder.clone()).await;
+            let (updates, mut progress) =
+                tokio::sync::watch::channel(tape_app::ExportProgress::default());
+            let export = app.export_library_with_progress(folder.clone(), move |progress| {
+                updates.send_replace(progress);
+            });
+            let mut export = std::pin::pin!(export);
+            let report = loop {
+                tokio::select! {
+                    report = &mut export => break report,
+                    changed = progress.changed() => {
+                        if changed.is_err() { break export.await; }
+                        let current = *progress.borrow_and_update();
+                        let _ = this.update(cx, |this, cx| {
+                            this.export = Some(Export::Running(folder.clone(), current));
+                            cx.notify();
+                        });
+                    }
+                }
+            };
             let _ = this.update(cx, |this, cx| {
                 this.export = Some(Export::Done(folder, report));
                 cx.notify();
@@ -524,7 +555,7 @@ impl TapeRoot {
         };
         // Exporting needs the importer, as importing does (ADR 0006).
         let export = self.status_view.can_import.then(|| {
-            let running = matches!(self.export, Some(Export::Choosing | Export::Running(_)));
+            let running = matches!(self.export, Some(Export::Choosing | Export::Running(..)));
             Self::ghost_text_button(
                 "export-library",
                 if running { "Exporting…" } else { "Export…" },
@@ -536,7 +567,34 @@ impl TapeRoot {
                 .w_full()
                 .text_size(px(12.))
                 .text_color(t.text_muted)
+                .flex()
+                .flex_col()
+                .gap_1()
                 .child(export.message())
+                .when_some(
+                    match export {
+                        Export::Running(_, progress) => Some(progress),
+                        _ => None,
+                    },
+                    |container, progress| {
+                        let fraction = if progress.total > 0 {
+                            progress.processed as f32 / progress.total as f32
+                        } else if progress.phase == tape_app::ExportPhase::Playlists {
+                            1.
+                        } else {
+                            0.
+                        };
+                        container.child(
+                            div().w_full().h(px(4.)).rounded_sm().bg(t.divider).child(
+                                div()
+                                    .h_full()
+                                    .rounded_sm()
+                                    .bg(t.accent)
+                                    .w(relative(fraction.clamp(0., 1.))),
+                            ),
+                        )
+                    },
+                )
         });
         div()
             .px(px(10.))

@@ -29,7 +29,7 @@ pub use commands::{
 };
 pub use devices::replication::CatalogLog;
 pub use error::{AppError, AppResult};
-pub use files::export::ExportReport;
+pub use files::export::{ExportPhase, ExportProgress, ExportReport};
 pub use files::importer::{ExportTags, ImportError, Importer, Prepared, PreparedFile, Source};
 pub use runtime::{CommandSender, CommandView, ViewNode};
 pub use state::app::AppView;
