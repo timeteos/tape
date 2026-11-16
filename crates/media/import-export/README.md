@@ -4,10 +4,8 @@ Importing files ([ADR 0006](../../../docs/decisions/0006-importing-files.md)),
 desktop only: the desktop app adapts these functions to the app's
 `Importer` trait. Nothing here touches a database or the network.
 
-- `list(root)`: the files under a folder that may be audio, sorted by
-  path, with their size, modification time and the cover of their folder.
-  One walk of the folders; no file is opened.
-- `scan(root)`: the audio listing plus M3U/M3U8 playlists and their local
+- `scan(root)`: audio sources with their sizes, modification times and folder
+  covers, plus M3U/M3U8 playlists and their local
   referenced audio files. Reports malformed playlists and unavailable/remote
   references while keeping the rest of the import usable. Playlist names come
   from `#PLAYLIST:` or the filename; playlist entries never recurse.

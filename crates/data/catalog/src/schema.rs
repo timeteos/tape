@@ -29,7 +29,7 @@ use turso::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 18;
+pub const CATALOG_SCHEMA_VERSION: i64 = 19;
 
 const KEPT_SQL: &str = r#"
 CREATE TABLE schema_meta (
@@ -200,9 +200,9 @@ CREATE INDEX idx_tags_name ON tags(name);
 const ALBUMS_SQL: &str = r#"
 CREATE MATERIALIZED VIEW albums AS
 SELECT album_id AS id,
-       MIN(CASE WHEN trim(album, ' ' || char(9) || char(10) || char(13)) = '' THEN NULL ELSE album END) AS title,
+       COALESCE(MIN(CASE WHEN trim(album, ' ' || char(9) || char(10) || char(13)) = '' THEN NULL ELSE album END), 'Unknown album') AS title,
        COALESCE(album_artist_id, artist_id) AS artist_id,
-       MIN(CASE WHEN COALESCE(album_artist_id, artist_id) = 'unknown-artist' THEN NULL ELSE COALESCE(album_artist, artist) END) AS artist,
+       MIN(CASE WHEN COALESCE(album_artist_id, artist_id) = 'unknown-artist' THEN 'Unknown artist' ELSE COALESCE(album_artist, artist) END) AS artist,
        MIN(COALESCE(album_artist_sort, artist_sort)) AS artist_sort,
        MIN(year) AS year,
        MIN(created_at_ms) AS created_at_ms,
@@ -215,9 +215,9 @@ GROUP BY album_id, COALESCE(album_artist_id, artist_id);
 // Everyone named as a track's artist or album artist.
 const ARTISTS_SQL: &str = r#"
 CREATE MATERIALIZED VIEW artists AS
-SELECT artist_id AS id, CASE WHEN artist_id = 'unknown-artist' THEN NULL ELSE artist END AS name, artist_sort AS sort_name FROM tracks
+SELECT artist_id AS id, CASE WHEN artist_id = 'unknown-artist' THEN 'Unknown artist' ELSE artist END AS name, artist_sort AS sort_name FROM tracks
 UNION
-SELECT album_artist_id, CASE WHEN album_artist_id = 'unknown-artist' THEN NULL ELSE album_artist END, album_artist_sort FROM tracks
+SELECT album_artist_id, CASE WHEN album_artist_id = 'unknown-artist' THEN 'Unknown artist' ELSE album_artist END, album_artist_sort FROM tracks
 WHERE album_artist_id IS NOT NULL;
 "#;
 

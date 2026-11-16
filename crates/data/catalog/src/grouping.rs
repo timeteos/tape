@@ -23,3 +23,23 @@ pub(crate) fn album_key(artist: &str, album: &str, album_artist: &str) -> String
         "CASE WHEN {album} IS NULL OR {blank_album} THEN 'unknown-album:' || hex({artist_id}) WHEN {blank} THEN 'unknown-artist-album:' || hex({album}) ELSE {credit} || char(0) || {album} END"
     )
 }
+
+/// Display missing metadata consistently without changing stored names.
+pub(crate) fn artist_label(name: &str) -> String {
+    format!(
+        "CASE WHEN {name} IS NULL OR {} THEN 'Unknown artist' ELSE {name} END",
+        blank_name(name)
+    )
+}
+
+pub(crate) fn album_label(name: &str) -> String {
+    format!(
+        "CASE WHEN {name} IS NULL OR {} THEN 'Unknown album' ELSE {name} END",
+        blank_name(name)
+    )
+}
+
+/// Loose tracks in an unknown-album group keep their individual artwork.
+pub(crate) fn shares_artwork(album: &str) -> bool {
+    album.contains('\0') || !album.starts_with("unknown-album:")
+}

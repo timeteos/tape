@@ -89,7 +89,7 @@ What Turso requires of them shaped the schema:
   Raw optional album metadata remains optional. Unknown labels are supplied
   when presenting groups, not written into track metadata. Materialized
   views group by the stored identities, without read-time fallback unions.
-  Schema version 18 requires recreating libraries; there is no legacy support.
+  Schema version 19 requires recreating libraries; there is no legacy support.
 - **Every column grouped or aggregated, no subquery, no `ORDER BY`.** An
   album's cover ("the cover of its first track, by disc then number, that has
   one") was a correlated subquery; on Turso it made `SELECT * FROM albums`

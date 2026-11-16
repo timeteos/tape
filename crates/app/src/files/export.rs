@@ -26,7 +26,6 @@ impl TapeApp {
             ))?;
         let files_path = self.inner.config.files_path.clone();
         let export = async move {
-            progress(ExportProgress::default());
             if inside(&folder, &files_path) {
                 return Err(AppError::Invalid(
                     "Choose a folder outside the app's own files".into(),

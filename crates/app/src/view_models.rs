@@ -368,7 +368,7 @@ pub struct SearchTrackViewModel {
     pub title: String,
     pub artist: String,
     pub artist_id: ArtistId,
-    pub album_id: Option<AlbumId>,
+    pub album_id: AlbumId,
     /// The track's cover, or its album's.
     pub artwork_path: Option<PathBuf>,
 }

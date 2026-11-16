@@ -108,14 +108,8 @@ impl Catalog {
         &self,
         kind: CollectionKind,
     ) -> Result<Vec<StoredCollection>, CatalogError> {
-        let album_name = format!(
-            "CASE WHEN MIN(tracks.album) IS NULL OR {} THEN 'Unknown album' ELSE MIN(tracks.album) END",
-            crate::grouping::blank_name("MIN(tracks.album)")
-        );
-        let artist_name = format!(
-            "CASE WHEN {} THEN 'Unknown artist' ELSE MIN(tracks.artist) END",
-            crate::grouping::blank_name("MIN(tracks.artist)")
-        );
+        let album_name = crate::grouping::album_label("MIN(tracks.album)");
+        let artist_name = crate::grouping::artist_label("MIN(tracks.artist)");
         let (key, name, from) = match kind {
             CollectionKind::Album => ("tracks.album_id", album_name.as_str(), "tracks"),
             CollectionKind::Artist => ("tracks.artist_id", artist_name.as_str(), "tracks"),

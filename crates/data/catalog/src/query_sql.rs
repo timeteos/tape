@@ -69,16 +69,16 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
             tracks.size,
             tracks.title,
             tracks.artist_id,
-            CASE WHEN {blank_artist} THEN 'Unknown artist' ELSE tracks.artist END,
+            {artist_label},
             tracks.album_id,
-            CASE WHEN tracks.album IS NULL OR {blank_album} THEN 'Unknown album' ELSE tracks.album END,
+            {album_label},
             tracks.cover_blob_id,
             tracks.cover_size,
             tracks.duration_seconds
         FROM {from}
         "#,
-        blank_artist = crate::grouping::blank_name("tracks.artist"),
-        blank_album = crate::grouping::blank_name("tracks.album"),
+        artist_label = crate::grouping::artist_label("tracks.artist"),
+        album_label = crate::grouping::album_label("tracks.album"),
     );
     if let Some(where_sql) = where_sql {
         sql.push_str(" WHERE ");
@@ -166,14 +166,14 @@ pub fn album_groups_query(
         // Every track counts: the view has the totals.
         None => String::from(
             r#"
-            SELECT albums.id, COALESCE(albums.title, 'Unknown album'), albums.artist_id, COALESCE(albums.artist, 'Unknown artist'), albums.year,
+            SELECT albums.id, albums.title, albums.artist_id, albums.artist, albums.year,
                    albums.tracks, albums.duration
             FROM albums
             "#,
         ),
         Some(where_sql) => format!(
             r#"
-            SELECT albums.id, COALESCE(albums.title, 'Unknown album'), albums.artist_id, COALESCE(albums.artist, 'Unknown artist'), albums.year,
+            SELECT albums.id, albums.title, albums.artist_id, albums.artist, albums.year,
                    COUNT(tracks.id), SUM(tracks.duration_seconds)
             FROM albums
             JOIN tracks ON tracks.album_id = albums.id
@@ -387,9 +387,7 @@ fn album_order_by(sort: &[AlbumSort]) -> String {
         match sort {
             AlbumSort::Artist => fields.push("albums.artist_sort ASC"),
             AlbumSort::Year => fields.push("albums.year ASC"),
-            AlbumSort::Title => {
-                fields.push("COALESCE(albums.title, 'Unknown album') COLLATE NOCASE ASC")
-            }
+            AlbumSort::Title => fields.push("albums.title COLLATE NOCASE ASC"),
             AlbumSort::RecentlyAdded => fields.push("albums.created_at_ms DESC"),
         }
     }
@@ -397,7 +395,7 @@ fn album_order_by(sort: &[AlbumSort]) -> String {
     if fields.is_empty() {
         fields.push("albums.artist_sort ASC");
         fields.push("albums.year ASC");
-        fields.push("COALESCE(albums.title, 'Unknown album') COLLATE NOCASE ASC");
+        fields.push("albums.title COLLATE NOCASE ASC");
     }
     fields.push("albums.id ASC");
 

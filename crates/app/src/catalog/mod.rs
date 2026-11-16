@@ -354,13 +354,13 @@ async fn album_list_view(
     let local = library
         .local_files(groups.iter().filter_map(|album| album.cover_art.as_ref()))
         .await?;
-    let ids: Vec<AlbumId> = groups.iter().filter_map(|a| a.album_id.clone()).collect();
+    let ids: Vec<AlbumId> = groups.iter().map(|a| a.album_id.clone()).collect();
     let files = library.catalog.album_files(&ids).await?;
     let rows: Vec<AlbumRowViewModel> = groups
         .into_iter()
-        .filter_map(|album| {
-            let id = album.album_id?;
-            Some(AlbumRowViewModel {
+        .map(|album| {
+            let id = album.album_id;
+            AlbumRowViewModel {
                 files: files.get(&id).copied().unwrap_or_default(),
                 id,
                 title: album.title,
@@ -370,7 +370,7 @@ async fn album_list_view(
                     local.path(album.cover_art.as_ref()),
                     ALBUM_ARTWORK_EDGE_PX,
                 ),
-            })
+            }
         })
         .collect();
 
@@ -433,15 +433,7 @@ async fn album_view(
         .track_view_rows(album_tracks(album_id))
         .await?;
     let album = library.catalog.album(album_id).await?;
-    let name = album
-        .as_ref()
-        .map(|album| album.title.clone())
-        .or_else(|| {
-            track_rows
-                .first()
-                .and_then(|track| track.album_title.clone())
-        })
-        .unwrap_or_else(|| "Unknown album".to_owned());
+    let name = album.map(|album| album.title).unwrap_or_default();
     let artist_name = track_rows
         .first()
         .map(|track| track.artist_name.clone())
@@ -491,7 +483,7 @@ async fn artist_view(
         .await?;
     let local = local_files(library, &tracks).await?;
     let reported = reported_on(library, &tracks).await;
-    let album_ids: Vec<AlbumId> = tracks.iter().filter_map(|t| t.album_id.clone()).collect();
+    let album_ids: Vec<AlbumId> = tracks.iter().map(|t| t.album_id.clone()).collect();
     let album_files = library.catalog.album_files(&album_ids).await?;
     let files = library
         .catalog
@@ -500,19 +492,14 @@ async fn artist_view(
     let mut albums = Vec::<AlbumViewModel>::new();
 
     for track in tracks {
-        let Some(album_id) = track.album_id.clone() else {
-            continue;
-        };
+        let album_id = track.album_id.clone();
         let album_index = albums
             .iter()
             .position(|album| album.id == album_id)
             .unwrap_or_else(|| {
                 albums.push(AlbumViewModel {
                     id: album_id.clone(),
-                    name: track
-                        .album_title
-                        .clone()
-                        .unwrap_or_else(|| "Unknown album".to_owned()),
+                    name: track.album_title.clone(),
                     artist_name: track.artist_name.clone(),
                     artwork_path: library.artwork_path_for_view(
                         track.artwork_blob_id.as_ref(),
@@ -679,7 +666,7 @@ fn track_row_view(
         id: track.track_id,
         title: track.title,
         artist: track.artist_name,
-        album: track.album_title,
+        album: Some(track.album_title),
         artwork_path,
         duration_ms: duration_ms(track.duration_seconds),
         blob: track.blob_id,

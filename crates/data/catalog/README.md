@@ -77,6 +77,8 @@ remain distinct. Raw metadata is never replaced with these labels.
 `albums` and `artists` materialize groups directly from those columns. Readers,
 search results, playback filters, file totals and artwork lookups use the stored
 identities; queries do not reconstruct keys or union in missing-name groups.
+Album IDs are required throughout the catalog API. Group views supply missing-name
+display labels; the raw track metadata stays unchanged.
 Schema changes require recreating libraries; no migrations are supported.
 
 ## Tests

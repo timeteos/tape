@@ -31,13 +31,11 @@ pub trait Importer: Send + Sync {
     /// Export a catalog snapshot into a folder. Blocking; never replaces files.
     fn export(
         &self,
-        _folder: &Path,
-        _tracks: Vec<ExportTrack>,
-        _playlists: Vec<ExportPlaylist>,
-        _progress: &dyn Fn(ExportProgress),
-    ) -> Result<ExportReport, ImportError> {
-        Err(ImportError::Unsupported("exporting".into()))
-    }
+        folder: &Path,
+        tracks: Vec<ExportTrack>,
+        playlists: Vec<ExportPlaylist>,
+        progress: &dyn Fn(ExportProgress),
+    ) -> Result<ExportReport, ImportError>;
 
     /// Reads `source` without changing it, and writes its normalized copy,
     /// and its cover if any, into `scratch`.

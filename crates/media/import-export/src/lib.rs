@@ -15,7 +15,7 @@ mod tags;
 
 pub use export::export;
 pub use formats::Format;
-pub use list::list;
+pub(crate) use list::list;
 pub use playlists::{read_playlist, scan};
 pub use prepare::{prepare, prepare_image};
 

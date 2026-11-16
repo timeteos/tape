@@ -69,6 +69,13 @@ fn remote_or_uri(entry: &Path) -> bool {
     if text.starts_with("//") || text.starts_with("\\\\") {
         return true;
     }
+    // A Windows drive prefix is a filesystem path, not a URI scheme.
+    if text.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && text.as_bytes().get(1) == Some(&b':')
+        && matches!(text.as_bytes().get(2), Some(b'/' | b'\\'))
+    {
+        return false;
+    }
     text.split_once(':').is_some_and(|(scheme, _)| {
         scheme.starts_with(|c: char| c.is_ascii_alphabetic())
             && scheme
@@ -141,4 +148,25 @@ pub fn scan(root: &Path) -> Result<ImportPlan, ImportError> {
     }
     plan.sources = sources.into_values().collect();
     Ok(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::remote_or_uri;
+    use std::path::Path;
+
+    #[test]
+    fn drive_paths_are_local_but_urls_and_network_paths_are_not() {
+        for path in [r"C:\music\a.mp3", "D:/music/a.mp3", "./Artist/track.flac"] {
+            assert!(!remote_or_uri(Path::new(path)), "{path}");
+        }
+        for path in [
+            "https://example.com/a.mp3",
+            "file:///music/a.mp3",
+            r"\\server\music\a.mp3",
+            "//server/a.mp3",
+        ] {
+            assert!(remote_or_uri(Path::new(path)), "{path}");
+        }
+    }
 }

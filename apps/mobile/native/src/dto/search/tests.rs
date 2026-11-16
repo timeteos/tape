@@ -21,7 +21,7 @@ fn the_answer_keeps_its_query_ids_and_order() {
                 title: "Army of Me".into(),
                 artist: "Björk".into(),
                 artist_id: "artist:Björk".into(),
-                album_id: Some("Björk\0Post".into()),
+                album_id: "Björk\0Post".into(),
                 artwork_path: None,
             },
             SearchTrackViewModel {
@@ -29,7 +29,7 @@ fn the_answer_keeps_its_query_ids_and_order() {
                 title: "Single".into(),
                 artist: "Björk".into(),
                 artist_id: "artist:Björk".into(),
-                album_id: None,
+                album_id: "unknown-album:single".into(),
                 artwork_path: None,
             },
         ],
@@ -39,6 +39,6 @@ fn the_answer_keeps_its_query_ids_and_order() {
     assert_eq!(json["artists"][0]["id"], "artist:Björk");
     assert_eq!(json["albums"][0]["artworkPath"], "/cache/a.jpg");
     assert_eq!(json["tracks"][0]["albumId"], "Björk\0Post");
-    assert_eq!(json["tracks"][1]["albumId"], serde_json::Value::Null);
+    assert_eq!(json["tracks"][1]["albumId"], "unknown-album:single");
     assert_eq!(json["tracks"][1]["artistId"], "artist:Björk");
 }

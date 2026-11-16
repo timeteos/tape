@@ -13,7 +13,7 @@ pub struct Album {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct AlbumGroup {
-    pub album_id: Option<AlbumId>,
+    pub album_id: AlbumId,
     pub title: String,
     pub artist_id: Option<ArtistId>,
     pub artist_name: Option<String>,

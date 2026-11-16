@@ -21,7 +21,7 @@ fn main() {
     std::fs::create_dir_all(&scratch).unwrap();
 
     let started = Instant::now();
-    let sources = tape_import_export::list(&folder).unwrap();
+    let sources = tape_import_export::scan(&folder).unwrap().sources;
     let listed = started.elapsed();
 
     let next = AtomicUsize::new(0);

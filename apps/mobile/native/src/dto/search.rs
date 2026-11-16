@@ -35,7 +35,7 @@ pub struct SearchTrackDto {
     pub title: String,
     pub artist: String,
     pub artist_id: String,
-    pub album_id: Option<String>,
+    pub album_id: String,
     pub artwork_path: Option<String>,
 }
 
@@ -70,7 +70,7 @@ impl From<SearchPaletteViewModel> for SearchDto {
                     title: track.title,
                     artist: track.artist,
                     artist_id: track.artist_id.0,
-                    album_id: track.album_id.map(|id| id.0),
+                    album_id: track.album_id.0,
                     artwork_path: path(track.artwork_path),
                 })
                 .collect(),

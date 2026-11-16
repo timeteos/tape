@@ -99,14 +99,9 @@ impl TapeRoot {
                     }
                     Section::Tracks => {
                         if let Some(track) = self.search_results.tracks.get(index) {
-                            let command = match track.album_id.clone() {
-                                Some(album) => {
-                                    AppCommand::Catalog(CatalogCommand::OpenAlbum(album))
-                                }
-                                None => AppCommand::Catalog(CatalogCommand::OpenArtist(
-                                    track.artist_id.clone(),
-                                )),
-                            };
+                            let command = AppCommand::Catalog(CatalogCommand::OpenAlbum(
+                                track.album_id.clone(),
+                            ));
                             self.dispatch(command);
                         }
                     }

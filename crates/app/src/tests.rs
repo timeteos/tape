@@ -2511,13 +2511,7 @@ fn albums_and_tags_can_be_queued_independently_of_the_current_view() {
             });
         }
         catalog.write(changes).await.unwrap();
-        let album = catalog
-            .track(&all[0].id)
-            .await
-            .unwrap()
-            .unwrap()
-            .album_id
-            .unwrap();
+        let album = catalog.track(&all[0].id).await.unwrap().unwrap().album_id;
         let album_ids: Vec<_> = all.iter().rev().map(|row| row.id.clone()).collect();
         let tag = catalog.create_tag("queue selection").await.unwrap();
         catalog
@@ -3598,7 +3592,6 @@ fn the_search_palette_publishes_artists_albums_and_tracks_for_its_query() {
             .collect::<Vec<_>>(),
         ["Blue"]
     );
-    assert!(found.tracks[0].album_id.is_some());
 
     dispatch(
         &view,
@@ -3723,7 +3716,7 @@ fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
         .unwrap()
         .into_iter()
         .find(|track| track.title == "Blue")
-        .and_then(|track| track.album_id)
+        .map(|track| track.album_id)
         .unwrap();
     dispatch(
         &view,
@@ -4747,7 +4740,6 @@ fn two_albums(app: &TapeApp, view: &AppCommandView) -> (tape_core::AlbumId, tape
             .unwrap()
             .unwrap()
             .album_id
-            .unwrap()
     };
     (album(&tracks[0]), album(&tracks[2]))
 }
@@ -6076,10 +6068,6 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
         }))
         .unwrap();
     let progress = progress.lock().unwrap();
-    assert_eq!(
-        progress.first().unwrap().phase,
-        crate::ExportPhase::Preparing
-    );
     let tracks: Vec<_> = progress
         .iter()
         .filter(|current| current.phase == crate::ExportPhase::Tracks)

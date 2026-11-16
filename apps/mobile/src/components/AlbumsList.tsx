@@ -23,7 +23,7 @@ export default function AlbumsList({
     <FlatList
       data={albums}
       numColumns={2}
-      keyExtractor={(a) => a.albumId ?? a.albumTitle}
+      keyExtractor={(a) => a.albumId}
       contentContainerStyle={styles.list}
       columnWrapperStyle={styles.columns}
       renderItem={({ item: album }) => (
@@ -42,11 +42,11 @@ export default function AlbumsList({
             </View>
           )}
           <Text numberOfLines={1} style={styles.title}>
-            {album.albumTitle || "Unknown album"}
+            {album.albumTitle}
           </Text>
           <View style={styles.meta}>
             <Text numberOfLines={1} style={styles.subtitle}>
-              {album.artistName || "Unknown artist"}
+              {album.artistName}
             </Text>
             <CollectionBadge files={album.files} />
           </View>

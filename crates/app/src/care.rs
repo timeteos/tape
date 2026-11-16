@@ -17,11 +17,7 @@ pub(crate) fn scan(tracks: &[Track]) -> CareReport {
         if let Some(album) = &t.album {
             album_names.entry(fold(album)).or_default().push(t);
         }
-        let group = t
-            .album_id
-            .as_ref()
-            .map(|id| id.0.clone())
-            .unwrap_or_else(|| format!("artist:{}", t.artist));
+        let group = t.album_id.0.clone();
         for (name, absent) in [
             ("Album", t.album.is_none()),
             ("Year", t.year.is_none()),

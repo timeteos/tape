@@ -139,7 +139,7 @@ pub enum AlbumSortAttributeDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlbumRowDto {
-    pub album_id: Option<String>,
+    pub album_id: String,
     pub album_title: String,
     pub artist_name: String,
     pub artwork_path: Option<String>,
@@ -579,7 +579,7 @@ impl TryFrom<AlbumRowViewModel> for AlbumRowDto {
 
     fn try_from(value: AlbumRowViewModel) -> MobileBridgeResult<Self> {
         Ok(Self {
-            album_id: Some(value.id.0),
+            album_id: value.id.0,
             album_title: value.title,
             artist_name: value.artist,
             artwork_path: value.artwork_path.map(|path| path.display().to_string()),
@@ -625,7 +625,7 @@ impl TryFrom<AlbumViewModel> for AlbumDetailDto {
     fn try_from(value: AlbumViewModel) -> MobileBridgeResult<Self> {
         let (album, tracks) = album_and_tracks(value);
         Ok(Self {
-            album_id: album.album_id.clone(),
+            album_id: Some(album.album_id.clone()),
             album: Some(album),
             tracks,
         })
@@ -634,7 +634,7 @@ impl TryFrom<AlbumViewModel> for AlbumDetailDto {
 
 fn album_and_tracks(value: AlbumViewModel) -> (AlbumRowDto, Vec<TrackRowDto>) {
     let album = AlbumRowDto {
-        album_id: Some(value.id.0),
+        album_id: value.id.0,
         album_title: value.name,
         artist_name: value.artist_name,
         artwork_path: value.artwork_path.map(|path| path.display().to_string()),

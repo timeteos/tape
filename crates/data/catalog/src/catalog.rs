@@ -353,10 +353,9 @@ impl Catalog {
             .query(&query.sql, params_from_iter(query.params))
             .await?;
         while let Some(row) = rows.next().await? {
-            result.albums.push((
-                TrackId(row.get(0)?),
-                option_id(row.get::<Option<String>>(1)?),
-            ));
+            result
+                .albums
+                .push((TrackId(row.get(0)?), AlbumId(row.get(1)?)));
         }
         Ok(result)
     }
@@ -939,7 +938,7 @@ impl Catalog {
                 title: row.get(4)?,
                 artist_id: ArtistId(row.get(5)?),
                 artist: row.get(6)?,
-                album_id: option_id(row.get::<Option<String>>(7)?),
+                album_id: AlbumId(row.get(7)?),
                 album: row.get(8)?,
                 album_artist: row.get(9)?,
                 track_number: row.get::<Option<i64>>(10)?.map(|value| value as u32),
@@ -1041,7 +1040,7 @@ impl Catalog {
                 title: row.get(3)?,
                 artist_id: option_id(row.get::<Option<String>>(4)?),
                 artist_name: row.get(5)?,
-                album_id: option_id(row.get::<Option<String>>(6)?),
+                album_id: AlbumId(row.get(6)?),
                 album_title: row.get(7)?,
                 artwork_blob_id: option_blob(row.get(8)?)?,
                 artwork_size_bytes: row.get::<Option<i64>>(9)?.map(|value| value as u64),
@@ -1055,18 +1054,14 @@ impl Catalog {
         let wanted: Vec<String> = tracks
             .iter()
             .filter(|track| track.artwork_blob_id.is_none() || track.artwork_size_bytes.is_none())
-            .filter_map(|track| track.album_id.as_ref())
+            .map(|track| &track.album_id)
             // Loose tracks do not share artwork just because they share a virtual group.
-            .filter(|album| album.0.contains('\0') || !album.0.starts_with("unknown-album:"))
+            .filter(|album| crate::grouping::shares_artwork(&album.0))
             .map(|album| album.0.clone())
             .collect();
         let covers = self.album_covers(wanted).await?;
         for track in &mut tracks {
-            let Some((blob, size)) = track
-                .album_id
-                .as_ref()
-                .and_then(|album| covers.get(&album.0))
-            else {
+            let Some((blob, size)) = covers.get(&track.album_id.0) else {
                 continue;
             };
             if track.artwork_blob_id.is_none() {
@@ -1124,7 +1119,10 @@ impl Catalog {
             return Ok(SearchResults::default());
         }
         let albums = [("search_album", 2), ("search_credit", 1)];
-        let track_fields = "id, title, artist, artist_id, album_id, cover_blob_id";
+        let track_fields = format!(
+            "id, title, {}, artist_id, album_id, cover_blob_id",
+            crate::grouping::artist_label("artist")
+        );
         let blank_album = crate::grouping::blank_name("album");
         let album_fields = format!(
             "CASE WHEN album IS NOT NULL AND NOT ({blank_album}) THEN album_id END, album, COALESCE(album_artist, artist), cover_blob_id"
@@ -1133,7 +1131,7 @@ impl Catalog {
         let (tracks, albums, artists) = tokio::join!(
             self.search_section(
                 search::query(text),
-                track_fields,
+                &track_fields,
                 limit,
                 true, // a track is a row: the index can stop at `limit`
                 |row| Ok(FoundTrack {
@@ -1141,7 +1139,7 @@ impl Catalog {
                     title: row.get(1)?,
                     artist: row.get(2)?,
                     artist_id: ArtistId(row.get(3)?),
-                    album_id: option_id(row.get::<Option<String>>(4)?),
+                    album_id: AlbumId(row.get(4)?),
                     cover_art: option_blob(row.get(5)?)?,
                 })
             ),
@@ -1312,15 +1310,13 @@ impl Catalog {
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<Vec<Album>, CatalogError> {
-        let mut sql = String::from(
-            "SELECT id, COALESCE(title, 'Unknown album'), artist_id, year FROM albums",
-        );
+        let mut sql = String::from("SELECT id, title, artist_id, year FROM albums");
         let mut values = Vec::new();
         if let Some(id) = id {
             sql.push_str(" WHERE id = ?");
             values.push(turso::Value::Text(id.0.clone()));
         }
-        sql.push_str(" ORDER BY COALESCE(title, 'Unknown album') COLLATE NOCASE ASC, id ASC");
+        sql.push_str(" ORDER BY title COLLATE NOCASE ASC, id ASC");
         append_limit_offset(&mut sql, &mut values, limit, offset);
         let mut rows = self
             .inner
@@ -1365,7 +1361,7 @@ impl Catalog {
         while let Some(row) = rows.next().await? {
             let duration: Option<i64> = row.get(6)?;
             groups.push(AlbumGroup {
-                album_id: option_id(row.get::<Option<String>>(0)?),
+                album_id: AlbumId(row.get(0)?),
                 title: row.get(1)?,
                 artist_id: option_id(row.get::<Option<String>>(2)?),
                 artist_name: row.get(3)?,
@@ -1380,15 +1376,11 @@ impl Catalog {
         drop(rows);
         let ids: Vec<String> = groups
             .iter()
-            .filter_map(|group| group.album_id.as_ref().map(|id| id.0.clone()))
+            .map(|group| group.album_id.0.clone())
             .collect();
         let mut covers = self.album_covers(ids).await?;
         for group in &mut groups {
-            group.cover_art = group
-                .album_id
-                .as_ref()
-                .and_then(|id| covers.remove(&id.0))
-                .map(|(blob, _)| blob);
+            group.cover_art = covers.remove(&group.album_id.0).map(|(blob, _)| blob);
         }
         Ok(groups)
     }
@@ -1417,8 +1409,7 @@ impl Catalog {
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<Vec<Artist>, CatalogError> {
-        let mut sql =
-            String::from("SELECT id, COALESCE(name, 'Unknown artist'), sort_name FROM artists");
+        let mut sql = String::from("SELECT id, name, sort_name FROM artists");
         let mut values = Vec::new();
         let mut conditions = Vec::new();
         if let Some(matching) = query_sql::matching_artists_condition(filter)? {
