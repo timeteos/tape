@@ -211,8 +211,11 @@ impl TapeRoot {
                             FileStatus::Local => {
                                 this.open_removal_modal(scope, track_title.clone(), cx)
                             }
-                            FileStatus::Downloading { .. } => this
-                                .dispatch(AppCommand::Files(FileCommand::CancelDownloads(scope))),
+                            FileStatus::Downloading { .. } => {
+                                this.dispatch(AppCommand::Files(FileCommand::CancelDownloads(
+                                    scope,
+                                )));
+                            }
                             FileStatus::Downloadable { .. }
                             | FileStatus::Failed { .. }
                             | FileStatus::Missing { .. } => this.request_download(scope, cx),

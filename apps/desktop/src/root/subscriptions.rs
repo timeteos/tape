@@ -124,6 +124,10 @@ impl TapeRoot {
                 let next_view = catalog_updates.borrow().clone();
                 let _ = this.update(cx, |this, cx| {
                     this.catalog_view = next_view;
+                    // The window asked for is loaded, or the app showed
+                    // other rows on its own (a tag deleted, say): the list
+                    // asks again from what is loaded now.
+                    this.requested_track_rows = None;
                     this.local_error = None;
 
                     cx.notify();
@@ -271,6 +275,7 @@ impl TapeRoot {
         self.leave_armed_at = None;
         self.player_view = player_view;
         self.catalog_view = catalog_view;
+        self.requested_track_rows = None;
         self.tracklist_view = tracklist_view;
         self.close_search_modal();
         self.tags_view = tags_view;

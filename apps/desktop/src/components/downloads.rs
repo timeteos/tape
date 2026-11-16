@@ -78,7 +78,9 @@ impl TapeRoot {
                         this.no_space = Some(plan);
                     }
                     // A plan that cannot be read: the command says why.
-                    _ => this.dispatch(AppCommand::Files(FileCommand::Download(scope))),
+                    _ => {
+                        this.dispatch(AppCommand::Files(FileCommand::Download(scope)));
+                    }
                 }
                 cx.notify();
             });

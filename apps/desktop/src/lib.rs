@@ -79,6 +79,7 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
     gpui_platform::application()
         .with_assets(UiAssets::new())
         .run(move |cx: &mut App| {
+            assets::load_fonts(cx);
             let closing = app_shell.clone();
             cx.on_app_quit(move |_| {
                 closing.shutdown();

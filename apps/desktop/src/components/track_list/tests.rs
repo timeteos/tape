@@ -71,10 +71,26 @@ fn a_window_is_asked_for_only_when_visible_rows_are_not_loaded() {
         window_to_request(&(2000..2050), &loaded, total, Some(&window)),
         None
     );
+    // Nor again while it loads and the rows move inside it: a window following
+    // them on each frame would make the app drop each answer for the next.
+    assert_eq!(
+        window_to_request(&(2010..2060), &loaded, total, Some(&window)),
+        None
+    );
+    // Rows past the window asked for: a new one.
+    assert_eq!(
+        window_to_request(&(3000..3050), &loaded, total, Some(&window)),
+        Some(3000 - MAX_TRACK_ROWS / 4..3000 - MAX_TRACK_ROWS / 4 + MAX_TRACK_ROWS)
+    );
     // Near the end the window stays inside the listing.
     assert_eq!(
         window_to_request(&(9990..10_000), &loaded, total, None),
         Some(total - MAX_TRACK_ROWS..total)
+    );
+    // Above the loaded window: most of the new one above the visible rows.
+    assert_eq!(
+        window_to_request(&(4900..4950), &(5000..6024), total, None),
+        Some(4950 + MAX_TRACK_ROWS / 4 - MAX_TRACK_ROWS..4950 + MAX_TRACK_ROWS / 4)
     );
     // Near the start, before the window loaded.
     assert_eq!(

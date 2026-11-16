@@ -147,8 +147,10 @@ pub(crate) struct TapeRoot {
     pub(crate) progress_bar_bounds: Option<Bounds<Pixels>>,
     pub(crate) local_error: Option<String>,
     pub(crate) track_scroll_handle: UniformListScrollHandle,
-    /// The rows of the track listing last asked for while scrolling; not
-    /// asked again. Forgotten when a new listing or sort is asked for.
+    /// The rows of the track listing last asked for while scrolling: not
+    /// asked again while the visible rows are in them. Forgotten when what is
+    /// listed can change (listing, sort, filter, page), when a catalog view
+    /// arrives, and when the library changes.
     pub(crate) requested_track_rows: Option<std::ops::Range<usize>>,
     pub(crate) tracklist_scroll_handle: UniformListScrollHandle,
     pub(crate) scrollbar_drag: ScrollbarDrag,
@@ -433,6 +435,7 @@ impl Render for TapeRoot {
         // the tiled sides so there is no dead space against screen edges.
         let backdrop = div()
             .id("window-backdrop")
+            .font_family(crate::assets::FONT_FAMILY)
             .size_full()
             .bg(transparent_black())
             .flex()

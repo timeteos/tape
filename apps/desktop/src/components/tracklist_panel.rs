@@ -49,6 +49,8 @@ impl Render for TracklistDragPreview {
     fn render(&mut self, _window: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme();
         div()
+            // A drag is laid out outside the window's root element.
+            .font_family(crate::assets::FONT_FAMILY)
             .max_w(px(240.))
             .px(px(10.))
             .py(px(6.))

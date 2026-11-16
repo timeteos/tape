@@ -33,6 +33,8 @@ impl Render for DraggedTracksPreview {
     fn render(&mut self, _window: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme();
         div()
+            // A drag is laid out outside the window's root element.
+            .font_family(crate::assets::FONT_FAMILY)
             .max_w(px(240.))
             .px(px(10.))
             .py(px(6.))
@@ -473,24 +475,31 @@ impl TapeRoot {
 }
 
 /// The rows of the listing to ask for, when the `visible` ones are not all in
-/// the `loaded` window: a window starting a quarter of its size before the
-/// first visible row, not past the `total` rows. `None` when the visible rows
-/// are loaded, or this window is `requested` already.
+/// the `loaded` window: a window with most of its rows in the direction the
+/// list moves, not past the `total` rows. Past the end of the loaded window,
+/// it starts a quarter of its size before the first visible row; before its
+/// start, it ends a quarter of its size after the last one. `None` when the
+/// visible rows are loaded, or are in the window `requested` already: while
+/// it loads, the rows move on screen, and asking for a window that follows
+/// them on each frame would make the app drop each answer for the next
+/// request.
 fn window_to_request(
     visible: &Range<usize>,
     loaded: &Range<usize>,
     total: usize,
     requested: Option<&Range<usize>>,
 ) -> Option<Range<usize>> {
-    if visible.is_empty() || (loaded.start <= visible.start && visible.end <= loaded.end) {
+    let covers = |window: &Range<usize>| window.start <= visible.start && visible.end <= window.end;
+    if visible.is_empty() || covers(loaded) || requested.is_some_and(covers) {
         return None;
     }
-    let start = visible
-        .start
-        .saturating_sub(MAX_TRACK_ROWS / 4)
-        .min(total.saturating_sub(MAX_TRACK_ROWS));
-    let window = start..start + MAX_TRACK_ROWS;
-    (requested != Some(&window)).then_some(window)
+    let start = if visible.start < loaded.start {
+        (visible.end + MAX_TRACK_ROWS / 4).saturating_sub(MAX_TRACK_ROWS)
+    } else {
+        visible.start.saturating_sub(MAX_TRACK_ROWS / 4)
+    }
+    .min(total.saturating_sub(MAX_TRACK_ROWS));
+    Some(start..start + MAX_TRACK_ROWS)
 }
 
 impl TapeRoot {
@@ -507,8 +516,12 @@ impl TapeRoot {
         );
         if let Some(window) = window {
             log::info!("asking for track rows {window:?} (rows {visible:?} on screen)");
-            self.requested_track_rows = Some(window.clone());
-            self.dispatch(AppCommand::Catalog(CatalogCommand::SetTrackRange(window)));
+            // Recorded once sent: a window that was not sent is asked again.
+            if self.dispatch(AppCommand::Catalog(CatalogCommand::SetTrackRange(
+                window.clone(),
+            ))) {
+                self.requested_track_rows = Some(window);
+            }
         }
     }
 }
