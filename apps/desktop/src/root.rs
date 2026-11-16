@@ -110,7 +110,7 @@ pub(crate) struct TapeRoot {
     /// Leaving was dispatched; the last sync can take a few seconds.
     pub(crate) is_leaving_library: bool,
     /// The library export: running, or what came of the last one.
-    pub(crate) export: Option<crate::components::library_info_modal::Export>,
+    pub(crate) export: Option<crate::components::library_export::Export>,
     pub(crate) library_setup_modal: Option<LibrarySetupModal>,
     pub(crate) new_tag_modal: Option<NewTagContext>,
     pub(crate) tag_header: Option<crate::root::tags::TagHeader>,

@@ -59,19 +59,8 @@ pub fn list(root: &Path) -> Result<Vec<Source>, ImportError> {
     if root.is_file()
         && let Some(folder) = root.parent()
     {
-        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if let Some(extension) = extension(&path)
-                && let Some(rank) = cover_rank(&path, &extension)
-                && path.is_file()
-            {
-                let best = covers.get(folder).is_some_and(|(best, other)| {
-                    (*best, other.as_path()) <= (rank, path.as_path())
-                });
-                if !best {
-                    covers.insert(folder.to_owned(), (rank, path));
-                }
-            }
+        if let Some((rank, cover)) = folder_cover(folder) {
+            covers.insert(folder.to_owned(), (rank, cover));
         }
     }
 
@@ -113,24 +102,28 @@ pub(crate) fn referenced_source(
     covers: &mut HashMap<PathBuf, Option<PathBuf>>,
 ) -> Source {
     let parent = path.parent().unwrap_or(Path::new("."));
-    let cover = covers.entry(parent.to_owned()).or_insert_with(|| {
-        std::fs::read_dir(parent)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| {
-                let path = entry.path();
-                let extension = extension(&path)?;
-                let rank = cover_rank(&path, &extension)?;
-                path.is_file().then_some((rank, path))
-            })
-            .min()
-            .map(|(_, path)| path)
-    });
+    let cover = covers
+        .entry(parent.to_owned())
+        .or_insert_with(|| folder_cover(parent).map(|(_, path)| path));
     Source {
         path: path.to_owned(),
         size: metadata.len(),
         modified: metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
         folder_cover: cover.clone(),
     }
+}
+
+/// The best cover in one folder; shared by single-file and playlist scans.
+fn folder_cover(folder: &Path) -> Option<(usize, PathBuf)> {
+    std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let extension = extension(&path)?;
+            let rank = cover_rank(&path, &extension)?;
+            path.is_file().then_some((rank, path))
+        })
+        .min()
 }

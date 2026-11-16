@@ -304,7 +304,7 @@ async fn track_list_view(
     let total_count = library.catalog.count_tracks(query.filter.clone()).await?;
     let totals = match known_totals {
         Some(totals) => totals,
-        None => listing_totals(library, &query.filter, TotalsOf::Tracks).await?,
+        None => listing_totals(library, &query.filter).await?,
     };
     let rows = library
         .catalog
@@ -340,7 +340,7 @@ async fn album_list_view(
         total_count == 0 && library.catalog.count_tracks(TrackFilter::All).await? == 0;
     let totals = match known_totals {
         Some(totals) => totals,
-        None => listing_totals(library, &album_filter, TotalsOf::AlbumTracks).await?,
+        None => listing_totals(library, &album_filter).await?,
     };
     let groups = library
         .catalog
@@ -392,7 +392,7 @@ async fn artist_list_view(
     let filter = track_filter(&listing.selected_tags, listing.local_only);
     let totals = match known_totals {
         Some(totals) => totals,
-        None => listing_totals(library, &filter, TotalsOf::Tracks).await?,
+        None => listing_totals(library, &filter).await?,
     };
     let artists = library
         .catalog
@@ -500,10 +500,9 @@ async fn artist_view(
     let mut albums = Vec::<AlbumViewModel>::new();
 
     for track in tracks {
-        let album_id = track
-            .album_id
-            .clone()
-            .unwrap_or_else(|| AlbumId(format!("artist:{}:unknown-album", artist_id.0)));
+        let Some(album_id) = track.album_id.clone() else {
+            continue;
+        };
         let album_index = albums
             .iter()
             .position(|album| album.id == album_id)
@@ -594,26 +593,12 @@ fn album_sorts(sort: AlbumSortSpec) -> Vec<AlbumSort> {
         .collect()
 }
 
-/// Which tracks a listing's totals cover.
-enum TotalsOf {
-    Tracks,
-    /// Those in an album: the albums listing leaves the others out.
-    AlbumTracks,
-}
-
 /// The length of the tracks matching `filter`, and the size of those whose
 /// audio file this device reported having. From the library alone: reading
 /// the device storage for every track would be too slow to do each time
 /// files arrive.
-async fn listing_totals(
-    library: &Library,
-    filter: &TrackFilter,
-    of: TotalsOf,
-) -> AppResult<ListingTotals> {
-    let files = match of {
-        TotalsOf::Tracks => library.catalog.track_files(filter).await,
-        TotalsOf::AlbumTracks => library.catalog.album_track_files(filter).await,
-    }?;
+async fn listing_totals(library: &Library, filter: &TrackFilter) -> AppResult<ListingTotals> {
+    let files = library.catalog.track_files(filter).await?;
     Ok(ListingTotals {
         duration_seconds: files
             .iter()

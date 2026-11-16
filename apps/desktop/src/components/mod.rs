@@ -11,6 +11,7 @@ mod empty_library;
 mod file_status;
 pub(crate) mod form;
 pub(crate) mod library_care;
+pub(crate) mod library_export;
 pub(crate) mod library_info_modal;
 mod library_setup_modal;
 pub(crate) mod metadata_editor;

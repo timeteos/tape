@@ -295,7 +295,16 @@ impl Import {
             return Ok(());
         }
         let catalog = &self.state.library.catalog;
-        let mut tags = catalog.tags(TagQuery::new()).await?;
+        let tags = catalog.tags(TagQuery::new()).await?;
+        let mut by_name = HashMap::new();
+        for tag in &tags {
+            by_name
+                .entry(tag.name.clone())
+                .or_insert_with(|| tag.id.clone());
+        }
+        for tag in tags {
+            by_name.entry(tag.display_name).or_insert(tag.id);
+        }
         let mut by_blob = HashMap::new();
         for playlist in playlists {
             if cancelled.load(Ordering::Acquire) {
@@ -322,15 +331,11 @@ impl Import {
             if cancelled.load(Ordering::Acquire) {
                 break;
             }
-            let tag = if let Some(tag) = tags
-                .iter()
-                .find(|tag| tag.name == playlist.name)
-                .or_else(|| tags.iter().find(|tag| tag.display_name == playlist.name))
-            {
-                tag.id.clone()
+            let tag = if let Some(id) = by_name.get(&playlist.name) {
+                id.clone()
             } else {
-                let id = catalog.create_tag(playlist.name).await?;
-                tags = catalog.tags(TagQuery::new()).await?;
+                let id = catalog.create_tag(playlist.name.clone()).await?;
+                by_name.insert(playlist.name, id.clone());
                 id
             };
             if cancelled.load(Ordering::Acquire) {
