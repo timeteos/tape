@@ -107,6 +107,8 @@ pub struct CatalogTrackRow {
     pub artwork_blob_id: Option<BlobId>,
     pub artwork_size_bytes: Option<u64>,
     pub duration_seconds: Option<u32>,
+    pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
 }
 
 /// The audio files of a collection (an album, an artist, a tag, the

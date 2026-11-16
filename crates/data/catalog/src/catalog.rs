@@ -1053,6 +1053,8 @@ impl Catalog {
                     .get::<Option<i64>>(10)?
                     .map(|value| i64_to_u32(value, "duration"))
                     .transpose()?,
+                track_number: row.get::<Option<i64>>(11)?.map(|value| value as u32),
+                disc_number: row.get::<Option<i64>>(12)?.map(|value| value as u32),
             });
         }
         drop(rows);

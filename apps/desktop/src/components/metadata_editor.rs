@@ -33,8 +33,8 @@ use crate::{CancelEdit, FocusNextField, FocusPreviousField, SaveEdit};
 pub(crate) mod draft;
 
 use draft::{
-    Change, TEXT_FIELDS, change, distinct, field_edits, initial_text, is_edited, label,
-    only_missing,
+    Change, CoverKind, TEXT_FIELDS, change, cover_assignments, disc_label, discs, distinct,
+    field_edits, initial_text, is_edited, label, only_missing,
 };
 
 /// How long a first Escape with changes waits for the second.
@@ -48,7 +48,14 @@ pub(crate) struct MetadataEditor {
     /// `None` while the tracks are read.
     loaded: Option<Vec<TrackDetails>>,
     fields: Vec<FieldInput>,
+    /// The album-wide cover.
     cover: CoverDraft,
+    /// An album of several discs: the cover of each, which overrides the
+    /// album-wide one for its tracks. Empty otherwise.
+    disc_covers: Vec<DiscCover>,
+    /// The draft the cover being chosen or searched goes to: `None` the
+    /// album-wide one, `Some(i)` `disc_covers[i]`.
+    cover_target: Option<usize>,
     /// Bulk: the user's choice of giving a new cover only to the tracks
     /// without one (`draft::only_missing`). Kept across reloads.
     cover_only_missing: Option<bool>,
@@ -92,6 +99,22 @@ enum CoverDraft {
         /// Where a candidate comes from, shown under the preview.
         source: Option<String>,
     },
+}
+
+impl CoverDraft {
+    fn kind(&self) -> CoverKind {
+        match self {
+            Self::Keep => CoverKind::Keep,
+            Self::Clear => CoverKind::Clear,
+            Self::Image { .. } => CoverKind::Set,
+        }
+    }
+}
+
+/// The cover draft of one disc of an album.
+struct DiscCover {
+    disc: Option<u32>,
+    draft: CoverDraft,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,8 +168,17 @@ impl MetadataEditor {
             }
             changes.push((field.field, result));
         }
-        if matches!(self.cover, CoverDraft::Clear) {
-            edits.extend(field_edits(loaded, TrackField::Cover, &Change::Clear));
+        for (slot, tracks) in self.cover_assignments() {
+            if self
+                .draft(slot)
+                .is_some_and(|d| matches!(d, CoverDraft::Clear))
+            {
+                edits.extend(field_edits(
+                    tracks.iter(),
+                    TrackField::Cover,
+                    &Change::Clear,
+                ));
+            }
         }
         Evaluation {
             changes,
@@ -156,21 +188,54 @@ impl MetadataEditor {
     }
 
     fn has_changes(&self, cx: &App) -> bool {
-        !matches!(self.cover, CoverDraft::Keep) || !self.evaluate(cx).edits.is_empty()
+        self.has_cover_change() || !self.evaluate(cx).edits.is_empty()
     }
 
-    /// The tracks a new cover goes to.
-    fn cover_targets(&self) -> Vec<TrackDetails> {
+    fn has_cover_change(&self) -> bool {
+        self.cover.kind() != CoverKind::Keep
+            || self
+                .disc_covers
+                .iter()
+                .any(|d| d.draft.kind() != CoverKind::Keep)
+    }
+
+    /// The draft of a slot: `None` the album-wide one, `Some(i)` a disc's.
+    fn draft(&self, slot: Option<usize>) -> Option<&CoverDraft> {
+        match slot {
+            None => Some(&self.cover),
+            Some(i) => self.disc_covers.get(i).map(|d| &d.draft),
+        }
+    }
+
+    fn draft_mut(&mut self, slot: Option<usize>) -> Option<&mut CoverDraft> {
+        match slot {
+            None => Some(&mut self.cover),
+            Some(i) => self.disc_covers.get_mut(i).map(|d| &mut d.draft),
+        }
+    }
+
+    /// The tracks each cover draft that is not Keep applies to.
+    fn cover_assignments(&self) -> Vec<(Option<usize>, Vec<TrackDetails>)> {
         let loaded = self.loaded.as_deref().unwrap_or_default();
-        let with_cover = loaded
+        let tracks: Vec<_> = loaded
             .iter()
-            .filter(|d| d.track.cover_art.is_some())
-            .count();
+            .map(|d| (d.track.disc_number, d.track.cover_art.is_some()))
+            .collect();
+        let with_cover = tracks.iter().filter(|(_, has)| *has).count();
+        let discs: Vec<_> = self
+            .disc_covers
+            .iter()
+            .map(|d| (d.disc, d.draft.kind()))
+            .collect();
         let only_missing = only_missing(with_cover, loaded.len(), self.cover_only_missing);
-        loaded
-            .iter()
-            .filter(|d| !only_missing || d.track.cover_art.is_none())
-            .cloned()
+        cover_assignments(&tracks, self.cover.kind(), &discs, only_missing)
+            .into_iter()
+            .map(|(slot, indexes)| {
+                (
+                    slot,
+                    indexes.into_iter().map(|i| loaded[i].clone()).collect(),
+                )
+            })
             .collect()
     }
 
@@ -216,9 +281,23 @@ impl MetadataEditor {
                 input.set_text(text, cx);
             });
         }
-        if self.conflicts.iter().any(|(_, f)| *f == TrackField::Cover) {
+        let reset = self.conflicts.iter().any(|(_, f)| *f == TrackField::Cover);
+        if reset {
             self.cover = CoverDraft::Keep;
         }
+        let discs = match self.origin {
+            EditorOrigin::Album(_) => discs(details.iter().map(|d| d.track.disc_number)),
+            _ => Vec::new(),
+        };
+        let mut old = std::mem::take(&mut self.disc_covers);
+        self.disc_covers = discs
+            .into_iter()
+            .map(|disc| {
+                let kept = old.iter().position(|d| d.disc == disc && !reset);
+                let draft = kept.map_or(CoverDraft::Keep, |i| old.swap_remove(i).draft);
+                DiscCover { disc, draft }
+            })
+            .collect();
         self.loaded = Some(details);
     }
 }
@@ -291,6 +370,8 @@ impl TapeRoot {
             loaded: None,
             fields,
             cover: CoverDraft::Keep,
+            disc_covers: Vec::new(),
+            cover_target: None,
             cover_only_missing: None,
             covers: None,
             phase: Phase::Loading,
@@ -384,11 +465,16 @@ impl TapeRoot {
             return;
         }
         let evaluation = editor.evaluate(cx);
-        let image = match &editor.cover {
-            CoverDraft::Image { path, .. } => Some(path.clone()),
-            _ => None,
-        };
-        if !evaluation.valid || (evaluation.edits.is_empty() && image.is_none()) {
+        // Each new image with the tracks it goes to, the album-wide one first.
+        let images: Vec<(Option<usize>, PathBuf, Vec<TrackDetails>)> = editor
+            .cover_assignments()
+            .into_iter()
+            .filter_map(|(slot, tracks)| match editor.draft(slot) {
+                Some(CoverDraft::Image { path, .. }) => Some((slot, path.clone(), tracks)),
+                _ => None,
+            })
+            .collect();
+        if !evaluation.valid || (evaluation.edits.is_empty() && images.is_empty()) {
             return;
         }
         editor.phase = Phase::Saving;
@@ -396,7 +482,6 @@ impl TapeRoot {
         editor.discard_armed_at = None;
         editor.set_read_only(true, cx);
         let (id, tracks) = (editor.id, editor.tracks.clone());
-        let cover_targets = editor.cover_targets();
         let mut edits = evaluation.edits;
         let app = self.app_shell.clone();
         let session = app.session();
@@ -404,19 +489,19 @@ impl TapeRoot {
             if app.session() != session {
                 return;
             }
-            if let Some(path) = image {
+            for (slot, path, tracks) in images {
                 match app.prepare_cover(path).await {
-                    Ok(value) => edits.extend(field_edits(
-                        &cover_targets,
-                        TrackField::Cover,
-                        &Change::Set(value),
-                    )),
+                    Ok(value) => {
+                        edits.extend(field_edits(&tracks, TrackField::Cover, &Change::Set(value)))
+                    }
                     Err(error) => {
                         let _ = this.update(cx, |this, cx| {
                             if let Some(editor) =
                                 this.metadata_editor.as_mut().filter(|e| e.id == id)
                             {
-                                editor.cover = CoverDraft::Keep;
+                                if let Some(draft) = editor.draft_mut(slot) {
+                                    *draft = CoverDraft::Keep;
+                                }
                                 editor.phase = Phase::Failed(format!("Cover not used: {error}"));
                                 editor.set_read_only(false, cx);
                                 cx.notify();
@@ -528,13 +613,19 @@ impl TapeRoot {
         .detach();
     }
 
-    fn choose_cover_file(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.metadata_editor.as_ref().map(|e| e.id) else {
+    /// Asks for an image file for the draft `target` (`None`: the album-wide
+    /// one).
+    fn choose_cover_file(&mut self, target: Option<usize>, cx: &mut Context<Self>) {
+        let Some(editor) = self.metadata_editor.as_mut() else {
             return;
         };
+        editor.cover_target = target;
+        let id = editor.id;
         self.choose_image(cx, move |this, path, cx| {
-            if let Some(editor) = this.metadata_editor.as_mut().filter(|e| e.id == id) {
-                editor.cover = CoverDraft::Image {
+            if let Some(editor) = this.metadata_editor.as_mut().filter(|e| e.id == id)
+                && let Some(draft) = editor.draft_mut(target)
+            {
+                *draft = CoverDraft::Image {
                     preview: path.clone(),
                     path,
                     source: None,
@@ -552,7 +643,9 @@ impl TapeRoot {
         (!text.is_empty()).then_some(text)
     }
 
-    fn open_editor_cover_search(&mut self, cx: &mut Context<Self>) {
+    /// Searches covers online for the draft `target` (`None`: the
+    /// album-wide one).
+    fn open_editor_cover_search(&mut self, target: Option<usize>, cx: &mut Context<Self>) {
         let album = self.editor_text(TrackField::Album, cx);
         let artist = self
             .editor_text(TrackField::AlbumArtist, cx)
@@ -563,6 +656,7 @@ impl TapeRoot {
         self.ui_generation += 1;
         let search_id = self.ui_generation;
         if let Some(editor) = self.metadata_editor.as_mut() {
+            editor.cover_target = target;
             editor.covers = Some(CoverSearch::new(search_id, artist, album));
         }
         self.search_covers(SearchOwner::Editor, cx);
@@ -670,16 +764,18 @@ impl TapeRoot {
                         index,
                         move |this, path, cx| {
                             if let Some(editor) = this.metadata_editor.as_mut() {
-                                editor.cover = CoverDraft::Image {
-                                    path,
-                                    preview: candidate.thumbnail_path.clone(),
-                                    source: Some(format!(
-                                        "{} · {} · MusicBrainz {}",
-                                        candidate.release_title,
-                                        candidate.artist_credit,
-                                        candidate.release_mbid
-                                    )),
-                                };
+                                if let Some(draft) = editor.draft_mut(editor.cover_target) {
+                                    *draft = CoverDraft::Image {
+                                        path,
+                                        preview: candidate.thumbnail_path.clone(),
+                                        source: Some(format!(
+                                            "{} · {} · MusicBrainz {}",
+                                            candidate.release_title,
+                                            candidate.artist_credit,
+                                            candidate.release_mbid
+                                        )),
+                                    };
+                                }
                                 editor.covers = None;
                                 cx.notify();
                             }
@@ -689,6 +785,11 @@ impl TapeRoot {
                 });
             })
         };
+        // The disc the cover is for, if it is a disc's.
+        let disc = self.metadata_editor.as_ref().and_then(|editor| {
+            let index = editor.cover_target?;
+            editor.disc_covers.get(index).map(|d| d.disc)
+        });
         div()
             .flex()
             .flex_col()
@@ -702,8 +803,11 @@ impl TapeRoot {
                             .flex_1()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .child(format!(
-                                "Find artwork · {} · {}",
-                                search.album, search.artist
+                                "Find artwork · {} · {}{}",
+                                search.album,
+                                search.artist,
+                                disc.map(|disc| format!(" · {}", disc_label(disc)))
+                                    .unwrap_or_default()
                             )),
                     )
                     .child(link_button(
@@ -825,6 +929,9 @@ impl TapeRoot {
                     .child(self.render_cover_column(editor, cx))
                     .child(fields),
             )
+            .when(!editor.disc_covers.is_empty(), |this| {
+                this.child(self.render_disc_covers(editor, cx))
+            })
             .children(info.map(|info| {
                 div()
                     .text_size(px(12.))
@@ -1043,10 +1150,12 @@ impl TapeRoot {
             && (self.editor_text(TrackField::AlbumArtist, cx).is_some()
                 || self.editor_text(TrackField::Artist, cx).is_some());
         let choose: Option<OnClick> = editable.then(|| -> OnClick {
-            Box::new(cx.listener(|this, _: &ClickEvent, _, cx| this.choose_cover_file(cx)))
+            Box::new(cx.listener(|this, _: &ClickEvent, _, cx| this.choose_cover_file(None, cx)))
         });
         let find: Option<OnClick> = (editable && has_album).then(|| -> OnClick {
-            Box::new(cx.listener(|this, _: &ClickEvent, _, cx| this.open_editor_cover_search(cx)))
+            Box::new(
+                cx.listener(|this, _: &ClickEvent, _, cx| this.open_editor_cover_search(None, cx)),
+            )
         });
         let remove: Option<OnClick> = (editable
             && (with_cover > 0 || matches!(editor.cover, CoverDraft::Image { .. }))
@@ -1160,6 +1269,175 @@ impl TapeRoot {
             .into_any_element()
     }
 
+    /// An album of several discs: a tile per disc to give it its own cover.
+    fn render_disc_covers(
+        &self,
+        editor: &MetadataEditor,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = theme();
+        let loaded = editor.loaded.as_deref().unwrap_or_default();
+        let editable = !editor.is_busy();
+        let can_look_up = self.status_view.can_import;
+        let has_album = self.editor_text(TrackField::Album, cx).is_some()
+            && (self.editor_text(TrackField::AlbumArtist, cx).is_some()
+                || self.editor_text(TrackField::Artist, cx).is_some());
+        let fallback = || {
+            div()
+                .size_full()
+                .bg(t.artwork_fallback_bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(t.artwork_fallback_text)
+                .child("♪")
+                .into_any_element()
+        };
+        let tiles = editor.disc_covers.iter().enumerate().map(|(index, disc)| {
+            let tracks = || loaded.iter().filter(|d| d.track.disc_number == disc.disc);
+            let has_cover = tracks().any(|d| d.track.cover_art.is_some());
+            let (preview, caption) = match &disc.draft {
+                CoverDraft::Image { preview, .. } => (
+                    img(preview.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .with_fallback(fallback)
+                        .into_any_element(),
+                    Some("New cover"),
+                ),
+                CoverDraft::Clear => (fallback(), Some("Will be removed")),
+                CoverDraft::Keep => (
+                    match tracks().find_map(|d| d.artwork_path.clone()) {
+                        Some(path) => img(path)
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)
+                            .with_fallback(fallback)
+                            .into_any_element(),
+                        None => fallback(),
+                    },
+                    None,
+                ),
+            };
+            let kind = disc.draft.kind();
+            let target = Some(index);
+            let choose: Option<OnClick> = editable.then(|| -> OnClick {
+                Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.choose_cover_file(target, cx)
+                }))
+            });
+            let find: Option<OnClick> = (editable && has_album).then(|| -> OnClick {
+                Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.open_editor_cover_search(target, cx)
+                }))
+            });
+            let remove: Option<OnClick> =
+                (editable && (has_cover || kind == CoverKind::Set) && kind != CoverKind::Clear)
+                    .then(|| -> OnClick {
+                        Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if let Some(draft) = this
+                                .metadata_editor
+                                .as_mut()
+                                .and_then(|editor| editor.draft_mut(target))
+                            {
+                                *draft = CoverDraft::Clear;
+                            }
+                            cx.notify();
+                        }))
+                    });
+            let revert: Option<OnClick> =
+                (editable && kind != CoverKind::Keep).then(|| -> OnClick {
+                    Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if let Some(draft) = this
+                            .metadata_editor
+                            .as_mut()
+                            .and_then(|editor| editor.draft_mut(target))
+                        {
+                            *draft = CoverDraft::Keep;
+                        }
+                        cx.notify();
+                    }))
+                });
+            div()
+                .w(px(96.))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(t.text_secondary)
+                        .child(disc_label(disc.disc)),
+                )
+                .child(
+                    div()
+                        .size(px(96.))
+                        .relative()
+                        .rounded_md()
+                        .overflow_hidden()
+                        .when(kind == CoverKind::Clear, |this| this.opacity(0.5))
+                        .child(preview)
+                        .children(remove.map(|on_click| {
+                            div()
+                                .absolute()
+                                .top_1()
+                                .right_1()
+                                .rounded_sm()
+                                .bg(t.bg_surface)
+                                .child(Self::ghost_icon_button(
+                                    ("editor-disc-cover-remove", index),
+                                    Icon::Close,
+                                    on_click,
+                                ))
+                                .id(("editor-disc-cover-remove-tooltip", index))
+                                .tooltip(Tooltip::builder("Remove cover".into(), Vec::new()))
+                        })),
+                )
+                .children(caption.map(|caption| {
+                    div()
+                        .text_size(px(11.))
+                        .text_color(t.text_muted)
+                        .child(caption)
+                }))
+                .child(link_button(
+                    ("editor-disc-cover-choose", index),
+                    "Choose image…",
+                    choose,
+                ))
+                .when(can_look_up, |this| {
+                    this.child(
+                        div()
+                            .id(("editor-disc-cover-find", index))
+                            .when(!has_album, |this| {
+                                this.tooltip(Tooltip::builder(
+                                    "Needs an album and an artist".into(),
+                                    Vec::new(),
+                                ))
+                            })
+                            .child(link_button(
+                                ("editor-disc-cover-find-button", index),
+                                "Find online…",
+                                find,
+                            )),
+                    )
+                })
+                .children(revert.map(|on_click| {
+                    link_button(
+                        ("editor-disc-cover-revert", index),
+                        "Revert",
+                        Some(on_click),
+                    )
+                }))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(field_label("Disc covers"))
+            .child(div().flex().flex_wrap().gap_3().children(tiles))
+            .into_any_element()
+    }
+
     fn render_editor_footer(
         &self,
         editor: &MetadataEditor,
@@ -1167,8 +1445,7 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let has_cover_change = !matches!(editor.cover, CoverDraft::Keep);
-        let has_changes = !evaluation.edits.is_empty() || has_cover_change;
+        let has_changes = !evaluation.edits.is_empty() || editor.has_cover_change();
         let can_save = editor.phase == Phase::Editing || matches!(editor.phase, Phase::Failed(_));
         let can_save = can_save && editor.covers.is_none() && evaluation.valid && has_changes;
 

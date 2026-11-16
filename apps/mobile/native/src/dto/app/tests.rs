@@ -59,6 +59,8 @@ fn rows_say_where_their_file_is_with_the_desktop_vocabulary() {
         title: "Song".into(),
         artist: String::new(),
         album: None,
+        track_number: None,
+        disc_number: None,
         artwork_path: None,
         duration_ms: None,
         blob: Some(tape_core::BlobId([2; 32])),

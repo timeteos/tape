@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{AlbumId, AlbumSort, ArtistId, ArtistSort, BlobId, TagId, TrackId};
+use crate::{AlbumId, AlbumSortOrder, ArtistId, ArtistSort, BlobId, TagId, TrackId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrackFilter {
@@ -196,7 +196,7 @@ impl AlbumQuery {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlbumGroupQuery {
     pub track_filter: TrackFilter,
-    pub sort: Vec<AlbumSort>,
+    pub sort: Vec<AlbumSortOrder>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
 }
@@ -222,7 +222,7 @@ impl AlbumGroupQuery {
         self
     }
 
-    pub fn sort(mut self, sort: impl IntoIterator<Item = AlbumSort>) -> Self {
+    pub fn sort(mut self, sort: impl IntoIterator<Item = AlbumSortOrder>) -> Self {
         self.sort = sort.into_iter().collect();
         self
     }

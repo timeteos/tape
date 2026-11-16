@@ -9,6 +9,9 @@ use crate::helpers::format_millis;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
+/// The album's cover, in pixels: the size of its thumbnail.
+const ALBUM_ARTWORK_SIZE: f32 = 256.;
+
 impl TapeRoot {
     pub(crate) fn render_album_detail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
@@ -31,8 +34,8 @@ impl TapeRoot {
 
         let artwork = match &album.artwork_path {
             Some(path) => div()
-                .w(px(200.))
-                .h(px(200.))
+                .w(px(ALBUM_ARTWORK_SIZE))
+                .h(px(ALBUM_ARTWORK_SIZE))
                 .flex_none()
                 .overflow_hidden()
                 .rounded_lg()
@@ -125,12 +128,17 @@ impl TapeRoot {
                 )),
         );
 
-        let tracks =
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .children(album.tracks.iter().enumerate().map(|(index, track)| {
+        let tracks = div().w_full().flex().flex_col().children(
+            album
+                .tracks
+                .iter()
+                .enumerate()
+                .flat_map(|(index, track)| {
+                    let disc_header = album
+                        .discs
+                        .iter()
+                        .position(|disc| disc.tracks.start == index)
+                        .map(|position| disc_header(&album.discs[position], position));
                     let track_id = track.id.clone();
                     let tag_menu_track_id = track.id.clone();
                     let tag_menu_track_title = track.title.clone();
@@ -145,7 +153,7 @@ impl TapeRoot {
                         .map(format_millis)
                         .unwrap_or_else(|| "--:--".to_owned());
 
-                    div()
+                    let row = div()
                         .id(("album-detail-track", index))
                         .w_full()
                         .min_h(px(36.))
@@ -165,7 +173,14 @@ impl TapeRoot {
                             track,
                             cx,
                         ))
-                        .child(track_artwork(track.artwork_path.clone()))
+                        .child(
+                            div()
+                                .w(px(28.))
+                                .flex_none()
+                                .text_right()
+                                .text_color(t.text_muted)
+                                .children(track.track_number.map(|number| number.to_string())),
+                        )
                         .child(
                             div()
                                 .flex_grow(1.)
@@ -205,13 +220,16 @@ impl TapeRoot {
                             }
                             cx.notify();
                         }))
-                }));
+                        .into_any_element();
+                    disc_header.into_iter().chain([row])
+                })
+                .collect::<Vec<_>>(),
+        );
 
         div()
             .flex_1()
             .flex()
             .flex_col()
-            .p_3()
             .overflow_hidden()
             .child(
                 div()
@@ -221,12 +239,12 @@ impl TapeRoot {
                     .child(
                         div()
                             .w_full()
-                            .p_3()
+                            .py_3()
                             .flex()
                             .flex_col()
                             .gap_4()
-                            .child(back_button)
-                            .child(album_header)
+                            .child(div().px_3().child(back_button))
+                            .child(div().px_3().child(album_header))
                             .child(tracks),
                     ),
             )
@@ -234,11 +252,32 @@ impl TapeRoot {
     }
 }
 
+/// The header before a disc's tracks. `position` is the disc's place in
+/// the album.
+fn disc_header(disc: &tape_app::AlbumDiscViewModel, position: usize) -> gpui::AnyElement {
+    let t = theme();
+    let label = match disc.number {
+        Some(number) => format!("Disc {number}"),
+        None => "No disc number".to_owned(),
+    };
+    div()
+        .w_full()
+        .px_3()
+        .pb_2()
+        .when(position > 0, |header| header.mt_6())
+        .border_b_1()
+        .border_color(t.border)
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(t.text_secondary)
+        .child(label)
+        .into_any_element()
+}
+
 fn artwork_fallback() -> gpui::AnyElement {
     let t = theme();
     div()
-        .w(px(200.))
-        .h(px(200.))
+        .w(px(ALBUM_ARTWORK_SIZE))
+        .h(px(ALBUM_ARTWORK_SIZE))
         .flex_none()
         .rounded_lg()
         .bg(t.artwork_fallback_bg)
@@ -249,40 +288,4 @@ fn artwork_fallback() -> gpui::AnyElement {
         .text_xl()
         .child("♪")
         .into_any_element()
-}
-
-fn track_artwork(path: Option<std::path::PathBuf>) -> gpui::AnyElement {
-    let t = theme();
-    let fallback = move || {
-        div()
-            .w(px(28.))
-            .h(px(28.))
-            .flex_none()
-            .rounded_sm()
-            .bg(t.artwork_fallback_bg)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(t.artwork_fallback_text)
-            .text_xs()
-            .child("♪")
-            .into_any_element()
-    };
-
-    match path {
-        Some(path) => div()
-            .w(px(28.))
-            .h(px(28.))
-            .flex_none()
-            .rounded_sm()
-            .overflow_hidden()
-            .child(
-                img(path)
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-                    .with_fallback(fallback),
-            )
-            .into_any_element(),
-        None => fallback(),
-    }
 }

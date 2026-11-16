@@ -3724,6 +3724,74 @@ fn the_album_listing_tells_an_empty_library_from_tracks_without_albums() {
     assert_eq!(page.tracks[0].title, "Track 1");
 }
 
+/// An album page shows a disc apart, with its cover when it is not the
+/// album's; an album of one disc shows none.
+#[test]
+fn an_album_page_lists_its_discs() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let cover_a = real_file(&app, b"cover a", true);
+    let cover_b = real_file(&app, b"cover b", true);
+    let track = |blob: u8, album: &str, disc: Option<u32>| {
+        let mut track = plain_track(blob);
+        track.album = Some(album.to_owned());
+        track.album_artist = Some("Artist".to_owned());
+        track.disc_number = disc;
+        track.track_number = Some(1);
+        track
+    };
+    let library = open_library(&app);
+    app.inner
+        .runtime
+        .block_on(library.catalog.register_tracks_with_covers(vec![
+            (track(1, "Two", Some(1)), Some((cover_a, 7))),
+            (track(2, "Two", Some(1)), Some((cover_a, 7))),
+            (track(3, "Two", Some(2)), Some((cover_b, 7))),
+            (track(4, "One", Some(1)), Some((cover_a, 7))),
+            (track(5, "One", Some(1)), Some((cover_a, 7))),
+        ]))
+        .unwrap();
+    let catalog = view.views.catalog.updates.clone();
+    let open = |title: &str| {
+        let album = app
+            .inner
+            .runtime
+            .block_on(library.catalog.tracks(tape_core::TrackQuery::new()))
+            .unwrap()
+            .into_iter()
+            .find(|track| track.album.as_deref() == Some(title))
+            .map(|track| track.album_id)
+            .unwrap();
+        dispatch(
+            &view,
+            crate::AppCommand::Catalog(crate::CatalogCommand::OpenAlbum(album.clone())),
+        );
+        let shown = wait_for(
+            catalog.clone(),
+            |shown| matches!(shown, crate::CatalogViewModel::Album(page) if page.id == album),
+        );
+        let crate::CatalogViewModel::Album(page) = shown else {
+            unreachable!()
+        };
+        page
+    };
+
+    let two = open("Two");
+    assert_eq!(two.tracks.len(), 3);
+    assert_eq!(two.discs.len(), 2);
+    assert_eq!(
+        (two.discs[0].number, two.discs[0].tracks.clone()),
+        (Some(1), 0..2)
+    );
+    assert_eq!(
+        (two.discs[1].number, two.discs[1].tracks.clone()),
+        (Some(2), 2..3)
+    );
+    assert_eq!(two.tracks[2].disc_number, Some(2));
+    assert!(open("One").discs.is_empty());
+}
+
 #[test]
 fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
     let (_dir, app, view) = app_with_two_local_tracks();

@@ -1,6 +1,9 @@
 use tape_app::{TrackField, TrackValue};
 
-use super::{Change, change, initial_text, is_edited, only_missing, parse};
+use super::{
+    Change, CoverKind, change, cover_assignments, discs, initial_text, is_edited, only_missing,
+    parse,
+};
 
 fn one(value: &str) -> Vec<(Option<String>, usize)> {
     vec![(Some(value.to_owned()), 3)]
@@ -146,5 +149,80 @@ fn numbers_are_whole_and_positive_with_no_range_imposed() {
     assert_eq!(
         parse(TrackField::Year, "12000"),
         Ok(TrackValue::Year(12000))
+    );
+}
+
+/// Two tracks on disc 1, one with a cover, and one on disc 2 without.
+const TRACKS: [(Option<u32>, bool); 3] = [(Some(1), true), (Some(1), false), (Some(2), false)];
+
+fn discs_with(first: CoverKind, second: CoverKind) -> [(Option<u32>, CoverKind); 2] {
+    [(Some(1), first), (Some(2), second)]
+}
+
+#[test]
+fn an_album_wide_cover_goes_to_every_track() {
+    let keep = discs_with(CoverKind::Keep, CoverKind::Keep);
+    assert_eq!(
+        cover_assignments(&TRACKS, CoverKind::Set, &keep, false),
+        [(None, vec![0, 1, 2])]
+    );
+    assert_eq!(
+        cover_assignments(&TRACKS, CoverKind::Clear, &keep, false),
+        [(None, vec![0, 1, 2])]
+    );
+    assert!(cover_assignments(&TRACKS, CoverKind::Keep, &keep, false).is_empty());
+}
+
+#[test]
+fn a_disc_cover_overrides_the_album_wide_one_for_its_tracks() {
+    let discs = discs_with(CoverKind::Keep, CoverKind::Set);
+    assert_eq!(
+        cover_assignments(&TRACKS, CoverKind::Set, &discs, false),
+        [(None, vec![0, 1]), (Some(1), vec![2])]
+    );
+    // Alone, a disc cover leaves the other tracks as they are.
+    assert_eq!(
+        cover_assignments(&TRACKS, CoverKind::Keep, &discs, false),
+        [(Some(1), vec![2])]
+    );
+    let discs = discs_with(CoverKind::Clear, CoverKind::Keep);
+    assert_eq!(
+        cover_assignments(&TRACKS, CoverKind::Set, &discs, false),
+        [(None, vec![2]), (Some(0), vec![0, 1])]
+    );
+}
+
+#[test]
+fn only_missing_limits_the_album_wide_image_and_not_a_disc_cover() {
+    let discs = discs_with(CoverKind::Set, CoverKind::Keep);
+    // Disc 1 is overridden: the album-wide image goes to disc 2's track.
+    assert_eq!(
+        cover_assignments(&TRACKS, CoverKind::Set, &discs, true),
+        [(None, vec![2]), (Some(0), vec![0, 1])]
+    );
+    let keep = discs_with(CoverKind::Keep, CoverKind::Keep);
+    assert_eq!(
+        cover_assignments(&TRACKS, CoverKind::Set, &keep, true),
+        [(None, vec![1, 2])]
+    );
+    // A Clear is not limited, and a draft left without tracks is dropped.
+    assert_eq!(
+        cover_assignments(&TRACKS, CoverKind::Clear, &keep, true),
+        [(None, vec![0, 1, 2])]
+    );
+    let all = discs_with(CoverKind::Set, CoverKind::Set);
+    assert_eq!(
+        cover_assignments(&TRACKS, CoverKind::Set, &all, true),
+        [(Some(0), vec![0, 1]), (Some(1), vec![2])]
+    );
+}
+
+#[test]
+fn discs_need_at_least_two_and_come_in_order() {
+    assert!(discs([Some(1), Some(1)]).is_empty());
+    assert!(discs([]).is_empty());
+    assert_eq!(
+        discs([Some(2), None, Some(1), Some(2)]),
+        [None, Some(1), Some(2)]
     );
 }

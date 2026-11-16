@@ -229,7 +229,8 @@ fn next_album_sort(key: AlbumSortKey, current: AlbumSortAttribute) -> AlbumSortA
     ) {
         toggle_order(album_sort_order(current))
     } else {
-        SortOrder::default()
+        // A newly chosen key starts A to Z.
+        SortOrder::Up
     };
 
     match key {

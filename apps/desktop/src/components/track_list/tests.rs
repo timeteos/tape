@@ -7,6 +7,8 @@ fn rows(count: usize) -> Vec<TrackRowViewModel> {
             title: String::new(),
             artist: String::new(),
             album: None,
+            track_number: None,
+            disc_number: None,
             artwork_path: None,
             duration_ms: None,
             blob: None,

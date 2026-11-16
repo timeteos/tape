@@ -30,3 +30,15 @@ pub enum AlbumSort {
     Title,
     RecentlyAdded,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct AlbumSortOrder {
+    pub sort: AlbumSort,
+    pub ascending: bool,
+}
+
+impl AlbumSortOrder {
+    pub fn new(sort: AlbumSort, ascending: bool) -> Self {
+        Self { sort, ascending }
+    }
+}

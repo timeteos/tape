@@ -93,6 +93,74 @@ pub(crate) fn only_missing(with_cover: usize, tracks: usize, choice: Option<bool
     choice.unwrap_or(with_cover > 0 && with_cover < tracks)
 }
 
+/// What a cover draft asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CoverKind {
+    Keep,
+    /// A new image.
+    Set,
+    Clear,
+}
+
+/// The discs of an album to give covers to, in order (no disc number
+/// first); none unless the tracks are on at least two.
+pub(crate) fn discs(numbers: impl IntoIterator<Item = Option<u32>>) -> Vec<Option<u32>> {
+    let mut discs: Vec<Option<u32>> = Vec::new();
+    for number in numbers {
+        if !discs.contains(&number) {
+            discs.push(number);
+        }
+    }
+    discs.sort();
+    if discs.len() < 2 { Vec::new() } else { discs }
+}
+
+/// A disc as the form names it.
+pub(crate) fn disc_label(disc: Option<u32>) -> String {
+    match disc {
+        Some(number) => format!("Disc {number}"),
+        None => "No disc number".to_owned(),
+    }
+}
+
+/// The tracks each cover draft that is not Keep applies to, as indexes in
+/// `tracks` (each one's disc number and whether it has a cover): `None` is
+/// the album-wide draft, `Some(index)` the draft of `discs[index]`. A
+/// disc's draft, when not Keep, overrides the album-wide one for its
+/// tracks; the album-wide draft goes to the other tracks, a new image only
+/// to those without a cover when `only_missing`. A draft without tracks is
+/// left out.
+pub(crate) fn cover_assignments(
+    tracks: &[(Option<u32>, bool)],
+    album: CoverKind,
+    discs: &[(Option<u32>, CoverKind)],
+    only_missing: bool,
+) -> Vec<(Option<usize>, Vec<usize>)> {
+    let overridden = |disc: Option<u32>| {
+        discs
+            .iter()
+            .any(|(number, kind)| *number == disc && *kind != CoverKind::Keep)
+    };
+    let mut assignments = Vec::new();
+    if album != CoverKind::Keep {
+        let only_without = album == CoverKind::Set && only_missing;
+        let targets: Vec<usize> = (0..tracks.len())
+            .filter(|&i| !overridden(tracks[i].0) && !(only_without && tracks[i].1))
+            .collect();
+        assignments.push((None, targets));
+    }
+    for (index, (disc, kind)) in discs.iter().enumerate() {
+        if *kind != CoverKind::Keep {
+            let targets: Vec<usize> = (0..tracks.len())
+                .filter(|&i| tracks[i].0 == *disc)
+                .collect();
+            assignments.push((Some(index), targets));
+        }
+    }
+    assignments.retain(|(_, targets)| !targets.is_empty());
+    assignments
+}
+
 /// What saving does to a field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Change {

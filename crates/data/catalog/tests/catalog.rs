@@ -755,7 +755,10 @@ async fn artists_sort_by_their_lower_case_unicode_names() {
             .map(|track| track.artist)
             .collect();
         let mut by_album = AlbumGroupQuery::new();
-        by_album.sort = vec![tape_core::AlbumSort::Artist];
+        by_album.sort = vec![tape_core::AlbumSortOrder::new(
+            tape_core::AlbumSort::Artist,
+            true,
+        )];
         let by_album: Vec<String> = catalog
             .album_groups(by_album)
             .await
@@ -763,8 +766,23 @@ async fn artists_sort_by_their_lower_case_unicode_names() {
             .into_iter()
             .filter_map(|album| album.artist_name)
             .collect();
+        // Every album has its own artist: reversed, the same order.
+        let mut by_album_down = AlbumGroupQuery::new();
+        by_album_down.sort = vec![tape_core::AlbumSortOrder::new(
+            tape_core::AlbumSort::Artist,
+            false,
+        )];
+        let mut by_album_down: Vec<String> = catalog
+            .album_groups(by_album_down)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|album| album.artist_name)
+            .collect();
+        by_album_down.reverse();
         assert_eq!(listed, by_track);
         assert_eq!(listed, by_album);
+        assert_eq!(listed, by_album_down);
         listed
     };
     // Lower case before comparing, accents included; spaces around ignored.
@@ -784,7 +802,10 @@ async fn artists_sort_by_their_lower_case_unicode_names() {
     // Albums sort by their album artist, set or cleared.
     let album_artists = |catalog: Catalog| async move {
         let mut by_artist = AlbumGroupQuery::new();
-        by_artist.sort = vec![tape_core::AlbumSort::Artist];
+        by_artist.sort = vec![tape_core::AlbumSortOrder::new(
+            tape_core::AlbumSort::Artist,
+            true,
+        )];
         catalog
             .album_groups(by_artist)
             .await
@@ -2974,7 +2995,7 @@ async fn browsing_keys_are_projected_with_metadata_and_survive_replay() {
 
 #[tokio::test]
 async fn unknown_albums_sort_by_their_displayed_title() {
-    use tape_core::{AlbumQuery, AlbumSort};
+    use tape_core::{AlbumQuery, AlbumSort, AlbumSortOrder};
     let catalog = memory_catalog(LAPTOP).await;
     let mut missing = new_track("Loose", "", 248);
     missing.album = None;
@@ -3007,7 +3028,7 @@ async fn unknown_albums_sort_by_their_displayed_title() {
     for filter in [TrackFilter::All, TrackFilter::has_tag(tag)] {
         let query = AlbumGroupQuery {
             track_filter: filter,
-            sort: vec![AlbumSort::Title],
+            sort: vec![AlbumSortOrder::new(AlbumSort::Title, true)],
             limit: Some(1),
             offset: Some(1),
         };

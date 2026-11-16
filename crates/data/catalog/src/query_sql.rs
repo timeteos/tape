@@ -1,4 +1,6 @@
-use tape_core::{AlbumSort, TagId, TrackFilter, TrackQuery, TrackSort, TrackSortOrder};
+use tape_core::{
+    AlbumSort, AlbumSortOrder, TagId, TrackFilter, TrackQuery, TrackSort, TrackSortOrder,
+};
 use turso::Value;
 
 use crate::CatalogError;
@@ -75,7 +77,9 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
             {album_label},
             tracks.cover_blob_id,
             tracks.cover_size,
-            tracks.duration_seconds
+            tracks.duration_seconds,
+            tracks.track_number,
+            tracks.disc_number
         FROM {from}
         "#,
         artist_label = crate::grouping::artist_label("tracks.artist"),
@@ -157,7 +161,7 @@ pub fn album_group_count_query(filter: &TrackFilter) -> Result<SqlQuery, Catalog
 /// The album groups, without their covers (`Catalog::album_covers`).
 pub fn album_groups_query(
     filter: &TrackFilter,
-    sort: &[AlbumSort],
+    sort: &[AlbumSortOrder],
     limit: Option<u32>,
     offset: Option<u32>,
 ) -> Result<SqlQuery, CatalogError> {
@@ -382,23 +386,25 @@ fn track_order_by(sort: &[TrackSortOrder]) -> String {
     format!(" ORDER BY {}", fields.join(", "))
 }
 
-fn album_order_by(sort: &[AlbumSort]) -> String {
+fn album_order_by(sort: &[AlbumSortOrder]) -> String {
     let mut fields = Vec::new();
     for sort in sort {
-        match sort {
-            AlbumSort::Artist => fields.push("albums.artist_sort ASC"),
-            AlbumSort::Year => fields.push("albums.year ASC"),
-            AlbumSort::Title => fields.push("albums.title COLLATE NOCASE ASC"),
-            AlbumSort::RecentlyAdded => fields.push("albums.created_at_ms DESC"),
-        }
+        let direction = if sort.ascending { "ASC" } else { "DESC" };
+        let column = match sort.sort {
+            AlbumSort::Artist => "albums.artist_sort",
+            AlbumSort::Year => "albums.year",
+            AlbumSort::Title => "albums.title COLLATE NOCASE",
+            AlbumSort::RecentlyAdded => "albums.created_at_ms",
+        };
+        fields.push(format!("{column} {direction}"));
     }
 
     if fields.is_empty() {
-        fields.push("albums.artist_sort ASC");
-        fields.push("albums.year ASC");
-        fields.push("albums.title COLLATE NOCASE ASC");
+        fields.push("albums.artist_sort ASC".to_owned());
+        fields.push("albums.year ASC".to_owned());
+        fields.push("albums.title COLLATE NOCASE ASC".to_owned());
     }
-    fields.push("albums.id ASC");
+    fields.push("albums.id ASC".to_owned());
 
     format!(" ORDER BY {}", fields.join(", "))
 }

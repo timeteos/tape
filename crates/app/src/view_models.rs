@@ -76,14 +76,14 @@ pub enum AlbumSortAttribute {
 
 impl Default for AlbumSortAttribute {
     fn default() -> Self {
-        Self::Title(SortOrder::default())
+        Self::Title(SortOrder::Up)
     }
 }
 
-/// Same value as `[AlbumSortAttribute::default(); 2]`.
+/// `SortOrder::Up` is A to Z, as for tracks.
 pub const DEFAULT_ALBUM_SORT: AlbumSortSpec = [
-    AlbumSortAttribute::Title(SortOrder::Down),
-    AlbumSortAttribute::Title(SortOrder::Down),
+    AlbumSortAttribute::Title(SortOrder::Up),
+    AlbumSortAttribute::Artist(SortOrder::Up),
 ];
 
 /// A catalog length in seconds, as view models show it: milliseconds.
@@ -150,6 +150,8 @@ pub struct TrackRowViewModel {
     pub title: String,
     pub artist: String,
     pub album: Option<String>,
+    pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
     pub artwork_path: Option<PathBuf>,
     pub duration_ms: Option<u64>,
     /// The audio file: [`DownloadsViewModel::running`] has its bytes while it
@@ -189,6 +191,17 @@ pub struct AlbumViewModel {
     /// All its tracks', not only the rows loaded.
     pub files: CollectionFiles,
     pub tracks: Vec<TrackRowViewModel>,
+    /// Empty for an album of one disc.
+    pub discs: Vec<AlbumDiscViewModel>,
+}
+
+/// One disc of an album of several.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumDiscViewModel {
+    /// `None`: its tracks have no disc number.
+    pub number: Option<u32>,
+    /// Its tracks, in `AlbumViewModel::tracks`.
+    pub tracks: Range<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

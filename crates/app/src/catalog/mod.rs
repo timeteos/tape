@@ -6,8 +6,8 @@ use std::ops::Range;
 
 use tape_catalog::CatalogTrackRow;
 use tape_core::{
-    AlbumGroupQuery, AlbumId, AlbumSort, ArtistId, ArtistQuery, ArtistSort, BlobId, TagId,
-    TrackFilter, TrackQuery, TrackSort, TrackSortOrder,
+    AlbumGroupQuery, AlbumId, AlbumSort, AlbumSortOrder, ArtistId, ArtistQuery, ArtistSort, BlobId,
+    TagId, TrackFilter, TrackQuery, TrackSort, TrackSortOrder,
 };
 
 use crate::CatalogCommand;
@@ -18,11 +18,11 @@ use crate::store::Library;
 use crate::store::config_store::ListingView;
 use crate::store::library::LocalFiles;
 use crate::{
-    AlbumRowViewModel, AlbumSortAttribute, AlbumSortSpec, AlbumViewModel, AlbumsViewModel,
-    AppResult, ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogViewModel,
-    DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT, FileHolder, ListingTotals, MAX_TRACK_ROWS, SortOrder,
-    TAG_TRACK_SORT, TrackRowViewModel, TrackSortAttribute, TrackSortSpec, TracksViewModel,
-    duration_ms, prepend_track_sort,
+    AlbumDiscViewModel, AlbumRowViewModel, AlbumSortAttribute, AlbumSortSpec, AlbumViewModel,
+    AlbumsViewModel, AppResult, ArtistRowViewModel, ArtistViewModel, ArtistsViewModel,
+    CatalogViewModel, DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT, FileHolder, ListingTotals,
+    MAX_TRACK_ROWS, SortOrder, TAG_TRACK_SORT, TrackRowViewModel, TrackSortAttribute,
+    TrackSortSpec, TracksViewModel, duration_ms, prepend_track_sort,
 };
 
 /// Listing/search commands say what to show; session projections compute them.
@@ -419,6 +419,7 @@ async fn album_view(
             ALBUM_ARTWORK_EDGE_PX,
         )
     });
+    let discs = album_discs(&track_rows);
     let tracks = track_rows
         .into_iter()
         .map(|track| track_row_view(library, &local, failures, &reported, track))
@@ -435,7 +436,26 @@ async fn album_view(
         artist_name,
         artwork_path,
         tracks,
+        discs,
     }))
+}
+
+/// The discs of an album's `rows`, in order; none for an album of one disc.
+fn album_discs(rows: &[CatalogTrackRow]) -> Vec<AlbumDiscViewModel> {
+    let mut discs = Vec::<AlbumDiscViewModel>::new();
+    for (index, row) in rows.iter().enumerate() {
+        match discs.last_mut() {
+            Some(disc) if disc.number == row.disc_number => disc.tracks.end = index + 1,
+            _ => discs.push(AlbumDiscViewModel {
+                number: row.disc_number,
+                tracks: index..index + 1,
+            }),
+        }
+    }
+    if discs.len() < 2 {
+        discs.clear();
+    }
+    discs
 }
 
 async fn artist_view(
@@ -461,32 +481,41 @@ async fn artist_view(
         .catalog
         .artist_files(std::slice::from_ref(artist_id))
         .await?;
-    let mut albums = Vec::<AlbumViewModel>::new();
-
+    let mut groups = Vec::<Vec<CatalogTrackRow>>::new();
     for track in tracks {
-        let album_id = track.album_id.clone();
-        let album_index = albums
-            .iter()
-            .position(|album| album.id == album_id)
-            .unwrap_or_else(|| {
-                albums.push(AlbumViewModel {
-                    id: album_id.clone(),
-                    name: track.album_title.clone(),
-                    artist_name: track.artist_name.clone(),
-                    artwork_path: library.artwork_path_for_view(
-                        track.artwork_blob_id.as_ref(),
-                        local.path(track.artwork_blob_id.as_ref()),
-                        ALBUM_ARTWORK_EDGE_PX,
-                    ),
-                    files: album_files.get(&album_id).copied().unwrap_or_default(),
-                    tracks: Vec::new(),
-                });
-                albums.len() - 1
-            });
-        albums[album_index]
-            .tracks
-            .push(track_row_view(library, &local, failures, &reported, track));
+        match groups
+            .iter_mut()
+            .find(|group| group[0].album_id == track.album_id)
+        {
+            Some(group) => group.push(track),
+            None => groups.push(vec![track]),
+        }
     }
+    let albums = groups
+        .into_iter()
+        .map(|rows| {
+            let first = &rows[0];
+            AlbumViewModel {
+                id: first.album_id.clone(),
+                name: first.album_title.clone(),
+                artist_name: first.artist_name.clone(),
+                artwork_path: library.artwork_path_for_view(
+                    first.artwork_blob_id.as_ref(),
+                    local.path(first.artwork_blob_id.as_ref()),
+                    ALBUM_ARTWORK_EDGE_PX,
+                ),
+                files: album_files
+                    .get(&first.album_id)
+                    .copied()
+                    .unwrap_or_default(),
+                discs: album_discs(&rows),
+                tracks: rows
+                    .into_iter()
+                    .map(|track| track_row_view(library, &local, failures, &reported, track))
+                    .collect(),
+            }
+        })
+        .collect();
 
     Ok(CatalogViewModel::Artist(ArtistViewModel {
         files: files.get(artist_id).copied().unwrap_or_default(),
@@ -542,12 +571,14 @@ fn is_up(order: SortOrder) -> bool {
     order == SortOrder::Up
 }
 
-fn album_sorts(sort: AlbumSortSpec) -> Vec<AlbumSort> {
+fn album_sorts(sort: AlbumSortSpec) -> Vec<AlbumSortOrder> {
     sort.into_iter()
         .map(|sort| match sort {
-            AlbumSortAttribute::Title(_) => AlbumSort::Title,
-            AlbumSortAttribute::Artist(_) => AlbumSort::Artist,
-            AlbumSortAttribute::Year(_) => AlbumSort::Year,
+            AlbumSortAttribute::Title(order) => AlbumSortOrder::new(AlbumSort::Title, is_up(order)),
+            AlbumSortAttribute::Artist(order) => {
+                AlbumSortOrder::new(AlbumSort::Artist, is_up(order))
+            }
+            AlbumSortAttribute::Year(order) => AlbumSortOrder::new(AlbumSort::Year, is_up(order)),
         })
         .collect()
 }
@@ -639,6 +670,8 @@ fn track_row_view(
         title: track.title,
         artist: track.artist_name,
         album: Some(track.album_title),
+        track_number: track.track_number,
+        disc_number: track.disc_number,
         artwork_path,
         duration_ms: duration_ms(track.duration_seconds),
         blob: track.blob_id,

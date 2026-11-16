@@ -4,7 +4,7 @@ pub mod import;
 pub mod ops;
 pub mod query;
 
-pub use album::{Album, AlbumGroup, AlbumSort};
+pub use album::{Album, AlbumGroup, AlbumSort, AlbumSortOrder};
 pub use artist::{Artist, ArtistSort};
 pub use query::{
     AlbumGroupQuery, AlbumQuery, ArtistQuery, Placement, TagQuery, TrackFilter, TrackQuery,
