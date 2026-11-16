@@ -27,7 +27,7 @@ smallvec = "1"
 tape-app = { workspace = true, features = ["online-lookup"] }
 tape-notifications = { workspace = true, features = ["native"] }
 tape-core.workspace = true
-tape-import.workspace = true
+tape-import-export.workspace = true
 tape-network.workspace = true
 tape-player = { workspace = true, features = ["desktop"] }
 tokio.workspace = true

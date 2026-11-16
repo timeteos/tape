@@ -59,7 +59,7 @@ tape-catalog-model = { path = "crates/data/catalog-model" }
 tape-core = { path = "crates/core" }
 tape-downloader = { path = "crates/net/downloader" }
 tape-lookup = { path = "crates/net/lookup" }
-tape-import = { path = "crates/media/import" }
+tape-import-export = { path = "crates/media/import-export" }
 tape-network = { path = "crates/net/network" }
 tape-player = { path = "crates/media/player" }
 tape-replication = { path = "crates/net/replication" }

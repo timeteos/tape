@@ -622,7 +622,7 @@ impl LibraryStorageService for TempLibraryStorage {
     }
 }
 
-/// The desktop's importer: `tape-import`, counting the files it prepares.
+/// The desktop's importer: `tape-import-export`, counting the files it prepares.
 #[derive(Default)]
 struct TestImporter {
     prepared: std::sync::atomic::AtomicUsize,
@@ -639,7 +639,7 @@ impl crate::Importer for TestImporter {
         tags: &crate::ExportTags,
     ) -> Result<PathBuf, crate::ImportError> {
         self.exported.lock().unwrap().push(tags.clone());
-        tape_import::export(audio, dir, stem, tags)
+        tape_import_export::export(audio, dir, stem, tags)
     }
 
     fn prepare_image(
@@ -647,10 +647,10 @@ impl crate::Importer for TestImporter {
         path: &Path,
         scratch: &Path,
     ) -> Result<crate::PreparedFile, crate::ImportError> {
-        tape_import::prepare_image(path, scratch)
+        tape_import_export::prepare_image(path, scratch)
     }
     fn list(&self, root: &Path) -> Result<Vec<crate::Source>, crate::ImportError> {
-        tape_import::list(root)
+        tape_import_export::list(root)
     }
 
     fn prepare(
@@ -660,7 +660,7 @@ impl crate::Importer for TestImporter {
     ) -> Result<crate::Prepared, crate::ImportError> {
         self.prepared
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        tape_import::prepare(source, scratch)
+        tape_import_export::prepare(source, scratch)
     }
 }
 
@@ -872,10 +872,10 @@ fn created_library_and_reopened_library_enter_the_app_the_same_way() {
     assert_eq!(reopened_view.views.tags.view, created.views.tags.view);
 }
 
-/// A folder of `files` from `tape-import`'s fixtures (one second of sine
+/// A folder of `files` from `tape-import-export`'s fixtures (one second of sine
 /// in each format, without tags: each is named after its file), in `dir`.
 fn music(dir: &Path, files: &[&str]) -> PathBuf {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../media/import/tests/fixtures");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../media/import-export/tests/fixtures");
     let music = dir.join("music");
     std::fs::create_dir_all(&music).unwrap();
     for file in files {
@@ -6020,7 +6020,7 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
     for file in ["sine.mp3", "sine.ogg"] {
         std::fs::copy(
             Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../media/import/tests/fixtures")
+                .join("../media/import-export/tests/fixtures")
                 .join(file),
             music.join(file),
         )

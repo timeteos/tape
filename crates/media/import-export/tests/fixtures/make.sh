@@ -1,5 +1,5 @@
 #!/bin/sh
-# Regenerates the audio fixtures of tape-import's tests: one second of a
+# Regenerates the audio fixtures of tape-import-export's tests: one second of a
 # sine wave per format, without any metadata. Tests add tags to copies of
 # them, as a tagger would (ADR 0006). Needs ffmpeg with libmp3lame,
 # libvorbis and libopus.

@@ -1,7 +1,7 @@
 //! What an importer hands the app (ADR 0006): a user's file turned into a
 //! normalized copy, its cover, and the fields of its track.
 //!
-//! The types live here so that the importer (`tape-import`) produces them
+//! The types live here so that the importer (`tape-import-export`) produces them
 //! without depending on the app, which owns the trait.
 
 use std::fmt;

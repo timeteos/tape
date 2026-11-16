@@ -335,7 +335,7 @@ impl TapeRoot {
                                     let scan_path = path.clone();
                                     // The same listing as the import's.
                                     let scan_task = cx.background_spawn(async move {
-                                        tape_import::list(&scan_path)
+                                        tape_import_export::list(&scan_path)
                                             .map_or(0, |sources| sources.len())
                                     });
 

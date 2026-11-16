@@ -1,4 +1,4 @@
-//! The desktop's importer (ADR 0006): `tape-import`, as the app's
+//! The desktop's importer (ADR 0006): `tape-import-export`, as the app's
 //! `Importer`.
 
 use std::path::Path;
@@ -9,7 +9,7 @@ pub(crate) struct DesktopImporter;
 
 impl Importer for DesktopImporter {
     fn audio_properties(&self, path: &Path) -> Option<tape_core::import::AudioProperties> {
-        tape_import::audio_properties(path)
+        tape_import_export::audio_properties(path)
     }
 
     fn prepare_image(
@@ -17,7 +17,7 @@ impl Importer for DesktopImporter {
         path: &Path,
         scratch: &Path,
     ) -> Result<tape_app::PreparedFile, ImportError> {
-        tape_import::prepare_image(path, scratch)
+        tape_import_export::prepare_image(path, scratch)
     }
 
     fn export(
@@ -27,14 +27,14 @@ impl Importer for DesktopImporter {
         stem: &str,
         tags: &tape_app::ExportTags,
     ) -> Result<std::path::PathBuf, ImportError> {
-        tape_import::export(audio, dir, stem, tags)
+        tape_import_export::export(audio, dir, stem, tags)
     }
 
     fn list(&self, root: &Path) -> Result<Vec<Source>, ImportError> {
-        tape_import::list(root)
+        tape_import_export::list(root)
     }
 
     fn prepare(&self, source: &Source, scratch: &Path) -> Result<Prepared, ImportError> {
-        tape_import::prepare(source, scratch)
+        tape_import_export::prepare(source, scratch)
     }
 }

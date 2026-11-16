@@ -49,7 +49,7 @@ crates/
     catalog-model/      tape-catalog-model reference merge model, test-only (0001)
     storage/            tape-storage       which files this device has, for all its libraries (0003)
   media/
-    import/             tape-import        normalized copies of audio files, desktop only (0006)
+    import-export/      tape-import-export        normalized copies of audio files, desktop only (0006)
     tracklist/          tape-tracklist     what plays, what played, what comes next (0007)
     player/             tape-player        the tracklist driving the platform's player (0007)
   net/

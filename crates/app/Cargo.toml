@@ -29,6 +29,6 @@ tokio.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-tape-import.workspace = true
+tape-import-export.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }

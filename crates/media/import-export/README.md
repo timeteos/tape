@@ -1,4 +1,4 @@
-# `tape-import`
+# `tape-import-export`
 
 Importing files ([ADR 0006](../../../docs/decisions/0006-importing-files.md)),
 desktop only: the desktop app adapts these functions to the app's

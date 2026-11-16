@@ -7207,7 +7207,7 @@ dependencies = [
  "smallvec",
  "tape-app",
  "tape-core",
- "tape-import",
+ "tape-import-export",
  "tape-network",
  "tape-notifications",
  "tape-player",
@@ -7227,7 +7227,7 @@ dependencies = [
  "tape-core",
  "tape-device-name",
  "tape-downloader",
- "tape-import",
+ "tape-import-export",
  "tape-lookup",
  "tape-network",
  "tape-notifications",
@@ -7300,7 +7300,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tape-import"
+name = "tape-import-export"
 version = "0.1.0"
 dependencies = [
  "blake3",

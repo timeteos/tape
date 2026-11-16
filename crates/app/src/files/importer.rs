@@ -1,5 +1,5 @@
 //! The importer a device may have (ADR 0006, sections 2 and 3). The
-//! desktop app gives one, built on `tape-import`; mobile gives none, and
+//! desktop app gives one, built on `tape-import-export`; mobile gives none, and
 //! the app then cannot import.
 
 use std::path::{Path, PathBuf};

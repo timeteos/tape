@@ -7,7 +7,7 @@ use lofty::picture::PictureType;
 use lofty::prelude::{Accessor, TaggedFileExt};
 use lofty::tag::ItemKey;
 use tape_core::import::{ExportTags, Source};
-use tape_import::{export, prepare};
+use tape_import_export::{export, prepare};
 
 const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 9, 9];
 
