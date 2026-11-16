@@ -1,0 +1,322 @@
+//! Exporting a library snapshot: audio copies with current metadata, organized
+//! into artist/album folders, plus relative M3U8 tag playlists. Stored files are
+//! only read, and existing files are never replaced.
+
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufReader, Write};
+use std::path::{Path, PathBuf};
+
+use lofty::config::WriteOptions;
+use lofty::file::FileType;
+use lofty::picture::{Picture, PictureType};
+use lofty::prelude::{Accessor, TagExt};
+use lofty::probe::Probe;
+use lofty::tag::{ItemKey, Tag};
+use tape_core::TrackId;
+use tape_core::import::{
+    ExportPhase, ExportPlaylist, ExportProgress, ExportReport, ExportTags, ExportTrack, ImportError,
+};
+
+/// Copies `audio` to `dir/stem.ext` (the extension told by its content),
+/// or `dir/stem (2).ext`, `(3)`... when that name is taken, and writes
+/// `tags` into the copy. Returns the copy's path.
+fn export_track(
+    audio: &Path,
+    dir: &Path,
+    stem: &str,
+    tags: &ExportTags,
+) -> Result<PathBuf, ImportError> {
+    let probe = Probe::open(audio).map_err(|error| failed(audio, error))?;
+    let file_type = probe
+        .guess_file_type()
+        .map_err(|error| failed(audio, error))?
+        .file_type();
+    let unsupported = || ImportError::Unsupported(audio.display().to_string());
+    let file_type = file_type.ok_or_else(unsupported)?;
+    let extension = match file_type {
+        FileType::Flac => crate::Format::Flac,
+        FileType::Mpeg => crate::Format::Mp3,
+        FileType::Mp4 => crate::Format::Mp4,
+        FileType::Vorbis => crate::Format::Vorbis,
+        FileType::Opus => crate::Format::Opus,
+        FileType::Wav => crate::Format::Wav,
+        _ => return Err(unsupported()),
+    };
+
+    let (path, mut out) = create_new(dir, stem, extension.extension())?;
+    let copied = File::open(audio)
+        .and_then(|input| io::copy(&mut BufReader::new(input), &mut out))
+        .map(|_| ())
+        .map_err(|error| failed(audio, error))
+        .and_then(|()| write_tags(&path, file_type, tags));
+    if let Err(error) = copied {
+        // Only ever the file created above.
+        let _ = fs::remove_file(&path);
+        return Err(error);
+    }
+    Ok(path)
+}
+
+/// A new file at `dir/stem.ext`, or at the first free numbered name.
+fn create_new(dir: &Path, stem: &str, extension: &str) -> Result<(PathBuf, File), ImportError> {
+    for n in 1.. {
+        let name = match n {
+            1 => format!("{stem}.{extension}"),
+            n => format!("{stem} ({n}).{extension}"),
+        };
+        let path = dir.join(name);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(failed(&path, error)),
+        }
+    }
+    unreachable!()
+}
+
+fn write_tags(path: &Path, file_type: FileType, fields: &ExportTags) -> Result<(), ImportError> {
+    let mut tag = Tag::new(file_type.primary_tag_type());
+    tag.set_title(fields.title.clone());
+    tag.set_artist(fields.artist.clone());
+    if let Some(album) = &fields.album {
+        tag.set_album(album.clone());
+    }
+    if let Some(album_artist) = &fields.album_artist {
+        tag.insert_text(ItemKey::AlbumArtist, album_artist.clone());
+    }
+    if let Some(number) = fields.track_number {
+        tag.set_track(number);
+    }
+    if let Some(number) = fields.disc_number {
+        tag.set_disk(number);
+    }
+    if let Some(year) = fields.year.and_then(|year| u16::try_from(year).ok()) {
+        tag.set_date(lofty::tag::items::Timestamp {
+            year,
+            ..Default::default()
+        });
+    }
+    if let Some(cover) = &fields.cover {
+        // A cover that cannot be read leaves the copy without one.
+        if let Ok(mut picture) = File::open(cover)
+            .map_err(|_| ())
+            .and_then(|file| Picture::from_reader(&mut BufReader::new(file)).map_err(|_| ()))
+        {
+            picture.set_pic_type(PictureType::CoverFront);
+            tag.push_picture(picture);
+        }
+    }
+    tag.save_to_path(path, WriteOptions::default())
+        .map_err(|error| failed(path, error))
+}
+
+fn failed(path: &Path, error: impl std::fmt::Display) -> ImportError {
+    ImportError::Failed(format!("{}: {error}", path.display()))
+}
+
+/// Writes a library snapshot into artist/album folders and ordered M3U8 playlists.
+/// Missing audio is reported; existing files and symlinked directories are never used.
+pub fn export(
+    folder: &Path,
+    tracks: Vec<ExportTrack>,
+    playlists: Vec<ExportPlaylist>,
+    progress: &dyn Fn(ExportProgress),
+) -> Result<ExportReport, ImportError> {
+    if !folder.is_dir() {
+        return Err(failed(folder, "not a folder"));
+    }
+    let mut current = ExportProgress {
+        phase: ExportPhase::Tracks,
+        processed: 0,
+        total: tracks.len(),
+    };
+    progress(current);
+    let mut report = ExportReport::default();
+    let mut copied: HashMap<TrackId, (PathBuf, ExportTags, Option<u32>)> = HashMap::new();
+    for track in tracks {
+        let tags = track.tags;
+        if let Some(audio) = track.audio {
+            let artist = tags.album_artist.as_deref().unwrap_or(&tags.artist);
+            let relative = Path::new(&safe_name(artist, "Unknown Artist")).join(safe_name(
+                tags.album.as_deref().unwrap_or(""),
+                "Unknown Album",
+            ));
+            let dir = folder.join(&relative);
+            let result = create_export_dirs(folder, &relative)
+                .map_err(|error| failed(&dir, error))
+                .and_then(|()| export_track(&audio, &dir, &file_stem(&tags), &tags));
+            match result {
+                Ok(path) => {
+                    let name = path.file_name().map(PathBuf::from).unwrap_or_default();
+                    copied.insert(
+                        track.id,
+                        (relative.join(name), tags, track.duration_seconds),
+                    );
+                    report.exported += 1;
+                }
+                Err(error) => report.failed.push(format!("{}: {error}", label(&tags))),
+            }
+        } else {
+            report.missing.push(label(&tags));
+        }
+        current.processed += 1;
+        progress(current);
+    }
+    current.phase = ExportPhase::Playlists;
+    progress(current);
+    for playlist in playlists {
+        let mut text = format!("#EXTM3U\n#PLAYLIST:{}\n", one_line(&playlist.name));
+        for (path, tags, duration) in playlist.tracks.iter().filter_map(|id| copied.get(id)) {
+            let seconds = duration.map_or(-1, i64::from);
+            let path: Vec<_> = path.iter().map(|part| part.to_string_lossy()).collect();
+            text.push_str(&format!(
+                "#EXTINF:{seconds},{}\n./{}\n",
+                one_line(&label(tags)),
+                path.join("/")
+            ));
+        }
+        match write_new(
+            folder,
+            &safe_name(&playlist.name, "Playlist"),
+            "m3u8",
+            &text,
+        ) {
+            Ok(()) => report.playlists += 1,
+            Err(error) => report
+                .failed
+                .push(format!("Playlist {}: {error}", playlist.name)),
+        }
+    }
+    Ok(report)
+}
+
+/// Create only real directories beneath the selected root. Existing symlinks
+/// must not redirect exported audio outside that folder.
+fn create_export_dirs(root: &Path, relative: &Path) -> io::Result<()> {
+    let mut path = root.to_path_buf();
+    for component in relative.components() {
+        path.push(component);
+        match fs::create_dir(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if !fs::symlink_metadata(&path)?.file_type().is_dir() {
+                    return Err(io::Error::other(
+                        "Export path contains a symlink or non-directory",
+                    ));
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// `NN Title`, `D-NN Title` past the first disc, or `Title` without a
+/// track number.
+fn file_stem(track: &ExportTags) -> String {
+    let title = safe_name(&track.title, "Unknown Title");
+    match (
+        track.disc_number.filter(|disc| *disc > 1),
+        track.track_number,
+    ) {
+        (Some(disc), Some(number)) => format!("{disc}-{number:02} {title}"),
+        (None, Some(number)) => format!("{number:02} {title}"),
+        (_, None) => title,
+    }
+}
+
+fn label(track: &ExportTags) -> String {
+    format!("{} – {}", track.artist, track.title)
+}
+
+fn one_line(text: &str) -> String {
+    text.replace(char::is_control, " ")
+}
+
+/// `name` as a file or folder name on any system: no separator, no
+/// character Windows refuses, no leading dot, at most 120 bytes; `fallback`
+/// when nothing is left.
+fn safe_name(name: &str, fallback: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || r#"/\:*?"<>|"#.contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut short = String::new();
+    for c in cleaned
+        .trim_matches(|c: char| c == '.' || c.is_whitespace())
+        .chars()
+    {
+        if short.len() + c.len_utf8() > 120 {
+            break;
+        }
+        short.push(c);
+    }
+    let short = short.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    if short.is_empty() {
+        return fallback.to_owned();
+    }
+    let base = short
+        .split('.')
+        .next()
+        .unwrap_or(short)
+        .to_ascii_uppercase();
+    let reserved = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (base.len() == 4
+            && (base.starts_with("COM") || base.starts_with("LPT"))
+            && base.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        format!("_{short}")
+    } else {
+        short.to_owned()
+    }
+}
+
+/// Writes a new file `stem.extension` in `dir`, numbered when the name is
+/// taken.
+fn write_new(dir: &Path, stem: &str, extension: &str, text: &str) -> Result<(), ImportError> {
+    let (path, mut file) = create_new(dir, stem, extension)?;
+    if let Err(error) = file.write_all(text.as_bytes()) {
+        let _ = fs::remove_file(&path);
+        return Err(failed(&path, error));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_name;
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_symlinks_cannot_redirect_export() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("Artist")).unwrap();
+        assert!(
+            super::create_export_dirs(root.path(), std::path::Path::new("Artist/Album")).is_err()
+        );
+        assert!(!outside.path().join("Album").exists());
+    }
+
+    #[test]
+    fn safe_name_keeps_names_portable() {
+        assert_eq!(safe_name("AC/DC", "x"), "AC_DC");
+        assert_eq!(
+            safe_name("What?: \"Live\" <1>|*", "x"),
+            "What__ _Live_ _1___"
+        );
+        assert_eq!(safe_name("  ..  ", "Unknown Album"), "Unknown Album");
+        assert_eq!(safe_name("..hidden.", "x"), "hidden");
+        assert_eq!(safe_name("con", "x"), "_con");
+        assert_eq!(safe_name("Com1.live", "x"), "_Com1.live");
+        assert_eq!(safe_name("Console", "x"), "Console");
+        assert_eq!(safe_name(&"é".repeat(100), "x").len(), 120);
+    }
+}

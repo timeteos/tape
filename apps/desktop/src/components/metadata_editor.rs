@@ -485,16 +485,16 @@ impl TapeRoot {
         };
         match editor.origin {
             EditorOrigin::Album(old) => {
-                let mut albums: Vec<Option<AlbumId>> = Vec::new();
+                let mut albums: Vec<AlbumId> = Vec::new();
                 for (_, album) in outcome.albums {
                     if !albums.contains(&album) {
                         albums.push(album);
                     }
                 }
                 let page_open = matches!(&self.catalog_view, tape_app::CatalogViewModel::Album(a) if a.id == old);
-                if page_open && !albums.is_empty() && !albums.contains(&Some(old)) {
+                if page_open && !albums.is_empty() && !albums.contains(&old) {
                     self.dispatch(AppCommand::Catalog(match albums.as_slice() {
-                        [Some(new)] => CatalogCommand::OpenAlbum(new.clone()),
+                        [new] => CatalogCommand::OpenAlbum(new.clone()),
                         _ => CatalogCommand::ClosePage,
                     }));
                 }

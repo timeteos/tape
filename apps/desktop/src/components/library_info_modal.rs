@@ -5,6 +5,7 @@ use gpui::{Context, SharedString, div, px};
 
 use tape_app::{AppCommand, DeviceCommand, NotificationCommand};
 
+use crate::components::library_export::Export;
 use crate::components::modal::modal_layer;
 use crate::icons::Icon;
 use crate::root::TapeRoot;
@@ -423,13 +424,23 @@ impl TapeRoot {
                 .text_color(t.text_muted)
                 .child(text)
         };
+        // Exporting needs the importer, as importing does (ADR 0006).
+        let export = self.status_view.can_import.then(|| {
+            let running = matches!(self.export, Some(Export::Choosing | Export::Running(..)));
+            Self::ghost_text_button(
+                "export-library",
+                if running { "Exporting…" } else { "Export…" },
+                cx.listener(|this, _, _, cx| this.export_library(cx)),
+            )
+        });
+        let export_message = self.export.as_ref().map(Export::render);
         div()
             .px(px(10.))
             .pb_1()
             .flex()
             .flex_col()
             .gap_1()
-            .child(Self::modal_section_title("Files", None))
+            .child(Self::modal_section_title("Files", export))
             .child(muted(
                 self.library_info_view.files_path.display().to_string(),
             ))
@@ -441,6 +452,7 @@ impl TapeRoot {
                 cx,
             ))
             .children(self.downloads_view.message.clone().map(muted))
+            .children(export_message)
             .into_any_element()
     }
 

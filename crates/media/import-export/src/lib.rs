@@ -1,17 +1,22 @@
 //! Importing files (ADR 0006): finding the files of a folder that may be
 //! audio, and making of each a normalized copy (its audio, without its
-//! metadata), its cover, and the fields of its track.
+//! metadata), its cover, and the fields of its track. And, to export the
+//! library, a tagged copy of a stored file.
 //!
-//! Desktop only: the desktop app adapts these two functions to the app's
+//! Desktop only: the desktop app adapts these functions to the app's
 //! `Importer` trait. Nothing here touches a database or the network.
 
+mod export;
 mod formats;
 mod list;
+mod playlists;
 mod prepare;
 mod tags;
 
+pub use export::export;
 pub use formats::Format;
-pub use list::list;
+pub(crate) use list::list;
+pub use playlists::{read_playlist, scan};
 pub use prepare::{prepare, prepare_image};
 
 /// Read technical properties by probing the contents, including extensionless blobs.

@@ -2,7 +2,7 @@
 //! long it took and what was refused. The copies are deleted afterwards,
 //! unless `KEEP_COPIES` is set.
 //!
-//! `cargo run --release -p tape-import --example import_folder -- <folder> <scratch> [threads]`
+//! `cargo run --release -p tape-import-export --example import_folder -- <folder> <scratch> [threads]`
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -21,7 +21,7 @@ fn main() {
     std::fs::create_dir_all(&scratch).unwrap();
 
     let started = Instant::now();
-    let sources = tape_import::list(&folder).unwrap();
+    let sources = tape_import_export::scan(&folder).unwrap().sources;
     let listed = started.elapsed();
 
     let next = AtomicUsize::new(0);
@@ -36,7 +36,7 @@ fn main() {
                     let Some(source) = sources.get(index) else {
                         break;
                     };
-                    match tape_import::prepare(source, &scratch) {
+                    match tape_import_export::prepare(source, &scratch) {
                         Ok(prepared) => {
                             bytes.fetch_add(source.size as usize, Ordering::Relaxed);
                             *formats

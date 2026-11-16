@@ -622,24 +622,34 @@ impl LibraryStorageService for TempLibraryStorage {
     }
 }
 
-/// The desktop's importer: `tape-import`, counting the files it prepares.
+/// The desktop's importer: `tape-import-export`, counting the files it prepares.
 #[derive(Default)]
 struct TestImporter {
     prepared: std::sync::atomic::AtomicUsize,
 }
 
 impl crate::Importer for TestImporter {
+    fn scan(&self, root: &Path) -> Result<crate::ImportPlan, crate::ImportError> {
+        tape_import_export::scan(root)
+    }
+
+    fn export(
+        &self,
+        folder: &Path,
+        tracks: Vec<crate::ExportTrack>,
+        playlists: Vec<crate::ExportPlaylist>,
+        progress: &dyn Fn(crate::ExportProgress),
+    ) -> Result<crate::ExportReport, crate::ImportError> {
+        tape_import_export::export(folder, tracks, playlists, progress)
+    }
+
     fn prepare_image(
         &self,
         path: &Path,
         scratch: &Path,
     ) -> Result<crate::PreparedFile, crate::ImportError> {
-        tape_import::prepare_image(path, scratch)
+        tape_import_export::prepare_image(path, scratch)
     }
-    fn list(&self, root: &Path) -> Result<Vec<crate::Source>, crate::ImportError> {
-        tape_import::list(root)
-    }
-
     fn prepare(
         &self,
         source: &crate::Source,
@@ -647,7 +657,7 @@ impl crate::Importer for TestImporter {
     ) -> Result<crate::Prepared, crate::ImportError> {
         self.prepared
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        tape_import::prepare(source, scratch)
+        tape_import_export::prepare(source, scratch)
     }
 }
 
@@ -859,10 +869,11 @@ fn created_library_and_reopened_library_enter_the_app_the_same_way() {
     assert_eq!(reopened_view.views.tags.view, created.views.tags.view);
 }
 
-/// A folder of `files` from `tape-import`'s fixtures (one second of sine
+/// A folder of `files` from `tape-import-export`'s fixtures (one second of sine
 /// in each format, without tags: each is named after its file), in `dir`.
 fn music(dir: &Path, files: &[&str]) -> PathBuf {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../media/import/tests/fixtures");
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../media/import-export/tests/fixtures");
     let music = dir.join("music");
     std::fs::create_dir_all(&music).unwrap();
     for file in files {
@@ -2500,13 +2511,7 @@ fn albums_and_tags_can_be_queued_independently_of_the_current_view() {
             });
         }
         catalog.write(changes).await.unwrap();
-        let album = catalog
-            .track(&all[0].id)
-            .await
-            .unwrap()
-            .unwrap()
-            .album_id
-            .unwrap();
+        let album = catalog.track(&all[0].id).await.unwrap().unwrap().album_id;
         let album_ids: Vec<_> = all.iter().rev().map(|row| row.id.clone()).collect();
         let tag = catalog.create_tag("queue selection").await.unwrap();
         catalog
@@ -3587,7 +3592,6 @@ fn the_search_palette_publishes_artists_albums_and_tracks_for_its_query() {
             .collect::<Vec<_>>(),
         ["Blue"]
     );
-    assert!(found.tracks[0].album_id.is_some());
 
     dispatch(
         &view,
@@ -3644,7 +3648,7 @@ fn the_album_listing_tells_an_empty_library_from_tracks_without_albums() {
     );
     wait_for(catalog.clone(), |shown| albums(shown) == Some((0, true)));
 
-    // A track without an album: no album to list, but not an empty library.
+    // An album-less track appears under its virtual album.
     let library = open_library(&app);
     app.inner
         .runtime
@@ -3654,7 +3658,26 @@ fn the_album_listing_tells_an_empty_library_from_tracks_without_albums() {
         &view,
         crate::AppCommand::Catalog(crate::CatalogCommand::RefreshLibrary),
     );
-    wait_for(catalog, |shown| albums(shown) == Some((0, false)));
+    let shown = wait_for(catalog.clone(), |shown| albums(shown) == Some((1, false)));
+    let crate::CatalogViewModel::Albums(shown) = shown else {
+        unreachable!()
+    };
+    assert_eq!(shown.rows[0].title, "Unknown album");
+    let album_id = shown.rows[0].id.clone();
+    dispatch(
+        &view,
+        crate::AppCommand::Catalog(crate::CatalogCommand::OpenAlbum(album_id.clone())),
+    );
+    let shown = wait_for(
+        catalog,
+        |shown| matches!(shown, crate::CatalogViewModel::Album(page) if page.id == album_id),
+    );
+    let crate::CatalogViewModel::Album(page) = shown else {
+        unreachable!()
+    };
+    assert_eq!(page.name, "Unknown album");
+    assert_eq!(page.tracks.len(), 1);
+    assert_eq!(page.tracks[0].title, "Track 1");
 }
 
 #[test]
@@ -3676,7 +3699,7 @@ fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
     );
     let by_album = || crate::AppCommand::Catalog(crate::CatalogCommand::ShowAlbums);
     dispatch(&view, by_album());
-    wait_for(catalog.clone(), |shown| albums(shown) == Some(1));
+    wait_for(catalog.clone(), |shown| albums(shown) == Some(2));
     dispatch(
         &view,
         crate::AppCommand::Catalog(crate::CatalogCommand::ShowArtists),
@@ -3693,7 +3716,7 @@ fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
         .unwrap()
         .into_iter()
         .find(|track| track.title == "Blue")
-        .and_then(|track| track.album_id)
+        .map(|track| track.album_id)
         .unwrap();
     dispatch(
         &view,
@@ -3735,12 +3758,12 @@ fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
         &view,
         crate::AppCommand::Catalog(crate::CatalogCommand::ClosePage),
     );
-    wait_for(catalog.clone(), |shown| albums(shown) == Some(1));
+    wait_for(catalog.clone(), |shown| albums(shown) == Some(2));
     dispatch(
         &view,
         crate::AppCommand::Catalog(crate::CatalogCommand::SetLocalOnly(false)),
     );
-    wait_for(catalog, |shown| albums(shown) == Some(2));
+    wait_for(catalog, |shown| albums(shown) == Some(3));
 }
 
 /// Leave the library and wait until the app is back in setup.
@@ -4717,7 +4740,6 @@ fn two_albums(app: &TapeApp, view: &AppCommandView) -> (tape_core::AlbumId, tape
             .unwrap()
             .unwrap()
             .album_id
-            .unwrap()
     };
     (album(&tracks[0]), album(&tracks[2]))
 }
@@ -5932,4 +5954,326 @@ fn deleting_a_selected_tag_shows_what_the_remaining_selection_last_showed() {
         tags.selected_tags.as_deref() == Some(std::slice::from_ref(&x))
     });
     assert_eq!(tags.tags.len(), 1);
+}
+
+/// Exporting copies each track this device has with the library's current
+/// fields under `Artist/Album`, writes each tag as a playlist in its order,
+/// reports the tracks whose file is missing, and replaces no file.
+#[test]
+fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let importer = Arc::new(TestImporter::default());
+    let app = open_with_importer(&dir.path().join("app"), Arc::clone(&importer));
+    let view = app_with_library(&app);
+    let catalog = library_catalog(&app);
+    let rt = &app.inner.runtime;
+    let tracks = |app: &TapeApp| {
+        app.inner
+            .runtime
+            .block_on(library_catalog(app).tracks(tape_core::TrackQuery::new()))
+            .unwrap()
+    };
+
+    // The FLAC, edited after its import.
+    let music = music(dir.path(), &["sine.flac"]);
+    import(&view, &music, |import| import.imported == 1);
+    let flac = tracks(&app).remove(0);
+    let edit = |field, after| crate::TrackEdit {
+        track: flac.id.clone(),
+        field,
+        before: flac.field(field),
+        after: Some(after),
+    };
+    let result = rt
+        .block_on(app.edit_tracks(vec![
+            edit(
+                crate::TrackField::Title,
+                crate::TrackValue::Title("Song/One".into()),
+            ),
+            edit(
+                crate::TrackField::Artist,
+                crate::TrackValue::Artist("#AC/DC".into()),
+            ),
+            edit(
+                crate::TrackField::Album,
+                crate::TrackValue::Album("Live".into()),
+            ),
+            edit(
+                crate::TrackField::TrackNumber,
+                crate::TrackValue::TrackNumber(3),
+            ),
+        ]))
+        .unwrap();
+    assert_eq!(result.written, 4);
+
+    // Two untagged files; one of them then lost.
+    for file in ["sine.mp3", "sine.ogg"] {
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../media/import-export/tests/fixtures")
+                .join(file),
+            music.join(file),
+        )
+        .unwrap();
+    }
+    import(&view, &music, |import| import.imported == 2);
+    let others: Vec<_> = tracks(&app)
+        .into_iter()
+        .filter(|track| track.id != flac.id)
+        .collect();
+    let (lost, kept) = (&others[0], &others[1]);
+    let state = app.app_state().unwrap();
+    let path = rt
+        .block_on(state.library.files.locate(lost.blob_id))
+        .unwrap()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+
+    // A tag of all three, in an order of its own.
+    dispatch(
+        &view,
+        crate::AppCommand::Tags(crate::TagCommand::CreateTag {
+            name: "Road: trip".into(),
+            track_id: None,
+        }),
+    );
+    let tags = wait_for(view.views.tags.updates.clone(), |tags| tags.tags.len() == 1);
+    let ids = vec![kept.id.clone(), lost.id.clone(), flac.id.clone()];
+    dispatch(
+        &view,
+        crate::AppCommand::Tags(crate::TagCommand::AddTracksToTag {
+            tag_id: tags.tags[0].id.clone(),
+            track_ids: ids.clone(),
+        }),
+    );
+    let tagged = tape_core::TrackQuery::new()
+        .filter(tape_core::TrackFilter::has_tag(tags.tags[0].id.clone()))
+        .sort([tape_core::TrackSort::TagOrder]);
+    until_synced("the tag's tracks", || {
+        rt.block_on(catalog.track_ids(tagged.clone())).unwrap() == ids
+    });
+
+    // A file of the user's where the FLAC's copy goes.
+    let out = dir.path().join("export");
+    let album = out.join("#AC_DC/Live");
+    std::fs::create_dir_all(&album).unwrap();
+    std::fs::write(album.join("03 Song_One.flac"), b"mine").unwrap();
+
+    rt.block_on(catalog.create_tag("Empty")).unwrap();
+    let progress = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = Arc::clone(&progress);
+    let report = rt
+        .block_on(app.export_library(out.clone(), move |current| {
+            observed.lock().unwrap().push(current);
+        }))
+        .unwrap();
+    let progress = progress.lock().unwrap();
+    let tracks: Vec<_> = progress
+        .iter()
+        .filter(|current| current.phase == crate::ExportPhase::Tracks)
+        .map(|current| (current.processed, current.total))
+        .collect();
+    assert_eq!(
+        tracks,
+        [(0, 3), (1, 3), (2, 3), (3, 3)],
+        "each copied or missing track advances progress"
+    );
+    assert_eq!(
+        progress.last().unwrap().phase,
+        crate::ExportPhase::Playlists
+    );
+    assert_eq!(progress.last().unwrap().processed, 3);
+    drop(progress);
+
+    assert_eq!((report.exported, report.playlists), (2, 2));
+    assert_eq!(
+        std::fs::read_to_string(out.join("Empty.m3u8")).unwrap(),
+        "#EXTM3U\n#PLAYLIST:Empty\n"
+    );
+    assert_eq!(
+        report.missing,
+        vec![format!("{} – {}", lost.artist, lost.title)]
+    );
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(
+        std::fs::read(album.join("03 Song_One.flac")).unwrap(),
+        b"mine"
+    );
+    assert!(album.join("03 Song_One (2).flac").is_file());
+    let kept_dir = out.join(format!("{}/Unknown Album", kept.artist));
+    let kept_file = std::fs::read_dir(&kept_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name();
+    let playlist = std::fs::read_to_string(out.join("Road_ trip.m3u8")).unwrap();
+    let lines: Vec<_> = playlist
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    assert_eq!(
+        lines,
+        vec![
+            format!(
+                "./{}/Unknown Album/{}",
+                kept.artist,
+                kept_file.to_string_lossy()
+            ),
+            "./#AC_DC/Live/03 Song_One (2).flac".to_owned(),
+        ]
+    );
+
+    // Failed copies also finish their unit of work instead of stalling the bar.
+    let failed_out = dir.path().join("failed-export");
+    std::fs::create_dir(&failed_out).unwrap();
+    std::fs::write(failed_out.join("#AC_DC"), b"occupied").unwrap();
+    std::fs::write(failed_out.join(&kept.artist), b"occupied").unwrap();
+    let progress = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = Arc::clone(&progress);
+    let report = rt
+        .block_on(app.export_library(failed_out, move |current| {
+            observed.lock().unwrap().push(current);
+        }))
+        .unwrap();
+    assert_eq!(report.exported, 0);
+    assert_eq!(report.failed.len(), 2);
+    let progress = progress.lock().unwrap();
+    let finished = progress.last().unwrap();
+    assert_eq!((finished.processed, finished.total), (3, 3));
+    assert_eq!(finished.phase, crate::ExportPhase::Playlists);
+}
+
+#[test]
+fn exported_playlists_round_trip_tags_order_empty_tags_and_cached_sources() {
+    use tape_core::{TagQuery, TrackFilter, TrackQuery, TrackSort};
+    let dir = tempfile::tempdir().unwrap();
+    let source = open_with_storage(&dir.path().join("source"));
+    let source_view = app_with_library(&source);
+    let audio = music(dir.path(), &["sine.flac", "sine.mp3", "sine.ogg"]);
+    import(&source_view, &audio, |progress| progress.imported == 3);
+    let catalog = library_catalog(&source);
+    let ordered_blobs = source.inner.runtime.block_on(async {
+        let tracks = catalog.tracks(TrackQuery::new()).await.unwrap();
+        let mut ids: Vec<_> = tracks.iter().map(|track| track.id.clone()).collect();
+        ids.reverse();
+        for track in &tracks {
+            catalog
+                .set_track_field(&track.id, crate::TrackValue::Artist("#Artiste été".into()))
+                .await
+                .unwrap();
+        }
+        let tag = catalog.create_tag("#été 🌿").await.unwrap();
+        catalog.add_tag_to_tracks(&tag, &ids).await.unwrap();
+        catalog.create_tag("Empty").await.unwrap();
+        let query = TrackQuery::new()
+            .filter(TrackFilter::has_tag(tag))
+            .sort([TrackSort::TagOrder]);
+        catalog
+            .tracks(query)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|track| track.blob_id)
+            .collect::<Vec<_>>()
+    });
+    let out = dir.path().join("export");
+    std::fs::create_dir(&out).unwrap();
+    // Force numbering; the original tag name must come from #PLAYLIST.
+    std::fs::write(out.join("#été 🌿.m3u8"), "#EXTM3U\n#PLAYLIST:#été 🌿\n").unwrap();
+    let report = source
+        .inner
+        .runtime
+        .block_on(source.export_library(out.clone(), |_| {}))
+        .unwrap();
+    assert_eq!((report.exported, report.playlists), (3, 2));
+    assert!(out.join("#été 🌿 (2).m3u8").is_file());
+
+    let importer = Arc::new(TestImporter::default());
+    let target = open_with_importer(&dir.path().join("target"), Arc::clone(&importer));
+    let target_view = app_with_library(&target);
+    import(&target_view, &out, |progress| {
+        progress.imported == 3 && progress.failed == 0
+    });
+    let assert_tags = |app: &TapeApp, expected: &[BlobId]| {
+        app.inner.runtime.block_on(async {
+            let catalog = library_catalog(app);
+            let tags = catalog.tags(TagQuery::new()).await.unwrap();
+            assert_eq!(tags.len(), 2);
+            let named = tags.iter().find(|tag| tag.name == "#été 🌿").unwrap();
+            let query = TrackQuery::new()
+                .filter(TrackFilter::has_tag(named.id.clone()))
+                .sort([TrackSort::TagOrder]);
+            let blobs = catalog
+                .tracks(query)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|track| track.blob_id)
+                .collect::<Vec<_>>();
+            assert_eq!(blobs, expected);
+            let empty = tags.iter().find(|tag| tag.name == "Empty").unwrap();
+            assert_eq!(
+                catalog
+                    .count_tracks(TrackFilter::has_tag(empty.id.clone()))
+                    .await
+                    .unwrap(),
+                0
+            );
+        })
+    };
+    assert_tags(&target, &ordered_blobs);
+    let prepared = importer.prepared.load(std::sync::atomic::Ordering::Relaxed);
+    import(&target_view, &out, |progress| {
+        progress.imported == 0 && progress.already_there == 3
+    });
+    assert_eq!(
+        importer.prepared.load(std::sync::atomic::Ordering::Relaxed),
+        prepared
+    );
+    assert_tags(&target, &ordered_blobs);
+
+    // A changed playlist reorders existing members, including three or more.
+    let reordered_path = out.join("#été 🌿 (2).m3u8");
+    let mut entries = tape_import_export::read_playlist(&reordered_path)
+        .unwrap()
+        .tracks;
+    entries.reverse();
+    let text = format!(
+        "#EXTM3U\n#PLAYLIST:#été 🌿\n{}\n",
+        entries
+            .iter()
+            .map(|path| path.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    std::fs::write(&reordered_path, text).unwrap();
+    import(&target_view, &reordered_path, |progress| {
+        progress.path == reordered_path && progress.already_there == 3
+    });
+    let mut reversed = ordered_blobs.clone();
+    reversed.reverse();
+    assert_tags(&target, &reversed);
+
+    // Selecting only the playlist brings in its referenced audio, and empty
+    // playlists can be selected independently too.
+    let standalone = open_with_storage(&dir.path().join("standalone"));
+    let standalone_view = app_with_library(&standalone);
+    import(
+        &standalone_view,
+        &out.join("#été 🌿 (2).m3u8"),
+        |progress| progress.imported == 3,
+    );
+    import(&standalone_view, &out.join("Empty.m3u8"), |progress| {
+        progress.imported == 0 && progress.already_there == 0
+    });
+    assert_tags(&standalone, &reversed);
+    let broken = out.join("Broken.m3u8");
+    std::fs::write(
+        &broken,
+        "#EXTM3U\nmissing.flac\nhttps://example.org/song.mp3\n",
+    )
+    .unwrap();
+    let progress = import(&standalone_view, &broken, |progress| progress.failed == 2);
+    assert_eq!(progress.problems.len(), 2);
 }

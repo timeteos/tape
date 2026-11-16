@@ -171,11 +171,9 @@ export default function SearchScreen() {
         openPage({ kind: "album", id: row.item.id, title: row.item.title });
         break;
       case "track":
-        // As on desktop: a track opens its album, or its artist without one.
+        // Every track opens its album, including the unknown-album group.
         openPage(
-          row.item.albumId != null
-            ? { kind: "album", id: row.item.albumId, title: row.item.title, highlightTrackId: row.item.id }
-            : { kind: "artist", id: row.item.artistId, title: row.item.artist, highlightTrackId: row.item.id },
+          { kind: "album", id: row.item.albumId, title: row.item.title, highlightTrackId: row.item.id },
         );
         break;
       case "more":

@@ -66,7 +66,7 @@ tape/
       catalog-model/ tape-catalog-model
       storage/       tape-storage
     media/
-      import/        tape-import
+      import-export/ tape-import-export
       player/        tape-player
       tracklist/     tape-tracklist
     net/
@@ -145,7 +145,7 @@ Le terme `catalog` remplace ici `library`, trop ambigu en Rust, et `node`, trop 
 
 L'identité d'une piste importée repose sur son contenu, pas sur son chemin local. Les chemins observés sur un appareil vivent dans la table `storage` de la base de l'appareil (`tape-storage`, ADR 0003 et 0005), commune à toutes ses bibliothèques, et restent une préoccupation locale, distincte du journal métier répliqué.
 
-### `tape-import`
+### `tape-import-export`
 
 Couche dédiée au scan récursif, à la lecture des métadonnées audio et à la préparation de copies normalisées des fichiers ([ADR 0006](docs/decisions/0006-importing-files.md)), sur desktop uniquement. Elle ne touche ni base de données ni réseau : l'app l'adapte à son trait `Importer` et écrit elle-même dans le catalogue.
 

@@ -69,14 +69,16 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
             tracks.size,
             tracks.title,
             tracks.artist_id,
-            tracks.artist,
+            {artist_label},
             tracks.album_id,
-            tracks.album,
+            {album_label},
             tracks.cover_blob_id,
             tracks.cover_size,
             tracks.duration_seconds
         FROM {from}
         "#,
+        artist_label = crate::grouping::artist_label("tracks.artist"),
+        album_label = crate::grouping::album_label("tracks.album"),
     );
     if let Some(where_sql) = where_sql {
         sql.push_str(" WHERE ");
@@ -92,24 +94,19 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
     })
 }
 
-/// The audio file and length of every track matching `filter`; with
-/// `in_albums`, only of those in an album (the tracks of the album groups).
-pub fn track_files_query(filter: &TrackFilter, in_albums: bool) -> Result<SqlQuery, CatalogError> {
+/// The audio file and length of every matching track. Every track belongs
+/// to a browsing album, including the virtual unknown albums.
+pub fn track_files_query(filter: &TrackFilter) -> Result<SqlQuery, CatalogError> {
     let mut builder = SqlBuilder::new();
     let where_sql = builder.track_filter(filter, "tracks")?;
     let mut sql = String::from(
         "SELECT tracks.blob_id, tracks.size, tracks.duration_seconds, \
          tracks.availability = 'local' FROM tracks",
     );
-    if in_albums {
-        sql.push_str(" JOIN albums ON albums.id = tracks.album_id");
-    }
-
     if let Some(where_sql) = where_sql {
         sql.push_str(" WHERE ");
         sql.push_str(&where_sql);
     }
-
     Ok(SqlQuery {
         sql,
         params: builder.params,
@@ -237,7 +234,7 @@ pub fn matching_artists_condition(filter: &TrackFilter) -> Result<Option<SqlQuer
         .map(|condition| SqlQuery {
             sql: format!(
                 "EXISTS (SELECT 1 FROM tracks WHERE \
-            (tracks.artist = artists.name OR tracks.album_artist = artists.name) AND ({condition}))"
+            (tracks.artist_id = artists.id OR tracks.album_artist_id = artists.id) AND ({condition}))",
             ),
             params: builder.params,
         }))

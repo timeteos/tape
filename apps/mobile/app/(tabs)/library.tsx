@@ -190,9 +190,8 @@ export default function LibraryScreen() {
     }, [closePage]),
   );
   const openAlbum = (album: AlbumRowDto) => {
-    if (!album.albumId) return;
     setPage({ kind: "album", id: album.albumId, title: album.albumTitle });
-    runAction(() => tapeMobileClient.showAlbum(album.albumId!));
+    runAction(() => tapeMobileClient.showAlbum(album.albumId));
   };
   const openArtist = (artist: ArtistRowDto) => {
     setPage({ kind: "artist", id: artist.artistId, title: artist.artistName });
@@ -445,7 +444,6 @@ export default function LibraryScreen() {
               albums={albumListing.rows}
               onOpen={openAlbum}
               onLongPress={(album) =>
-                album.albumId &&
                 setActions({
                   scope: { kind: "album", id: album.albumId },
                   name: album.albumTitle,

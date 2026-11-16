@@ -1,5 +1,5 @@
 [package]
-name = "tape-import"
+name = "tape-import-export"
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true

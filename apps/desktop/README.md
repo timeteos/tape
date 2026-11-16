@@ -41,7 +41,7 @@ Lancement depuis la racine :
 
 ## Dépendances
 
-- `tape-app`, `tape-core`, `tape-import`, `tape-network`, `tape-notifications`, `tape-player`
+- `tape-app`, `tape-core`, `tape-import-export`, `tape-network`, `tape-notifications`, `tape-player`
 
 Découpage interne actuel :
 - `src/main.rs` : arguments, assemblage de `TapeApp` avec ses services (stockage, player, import, notifications) ;

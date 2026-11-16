@@ -539,5 +539,5 @@ player after an exception. Kotlin callbacks only send channel events.
 - Tests: `Playback` against the simulated player (a queue played to its
   end, `Next` pressed faster than tracks start, the system's commands,
   a file gone missing, events caught up after a suspension, shuffle);
-  the desktop player on the fixtures of `tape-import` (tracks follow each
+  the desktop player on the fixtures of `tape-import-export` (tracks follow each
   other without a gap, seeking, a damaged file reported and skipped).

@@ -1,0 +1,168 @@
+//! `export` on the normalized copies of real files.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use lofty::picture::PictureType;
+use lofty::prelude::{Accessor, TaggedFileExt};
+use lofty::tag::ItemKey;
+use tape_core::TrackId;
+use tape_core::import::{ExportPlaylist, ExportTags, ExportTrack, Source};
+use tape_import_export::{export, prepare};
+
+const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 9, 9];
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+/// The stored copy of a fixture: extensionless and without tags, as the
+/// library keeps it.
+fn stored(name: &str, scratch: &Path) -> PathBuf {
+    let path = fixture(name);
+    let metadata = fs::metadata(&path).unwrap();
+    let source = Source {
+        path,
+        size: metadata.len(),
+        modified: metadata.modified().unwrap(),
+        folder_cover: None,
+    };
+    prepare(&source, scratch).unwrap().audio.path
+}
+
+fn tags(cover: Option<PathBuf>) -> ExportTags {
+    ExportTags {
+        title: "Edited Title".into(),
+        artist: "Edited Artist".into(),
+        album: Some("Edited Album".into()),
+        album_artist: Some("Various".into()),
+        track_number: Some(7),
+        disc_number: Some(2),
+        year: Some(1999),
+        cover,
+    }
+}
+
+#[test]
+fn export_copies_each_format_with_the_library_fields_and_cover() {
+    let dir = tempfile::tempdir().unwrap();
+    let cover = dir.path().join("cover");
+    fs::write(&cover, PNG).unwrap();
+    for (fixture, extension) in [
+        ("sine.flac", "flac"),
+        ("sine.mp3", "mp3"),
+        ("sine.m4a", "m4a"),
+        ("sine.ogg", "ogg"),
+        ("sine.opus", "opus"),
+        ("sine.wav", "wav"),
+    ] {
+        let audio = stored(fixture, dir.path());
+        let before = fs::read(&audio).unwrap();
+
+        let report = export(
+            dir.path(),
+            vec![track(Some(audio.clone()), tags(Some(cover.clone())))],
+            vec![],
+            &|_| {},
+        )
+        .unwrap_or_else(|error| panic!("{fixture}: {error}"));
+        assert_eq!(report.exported, 1, "{:?}", report.failed);
+        let path = dir.path().join(format!(
+            "Various/Edited Album/2-07 Edited Title.{extension}"
+        ));
+        assert_eq!(
+            fs::read(&audio).unwrap(),
+            before,
+            "{fixture}: stored file changed"
+        );
+        let file = lofty::read_from_path(&path).unwrap();
+        let tag = file.primary_tag().unwrap();
+        assert_eq!(tag.title().as_deref(), Some("Edited Title"), "{fixture}");
+        assert_eq!(tag.artist().as_deref(), Some("Edited Artist"), "{fixture}");
+        assert_eq!(tag.album().as_deref(), Some("Edited Album"), "{fixture}");
+        assert_eq!(
+            tag.get_string(ItemKey::AlbumArtist),
+            Some("Various"),
+            "{fixture}"
+        );
+        assert_eq!(
+            tag.get_string(ItemKey::TrackArtistSortOrder),
+            None,
+            "{fixture}"
+        );
+        assert_eq!(
+            tag.get_string(ItemKey::AlbumArtistSortOrder),
+            None,
+            "{fixture}"
+        );
+        assert_eq!(tag.track(), Some(7), "{fixture}");
+        assert_eq!(tag.disk(), Some(2), "{fixture}");
+        assert_eq!(tag.date().map(|date| date.year), Some(1999), "{fixture}");
+        assert_eq!(tag.pictures().len(), 1, "{fixture}");
+        // MP4 covers have no picture type.
+        if extension != "m4a" {
+            assert_eq!(tag.pictures()[0].pic_type(), PictureType::CoverFront);
+        }
+        assert_eq!(tag.pictures()[0].data(), PNG, "{fixture}");
+        fs::remove_file(path).unwrap();
+    }
+}
+
+fn track(audio: Option<PathBuf>, tags: ExportTags) -> ExportTrack {
+    ExportTrack {
+        id: TrackId("0000000000000001-1".into()),
+        audio,
+        tags,
+        duration_seconds: Some(1),
+    }
+}
+
+#[test]
+fn export_layout_playlists_missing_audio_and_existing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let audio = stored("sine.flac", dir.path());
+    let mut fields = tags(None);
+    fields.artist = "#AC/DC".into();
+    fields.album_artist = None;
+    fields.album = None;
+    let album = dir.path().join("#AC_DC/Unknown Album");
+    fs::create_dir_all(&album).unwrap();
+    let taken = album.join("2-07 Edited Title.flac");
+    fs::write(&taken, b"the user's own file").unwrap();
+    let item = track(Some(audio), fields.clone());
+    let playlist = ExportPlaylist {
+        name: "Road: trip".into(),
+        tracks: vec![item.id.clone()],
+    };
+    let empty = ExportPlaylist {
+        name: "Empty".into(),
+        tracks: vec![],
+    };
+    let mut missing = track(None, fields);
+    missing.id = TrackId("0000000000000001-2".into());
+    let report = export(
+        dir.path(),
+        vec![item.clone(), missing],
+        vec![playlist, empty],
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(
+        (report.exported, report.playlists, report.missing.len()),
+        (1, 2, 1)
+    );
+    assert!(report.failed.is_empty());
+    assert_eq!(fs::read(&taken).unwrap(), b"the user's own file");
+    assert!(album.join("2-07 Edited Title (2).flac").is_file());
+    let text = fs::read_to_string(dir.path().join("Road_ trip.m3u8")).unwrap();
+    assert!(text.contains("./#AC_DC/Unknown Album/2-07 Edited Title (2).flac\n"));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("Empty.m3u8")).unwrap(),
+        "#EXTM3U\n#PLAYLIST:Empty\n"
+    );
+    let report = export(dir.path(), vec![item], vec![], &|_| {}).unwrap();
+    assert_eq!(report.exported, 1);
+    assert!(album.join("2-07 Edited Title (3).flac").is_file());
+}

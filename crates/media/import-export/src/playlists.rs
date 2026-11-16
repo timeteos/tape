@@ -1,0 +1,172 @@
+//! Local M3U/M3U8 discovery. Playlists are read once; entries never recurse
+//! into playlists or access the network.
+use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use tape_core::import::{ImportError, ImportPlan, Playlist};
+use walkdir::WalkDir;
+
+fn is_playlist(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("m3u") || s.eq_ignore_ascii_case("m3u8"))
+}
+
+/// Read UTF-8 M3U (also M3U8), with BOM/CRLF accepted. Relative entries are
+/// kept as written. `scan` resolves them against the playlist's folder and
+/// checks local file existence; `prepare` validates supported audio.
+pub fn read_playlist(path: &Path) -> Result<Playlist, ImportError> {
+    let fail = |error: String| ImportError::Failed(format!("{}: {error}", path.display()));
+    let mut bytes = Vec::new();
+    File::open(path)
+        .map_err(|e| fail(e.to_string()))?
+        .take(8 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| fail(e.to_string()))?;
+    if bytes.len() > 8 * 1024 * 1024 {
+        return Err(fail("Playlist exceeds 8 MiB".into()));
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|_| fail("Playlist must be UTF-8".into()))?;
+    let mut name = path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let mut tracks = Vec::new();
+    for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+        if index >= 200_000 {
+            return Err(fail("Too many playlist lines".into()));
+        }
+        if let Some(title) = line.trim_start().strip_prefix("#PLAYLIST:") {
+            if !title.is_empty() {
+                name = title.to_owned();
+            }
+            continue;
+        }
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        tracks.push(PathBuf::from(line));
+    }
+    if name.is_empty() {
+        name = "Playlist".into();
+    }
+    if name.len() > tape_core::ops::MAX_TEXT_BYTES {
+        return Err(fail("Playlist name is too long".into()));
+    }
+    Ok(Playlist {
+        path: path.to_owned(),
+        name,
+        tracks,
+    })
+}
+
+fn remote_or_uri(entry: &Path) -> bool {
+    let text = entry.to_string_lossy();
+    if text.starts_with("//") || text.starts_with("\\\\") {
+        return true;
+    }
+    // A Windows drive prefix is a filesystem path, not a URI scheme.
+    if text.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && text.as_bytes().get(1) == Some(&b':')
+        && matches!(text.as_bytes().get(2), Some(b'/' | b'\\'))
+    {
+        return false;
+    }
+    text.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    })
+}
+
+/// Discover audio, playlists and their referenced audio in one import plan.
+/// A playlist entry is a local file, never another playlist or a URL.
+pub fn scan(root: &Path) -> Result<ImportPlan, ImportError> {
+    let root = root
+        .canonicalize()
+        .map_err(|e| ImportError::Failed(e.to_string()))?;
+    let mut plan = ImportPlan::default();
+    let mut sources = BTreeMap::new();
+    let mut covers = HashMap::new();
+    for mut source in crate::list(&root)? {
+        source.path = source.path.canonicalize().unwrap_or(source.path);
+        sources.insert(source.path.clone(), source);
+    }
+    for entry in WalkDir::new(&root).follow_links(true).sort_by_file_name() {
+        let Ok(entry) = entry else { continue };
+        if !entry.file_type().is_file() || !is_playlist(entry.path()) {
+            continue;
+        }
+        let mut playlist = match read_playlist(entry.path()) {
+            Ok(playlist) => playlist,
+            Err(error) => {
+                plan.problems
+                    .push((entry.path().to_owned(), error.to_string()));
+                continue;
+            }
+        };
+        let mut resolved = Vec::new();
+        for reference in &playlist.tracks {
+            let result = (|| {
+                if remote_or_uri(reference) {
+                    return Err("Only local filesystem paths are supported".to_owned());
+                }
+                if is_playlist(reference) {
+                    return Err("Nested playlists are not imported".to_owned());
+                }
+                let path = entry
+                    .path()
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .join(reference);
+                let path = path.canonicalize().map_err(|e| e.to_string())?;
+                let metadata = path.metadata().map_err(|e| e.to_string())?;
+                if !metadata.is_file() {
+                    return Err("Playlist entry is not a file".into());
+                }
+                if !sources.contains_key(&path) {
+                    let source = crate::list::referenced_source(&path, &metadata, &mut covers);
+                    sources.insert(path.clone(), source);
+                }
+                Ok(path)
+            })();
+            match result {
+                Ok(path) => resolved.push(path),
+                Err(error) => plan.problems.push((
+                    playlist.path.clone(),
+                    format!("{}: {error}", reference.display()),
+                )),
+            }
+        }
+        playlist.tracks = resolved;
+        plan.playlists.push(playlist);
+    }
+    plan.sources = sources.into_values().collect();
+    Ok(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::remote_or_uri;
+    use std::path::Path;
+
+    #[test]
+    fn drive_paths_are_local_but_urls_and_network_paths_are_not() {
+        for path in [r"C:\music\a.mp3", "D:/music/a.mp3", "./Artist/track.flac"] {
+            assert!(!remote_or_uri(Path::new(path)), "{path}");
+        }
+        for path in [
+            "https://example.com/a.mp3",
+            "file:///music/a.mp3",
+            r"\\server\music\a.mp3",
+            "//server/a.mp3",
+        ] {
+            assert!(remote_or_uri(Path::new(path)), "{path}");
+        }
+    }
+}

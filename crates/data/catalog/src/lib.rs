@@ -4,6 +4,7 @@
 mod catalog;
 mod error;
 mod files;
+mod grouping;
 mod log;
 mod projection;
 mod query_sql;

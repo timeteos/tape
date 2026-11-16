@@ -342,12 +342,21 @@ impl Catalog {
             self.write_locked(&mut author, Timestamp(now_ms()), kinds)
                 .await?;
         }
-        result.albums = self
-            .tracks(TrackQuery::new().filter(TrackFilter::Ids(ids)))
-            .await?
-            .into_iter()
-            .map(|t| (t.id, t.album_id))
-            .collect();
+        let query = query_sql::tracks_where(
+            "SELECT tracks.id, tracks.album_id FROM tracks",
+            &TrackFilter::Ids(ids),
+            &[],
+        )?;
+        let mut rows = self
+            .inner
+            .readers
+            .query(&query.sql, params_from_iter(query.params))
+            .await?;
+        while let Some(row) = rows.next().await? {
+            result
+                .albums
+                .push((TrackId(row.get(0)?), AlbumId(row.get(1)?)));
+        }
         Ok(result)
     }
 
@@ -929,7 +938,7 @@ impl Catalog {
                 title: row.get(4)?,
                 artist_id: ArtistId(row.get(5)?),
                 artist: row.get(6)?,
-                album_id: option_id(row.get::<Option<String>>(7)?),
+                album_id: AlbumId(row.get(7)?),
                 album: row.get(8)?,
                 album_artist: row.get(9)?,
                 track_number: row.get::<Option<i64>>(10)?.map(|value| value as u32),
@@ -1031,7 +1040,7 @@ impl Catalog {
                 title: row.get(3)?,
                 artist_id: option_id(row.get::<Option<String>>(4)?),
                 artist_name: row.get(5)?,
-                album_id: option_id(row.get::<Option<String>>(6)?),
+                album_id: AlbumId(row.get(6)?),
                 album_title: row.get(7)?,
                 artwork_blob_id: option_blob(row.get(8)?)?,
                 artwork_size_bytes: row.get::<Option<i64>>(9)?.map(|value| value as u64),
@@ -1045,15 +1054,14 @@ impl Catalog {
         let wanted: Vec<String> = tracks
             .iter()
             .filter(|track| track.artwork_blob_id.is_none() || track.artwork_size_bytes.is_none())
-            .filter_map(|track| track.album_id.as_ref().map(|album| album.0.clone()))
+            .map(|track| &track.album_id)
+            // Loose tracks do not share artwork just because they share a virtual group.
+            .filter(|album| crate::grouping::shares_artwork(&album.0))
+            .map(|album| album.0.clone())
             .collect();
         let covers = self.album_covers(wanted).await?;
         for track in &mut tracks {
-            let Some((blob, size)) = track
-                .album_id
-                .as_ref()
-                .and_then(|album| covers.get(&album.0))
-            else {
+            let Some((blob, size)) = covers.get(&track.album_id.0) else {
                 continue;
             };
             if track.artwork_blob_id.is_none() {
@@ -1111,10 +1119,19 @@ impl Catalog {
             return Ok(SearchResults::default());
         }
         let albums = [("search_album", 2), ("search_credit", 1)];
+        let track_fields = format!(
+            "id, title, {}, artist_id, album_id, cover_blob_id",
+            crate::grouping::artist_label("artist")
+        );
+        let blank_album = crate::grouping::blank_name("album");
+        let album_fields = format!(
+            "CASE WHEN album IS NOT NULL AND NOT ({blank_album}) THEN album_id END, album, COALESCE(album_artist, artist), cover_blob_id"
+        );
+        let artist_fields = "artist_id, artist";
         let (tracks, albums, artists) = tokio::join!(
             self.search_section(
                 search::query(text),
-                "id, title, artist, artist_id, album_id, cover_blob_id",
+                &track_fields,
                 limit,
                 true, // a track is a row: the index can stop at `limit`
                 |row| Ok(FoundTrack {
@@ -1122,13 +1139,13 @@ impl Catalog {
                     title: row.get(1)?,
                     artist: row.get(2)?,
                     artist_id: ArtistId(row.get(3)?),
-                    album_id: option_id(row.get::<Option<String>>(4)?),
+                    album_id: AlbumId(row.get(4)?),
                     cover_art: option_blob(row.get(5)?)?,
                 })
             ),
             self.search_section(
                 search::query_in(text, &albums),
-                "album_id, album, COALESCE(album_artist, artist), cover_blob_id",
+                &album_fields,
                 limit,
                 false,
                 |row| Ok(FoundAlbum {
@@ -1140,7 +1157,7 @@ impl Catalog {
             ),
             self.search_section(
                 search::query_in(text, &[("search_artist", 1)]),
-                "artist_id, artist",
+                artist_fields,
                 limit,
                 false,
                 |row| Ok(FoundArtist {
@@ -1231,17 +1248,7 @@ impl Catalog {
     /// The audio file and length of every track matching `filter`, for
     /// totals over a listing.
     pub async fn track_files(&self, filter: &TrackFilter) -> Result<Vec<TrackFile>, CatalogError> {
-        self.query_track_files(query_sql::track_files_query(filter, false)?)
-            .await
-    }
-
-    /// The same, for the tracks of the album groups `album_groups` lists
-    /// with this filter: tracks without an album are left out.
-    pub async fn album_track_files(
-        &self,
-        filter: &TrackFilter,
-    ) -> Result<Vec<TrackFile>, CatalogError> {
-        self.query_track_files(query_sql::track_files_query(filter, true)?)
+        self.query_track_files(query_sql::track_files_query(filter)?)
             .await
     }
 
@@ -1354,7 +1361,7 @@ impl Catalog {
         while let Some(row) = rows.next().await? {
             let duration: Option<i64> = row.get(6)?;
             groups.push(AlbumGroup {
-                album_id: option_id(row.get::<Option<String>>(0)?),
+                album_id: AlbumId(row.get(0)?),
                 title: row.get(1)?,
                 artist_id: option_id(row.get::<Option<String>>(2)?),
                 artist_name: row.get(3)?,
@@ -1369,15 +1376,11 @@ impl Catalog {
         drop(rows);
         let ids: Vec<String> = groups
             .iter()
-            .filter_map(|group| group.album_id.as_ref().map(|id| id.0.clone()))
+            .map(|group| group.album_id.0.clone())
             .collect();
         let mut covers = self.album_covers(ids).await?;
         for group in &mut groups {
-            group.cover_art = group
-                .album_id
-                .as_ref()
-                .and_then(|id| covers.remove(&id.0))
-                .map(|(blob, _)| blob);
+            group.cover_art = covers.remove(&group.album_id.0).map(|(blob, _)| blob);
         }
         Ok(groups)
     }

@@ -8,7 +8,7 @@ fn track(id: u64, title: &str, artist: &str, duration: Option<u32>, blob: u8) ->
         title: title.into(),
         artist_id: tape_core::ArtistId(artist.into()),
         artist: artist.into(),
-        album_id: None,
+        album_id: tape_core::AlbumId(format!("{artist}\0album")),
         album: None,
         album_artist: None,
         track_number: None,

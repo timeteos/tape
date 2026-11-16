@@ -8,7 +8,7 @@ use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::prelude::{Accessor, TagExt};
 use lofty::tag::{Tag, TagType};
 use tape_core::import::{ImportError, Source};
-use tape_import::{list, prepare};
+use tape_import_export::{prepare, scan};
 
 const JPEG: &[u8] = &[0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4];
 const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 9, 9];
@@ -52,7 +52,7 @@ fn list_finds_audio_files_sorted_with_the_cover_of_their_folder() {
     fs::write(album.join("scan.jpg"), JPEG).unwrap();
     fs::write(disc.join("01.wma"), b"").unwrap();
 
-    let sources = list(root.path()).unwrap();
+    let sources = scan(root.path()).unwrap().sources;
 
     let album = album.canonicalize().unwrap();
     let paths: Vec<_> = sources.iter().map(|source| source.path.clone()).collect();
@@ -76,7 +76,7 @@ fn list_of_a_single_file_finds_its_folder_cover() {
     fs::copy(fixture("sine.flac"), root.path().join("song.flac")).unwrap();
     fs::write(root.path().join("folder.png"), PNG).unwrap();
 
-    let sources = list(&root.path().join("song.flac")).unwrap();
+    let sources = scan(&root.path().join("song.flac")).unwrap().sources;
 
     let root = root.path().canonicalize().unwrap();
     assert_eq!(sources.len(), 1);
@@ -183,13 +183,13 @@ fn selected_artwork_is_decoded_bounded_and_hashed_before_editing() {
     let scratch = dir.path().join("scratch");
     let bad = dir.path().join("bad.jpg");
     fs::write(&bad, JPEG).unwrap();
-    assert!(tape_import::prepare_image(&bad, &scratch).is_err());
+    assert!(tape_import_export::prepare_image(&bad, &scratch).is_err());
     assert!(files_in(&scratch).is_empty());
     let path = dir.path().join("cover.png");
     DynamicImage::new_rgb8(2, 2)
         .save_with_format(&path, ImageFormat::Png)
         .unwrap();
-    let prepared = tape_import::prepare_image(&path, &scratch).unwrap();
+    let prepared = tape_import_export::prepare_image(&path, &scratch).unwrap();
     assert_eq!(prepared.extension, "png");
     assert_eq!(prepared.size, fs::metadata(&path).unwrap().len());
     assert_eq!(fs::read(&prepared.path).unwrap(), fs::read(&path).unwrap());
@@ -200,5 +200,5 @@ fn selected_artwork_is_decoded_bounded_and_hashed_before_editing() {
     let large = dir.path().join("oversize.png");
     let file = fs::File::create(&large).unwrap();
     file.set_len(32 * 1024 * 1024 + 1).unwrap();
-    assert!(tape_import::prepare_image(&large, &scratch).is_err());
+    assert!(tape_import_export::prepare_image(&large, &scratch).is_err());
 }

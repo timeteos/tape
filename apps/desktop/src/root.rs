@@ -109,6 +109,8 @@ pub(crate) struct TapeRoot {
     pub(crate) leave_armed_at: Option<std::time::Instant>,
     /// Leaving was dispatched; the last sync can take a few seconds.
     pub(crate) is_leaving_library: bool,
+    /// The library export: running, or what came of the last one.
+    pub(crate) export: Option<crate::components::library_export::Export>,
     pub(crate) library_setup_modal: Option<LibrarySetupModal>,
     pub(crate) new_tag_modal: Option<NewTagContext>,
     pub(crate) tag_header: Option<crate::root::tags::TagHeader>,
@@ -211,7 +213,12 @@ pub(crate) enum ImportState {
     /// Listing the files of the selected path, for a preview.
     Scanning { path: PathBuf },
     /// Preview of what will be imported.
-    Preview { path: PathBuf, audio_files: usize },
+    Preview {
+        path: PathBuf,
+        audio_files: usize,
+        playlists: usize,
+        problems: usize,
+    },
     /// The import runs, or has ended: the modal shows its progress, then
     /// what came of it. Closing the modal does not stop it.
     Importing { path: PathBuf },
@@ -336,6 +343,7 @@ impl TapeRoot {
             is_library_info_modal_open: false,
             leave_armed_at: None,
             is_leaving_library: false,
+            export: None,
             library_setup_modal: None,
             new_tag_modal: None,
             tag_header: None,

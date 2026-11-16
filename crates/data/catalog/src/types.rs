@@ -43,7 +43,8 @@ pub struct Track {
     pub title: String,
     pub artist_id: ArtistId,
     pub artist: String,
-    pub album_id: Option<AlbumId>,
+    /// The stored browsing group, including an unknown album when metadata is missing.
+    pub album_id: AlbumId,
     pub album: Option<String>,
     pub album_artist: Option<String>,
     pub track_number: Option<u32>,
@@ -62,7 +63,7 @@ pub struct FoundTrack {
     pub title: String,
     pub artist: String,
     pub artist_id: ArtistId,
-    pub album_id: Option<AlbumId>,
+    pub album_id: AlbumId,
     pub cover_art: Option<BlobId>,
 }
 
@@ -101,8 +102,8 @@ pub struct CatalogTrackRow {
     pub title: String,
     pub artist_id: Option<ArtistId>,
     pub artist_name: String,
-    pub album_id: Option<AlbumId>,
-    pub album_title: Option<String>,
+    pub album_id: AlbumId,
+    pub album_title: String,
     pub artwork_blob_id: Option<BlobId>,
     pub artwork_size_bytes: Option<u64>,
     pub duration_seconds: Option<u32>,
@@ -196,7 +197,7 @@ pub struct TrackEdit {
 pub struct EditResult {
     pub written: usize,
     pub conflicts: Vec<(TrackId, tape_core::ops::TrackField)>,
-    pub albums: Vec<(TrackId, Option<AlbumId>)>,
+    pub albums: Vec<(TrackId, AlbumId)>,
 }
 impl Track {
     pub fn field(&self, field: tape_core::ops::TrackField) -> Option<tape_core::ops::TrackValue> {

@@ -238,8 +238,7 @@ pub struct FileHolder {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AlbumsViewModel {
     pub total_count: usize,
-    /// The library has no track at all. No album is not enough to tell:
-    /// this listing leaves out the tracks without an album.
+    /// The library has no tracks at all, independent of the listing filter.
     pub library_is_empty: bool,
     pub totals: ListingTotals,
     pub sort: AlbumSortSpec,
@@ -369,7 +368,7 @@ pub struct SearchTrackViewModel {
     pub title: String,
     pub artist: String,
     pub artist_id: ArtistId,
-    pub album_id: Option<AlbumId>,
+    pub album_id: AlbumId,
     /// The track's cover, or its album's.
     pub artwork_path: Option<PathBuf>,
 }

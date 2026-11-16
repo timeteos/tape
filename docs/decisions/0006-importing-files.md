@@ -106,9 +106,9 @@ pub struct TapeAppServices {
 }
 ```
 
-- `apps/desktop` gives one, built on `tape-import`.
+- `apps/desktop` gives one, built on `tape-import-export`.
 - `tape-mobile` gives `None`. `tape-app` does not depend on
-  `tape-import` or `lofty`, so they are not compiled for mobile.
+  `tape-import-export` or `lofty`, so they are not compiled for mobile.
 - The views say whether this device can import (`can_import`), and the
   UI shows the import button only then. Without an importer, the import
   command fails with "importing is not available on this device".
@@ -258,6 +258,42 @@ Every file the storage records is now in the app's folders. Its `origin`
 column, which told the user's files (imported in place) from the app's,
 is removed.
 
+### Exporting the library
+
+Desktop can export the library to a chosen folder through the same optional
+importer service. The app snapshots current metadata and tag order and locates
+local files. The platform importer receives the whole export snapshot; it owns
+`Artist/Album/tracks`, safe filenames, numbered collisions, audio tagging and
+M3U8 writing, and reports progress after each copied, skipped or failed track.
+Only catalog metadata and available artwork are written, not internal search
+sort keys. Missing audio is reported.
+Every tag becomes a relative M3U8 playlist, including empty tags.
+
+Sources remain unchanged. Existing files are never replaced: repeated exports
+create numbered copies. Folder components cannot be symlinks, and exporting
+inside the app's file storage is refused. Export runs on a blocking worker.
+
+### Importing playlists
+
+`scan(root)` extends the audio-only `list(root)` with local M3U/M3U8
+playlists and their referenced audio. Playlist parsing belongs to
+`tape-import-export`; the optional importer trait returns an `ImportPlan`
+from `tape-core` so mobile does not acquire an audio-import dependency.
+The desktop picker accepts either files or folders, including empty playlists.
+
+Playlists are bounded UTF-8 text (8 MiB, 200,000 lines), with BOM and CRLF
+accepted. `#PLAYLIST:` supplies the tag's name when present; otherwise the
+filename stem does. Relative paths resolve against the playlist's folder;
+absolute local paths are accepted. URLs and nested playlists are reported and
+skipped, without network access or recursive playlist traversal.
+
+After its audio batches finish, the app resolves successful and cached source
+paths to catalog tracks and creates or reuses each named tag, including empty
+tags. Reimporting does not duplicate tags. Playlist members follow the file's
+order (repeated references become one membership); unrelated existing members
+stay tagged. Missing/malformed references appear in import problems. Cancelling
+keeps completed audio batches and stops applying remaining playlists.
+
 ## Alternatives considered
 
 - **Copying files as they are, hashing the whole file** (today's blob id).
@@ -273,7 +309,7 @@ is removed.
   app would exist in two versions, each to build and test. With a service,
   its code is the same everywhere, and its tests use a fake importer
   instead of audio files.
-- **The trait in `tape-import`.** `tape-app` would depend on it, and
+- **The trait in `tape-import-export`.** `tape-app` would depend on it, and
   `lofty` would be compiled for mobile.
 - **One call for a whole folder.** The importer would have to report
   progress, stop when asked and handle failures itself; the app does it
@@ -300,22 +336,22 @@ one file at a time.
 
 ## Consequences
 
-- `tape-import` depends on `tape-core` only (plus `lofty`, `blake3`,
+- `tape-import-export` depends on `tape-core` only (plus `lofty`, `blake3`,
   `walkdir`). `apps/desktop` depends on it and adapts it to the trait.
-  `tape-app` depends on neither `tape-import` nor `lofty`.
+  `tape-app` depends on neither `tape-import-export` nor `lofty`.
 - `tape-storage`: the `origin` column is removed, with `Origin`. The
   device database also gets `imported_sources`. Local data is recreated
   rather than migrated.
 - The import is one streaming run with progress (listed, prepared,
   already there, failed), instead of a scan then a commit.
 - Tests:
-  - `tape-import`: per format, on real files: two files differing only by
+  - `tape-import-export`: per format, on real files: two files differing only by
     their tags give the same copy; the copy of a copy is the same copy;
     the copy decodes; a file in an unknown format is refused; a file
     whose extension lies is told by its content.
-  - `tape-import`, on crafted files: boxes nested without end, a huge
+  - `tape-import-export`, on crafted files: boxes nested without end, a huge
     `ftyp`, a WAV without its last padding byte.
-  - `tape-app`, with `tape-import` behind the trait: a `missing` file put
+  - `tape-app`, with `tape-import-export` behind the trait: a `missing` file put
     back, a source skipped by `imported_sources` and one re-read because
     its modification time changed, files refused and reported, rows left
     `downloading` settled at start without network, and no import

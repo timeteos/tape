@@ -108,9 +108,11 @@ impl Catalog {
         &self,
         kind: CollectionKind,
     ) -> Result<Vec<StoredCollection>, CatalogError> {
+        let album_name = crate::grouping::album_label("MIN(tracks.album)");
+        let artist_name = crate::grouping::artist_label("MIN(tracks.artist)");
         let (key, name, from) = match kind {
-            CollectionKind::Album => ("tracks.album_id", "MIN(tracks.album)", "tracks"),
-            CollectionKind::Artist => ("tracks.artist_id", "MIN(tracks.artist)", "tracks"),
+            CollectionKind::Album => ("tracks.album_id", album_name.as_str(), "tracks"),
+            CollectionKind::Artist => ("tracks.artist_id", artist_name.as_str(), "tracks"),
             CollectionKind::Tag => (
                 "track_tags.tag_id",
                 "MIN(tags.display_name)",

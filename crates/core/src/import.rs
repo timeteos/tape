@@ -1,7 +1,7 @@
 //! What an importer hands the app (ADR 0006): a user's file turned into a
 //! normalized copy, its cover, and the fields of its track.
 //!
-//! The types live here so that the importer (`tape-import`) produces them
+//! The types live here so that the importer (`tape-import-export`) produces them
 //! without depending on the app, which owns the trait.
 
 use std::fmt;
@@ -19,6 +19,23 @@ pub struct Source {
     /// An image file in the same folder (`cover.jpg`, `folder.png`...),
     /// the cover when the file has none of its own.
     pub folder_cover: Option<PathBuf>,
+}
+
+/// A local playlist to turn into a catalog tag after its audio is imported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Playlist {
+    pub path: PathBuf,
+    pub name: String,
+    /// Paths in playlist order; canonical local audio paths after scanning.
+    pub tracks: Vec<PathBuf>,
+}
+
+/// Files and playlists discovered in one import. Problems do not stop other files.
+#[derive(Debug, Clone, Default)]
+pub struct ImportPlan {
+    pub sources: Vec<Source>,
+    pub playlists: Vec<Playlist>,
+    pub problems: Vec<(PathBuf, String)>,
 }
 
 /// A source made ready: its copy and its cover are written, not placed.
@@ -71,4 +88,64 @@ pub struct AudioProperties {
     pub file_type: String,
     pub bitrate_kbps: Option<u32>,
     pub sample_rate_hz: Option<u32>,
+}
+
+/// What an exported copy's tags say: the library's current fields of its
+/// track, and its cover's file on this device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportTags {
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
+    pub year: Option<u32>,
+    pub cover: Option<PathBuf>,
+}
+
+/// What an export did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExportReport {
+    /// Tracks copied.
+    pub exported: usize,
+    /// Playlists written, including tags with no locally available tracks.
+    pub playlists: usize,
+    /// "Artist – Title" of the tracks whose file is not on this device.
+    pub missing: Vec<String>,
+    /// "Artist – Title: why" of the tracks that could not be copied.
+    pub failed: Vec<String>,
+}
+
+/// Work currently being done by the library export.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ExportPhase {
+    #[default]
+    Preparing,
+    Tracks,
+    Playlists,
+}
+
+/// Progress advances after each track is copied, skipped, or fails.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExportProgress {
+    pub phase: ExportPhase,
+    pub processed: usize,
+    pub total: usize,
+}
+
+/// A catalog track and the local files needed to export it.
+#[derive(Debug, Clone)]
+pub struct ExportTrack {
+    pub id: crate::TrackId,
+    pub audio: Option<PathBuf>,
+    pub tags: ExportTags,
+    pub duration_seconds: Option<u32>,
+}
+
+/// A tag's display name and ordered track identifiers.
+#[derive(Debug, Clone)]
+pub struct ExportPlaylist {
+    pub name: String,
+    pub tracks: Vec<crate::TrackId>,
 }

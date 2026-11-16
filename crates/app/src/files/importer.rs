@@ -1,10 +1,13 @@
 //! The importer a device may have (ADR 0006, sections 2 and 3). The
-//! desktop app gives one, built on `tape-import`; mobile gives none, and
+//! desktop app gives one, built on `tape-import-export`; mobile gives none, and
 //! the app then cannot import.
 
 use std::path::Path;
 
-pub use tape_core::import::{ImportError, Prepared, PreparedFile, Source};
+pub use tape_core::import::{
+    ExportPhase, ExportPlaylist, ExportProgress, ExportReport, ExportTags, ExportTrack,
+    ImportError, ImportPlan, Playlist, Prepared, PreparedFile, Source,
+};
 
 /// Turns a user's file into a normalized copy and the fields of its track.
 /// Touches no database and no network.
@@ -12,6 +15,9 @@ pub use tape_core::import::{ImportError, Prepared, PreparedFile, Source};
 /// Both calls are slow (disk, CPU) and blocking: the app makes them on
 /// threads of its own, one file per `prepare`.
 pub trait Importer: Send + Sync {
+    /// Find audio and local playlists.
+    fn scan(&self, root: &Path) -> Result<ImportPlan, ImportError>;
+
     /// Read technical audio properties. Called on a blocking worker.
     fn audio_properties(&self, _path: &Path) -> Option<tape_core::import::AudioProperties> {
         None
@@ -22,9 +28,14 @@ pub trait Importer: Send + Sync {
         Err(ImportError::Failed("Artwork editing is unavailable".into()))
     }
 
-    /// The files under `root` (or `root` itself) that may be audio, sorted
-    /// by path, without opening any.
-    fn list(&self, root: &Path) -> Result<Vec<Source>, ImportError>;
+    /// Export a catalog snapshot into a folder. Blocking; never replaces files.
+    fn export(
+        &self,
+        folder: &Path,
+        tracks: Vec<ExportTrack>,
+        playlists: Vec<ExportPlaylist>,
+        progress: &dyn Fn(ExportProgress),
+    ) -> Result<ExportReport, ImportError>;
 
     /// Reads `source` without changing it, and writes its normalized copy,
     /// and its cover if any, into `scratch`.

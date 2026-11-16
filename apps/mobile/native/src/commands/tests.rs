@@ -68,15 +68,28 @@ fn wait_for_snapshot(
 struct LargeArtistImporter;
 
 impl tape_app::Importer for LargeArtistImporter {
-    fn list(&self, root: &std::path::Path) -> Result<Vec<tape_app::Source>, tape_app::ImportError> {
-        Ok((0..202)
-            .map(|index| tape_app::Source {
-                path: root.join(index.to_string()),
-                size: 1,
-                modified: std::time::SystemTime::UNIX_EPOCH,
-                folder_cover: None,
-            })
-            .collect())
+    fn export(
+        &self,
+        _: &std::path::Path,
+        _: Vec<tape_app::ExportTrack>,
+        _: Vec<tape_app::ExportPlaylist>,
+        _: &dyn Fn(tape_app::ExportProgress),
+    ) -> Result<tape_app::ExportReport, tape_app::ImportError> {
+        unreachable!("This import-only test never exports")
+    }
+
+    fn scan(&self, root: &std::path::Path) -> Result<tape_app::ImportPlan, tape_app::ImportError> {
+        Ok(tape_app::ImportPlan {
+            sources: (0..202)
+                .map(|index| tape_app::Source {
+                    path: root.join(index.to_string()),
+                    size: 1,
+                    modified: std::time::SystemTime::UNIX_EPOCH,
+                    folder_cover: None,
+                })
+                .collect(),
+            ..Default::default()
+        })
     }
 
     fn prepare(

@@ -78,7 +78,7 @@ export type TrackDataDto = {
 export type AlbumSortAttributeDto = "title" | "artist" | "year";
 
 export type AlbumRowDto = {
-  albumId: string | null;
+  albumId: string;
   albumTitle: string;
   artistName: string;
   artworkPath: string | null;
@@ -279,7 +279,7 @@ export type SearchTrackDto = {
   title: string;
   artist: string;
   artistId: string;
-  albumId: string | null;
+  albumId: string;
   artworkPath: string | null;
 };
 

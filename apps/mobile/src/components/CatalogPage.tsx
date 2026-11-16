@@ -206,11 +206,7 @@ function AlbumHeader({ album, onLongPress }: { album: AlbumRowDto; onLongPress: 
   const albumId = album.albumId;
   return (
     <Pressable
-      onLongPress={
-        albumId == null
-          ? undefined
-          : () => onLongPress({ scope: { kind: "album", id: albumId }, name: album.albumTitle })
-      }
+      onLongPress={() => onLongPress({ scope: { kind: "album", id: albumId }, name: album.albumTitle })}
       style={styles.albumHeader}
     >
       <Artwork path={album.artworkPath} size={40} />

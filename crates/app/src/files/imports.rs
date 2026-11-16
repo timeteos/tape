@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use tape_core::ops::{BlobId, NewTrack};
+use tape_core::{Placement, TagQuery};
 use tape_storage::{ImportedSource, Status, StoredFile};
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
@@ -169,6 +170,7 @@ async fn run(
         batch: Vec::new(),
         sources: Vec::new(),
         in_batch: HashSet::new(),
+        resolved: HashMap::new(),
     };
     import.show(true);
     let outcome = import.run(service, root, cancelled).await;
@@ -209,6 +211,8 @@ struct Import {
     /// The blobs of the batch: a second source with the same audio is the
     /// same track.
     in_batch: HashSet<BlobId>,
+    /// Successfully imported (or cached) source paths for playlist membership.
+    resolved: HashMap<PathBuf, BlobId>,
 }
 
 impl Import {
@@ -219,11 +223,15 @@ impl Import {
         cancelled: &AtomicBool,
     ) -> AppResult<()> {
         let importer = Arc::clone(&service.importer);
-        let sources = tokio::task::spawn_blocking(move || importer.list(&root))
+        let plan = tokio::task::spawn_blocking(move || importer.scan(&root))
             .await
             .map_err(|error| AppError::Failed(format!("import: {error}")))?
             .map_err(|error| AppError::Failed(format!("import: {error}")))?;
-        self.progress.total = Some(sources.len());
+        self.progress.total = Some(plan.sources.len() + plan.problems.len());
+        for (path, message) in &plan.problems {
+            self.problem(Some(path), message, false);
+        }
+        let sources = plan.sources;
         self.progress.phase = ImportProgressPhase::Importing;
         self.show(true);
 
@@ -269,7 +277,96 @@ impl Import {
             }
             self.show(false);
         }
-        self.write_batch().await
+        self.write_batch().await?;
+        if !cancelled.load(Ordering::Acquire) {
+            self.import_playlists(plan.playlists, cancelled).await?;
+        }
+        Ok(())
+    }
+
+    /// Apply playlists only after every audio batch has been committed. Existing
+    /// members stay tagged; playlist members are ordered together after the first.
+    async fn import_playlists(
+        &mut self,
+        playlists: Vec<crate::Playlist>,
+        cancelled: &AtomicBool,
+    ) -> AppResult<()> {
+        if playlists.is_empty() {
+            return Ok(());
+        }
+        let catalog = &self.state.library.catalog;
+        let tags = catalog.tags(TagQuery::new()).await?;
+        let mut by_name = HashMap::new();
+        for tag in &tags {
+            by_name
+                .entry(tag.name.clone())
+                .or_insert_with(|| tag.id.clone());
+        }
+        for tag in tags {
+            by_name.entry(tag.display_name).or_insert(tag.id);
+        }
+        let mut by_blob = HashMap::new();
+        for playlist in playlists {
+            if cancelled.load(Ordering::Acquire) {
+                break;
+            }
+            let mut seen = HashSet::new();
+            let mut tracks = Vec::new();
+            for path in playlist.tracks {
+                if cancelled.load(Ordering::Acquire) {
+                    break;
+                }
+                let Some(blob) = self.resolved.get(&path) else {
+                    continue;
+                };
+                if !by_blob.contains_key(blob) {
+                    by_blob.insert(*blob, catalog.tracks_with_blob(blob).await?);
+                }
+                for id in &by_blob[blob] {
+                    if seen.insert(id.clone()) {
+                        tracks.push(id.clone());
+                    }
+                }
+            }
+            if cancelled.load(Ordering::Acquire) {
+                break;
+            }
+            let tag = if let Some(id) = by_name.get(&playlist.name) {
+                id.clone()
+            } else {
+                let id = catalog.create_tag(playlist.name.clone()).await?;
+                by_name.insert(playlist.name, id.clone());
+                id
+            };
+            if cancelled.load(Ordering::Acquire) {
+                break;
+            }
+            catalog.add_tag_to_tracks(&tag, &tracks).await?;
+            let current = catalog
+                .track_ids(
+                    tape_core::TrackQuery::new()
+                        .filter(tape_core::TrackFilter::has_tag(tag.clone()))
+                        .sort([tape_core::TrackSort::TagOrder]),
+                )
+                .await?
+                .into_iter()
+                .filter(|id| seen.contains(id))
+                .collect::<Vec<_>>();
+            if current != tracks {
+                // Batch moves preserve the tag's existing order, so move each
+                // member after its predecessor to apply the playlist's order.
+                for pair in tracks.windows(2) {
+                    if cancelled.load(Ordering::Acquire) {
+                        break;
+                    }
+                    catalog
+                        .move_tracks_in_tag(&tag, &pair[1..], &Placement::After(pair[0].clone()))
+                        .await?;
+                }
+            }
+        }
+        self.state.data_changed();
+        Ok(())
     }
 
     /// The sources imported before and unchanged since (same size, same
@@ -298,6 +395,10 @@ impl Import {
         let (skip, keep): (Vec<Source>, Vec<Source>) = sources
             .into_iter()
             .partition(|source| unchanged.get(&source.path).is_some_and(skipped));
+        for source in &skip {
+            self.resolved
+                .insert(source.path.clone(), unchanged[&source.path]);
+        }
         self.progress.already_there += skip.len();
         self.progress.done += skip.len();
         Ok(keep)
@@ -320,6 +421,7 @@ impl Import {
             self.problem(Some(&source.path), &error.to_string(), false);
             return Ok(());
         }
+        self.resolved.insert(source.path.clone(), blob);
         self.sources.push(ImportedSource {
             path: source.path.clone(),
             size: source.size,

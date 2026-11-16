@@ -63,6 +63,11 @@ pub struct AlbumView {
     pub tracks: usize,
 }
 
+// Match the catalog SQL's explicit whitespace set.
+fn blank_name(name: &str) -> bool {
+    name.trim_matches([' ', '\t', '\n', '\r']).is_empty()
+}
+
 pub(crate) fn build(library: &Library) -> Snapshot {
     let mut tracks: BTreeMap<TrackId, TrackView> = library
         .tracks
@@ -121,31 +126,44 @@ pub(crate) fn build(library: &Library) -> Snapshot {
         }
     }
 
-    let mut albums: BTreeMap<(String, String), (Option<u32>, usize)> = BTreeMap::new();
+    type AlbumKey = (Option<String>, Option<String>);
+    let mut albums: BTreeMap<AlbumKey, (Option<u32>, usize)> = BTreeMap::new();
     let mut artists = BTreeSet::new();
     for track in tracks.values() {
-        artists.insert(track.artist.clone());
+        artists.insert(if blank_name(&track.artist) {
+            "Unknown artist".into()
+        } else {
+            track.artist.clone()
+        });
         if let Some(album_artist) = &track.album_artist {
-            artists.insert(album_artist.clone());
+            artists.insert(if blank_name(album_artist) {
+                "Unknown artist".into()
+            } else {
+                album_artist.clone()
+            });
         }
-        if let Some(title) = &track.album {
-            let artist = track
-                .album_artist
-                .clone()
-                .unwrap_or_else(|| track.artist.clone());
-            let entry = albums.entry((artist, title.clone())).or_insert((None, 0));
-            entry.0 = match (entry.0, track.year) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
-            entry.1 += 1;
-        }
+        let title = track.album.clone().filter(|title| !blank_name(title));
+        let artist = track
+            .album_artist
+            .clone()
+            .unwrap_or_else(|| track.artist.clone());
+        let artist = if blank_name(&artist) {
+            None
+        } else {
+            Some(artist)
+        };
+        let entry = albums.entry((artist, title)).or_insert((None, 0));
+        entry.0 = match (entry.0, track.year) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        entry.1 += 1;
     }
     let albums = albums
         .into_iter()
         .map(|((artist, title), (year, tracks))| AlbumView {
-            artist,
-            title,
+            artist: artist.unwrap_or_else(|| "Unknown artist".into()),
+            title: title.unwrap_or_else(|| "Unknown album".into()),
             year,
             tracks,
         })
