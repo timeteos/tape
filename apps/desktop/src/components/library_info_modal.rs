@@ -21,9 +21,13 @@ impl TapeRoot {
         self.library_setup_modal = None;
         self.close_library_info_modal();
         self.is_settings_modal_open = true;
-        self.dispatch(AppCommand::Notifications(
-            NotificationCommand::RefreshNotificationPermission,
-        ));
+        // Notifications are set through the app core, which only an open
+        // library has: the modal says so.
+        if self.app_commands.is_some() {
+            self.dispatch(AppCommand::Notifications(
+                NotificationCommand::RefreshNotificationPermission,
+            ));
+        }
     }
 
     pub(crate) fn close_settings_modal(&mut self) {

@@ -13,17 +13,16 @@ use tape_core::{
 use crate::CatalogCommand;
 use crate::files::downloads::Failures;
 use crate::state::app::AppState;
-use crate::state::catalog_state::{CatalogState, Listing, Page, Shown, selection_key};
+use crate::state::catalog_state::{CatalogState, Listing, ListingKind, Page, Shown, selection_key};
 use crate::store::Library;
-use crate::store::config_store::{ListingView, ListingViewColumn as Column};
+use crate::store::config_store::ListingView;
 use crate::store::library::LocalFiles;
 use crate::{
     AlbumRowViewModel, AlbumSortAttribute, AlbumSortSpec, AlbumViewModel, AlbumsViewModel,
     AppResult, ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogViewModel,
     DEFAULT_ALBUM_SORT, DEFAULT_TRACK_SORT, FileHolder, ListingTotals, MAX_TRACK_ROWS, SortOrder,
     TAG_TRACK_SORT, TrackRowViewModel, TrackSortAttribute, TrackSortSpec, TracksViewModel,
-    decode_album_sort, decode_track_sort, duration_ms, encode_album_sort, encode_track_sort,
-    prepend_track_sort,
+    duration_ms, prepend_track_sort,
 };
 
 /// These only say what to show: the views follow, computed by the session's
@@ -32,10 +31,10 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
     match command {
         CatalogCommand::SearchPalette(text) => state.projections().search(text),
         CatalogCommand::ShowTracks { range } => {
-            show(state, "tracks", range).await?;
+            show(state, ListingKind::Tracks, range).await?;
         }
-        CatalogCommand::ShowAlbums => show(state, "albums", FIRST_TRACK_ROWS).await?,
-        CatalogCommand::ShowArtists => show(state, "artists", FIRST_TRACK_ROWS).await?,
+        CatalogCommand::ShowAlbums => show(state, ListingKind::Albums, FIRST_TRACK_ROWS).await?,
+        CatalogCommand::ShowArtists => show(state, ListingKind::Artists, FIRST_TRACK_ROWS).await?,
         CatalogCommand::SetTrackSort(attribute) => {
             let shown = state
                 .catalog_state
@@ -53,12 +52,7 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
                     _ => None,
                 });
             if let Some((key, sort)) = shown {
-                let sort_text = encode_track_sort(&sort);
-                state
-                    .device
-                    .store
-                    .set_listing_view(&key, Column::TrackSort, &sort_text)
-                    .await?;
+                state.device.store.set_track_sort(&key, &sort).await?;
                 state.update_catalog_state(|catalog| catalog.set_track_sort(sort));
             }
         }
@@ -73,12 +67,7 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
                     _ => None,
                 });
             if let Some((key, sort)) = shown {
-                let sort_text = encode_album_sort(&sort);
-                state
-                    .device
-                    .store
-                    .set_listing_view(&key, Column::AlbumSort, &sort_text)
-                    .await?;
+                state.device.store.set_album_sort(&key, &sort).await?;
                 state.update_catalog_state(|catalog| catalog.set_album_sort(sort));
             }
         }
@@ -109,17 +98,16 @@ fn is_one_tag(selected_tags: &Option<Vec<TagId>>) -> bool {
     matches!(selected_tags, Some(tags) if tags.len() == 1)
 }
 
-/// Show `kind` (`tracks`, `albums`, `artists`) for the tag selection, in the
-/// sort this device remembers for it, and remember it as the selection's
-/// listing.
-async fn show(state: &AppState, kind: &str, range: Range<usize>) -> AppResult<()> {
+/// Show `kind` for the tag selection, in the sort this device remembers for
+/// it, and remember it as the selection's listing.
+async fn show(state: &AppState, kind: ListingKind, range: Range<usize>) -> AppResult<()> {
     let selection = state
         .catalog_state
         .read(|catalog| catalog.library.selected_tags.clone());
     let key = selection_key(&selection);
     let store = &state.device.store;
     let shown = shown(&store.listing_view(&key).await?, &selection, kind, range);
-    store.set_listing_view(&key, Column::Shown, kind).await?;
+    store.set_listing_kind(&key, kind).await?;
     state.update_catalog_state(|catalog| catalog.show(shown));
     Ok(())
 }
@@ -132,62 +120,43 @@ pub(crate) async fn first_listing(state: &AppState) -> Shown {
     let remembered = async {
         let key = selection_key(&None);
         let row = store.listing_view(&key).await?;
-        let shown = shown(
-            &row,
-            &None,
-            remembered_kind(&row, "albums"),
-            FIRST_TRACK_ROWS,
-        );
-        store
-            .set_listing_view(&key, Column::Shown, shown.kind())
-            .await?;
+        let kind = row.kind.unwrap_or(ListingKind::Albums);
+        let shown = shown(&row, &None, kind, FIRST_TRACK_ROWS);
+        store.set_listing_kind(&key, kind).await?;
         AppResult::Ok(shown)
     };
     remembered.await.unwrap_or_else(|error| {
         log::warn!("cannot read the listing last shown: {error}");
-        shown(&ListingView::default(), &None, "albums", FIRST_TRACK_ROWS)
+        shown(
+            &ListingView::default(),
+            &None,
+            ListingKind::Albums,
+            FIRST_TRACK_ROWS,
+        )
     })
 }
 
-/// The listing a view last showed, `default` if it never showed one (or the
-/// text is not a listing).
-pub(crate) fn remembered_kind<'a>(row: &'a ListingView, default: &'a str) -> &'a str {
-    match row.shown.as_deref() {
-        Some(kind @ ("tracks" | "albums" | "artists")) => kind,
-        _ => default,
-    }
-}
-
-/// The listing `kind` (as [`remembered_kind`] gives it) with the sort the
-/// view remembers for it, the default otherwise (the tag's order for one tag).
-/// `range` is the tracks' rows.
+/// The listing `kind` with the sort the view remembers for it, the default
+/// otherwise (the tag's order for one tag). `range` is the tracks' rows.
 pub(crate) fn shown(
     row: &ListingView,
     selected_tags: &Option<Vec<TagId>>,
-    kind: &str,
+    kind: ListingKind,
     range: Range<usize>,
 ) -> Shown {
     match kind {
-        "tracks" => Shown::Tracks {
-            sort: row
-                .track_sort
-                .as_deref()
-                .and_then(decode_track_sort)
-                .unwrap_or(if is_one_tag(selected_tags) {
-                    TAG_TRACK_SORT
-                } else {
-                    DEFAULT_TRACK_SORT
-                }),
+        ListingKind::Tracks => Shown::Tracks {
+            sort: row.track_sort.unwrap_or(if is_one_tag(selected_tags) {
+                TAG_TRACK_SORT
+            } else {
+                DEFAULT_TRACK_SORT
+            }),
             range,
         },
-        "albums" => Shown::Albums {
-            sort: row
-                .album_sort
-                .as_deref()
-                .and_then(decode_album_sort)
-                .unwrap_or(DEFAULT_ALBUM_SORT),
+        ListingKind::Albums => Shown::Albums {
+            sort: row.album_sort.unwrap_or(DEFAULT_ALBUM_SORT),
         },
-        _ => Shown::Artists,
+        ListingKind::Artists => Shown::Artists,
     }
 }
 

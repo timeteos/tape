@@ -433,44 +433,6 @@ impl ConfigStore {
         }
     }
 
-    /// What this device remembers of a tag selection's listing view
-    /// (`catalog_state::selection_key`); all `None` for one never seen.
-    pub(crate) async fn listing_view(&self, selection: &str) -> AppResult<ListingView> {
-        let connection = self.connection.lock().await;
-        let mut rows = connection
-            .query(
-                "SELECT shown, track_sort, album_sort FROM listing_views WHERE selection = ?1",
-                [selection],
-            )
-            .await?;
-        match rows.next().await? {
-            Some(row) => Ok(ListingView {
-                shown: row.get(0)?,
-                track_sort: row.get(1)?,
-                album_sort: row.get(2)?,
-            }),
-            None => Ok(ListingView::default()),
-        }
-    }
-
-    pub(crate) async fn set_listing_view(
-        &self,
-        selection: &str,
-        column: ListingViewColumn,
-        value: &str,
-    ) -> AppResult<()> {
-        let column = column.name();
-        self.write(
-            &format!(
-                "INSERT INTO listing_views (selection, {column}) VALUES (?1, ?2) \
-                 ON CONFLICT(selection) DO UPDATE SET {column} = excluded.{column}"
-            ),
-            [selection, value],
-        )
-        .await?;
-        Ok(())
-    }
-
     async fn set_meta(&self, key: &str, value: &str) -> AppResult<()> {
         self.write(
             r#"
@@ -630,32 +592,6 @@ async fn initialize_config_store(connection: &turso::Connection) -> AppResult<()
 
 const CONFIG_SCHEMA_VERSION: &str = "4";
 
-/// A row of `listing_views`, as text; `None` is never set.
-#[derive(Debug, Default)]
-pub(crate) struct ListingView {
-    pub(crate) shown: Option<String>,
-    pub(crate) track_sort: Option<String>,
-    pub(crate) album_sort: Option<String>,
-}
-
-/// The columns of `listing_views` that are written.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum ListingViewColumn {
-    Shown,
-    TrackSort,
-    AlbumSort,
-}
-
-impl ListingViewColumn {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Shown => "shown",
-            Self::TrackSort => "track_sort",
-            Self::AlbumSort => "album_sort",
-        }
-    }
-}
-
 /// A hash of the machine id, so that the raw identifier is not stored.
 fn machine_fingerprint(machine_id: &str) -> String {
     let hash = blake3::derive_key("tape 2026-11 machine fingerprint", machine_id.as_bytes());
@@ -743,6 +679,9 @@ pub(crate) fn remove_copy(db_path: &Path, kept: Option<&Path>) {
         }
     }
 }
+
+mod listing_views;
+pub(crate) use listing_views::ListingView;
 
 #[cfg(test)]
 mod tests;

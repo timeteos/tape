@@ -6,7 +6,6 @@ use tape_core::{TagId, TrackId};
 use crate::state::app::AppState;
 use crate::state::catalog_state::{Shown, selection_key, sorted_tags};
 use crate::store::Library;
-use crate::store::config_store::ListingViewColumn as Column;
 use crate::{AppError, AppResult, TagCommand, TagViewModel, TagsViewModel, TrackTagsViewModel};
 
 pub(crate) async fn handle(
@@ -172,15 +171,9 @@ pub(crate) async fn set_filter(state: &AppState, tag_ids: Option<Vec<TagId>>) ->
     let key = selection_key(&valid_tag_ids);
     let store = &state.device.store;
     let row = store.listing_view(&key).await?;
-    let shown = super::shown(
-        &row,
-        &valid_tag_ids,
-        super::remembered_kind(&row, current.kind()),
-        range,
-    );
-    store
-        .set_listing_view(&key, Column::Shown, shown.kind())
-        .await?;
+    let kind = row.kind.unwrap_or(current.kind());
+    let shown = super::shown(&row, &valid_tag_ids, kind, range);
+    store.set_listing_kind(&key, kind).await?;
     state.update_catalog_state(|catalog| catalog.set_selected_tags(valid_tag_ids, shown));
     Ok(())
 }

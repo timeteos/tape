@@ -74,13 +74,21 @@ pub(crate) enum Shown {
     Artists,
 }
 
+/// Which listing is shown, without its sort and range: what a tag selection
+/// remembers it last showed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ListingKind {
+    Tracks,
+    Albums,
+    Artists,
+}
+
 impl Shown {
-    /// How the device database names the listing.
-    pub(crate) fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> ListingKind {
         match self {
-            Shown::Tracks { .. } => "tracks",
-            Shown::Albums { .. } => "albums",
-            Shown::Artists => "artists",
+            Shown::Tracks { .. } => ListingKind::Tracks,
+            Shown::Albums { .. } => ListingKind::Albums,
+            Shown::Artists => ListingKind::Artists,
         }
     }
 }

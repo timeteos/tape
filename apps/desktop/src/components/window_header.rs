@@ -139,9 +139,10 @@ impl TapeRoot {
     /// platform, whichever end of the header they sit at.
     fn render_header_actions(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
-        // Only a device with an importer can import, into an open library
-        // (ADR 0006).
-        let can_import = self.app_mode == TapeMode::App && self.status_view.can_import;
+        // The library actions need an open library: none in setup.
+        let library_open = self.app_mode == TapeMode::App;
+        // Only a device with an importer can import (ADR 0006).
+        let can_import = library_open && self.status_view.can_import;
         let downloads = self.downloads_view.active;
         let macos = cfg!(target_os = "macos");
 
@@ -174,7 +175,7 @@ impl TapeRoot {
                     }),
                 ))
             })
-            .when(self.app_mode == TapeMode::App, |d| {
+            .when(library_open, |d| {
                 d.child(Self::ghost_text_button(
                     "header-library-care",
                     "Library care",
@@ -185,31 +186,33 @@ impl TapeRoot {
             })
             // The library name with a chevron, so it reads as a button that
             // opens the library settings.
-            .child(
-                div()
-                    .id("header-library-settings")
-                    .flex_none()
-                    .h(px(22.))
-                    .pl(px(6.))
-                    .pr(px(4.))
-                    .gap(px(6.))
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .text_size(px(12.))
-                    .text_color(t.text_primary)
-                    .hover(|style| style.bg(theme().ghost_hover))
-                    .active(|style| style.bg(theme().ghost_selected))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.open_library_info_modal();
-                        cx.notify();
-                    }))
-                    .child(Self::icon_image_colored(Icon::BookCopy, 14., t.icon))
-                    .child(self.library_info_view.library_name.clone())
-                    .child(Self::icon_image_colored(Icon::ChevronDown, 12., t.icon)),
-            )
+            .when(library_open, |d| {
+                d.child(
+                    div()
+                        .id("header-library-settings")
+                        .flex_none()
+                        .h(px(22.))
+                        .pl(px(6.))
+                        .pr(px(4.))
+                        .gap(px(6.))
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.))
+                        .text_color(t.text_primary)
+                        .hover(|style| style.bg(theme().ghost_hover))
+                        .active(|style| style.bg(theme().ghost_selected))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_library_info_modal();
+                            cx.notify();
+                        }))
+                        .child(Self::icon_image_colored(Icon::BookCopy, 14., t.icon))
+                        .child(self.library_info_view.library_name.clone())
+                        .child(Self::icon_image_colored(Icon::ChevronDown, 12., t.icon)),
+                )
+            })
             .when(downloads && !macos, |d| {
                 d.child(self.render_downloads_button(cx))
             })
