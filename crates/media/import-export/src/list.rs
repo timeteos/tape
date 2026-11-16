@@ -58,10 +58,9 @@ pub fn list(root: &Path) -> Result<Vec<Source>, ImportError> {
     // A single file given as root: its folder was not walked.
     if root.is_file()
         && let Some(folder) = root.parent()
+        && let Some((rank, cover)) = folder_cover(folder)
     {
-        if let Some((rank, cover)) = folder_cover(folder) {
-            covers.insert(folder.to_owned(), (rank, cover));
-        }
+        covers.insert(folder.to_owned(), (rank, cover));
     }
 
     let mut sources: Vec<Source> = audio
