@@ -6,10 +6,11 @@ use tape_app::{AppCommand, CatalogCommand, Order, PlaybackCommand, SetupCommand}
 use super::TapeRoot;
 
 impl TapeRoot {
-    pub(crate) fn dispatch(&mut self, command: AppCommand) {
+    /// Whether the command was sent; a failure is shown in `local_error`.
+    pub(crate) fn dispatch(&mut self, command: AppCommand) -> bool {
         let Some(commands) = self.app_commands.as_ref() else {
             self.local_error = Some("app commands are not available in the active mode".to_owned());
-            return;
+            return false;
         };
 
         // A new listing starts at its top; a refresh of the same one stays put.
@@ -36,8 +37,12 @@ impl TapeRoot {
         // Dispatch only enqueues: the command runs on the app's controller task,
         // results arrive through the view-model subscriptions and failures are
         // reported in `status_view.last_error`.
-        if let Err(error) = commands.dispatch(command) {
-            self.local_error = Some(error.to_string());
+        match commands.dispatch(command) {
+            Ok(()) => true,
+            Err(error) => {
+                self.local_error = Some(error.to_string());
+                false
+            }
         }
     }
 

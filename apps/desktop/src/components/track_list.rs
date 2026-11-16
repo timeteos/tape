@@ -511,8 +511,12 @@ impl TapeRoot {
         );
         if let Some(window) = window {
             log::info!("asking for track rows {window:?} (rows {visible:?} on screen)");
-            self.requested_track_rows = Some(window.clone());
-            self.dispatch(AppCommand::Catalog(CatalogCommand::SetTrackRange(window)));
+            // Recorded once sent: a window that was not sent is asked again.
+            if self.dispatch(AppCommand::Catalog(CatalogCommand::SetTrackRange(
+                window.clone(),
+            ))) {
+                self.requested_track_rows = Some(window);
+            }
         }
     }
 }
