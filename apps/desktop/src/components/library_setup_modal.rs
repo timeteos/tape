@@ -294,13 +294,13 @@ impl TapeRoot {
                                 .h(px(20.))
                                 .text_color(t.text_muted),
                         )
-                        .child("Browse filesystem for music..")
+                        .child("Browse for music or playlists…")
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.import_state = ImportState::PickingPath;
                             cx.notify();
 
                             let receiver = cx.prompt_for_paths(PathPromptOptions {
-                                files: false,
+                                files: true,
                                 directories: true,
                                 multiple: false,
                                 prompt: None,
@@ -335,15 +335,26 @@ impl TapeRoot {
                                     let scan_path = path.clone();
                                     // The same listing as the import's.
                                     let scan_task = cx.background_spawn(async move {
-                                        tape_import_export::list(&scan_path)
-                                            .map_or(0, |sources| sources.len())
+                                        tape_import_export::scan(&scan_path)
+                                            .map(|plan| {
+                                                (
+                                                    plan.sources.len(),
+                                                    plan.playlists.len(),
+                                                    plan.problems.len(),
+                                                )
+                                            })
+                                            .unwrap_or((0, 0, 1))
                                     });
 
                                     cx.spawn(async move |this, cx| {
-                                        let audio_files = scan_task.await;
+                                        let (audio_files, playlists, problems) = scan_task.await;
                                         let _ = this.update(cx, |this, cx| {
-                                            this.import_state =
-                                                ImportState::Preview { path, audio_files };
+                                            this.import_state = ImportState::Preview {
+                                                path,
+                                                audio_files,
+                                                playlists,
+                                                problems,
+                                            };
                                             cx.notify();
                                         });
                                     })
@@ -371,7 +382,12 @@ impl TapeRoot {
                         .into_any_element(),
                 );
             }
-            ImportState::Preview { path, audio_files } => {
+            ImportState::Preview {
+                path,
+                audio_files,
+                playlists,
+                problems,
+            } => {
                 let audio_files = *audio_files;
                 let path_display = path.display().to_string();
                 let import_path = path.clone();
@@ -388,25 +404,28 @@ impl TapeRoot {
                                 .child(path_display),
                         )
                         .child(div().text_sm().child(format!(
-                            "{} audio file{} found",
+                            "{} audio file{}, {} playlist{} found{}",
                             audio_files,
-                            if audio_files == 1 { "" } else { "s" }
+                            if audio_files == 1 { "" } else { "s" },
+                            playlists,
+                            if *playlists == 1 { "" } else { "s" },
+                            if *problems > 0 {
+                                format!("; {problems} problems to report")
+                            } else {
+                                String::new()
+                            }
                         )))
                         .into_any_element(),
                 );
 
-                if audio_files > 0 {
+                if audio_files > 0 || *playlists > 0 || *problems > 0 {
                     children.push(
                         div()
                             .flex()
                             .gap_2()
                             .child(Self::header_button(
                                 "confirm-import",
-                                format!(
-                                    "Import {} track{}",
-                                    audio_files,
-                                    if audio_files == 1 { "" } else { "s" }
-                                ),
+                                "Import",
                                 false,
                                 cx.listener(move |this, _, _, cx| {
                                     this.import_state = ImportState::Importing {
@@ -423,7 +442,7 @@ impl TapeRoot {
                             ))
                             .child(Self::header_button(
                                 "cancel-import-preview",
-                                "Pick another folder",
+                                "Pick another file or folder",
                                 false,
                                 cx.listener(|this, _, _, cx| {
                                     this.import_state = ImportState::Idle;
@@ -436,12 +455,12 @@ impl TapeRoot {
                     children.push(
                         div()
                             .text_color(t.text_muted)
-                            .child("No audio files found in this folder.")
+                            .child("No audio files or playlists found.")
                             .into_any_element(),
                     );
                     children.push(Self::header_button(
                         "pick-another-folder",
-                        "Pick another folder",
+                        "Pick another file or folder",
                         false,
                         cx.listener(|this, _, _, cx| {
                             this.import_state = ImportState::Idle;

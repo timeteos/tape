@@ -213,7 +213,12 @@ pub(crate) enum ImportState {
     /// Listing the files of the selected path, for a preview.
     Scanning { path: PathBuf },
     /// Preview of what will be imported.
-    Preview { path: PathBuf, audio_files: usize },
+    Preview {
+        path: PathBuf,
+        audio_files: usize,
+        playlists: usize,
+        problems: usize,
+    },
     /// The import runs, or has ended: the modal shows its progress, then
     /// what came of it. Closing the modal does not stop it.
     Importing { path: PathBuf },

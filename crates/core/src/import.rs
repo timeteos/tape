@@ -21,6 +21,23 @@ pub struct Source {
     pub folder_cover: Option<PathBuf>,
 }
 
+/// A local playlist to turn into a catalog tag after its audio is imported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Playlist {
+    pub path: PathBuf,
+    pub name: String,
+    /// Paths in playlist order; canonical local audio paths after scanning.
+    pub tracks: Vec<PathBuf>,
+}
+
+/// Files and playlists discovered in one import. Problems do not stop other files.
+#[derive(Debug, Clone, Default)]
+pub struct ImportPlan {
+    pub sources: Vec<Source>,
+    pub playlists: Vec<Playlist>,
+    pub problems: Vec<(PathBuf, String)>,
+}
+
 /// A source made ready: its copy and its cover are written, not placed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prepared {

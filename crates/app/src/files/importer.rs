@@ -4,7 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-pub use tape_core::import::{ExportTags, ImportError, Prepared, PreparedFile, Source};
+pub use tape_core::import::{
+    ExportTags, ImportError, ImportPlan, Playlist, Prepared, PreparedFile, Source,
+};
 
 /// Turns a user's file into a normalized copy and the fields of its track.
 /// Touches no database and no network.
@@ -12,6 +14,14 @@ pub use tape_core::import::{ExportTags, ImportError, Prepared, PreparedFile, Sou
 /// Both calls are slow (disk, CPU) and blocking: the app makes them on
 /// threads of its own, one file per `prepare`.
 pub trait Importer: Send + Sync {
+    /// Find audio and local playlists. Legacy importers can keep listing audio only.
+    fn scan(&self, root: &Path) -> Result<ImportPlan, ImportError> {
+        Ok(ImportPlan {
+            sources: self.list(root)?,
+            ..ImportPlan::default()
+        })
+    }
+
     /// Read technical audio properties. Called on a blocking worker.
     fn audio_properties(&self, _path: &Path) -> Option<tape_core::import::AudioProperties> {
         None

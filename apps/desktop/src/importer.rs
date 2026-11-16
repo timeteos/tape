@@ -8,6 +8,10 @@ use tape_app::{ImportError, Importer, Prepared, Source};
 pub(crate) struct DesktopImporter;
 
 impl Importer for DesktopImporter {
+    fn scan(&self, root: &Path) -> Result<tape_app::ImportPlan, ImportError> {
+        tape_import_export::scan(root)
+    }
+
     fn audio_properties(&self, path: &Path) -> Option<tape_core::import::AudioProperties> {
         tape_import_export::audio_properties(path)
     }

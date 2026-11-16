@@ -425,3 +425,7 @@ The desktop enables the `online-lookup` feature for `search_cover_previews` and
 `download_cover`: explicit album searches through `tape-lookup`, cached and
 throttled independently of peer sync. Mobile builds omit it, and with it these
 methods and `CoverCandidate`. See ADR 0011 for provider policy and current limits.
+
+Local M3U/M3U8 imports arrive through the optional importer's `scan` plan.
+Audio is imported first, then playlists create/reuse tags and resolve both new
+and cached source files into ordered membership (ADR 0006).

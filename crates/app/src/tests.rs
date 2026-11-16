@@ -631,6 +631,10 @@ struct TestImporter {
 }
 
 impl crate::Importer for TestImporter {
+    fn scan(&self, root: &Path) -> Result<crate::ImportPlan, crate::ImportError> {
+        tape_import_export::scan(root)
+    }
+
     fn export(
         &self,
         audio: &Path,
@@ -6170,4 +6174,138 @@ fn exporting_writes_tagged_copies_and_playlists_without_replacing_files() {
     let finished = progress.last().unwrap();
     assert_eq!((finished.processed, finished.total), (3, 3));
     assert_eq!(finished.phase, crate::ExportPhase::Playlists);
+}
+
+#[test]
+fn exported_playlists_round_trip_tags_order_empty_tags_and_cached_sources() {
+    use tape_core::{TagQuery, TrackFilter, TrackQuery, TrackSort};
+    let dir = tempfile::tempdir().unwrap();
+    let source = open_with_storage(&dir.path().join("source"));
+    let source_view = app_with_library(&source);
+    let audio = music(dir.path(), &["sine.flac", "sine.mp3", "sine.ogg"]);
+    import(&source_view, &audio, |progress| progress.imported == 3);
+    let catalog = library_catalog(&source);
+    let ordered_blobs = source.inner.runtime.block_on(async {
+        let tracks = catalog.tracks(TrackQuery::new()).await.unwrap();
+        let mut ids: Vec<_> = tracks.iter().map(|track| track.id.clone()).collect();
+        ids.reverse();
+        for track in &tracks {
+            catalog
+                .set_track_field(&track.id, crate::TrackValue::Artist("#Artiste été".into()))
+                .await
+                .unwrap();
+        }
+        let tag = catalog.create_tag("#été 🌿").await.unwrap();
+        catalog.add_tag_to_tracks(&tag, &ids).await.unwrap();
+        catalog.create_tag("Empty").await.unwrap();
+        let query = TrackQuery::new()
+            .filter(TrackFilter::has_tag(tag))
+            .sort([TrackSort::TagOrder]);
+        catalog
+            .tracks(query)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|track| track.blob_id)
+            .collect::<Vec<_>>()
+    });
+    let out = dir.path().join("export");
+    std::fs::create_dir(&out).unwrap();
+    // Force numbering; the original tag name must come from #PLAYLIST.
+    std::fs::write(out.join("#été 🌿.m3u8"), "#EXTM3U\n#PLAYLIST:#été 🌿\n").unwrap();
+    let report = source
+        .inner
+        .runtime
+        .block_on(source.export_library(out.clone()))
+        .unwrap();
+    assert_eq!((report.exported, report.playlists), (3, 2));
+    assert!(out.join("#été 🌿 (2).m3u8").is_file());
+
+    let importer = Arc::new(TestImporter::default());
+    let target = open_with_importer(&dir.path().join("target"), Arc::clone(&importer));
+    let target_view = app_with_library(&target);
+    import(&target_view, &out, |progress| {
+        progress.imported == 3 && progress.failed == 0
+    });
+    let assert_tags = |app: &TapeApp, expected: &[BlobId]| {
+        app.inner.runtime.block_on(async {
+            let catalog = library_catalog(app);
+            let tags = catalog.tags(TagQuery::new()).await.unwrap();
+            assert_eq!(tags.len(), 2);
+            let named = tags.iter().find(|tag| tag.name == "#été 🌿").unwrap();
+            let query = TrackQuery::new()
+                .filter(TrackFilter::has_tag(named.id.clone()))
+                .sort([TrackSort::TagOrder]);
+            let blobs = catalog
+                .tracks(query)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|track| track.blob_id)
+                .collect::<Vec<_>>();
+            assert_eq!(blobs, expected);
+            let empty = tags.iter().find(|tag| tag.name == "Empty").unwrap();
+            assert_eq!(
+                catalog
+                    .count_tracks(TrackFilter::has_tag(empty.id.clone()))
+                    .await
+                    .unwrap(),
+                0
+            );
+        })
+    };
+    assert_tags(&target, &ordered_blobs);
+    let prepared = importer.prepared.load(std::sync::atomic::Ordering::Relaxed);
+    import(&target_view, &out, |progress| {
+        progress.imported == 0 && progress.already_there == 3
+    });
+    assert_eq!(
+        importer.prepared.load(std::sync::atomic::Ordering::Relaxed),
+        prepared
+    );
+    assert_tags(&target, &ordered_blobs);
+
+    // A changed playlist reorders existing members, including three or more.
+    let reordered_path = out.join("#été 🌿 (2).m3u8");
+    let mut entries = tape_import_export::read_playlist(&reordered_path)
+        .unwrap()
+        .tracks;
+    entries.reverse();
+    let text = format!(
+        "#EXTM3U\n#PLAYLIST:#été 🌿\n{}\n",
+        entries
+            .iter()
+            .map(|path| path.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    std::fs::write(&reordered_path, text).unwrap();
+    import(&target_view, &reordered_path, |progress| {
+        progress.path == reordered_path && progress.already_there == 3
+    });
+    let mut reversed = ordered_blobs.clone();
+    reversed.reverse();
+    assert_tags(&target, &reversed);
+
+    // Selecting only the playlist brings in its referenced audio, and empty
+    // playlists can be selected independently too.
+    let standalone = open_with_storage(&dir.path().join("standalone"));
+    let standalone_view = app_with_library(&standalone);
+    import(
+        &standalone_view,
+        &out.join("#été 🌿 (2).m3u8"),
+        |progress| progress.imported == 3,
+    );
+    import(&standalone_view, &out.join("Empty.m3u8"), |progress| {
+        progress.imported == 0 && progress.already_there == 0
+    });
+    assert_tags(&standalone, &reversed);
+    let broken = out.join("Broken.m3u8");
+    std::fs::write(
+        &broken,
+        "#EXTM3U\nmissing.flac\nhttps://example.org/song.mp3\n",
+    )
+    .unwrap();
+    let progress = import(&standalone_view, &broken, |progress| progress.failed == 2);
+    assert_eq!(progress.problems.len(), 2);
 }

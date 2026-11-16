@@ -105,3 +105,32 @@ fn cover_rank(path: &Path, extension: &str) -> Option<usize> {
     let stem = path.file_stem()?.to_str()?.trim().to_ascii_lowercase();
     COVER_NAMES.iter().position(|name| *name == stem)
 }
+
+/// Build a referenced audio source, looking up each parent folder's cover once.
+pub(crate) fn referenced_source(
+    path: &Path,
+    metadata: &std::fs::Metadata,
+    covers: &mut HashMap<PathBuf, Option<PathBuf>>,
+) -> Source {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    let cover = covers.entry(parent.to_owned()).or_insert_with(|| {
+        std::fs::read_dir(parent)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                let extension = extension(&path)?;
+                let rank = cover_rank(&path, &extension)?;
+                path.is_file().then_some((rank, path))
+            })
+            .min()
+            .map(|(_, path)| path)
+    });
+    Source {
+        path: path.to_owned(),
+        size: metadata.len(),
+        modified: metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+        folder_cover: cover.clone(),
+    }
+}

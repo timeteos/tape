@@ -270,6 +270,27 @@ Sources remain unchanged. Existing files are never replaced: repeated exports
 create numbered copies. Folder components cannot be symlinks, and exporting
 inside the app's file storage is refused. Export runs on a blocking worker.
 
+### Importing playlists
+
+`scan(root)` extends the audio-only `list(root)` with local M3U/M3U8
+playlists and their referenced audio. Playlist parsing belongs to
+`tape-import-export`; the optional importer trait returns an `ImportPlan`
+from `tape-core` so mobile does not acquire an audio-import dependency.
+The desktop picker accepts either files or folders, including empty playlists.
+
+Playlists are bounded UTF-8 text (8 MiB, 200,000 lines), with BOM and CRLF
+accepted. `#PLAYLIST:` supplies the tag's name when present; otherwise the
+filename stem does. Relative paths resolve against the playlist's folder;
+absolute local paths are accepted. URLs and nested playlists are reported and
+skipped, without network access or recursive playlist traversal.
+
+After its audio batches finish, the app resolves successful and cached source
+paths to catalog tracks and creates or reuses each named tag, including empty
+tags. Reimporting does not duplicate tags. Playlist members follow the file's
+order (repeated references become one membership); unrelated existing members
+stay tagged. Missing/malformed references appear in import problems. Cancelling
+keeps completed audio batches and stops applying remaining playlists.
+
 ## Alternatives considered
 
 - **Copying files as they are, hashing the whole file** (today's blob id).

@@ -7,6 +7,10 @@ desktop only: the desktop app adapts these functions to the app's
 - `list(root)`: the files under a folder that may be audio, sorted by
   path, with their size, modification time and the cover of their folder.
   One walk of the folders; no file is opened.
+- `scan(root)`: the audio listing plus M3U/M3U8 playlists and their local
+  referenced audio files. Reports malformed playlists and unavailable/remote
+  references while keeping the rest of the import usable. Playlist names come
+  from `#PLAYLIST:` or the filename; playlist entries never recurse.
 - `prepare(source, scratch)`: reads the source without changing it and
   writes into `scratch` its normalized copy (its audio, without its
   metadata), hashed as it is written, and its cover; returns them with the
@@ -31,6 +35,7 @@ a damaged file as `Failed`, never a panic.
   the copy decodes (symphonia, and ffmpeg when installed); crafted files
   refused.
 - `tests/import.rs`: `list` and `prepare`.
+- `tests/playlists.rs`: bounded UTF-8 playlist parsing and local discovery.
 - `tests/export.rs`: `export` of each format's stored copy.
 - `examples/import_folder.rs`: makes the copies of a real folder and says
   how long it took and what was refused.
