@@ -48,9 +48,11 @@ impl AssetSource for UiAssets {
     }
 }
 
-/// The UI font, in the binary (`assets/fonts`): the weights the UI uses.
+/// The UI font's family, named on the window's root element and on what
+/// GPUI lays out outside it (tooltips, drag previews).
 pub(crate) const FONT_FAMILY: &str = "IBM Plex Sans";
 
+/// [`FONT_FAMILY`], in the binary (`assets/fonts`): the weights the UI uses.
 const FONTS: [&[u8]; 4] = [
     include_bytes!("../../../assets/fonts/IBMPlexSans-Regular.ttf"),
     include_bytes!("../../../assets/fonts/IBMPlexSans-Medium.ttf"),

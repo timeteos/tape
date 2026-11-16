@@ -33,6 +33,8 @@ impl Render for DraggedTracksPreview {
     fn render(&mut self, _window: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme();
         div()
+            // A drag is laid out outside the window's root element.
+            .font_family(crate::assets::FONT_FAMILY)
             .max_w(px(240.))
             .px(px(10.))
             .py(px(6.))
@@ -492,8 +494,7 @@ fn window_to_request(
         .start
         .saturating_sub(MAX_TRACK_ROWS / 4)
         .min(total.saturating_sub(MAX_TRACK_ROWS));
-    let window = start..start + MAX_TRACK_ROWS;
-    (requested != Some(&window)).then_some(window)
+    Some(start..start + MAX_TRACK_ROWS)
 }
 
 impl TapeRoot {

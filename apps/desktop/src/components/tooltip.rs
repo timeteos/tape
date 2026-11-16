@@ -28,24 +28,29 @@ impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let t = theme();
         // The outer padding keeps the tooltip off the cursor.
-        div().pl_2().pt(px(10.)).child(
-            div()
-                .px_2()
-                .py_1()
-                .flex()
-                .flex_col()
-                .bg(t.bg_surface)
-                .border_1()
-                .border_color(t.border_modal)
-                .rounded_sm()
-                .shadow_lg()
-                .text_size(px(12.))
-                .child(div().text_color(t.text_primary).child(self.title.clone()))
-                .children(
-                    self.lines
-                        .iter()
-                        .map(|line| div().text_color(t.text_muted).child(line.clone())),
-                ),
-        )
+        // Laid out outside the window's root element: name the font here.
+        div()
+            .font_family(crate::assets::FONT_FAMILY)
+            .pl_2()
+            .pt(px(10.))
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .flex()
+                    .flex_col()
+                    .bg(t.bg_surface)
+                    .border_1()
+                    .border_color(t.border_modal)
+                    .rounded_sm()
+                    .shadow_lg()
+                    .text_size(px(12.))
+                    .child(div().text_color(t.text_primary).child(self.title.clone()))
+                    .children(
+                        self.lines
+                            .iter()
+                            .map(|line| div().text_color(t.text_muted).child(line.clone())),
+                    ),
+            )
     }
 }

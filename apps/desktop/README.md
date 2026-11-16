@@ -62,7 +62,7 @@ Inspirations concrètes retenues du repo observé :
 - elle consomme des subscriptions séparées par surface (`player`, `catalog`, `tracklist`, `search_palette`, `tags`, `track_tags`, `status`, `library_info`, `downloads`) au lieu d'un snapshot applicatif unique ;
 - elle affiche les vues pistes, albums, détail album, artistes et détail artiste (commandes `ShowTracks`, `ShowAlbums`, `ShowArtists`, `OpenAlbum`, `OpenArtist`, `ClosePage`) ;
 - le panneau de gauche contient la recherche (Ctrl-P / ⌘P), le filtre « On this device », les entrées Tracks / Albums / Artists et la liste des tags ;
-- la vue pistes est virtualisée, triable par titre, album, artiste ou durée, avec statut du fichier (local, distant, téléchargement) ; elle charge les pistes par fenêtres de 1024 lignes et ne redemande pas une fenêtre tant que les lignes visibles sont dans celle déjà demandée (sinon l'app abandonne chaque réponse pour la demande suivante) ;
+- la vue pistes est virtualisée, triable par titre, album, artiste ou durée, avec statut du fichier (local, distant, téléchargement) ; elle charge les pistes par fenêtres de 1024 lignes et ne redemande pas une fenêtre tant que les lignes visibles sont dans celle déjà demandée et qu'aucune vue n'est arrivée (sinon l'app abandonne chaque réponse pour la demande suivante) ;
 - un titre de contenu apparaît quand une sélection de tags est active ;
 - le modal de recherche, centré, liste artistes, albums et pistes (« Show N more... ») ; un artiste ou un album ouvre sa page, une piste ouvre son album (son artiste sans album), et le clic du milieu sur une piste la met en `Play next` ;
 - le header de fenêtre expose le bouton settings, le bouton d'import (si l'appareil sait importer), le nom de la bibliothèque avec un chevron et, pendant un téléchargement, un bouton `Downloads` ; ils sont à gauche, et à droite sous macOS ;
@@ -80,7 +80,7 @@ Inspirations concrètes retenues du repo observé :
 - la vue pistes expose un bouton tag par piste, avec un menu scrollable qui place les tags déjà assignés en tête et permet d'ajouter/retirer un tag ;
 - le menu tag de piste peut ouvrir le modal `New tag` ;
 - les icônes passent par un `AssetSource` GPUI dédié et un module `icons` ;
-- la police de l'interface, IBM Plex Sans (Regular, Medium, SemiBold, Bold), est embarquée dans le binaire (`assets/fonts`, chargée par `assets.rs`) et nommée sur l'élément racine : le texte ne dépend pas des polices du système (seulement pour les glyphes qu'elle n'a pas, comme le japonais) ;
+- la police de l'interface, IBM Plex Sans (Regular, Medium, SemiBold, Bold), est embarquée dans le binaire (`assets/fonts`, chargée par `assets.rs`) et nommée sur l'élément racine, ainsi que sur les infobulles et les aperçus de glisser-déposer que GPUI place hors de lui : le texte ne dépend pas des polices du système (seulement pour les glyphes qu'elle n'a pas, comme le japonais) ;
 - les SVG restent éditables directement dans `../../assets/icons/*.svg` et se dessinent en `black` (GPUI les utilise comme masque, voir `../../assets/icons/README.md`) ;
 - le modal d'import choisit un dossier, compte les fichiers audio, puis affiche une barre de progression et un message par phase pendant l'import ; `Stop importing` l'interrompt ;
 - le modal `Join a library` saisit le code affiché par l'autre appareil ;
