@@ -1,6 +1,25 @@
 # Tape — where to look
 
-This file only points to information. Do not add content here that lives elsewhere.
+This file contains mandatory development policy and pointers to project information.
+Keep implementation and architecture details in the linked documents.
+
+## Mandatory development policy: no legacy support
+
+Tape is in development. **Do not preserve backward compatibility with development
+versions.** Prioritize the simplest, most maintainable current design.
+
+- Do not add migrations, compatibility shims, legacy adapters, fallback code for
+  old formats/APIs, or deprecated parallel implementations.
+- Breaking schema, protocol, internal API and file-format changes are acceptable.
+  Existing development libraries may require recreation; do not add code to keep
+  them working or ask for permission solely to preserve them.
+- Remove obsolete code when replacing it. Update callers and tests to the current
+  design instead of retaining old behavior.
+- Compatibility is required only if the user explicitly requests it for a task.
+- This policy does not authorize deleting user files or overwriting imported or
+  exported audio. Keep normal file safety and current-format validation.
+
+## Where to look
 
 | You need | Read |
 |---|---|
