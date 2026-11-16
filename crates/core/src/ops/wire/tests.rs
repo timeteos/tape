@@ -39,6 +39,15 @@ fn every_kind() -> Vec<OperationKind> {
             tag: TAG,
             field: TagField::Image,
         },
+        OperationKind::RecordPlayIntent {
+            source: PlaySource::Album(crate::AlbumId("Band\0Album".into())),
+        },
+        OperationKind::RecordPlayIntent {
+            source: PlaySource::Artist(crate::ArtistId("artist:Band".into())),
+        },
+        OperationKind::RecordPlayIntent {
+            source: PlaySource::Tag(TAG),
+        },
         OperationKind::Observed {
             clock: [(DeviceId(5), 3), (DeviceId(9), 1)].into_iter().collect(),
         },

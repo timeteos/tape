@@ -16,7 +16,7 @@ pub mod random;
 mod replica;
 mod snapshot;
 
-pub use library::{Applied, ApplyError, Library};
+pub use library::{Applied, ApplyError, Library, Play};
 pub use replica::{Replica, ReplicaError};
 pub use snapshot::{AlbumView, DeviceView, Snapshot, TagView, TrackView};
 

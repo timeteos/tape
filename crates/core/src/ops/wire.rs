@@ -18,7 +18,8 @@ use std::fmt;
 
 use super::clock::{Clock, Timestamp};
 use super::ids::{BlobId, DeviceId, DeviceKey, DiscoverySecret, OpId, TagId, TrackId};
-use super::operation::{NewTrack, Operation, OperationKind, TrackField, TrackValue};
+use super::operation::{NewTrack, Operation, OperationKind, PlaySource, TrackField, TrackValue};
+use crate::{AlbumId, ArtistId};
 
 /// Size of the fields every operation starts with.
 pub const HEADER_SIZE: usize = 21;
@@ -109,6 +110,7 @@ mod kind {
     pub const MOVE_TRACK_IN_TAG: u8 = 18;
     pub const SET_TAG_FIELD: u8 = 19;
     pub const CLEAR_TAG_FIELD: u8 = 20;
+    pub const RECORD_PLAY_INTENT: u8 = 21;
 }
 
 /// The byte that identifies an operation's kind in its encoding (the last
@@ -122,6 +124,7 @@ pub fn kind_code(kind: &OperationKind) -> u8 {
         OperationKind::DeleteTrack { .. } => kind::DELETE_TRACK,
         OperationKind::RecordListen { .. } => kind::RECORD_LISTEN,
         OperationKind::RecordListeningTime { .. } => kind::RECORD_LISTENING_TIME,
+        OperationKind::RecordPlayIntent { .. } => kind::RECORD_PLAY_INTENT,
         OperationKind::RegisterTag { .. } => kind::REGISTER_TAG,
         OperationKind::RenameTag { .. } => kind::RENAME_TAG,
         OperationKind::SetTagField { .. } => kind::SET_TAG_FIELD,
@@ -344,6 +347,23 @@ impl Encoder {
                     TagValue::Image { blob, size } => {
                         self.bytes.extend_from_slice(&blob.0);
                         self.u64(*size);
+                    }
+                }
+            }
+            OperationKind::RecordPlayIntent { source } => {
+                self.u8(kind::RECORD_PLAY_INTENT);
+                match source {
+                    PlaySource::Album(AlbumId(id)) => {
+                        self.u8(0);
+                        self.text(id)?;
+                    }
+                    PlaySource::Artist(ArtistId(id)) => {
+                        self.u8(1);
+                        self.text(id)?;
+                    }
+                    PlaySource::Tag(tag) => {
+                        self.u8(2);
+                        self.op_id(tag.0);
                     }
                 }
             }
@@ -604,6 +624,19 @@ impl<'a> Decoder<'a> {
                 };
                 OperationKind::SetTagField { tag, value }
             }
+            kind::RECORD_PLAY_INTENT => OperationKind::RecordPlayIntent {
+                source: match self.u8()? {
+                    0 => PlaySource::Album(AlbumId(self.text()?)),
+                    1 => PlaySource::Artist(ArtistId(self.text()?)),
+                    2 => PlaySource::Tag(self.tag()?),
+                    tag => {
+                        return Err(DecodeError::UnknownTag {
+                            what: "play source",
+                            tag,
+                        });
+                    }
+                },
+            },
             kind::CLEAR_TAG_FIELD => OperationKind::ClearTagField {
                 tag: self.tag()?,
                 field: tag_field_from_code(self.u8()?)?,

@@ -1,6 +1,6 @@
 # 0001. Operation log and replication
 
-- Status: Accepted, implemented (`tape.replication/4`). Not implemented:
+- Status: Accepted, implemented (`tape.replication/5`). Not implemented:
   rebuilding the tables from the log on a schema change (a catalog of an
   older schema is refused), and starting a device from a snapshot
 - Date: 2026-11-08
@@ -265,8 +265,9 @@ tracks          id, blob_id, size, duration_seconds,  set once, by the import
                 track_number,  track_number_v,
                 disc_number,   disc_number_v,
                 year,          year_v,
-                cover_blob_id, cover_size, cover_v,
-                listen_count, listening_seconds
+                cover_blob_id, cover_size, cover_v
+plays           id, track_id, device, at_ms,          one row per RecordListen or
+                listens, seconds                      RecordListeningTime
 tags            id, name, name_v,
                 display_name,                         name, or "name - 1" if taken
                 description,   description_v,        optional, one version per
@@ -281,6 +282,8 @@ devices         id, key, name, name_v, removed        every membership ever adde
 discovery_secret secret, secret_v                     one row at most
 remote_storage  blob_id, device                       one row per device that reports
                                                       having the file
+play_intents    kind, id, last_played_ms              one row per album, artist or tag
+                                                      the user chose to play
 ```
 
 Views over `tracks`, never written (`albums` and `artists` are materialized,
@@ -384,8 +387,8 @@ title and artist cannot be cleared.
 
 Fields: track id.
 
-- Deletes the `tracks` row and its `track_tag_associations` and
-  `track_tag_positions` rows. Operations on that track that arrive later
+- Deletes the `tracks` row and its `track_tag_associations`,
+  `track_tag_positions` and `plays` rows. Operations on that track that arrive later
   (edits, tags, moves, listens made concurrently on another device) change
   nothing.
 - Deletes no file: whether the blob can go is the app's decision
@@ -431,10 +434,65 @@ pending then may be lost.
 
 **What they do to the tables.**
 
-- `UPDATE tracks SET listen_count = listen_count + ?` (or
-  `listening_seconds`). Order does not matter for additions, and each
-  operation is applied once per device.
-- Ignored if the track was deleted.
+- Inserts one `plays` row, keyed by the operation's id: its track, its
+  author device, its timestamp as `at_ms` (when the play ended or paused),
+  and `listens` = the count (`RecordListen`) or `seconds`
+  (`RecordListeningTime`), the other column 0. An insert keyed by the
+  operation does not depend on order, and a rebuild gives the same rows.
+- Ignored if the track was deleted; `DeleteTrack` deletes the track's rows.
+  Either order gives no row.
+
+Everything about listens is read from `plays`: a track's listen count and
+listening time are sums over its rows, when it was last played is the
+latest `at_ms` among its rows with `listens` > 0 (a play that was not a
+listen was not "played"), and statistics over a period group the rows by
+`at_ms`. One play is usually one or two rows (a listen and its heard time),
+more when it was paused.
+
+#### `RecordPlayIntent`: the user chose to play an album, an artist or a tag
+
+Records a choice, not what was heard: listens are `RecordListen`. Fields:
+the source, one of
+
+- `Album(id)`, `Artist(id)`: the browsing id as a text
+  (`<album artist>` NUL `<album>`, `artist:<name>`, or one of the ids for
+  missing names; section 3);
+- `Tag(id)`: the tag id.
+
+**When it is written.** When the user presses Play or Shuffle
+(`Play(Canonic)`, `Play(Random)`) and the current view is:
+
+| View | Source |
+|------|--------|
+| an album page | `Album` |
+| an artist page | `Artist` |
+| the library, any tab, with exactly one tag selected | `Tag` |
+
+Nothing else writes it: not a click on a track (`StartingAt`), not the
+library with no tag, "Untagged" or several tags (that is the whole library,
+or a mix), not "Play next" or "Add to queue". The source is taken from the
+view when the command is captured, like the tracks it plays (ADR
+[0007](0007-playback.md)). It is written once the tracks are handed to the
+player: not when the user refuses to replace the tracklist, nor when the
+view has no track on this device. A player that then fails to start (no
+audio device) does not take it back. It is written by a task of its own,
+so later playback commands do not wait for it; a failed write is logged,
+and one still running when the library closes may be lost. A browsing id
+longer than a `text` (65,535 bytes, an album artist and album name of
+more than 32 KB together) cannot be written: the write fails and is logged.
+
+**What it does to the tables.**
+
+- Inserts the `play_intents` row `(kind, id)` with `last_played_ms` = the
+  operation's timestamp, or raises an existing row's to it if greater. A
+  maximum does not depend on order.
+- `Tag`: ignored if the tag was deleted; `DeleteTag` deletes the row. Either
+  order gives no row.
+- `Album`, `Artist`: no check. An album or artist is a grouping, not a row
+  that can be deleted (section 3). A row whose id no longer names an album
+  or artist (renamed since) is kept, and matches again if tracks take those
+  names back; readers join it with `albums` or `artists`. Renaming an album
+  or artist therefore loses when it was last played.
 
 #### `RegisterTag`: the user created a tag
 
@@ -484,8 +542,8 @@ operation per field, since each field has its own version.
 
 Fields: tag id.
 
-- Deletes the `tags` row and its `track_tag_associations` and
-  `track_tag_positions` rows. The deletion wins over everything done to the
+- Deletes the `tags` row and its `track_tag_associations`,
+  `track_tag_positions` and `play_intents` rows. The deletion wins over everything done to the
   tag concurrently: later operations that target it (tag, untag, move,
   rename, delete again) change nothing and do not fail.
 
@@ -1060,11 +1118,14 @@ the kind's fields:
 | `MoveTrackInTag` | 18 | `track: op_id`, `tag: op_id`, `position` |
 | `SetTagField` | 19 | `tag: op_id`, `field: u8`, then the value: `text` for field 0, `blob` and `size: u64` for 1 |
 | `ClearTagField` | 20 | `tag: op_id`, `field: u8` |
+| `RecordPlayIntent` | 21 | `source: u8`, then `id: text` for sources 0 and 1, `tag: op_id` for 2 |
 
 Track fields: 0 title, 1 artist, 2 album, 3 album artist, 4 track number,
-5 disc number, 6 year, 7 cover. Tag fields: 0 description, 1 image. A
+5 disc number, 6 year, 7 cover. Tag fields: 0 description, 1 image. Play
+intent sources: 0 album, 1 artist, 2 tag. A
 track or a tag is the `op_id` of the
-operation that created it. An unknown tag, kind or field byte is an error.
+operation that created it. An unknown tag, kind, field or source byte is
+an error.
 The same encoding is what the log stores.
 
 #### When the requester gives up
@@ -1324,6 +1385,8 @@ are refused all the same, since trust is checked on each one.
 - `crates/app/src/files/reports.rs`: the one place that writes `AcquiredFile`.
   `ReleasedFile` is written by `files::cleanup::delete_files`
   (`FileCommand::DeleteFiles`, section 4).
+- `crates/app/src/playback/mod.rs`: the one place that writes
+  `RecordPlayIntent`; the source is taken in `PlaybackRequest::capture`.
 
 Known differences between this record and the code:
 

@@ -52,8 +52,8 @@ pub struct Track {
     pub year: Option<u32>,
     pub cover_art: Option<BlobId>,
     pub cover_art_size_bytes: Option<u64>,
+    /// The sum of the track's recorded listens.
     pub listen_count: u64,
-    pub listening_seconds: u64,
 }
 
 /// A track a search found, with its own cover (if it has one).

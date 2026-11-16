@@ -25,10 +25,13 @@ use crate::{
     duration_ms, prepend_track_sort,
 };
 
-/// These only say what to show: the views follow, computed by the session's
-/// projections, and the next command does not wait.
+/// Listing/search commands say what to show; session projections compute them.
+/// Listening statistics are read once on request and published directly.
 pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResult<()> {
     match command {
+        CatalogCommand::ShowListeningStats { period, back } => {
+            crate::listening_stats::show(state, period, back).await?
+        }
         CatalogCommand::SearchPalette(text) => state.projections().search(text),
         CatalogCommand::ShowTracks { range } => {
             show(state, ListingKind::Tracks, range).await?;

@@ -3,8 +3,8 @@ use std::fmt;
 
 use tape_core::ops::{
     Bases, BlobId, Clock, DeviceId, DeviceKey, DiscoverySecret, InvalidOperation, OpId, Operation,
-    OperationKind, Position, Readiness, TagField, TagId, TagValue, TrackField, TrackId, TrackValue,
-    Version, readiness,
+    OperationKind, PlaySource, Position, Readiness, TagField, TagId, TagValue, TrackField, TrackId,
+    TrackValue, Version, readiness,
 };
 
 use crate::snapshot::{self, Snapshot};
@@ -42,8 +42,16 @@ pub(crate) struct TrackState {
     pub(crate) disc_number: Lww<Option<u32>>,
     pub(crate) year: Lww<Option<u32>>,
     pub(crate) cover: Lww<Option<(BlobId, u64)>>,
-    pub(crate) listen_count: u64,
-    pub(crate) listening_seconds: u64,
+}
+
+/// One `RecordListen` or `RecordListeningTime`; the other count is 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Play {
+    pub track: TrackId,
+    pub device: DeviceId,
+    pub at_ms: u64,
+    pub listens: u32,
+    pub seconds: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +123,11 @@ pub struct Library {
     /// The devices that reported having each audio file. No target check:
     /// rows stay for deleted tracks and removed devices.
     pub(crate) remote_storage: BTreeSet<(BlobId, DeviceId)>,
+    /// `(kind, id)` to the latest play intent: kind is "album", "artist" or
+    /// "tag", id the browsing id or the tag id as text.
+    pub(crate) play_intents: BTreeMap<(&'static str, String), u64>,
+    /// Listens and listening time, keyed by the recording operation.
+    pub(crate) plays: BTreeMap<OpId, Play>,
 }
 
 /// What an operation targets, once deletions are taken into account.
@@ -215,7 +228,15 @@ impl Library {
             | OperationKind::AddDevice { .. }
             | OperationKind::InitializeDiscoverySecret { .. }
             | OperationKind::AcquiredFile { .. }
-            | OperationKind::ReleasedFile { .. } => {}
+            | OperationKind::ReleasedFile { .. }
+            | OperationKind::RecordPlayIntent {
+                source: PlaySource::Album(_) | PlaySource::Artist(_),
+            } => {}
+            OperationKind::RecordPlayIntent {
+                source: PlaySource::Tag(tag),
+            } => {
+                self.tag(id, *tag)?;
+            }
             OperationKind::RenameDevice { device, .. } | OperationKind::RemoveDevice { device } => {
                 self.device(id, *device)?;
             }
@@ -255,6 +276,19 @@ impl Library {
         }
     }
 
+    fn record_play(&mut self, operation: &Operation, track: TrackId, listens: u32, seconds: u32) {
+        if self.tracks.contains_key(&track) {
+            let play = Play {
+                track,
+                device: operation.author(),
+                at_ms: operation.timestamp.0,
+                listens,
+                seconds,
+            };
+            self.plays.insert(operation.id, play);
+        }
+    }
+
     /// The rules of ADR 0001, one arm per operation kind.
     /// Targets exist (live or deleted): checked by `check_targets`.
     fn project(&mut self, operation: &Operation) {
@@ -274,8 +308,6 @@ impl Library {
                     disc_number: Lww::new(new.disc_number, version),
                     year: Lww::new(new.year, version),
                     cover: Lww::new(None, version),
-                    listen_count: 0,
-                    listening_seconds: 0,
                 };
                 self.tracks.insert(TrackId(operation.id), track);
             }
@@ -294,16 +326,23 @@ impl Library {
                 self.tracks.remove(track);
                 self.deleted_tracks.insert(*track);
                 self.tag_adds.retain(|(tagged, _), _| tagged != track);
+                self.plays.retain(|_, play| play.track != *track);
             }
             OperationKind::RecordListen { track, count } => {
-                if let Some(track) = self.tracks.get_mut(track) {
-                    track.listen_count += u64::from(*count);
-                }
+                self.record_play(operation, *track, *count, 0);
             }
             OperationKind::RecordListeningTime { track, seconds } => {
-                if let Some(track) = self.tracks.get_mut(track) {
-                    track.listening_seconds += u64::from(*seconds);
-                }
+                self.record_play(operation, *track, 0, *seconds);
+            }
+            OperationKind::RecordPlayIntent { source } => {
+                let key = match source {
+                    PlaySource::Album(id) => ("album", id.0.clone()),
+                    PlaySource::Artist(id) => ("artist", id.0.clone()),
+                    PlaySource::Tag(tag) if self.tags.contains_key(tag) => ("tag", tag.0.to_text()),
+                    PlaySource::Tag(_) => return,
+                };
+                let latest = self.play_intents.entry(key).or_default();
+                *latest = (*latest).max(operation.timestamp.0);
             }
             OperationKind::RegisterTag { name } => {
                 let tag = TagState {
@@ -340,6 +379,7 @@ impl Library {
             }
             OperationKind::DeleteTag { tag } => {
                 self.positions.retain(|(t, _), _| t != tag);
+                self.play_intents.remove(&("tag", tag.0.to_text()));
                 self.tags.remove(tag);
                 self.deleted_tags.insert(*tag);
                 self.tag_adds.retain(|(_, tagged), _| tagged != tag);

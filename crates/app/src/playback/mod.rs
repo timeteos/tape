@@ -34,7 +34,7 @@ const TRACKLIST_ROWS: usize = 50;
 
 #[derive(Default)]
 pub(crate) struct PlayConfirmation {
-    pending: Option<(u64, TrackQuery, Order)>,
+    pending: Option<(u64, TrackQuery, Order, Option<ops::PlaySource>)>,
 }
 
 /// A UI intent enriched with the app's state before entering the worker queue.
@@ -43,6 +43,8 @@ pub(crate) enum PlaybackRequest {
     Play {
         source: TrackQuery,
         order: Order,
+        /// What the view was about, recorded once playback starts.
+        intent: Option<ops::PlaySource>,
     },
     PlayNext(QueueSource),
     AddToQueue(QueueSource),
@@ -68,6 +70,7 @@ impl PlaybackRequest {
             PlaybackCommand::Play(order) => {
                 return Self::Play {
                     source: crate::catalog::listing_tracks_query(state),
+                    intent: play_intent(state, &order),
                     order,
                 };
             }
@@ -109,6 +112,28 @@ impl PlaybackRequest {
     }
 }
 
+/// What pressing Play or Shuffle in this view chooses to play (ADR 0001,
+/// `RecordPlayIntent`): an album or artist page, or the library with exactly
+/// one tag selected. Starting at a track chooses nothing.
+fn play_intent(
+    state: &crate::state::catalog_state::CatalogState,
+    order: &Order,
+) -> Option<ops::PlaySource> {
+    use crate::state::catalog_state::Page;
+    if matches!(order, Order::StartingAt(_)) {
+        return None;
+    }
+    match (&state.page, &state.library.selected_tags) {
+        (Some(Page::Album(id)), _) => Some(ops::PlaySource::Album(id.clone())),
+        (Some(Page::Artist(id)), _) => Some(ops::PlaySource::Artist(id.clone())),
+        (None, Some(tags)) => match tags.as_slice() {
+            [tag] => ops::TagId::try_from(tag).ok().map(ops::PlaySource::Tag),
+            _ => None,
+        },
+        (None, None) => None,
+    }
+}
+
 /// Resolve one captured request, in the playback worker's queue order.
 pub(crate) async fn handle(state: &AppState, request: PlaybackRequest) -> Result<(), AppError> {
     match request {
@@ -124,15 +149,19 @@ pub(crate) async fn handle(state: &AppState, request: PlaybackRequest) -> Result
                 v.replacement = replacement;
             });
         }
-        PlaybackRequest::Play { source, order } => {
+        PlaybackRequest::Play {
+            source,
+            order,
+            intent,
+        } => {
             if state.playback.tracklist(|t| t.has_upcoming()).await {
                 let mut confirmation = state.play_confirmation.lock().unwrap();
                 let id = rand::random();
-                confirmation.pending = Some((id, source, order));
+                confirmation.pending = Some((id, source, order, intent));
                 state.tracklist.update(|v| v.replacement = Some(id));
             } else {
                 cancel_confirmation(state);
-                play_from_view(state, source, order).await?;
+                play_from_view(state, source, order, intent).await?;
             }
         }
         PlaybackRequest::Confirm {
@@ -152,10 +181,10 @@ pub(crate) async fn handle(state: &AppState, request: PlaybackRequest) -> Result
                 state.tracklist.update(|v| v.replacement = None);
                 pending
             };
-            if let Some((_, source, order)) = pending
+            if let Some((_, source, order, intent)) = pending
                 && replace
             {
-                play_from_view(state, source, order).await?;
+                play_from_view(state, source, order, intent).await?;
             }
         }
         PlaybackRequest::PlayNext(source) => queue_source(state, source, true).await?,
@@ -223,6 +252,7 @@ async fn play_from_view(
     state: &AppState,
     source: TrackQuery,
     order: Order,
+    intent: Option<ops::PlaySource>,
 ) -> Result<(), AppError> {
     let selected = if let Order::StartingAt(id) = &order {
         let track = op_id(id)?;
@@ -254,6 +284,16 @@ async fn play_from_view(
             shuffle: (order == Order::Random).then(rand::random),
         })
         .await;
+    // Off the playback worker: commands that follow must not wait for it.
+    if let Some(intent) = intent {
+        let catalog = state.library.catalog.clone();
+        let runtime = tokio::runtime::Handle::current();
+        state.spawn_session_task(&runtime, async move {
+            if let Err(error) = catalog.record_play_intent(intent).await {
+                log::error!("play intent: {error}");
+            }
+        });
+    }
     Ok(())
 }
 
@@ -612,5 +652,36 @@ async fn title(state: &AppState, track: ops::TrackId) -> String {
     match state.library.catalog.track(&track.into()).await {
         Ok(Some(track)) => track.title,
         _ => "a track".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod intent_tests {
+    use super::*;
+    use crate::state::catalog_state::{CatalogState, Page};
+    use tape_core::{AlbumId, TagId};
+
+    fn tag(sequence: u32) -> TagId {
+        ops::TagId(ops::OpId::new(ops::DeviceId(1), sequence)).into()
+    }
+
+    #[test]
+    fn the_view_decides_what_playing_chooses() {
+        let mut state = CatalogState::default();
+        assert_eq!(play_intent(&state, &Order::Canonic), None);
+        state.library.selected_tags = Some(vec![]);
+        assert_eq!(play_intent(&state, &Order::Random), None);
+        state.library.selected_tags = Some(vec![tag(1), tag(2)]);
+        assert_eq!(play_intent(&state, &Order::Random), None);
+        state.library.selected_tags = Some(vec![tag(1)]);
+        let chosen = ops::PlaySource::Tag(ops::TagId::try_from(&tag(1)).unwrap());
+        assert_eq!(play_intent(&state, &Order::Canonic), Some(chosen));
+        assert_eq!(play_intent(&state, &Order::StartingAt("x".into())), None);
+        state.library.selected_tags = Some(vec![TagId("not an id".into())]);
+        assert_eq!(play_intent(&state, &Order::Canonic), None);
+        state.page = Some(Page::Album(AlbumId("a".into())));
+        let album = ops::PlaySource::Album(AlbumId("a".into()));
+        assert_eq!(play_intent(&state, &Order::Random), Some(album));
+        assert_eq!(play_intent(&state, &Order::StartingAt("x".into())), None);
     }
 }

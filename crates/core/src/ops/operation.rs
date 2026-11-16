@@ -3,6 +3,7 @@ use std::fmt;
 
 use super::clock::{Clock, Timestamp, Version};
 use super::ids::{BlobId, DeviceId, DeviceKey, DiscoverySecret, OpId, TagId, TrackId};
+use crate::{AlbumId, ArtistId};
 
 /// One change to a library. See ADR 0001 for what each kind does
 /// to the tables.
@@ -78,7 +79,11 @@ impl Operation {
             | OperationKind::MoveTrackInTag { position, .. } => {
                 position.validate().map_err(InvalidOperation::Position)?
             }
-            OperationKind::RemoveDevice { .. }
+            OperationKind::RecordPlayIntent {
+                source: PlaySource::Album(AlbumId(id)) | PlaySource::Artist(ArtistId(id)),
+            } if id.is_empty() => return Err(InvalidOperation::EmptyRequiredText),
+            OperationKind::RecordPlayIntent { .. }
+            | OperationKind::RemoveDevice { .. }
             | OperationKind::SetTagField { .. }
             | OperationKind::ClearTagField { .. }
             | OperationKind::InitializeDiscoverySecret { .. }
@@ -121,6 +126,9 @@ impl Operation {
             | OperationKind::RenameTag { name, .. }
             | OperationKind::AddDevice { name, .. }
             | OperationKind::RenameDevice { name, .. } => vec![name.as_str()],
+            OperationKind::RecordPlayIntent {
+                source: PlaySource::Album(AlbumId(id)) | PlaySource::Artist(ArtistId(id)),
+            } => vec![id.as_str()],
             _ => Vec::new(),
         };
         texts.into_iter()
@@ -165,6 +173,10 @@ pub enum OperationKind {
     RecordListeningTime {
         track: TrackId,
         seconds: u32,
+    },
+    /// The user chose to play an album, an artist or a tag.
+    RecordPlayIntent {
+        source: PlaySource,
     },
     /// The tag id is this operation's id.
     RegisterTag {
@@ -230,6 +242,14 @@ pub enum OperationKind {
     ReleasedFile {
         blob: BlobId,
     },
+}
+
+/// What a play intent was about. Album and artist ids are browsing ids.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlaySource {
+    Album(AlbumId),
+    Artist(ArtistId),
+    Tag(TagId),
 }
 
 /// The optional editable fields of a tag, each with its own version.

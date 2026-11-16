@@ -8,6 +8,7 @@ version.workspace = true
 online-lookup = ["dep:tape-lookup"]
 
 [dependencies]
+chrono.workspace = true
 tape-lookup = { workspace = true, optional = true }
 tape-device-name.workspace = true
 tape-notifications.workspace = true

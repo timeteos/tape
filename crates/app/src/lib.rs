@@ -1,5 +1,8 @@
 mod care;
 mod catalog;
+mod listening_stats;
+pub use listening_stats::{ListeningStatsViewModel, StatsPeriod};
+pub use tape_catalog::StatsEntry;
 mod commands;
 mod controller;
 mod device;

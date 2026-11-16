@@ -71,6 +71,17 @@ impl TapeRoot {
     }
 
     fn spawn_app_subscriptions(&mut self, app: AppView, cx: &mut Context<Self>) {
+        self.listening_stats_view = app.listening_stats.view;
+        let mut stats_updates = app.listening_stats.updates;
+        self.session_tasks.push(cx.spawn(async move |this, cx| {
+            while stats_updates.changed().await.is_ok() {
+                let next = stats_updates.borrow().clone();
+                let _ = this.update(cx, |this, cx| {
+                    this.listening_stats_view = next;
+                    cx.notify();
+                });
+            }
+        }));
         let mut player_updates = app.player.updates;
         let mut catalog_updates = app.catalog.updates;
         let mut tracklist_updates = app.tracklist.updates;

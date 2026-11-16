@@ -71,6 +71,7 @@ impl TapeRoot {
                         .text_color(t.text_muted)
                         .child(format!("{} tracks", album.tracks.len())),
                 )
+                .child(self.render_play_buttons("album-play", album.files.local > 0, cx))
                 .when(
                     album.files.local > 0 && self.tracklist_view.total_count > 0,
                     |column| {

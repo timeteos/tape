@@ -45,6 +45,11 @@ impl TapeRoot {
                 "{} albums · {track_count} tracks",
                 artist.albums.len()
             )))
+            .child(div().py_1().child(self.render_play_buttons(
+                "artist-play",
+                artist.files.local > 0,
+                cx,
+            )))
             .children(self.render_collection_files(
                 "artist-files",
                 DownloadScope::Artist(artist.id.clone()),

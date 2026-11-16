@@ -22,6 +22,9 @@ from it. See [ADR 0001](../../../docs/decisions/0001-operation-log-and-replicati
   one query result open until the cursor is dropped. Playback uses it to freeze sources
   without collecting every ID in RAM.
 - **Rebuilds** the tables from the log (`rebuild`).
+- **Listening statistics** (`listening_stats`): SQL aggregates over `plays` for
+  a half-open timestamp range, with a fixed local UTC offset and day/month buckets.
+  Includes library size, earliest play, tops, hourly cells and named devices.
 
 It does not know where files are: `files(filter)` says which blobs a scope
 needs (`covers()`: every cover of the library, each once), and the device storage (`tape-storage`, [ADR 0003](../../../docs/decisions/0003-device-storage.md))

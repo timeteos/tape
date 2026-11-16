@@ -17,7 +17,6 @@ fn track(id: u64, title: &str, artist: &str, duration: Option<u32>, blob: u8) ->
         cover_art: None,
         cover_art_size_bytes: None,
         listen_count: 0,
-        listening_seconds: 0,
     }
 }
 #[test]
