@@ -19,7 +19,10 @@ fn probes_extensionless_audio() {
         assert!(expected.bitrate_kbps.is_some(), "{name}");
         let copy = tempfile::NamedTempFile::new().unwrap();
         std::fs::copy(source, copy.path()).unwrap();
-        assert_eq!(tape_import_export::audio_properties(copy.path()), Some(expected));
+        assert_eq!(
+            tape_import_export::audio_properties(copy.path()),
+            Some(expected)
+        );
     }
 }
 
