@@ -80,6 +80,7 @@ Inspirations concrètes retenues du repo observé :
 - la vue pistes expose un bouton tag par piste, avec un menu scrollable qui place les tags déjà assignés en tête et permet d'ajouter/retirer un tag ;
 - le menu tag de piste peut ouvrir le modal `New tag` ;
 - les icônes passent par un `AssetSource` GPUI dédié et un module `icons` ;
+- la police de l'interface, IBM Plex Sans (Regular, Medium, SemiBold, Bold), est embarquée dans le binaire (`assets/fonts`, chargée par `assets.rs`) et nommée sur l'élément racine : le texte ne dépend pas des polices du système (seulement pour les glyphes qu'elle n'a pas, comme le japonais) ;
 - les SVG restent éditables directement dans `../../assets/icons/*.svg` et se dessinent en `black` (GPUI les utilise comme masque, voir `../../assets/icons/README.md`) ;
 - le modal d'import choisit un dossier, compte les fichiers audio, puis affiche une barre de progression et un message par phase pendant l'import ; `Stop importing` l'interrompt ;
 - le modal `Join a library` saisit le code affiché par l'autre appareil ;

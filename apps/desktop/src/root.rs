@@ -433,6 +433,7 @@ impl Render for TapeRoot {
         // the tiled sides so there is no dead space against screen edges.
         let backdrop = div()
             .id("window-backdrop")
+            .font_family(crate::assets::FONT_FAMILY)
             .size_full()
             .bg(transparent_black())
             .flex()

@@ -1,0 +1,12 @@
+# Fonts
+
+The desktop app's UI font: IBM Plex Sans 3.006, Regular, Medium, SemiBold and
+Bold (the weights the UI uses), from IBM's repository (`IBM/plex`,
+`packages/plex-sans/fonts/complete/ttf`). SIL Open Font License 1.1, in
+`LICENSE.txt`.
+
+The app embeds them in its binary (`apps/desktop/src/assets.rs`) and names
+the family on its root element. It does not depend on the fonts installed on
+the system. Without a font of its own, GPUI looks up
+IBM Plex Sans on Linux, and on a system without it, it tries each fallback
+family for every text run it shapes.

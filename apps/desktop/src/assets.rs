@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::fs;
 use std::path::PathBuf;
 
-use gpui::{AssetSource, SharedString};
+use gpui::{App, AssetSource, SharedString};
 
 pub(crate) struct UiAssets {
     base: PathBuf,
@@ -45,5 +45,25 @@ impl AssetSource for UiAssets {
                     .collect()
             })
             .map_err(Into::into)
+    }
+}
+
+/// The UI font, in the binary (`assets/fonts`): the weights the UI uses.
+pub(crate) const FONT_FAMILY: &str = "IBM Plex Sans";
+
+const FONTS: [&[u8]; 4] = [
+    include_bytes!("../../../assets/fonts/IBMPlexSans-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/IBMPlexSans-Medium.ttf"),
+    include_bytes!("../../../assets/fonts/IBMPlexSans-SemiBold.ttf"),
+    include_bytes!("../../../assets/fonts/IBMPlexSans-Bold.ttf"),
+];
+
+/// Add [`FONT_FAMILY`] to the fonts text can use. Without it, every text run
+/// would look the family up among the system's fonts, and through each
+/// fallback family where it is not installed.
+pub(crate) fn load_fonts(cx: &App) {
+    let fonts = FONTS.iter().map(|font| Cow::Borrowed(*font)).collect();
+    if let Err(error) = cx.text_system().add_fonts(fonts) {
+        log::error!("could not load the UI font: {error}");
     }
 }
