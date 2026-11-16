@@ -62,7 +62,7 @@ Inspirations concrètes retenues du repo observé :
 - elle consomme des subscriptions séparées par surface (`player`, `catalog`, `tracklist`, `search_palette`, `tags`, `track_tags`, `status`, `library_info`, `downloads`) au lieu d'un snapshot applicatif unique ;
 - elle affiche les vues pistes, albums, détail album, artistes et détail artiste (commandes `ShowTracks`, `ShowAlbums`, `ShowArtists`, `OpenAlbum`, `OpenArtist`, `ClosePage`) ;
 - le panneau de gauche contient la recherche (Ctrl-P / ⌘P), le filtre « On this device », les entrées Tracks / Albums / Artists et la liste des tags ;
-- la vue pistes est virtualisée, triable par titre, album, artiste ou durée, avec statut du fichier (local, distant, téléchargement) ;
+- la vue pistes est virtualisée, triable par titre, album, artiste ou durée, avec statut du fichier (local, distant, téléchargement) ; elle charge les pistes par fenêtres de 1024 lignes et ne redemande pas une fenêtre tant que les lignes visibles sont dans celle déjà demandée (sinon l'app abandonne chaque réponse pour la demande suivante) ;
 - un titre de contenu apparaît quand une sélection de tags est active ;
 - le modal de recherche, centré, liste artistes, albums et pistes (« Show N more... ») ; un artiste ou un album ouvre sa page, une piste ouvre son album (son artiste sans album), et le clic du milieu sur une piste la met en `Play next` ;
 - le header de fenêtre expose le bouton settings, le bouton d'import (si l'appareil sait importer), le nom de la bibliothèque avec un chevron et, pendant un téléchargement, un bouton `Downloads` ; ils sont à gauche, et à droite sous macOS ;

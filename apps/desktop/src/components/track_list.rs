@@ -475,14 +475,17 @@ impl TapeRoot {
 /// The rows of the listing to ask for, when the `visible` ones are not all in
 /// the `loaded` window: a window starting a quarter of its size before the
 /// first visible row, not past the `total` rows. `None` when the visible rows
-/// are loaded, or this window is `requested` already.
+/// are loaded, or are in the window `requested` already: while it loads, the
+/// rows move on screen, and asking for a window that follows them on each
+/// frame would make the app drop each answer for the next request.
 fn window_to_request(
     visible: &Range<usize>,
     loaded: &Range<usize>,
     total: usize,
     requested: Option<&Range<usize>>,
 ) -> Option<Range<usize>> {
-    if visible.is_empty() || (loaded.start <= visible.start && visible.end <= loaded.end) {
+    let covers = |window: &Range<usize>| window.start <= visible.start && visible.end <= window.end;
+    if visible.is_empty() || covers(loaded) || requested.is_some_and(covers) {
         return None;
     }
     let start = visible
