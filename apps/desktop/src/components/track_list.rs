@@ -475,11 +475,14 @@ impl TapeRoot {
 }
 
 /// The rows of the listing to ask for, when the `visible` ones are not all in
-/// the `loaded` window: a window starting a quarter of its size before the
-/// first visible row, not past the `total` rows. `None` when the visible rows
-/// are loaded, or are in the window `requested` already: while it loads, the
-/// rows move on screen, and asking for a window that follows them on each
-/// frame would make the app drop each answer for the next request.
+/// the `loaded` window: a window with most of its rows in the direction the
+/// list moves, not past the `total` rows. Past the end of the loaded window,
+/// it starts a quarter of its size before the first visible row; before its
+/// start, it ends a quarter of its size after the last one. `None` when the
+/// visible rows are loaded, or are in the window `requested` already: while
+/// it loads, the rows move on screen, and asking for a window that follows
+/// them on each frame would make the app drop each answer for the next
+/// request.
 fn window_to_request(
     visible: &Range<usize>,
     loaded: &Range<usize>,
@@ -490,10 +493,12 @@ fn window_to_request(
     if visible.is_empty() || covers(loaded) || requested.is_some_and(covers) {
         return None;
     }
-    let start = visible
-        .start
-        .saturating_sub(MAX_TRACK_ROWS / 4)
-        .min(total.saturating_sub(MAX_TRACK_ROWS));
+    let start = if visible.start < loaded.start {
+        (visible.end + MAX_TRACK_ROWS / 4).saturating_sub(MAX_TRACK_ROWS)
+    } else {
+        visible.start.saturating_sub(MAX_TRACK_ROWS / 4)
+    }
+    .min(total.saturating_sub(MAX_TRACK_ROWS));
     Some(start..start + MAX_TRACK_ROWS)
 }
 
