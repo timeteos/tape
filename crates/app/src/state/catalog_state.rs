@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use tape_core::{AlbumId, ArtistId, TagId};
 
+use crate::catalog::FIRST_ROWS;
 use crate::{AlbumSortSpec, TrackSortSpec, default_album_sort};
 
 /// Source of truth for what the catalog should show. Each method is one
@@ -26,6 +27,8 @@ pub(crate) struct Listing {
     pub(crate) selected_tags: Option<Vec<TagId>>,
     /// Only what is on this device. Pages ignore it.
     pub(crate) local_only: bool,
+    /// The rows of the listing the UI asks for.
+    pub(crate) range: Range<usize>,
 }
 
 impl Default for Listing {
@@ -36,6 +39,7 @@ impl Default for Listing {
             },
             selected_tags: None,
             local_only: false,
+            range: FIRST_ROWS,
         }
     }
 }
@@ -60,17 +64,11 @@ pub(crate) fn selection_key(selected_tags: &Option<Vec<TagId>>) -> String {
     }
 }
 
-/// What a listing lists. Only tracks come by pages; albums and artists come
-/// whole.
+/// What a listing lists, and in which order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Shown {
-    Tracks {
-        sort: TrackSortSpec,
-        range: Range<usize>,
-    },
-    Albums {
-        sort: AlbumSortSpec,
-    },
+    Tracks { sort: TrackSortSpec },
+    Albums { sort: AlbumSortSpec },
     Artists,
 }
 
@@ -103,7 +101,7 @@ impl CatalogState {
     /// `ShowTracks`, `ShowAlbums`, `ShowArtists`.
     pub(crate) fn show(&mut self, shown: Shown) {
         self.library.shown = shown;
-        self.page = None;
+        self.show_listing_from_start();
     }
 
     /// `OpenAlbum`, `OpenArtist`.
@@ -116,11 +114,11 @@ impl CatalogState {
         self.page = None;
     }
 
-    /// `SetTrackRange`: dropped unless tracks are shown, as it comes from a
-    /// screen that is gone.
-    pub(crate) fn set_track_range(&mut self, range: Range<usize>) {
-        if let (None, Shown::Tracks { range: shown, .. }) = (&self.page, &mut self.library.shown) {
-            *shown = range;
+    /// `SetRange`: dropped while a page is open, as it comes from a screen
+    /// that is gone.
+    pub(crate) fn set_range(&mut self, range: Range<usize>) {
+        if self.page.is_none() {
+            self.library.range = range;
         }
     }
 
@@ -135,17 +133,18 @@ impl CatalogState {
     /// `SetTrackSort`: dropped unless tracks are shown without a page. The
     /// rows restart at the first: the list shows its top in a new order.
     pub(crate) fn set_track_sort(&mut self, sort: TrackSortSpec) {
-        if let (None, Shown::Tracks { sort: shown, range }) = (&self.page, &mut self.library.shown)
-        {
+        if let (None, Shown::Tracks { sort: shown }) = (&self.page, &mut self.library.shown) {
             *shown = sort;
-            *range = 0..range.len();
+            self.show_listing_from_start();
         }
     }
 
-    /// `SetAlbumSort`: dropped unless albums are shown without a page.
+    /// `SetAlbumSort`: dropped unless albums are shown without a page. The
+    /// rows restart at the first.
     pub(crate) fn set_album_sort(&mut self, sort: AlbumSortSpec) {
         if let (None, Shown::Albums { sort: shown }) = (&self.page, &mut self.library.shown) {
             *shown = sort;
+            self.show_listing_from_start();
         }
     }
 
@@ -158,9 +157,7 @@ impl CatalogState {
     /// The listing, as many rows as were asked for last, from the first.
     fn show_listing_from_start(&mut self) {
         self.page = None;
-        if let Shown::Tracks { range, .. } = &mut self.library.shown {
-            *range = 0..range.len();
-        }
+        self.library.range = 0..self.library.range.len();
     }
 }
 

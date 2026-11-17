@@ -3,7 +3,6 @@ import React, {
   useCallback,
   useContext,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
 } from "react";
@@ -21,14 +20,14 @@ import { act, fileLabel, TrackFileIcon } from "@/src/components/Downloads";
 import { pressFile } from "@/src/tape/downloads";
 import { imageUri } from "@/src/tape/useAppSnapshot";
 import type { TrackDataDto, TrackRowDto } from "@/src/tape/types";
+import {
+  isPlaceholder,
+  useViewableRange,
+  useWindowedRows,
+  type PlaceholderItem,
+} from "./useWindowedRows";
 
 const TRACK_ROW_HEIGHT = 64;
-
-type PlaceholderItem = {
-  id: string;
-  placeholder: true;
-  index: number;
-};
 
 type ListItem = TrackRowDto | PlaceholderItem;
 
@@ -41,10 +40,6 @@ type VirtualizedTrackListProps = {
   onLongPress: (track: TrackRowDto) => void;
   onVisibleRangeChange: (start: number, end: number) => void;
 };
-
-function isPlaceholder(item: ListItem): item is PlaceholderItem {
-  return "placeholder" in item && item.placeholder === true;
-}
 
 // --- Track list context: the rows' actions (stable callbacks) ---
 type TrackListContextValue = {
@@ -149,24 +144,7 @@ function VirtualizedTrackList({
     if (active) list.current?.scrollToOffset({ offset: 0, animated: false });
   }, [active, sortAttribute, sortAscending]);
 
-  // The list does not take a new viewability callback: it reads the latest.
-  const onVisibleRangeChangeRef = useRef(onVisibleRangeChange);
-  useLayoutEffect(() => {
-    onVisibleRangeChangeRef.current = onVisibleRangeChange;
-  });
-
-  // Build flat data array: real rows + placeholders for out-of-window indices
-  const listData: ListItem[] = useMemo(() => {
-    const items: ListItem[] = new Array(trackData.totalCount);
-    for (let i = 0; i < trackData.totalCount; i++) {
-      if (i >= trackData.visibleStart && i < trackData.visibleEnd) {
-        items[i] = trackData.rows[i - trackData.visibleStart];
-      } else {
-        items[i] = { id: `placeholder-${i}`, placeholder: true, index: i };
-      }
-    }
-    return items;
-  }, [trackData]);
+  const listData = useWindowedRows(trackData);
 
   const renderItem = useCallback(({ item }: { item: ListItem }) => {
     if (isPlaceholder(item)) {
@@ -177,32 +155,7 @@ function VirtualizedTrackList({
 
   const keyExtractor = useCallback((item: ListItem) => item.id, []);
 
-  const lastViewableReport = useRef(0);
-  const onViewableItemsChanged = useCallback(
-    ({ viewableItems }: { viewableItems: { index: number | null }[] }) => {
-      const now = Date.now();
-      if (viewableItems.length === 0) return;
-      const indices = viewableItems
-        .map((v) => v.index)
-        .filter((i): i is number => i != null);
-      if (indices.length === 0) return;
-      const first = Math.min(...indices);
-      const last = Math.max(...indices);
-
-      // Log viewport position and timing between callbacks
-      const dt = now - lastViewableReport.current;
-      lastViewableReport.current = now;
-      console.log(
-        `[Perf] viewable ${first}-${last} (${indices.length} items) dt=${dt}ms`,
-      );
-
-      const overscan = 200;
-      const start = Math.max(0, first - overscan);
-      const end = last + overscan;
-      onVisibleRangeChangeRef.current(start, end);
-    },
-    [],
-  );
+  const onViewableItemsChanged = useViewableRange(onVisibleRangeChange);
 
   const contextValue = useMemo(() => ({ onPlay, onLongPress }), [onPlay, onLongPress]);
 

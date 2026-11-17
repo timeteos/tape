@@ -1,65 +1,82 @@
 use super::*;
 
-fn mark(row: usize, label: &str) -> SectionMark {
-    SectionMark {
-        row,
-        label: label.into(),
-    }
-}
-
 #[test]
-fn a_row_is_its_share_of_the_rail_clamped_to_the_listing() {
+fn ticks_sit_at_their_rows_share_of_the_rail() {
     let height = px(200.);
-    assert_eq!(row_at(px(0.), height, 100), 0);
-    assert_eq!(row_at(px(100.), height, 100), 50);
-    assert_eq!(row_at(px(199.), height, 100), 99);
-    assert_eq!(row_at(px(-5.), height, 100), 0);
-    assert_eq!(row_at(px(500.), height, 100), 99);
-    assert_eq!(row_at(px(50.), height, 0), 0);
+    // 100 rows, 2 to a tick: 50 ticks.
+    assert_eq!(tick_y(0, 2, 100, height), px(0.));
+    assert_eq!(tick_y(25, 2, 100, height), px(100.));
+    assert_eq!(tick_y(49, 2, 100, height), px(196.));
 }
 
 #[test]
-fn dashes_too_close_to_the_one_before_are_left_out() {
-    let marks = [mark(0, "A"), mark(2, "B"), mark(50, "C"), mark(51, "D")];
-    // 100 rows on 200 pixels: two pixels a row.
-    assert_eq!(dash_ys(&marks, 1, 100, px(200.)), [px(0.), px(100.)]);
-    assert_eq!(
-        dash_ys(&marks, 1, 100, px(2000.)),
-        [px(0.), px(40.), px(1000.), px(1020.)]
-    );
-    assert!(dash_ys(&marks, 1, 0, px(200.)).is_empty());
+fn the_nearest_tick_is_found_from_a_height() {
+    let height = px(200.);
+    assert_eq!(nearest_tick(px(0.), 2, 100, height, 50), 0);
+    assert_eq!(nearest_tick(px(100.), 2, 100, height, 50), 25);
+    // Closer to tick 25 (100 px) than to tick 26 (104 px).
+    assert_eq!(nearest_tick(px(101.), 2, 100, height, 50), 25);
+    assert_eq!(nearest_tick(px(103.), 2, 100, height, 50), 26);
+    // Off the rail: the first and the last.
+    assert_eq!(nearest_tick(px(-5.), 2, 100, height, 50), 0);
+    assert_eq!(nearest_tick(px(500.), 2, 100, height, 50), 49);
 }
 
 #[test]
-fn the_card_shows_the_exact_value_or_else_the_section() {
-    let marks = [mark(0, "#"), mark(10, "B"), mark(30, "C")];
-    let none = |_: usize| None;
-    let known = |row: usize| (row == 12).then(|| "Blur".to_owned());
-    assert_eq!(label_of(5, &marks, &none).as_deref(), Some("#"));
-    assert_eq!(label_of(10, &marks, &none).as_deref(), Some("B"));
-    assert_eq!(label_of(29, &marks, &none).as_deref(), Some("B"));
-    assert_eq!(label_of(99, &marks, &none).as_deref(), Some("C"));
-    assert_eq!(label_of(12, &marks, &known).as_deref(), Some("Blur"));
-    assert_eq!(label_of(13, &marks, &known).as_deref(), Some("B"));
-    assert_eq!(label_of(3, &[], &none), None);
+fn the_current_tick_is_the_one_of_the_first_row_on_screen() {
+    assert_eq!(current_tick(0, 4, 25), 0);
+    assert_eq!(current_tick(3, 4, 25), 0);
+    assert_eq!(current_tick(4, 4, 25), 1);
+    assert_eq!(current_tick(99, 4, 25), 24);
+    assert_eq!(current_tick(500, 4, 25), 24);
 }
 
 #[test]
-fn a_click_puts_its_row_at_the_top_without_scrolling_past_the_end() {
-    // 100 rows of 10 pixels in a 200 pixel view: 800 pixels scroll.
-    let (height, content, max) = (px(200.), px(1000.), px(800.));
-    assert_eq!(click_offset(px(0.), height, 100, content, max), px(0.));
-    assert_eq!(click_offset(px(100.), height, 100, content, max), px(500.));
-    // The last rows cannot all go to the top.
-    assert_eq!(click_offset(px(199.), height, 100, content, max), px(800.));
-    assert_eq!(click_offset(px(400.), height, 100, content, max), px(800.));
-    // A plain scrollbar goes to the same share of what scrolls.
-    assert_eq!(click_offset(px(100.), height, 0, content, max), px(400.));
+fn the_first_row_on_screen_comes_from_the_scroll_offset() {
+    assert_eq!(first_row(px(0.), px(36.), 1), 0);
+    assert_eq!(first_row(px(360.), px(36.), 1), 10);
+    assert_eq!(first_row(px(-20.), px(36.), 1), 0);
+    // A line counts once its top is on screen: the list floors.
+    assert_eq!(first_row(px(359.), px(36.), 1), 9);
+    assert_eq!(first_row(px(377.), px(36.), 1), 10);
+    // A grid of 5 columns: the first row of the line.
+    assert_eq!(first_row(px(300.), px(100.), 5), 15);
 }
 
 #[test]
-fn a_grid_places_a_mark_at_its_line() {
-    // 100 albums, 5 a line: 20 lines on 200 pixels. Album 49 is on line 9.
-    let marks = [mark(0, "A"), mark(49, "B")];
-    assert_eq!(dash_ys(&marks, 5, 20, px(200.)), [px(0.), px(90.)]);
+fn a_jump_puts_the_line_at_the_top_without_scrolling_past_the_end() {
+    assert_eq!(line_offset(10, 1, px(36.), px(0.), px(1000.)), px(360.));
+    assert_eq!(line_offset(10, 1, px(36.), px(0.), px(100.)), px(100.));
+    // Row 17 of a grid of 5 columns is in line 3.
+    assert_eq!(line_offset(17, 5, px(100.), px(0.), px(1000.)), px(300.));
+}
+
+#[test]
+fn the_top_padding_shifts_jumps_and_the_first_row() {
+    // The first line starts after 12 px.
+    assert_eq!(line_offset(0, 5, px(100.), px(12.), px(1000.)), px(12.));
+    assert_eq!(line_offset(17, 5, px(100.), px(12.), px(1000.)), px(312.));
+    assert_eq!(line_offset(17, 5, px(100.), px(12.), px(200.)), px(200.));
+    // Scrolled to a line's top, that line is the first on screen.
+    assert_eq!(first_row(px(312.) - px(12.), px(100.), 5), 15);
+    // Still inside the padding: the first line.
+    assert_eq!(first_row(px(8.) - px(12.), px(100.), 5), 0);
+}
+
+#[test]
+fn magnification_falls_off_smoothly_with_distance() {
+    assert_eq!(magnification(0.), 1.);
+    assert!((magnification(1.5) - 0.5).abs() < 1e-6);
+    assert_eq!(magnification(3.), 0.);
+    assert_eq!(magnification(10.), 0.);
+    assert_eq!(magnification(-1.), magnification(1.));
+    assert!(magnification(0.5) > magnification(1.) && magnification(1.) > magnification(2.));
+}
+
+#[test]
+fn labels_are_formatted_for_reading() {
+    assert_eq!(tick_label(&SortValue::Text("Abba".into())), "Abba");
+    assert_eq!(tick_label(&SortValue::Year(1989)), "1989");
+    assert_eq!(tick_label(&SortValue::Seconds(185)), "03:05");
+    assert_eq!(tick_label(&SortValue::Seconds(3_725)), "1:02:05");
 }

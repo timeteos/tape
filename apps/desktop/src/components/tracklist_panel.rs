@@ -3,7 +3,7 @@ use gpui::{Context, Div, SharedString, div, px};
 use tape_app::{AppCommand, PlaybackCommand, PlaybackState, TrackRowViewModel};
 
 use crate::components::drag::DragPreview;
-use crate::components::rail::Rail;
+use crate::components::scrollbar::Scrollbar;
 use crate::components::track_list::track_artwork;
 use crate::components::ui::{ghost_icon_button, h_flex, icon, link_button, v_flex};
 use crate::components::uniform_list::uniform_list;
@@ -153,7 +153,14 @@ impl TapeRoot {
                         })
                     },
                 ))
-                .child(Rail::plain(&base_handle, &self.rails.tracklist, notify_id).render())
+                .child(
+                    Scrollbar {
+                        handle: &base_handle,
+                        state: &self.tracklist_scrollbar,
+                        notify_id,
+                    }
+                    .render(),
+                )
                 .into_any_element()
         };
 

@@ -7,8 +7,9 @@ use tape_core::ops::{
     PlaySource, Readiness, TagField, TagValue, Timestamp, TrackField, TrackValue, readiness,
 };
 use tape_core::{
-    Album, AlbumGroup, AlbumGroupQuery, AlbumId, AlbumQuery, Artist, ArtistId, ArtistQuery, BlobId,
-    Placement, TagId, TagQuery, TrackFilter, TrackId, TrackQuery, TrackSortOrder,
+    Album, AlbumGroup, AlbumGroupQuery, AlbumId, AlbumQuery, AlbumSortOrder, Artist, ArtistId,
+    ArtistQuery, BlobId, Placement, TagId, TagQuery, TrackFilter, TrackId, TrackQuery,
+    TrackSortOrder,
 };
 use tokio::sync::{Mutex, broadcast};
 use turso::{Builder, Connection, params, params_from_iter};
@@ -16,7 +17,7 @@ use turso::{Builder, Connection, params, params_from_iter};
 use crate::readers::{BUSY_TIMEOUT, Readers};
 use crate::types::{
     CatalogConfig, CatalogTrackRow, Device, FoundAlbum, FoundArtist, FoundTrack, LibraryInfo,
-    SearchResults, Tag, TagUsage, Track, TrackFile,
+    SearchResults, SortValue, Tag, TagUsage, Track, TrackFile,
 };
 use crate::util::{
     append_limit_offset, create_parent_dir, i64_to_u32, invalid_id, now_ms, option_blob, option_id,
@@ -1261,32 +1262,72 @@ impl Catalog {
         self.count(query_sql::track_count_query(filter)?).await
     }
 
-    /// The sections of the tracks matching `filter` sorted by `order`, in
-    /// that order, with their track counts (`query_sql::track_sections_query`).
-    pub async fn track_sections(
-        &self,
-        filter: &TrackFilter,
-        order: TrackSortOrder,
-    ) -> Result<Vec<(Option<String>, usize)>, CatalogError> {
-        let query = query_sql::track_sections_query(filter, order)?;
-        let mut rows = self
-            .inner
-            .readers
-            .query(&query.sql, params_from_iter(query.params))
-            .await?;
-        let mut sections = Vec::new();
-        while let Some(row) = rows.next().await? {
-            let count: i64 = row.get(1)?;
-            sections.push((row.get(0)?, count.max(0) as usize));
-        }
-        Ok(sections)
-    }
-
     /// The number of album groups `album_groups` lists for this track
     /// filter, without pagination.
     pub async fn count_album_groups(&self, filter: &TrackFilter) -> Result<usize, CatalogError> {
         self.count(query_sql::album_group_count_query(filter)?)
             .await
+    }
+
+    /// The number of artists `artists` lists for this filter, without
+    /// pagination.
+    pub async fn count_artists(&self, filter: &TrackFilter) -> Result<usize, CatalogError> {
+        self.count(query_sql::artist_count_query(filter)?).await
+    }
+
+    /// The rail of the tracks listing (ADR 0012): the value of its first
+    /// sort key at rows `0, step, 2 * step, ...` of the listing `tracks`
+    /// reads in this order. `None` for a row without a value.
+    pub async fn track_rail(
+        &self,
+        filter: &TrackFilter,
+        sort: &[TrackSortOrder],
+        step: usize,
+    ) -> Result<Vec<Option<SortValue>>, CatalogError> {
+        let (query, number) = query_sql::track_rail_query(filter, sort, step)?;
+        self.rail(query, number).await
+    }
+
+    /// The rail of the albums listing, as [`Self::track_rail`].
+    pub async fn album_rail(
+        &self,
+        filter: &TrackFilter,
+        sort: &[AlbumSortOrder],
+        step: usize,
+    ) -> Result<Vec<Option<SortValue>>, CatalogError> {
+        let (query, number) = query_sql::album_rail_query(filter, sort, step)?;
+        self.rail(query, number).await
+    }
+
+    /// The rail of the artists listing, as [`Self::track_rail`].
+    pub async fn artist_rail(
+        &self,
+        filter: &TrackFilter,
+        step: usize,
+    ) -> Result<Vec<Option<SortValue>>, CatalogError> {
+        let (query, number) = query_sql::artist_rail_query(filter, step)?;
+        self.rail(query, number).await
+    }
+
+    async fn rail(
+        &self,
+        query: query_sql::SqlQuery,
+        number: query_sql::TickNumber,
+    ) -> Result<Vec<Option<SortValue>>, CatalogError> {
+        let mut rows = self
+            .inner
+            .readers
+            .query(&query.sql, params_from_iter(query.params))
+            .await?;
+        let mut ticks = Vec::new();
+        while let Some(row) = rows.next().await? {
+            ticks.push(match row.get_value(0)? {
+                turso::Value::Text(text) => Some(SortValue::Text(text)),
+                turso::Value::Integer(value) => Some(number(value)),
+                _ => None,
+            });
+        }
+        Ok(ticks)
     }
 
     /// The audio file and length of every track matching `filter`, for
@@ -1471,7 +1512,7 @@ impl Catalog {
         if let Some(id) = id {
             values.push(turso::Value::Text(id.0.clone()));
         }
-        sql.push_str(" ORDER BY sort_name ASC, id ASC");
+        sql.push_str(&format!(" ORDER BY {}", query_sql::ARTIST_ORDER_FIELDS));
         append_limit_offset(&mut sql, &mut values, limit, offset);
         let mut rows = self
             .inner

@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
-pub use tape_catalog::{CollectionFiles, CollectionKind, StoredCollection};
+pub use tape_catalog::{CollectionFiles, CollectionKind, SortValue, StoredCollection};
 use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackId};
 /// The position in the playing track, so frontends do not depend on
 /// tape-player for it.
@@ -84,8 +84,11 @@ pub fn default_album_sort() -> AlbumSortSpec {
     ascending([Artist, Year, Title])
 }
 
-/// The most rows of tracks one view holds, whatever range is asked.
-pub const MAX_TRACK_ROWS: usize = 1024;
+/// The most rows one view holds, whatever range is asked.
+pub const MAX_ROWS: usize = 1024;
+
+/// The most ticks a rail has.
+pub const RAIL_TICKS: usize = 64;
 
 /// `sort`, with `first` ahead of it: its key leaves the place it had, or the
 /// last key goes. The previous order breaks ties.
@@ -149,12 +152,25 @@ pub struct ListingTotals {
     pub downloaded_bytes: u64,
 }
 
-/// Where a section of a listing starts: the first row whose primary sort
-/// value begins it.
+/// What lies along a whole listing, not only its loaded rows (ADR 0012):
+/// the value of its first sort key at evenly spaced rows. Tick `i` is row
+/// `i * step`. There are at most [`RAIL_TICKS`] ticks: `step` is
+/// `ceil(total_count / RAIL_TICKS)`, and 1 for an empty listing.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SectionMark {
-    pub row: usize,
-    pub label: String,
+pub struct ListingRail {
+    pub step: usize,
+    /// `None`: the row has no value (a year that is not known), or the sort
+    /// has none (track number, tag order).
+    pub ticks: Vec<Option<SortValue>>,
+}
+
+impl Default for ListingRail {
+    fn default() -> Self {
+        Self {
+            step: 1,
+            ticks: Vec::new(),
+        }
+    }
 }
 
 /// What narrows a listing. With its kind, it names the view shown.
@@ -172,7 +188,7 @@ impl Default for TracksViewModel {
             total_count: 0,
             totals: ListingTotals::default(),
             sort: default_track_sort(),
-            marks: Vec::new(),
+            rail: ListingRail::default(),
             rows: Vec::new(),
             visible_range: 0..0,
         }
@@ -185,9 +201,7 @@ pub struct TracksViewModel {
     pub total_count: usize,
     pub totals: ListingTotals,
     pub sort: TrackSortSpec,
-    /// The sections of all the tracks, not only the loaded rows, by the
-    /// primary sort key; none for the keys that have no sections.
-    pub marks: Vec<SectionMark>,
+    pub rail: ListingRail,
     pub rows: Vec<TrackRowViewModel>,
     pub visible_range: Range<usize>,
 }
@@ -228,7 +242,7 @@ impl Default for AlbumsViewModel {
             library_is_empty: false,
             totals: ListingTotals::default(),
             sort: default_album_sort(),
-            marks: Vec::new(),
+            rail: ListingRail::default(),
             rows: Vec::new(),
             visible_range: 0..0,
         }
@@ -243,7 +257,7 @@ pub struct AlbumsViewModel {
     pub library_is_empty: bool,
     pub totals: ListingTotals,
     pub sort: AlbumSortSpec,
-    pub marks: Vec<SectionMark>,
+    pub rail: ListingRail,
     pub rows: Vec<AlbumRowViewModel>,
     pub visible_range: Range<usize>,
 }
@@ -276,7 +290,7 @@ pub struct ArtistsViewModel {
     pub filter: ListingFilter,
     pub total_count: usize,
     pub totals: ListingTotals,
-    pub marks: Vec<SectionMark>,
+    pub rail: ListingRail,
     pub rows: Vec<ArtistRowViewModel>,
     pub visible_range: Range<usize>,
 }

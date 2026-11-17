@@ -3,7 +3,7 @@ use std::ops::Range;
 use gpui::prelude::*;
 use gpui::{Context, Div, ObjectFit, Stateful, div, img, px};
 use tape_app::{
-    AppCommand, CatalogCommand, CatalogViewModel, MAX_TRACK_ROWS, TagCommand, TrackRowViewModel,
+    AppCommand, CatalogCommand, CatalogViewModel, MAX_ROWS, TagCommand, TrackRowViewModel,
     TrackSortKey, TracksViewModel,
 };
 use tape_core::{Placement, TagId};
@@ -201,9 +201,9 @@ impl TapeRoot {
             .w_full()
             .h(px(36.))
             .relative()
-            .pl_3()
-            // Room for the rail over the listing.
-            .pr_4()
+            // Room for the rail at the left.
+            .pl_6()
+            .pr_3()
             .py_1()
             .when(!playable, |row| row.text_color(t.text_muted))
             .hover(|style| style.bg(theme().track_bg_hover))
@@ -316,7 +316,7 @@ impl TapeRoot {
                             },
                         )
                         .on_visible_range(move |visible, _window, cx| {
-                            window_entity.update(cx, |this, _| this.request_track_rows(visible));
+                            window_entity.update(cx, |this, _| this.request_rows(visible));
                         }),
                     )
                     .child(
@@ -324,20 +324,11 @@ impl TapeRoot {
                             handle: &base_handle,
                             state: &self.rails.tracks,
                             notify_id,
-                            rows: row_count,
+                            rail: &track_data.rail,
+                            total: row_count,
                             per_line: 1,
-                            marks: &track_data.marks,
-                            // Only the rows loaded say their value.
-                            label_at: &|row| {
-                                let track = track_data.rows.get(row.checked_sub(loaded_from)?)?;
-                                match track_data.sort.first()?.key {
-                                    TrackSortKey::Title => Some(track.title.clone()),
-                                    TrackSortKey::Artist => Some(track.artist.clone()),
-                                    TrackSortKey::Album => track.album.clone(),
-                                    TrackSortKey::Year => track.year.map(|year| year.to_string()),
-                                    _ => None,
-                                }
-                            },
+                            line_height: px(36.),
+                            top_padding: px(0.),
                         }
                         .render(),
                     ),
@@ -512,33 +503,38 @@ fn window_to_request(
         return None;
     }
     let start = if visible.start < loaded.start {
-        (visible.end + MAX_TRACK_ROWS / 4).saturating_sub(MAX_TRACK_ROWS)
+        (visible.end + MAX_ROWS / 4).saturating_sub(MAX_ROWS)
     } else {
-        visible.start.saturating_sub(MAX_TRACK_ROWS / 4)
+        visible.start.saturating_sub(MAX_ROWS / 4)
     }
-    .min(total.saturating_sub(MAX_TRACK_ROWS));
-    Some(start..start + MAX_TRACK_ROWS)
+    .min(total.saturating_sub(MAX_ROWS));
+    Some(start..start + MAX_ROWS)
 }
 
 impl TapeRoot {
-    /// The track list shows these rows: ask for others if they are not loaded.
-    fn request_track_rows(&mut self, visible: Range<usize>) {
-        let Some(data) = self.track_data() else {
+    /// The rows of the listing shown that are loaded, and how many it has.
+    pub(crate) fn loaded_rows(&self) -> Option<(&Range<usize>, usize)> {
+        match &self.catalog_view {
+            CatalogViewModel::Tracks(data) => Some((&data.visible_range, data.total_count)),
+            CatalogViewModel::Albums(data) => Some((&data.visible_range, data.total_count)),
+            CatalogViewModel::Artists(data) => Some((&data.visible_range, data.total_count)),
+            CatalogViewModel::Album(_) | CatalogViewModel::Artist(_) => None,
+        }
+    }
+
+    /// A listing shows these rows: ask for others if they are not loaded.
+    pub(crate) fn request_rows(&mut self, visible: Range<usize>) {
+        let Some((loaded, total)) = self.loaded_rows() else {
             return;
         };
-        let window = window_to_request(
-            &visible,
-            &data.visible_range,
-            data.total_count,
-            self.requested_track_rows.as_ref(),
-        );
+        let window = window_to_request(&visible, loaded, total, self.requested_rows.as_ref());
         if let Some(window) = window {
-            log::info!("asking for track rows {window:?} (rows {visible:?} on screen)");
+            log::info!("asking for rows {window:?} (rows {visible:?} on screen)");
             // Recorded once sent: a window that was not sent is asked again.
-            if self.dispatch(AppCommand::Catalog(CatalogCommand::SetTrackRange(
+            if self.dispatch(AppCommand::Catalog(CatalogCommand::SetRange(
                 window.clone(),
             ))) {
-                self.requested_track_rows = Some(window);
+                self.requested_rows = Some(window);
             }
         }
     }

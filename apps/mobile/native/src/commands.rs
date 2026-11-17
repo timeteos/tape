@@ -95,10 +95,6 @@ fn parse_album_sort(name: &str, order: SortOrder) -> MobileBridgeResult<SortBy<A
     Ok(SortBy { key, order })
 }
 
-/// The rows of the track listing asked for when it is shown; the UI asks for
-/// others as it scrolls.
-const FIRST_TRACK_ROWS: std::ops::Range<usize> = 0..200;
-
 pub struct MobileBridge {
     shell: TapeApp,
     observer: Mutex<Option<ObserverHandle>>,
@@ -177,9 +173,7 @@ impl MobileBridge {
     /// Closes any page.
     pub fn set_library_group_by(&self, group_by: MobileLibraryGroupBy) -> MobileBridgeResult<()> {
         self.dispatch_app(AppCommand::Catalog(match group_by {
-            MobileLibraryGroupBy::Track => CatalogCommand::ShowTracks {
-                range: FIRST_TRACK_ROWS,
-            },
+            MobileLibraryGroupBy::Track => CatalogCommand::ShowTracks,
             MobileLibraryGroupBy::Album => CatalogCommand::ShowAlbums,
             MobileLibraryGroupBy::Artist => CatalogCommand::ShowArtists,
         }))
@@ -216,8 +210,9 @@ impl MobileBridge {
         self.dispatch_app(AppCommand::Catalog(CatalogCommand::ClosePage))
     }
 
-    pub fn set_library_track_visible_range(&self, start: u32, end: u32) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Catalog(CatalogCommand::SetTrackRange(
+    /// Ask for other rows of the listing shown.
+    pub fn set_library_visible_range(&self, start: u32, end: u32) -> MobileBridgeResult<()> {
+        self.dispatch_app(AppCommand::Catalog(CatalogCommand::SetRange(
             start as usize..end as usize,
         )))
     }

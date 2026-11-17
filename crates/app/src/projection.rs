@@ -87,7 +87,7 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
         return Ok(());
     }
     // Paging or sorting the same listing does not change its totals, and
-    // paging does not change its marks: they are not read again on each
+    // paging does not change its rail: they are not read again on each
     // scroll.
     let known = shown
         .filter(|shown| catalog::same_listing(&shown.catalog, &wanted))

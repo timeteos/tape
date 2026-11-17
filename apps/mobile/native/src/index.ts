@@ -30,11 +30,11 @@ export async function closePage(): Promise<void> {
   await TapeMobileBridgeModule.closePage();
 }
 
-export async function setLibraryTrackVisibleRange(
+export async function setLibraryVisibleRange(
   start: number,
   end: number,
 ): Promise<void> {
-  await TapeMobileBridgeModule.setLibraryTrackVisibleRange(start, end);
+  await TapeMobileBridgeModule.setLibraryVisibleRange(start, end);
 }
 
 export async function setSelectedTags(

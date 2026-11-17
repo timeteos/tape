@@ -76,7 +76,7 @@ impl TapeRoot {
             return div().into_any_element();
         };
 
-        if album_data.rows.is_empty() {
+        if album_data.total_count == 0 {
             return h_flex()
                 .flex_1()
                 .p_3()
@@ -87,16 +87,27 @@ impl TapeRoot {
         }
 
         let albums = album_data.rows.clone();
+        let loaded_from = album_data.visible_range.start;
         let entity = cx.entity().clone();
+        let window_entity = entity.clone();
         let notify_id = entity.entity_id();
         let handle = self.scroll.albums.0.borrow().base_handle.clone();
         let grid = uniform_grid(
             "album-grid",
-            albums.len(),
+            album_data.total_count,
             self.scroll.albums.clone(),
             move |index, _window, _cx| {
-                let album = &albums[index];
                 let t = theme();
+                // A card whose album is not loaded yet is an empty one.
+                let Some(album) = index.checked_sub(loaded_from).and_then(|at| albums.get(at))
+                else {
+                    return v_flex()
+                        .id(("album-card", index))
+                        .size_full()
+                        .bg(t.bg_surface)
+                        .rounded_lg()
+                        .into_any_element();
+                };
                 let album_id = album.id.clone();
                 let title = album.title.clone();
                 let artist = with_year(album.artist.clone(), album.year);
@@ -160,6 +171,9 @@ impl TapeRoot {
                     .into_any_element()
             },
         )
+        .on_visible_range(move |visible, _window, cx| {
+            window_entity.update(cx, |this, _| this.request_rows(visible));
+        })
         .min_item_width(px(MIN_CARD_SIZE))
         .max_item_width(px(MAX_CARD_SIZE))
         .item_extra_height(px(72.0))
@@ -171,25 +185,17 @@ impl TapeRoot {
             handle: &handle,
             state: &self.rails.albums,
             notify_id,
-            rows: album_data.rows.len(),
+            rail: &album_data.rail,
+            total: album_data.total_count,
             per_line,
-            marks: &album_data.marks,
-            label_at: &|index| {
-                let album = album_data.rows.get(index)?;
-                Some(match album_data.sort.first()?.key {
-                    AlbumSortKey::Title => album.title.clone(),
-                    AlbumSortKey::Artist => album.artist.clone(),
-                    AlbumSortKey::Year => {
-                        album.year.map_or("—".to_owned(), |year| year.to_string())
-                    }
-                })
-            },
+            line_height: grid.row_stride(handle.bounds().size.width),
+            top_padding: px(GRID_PADDING_Y),
         }
         .render();
 
         // No bottom padding: the grid scrolls down to the window's edge, and
-        // its own padding spaces the last row. No right padding either: the
-        // rail is at the window's edge, and the grid leaves room for it.
+        // its own padding spaces the last row. The grid leaves room at its
+        // left for the rail.
         v_flex()
             .flex_1()
             .flex_basis(relative(0.))
@@ -207,7 +213,7 @@ impl TapeRoot {
                     .flex_basis(relative(0.))
                     .min_h_0()
                     .relative()
-                    .pr_4()
+                    .pl_5()
                     .child(grid)
                     .child(rail),
             )

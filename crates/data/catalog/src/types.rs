@@ -25,6 +25,15 @@ pub struct LibraryInfo {
     pub created_at_ms: i64,
 }
 
+/// The value of a listing's first sort key at one row: a tick of its rail
+/// (ADR 0012).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SortValue {
+    Text(String),
+    Year(u32),
+    Seconds(u32),
+}
+
 /// A member of the library: a device that may sync it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {

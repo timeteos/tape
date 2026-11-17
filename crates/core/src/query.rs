@@ -84,7 +84,6 @@ pub enum TrackSort {
     Artist,
     Duration,
     TrackNumber,
-    RecentlyAdded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -1208,7 +1208,7 @@ fn app_view(app: &TapeApp) -> AppCommandView {
 fn show_tracks(view: &AppCommandView) {
     view.commands
         .dispatch(crate::AppCommand::Catalog(
-            crate::CatalogCommand::ShowTracks { range: 0..200 },
+            crate::CatalogCommand::ShowTracks,
         ))
         .unwrap();
 }
@@ -2461,7 +2461,7 @@ fn canonic_play_starts_at_the_beginning_not_at_the_visible_window() {
     let all = rows(&view);
     dispatch(
         &view,
-        crate::AppCommand::Catalog(crate::CatalogCommand::SetTrackRange(1..2)),
+        crate::AppCommand::Catalog(crate::CatalogCommand::SetRange(1..2)),
     );
     wait_for(view.views.catalog.updates.clone(), |catalog| {
         track_rows(catalog).len() == 1
@@ -2651,9 +2651,9 @@ fn playing_from_a_window_queues_the_whole_listing_in_its_order() {
 
     // The view model holds only a window of the listing.
     view.commands
-        .dispatch(crate::AppCommand::Catalog(
-            crate::CatalogCommand::SetTrackRange(0..2),
-        ))
+        .dispatch(crate::AppCommand::Catalog(crate::CatalogCommand::SetRange(
+            0..2,
+        )))
         .unwrap();
     let window = wait_for(view.views.catalog.updates.clone(), |catalog| {
         track_rows(catalog).len() == 2
@@ -5062,7 +5062,7 @@ fn deleting_an_album_deletes_its_tracks_and_their_local_files() {
     let view = app_with_library(&app);
     let (a, _) = two_albums(&app, &view);
     let catalog = view.views.catalog.updates.clone();
-    catalog_command(&view, crate::CatalogCommand::ShowTracks { range: 0..200 });
+    catalog_command(&view, crate::CatalogCommand::ShowTracks);
     wait_for(catalog.clone(), |shown| tracks_total(shown) == Some(3));
     // The plan counts the album's tracks, wherever their files are.
     let plan = app
@@ -5106,7 +5106,7 @@ fn adding_an_album_to_a_tag_adds_its_tracks() {
             album_id: a,
         }),
     );
-    catalog_command(&view, crate::CatalogCommand::ShowTracks { range: 0..200 });
+    catalog_command(&view, crate::CatalogCommand::ShowTracks);
     catalog_command(
         &view,
         crate::CatalogCommand::SetTagFilter {
@@ -5546,7 +5546,7 @@ fn catalog_play_buttons_work_from_grouped_views_and_skip_missing_files() {
         } else {
             dispatch(
                 &view,
-                crate::AppCommand::Catalog(crate::CatalogCommand::SetTrackRange(1..2)),
+                crate::AppCommand::Catalog(crate::CatalogCommand::SetRange(1..2)),
             );
             wait_for(view.views.catalog.updates.clone(), |catalog| {
                 track_rows(catalog).len() == 1
@@ -5815,6 +5815,73 @@ fn tracks_sort_and_total(
     }
 }
 
+#[test]
+fn albums_and_artists_load_only_their_window_and_the_rail_follows_the_sort() {
+    use crate::{AlbumSortKey, CatalogCommand, CatalogViewModel, SortBy, SortOrder, SortValue};
+    let (_dir, _app, view) = app_with_two_local_tracks();
+    let catalog = view.views.catalog.updates.clone();
+    let titles = |titles: &[&str]| -> Vec<Option<SortValue>> {
+        titles
+            .iter()
+            .map(|title| Some(SortValue::Text((*title).to_owned())))
+            .collect()
+    };
+
+    catalog_command(&view, CatalogCommand::RefreshLibrary);
+    catalog_command(&view, CatalogCommand::ShowAlbums);
+    let albums = |shown: &CatalogViewModel| match shown {
+        CatalogViewModel::Albums(albums) => Some(albums.clone()),
+        _ => None,
+    };
+    let all = wait_for(catalog.clone(), |shown| {
+        albums(shown).is_some_and(|albums| albums.rows.len() == 3)
+    });
+    let all = albums(&all).unwrap();
+    assert_eq!((all.total_count, all.rail.step), (3, 1));
+    assert_eq!(all.rail.ticks, titles(&["Artist", "Artist", "Artist"]));
+
+    // Paging reads the rows asked for, and the rail stays.
+    catalog_command(&view, CatalogCommand::SetRange(1..3));
+    let paged = wait_for(catalog.clone(), |shown| {
+        albums(shown).is_some_and(|albums| albums.visible_range == (1..3))
+    });
+    let paged = albums(&paged).unwrap();
+    assert_eq!(paged.rows, all.rows[1..]);
+    assert_eq!((paged.total_count, paged.rail), (3, all.rail));
+    catalog_command(&view, CatalogCommand::SetRange(2..3));
+    let paged = wait_for(catalog.clone(), |shown| {
+        albums(shown).is_some_and(|albums| albums.visible_range == (2..3))
+    });
+    assert_eq!(albums(&paged).unwrap().rows, all.rows[2..]);
+
+    // Another sort restarts the rows at the first, of the same number, and
+    // has its own rail.
+    let by_title = SortBy {
+        key: AlbumSortKey::Title,
+        order: SortOrder::Up,
+    };
+    catalog_command(&view, CatalogCommand::SetAlbumSort(by_title));
+    let sorted = wait_for(catalog.clone(), |shown| {
+        albums(shown).is_some_and(|albums| albums.sort[0] == by_title)
+    });
+    let sorted = albums(&sorted).unwrap();
+    assert_eq!((sorted.visible_range, sorted.rows.len()), (0..1, 1));
+    assert_eq!(sorted.rail.ticks, titles(&["Disc", "Far", "Unknown album"]));
+
+    catalog_command(&view, CatalogCommand::ShowArtists);
+    catalog_command(&view, CatalogCommand::SetRange(1..2));
+    let artists = wait_for(catalog, |shown| {
+        matches!(shown, CatalogViewModel::Artists(artists)
+            if artists.visible_range == (1..2))
+    });
+    let CatalogViewModel::Artists(artists) = artists else {
+        unreachable!()
+    };
+    assert_eq!((artists.total_count, artists.rows.len()), (2, 1));
+    assert_eq!(artists.rows[0].name, "Other");
+    assert_eq!(artists.rail.ticks, titles(&["Artist", "Other"]));
+}
+
 fn albums_sort(catalog: &crate::CatalogViewModel) -> Option<crate::AlbumSortSpec> {
     match catalog {
         crate::CatalogViewModel::Albums(view) => Some(view.sort),
@@ -5831,7 +5898,7 @@ fn catalog_command(view: &AppCommandView, command: crate::CatalogCommand) {
 fn two_tags(view: &AppCommandView) -> (tape_core::TagId, tape_core::TagId) {
     let catalog = view.views.catalog.updates.clone();
     catalog_command(view, crate::CatalogCommand::RefreshLibrary);
-    catalog_command(view, crate::CatalogCommand::ShowTracks { range: 0..200 });
+    catalog_command(view, crate::CatalogCommand::ShowTracks);
     let shown = wait_for(catalog, |shown| track_rows(shown).len() == 4);
     let rows = track_rows(&shown);
     for (name, row) in [("x", &rows[0]), ("y", &rows[1])] {
@@ -5866,7 +5933,7 @@ fn each_listing_view_remembers_its_sort_across_views_and_restarts() {
     };
 
     catalog_command(&view, CatalogCommand::RefreshLibrary);
-    catalog_command(&view, CatalogCommand::ShowTracks { range: 0..200 });
+    catalog_command(&view, CatalogCommand::ShowTracks);
     wait_for(catalog.clone(), |shown| {
         tracks_sort_and_total(shown) == Some((default_track_sort(), 4))
     });
@@ -5885,7 +5952,7 @@ fn each_listing_view_remembers_its_sort_across_views_and_restarts() {
         albums_sort(shown) == Some(sort_first(by_year, &default_album_sort()))
     });
 
-    catalog_command(&view, CatalogCommand::ShowTracks { range: 0..200 });
+    catalog_command(&view, CatalogCommand::ShowTracks);
     wait_for(catalog.clone(), |shown| {
         tracks_sort_and_total(shown)
             .is_some_and(|(sort, _)| sort == sort_first(by_duration, &default_track_sort()))
@@ -5962,7 +6029,7 @@ fn a_tag_selection_remembers_the_listing_it_showed() {
     // A selection only looked at, never grouped or sorted, remembers its
     // listing too: X+Y seen with tracks shows tracks again after Y's albums.
     select(None);
-    catalog_command(&view, CatalogCommand::ShowTracks { range: 0..200 });
+    catalog_command(&view, CatalogCommand::ShowTracks);
     wait_for(catalog.clone(), |shown| {
         tracks_sort_and_total(shown).is_some_and(|(_, n)| n == 4)
     });
@@ -6170,7 +6237,7 @@ fn all_the_music_goes_back_to_the_albums_a_library_opened_on() {
     let select = |tag_ids| catalog_command(&view, CatalogCommand::SetTagFilter { tag_ids });
 
     select(Some(vec![tag]));
-    catalog_command(&view, CatalogCommand::ShowTracks { range: 0..200 });
+    catalog_command(&view, CatalogCommand::ShowTracks);
     wait_for(catalog.clone(), |shown| {
         tracks_sort_and_total(shown).is_some()
     });
@@ -6190,7 +6257,7 @@ fn deleting_a_selected_tag_shows_what_the_remaining_selection_last_showed() {
     catalog_command(&view, CatalogCommand::ShowAlbums);
     wait_for(catalog.clone(), |shown| albums_sort(shown).is_some());
     select(Some(vec![x.clone(), y.clone()]));
-    catalog_command(&view, CatalogCommand::ShowTracks { range: 0..200 });
+    catalog_command(&view, CatalogCommand::ShowTracks);
     wait_for(catalog.clone(), |shown| {
         tracks_sort_and_total(shown).is_some()
     });

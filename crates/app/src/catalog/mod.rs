@@ -1,5 +1,4 @@
 pub(crate) mod search;
-mod sections;
 pub(crate) mod tags;
 
 use std::collections::HashMap;
@@ -7,8 +6,8 @@ use std::ops::Range;
 
 use tape_catalog::CatalogTrackRow;
 use tape_core::{
-    AlbumGroup, AlbumGroupQuery, AlbumId, AlbumSort, AlbumSortOrder, ArtistId, ArtistQuery,
-    ArtistSort, BlobId, TagId, TrackFilter, TrackQuery, TrackSort, TrackSortOrder,
+    AlbumGroupQuery, AlbumId, AlbumSort, AlbumSortOrder, ArtistId, ArtistQuery, ArtistSort, BlobId,
+    TagId, TrackFilter, TrackQuery, TrackSort, TrackSortOrder,
 };
 
 use crate::CatalogCommand;
@@ -22,11 +21,10 @@ use crate::view_models::sort_first;
 use crate::{
     AlbumDiscViewModel, AlbumRowViewModel, AlbumSortKey, AlbumViewModel, AlbumsViewModel,
     AppResult, ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogViewModel, FileHolder,
-    ListingFilter, ListingTotals, MAX_TRACK_ROWS, SectionMark, SortBy, SortOrder,
+    ListingFilter, ListingRail, ListingTotals, MAX_ROWS, RAIL_TICKS, SortBy, SortOrder,
     TrackRowViewModel, TrackSortKey, TracksViewModel, default_album_sort, default_track_sort,
     duration_ms, tag_track_sort,
 };
-use sections::{marks, name_section, row_marks, year_section};
 
 /// Listing/search commands say what to show; session projections compute them.
 /// Listening statistics are read once on request and published directly.
@@ -36,11 +34,9 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
             crate::listening_stats::show(state, period, back).await?
         }
         CatalogCommand::SearchPalette(text) => state.projections().search(text),
-        CatalogCommand::ShowTracks { range } => {
-            show(state, ListingKind::Tracks, range).await?;
-        }
-        CatalogCommand::ShowAlbums => show(state, ListingKind::Albums, FIRST_TRACK_ROWS).await?,
-        CatalogCommand::ShowArtists => show(state, ListingKind::Artists, FIRST_TRACK_ROWS).await?,
+        CatalogCommand::ShowTracks => show(state, ListingKind::Tracks).await?,
+        CatalogCommand::ShowAlbums => show(state, ListingKind::Albums).await?,
+        CatalogCommand::ShowArtists => show(state, ListingKind::Artists).await?,
         CatalogCommand::SetTrackSort(first) => {
             let first = SortBy {
                 // The tag's order is never reversed.
@@ -54,7 +50,7 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
             let shown = state
                 .catalog_state
                 .read(|catalog| match &catalog.library.shown {
-                    Shown::Tracks { sort, .. }
+                    Shown::Tracks { sort }
                         if catalog.page.is_none()
                             && (first.key != TrackSortKey::TagOrder
                                 || is_one_tag(&catalog.library.selected_tags)) =>
@@ -96,8 +92,8 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
             state.update_catalog_state(|catalog| catalog.open(Page::Artist(id)));
         }
         CatalogCommand::ClosePage => state.update_catalog_state(CatalogState::close_page),
-        CatalogCommand::SetTrackRange(range) => {
-            state.update_catalog_state(|catalog| catalog.set_track_range(range));
+        CatalogCommand::SetRange(range) => {
+            state.update_catalog_state(|catalog| catalog.set_range(range));
         }
         CatalogCommand::SetLocalOnly(local_only) => {
             state.update_catalog_state(|catalog| catalog.set_local_only(local_only));
@@ -108,8 +104,8 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
     Ok(())
 }
 
-/// The rows of the tracks the core asks for when the UI did not say.
-pub(crate) const FIRST_TRACK_ROWS: Range<usize> = 0..MAX_TRACK_ROWS;
+/// The rows the core asks for when the UI did not say.
+pub(crate) const FIRST_ROWS: Range<usize> = 0..MAX_ROWS;
 
 /// Whether the selection is exactly one tag: the only one a tag's order applies to.
 fn is_one_tag(selected_tags: &Option<Vec<TagId>>) -> bool {
@@ -118,13 +114,13 @@ fn is_one_tag(selected_tags: &Option<Vec<TagId>>) -> bool {
 
 /// Show `kind` for the tag selection, in the sort this device remembers for
 /// it, and remember it as the selection's listing.
-async fn show(state: &AppState, kind: ListingKind, range: Range<usize>) -> AppResult<()> {
+async fn show(state: &AppState, kind: ListingKind) -> AppResult<()> {
     let selection = state
         .catalog_state
         .read(|catalog| catalog.library.selected_tags.clone());
     let key = selection_key(&selection);
     let store = &state.device.store;
-    let shown = shown(&store.listing_view(&key).await?, &selection, kind, range);
+    let shown = shown(&store.listing_view(&key).await?, &selection, kind);
     store.set_listing_kind(&key, kind).await?;
     state.update_catalog_state(|catalog| catalog.show(shown));
     Ok(())
@@ -139,28 +135,22 @@ pub(crate) async fn first_listing(state: &AppState) -> Shown {
         let key = selection_key(&None);
         let row = store.listing_view(&key).await?;
         let kind = row.kind.unwrap_or(ListingKind::Albums);
-        let shown = shown(&row, &None, kind, FIRST_TRACK_ROWS);
+        let shown = shown(&row, &None, kind);
         store.set_listing_kind(&key, kind).await?;
         AppResult::Ok(shown)
     };
     remembered.await.unwrap_or_else(|error| {
         log::warn!("cannot read the listing last shown: {error}");
-        shown(
-            &ListingView::default(),
-            &None,
-            ListingKind::Albums,
-            FIRST_TRACK_ROWS,
-        )
+        shown(&ListingView::default(), &None, ListingKind::Albums)
     })
 }
 
 /// The listing `kind` with the sort the view remembers for it, the default
-/// otherwise (the tag's order for one tag). `range` is the tracks' rows.
+/// otherwise (the tag's order for one tag).
 pub(crate) fn shown(
     row: &ListingView,
     selected_tags: &Option<Vec<TagId>>,
     kind: ListingKind,
-    range: Range<usize>,
 ) -> Shown {
     match kind {
         ListingKind::Tracks => Shown::Tracks {
@@ -171,7 +161,6 @@ pub(crate) fn shown(
                     default_track_sort()
                 }
             }),
-            range,
         },
         ListingKind::Albums => Shown::Albums {
             sort: row.album_sort.unwrap_or_else(default_album_sort),
@@ -196,24 +185,27 @@ pub(crate) fn same_listing(before: &CatalogState, after: &CatalogState) -> bool 
 #[derive(Debug, Clone)]
 pub(crate) struct Known {
     pub totals: ListingTotals,
-    /// The primary sort a track listing's marks are for, and the marks.
-    pub track_marks: Option<(SortBy<TrackSortKey>, Vec<SectionMark>)>,
+    /// The order the rail is for: any key of the sort changes it.
+    pub shown: Shown,
+    pub rail: ListingRail,
 }
 
 pub(crate) fn known_of(view: &CatalogViewModel) -> Option<Known> {
-    let known = |totals| Known {
-        totals,
-        track_marks: None,
+    let (totals, shown, rail) = match view {
+        CatalogViewModel::Tracks(data) => {
+            (data.totals, Shown::Tracks { sort: data.sort }, &data.rail)
+        }
+        CatalogViewModel::Albums(data) => {
+            (data.totals, Shown::Albums { sort: data.sort }, &data.rail)
+        }
+        CatalogViewModel::Artists(data) => (data.totals, Shown::Artists, &data.rail),
+        CatalogViewModel::Album(_) | CatalogViewModel::Artist(_) => return None,
     };
-    match view {
-        CatalogViewModel::Tracks(data) => Some(Known {
-            totals: data.totals,
-            track_marks: data.sort.first().map(|by| (*by, data.marks.clone())),
-        }),
-        CatalogViewModel::Albums(data) => Some(known(data.totals)),
-        CatalogViewModel::Artists(data) => Some(known(data.totals)),
-        CatalogViewModel::Album(_) | CatalogViewModel::Artist(_) => None,
-    }
+    Some(Known {
+        totals,
+        shown,
+        rail: rail.clone(),
+    })
 }
 
 /// The tracks the catalog shows for `state`, all of them, in their order.
@@ -223,7 +215,7 @@ pub(crate) fn listing_tracks_query(state: &CatalogState) -> TrackQuery {
     match (&state.page, &state.library.shown) {
         (Some(Page::Album(id)), _) => album_tracks(id),
         (Some(Page::Artist(id)), _) => artist_tracks(id),
-        (None, Shown::Tracks { sort, .. }) => library_tracks(&state.library, sort),
+        (None, Shown::Tracks { sort }) => library_tracks(&state.library, sort),
         (None, Shown::Albums { .. } | Shown::Artists) => TrackQuery::new()
             .filter(track_filter(
                 &state.library.selected_tags,
@@ -312,15 +304,11 @@ pub(crate) async fn catalog_view(
     let view = match (&state.page, &listing.shown) {
         (Some(Page::Album(id)), _) => album_view(library, failures, id).await?,
         (Some(Page::Artist(id)), _) => artist_view(library, failures, id).await?,
-        (None, Shown::Tracks { sort, range }) => {
-            track_list_view(library, failures, listing, sort, range, known).await?
+        (None, Shown::Tracks { sort }) => {
+            track_list_view(library, failures, listing, sort, known).await?
         }
-        (None, Shown::Albums { sort }) => {
-            album_list_view(library, listing, sort, known.map(|known| known.totals)).await?
-        }
-        (None, Shown::Artists) => {
-            artist_list_view(library, listing, known.map(|known| known.totals)).await?
-        }
+        (None, Shown::Albums { sort }) => album_list_view(library, listing, sort, known).await?,
+        (None, Shown::Artists) => artist_list_view(library, listing, known).await?,
     };
     log::debug!("catalog view loaded {}", catalog_view_summary(&view));
     Ok(view)
@@ -333,25 +321,46 @@ fn listing_filter(listing: &Listing) -> ListingFilter {
     }
 }
 
+/// The totals and the rail of a listing shown in order `shown`: those
+/// `known` has, when it is for the same order, else `None`.
+fn reuse(known: Option<Known>, shown: &Shown) -> (Option<ListingTotals>, Option<ListingRail>) {
+    match known {
+        Some(known) if known.shown == *shown => (Some(known.totals), Some(known.rail)),
+        Some(known) => (Some(known.totals), None),
+        None => (None, None),
+    }
+}
+
+/// The rows between two ticks of a listing of `total_count` rows.
+fn rail_step(total_count: usize) -> usize {
+    total_count.div_ceil(RAIL_TICKS).max(1)
+}
+
 async fn track_list_view(
     library: &Library,
     failures: &Failures,
     listing: &Listing,
     sort: &crate::TrackSortSpec,
-    range: &Range<usize>,
     known: Option<Known>,
 ) -> AppResult<CatalogViewModel> {
     let query = library_tracks(listing, sort);
+    let range = &listing.range;
     let total_count = library.catalog.count_tracks(query.filter.clone()).await?;
-    let (totals, known_marks) = match known {
-        Some(known) => (known.totals, known.track_marks),
-        None => (listing_totals(library, &query.filter).await?, None),
+    let (totals, rail) = reuse(known, &Shown::Tracks { sort: *sort });
+    let totals = match totals {
+        Some(totals) => totals,
+        None => listing_totals(library, &query.filter).await?,
     };
-    // The loaded window does not change them, only the sort does.
-    let primary = sort.first().copied();
-    let marks = match known_marks {
-        Some((by, marks)) if Some(by) == primary => marks,
-        _ => track_marks(library, &query.filter, primary).await?,
+    let rail = match rail {
+        Some(rail) => rail,
+        None => {
+            let step = rail_step(total_count);
+            let ticks = library
+                .catalog
+                .track_rail(&query.filter, &query.sort, step)
+                .await?;
+            ListingRail { step, ticks }
+        }
     };
     let rows = library
         .catalog
@@ -371,59 +380,47 @@ async fn track_list_view(
         total_count,
         totals,
         sort: *sort,
-        marks,
+        rail,
         visible_range,
         rows,
     }))
-}
-
-/// The sections of the tracks matching `filter` by the primary sort `by`,
-/// when it has sections.
-async fn track_marks(
-    library: &Library,
-    filter: &TrackFilter,
-    by: Option<SortBy<TrackSortKey>>,
-) -> AppResult<Vec<SectionMark>> {
-    let Some(by) = by else {
-        return Ok(Vec::new());
-    };
-    if !matches!(
-        by.key,
-        TrackSortKey::Title | TrackSortKey::Artist | TrackSortKey::Album | TrackSortKey::Year
-    ) {
-        return Ok(Vec::new());
-    }
-    let order = track_sort_orders(&[by])[0];
-    let sections = library.catalog.track_sections(filter, order).await?;
-    Ok(marks(sections.into_iter().map(|(text, count)| {
-        let label = match by.key {
-            TrackSortKey::Year => year_section(text),
-            _ => name_section(&text.unwrap_or_default()),
-        };
-        (label, count)
-    })))
 }
 
 async fn album_list_view(
     library: &Library,
     listing: &Listing,
     sort: &crate::AlbumSortSpec,
-    known_totals: Option<ListingTotals>,
+    known: Option<Known>,
 ) -> AppResult<CatalogViewModel> {
     let album_filter = track_filter(&listing.selected_tags, listing.local_only);
+    let range = &listing.range;
     let total_count = library.catalog.count_album_groups(&album_filter).await?;
     let library_is_empty =
         total_count == 0 && library.catalog.count_tracks(TrackFilter::All).await? == 0;
-    let totals = match known_totals {
+    let (totals, rail) = reuse(known, &Shown::Albums { sort: *sort });
+    let totals = match totals {
         Some(totals) => totals,
         None => listing_totals(library, &album_filter).await?,
+    };
+    let rail = match rail {
+        Some(rail) => rail,
+        None => {
+            let step = rail_step(total_count);
+            let ticks = library
+                .catalog
+                .album_rail(&album_filter, &album_sorts(sort), step)
+                .await?;
+            ListingRail { step, ticks }
+        }
     };
     let groups = library
         .catalog
         .album_groups(
             AlbumGroupQuery::new()
                 .tracks_matching(album_filter)
-                .sort(album_sorts(sort)),
+                .sort(album_sorts(sort))
+                .limit(range_limit(range))
+                .offset(range_offset(range)),
         )
         .await?;
     // The originals of the page's covers, for those without thumbnails.
@@ -432,13 +429,6 @@ async fn album_list_view(
         .await?;
     let ids: Vec<AlbumId> = groups.iter().map(|a| a.album_id.clone()).collect();
     let files = library.catalog.album_files(&ids).await?;
-    let section = |group: &AlbumGroup| match sort.first().map(|by| by.key) {
-        Some(AlbumSortKey::Title) => Some(name_section(&group.title)),
-        Some(AlbumSortKey::Artist) => Some(name_section(&group.artist_sort)),
-        Some(AlbumSortKey::Year) => Some(year_section(group.year)),
-        None => None,
-    };
-    let marks = row_marks(groups.iter().filter_map(section));
     let rows: Vec<AlbumRowViewModel> = groups
         .into_iter()
         .map(|album| {
@@ -464,8 +454,8 @@ async fn album_list_view(
         library_is_empty,
         totals,
         sort: *sort,
-        marks,
-        visible_range: 0..rows.len(),
+        rail,
+        visible_range: range.start..range.start + rows.len(),
         rows,
     }))
 }
@@ -473,24 +463,33 @@ async fn album_list_view(
 async fn artist_list_view(
     library: &Library,
     listing: &Listing,
-    known_totals: Option<ListingTotals>,
+    known: Option<Known>,
 ) -> AppResult<CatalogViewModel> {
     let filter = track_filter(&listing.selected_tags, listing.local_only);
-    let totals = match known_totals {
+    let range = &listing.range;
+    let total_count = library.catalog.count_artists(&filter).await?;
+    let (totals, rail) = reuse(known, &Shown::Artists);
+    let totals = match totals {
         Some(totals) => totals,
         None => listing_totals(library, &filter).await?,
+    };
+    let rail = match rail {
+        Some(rail) => rail,
+        None => {
+            let step = rail_step(total_count);
+            let ticks = library.catalog.artist_rail(&filter, step).await?;
+            ListingRail { step, ticks }
+        }
     };
     let artists = library
         .catalog
         .artists(ArtistQuery {
             sort: vec![ArtistSort::Name],
             filter,
-            limit: None,
-            offset: None,
+            limit: Some(range_limit(range)),
+            offset: Some(range_offset(range)),
         })
         .await?;
-    let total_count = artists.len();
-    let marks = row_marks(artists.iter().map(|artist| name_section(&artist.sort_name)));
     let ids: Vec<ArtistId> = artists.iter().map(|artist| artist.id.clone()).collect();
     let files = library.catalog.artist_files(&ids).await?;
     let rows: Vec<ArtistRowViewModel> = artists
@@ -506,8 +505,8 @@ async fn artist_list_view(
         filter: listing_filter(listing),
         total_count,
         totals,
-        marks,
-        visible_range: 0..rows.len(),
+        rail,
+        visible_range: range.start..range.start + rows.len(),
         rows,
     }))
 }
@@ -807,9 +806,9 @@ fn track_row_view(
     }
 }
 
-/// The rows read for `range`: at most `MAX_TRACK_ROWS`, whatever is asked.
+/// The rows read for `range`: at most `MAX_ROWS`, whatever is asked.
 fn range_limit(range: &Range<usize>) -> u32 {
-    let rows = range.end.saturating_sub(range.start).min(MAX_TRACK_ROWS);
+    let rows = range.end.saturating_sub(range.start).min(MAX_ROWS);
     u32::try_from(rows).unwrap_or(u32::MAX)
 }
 
@@ -837,8 +836,8 @@ mod tests {
     #[test]
     fn a_view_reads_at_most_max_track_rows() {
         assert_eq!(range_limit(&(10..20)), 10);
-        assert_eq!(range_limit(&(0..MAX_TRACK_ROWS)), MAX_TRACK_ROWS as u32);
-        assert_eq!(range_limit(&(500..usize::MAX)), MAX_TRACK_ROWS as u32);
+        assert_eq!(range_limit(&(0..MAX_ROWS)), MAX_ROWS as u32);
+        assert_eq!(range_limit(&(500..usize::MAX)), MAX_ROWS as u32);
         assert_eq!(range_limit(&Range { start: 20, end: 10 }), 0);
     }
 

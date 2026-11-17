@@ -18,6 +18,7 @@ use crate::components::metadata_editor::EditorOrigin;
 use tape_core::{AlbumId, TrackId};
 
 use crate::components::rail::Rails;
+use crate::components::scrollbar::ScrollbarState;
 use crate::components::ui::v_flex;
 
 use crate::theme::theme;
@@ -122,13 +123,15 @@ pub(crate) struct TapeRoot {
     pub(crate) progress_bar_bounds: Option<Bounds<Pixels>>,
     pub(crate) local_error: Option<String>,
     pub(crate) scroll: scroll::ListingScroll,
-    /// The rows of the track listing last asked for while scrolling: not
+    /// The rows of the listing last asked for while scrolling: not
     /// asked again while the visible rows are in them. Forgotten when what is
     /// listed can change (listing, sort, filter, page), when a catalog view
     /// arrives, and when the library changes.
-    pub(crate) requested_track_rows: Option<std::ops::Range<usize>>,
+    pub(crate) requested_rows: Option<std::ops::Range<usize>>,
     pub(crate) tracklist_scroll_handle: UniformListScrollHandle,
     pub(crate) rails: Rails,
+    /// The scrollbar of the playback queue.
+    pub(crate) tracklist_scrollbar: ScrollbarState,
     /// Subscriptions bound to the current core session; replaced (and thereby
     /// cancelled) on every session change.
     session_tasks: Vec<Task<()>>,
@@ -256,9 +259,10 @@ impl TapeRoot {
             progress_bar_bounds: None,
             local_error: None,
             scroll: Default::default(),
-            requested_track_rows: None,
+            requested_rows: None,
             tracklist_scroll_handle: UniformListScrollHandle::default(),
             rails: Rails::default(),
+            tracklist_scrollbar: ScrollbarState::default(),
             session_tasks: Vec::new(),
         };
 
