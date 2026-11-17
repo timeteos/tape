@@ -9,7 +9,7 @@ fn decoder_panics_fail_only_the_current_item() {
             id: 1,
             track: TrackId(OpId::new(DeviceId(1), 1)),
             path: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../import/tests/fixtures/sine.flac"),
+                .join("../import-export/tests/fixtures/sine.flac"),
             title: String::new(),
             artist: String::new(),
             album: None,

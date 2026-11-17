@@ -7,7 +7,8 @@ fn item(id: u64) -> Item {
     Item {
         id,
         track: TrackId(OpId::new(DeviceId(1), 1)),
-        path: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../import/tests/fixtures/sine.flac"),
+        path: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../import-export/tests/fixtures/sine.flac"),
         title: String::new(),
         artist: String::new(),
         album: None,

@@ -9,7 +9,7 @@ fn item(n: u32, file: &str) -> Item {
         id: u64::from(n),
         track: TrackId(OpId::new(DeviceId(1), n)),
         path: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../import/tests/fixtures")
+            .join("../import-export/tests/fixtures")
             .join(file),
         title: file.into(),
         artist: String::new(),
