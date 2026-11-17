@@ -13,6 +13,7 @@ const DEFAULT_ITEM_EXTRA_HEIGHT: f32 = 50.0;
 const DEFAULT_OVERSCAN_ROWS: usize = 1;
 
 type RenderItemCallback = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
+type VisibleRangeCallback = dyn Fn(std::ops::Range<usize>, &mut Window, &mut App);
 
 pub struct UniformGrid {
     item_count: usize,
@@ -24,6 +25,7 @@ pub struct UniformGrid {
     bottom_padding: Pixels,
     item_extra_height: Pixels,
     overscan_rows: usize,
+    on_visible_range: Option<Rc<VisibleRangeCallback>>,
     interactivity: Interactivity,
     render_item: RenderItemCallback,
 }
@@ -112,6 +114,7 @@ impl UniformGrid {
             bottom_padding: px(0.0),
             item_extra_height: px(DEFAULT_ITEM_EXTRA_HEIGHT),
             overscan_rows: DEFAULT_OVERSCAN_ROWS,
+            on_visible_range: None,
             interactivity,
             render_item: Rc::new(render_item),
         };
@@ -148,6 +151,15 @@ impl UniformGrid {
         self
     }
 
+    /// Called each frame with the items drawn, overscan included.
+    pub fn on_visible_range(
+        mut self,
+        callback: impl Fn(std::ops::Range<usize>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_visible_range = Some(Rc::new(callback));
+        self
+    }
+
     pub fn item_extra_height(mut self, height: Pixels) -> Self {
         self.item_extra_height = height;
         self
@@ -167,6 +179,14 @@ impl UniformGrid {
         self.sizing()
             .metrics(viewport_width, self.item_count)
             .columns
+    }
+
+    /// The height of a line of items with the gap under it, in a grid
+    /// `viewport_width` wide.
+    pub fn row_stride(&self, viewport_width: Pixels) -> Pixels {
+        self.sizing()
+            .metrics(viewport_width, self.item_count)
+            .row_stride
     }
 
     fn compute_metrics(&self, viewport_width: Pixels) -> GridMetrics {
@@ -257,6 +277,7 @@ impl Element for UniformGrid {
         let gap = self.gap.max(px(0.0));
         let top_padding = self.top_padding.max(px(0.0));
         let render_item = self.render_item.clone();
+        let on_visible_range = self.on_visible_range.clone();
         let content_size = self.content_size_for(bounds);
         let scroll_handle = self.scroll_handle.clone();
         let metrics_for_bounds = self.compute_metrics(bounds.size.width);
@@ -293,6 +314,12 @@ impl Element for UniformGrid {
 
                 let start_row = first_visible_row.saturating_sub(overscan_rows);
                 let end_row = cmp::min(last_visible_row + overscan_rows, metrics.row_count);
+
+                if let Some(callback) = on_visible_range.as_ref() {
+                    let first = start_row * metrics.columns;
+                    let end = cmp::min(end_row * metrics.columns, item_count);
+                    callback(first..end, window, cx);
+                }
 
                 let content_mask = ContentMask { bounds };
                 window.with_content_mask(Some(content_mask), |window| {

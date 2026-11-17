@@ -3,7 +3,7 @@ use tape_core::{
 };
 use turso::Value;
 
-use crate::CatalogError;
+use crate::{CatalogError, SortValue};
 
 #[derive(Debug, Clone)]
 pub struct SqlQuery {
@@ -31,7 +31,7 @@ pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
         sql.push_str(&where_sql);
     }
 
-    sql.push_str(&track_order_by(&query.sort));
+    sql.push_str(&format!(" ORDER BY {}", track_order_fields(&query.sort)));
     append_pagination(&mut sql, &mut builder.params, query.limit, query.offset);
 
     Ok(SqlQuery {
@@ -50,7 +50,7 @@ pub fn track_ids_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
         sql.push_str(" WHERE ");
         sql.push_str(&where_sql);
     }
-    sql.push_str(&track_order_by(&query.sort));
+    sql.push_str(&format!(" ORDER BY {}", track_order_fields(&query.sort)));
     append_pagination(&mut sql, &mut builder.params, query.limit, query.offset);
     Ok(SqlQuery {
         sql,
@@ -92,7 +92,7 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
         sql.push_str(&where_sql);
     }
 
-    sql.push_str(&track_order_by(&query.sort));
+    sql.push_str(&format!(" ORDER BY {}", track_order_fields(&query.sort)));
     append_pagination(&mut sql, &mut builder.params, query.limit, query.offset);
 
     Ok(SqlQuery {
@@ -130,58 +130,6 @@ pub fn track_count_query(filter: TrackFilter) -> Result<SqlQuery, CatalogError> 
         sql.push_str(&where_sql);
     }
 
-    Ok(SqlQuery {
-        sql,
-        params: builder.params,
-    })
-}
-
-/// The sections of a listing sorted by `order`, in its order, with their
-/// number of tracks: the first character of the title, album or artist
-/// sort key (NULL when there is none), or the year as text. Sections the
-/// order does not keep apart (a letter and its capital after `upper`, two
-/// that fold to one label) are adjacent: the caller merges them. Only for
-/// those sorts.
-pub fn track_sections_query(
-    filter: &TrackFilter,
-    order: TrackSortOrder,
-) -> Result<SqlQuery, CatalogError> {
-    let direction = if order.ascending { "ASC" } else { "DESC" };
-    // The column and collation `track_order_by` sorts by.
-    let (section, column, collation) = match order.sort {
-        // `upper` is ASCII only, as `NOCASE` is: the letters it merges are
-        // the ones the order does not tell apart.
-        TrackSort::Title => (
-            "upper(substr(tracks.title, 1, 1))",
-            "tracks.title",
-            "NOCASE",
-        ),
-        TrackSort::Album => (
-            "upper(substr(tracks.album, 1, 1))",
-            "tracks.album",
-            "NOCASE",
-        ),
-        TrackSort::Artist => (
-            "substr(tracks.artist_sort, 1, 1)",
-            "tracks.artist_sort",
-            "BINARY",
-        ),
-        TrackSort::Year => ("CAST(tracks.year AS TEXT)", "tracks.year", "BINARY"),
-        _ => {
-            return Err(CatalogError::InvalidInput(
-                "sections only exist for the title, album, artist and year sorts".into(),
-            ));
-        }
-    };
-    let mut builder = SqlBuilder::new();
-    let mut sql = format!("SELECT {section}, COUNT(*) FROM tracks");
-    if let Some(where_sql) = builder.track_filter(filter, "tracks")? {
-        sql.push_str(" WHERE ");
-        sql.push_str(&where_sql);
-    }
-    sql.push_str(&format!(
-        " GROUP BY 1 ORDER BY MIN({column} COLLATE {collation}) COLLATE {collation} {direction}"
-    ));
     Ok(SqlQuery {
         sql,
         params: builder.params,
@@ -241,13 +189,148 @@ pub fn album_groups_query(
             "#
         ),
     };
-    sql.push_str(&album_order_by(sort));
+    sql.push_str(&format!(" ORDER BY {}", album_order_fields(sort)));
     append_pagination(&mut sql, &mut builder.params, limit, offset);
 
     Ok(SqlQuery {
         sql,
         params: builder.params,
     })
+}
+
+/// The fields of the `ORDER BY` of the artists listing.
+pub const ARTIST_ORDER_FIELDS: &str = "sort_name ASC, id ASC";
+
+/// The number of artists a listing has: those named on a track matching
+/// `filter`.
+pub fn artist_count_query(filter: &TrackFilter) -> Result<SqlQuery, CatalogError> {
+    let mut sql = String::from("SELECT COUNT(*) FROM artists");
+    let mut params = Vec::new();
+    if let Some(matching) = matching_artists_condition(filter)? {
+        sql.push_str(" WHERE ");
+        sql.push_str(&matching.sql);
+        params = matching.params;
+    }
+    Ok(SqlQuery { sql, params })
+}
+
+/// A rail query (ADR 0012): the value of one row in `step` of a listing,
+/// in the listing's order. `n` numbers the rows as the listing's
+/// `ORDER BY` puts them, so tick `i` is the row at offset `i * step`.
+/// `params` are those of `from_where`, in order.
+fn rail_query(
+    value: &str,
+    from_where: &str,
+    order_fields: &str,
+    mut params: Vec<Value>,
+    step: usize,
+) -> SqlQuery {
+    params.push(Value::Integer(step.max(1) as i64));
+    SqlQuery {
+        sql: format!(
+            "SELECT value FROM (SELECT {value} AS value, \
+             row_number() OVER (ORDER BY {order_fields}) AS n FROM {from_where}) \
+             WHERE (n - 1) % ? = 0 ORDER BY n"
+        ),
+        params,
+    }
+}
+
+/// How a rail query's integer values become ticks; text values are
+/// ticks as they are.
+pub type TickNumber = fn(i64) -> SortValue;
+
+fn year(value: i64) -> SortValue {
+    SortValue::Year(value.max(0) as u32)
+}
+
+fn seconds(value: i64) -> SortValue {
+    SortValue::Seconds(value.max(0) as u32)
+}
+
+/// A text key's columns hold text: a number there is shown as written.
+fn text(value: i64) -> SortValue {
+    SortValue::Text(value.to_string())
+}
+
+/// The rail of the tracks listing: the first sort key's value (`NULL` for
+/// the keys that have none).
+pub fn track_rail_query(
+    filter: &TrackFilter,
+    sort: &[TrackSortOrder],
+    step: usize,
+) -> Result<(SqlQuery, TickNumber), CatalogError> {
+    let query = TrackQuery {
+        filter: filter.clone(),
+        sort: sort.to_vec(),
+        ..TrackQuery::default()
+    };
+    let mut builder = SqlBuilder::new();
+    let from = tracks_from(&query, &mut builder.params)?;
+    let mut from_where = from.to_owned();
+    if let Some(where_sql) = builder.track_filter(filter, "tracks")? {
+        from_where.push_str(" WHERE ");
+        from_where.push_str(&where_sql);
+    }
+    let artist_label = crate::grouping::artist_label("tracks.artist");
+    let album_label = crate::grouping::album_label("tracks.album");
+    let (value, number): (&str, TickNumber) =
+        match sort.first().map_or(TrackSort::Title, |order| order.sort) {
+            TrackSort::Title => ("tracks.title", text),
+            TrackSort::Album => (&album_label, text),
+            TrackSort::Artist => (&artist_label, text),
+            TrackSort::Year => ("tracks.year", year),
+            TrackSort::Duration => ("tracks.duration_seconds", seconds),
+            TrackSort::TrackNumber | TrackSort::TagOrder => ("NULL", text),
+        };
+    let order = track_order_fields(sort);
+    Ok((
+        rail_query(value, &from_where, &order, builder.params, step),
+        number,
+    ))
+}
+
+/// The rail of the albums listing: the first sort key's value.
+pub fn album_rail_query(
+    filter: &TrackFilter,
+    sort: &[AlbumSortOrder],
+    step: usize,
+) -> Result<(SqlQuery, TickNumber), CatalogError> {
+    let mut builder = SqlBuilder::new();
+    let from_where = match builder.track_filter(filter, "tracks")? {
+        None => "albums".to_owned(),
+        Some(where_sql) => format!(
+            "albums JOIN tracks ON tracks.album_id = albums.id WHERE {where_sql} \
+             GROUP BY albums.id"
+        ),
+    };
+    let (value, number): (&str, TickNumber) =
+        match sort.first().map_or(AlbumSort::Artist, |order| order.sort) {
+            AlbumSort::Artist => ("albums.artist", text),
+            AlbumSort::Title => ("albums.title", text),
+            AlbumSort::Year => ("albums.year", year),
+        };
+    let order = album_order_fields(sort);
+    Ok((
+        rail_query(value, &from_where, &order, builder.params, step),
+        number,
+    ))
+}
+
+/// The rail of the artists listing: the artist's name.
+pub fn artist_rail_query(
+    filter: &TrackFilter,
+    step: usize,
+) -> Result<(SqlQuery, TickNumber), CatalogError> {
+    let mut from_where = String::from("artists");
+    let mut params = Vec::new();
+    if let Some(matching) = matching_artists_condition(filter)? {
+        from_where.push_str(" WHERE ");
+        from_where.push_str(&matching.sql);
+        params = matching.params;
+    }
+    let query = rail_query("name", &from_where, ARTIST_ORDER_FIELDS, params, step);
+    Ok((query, text))
 }
 
 /// The numbers of `CollectionFiles`, in its order, over `tracks` joined
@@ -407,7 +490,8 @@ impl SqlBuilder {
     }
 }
 
-fn track_order_by(sort: &[TrackSortOrder]) -> String {
+/// The fields of the `ORDER BY` of a track listing.
+fn track_order_fields(sort: &[TrackSortOrder]) -> String {
     let mut fields = Vec::new();
     for sort in sort {
         let direction = if sort.ascending { "ASC" } else { "DESC" };
@@ -426,7 +510,6 @@ fn track_order_by(sort: &[TrackSortOrder]) -> String {
                 fields.push(format!("tracks.disc_number {direction}"));
                 fields.push(format!("tracks.track_number {direction}"));
             }
-            TrackSort::RecentlyAdded => fields.push("tracks.created_at_ms DESC".to_owned()),
         }
     }
 
@@ -437,10 +520,11 @@ fn track_order_by(sort: &[TrackSortOrder]) -> String {
         fields.push("tracks.id ASC".to_owned());
     }
 
-    format!(" ORDER BY {}", fields.join(", "))
+    fields.join(", ")
 }
 
-fn album_order_by(sort: &[AlbumSortOrder]) -> String {
+/// The fields of the `ORDER BY` of an album listing.
+fn album_order_fields(sort: &[AlbumSortOrder]) -> String {
     let mut fields = Vec::new();
     for sort in sort {
         let direction = if sort.ascending { "ASC" } else { "DESC" };
@@ -448,7 +532,6 @@ fn album_order_by(sort: &[AlbumSortOrder]) -> String {
             AlbumSort::Artist => "albums.artist_sort",
             AlbumSort::Year => "albums.year",
             AlbumSort::Title => "albums.title COLLATE NOCASE",
-            AlbumSort::RecentlyAdded => "albums.created_at_ms",
         };
         fields.push(format!("{column} {direction}"));
     }
@@ -460,7 +543,7 @@ fn album_order_by(sort: &[AlbumSortOrder]) -> String {
     }
     fields.push("albums.id ASC".to_owned());
 
-    format!(" ORDER BY {}", fields.join(", "))
+    fields.join(", ")
 }
 
 fn append_pagination(

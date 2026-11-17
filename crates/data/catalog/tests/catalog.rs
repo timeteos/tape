@@ -3169,29 +3169,26 @@ async fn names_sort_without_their_article_and_the_the_is_ordinary() {
     );
 }
 
-#[tokio::test]
-async fn track_sections_follow_the_order_of_the_listing() {
-    use tape_core::TrackSortOrder;
+/// Seven tracks on four albums by five artists; the first three have a tag,
+/// two are on this device.
+async fn catalog_to_rail() -> (Catalog, tape_core::TagId) {
     let catalog = memory_catalog(LAPTOP).await;
-    let named = |title: &str, artist: &str, year: Option<u32>, blob: u8| {
-        let mut track = new_track(title, "Album", blob);
+    let named = |title: &str, artist: &str, album: &str, year: Option<u32>, blob: u8| {
+        let mut track = new_track(title, album, blob);
         track.artist = artist.into();
         track.year = year;
         track
     };
     let tracks = catalog
         .register_tracks(vec![
-            named("banana", "The Cure", Some(1999), 1),
-            named("Apple", "Abba", Some(1999), 2),
-            named("avocado", "Émile", None, 3),
-            named("99 Luftballons", "99 Posse", Some(1980), 4),
-            named("Émile", "abba", Some(1980), 5),
-            named("(intro)", "Cat Power", Some(2001), 6),
+            named("banana", "The Cure", "Wish", Some(1999), 1),
+            named("Apple", "Abba", "Arrival", Some(1999), 2),
+            named("avocado", "Émile", "Arrival", None, 3),
+            named("99 Luftballons", "99 Posse", "Wish", Some(1980), 4),
+            named("Émile", "abba", "Cats", Some(1980), 5),
+            named("(intro)", "Cat Power", "Cats", Some(2001), 6),
+            named("Zed", "Zaz", "Zed", Some(2010), 7),
         ])
-        .await
-        .unwrap();
-    catalog
-        .released_files((1..=6).map(blob).collect())
         .await
         .unwrap();
     catalog
@@ -3199,81 +3196,141 @@ async fn track_sections_follow_the_order_of_the_listing() {
         .await
         .unwrap();
     let tag = catalog.create_tag("Evening").await.unwrap();
-    catalog
-        .add_tag_to_tracks(
-            &tag,
-            &[tracks[0].clone(), tracks[1].clone(), tracks[2].clone()],
-        )
+    catalog.add_tag_to_tracks(&tag, &tracks[..3]).await.unwrap();
+    (catalog, tag)
+}
+
+#[tokio::test]
+async fn a_track_rail_ticks_are_the_rows_at_multiples_of_the_step() {
+    use tape_catalog::SortValue::{Seconds, Text, Year};
+    use tape_core::TrackSortOrder;
+    let (catalog, tag) = catalog_to_rail().await;
+    let up = |sort| TrackSortOrder::new(sort, true);
+    let down = |sort| TrackSortOrder::new(sort, false);
+    for (filter, sort, step) in [
+        (TrackFilter::All, vec![up(TrackSort::Title)], 2),
+        (
+            TrackFilter::All,
+            vec![down(TrackSort::Year), up(TrackSort::Title)],
+            3,
+        ),
+        (TrackFilter::All, vec![up(TrackSort::Artist)], 1),
+        (
+            TrackFilter::has_tag(tag.clone()),
+            vec![down(TrackSort::Title)],
+            2,
+        ),
+        (TrackFilter::local(), vec![up(TrackSort::Album)], 1),
+        (TrackFilter::All, vec![down(TrackSort::Duration)], 3),
+        // A tag's order joins the tag's positions; it has no value to show.
+        (
+            TrackFilter::has_tag(tag.clone()),
+            vec![up(TrackSort::TagOrder)],
+            2,
+        ),
+    ] {
+        let ticks = catalog.track_rail(&filter, &sort, step).await.unwrap();
+        let rows = catalog
+            .tracks(TrackQuery::new().filter(filter).sort_orders(sort.clone()))
+            .await
+            .unwrap();
+        assert_eq!(ticks.len(), rows.len().div_ceil(step));
+        for (i, tick) in ticks.iter().enumerate() {
+            let row = &rows[i * step];
+            let value = match sort[0].sort {
+                TrackSort::Title => Some(Text(row.title.clone())),
+                TrackSort::Artist => Some(Text(row.artist.clone())),
+                TrackSort::Album => row.album.clone().map(Text),
+                TrackSort::Year => row.year.map(Year),
+                TrackSort::Duration => row.duration_seconds.map(Seconds),
+                TrackSort::TagOrder => None,
+                TrackSort::TrackNumber => unreachable!(),
+            };
+            assert_eq!(tick, &value, "tick {i} of {sort:?}");
+        }
+    }
+    // A key without a value gives ticks without one; an empty listing, none.
+    let no_value = catalog
+        .track_rail(&TrackFilter::All, &[up(TrackSort::TrackNumber)], 4)
         .await
         .unwrap();
-
-    let sections = |filter: TrackFilter, sort: TrackSort, ascending: bool| {
-        let catalog = catalog.clone();
-        async move {
-            catalog
-                .track_sections(&filter, TrackSortOrder::new(sort, ascending))
-                .await
-                .unwrap()
-                .into_iter()
-                .map(|(label, count)| (label.unwrap_or_default(), count))
-                .collect::<Vec<_>>()
-        }
-    };
-    let of = |sections: &[(&str, usize)]| {
-        sections
-            .iter()
-            .map(|(label, count)| (label.to_string(), *count))
-            .collect::<Vec<_>>()
-    };
-
-    // Mixed case merges; punctuation and digits stay apart for the caller to
-    // fold; a non-ASCII letter sorts after `z`, as `NOCASE` orders it.
-    let by_title = of(&[("(", 1), ("9", 1), ("A", 2), ("B", 1), ("É", 1)]);
-    assert_eq!(
-        sections(TrackFilter::All, TrackSort::Title, true).await,
-        by_title
-    );
-    let backwards: Vec<_> = by_title.iter().rev().cloned().collect();
-    assert_eq!(
-        sections(TrackFilter::All, TrackSort::Title, false).await,
-        backwards
-    );
-    // Artists sort by their name without its article, in lower case.
-    assert_eq!(
-        sections(TrackFilter::All, TrackSort::Artist, true).await,
-        of(&[("9", 1), ("a", 2), ("c", 2), ("é", 1)])
-    );
-    assert_eq!(
-        sections(TrackFilter::All, TrackSort::Year, false).await,
-        of(&[("2001", 1), ("1999", 2), ("1980", 2), ("", 1)])
-    );
-    // A filter narrows the sections as it narrows the rows.
-    assert_eq!(
-        sections(TrackFilter::has_tag(tag.clone()), TrackSort::Title, true).await,
-        of(&[("A", 2), ("B", 1)])
-    );
-    assert_eq!(
-        sections(
-            TrackFilter::and(vec![TrackFilter::has_tag(tag), TrackFilter::local()]),
-            TrackSort::Title,
-            true
-        )
-        .await,
-        of(&[("B", 1)])
-    );
-    assert_eq!(
-        sections(TrackFilter::local(), TrackSort::Album, true).await,
-        of(&[("A", 2)])
-    );
+    assert_eq!(no_value, vec![None, None]);
+    let none = catalog
+        .track_rail(&TrackFilter::has_tag(tag), &[], 1)
+        .await
+        .unwrap();
+    assert_eq!(none.len(), 3);
     assert!(
         catalog
-            .track_sections(
-                &TrackFilter::All,
-                TrackSortOrder::new(TrackSort::Duration, true)
-            )
+            .track_rail(&TrackFilter::has_tag(ops_tag("none")), &[], 1)
             .await
-            .is_err()
+            .unwrap()
+            .is_empty()
     );
+}
+
+fn ops_tag(id: &str) -> tape_core::TagId {
+    tape_core::TagId(id.into())
+}
+
+#[tokio::test]
+async fn album_and_artist_rail_ticks_are_the_rows_at_multiples_of_the_step() {
+    use tape_catalog::SortValue::{Text, Year};
+    use tape_core::{AlbumSort, AlbumSortOrder, ArtistQuery};
+    let (catalog, tag) = catalog_to_rail().await;
+    for filter in [
+        TrackFilter::All,
+        TrackFilter::has_tag(tag),
+        TrackFilter::local(),
+    ] {
+        for sort in [
+            vec![AlbumSortOrder::new(AlbumSort::Artist, true)],
+            vec![
+                AlbumSortOrder::new(AlbumSort::Year, false),
+                AlbumSortOrder::new(AlbumSort::Title, true),
+            ],
+            vec![AlbumSortOrder::new(AlbumSort::Title, true)],
+        ] {
+            for step in [1, 2] {
+                let ticks = catalog.album_rail(&filter, &sort, step).await.unwrap();
+                let rows = catalog
+                    .album_groups(AlbumGroupQuery {
+                        track_filter: filter.clone(),
+                        sort: sort.clone(),
+                        ..AlbumGroupQuery::default()
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(ticks.len(), rows.len().div_ceil(step));
+                assert_eq!(
+                    rows.len(),
+                    catalog.count_album_groups(&filter).await.unwrap()
+                );
+                for (i, tick) in ticks.iter().enumerate() {
+                    let row = &rows[i * step];
+                    let value = match sort[0].sort {
+                        AlbumSort::Artist => row.artist_name.clone().map(Text),
+                        AlbumSort::Year => row.year.map(|year| Year(year as u32)),
+                        AlbumSort::Title => Some(Text(row.title.clone())),
+                    };
+                    assert_eq!(tick, &value, "tick {i} of {sort:?} under {filter:?}");
+                }
+            }
+        }
+        let ticks = catalog.artist_rail(&filter, 2).await.unwrap();
+        let rows = catalog
+            .artists(ArtistQuery {
+                filter: filter.clone(),
+                ..ArtistQuery::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), catalog.count_artists(&filter).await.unwrap());
+        assert_eq!(ticks.len(), rows.len().div_ceil(2));
+        for (i, tick) in ticks.iter().enumerate() {
+            assert_eq!(tick, &Some(Text(rows[i * 2].name.clone())));
+        }
+    }
 }
 
 #[tokio::test]

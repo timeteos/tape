@@ -3,9 +3,12 @@ use gpui::{Context, div, px};
 use tape_app::{AppCommand, CatalogCommand, CatalogViewModel};
 
 use crate::components::rail::Rail;
-use crate::components::ui::{h_flex, v_flex};
+use crate::components::ui::h_flex;
+use crate::components::uniform_list::uniform_list;
 use crate::root::TapeRoot;
 use crate::theme::theme;
+
+const ARTIST_ROW_HEIGHT: f32 = 40.;
 
 impl TapeRoot {
     pub(crate) fn render_artist_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -14,7 +17,7 @@ impl TapeRoot {
             return div().into_any_element();
         };
 
-        if data.rows.is_empty() {
+        if data.total_count == 0 {
             return h_flex()
                 .flex_1()
                 .p_3()
@@ -24,56 +27,76 @@ impl TapeRoot {
                 .into_any_element();
         }
 
+        let rows = data.rows.clone();
+        let loaded_from = data.visible_range.start;
+        let entity = cx.entity().clone();
+        let window_entity = entity.clone();
+        let base_handle = self.scroll.artists.0.borrow().base_handle.clone();
+
         div()
             .flex_1()
             .relative()
             .overflow_hidden()
             .child(
-                div()
-                    .id("artist-list-scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll.artists)
-                    .child(v_flex().w_full().children(data.rows.iter().enumerate().map(
-                        |(index, artist)| {
-                            let artist_id = artist.id.clone();
-                            h_flex()
-                                .id(("artist-row", index))
-                                .w_full()
-                                .min_h(px(40.))
-                                .pl_3()
-                                // Room for the rail over the listing.
-                                .pr_4()
-                                .py_2()
-                                .border_b_1()
-                                .border_color(t.border)
-                                .cursor_pointer()
-                                .hover(|style| style.bg(theme().track_bg_hover))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .truncate()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .child(artist.name.clone()),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.dispatch(AppCommand::Catalog(CatalogCommand::OpenArtist(
-                                        artist_id.clone(),
-                                    )));
-                                    cx.notify();
-                                }))
-                        },
-                    ))),
+                uniform_list(
+                    "artist-list-scroll",
+                    data.total_count,
+                    px(ARTIST_ROW_HEIGHT),
+                    self.scroll.artists.clone(),
+                    move |index, _window, _cx| {
+                        let row = h_flex()
+                            .id(("artist-row", index))
+                            .w_full()
+                            .h(px(ARTIST_ROW_HEIGHT))
+                            // Room for the rail at the left.
+                            .pl_6()
+                            .pr_3()
+                            .border_b_1()
+                            .border_color(theme().border);
+                        // A row not loaded yet is an empty line.
+                        let Some(artist) =
+                            index.checked_sub(loaded_from).and_then(|at| rows.get(at))
+                        else {
+                            return row.into_any_element();
+                        };
+                        let artist_id = artist.id.clone();
+                        row.cursor_pointer()
+                            .hover(|style| style.bg(theme().track_bg_hover))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .truncate()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(artist.name.clone()),
+                            )
+                            .on_click({
+                                let entity = entity.clone();
+                                move |_, _, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        this.dispatch(AppCommand::Catalog(
+                                            CatalogCommand::OpenArtist(artist_id.clone()),
+                                        ));
+                                        cx.notify();
+                                    });
+                                }
+                            })
+                            .into_any_element()
+                    },
+                )
+                .on_visible_range(move |visible, _window, cx| {
+                    window_entity.update(cx, |this, _| this.request_rows(visible));
+                }),
             )
             .child(
                 Rail {
-                    handle: &self.scroll.artists,
+                    handle: &base_handle,
                     state: &self.rails.artists,
                     notify_id: cx.entity().entity_id(),
-                    rows: data.rows.len(),
+                    rail: &data.rail,
+                    total: data.total_count,
                     per_line: 1,
-                    marks: &data.marks,
-                    label_at: &|index| data.rows.get(index).map(|artist| artist.name.clone()),
+                    line_height: px(ARTIST_ROW_HEIGHT),
+                    top_padding: px(0.),
                 }
                 .render(),
             )

@@ -115,7 +115,7 @@ impl TapeRoot {
                 // The window asked for is loaded, or the app showed
                 // other rows on its own (a tag deleted, say): the list
                 // asks again from what is loaded now.
-                this.requested_track_rows = None;
+                this.requested_rows = None;
                 this.local_error = None;
 
                 cx.notify();
@@ -257,7 +257,7 @@ impl TapeRoot {
         self.leave_armed_at = None;
         self.scroll = ListingScroll::default();
         self.scroll.show(&self.catalog_view);
-        self.requested_track_rows = None;
+        self.requested_rows = None;
         self.is_filter_panel_open = true;
         self.is_tracklist_panel_open = false;
         self.clear_selection();

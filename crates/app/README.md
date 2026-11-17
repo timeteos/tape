@@ -148,24 +148,24 @@ Search and catalog are different projections:
 
 ```rust
 struct CatalogState { library: Listing, page: Option<Page> }
-struct Listing { shown: Shown, selected_tags: Option<Vec<TagId>>, local_only: bool }
-enum Shown { Tracks { sort, range }, Albums { sort }, Artists }
+struct Listing { shown: Shown, selected_tags: Option<Vec<TagId>>, local_only: bool, range: Range<usize> }
+enum Shown { Tracks { sort }, Albums { sort }, Artists }
 enum Page { Album(AlbumId), Artist(ArtistId) }
 ```
 
-Only the track listing comes by ranges of rows, at most `MAX_TRACK_ROWS` in one view whatever
-range is asked; albums and artists come whole. A page opens over the listing, which it leaves
-untouched. Each listing's view also has `marks` (`SectionMark { row, label }`): where each section
-of the primary sort key starts, for a navigation rail: the first letter of a name (`#` for what is
-no letter; an artist by its name without article), the year (`—` unknown); none for a track
-number, a duration or a tag's order. Albums and artists make them from their rows; the tracks
-from one grouped query over the whole listing (`Catalog::track_sections`), as the rows are not
-all loaded. They are kept, like the totals, while only the window of rows changes, and read again
-when the sort does (`catalog::Known`). Each listing's view also says what narrows it (`filter`: the
+Every listing comes by ranges of rows ([ADR 0012](../../docs/decisions/0012-paged-listings-and-rail.md)):
+the view holds the `range` the UI asked for, at most `MAX_ROWS` rows whatever range is asked, with
+the listing's `total_count` and `totals`; covers and file counts are looked up for those rows only.
+A page opens over the listing, which it leaves untouched. Each listing's view also has a `rail`
+(`ListingRail { step, ticks }`): the value of the first sort key (`SortValue`: text, year, duration)
+at rows `0, step, 2*step, ...`, at most `RAIL_TICKS` of them, for a navigation rail
+(`Catalog::track_rail`, `album_rail`, `artist_rail`; none for a track number or a tag's order). It
+is kept, like the totals, while only the range changes, and read again when the sort (any of its
+keys) does (`catalog::Known`). Each listing's view also says what narrows it (`filter`: the
 sorted tag selection, `local_only`), so a frontend knows which view arrived. The UI sends only what changes:
 
-- `ShowTracks { range }`, `ShowAlbums`, `ShowArtists` replace what the listing
-  shows and close any page. The sort is not the UI's to choose: each tag selection remembers, in
+- `ShowTracks`, `ShowAlbums`, `ShowArtists` replace what the listing
+  shows, from its first row, and close any page. The sort is not the UI's to choose: each tag selection remembers, in
   the device database (`listing_views`, never replicated), the listing it last showed and the sort
   of each listing. `SetTagFilter` shows the new selection's listing; a selection never seen keeps
   the listing shown, in its default sort. Showing a selection, by either command, remembers its
@@ -202,10 +202,10 @@ sorted tag selection, `local_only`), so a frontend knows which view arrived. The
   listing follows.
 - `OpenAlbum`, `OpenArtist` open a page; `ClosePage` goes back to the listing as it was.
 - `SetTagFilter` and `SetLocalOnly` (only what is on this device) narrow the listing, close any
-  page and restart the track rows at the first. Album and artist pages ignore both and show the
+  page and restart the rows at the first. Album and artist pages ignore both and show the
   whole album or artist.
-- `SetTrackRange` asks for other rows of the tracks listed. Sent from a screen that is gone (no
-  track listing shown), it is dropped.
+- `SetRange` asks for other rows of the listing shown. Sent while a page is open (from a screen
+  that is gone), it is dropped.
 
 The catalog view and "play this track" read the tracks shown from the same function,
 `catalog::listing_tracks_query`. The albums and artists listings list their tracks in one fixed

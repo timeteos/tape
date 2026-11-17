@@ -48,26 +48,24 @@ pub enum CatalogCommand {
 
     // catalog: what it shows. The tag selection and the local filter stay
     // until changed; an album or artist page opens over the listing.
-    /// List the library's tracks, these rows of them, in the order this view
-    /// (the tag selection) was last given on this device. Closes any page.
-    ShowTracks {
-        range: Range<usize>,
-    },
-    /// List the library's albums, all of them, in the order this view was
-    /// last given on this device. Closes any page.
+    /// List the library's tracks, in the order this view (the tag selection)
+    /// was last given on this device, from the first row. Closes any page.
+    ShowTracks,
+    /// List the library's albums, in the order this view was last given on
+    /// this device, from the first row. Closes any page.
     ShowAlbums,
-    /// List the library's artists, all of them. Closes any page.
+    /// List the library's artists, from the first row. Closes any page.
     ShowArtists,
     OpenAlbum(AlbumId),
     OpenArtist(ArtistId),
     /// Back to the listing under the page, as it was.
     ClosePage,
-    /// Other rows of the tracks listed. Dropped when tracks are not shown:
-    /// it comes from a screen that is gone.
-    SetTrackRange(Range<usize>),
+    /// Other rows of the listing shown, at most `MAX_ROWS` of them. Dropped
+    /// while a page is open: it comes from a screen that is gone.
+    SetRange(Range<usize>),
     /// Sort the tracks listed by this key first, in this order; the two
     /// keys before it, without this one, break ties. Remembered for this view on
-    /// this device; the tracks listed restart at the first row. Dropped when
+    /// this device; the listing restarts at the first row. Dropped when
     /// tracks are not shown, or a page is open;
     /// `TagOrder` (always `Up`) also unless exactly one tag is selected.
     SetTrackSort(SortBy<TrackSortKey>),

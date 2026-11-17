@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use gpui::prelude::*;
 use gpui::{Context, div, px};
-use tape_app::{AppCommand, CatalogCommand, CatalogViewModel, MAX_TRACK_ROWS};
+use tape_app::{AppCommand, CatalogCommand, CatalogViewModel};
 use tape_core::TagId;
 
 use crate::components::drag;
@@ -39,11 +39,7 @@ impl TapeRoot {
                 "Tracks",
                 Icon::AudioOn,
                 matches!(view, CatalogViewModel::Tracks(_)),
-                || {
-                    AppCommand::Catalog(CatalogCommand::ShowTracks {
-                        range: 0..MAX_TRACK_ROWS,
-                    })
-                },
+                || AppCommand::Catalog(CatalogCommand::ShowTracks),
             ),
             (
                 "Albums",

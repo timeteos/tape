@@ -74,7 +74,11 @@ export default function LibraryScreen() {
   const app = useAppSnapshot();
   const snapshot = app.state?.state === "home" ? app.state.app : null;
   const data = snapshot?.library.data;
-  const trackData = data?.kind === "track" ? data : null;
+  // The listing the core shows, which asks for its rows as the user scrolls.
+  const listingData =
+    data?.kind === "track" || data?.kind === "album" || data?.kind === "artist"
+      ? data
+      : null;
   const [actionError, setActionError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<LibraryTab>("tags");
   const followCore = useRef(false);
@@ -138,35 +142,35 @@ export default function LibraryScreen() {
       router.replace("/setup");
   }, [app.state, router]);
   // Small libraries need no placeholders. Large ones request a window as they scroll.
-  // The core sends at most MAX_TRACK_ROWS (1024) rows in one view: keep this the same.
+  // The core sends at most MAX_ROWS (1024) rows in one view: keep this the same.
   useEffect(() => {
     if (
-      trackData &&
-      trackData.totalCount <= 1024 &&
-      trackData.visibleEnd < trackData.totalCount
+      listingData &&
+      listingData.totalCount <= 1024 &&
+      listingData.visibleEnd < listingData.totalCount
     ) {
       tapeMobileClient
-        .setLibraryTrackVisibleRange(0, trackData.totalCount)
+        .setLibraryVisibleRange(0, listingData.totalCount)
         .catch((e) => setActionError(errorMessage(e)));
     }
-  }, [trackData]);
+  }, [listingData]);
   const lastRange = useRef({ start: 0, end: 0 });
   useEffect(() => {
     lastRange.current = { start: 0, end: 0 };
   }, [currentGroup, snapshot?.tags]);
   const requestRange = useCallback(
     (start: number, end: number) => {
-      if (!trackData) return;
+      if (!listingData) return;
       start = Math.max(0, start);
-      end = Math.min(end, trackData.totalCount);
-      if (start >= trackData.visibleStart && end <= trackData.visibleEnd)
+      end = Math.min(end, listingData.totalCount);
+      if (start >= listingData.visibleStart && end <= listingData.visibleEnd)
         return;
       if (lastRange.current.start === start && lastRange.current.end === end)
         return;
       lastRange.current = { start, end };
-      runAction(() => tapeMobileClient.setLibraryTrackVisibleRange(start, end));
+      runAction(() => tapeMobileClient.setLibraryVisibleRange(start, end));
     },
-    [trackData, runAction],
+    [listingData, runAction],
   );
   const closePage = useCallback(() => {
     setPage(null);
@@ -441,7 +445,11 @@ export default function LibraryScreen() {
           )}
           {albumListing ? (
             <AlbumsList
-              albums={albumListing.rows}
+              albums={albumListing}
+              active={activeTab === "album"}
+              onVisibleRangeChange={(start, end) => {
+                if (activeTab === "album") requestRange(start, end);
+              }}
               onOpen={openAlbum}
               onLongPress={(album) =>
                 setActions({
@@ -455,7 +463,11 @@ export default function LibraryScreen() {
           )}
           {artistListing ? (
             <ArtistsList
-              artists={artistListing.rows}
+              artists={artistListing}
+              active={activeTab === "artist"}
+              onVisibleRangeChange={(start, end) => {
+                if (activeTab === "artist") requestRange(start, end);
+              }}
               onOpen={openArtist}
               onLongPress={(artist) =>
                 setActions({

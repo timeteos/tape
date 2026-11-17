@@ -31,7 +31,6 @@ pub enum AlbumSort {
     Artist,
     Year,
     Title,
-    RecentlyAdded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

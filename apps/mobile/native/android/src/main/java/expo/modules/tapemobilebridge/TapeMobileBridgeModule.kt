@@ -43,8 +43,8 @@ class TapeMobileBridgeModule : Module() {
             bridge { ensureOpen(); nativeSetLibrarySort(groupBy, attribute, ascending) }
         }
         AsyncFunction("closePage") { bridge { ensureOpen(); nativeClosePage() } }
-        AsyncFunction("setLibraryTrackVisibleRange") { start: Int, end: Int ->
-            bridge { ensureOpen(); nativeSetLibraryTrackVisibleRange(start, end) }
+        AsyncFunction("setLibraryVisibleRange") { start: Int, end: Int ->
+            bridge { ensureOpen(); nativeSetLibraryVisibleRange(start, end) }
         }
         AsyncFunction("setSelectedTags") { selectedTagIdsJson: String? ->
             bridge { ensureOpen(); nativeSetSelectedTags(selectedTagIdsJson) }

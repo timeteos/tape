@@ -13,7 +13,7 @@ use tape_core::{AlbumId, ArtistId, TagId};
 pub(crate) struct ListingScroll {
     pub tracks: UniformListScrollHandle,
     pub albums: UniformListScrollHandle,
-    pub artists: ScrollHandle,
+    pub artists: UniformListScrollHandle,
     /// The album or artist page open over a listing.
     pub page: ScrollHandle,
     shown: Option<View>,
@@ -117,7 +117,7 @@ impl ListingScroll {
         match place {
             Place::Tracks(_) => self.tracks.0.borrow().base_handle.clone(),
             Place::Albums(_) => self.albums.0.borrow().base_handle.clone(),
-            Place::Artists(_) => self.artists.clone(),
+            Place::Artists(_) => self.artists.0.borrow().base_handle.clone(),
             Place::Album(_) | Place::Artist(_) => self.page.clone(),
         }
     }

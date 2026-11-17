@@ -17,7 +17,11 @@ from it. See [ADR 0001](../../../docs/decisions/0001-operation-log-and-replicati
   spec, in `src/projection.rs` and nowhere else (tag display names
   included). Albums and artists are views: nothing writes them.
 - **Reads** for views: `tracks`, `track_view_rows`, `count_tracks`,
-  `album_groups`, `albums`, `artists`, `tags`, `tag_usage`.
+  `album_groups`, `count_album_groups`, `albums`, `artists`, `count_artists`,
+  `tags`, `tag_usage`. The listings read by `LIMIT`/`OFFSET`; `track_rail`,
+  `album_rail` and `artist_rail` give the first sort key's value at every
+  `step`th row of a listing, numbered by `row_number()` over the listing's own
+  `ORDER BY` (ADR 0012).
 - **Streams ordered IDs** through `track_id_rows`, keeping one pooled connection and
   one query result open until the cursor is dropped. Playback uses it to freeze sources
   without collecting every ID in RAM.

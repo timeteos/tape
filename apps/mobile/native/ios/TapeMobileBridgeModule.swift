@@ -82,8 +82,8 @@ public class TapeMobileBridgeModule: Module {
     AsyncFunction("closePage") { () throws in
       try self.bridge { try nativeClosePage() }
     }
-    AsyncFunction("setLibraryTrackVisibleRange") { (start: Int32, end: Int32) throws in
-      try self.bridge { try nativeSetLibraryTrackVisibleRange(start: start, end: end) }
+    AsyncFunction("setLibraryVisibleRange") { (start: Int32, end: Int32) throws in
+      try self.bridge { try nativeSetLibraryVisibleRange(start: start, end: end) }
     }
     AsyncFunction("setSelectedTags") { (json: String?) throws in
       try self.bridge { try nativeSetSelectedTags(tagIdsJson: json) }

@@ -106,10 +106,10 @@ pub fn native_close_page() -> MobileBridgeResult<()> {
 }
 
 #[uniffi::export]
-pub fn native_set_library_track_visible_range(start: i32, end: i32) -> MobileBridgeResult<()> {
-    run_catching("nativeSetLibraryTrackVisibleRange", || {
+pub fn native_set_library_visible_range(start: i32, end: i32) -> MobileBridgeResult<()> {
+    run_catching("nativeSetLibraryVisibleRange", || {
         let (start, end) = checked_range(start, end)?;
-        with_bridge(|bridge| bridge.set_library_track_visible_range(start, end))
+        with_bridge(|bridge| bridge.set_library_visible_range(start, end))
     })
 }
 
