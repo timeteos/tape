@@ -3,6 +3,7 @@
 use gpui::prelude::*;
 use gpui::{Context, IntoElement, div, px, relative};
 
+use crate::components::ui::v_flex;
 use crate::theme::theme;
 
 use crate::root::TapeRoot;
@@ -21,12 +22,10 @@ impl Export {
     pub(crate) fn render(&self) -> impl IntoElement {
         let t = theme();
         let export = self;
-        div()
+        v_flex()
             .w_full()
             .text_size(px(12.))
             .text_color(t.text_muted)
-            .flex()
-            .flex_col()
             .gap_1()
             .child(export.message())
             .when_some(

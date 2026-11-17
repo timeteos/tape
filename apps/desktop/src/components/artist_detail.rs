@@ -1,11 +1,11 @@
 use gpui::prelude::*;
-use gpui::{Context, ObjectFit, div, img, px};
-use tape_app::{
-    AlbumViewModel, AppCommand, CatalogCommand, CatalogViewModel, DownloadScope, TrackRowViewModel,
-};
+use gpui::{Context, div, px};
+use tape_app::{AlbumViewModel, CatalogViewModel, DownloadScope, TrackRowViewModel};
 
-use crate::helpers::{format_millis, with_year};
-use crate::root::{TagTarget, TapeRoot};
+use crate::components::track_list::{artwork, track_artwork};
+use crate::components::ui::{h_flex, v_flex};
+use crate::helpers::with_year;
+use crate::root::TapeRoot;
 use crate::theme::theme;
 
 impl TapeRoot {
@@ -17,22 +17,10 @@ impl TapeRoot {
         };
 
         let track_count: usize = artist.albums.iter().map(|album| album.tracks.len()).sum();
-        let back_button = div()
-            .id("artist-detail-back")
-            .cursor_pointer()
-            .text_sm()
-            .text_color(t.accent)
-            .hover(|style| style.text_color(theme().text_primary))
-            .child("← Back")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.dispatch(AppCommand::Catalog(CatalogCommand::ClosePage));
-                cx.notify();
-            }));
+        let back_button = Self::detail_back_button("artist-detail-back", cx);
 
-        let header = div()
+        let header = v_flex()
             .w_full()
-            .flex()
-            .flex_col()
             .gap_1()
             .child(
                 div()
@@ -58,10 +46,8 @@ impl TapeRoot {
                 cx,
             ));
 
-        div()
+        v_flex()
             .flex_1()
-            .flex()
-            .flex_col()
             .p_3()
             .overflow_hidden()
             .child(
@@ -71,11 +57,9 @@ impl TapeRoot {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll.page)
                     .child(
-                        div()
+                        v_flex()
                             .w_full()
                             .p_3()
-                            .flex()
-                            .flex_col()
                             .gap_4()
                             .child(back_button)
                             .child(header)
@@ -100,34 +84,17 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let artwork = match &album.artwork_path {
-            Some(path) => div()
-                .w(px(64.))
-                .h(px(64.))
-                .flex_none()
-                .overflow_hidden()
-                .rounded_md()
-                .child(
-                    img(path.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                        .with_fallback(artwork_fallback),
-                )
-                .into_any_element(),
-            None => artwork_fallback(),
-        };
+        let artwork = artwork(album.artwork_path.clone(), || {
+            div().w(px(64.)).h(px(64.)).flex_none().rounded_md()
+        });
 
-        div()
+        v_flex()
             .id(("artist-album", index))
             .w_full()
-            .flex()
-            .flex_col()
             .gap_2()
             .child(
-                div().flex().gap_3().items_center().child(artwork).child(
-                    div()
-                        .flex()
-                        .flex_col()
+                h_flex().gap_3().child(artwork).child(
+                    v_flex()
                         .gap_1()
                         .child(
                             div()
@@ -153,122 +120,21 @@ impl TapeRoot {
         tracks: &[TrackRowViewModel],
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let t = theme();
-        div()
+        v_flex()
             .w_full()
-            .flex()
-            .flex_col()
             .children(tracks.iter().enumerate().map(|(index, track)| {
-                let row_index = first_row + index;
-                let tag_menu_track_id = track.id.clone();
-                let tag_menu_track_title = track.title.clone();
-                // Only a track whose file is on this device can be played.
-                let playable = matches!(track.file, tape_app::FileStatus::Local(_));
-                let tag_button_active = self.tag_picker_on(&track.id);
-                let duration = track
-                    .duration_ms
-                    .map(format_millis)
-                    .unwrap_or_else(|| "--:--".to_owned());
-
-                let row = div()
-                    .id(("artist-detail-track", row_index))
-                    .w_full()
-                    .min_h(px(36.))
-                    .px_3()
-                    .py_1()
-                    .bg(t.track_bg)
-                    .when(!playable, |row| row.text_color(t.text_muted))
-                    .hover(|style| style.bg(theme().track_bg_hover))
-                    .border_b_1()
-                    .border_color(t.border)
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(self.file_status_icon(
-                        ("artist-detail-file-status", row_index),
-                        track,
-                        cx,
-                    ))
-                    .child(track_artwork(track.artwork_path.clone()))
-                    .child(div().flex_grow(1.).truncate().child(track.title.clone()))
-                    .child(Self::track_tag_button(
-                        ("artist-detail-track-tags", row_index),
-                        tag_button_active,
-                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.open_tag_picker(
-                                TagTarget::Track(tag_menu_track_id.clone()),
-                                tag_menu_track_title.clone(),
-                                event.position(),
-                                window,
-                                cx,
-                            );
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .w(t.duration_column_width)
-                            .flex_none()
-                            .truncate()
-                            .text_left()
-                            .text_color(t.text_muted)
-                            .child(duration),
-                    );
-                self.track_row_behaviour(row, row_index, track, cx)
+                self.detail_track_row(
+                    [
+                        "artist-detail-track",
+                        "artist-detail-file-status",
+                        "artist-detail-track-tags",
+                    ],
+                    first_row + index,
+                    track,
+                    track_artwork(track.artwork_path.clone(), 28.),
+                    cx,
+                )
             }))
             .into_any_element()
-    }
-}
-
-fn artwork_fallback() -> gpui::AnyElement {
-    let t = theme();
-    div()
-        .w(px(64.))
-        .h(px(64.))
-        .flex_none()
-        .rounded_md()
-        .bg(t.artwork_fallback_bg)
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(t.artwork_fallback_text)
-        .child("♪")
-        .into_any_element()
-}
-
-fn track_artwork(path: Option<std::path::PathBuf>) -> gpui::AnyElement {
-    let t = theme();
-    let fallback = move || {
-        div()
-            .w(px(28.))
-            .h(px(28.))
-            .flex_none()
-            .rounded_sm()
-            .bg(t.artwork_fallback_bg)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(t.artwork_fallback_text)
-            .text_xs()
-            .child("♪")
-            .into_any_element()
-    };
-
-    match path {
-        Some(path) => div()
-            .w(px(28.))
-            .h(px(28.))
-            .flex_none()
-            .rounded_sm()
-            .overflow_hidden()
-            .child(
-                img(path)
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-                    .with_fallback(fallback),
-            )
-            .into_any_element(),
-        None => fallback(),
     }
 }

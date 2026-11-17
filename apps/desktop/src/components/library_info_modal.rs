@@ -6,7 +6,9 @@ use gpui::{Context, SharedString, Window, div, px};
 use tape_app::{AppCommand, DeviceCommand, NotificationCommand};
 
 use crate::components::library_export::Export;
-use crate::components::modal::modal_layer;
+use crate::components::ui::{
+    ghost_icon_button, h_flex, header_button, link_button, modal_card, modal_layer, v_flex,
+};
 use crate::icons::Icon;
 use crate::root::{Overlay, TapeRoot};
 use crate::theme::theme;
@@ -95,7 +97,7 @@ impl TapeRoot {
                 .text_color(theme().text_muted)
                 .child(label)
                 .into_any_element(),
-            Self::header_button(
+            header_button(
                 "notification-permission",
                 if self.status_view.notification_permission_pending {
                     "Waiting for permission…"
@@ -110,7 +112,7 @@ impl TapeRoot {
                     cx.notify();
                 }),
             ),
-            Self::header_button(
+            header_button(
                 "notification-download-errors",
                 format!(
                     "Download errors: {}",
@@ -131,7 +133,7 @@ impl TapeRoot {
                     cx.notify();
                 }),
             ),
-            Self::header_button(
+            header_button(
                 "notification-now-playing",
                 format!(
                     "Track changes: {}",
@@ -153,14 +155,12 @@ impl TapeRoot {
 
     pub(crate) fn render_library_info_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
-        let mut navigation = div()
+        let mut navigation = v_flex()
             .w(px(138.))
             .border_r_1()
             .border_color(t.border_modal)
             .flex_none()
             .p_2()
-            .flex()
-            .flex_col()
             .gap_1();
         for (section, label) in ["Listening", "Devices", "Downloads", "Leave library"]
             .into_iter()
@@ -198,19 +198,11 @@ impl TapeRoot {
             2 => self.render_downloads_section(cx),
             _ => self.render_leave_section(cx),
         };
-        let card = div()
-            .w(px(690.))
+        let card = modal_card(690.)
             .h(px(760.))
             .max_h(gpui::relative(0.9))
             .max_w_full()
             .py_1()
-            .bg(t.bg_surface)
-            .border_1()
-            .border_color(t.border_modal)
-            .rounded_lg()
-            .shadow_lg()
-            .flex()
-            .flex_col()
             .child(self.render_library_info_header(cx))
             .child(Self::sidebar_divider())
             .child(
@@ -241,18 +233,9 @@ impl TapeRoot {
         children: Vec<gpui::AnyElement>,
         on_close: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     ) -> gpui::AnyElement {
-        let t = theme();
-        let card = div()
-            .w(px(520.))
+        let card = modal_card(520.)
             .px_4()
             .py_4()
-            .bg(t.bg_surface)
-            .border_1()
-            .border_color(t.border_modal)
-            .rounded_lg()
-            .shadow_lg()
-            .flex()
-            .flex_col()
             .gap_3()
             .child(
                 div()
@@ -260,7 +243,7 @@ impl TapeRoot {
                     .child(title.into()),
             )
             .children(children)
-            .child(div().flex().justify_end().child(Self::header_button(
+            .child(div().flex().justify_end().child(header_button(
                 "close-header-modal",
                 "Close",
                 false,
@@ -272,13 +255,11 @@ impl TapeRoot {
     /// The library's name, and closing.
     fn render_library_info_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
-        div()
+        h_flex()
             .w_full()
             .h(px(40.))
             .flex_none()
             .px(px(10.))
-            .flex()
-            .items_center()
             .justify_between()
             .gap_2()
             .child(
@@ -291,7 +272,7 @@ impl TapeRoot {
                     .text_color(t.text_primary)
                     .child(self.library_info_view.library_name.clone()),
             )
-            .child(Self::ghost_icon_button(
+            .child(ghost_icon_button(
                 "close-library-info",
                 Icon::Close,
                 cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
@@ -305,12 +286,10 @@ impl TapeRoot {
         title: &'static str,
         end_slot: Option<gpui::AnyElement>,
     ) -> gpui::AnyElement {
-        div()
+        h_flex()
             .w_full()
             .h(px(32.))
             .flex_none()
-            .flex()
-            .items_center()
             .justify_between()
             .gap_2()
             .text_size(px(13.))
@@ -326,20 +305,18 @@ impl TapeRoot {
         let t = theme();
         let info = &self.library_info_view;
         let add = info.invitation_code.is_none().then(|| {
-            Self::ghost_text_button(
+            link_button(
                 "invite-device",
                 "Add a device",
-                cx.listener(|this, _, _, cx| {
+                Some(Box::new(cx.listener(|this, _, _, cx| {
                     this.dispatch(AppCommand::Devices(DeviceCommand::InviteDevice));
                     cx.notify();
-                }),
+                }))),
             )
         });
-        let mut section = div()
+        let mut section = v_flex()
             .px(px(10.))
             .pb_1()
-            .flex()
-            .flex_col()
             .child(Self::modal_section_title("Devices", add));
         for device in &info.devices {
             let status = if device.this_device {
@@ -347,13 +324,11 @@ impl TapeRoot {
             } else {
                 sync_status(&device.sync)
             };
-            let mut row = div()
+            let mut row = h_flex()
                 .id(SharedString::from(format!("device-{}", device.id)))
                 .w_full()
                 .h(px(28.))
                 .flex_none()
-                .flex()
-                .items_center()
                 .gap_2()
                 .text_size(px(13.))
                 .child(
@@ -375,22 +350,22 @@ impl TapeRoot {
                 );
             if !device.this_device {
                 let device_id = device.id.clone();
-                row = row.child(Self::ghost_text_button(
+                row = row.child(link_button(
                     SharedString::from(format!("remove-device-{}", device.id)),
                     "Remove",
-                    cx.listener(move |this, _, _, cx| {
+                    Some(Box::new(cx.listener(move |this, _, _, cx| {
                         this.dispatch(AppCommand::Devices(DeviceCommand::RemoveDevice {
                             device_id: device_id.clone(),
                         }));
                         cx.notify();
-                    }),
+                    }))),
                 ));
             }
             section = section.child(row);
         }
         if let Some(code) = &info.invitation_code {
             section = section.child(
-                div()
+                v_flex()
                     .mt_1()
                     .mb_1()
                     .px_3()
@@ -399,8 +374,6 @@ impl TapeRoot {
                     .border_1()
                     .border_color(t.border_input)
                     .rounded_sm()
-                    .flex()
-                    .flex_col()
                     .items_center()
                     .gap_2()
                     .child(
@@ -420,13 +393,13 @@ impl TapeRoot {
                                  code. It works once, for 5 minutes, on this network.",
                             ),
                     )
-                    .child(Self::ghost_text_button(
+                    .child(link_button(
                         "cancel-invitation",
                         "Cancel",
-                        cx.listener(|this, _, _, cx| {
+                        Some(Box::new(cx.listener(|this, _, _, cx| {
                             this.dispatch(AppCommand::Devices(DeviceCommand::CancelInvitation));
                             cx.notify();
-                        }),
+                        }))),
                     )),
             );
         }
@@ -456,18 +429,18 @@ impl TapeRoot {
         // Exporting needs the importer, as importing does (ADR 0006).
         let export = self.status_view.can_import.then(|| {
             let running = matches!(self.export, Some(Export::Choosing | Export::Running(..)));
-            Self::ghost_text_button(
+            link_button(
                 "export-library",
                 if running { "Exporting…" } else { "Export…" },
-                cx.listener(|this, _, _, cx| this.export_library(cx)),
+                Some(Box::new(
+                    cx.listener(|this, _, _, cx| this.export_library(cx)),
+                )),
             )
         });
         let export_message = self.export.as_ref().map(Export::render);
-        div()
+        v_flex()
             .px(px(10.))
             .pb_1()
-            .flex()
-            .flex_col()
             .gap_1()
             .child(Self::modal_section_title("Files", export))
             .child(muted(
@@ -512,7 +485,7 @@ impl TapeRoot {
         } else {
             "Leave library"
         };
-        let button = div()
+        let button = h_flex()
             .id("leave-library")
             .w_full()
             .h(px(36.))
@@ -520,8 +493,6 @@ impl TapeRoot {
             .rounded_sm()
             .border_1()
             .border_color(t.danger_border)
-            .flex()
-            .items_center()
             .justify_center()
             .text_size(px(13.))
             .font_weight(gpui::FontWeight::MEDIUM)
@@ -543,11 +514,9 @@ impl TapeRoot {
                 this.click_leave();
                 cx.notify();
             }));
-        div()
+        v_flex()
             .px(px(10.))
             .py_2()
-            .flex()
-            .flex_col()
             .gap_2()
             .when(armed, |this| {
                 this.child(
@@ -559,13 +528,13 @@ impl TapeRoot {
             })
             .child(button)
             .when(armed, |this| {
-                this.child(div().flex().justify_center().child(Self::ghost_text_button(
+                this.child(div().flex().justify_center().child(link_button(
                     "cancel-leave-library",
                     "Cancel",
-                    cx.listener(|this, _, _, cx| {
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
                         this.leave_armed_at = None;
                         cx.notify();
-                    }),
+                    }))),
                 )))
             })
             .into_any_element()

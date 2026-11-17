@@ -17,13 +17,12 @@ use tape_app::{
 use tape_core::{AlbumId, TrackId};
 
 use crate::components::cover_search::{CoverSearch, OnUse, SearchOwner, render_cover_search};
-use crate::components::form::{
-    OnClick, card, checkbox, field_label, link_button, primary_button, secondary_button,
-    warning_note,
-};
-use crate::components::modal::modal_layer;
 use crate::components::text_input::{Edited, TextInput};
 use crate::components::tooltip::Tooltip;
+use crate::components::ui::{
+    OnClick, card, checkbox, field_label, ghost_icon_button, h_flex, link_button, modal_layer,
+    primary_button, secondary_button, v_flex, warning_note,
+};
 use crate::helpers::{format_bytes, format_seconds, tracks_text};
 use crate::icons::Icon;
 use crate::root::{Overlay, TapeRoot};
@@ -681,9 +680,7 @@ impl TapeRoot {
                 },
             });
 
-        let header = div()
-            .flex()
-            .flex_col()
+        let header = v_flex()
             .gap(px(2.))
             .child(
                 div()
@@ -785,14 +782,10 @@ impl TapeRoot {
             let index = editor.cover_target?;
             editor.disc_covers.get(index).map(|d| d.disc)
         });
-        div()
-            .flex()
-            .flex_col()
+        v_flex()
             .gap_3()
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                h_flex()
                     .child(
                         div()
                             .flex_1()
@@ -843,11 +836,9 @@ impl TapeRoot {
                     .map(|child| div().flex_1().min_w_0().child(child)),
             )
         };
-        let fields = div()
+        let fields = v_flex()
             .flex_1()
             .min_w_0()
-            .flex()
-            .flex_col()
             .gap_2()
             .when(!matches!(editor.origin, EditorOrigin::Album(_)), |this| {
                 this.child(field(TrackField::Title, cx))
@@ -917,9 +908,7 @@ impl TapeRoot {
                 _ => None,
             });
 
-        div()
-            .flex()
-            .flex_col()
+        v_flex()
             .gap_3()
             .child(
                 div()
@@ -989,10 +978,8 @@ impl TapeRoot {
                 }))
             });
 
-        let mut label_row = div()
+        let mut label_row = h_flex()
             .id(("editor-field-label", field as usize))
-            .flex()
-            .items_center()
             .gap_1()
             .child(field_label(label(field)));
         if mixed {
@@ -1052,9 +1039,7 @@ impl TapeRoot {
             _ => None,
         };
 
-        div()
-            .flex()
-            .flex_col()
+        v_flex()
             .gap(px(4.))
             .child(label_row)
             .child(
@@ -1092,162 +1077,37 @@ impl TapeRoot {
                 covers.push(details.track.cover_art);
             }
         }
-        let shown_artwork = loaded.iter().find_map(|d| d.artwork_path.clone());
-        let editable = !editor.is_busy();
-
-        let fallback = || {
-            div()
-                .size_full()
-                .bg(t.artwork_fallback_bg)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(t.artwork_fallback_text)
-                .text_xl()
-                .child("♪")
-                .into_any_element()
+        let caption = match &editor.cover {
+            CoverDraft::Image { source, .. } => Some(match source {
+                Some(source) => format!("New cover · {source}"),
+                None => "New cover".to_owned(),
+            }),
+            CoverDraft::Clear => Some("Will be removed".to_owned()),
+            CoverDraft::Keep => match covers.len() {
+                0 | 1 if with_cover == loaded.len() => None,
+                0 => None,
+                1 => Some(format!(
+                    "On {} of {}",
+                    with_cover,
+                    tracks_text(loaded.len())
+                )),
+                n => Some(format!("{n} covers")),
+            },
         };
-        let (preview, caption): (gpui::AnyElement, Option<String>) = match &editor.cover {
-            CoverDraft::Image {
-                preview, source, ..
-            } => (
-                img(preview.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-                    .with_fallback(fallback)
-                    .into_any_element(),
-                Some(match source {
-                    Some(source) => format!("New cover · {source}"),
-                    None => "New cover".to_owned(),
-                }),
-            ),
-            CoverDraft::Clear => (fallback(), Some("Will be removed".to_owned())),
-            CoverDraft::Keep => (
-                match shown_artwork {
-                    Some(path) => img(path)
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                        .with_fallback(fallback)
-                        .into_any_element(),
-                    None => fallback(),
-                },
-                match covers.len() {
-                    0 | 1 if with_cover == loaded.len() => None,
-                    0 => None,
-                    1 => Some(format!(
-                        "On {} of {}",
-                        with_cover,
-                        tracks_text(loaded.len())
-                    )),
-                    n => Some(format!("{n} covers")),
-                },
-            ),
-        };
-
-        let can_look_up = self.status_view.can_import;
-        let has_album = self.editor_text(TrackField::Album, cx).is_some()
-            && (self.editor_text(TrackField::AlbumArtist, cx).is_some()
-                || self.editor_text(TrackField::Artist, cx).is_some());
-        let choose: Option<OnClick> = editable.then(|| -> OnClick {
-            Box::new(cx.listener(|this, _: &ClickEvent, _, cx| this.choose_cover_file(None, cx)))
-        });
-        let find: Option<OnClick> = (editable && has_album).then(|| -> OnClick {
-            Box::new(
-                cx.listener(|this, _: &ClickEvent, _, cx| this.open_editor_cover_search(None, cx)),
-            )
-        });
-        let remove: Option<OnClick> = (editable
-            && (with_cover > 0 || matches!(editor.cover, CoverDraft::Image { .. }))
-            && !matches!(editor.cover, CoverDraft::Clear))
-        .then(|| -> OnClick {
-            Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-                if let Some(editor) = this.editor_mut() {
-                    editor.cover = CoverDraft::Clear;
-                }
-                cx.notify();
-            }))
-        });
-        let revert: Option<OnClick> =
-            (editable && !matches!(editor.cover, CoverDraft::Keep)).then(|| -> OnClick {
-                Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    if let Some(editor) = this.editor_mut() {
-                        editor.cover = CoverDraft::Keep;
-                    }
-                    cx.notify();
-                }))
-            });
         let show_only_missing = matches!(editor.cover, CoverDraft::Image { .. })
             && with_cover > 0
             && (with_cover < loaded.len() || editor.cover_only_missing == Some(true));
         let only_missing = only_missing(with_cover, loaded.len(), editor.cover_only_missing);
 
-        div()
+        v_flex()
             .w(px(160.))
             .flex_none()
-            .flex()
-            .flex_col()
             .gap_1()
-            .child(
-                div()
-                    .size(px(160.))
-                    .relative()
-                    .rounded_md()
-                    .overflow_hidden()
-                    .when(matches!(editor.cover, CoverDraft::Clear), |this| {
-                        this.opacity(0.5)
-                    })
-                    .child(preview)
-                    .children(remove.map(|on_click| {
-                        div()
-                            .absolute()
-                            .top_1()
-                            .right_1()
-                            .rounded_sm()
-                            .bg(t.bg_surface)
-                            .child(Self::ghost_icon_button(
-                                "editor-cover-remove",
-                                Icon::Close,
-                                on_click,
-                            ))
-                            .id("editor-cover-remove-tooltip")
-                            .tooltip(Tooltip::builder("Remove cover".into(), Vec::new()))
-                    })),
-            )
-            .children(caption.map(|caption| {
-                div()
-                    .text_size(px(11.))
-                    .text_color(t.text_muted)
-                    .child(caption)
-            }))
-            .child(link_button("editor-cover-choose", "Choose image…", choose))
-            .when(can_look_up, |this| {
-                this.child(
-                    div()
-                        .id("editor-cover-find")
-                        .when(!has_album, |this| {
-                            this.tooltip(Tooltip::builder(
-                                "Needs an album and an artist".into(),
-                                Vec::new(),
-                            ))
-                        })
-                        .child(link_button(
-                            "editor-cover-find-button",
-                            "Find online…",
-                            find,
-                        )),
-                )
-            })
-            .children(
-                revert.map(|on_click| {
-                    link_button("editor-cover-revert", "Revert cover", Some(on_click))
-                }),
-            )
+            .children(self.render_cover_tile(editor, None, 160., caption, cx))
             .when(show_only_missing, |this| {
                 this.child(
-                    div()
+                    h_flex()
                         .id("editor-cover-only-missing")
-                        .flex()
-                        .items_center()
                         .gap_1()
                         .cursor_pointer()
                         .text_size(px(12.))
@@ -1268,6 +1128,169 @@ impl TapeRoot {
             .into_any_element()
     }
 
+    /// The cover of `target` (`None` the selection's, `Some(i)` a disc's):
+    /// the tile, its caption and its buttons.
+    fn render_cover_tile(
+        &self,
+        editor: &MetadataEditor,
+        target: Option<usize>,
+        size: f32,
+        caption: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let t = theme();
+        let editable = !editor.is_busy();
+        let can_look_up = self.status_view.can_import;
+        let has_album = self.editor_text(TrackField::Album, cx).is_some()
+            && (self.editor_text(TrackField::AlbumArtist, cx).is_some()
+                || self.editor_text(TrackField::Artist, cx).is_some());
+        let draft = editor.draft(target).unwrap();
+        let tracks = || {
+            editor
+                .loaded
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .filter(|d| {
+                    target.is_none_or(|index| d.track.disc_number == editor.disc_covers[index].disc)
+                })
+        };
+        let has_cover = tracks().any(|d| d.track.cover_art.is_some());
+        let kind = draft.kind();
+        let id = |whole: &'static str, disc: &'static str| -> gpui::ElementId {
+            match target {
+                None => whole.into(),
+                Some(index) => (disc, index).into(),
+            }
+        };
+        let fallback = move || {
+            h_flex()
+                .size_full()
+                .bg(t.artwork_fallback_bg)
+                .justify_center()
+                .text_color(t.artwork_fallback_text)
+                .when(target.is_none(), |this| this.text_xl())
+                .child("♪")
+                .into_any_element()
+        };
+        let path = match draft {
+            CoverDraft::Image { preview, .. } => Some(preview.clone()),
+            CoverDraft::Keep => tracks().find_map(|d| d.artwork_path.clone()),
+            CoverDraft::Clear => None,
+        };
+        let preview = match path {
+            Some(path) => img(path)
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .with_fallback(fallback)
+                .into_any_element(),
+            None => fallback(),
+        };
+        let choose: Option<OnClick> = editable.then(|| -> OnClick {
+            Box::new(
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.choose_cover_file(target, cx)),
+            )
+        });
+        let find: Option<OnClick> = (editable && has_album).then(|| -> OnClick {
+            Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.open_editor_cover_search(target, cx)
+            }))
+        });
+        let remove: Option<OnClick> = (editable
+            && (has_cover || kind == CoverKind::Set)
+            && kind != CoverKind::Clear)
+            .then(|| -> OnClick {
+                Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if let Some(draft) = this
+                        .editor_mut()
+                        .and_then(|editor| editor.draft_mut(target))
+                    {
+                        *draft = CoverDraft::Clear;
+                    }
+                    cx.notify();
+                }))
+            });
+        let revert: Option<OnClick> = (editable && kind != CoverKind::Keep).then(|| -> OnClick {
+            Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if let Some(draft) = this
+                    .editor_mut()
+                    .and_then(|editor| editor.draft_mut(target))
+                {
+                    *draft = CoverDraft::Keep;
+                }
+                cx.notify();
+            }))
+        });
+        let tile = div()
+            .size(px(size))
+            .relative()
+            .rounded_md()
+            .overflow_hidden()
+            .when(kind == CoverKind::Clear, |this| this.opacity(0.5))
+            .child(preview)
+            .children(remove.map(|on_click| {
+                div()
+                    .absolute()
+                    .top_1()
+                    .right_1()
+                    .rounded_sm()
+                    .bg(t.bg_surface)
+                    .child(ghost_icon_button(
+                        id("editor-cover-remove", "editor-disc-cover-remove"),
+                        Icon::Close,
+                        on_click,
+                    ))
+                    .id(id(
+                        "editor-cover-remove-tooltip",
+                        "editor-disc-cover-remove-tooltip",
+                    ))
+                    .tooltip(Tooltip::builder("Remove cover".into(), Vec::new()))
+            }));
+        let mut elements = vec![tile.into_any_element()];
+        elements.extend(caption.map(|caption| {
+            div()
+                .text_size(px(11.))
+                .text_color(t.text_muted)
+                .child(caption)
+                .into_any_element()
+        }));
+        elements.push(link_button(
+            id("editor-cover-choose", "editor-disc-cover-choose"),
+            "Choose image…",
+            choose,
+        ));
+        if can_look_up {
+            elements.push(
+                div()
+                    .id(id("editor-cover-find", "editor-disc-cover-find"))
+                    .when(!has_album, |this| {
+                        this.tooltip(Tooltip::builder(
+                            "Needs an album and an artist".into(),
+                            Vec::new(),
+                        ))
+                    })
+                    .child(link_button(
+                        id("editor-cover-find-button", "editor-disc-cover-find-button"),
+                        "Find online…",
+                        find,
+                    ))
+                    .into_any_element(),
+            );
+        }
+        elements.extend(revert.map(|on_click| {
+            link_button(
+                id("editor-cover-revert", "editor-disc-cover-revert"),
+                if target.is_none() {
+                    "Revert cover"
+                } else {
+                    "Revert"
+                },
+                Some(on_click),
+            )
+        }));
+        elements
+    }
+
     /// An album of several discs: a tile per disc to give it its own cover.
     fn render_disc_covers(
         &self,
@@ -1275,90 +1298,15 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let loaded = editor.loaded.as_deref().unwrap_or_default();
-        let editable = !editor.is_busy();
-        let can_look_up = self.status_view.can_import;
-        let has_album = self.editor_text(TrackField::Album, cx).is_some()
-            && (self.editor_text(TrackField::AlbumArtist, cx).is_some()
-                || self.editor_text(TrackField::Artist, cx).is_some());
-        let fallback = || {
-            div()
-                .size_full()
-                .bg(t.artwork_fallback_bg)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(t.artwork_fallback_text)
-                .child("♪")
-                .into_any_element()
-        };
         let tiles = editor.disc_covers.iter().enumerate().map(|(index, disc)| {
-            let tracks = || loaded.iter().filter(|d| d.track.disc_number == disc.disc);
-            let has_cover = tracks().any(|d| d.track.cover_art.is_some());
-            let (preview, caption) = match &disc.draft {
-                CoverDraft::Image { preview, .. } => (
-                    img(preview.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                        .with_fallback(fallback)
-                        .into_any_element(),
-                    Some("New cover"),
-                ),
-                CoverDraft::Clear => (fallback(), Some("Will be removed")),
-                CoverDraft::Keep => (
-                    match tracks().find_map(|d| d.artwork_path.clone()) {
-                        Some(path) => img(path)
-                            .size_full()
-                            .object_fit(ObjectFit::Cover)
-                            .with_fallback(fallback)
-                            .into_any_element(),
-                        None => fallback(),
-                    },
-                    None,
-                ),
+            let caption = match disc.draft {
+                CoverDraft::Image { .. } => Some("New cover".to_owned()),
+                CoverDraft::Clear => Some("Will be removed".to_owned()),
+                CoverDraft::Keep => None,
             };
-            let kind = disc.draft.kind();
-            let target = Some(index);
-            let choose: Option<OnClick> = editable.then(|| -> OnClick {
-                Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.choose_cover_file(target, cx)
-                }))
-            });
-            let find: Option<OnClick> = (editable && has_album).then(|| -> OnClick {
-                Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.open_editor_cover_search(target, cx)
-                }))
-            });
-            let remove: Option<OnClick> =
-                (editable && (has_cover || kind == CoverKind::Set) && kind != CoverKind::Clear)
-                    .then(|| -> OnClick {
-                        Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if let Some(draft) = this
-                                .editor_mut()
-                                .and_then(|editor| editor.draft_mut(target))
-                            {
-                                *draft = CoverDraft::Clear;
-                            }
-                            cx.notify();
-                        }))
-                    });
-            let revert: Option<OnClick> =
-                (editable && kind != CoverKind::Keep).then(|| -> OnClick {
-                    Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if let Some(draft) = this
-                            .editor_mut()
-                            .and_then(|editor| editor.draft_mut(target))
-                        {
-                            *draft = CoverDraft::Keep;
-                        }
-                        cx.notify();
-                    }))
-                });
-            div()
+            v_flex()
                 .w(px(96.))
                 .flex_none()
-                .flex()
-                .flex_col()
                 .gap_1()
                 .child(
                     div()
@@ -1366,69 +1314,9 @@ impl TapeRoot {
                         .text_color(t.text_secondary)
                         .child(disc_label(disc.disc)),
                 )
-                .child(
-                    div()
-                        .size(px(96.))
-                        .relative()
-                        .rounded_md()
-                        .overflow_hidden()
-                        .when(kind == CoverKind::Clear, |this| this.opacity(0.5))
-                        .child(preview)
-                        .children(remove.map(|on_click| {
-                            div()
-                                .absolute()
-                                .top_1()
-                                .right_1()
-                                .rounded_sm()
-                                .bg(t.bg_surface)
-                                .child(Self::ghost_icon_button(
-                                    ("editor-disc-cover-remove", index),
-                                    Icon::Close,
-                                    on_click,
-                                ))
-                                .id(("editor-disc-cover-remove-tooltip", index))
-                                .tooltip(Tooltip::builder("Remove cover".into(), Vec::new()))
-                        })),
-                )
-                .children(caption.map(|caption| {
-                    div()
-                        .text_size(px(11.))
-                        .text_color(t.text_muted)
-                        .child(caption)
-                }))
-                .child(link_button(
-                    ("editor-disc-cover-choose", index),
-                    "Choose image…",
-                    choose,
-                ))
-                .when(can_look_up, |this| {
-                    this.child(
-                        div()
-                            .id(("editor-disc-cover-find", index))
-                            .when(!has_album, |this| {
-                                this.tooltip(Tooltip::builder(
-                                    "Needs an album and an artist".into(),
-                                    Vec::new(),
-                                ))
-                            })
-                            .child(link_button(
-                                ("editor-disc-cover-find-button", index),
-                                "Find online…",
-                                find,
-                            )),
-                    )
-                })
-                .children(revert.map(|on_click| {
-                    link_button(
-                        ("editor-disc-cover-revert", index),
-                        "Revert",
-                        Some(on_click),
-                    )
-                }))
+                .children(self.render_cover_tile(editor, Some(index), 96., caption, cx))
         });
-        div()
-            .flex()
-            .flex_col()
+        v_flex()
             .gap_2()
             .child(field_label("Disc covers"))
             .child(div().flex().flex_wrap().gap_3().children(tiles))
@@ -1446,41 +1334,33 @@ impl TapeRoot {
         let can_save = editor.phase == Phase::Editing || matches!(editor.phase, Phase::Failed(_));
         let can_save = can_save && editor.covers.is_none() && evaluation.valid && has_changes;
 
-        let regroup = [TrackField::Album, TrackField::AlbumArtist]
-            .into_iter()
-            .any(|field| {
-                evaluation
-                    .edits
-                    .iter()
-                    .any(|edit| edit.field == field)
-            })
-            .then(|| {
-                let moved: Vec<&TrackId> = evaluation
-                    .edits
-                    .iter()
-                    .filter(|e| matches!(e.field, TrackField::Album | TrackField::AlbumArtist))
-                    .map(|e| &e.track)
-                    .fold(Vec::new(), |mut tracks, track| {
-                        if !tracks.contains(&track) {
-                            tracks.push(track);
-                        }
-                        tracks
-                    });
-                let album = match evaluation.change(TrackField::Album) {
-                    Some(Ok(Change::Set(value))) => Some(draft::display(value)),
-                    _ => None,
-                };
-                match album {
-                    Some(album) => format!(
-                        "{} move to the album \"{album}\". Albums are grouped by album and album artist.",
-                        tracks_text(moved.len())
-                    ),
-                    None => format!(
-                        "{} change album. Albums are grouped by album and album artist.",
-                        tracks_text(moved.len())
-                    ),
+        let moved: Vec<&TrackId> = evaluation
+            .edits
+            .iter()
+            .filter(|e| matches!(e.field, TrackField::Album | TrackField::AlbumArtist))
+            .map(|e| &e.track)
+            .fold(Vec::new(), |mut tracks, track| {
+                if !tracks.contains(&track) {
+                    tracks.push(track);
                 }
+                tracks
             });
+        let regroup = (!moved.is_empty()).then(|| {
+            let album = match evaluation.change(TrackField::Album) {
+                Some(Ok(Change::Set(value))) => Some(draft::display(value)),
+                _ => None,
+            };
+            match album {
+                Some(album) => format!(
+                    "{} move to the album \"{album}\". Albums are grouped by album and album artist.",
+                    tracks_text(moved.len())
+                ),
+                None => format!(
+                    "{} change album. Albums are grouped by album and album artist.",
+                    tracks_text(moved.len())
+                ),
+            }
+        });
 
         let armed = editor
             .discard_armed_at
@@ -1522,12 +1402,10 @@ impl TapeRoot {
             Box::new(cx.listener(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx)))
         });
 
-        div()
+        h_flex()
             .pt_3()
             .border_t_1()
             .border_color(t.divider)
-            .flex()
-            .items_center()
             .gap_3()
             .child(div().flex_1().min_w_0().text_size(px(12.)).child(message))
             .child(secondary_button("editor-cancel", "Cancel", cancel))

@@ -16,7 +16,6 @@ pub struct UniformList {
     item_count: usize,
     item_height: Pixels,
     scroll_handle: Option<UniformListScrollHandle>,
-    overscan: usize,
     on_visible_range: Option<Rc<VisibleRangeCallback>>,
     interactivity: Interactivity,
     render_item: Rc<RenderItem>,
@@ -42,7 +41,6 @@ impl UniformList {
             item_count,
             item_height,
             scroll_handle,
-            overscan: DEFAULT_OVERSCAN,
             on_visible_range: None,
             interactivity,
             render_item: Rc::new(render_item),
@@ -56,13 +54,6 @@ impl UniformList {
         this
     }
 
-    #[allow(dead_code)]
-    pub fn overscan(mut self, overscan: usize) -> Self {
-        self.overscan = overscan;
-        self
-    }
-
-    #[allow(dead_code)]
     pub fn on_visible_range(
         mut self,
         callback: impl Fn(std::ops::Range<usize>, &mut Window, &mut App) + 'static,
@@ -147,7 +138,6 @@ impl Element for UniformList {
 
         let item_count = self.item_count;
         let item_height = self.item_height;
-        let overscan = self.overscan;
         let render_item = self.render_item.clone();
         let on_visible_range = self.on_visible_range.clone();
         let content_height = self.content_height();
@@ -162,34 +152,18 @@ impl Element for UniformList {
             window,
             cx,
             move |_, mut scroll_offset, hitbox, window, cx| {
-                if let Some(ref scroll_handle) = scroll_handle {
-                    let mut state = scroll_handle.0.borrow_mut();
-                    state.last_item_size = Some(gpui::ItemSize {
-                        item: bounds.size,
-                        contents: content_size,
-                    });
-                    state.y_flipped = false;
-                }
+                update_scroll_content(&scroll_handle, bounds.size, content_size);
 
                 if item_count == 0 || item_height <= px(0.0) {
                     return hitbox;
                 }
 
-                let min_vertical_scroll_offset = bounds.size.height - content_height;
-                if scroll_offset.y < min_vertical_scroll_offset {
-                    scroll_offset.y = min_vertical_scroll_offset;
-                }
-                if scroll_offset.y > px(0.0) {
-                    scroll_offset.y = px(0.0);
-                }
-
-                if let Some(ref scroll_handle) = scroll_handle {
-                    scroll_handle
-                        .0
-                        .borrow()
-                        .base_handle
-                        .set_offset(Point::new(scroll_offset.x, scroll_offset.y));
-                }
+                clamp_scroll_offset(
+                    &scroll_handle,
+                    &mut scroll_offset,
+                    bounds.size,
+                    content_size,
+                );
 
                 let viewport_start = (-scroll_offset.y).max(px(0.0));
                 let viewport_end = (-scroll_offset.y + bounds.size.height).max(px(0.0));
@@ -197,8 +171,8 @@ impl Element for UniformList {
                 let first_visible = (viewport_start / item_height).floor() as usize;
                 let last_visible = (viewport_end / item_height).ceil() as usize;
 
-                let start = first_visible.saturating_sub(overscan);
-                let end = cmp::min(last_visible + overscan, item_count);
+                let start = first_visible.saturating_sub(DEFAULT_OVERSCAN);
+                let end = cmp::min(last_visible + DEFAULT_OVERSCAN, item_count);
                 if let Some(callback) = on_visible_range.as_ref() {
                     callback(start..end, window, cx);
                 }
@@ -251,6 +225,39 @@ impl Element for UniformList {
                 }
             },
         )
+    }
+}
+
+pub(super) fn update_scroll_content(
+    handle: &Option<UniformListScrollHandle>,
+    viewport: gpui::Size<Pixels>,
+    contents: gpui::Size<Pixels>,
+) {
+    if let Some(handle) = handle {
+        let mut state = handle.0.borrow_mut();
+        state.last_item_size = Some(gpui::ItemSize {
+            item: viewport,
+            contents,
+        });
+        state.y_flipped = false;
+    }
+}
+
+pub(super) fn clamp_scroll_offset(
+    handle: &Option<UniformListScrollHandle>,
+    offset: &mut Point<Pixels>,
+    viewport: gpui::Size<Pixels>,
+    contents: gpui::Size<Pixels>,
+) {
+    let min_vertical_scroll_offset = viewport.height - contents.height;
+    if offset.y < min_vertical_scroll_offset {
+        offset.y = min_vertical_scroll_offset;
+    }
+    if offset.y > px(0.0) {
+        offset.y = px(0.0);
+    }
+    if let Some(handle) = handle {
+        handle.0.borrow().base_handle.set_offset(*offset);
     }
 }
 

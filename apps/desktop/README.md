@@ -43,18 +43,46 @@ Lancement depuis la racine :
 
 - `tape-app`, `tape-core`, `tape-import-export`, `tape-network`, `tape-notifications`, `tape-player`
 
-Découpage interne actuel :
-- `src/main.rs` : arguments, assemblage de `TapeApp` avec ses services (stockage, player, import, notifications) ;
-- `src/lib.rs` : fenêtre, actions et raccourcis clavier ;
-- `src/root.rs` et `src/root/*.rs` : l'état de la vue racine (`TapeRoot`), les subscriptions, les commandes, le clavier, la recherche, les tags ;
-- `src/components/*.rs` : une surface par fichier (en-tête de fenêtre, listes, détails, panneaux, modals, téléchargements) ;
-- `src/icons.rs`, `src/assets.rs`, `src/theme.rs`.
+## How the UI code is written
 
-Inspirations concrètes retenues du repo observé :
-- surface de recherche distincte de la bibliothèque ;
-- surfaces de debug réelles pour voir l'état du player et de la sync ;
-- branchement séparé des contrôles système et des vues de lecture ;
-- possibilité d'avoir plus tard une command palette ou des raccourcis globaux sans polluer le métier.
+Read this before changing the UI. `tests/conventions.rs` checks the rules a
+compiler cannot.
+
+Where things are:
+- `src/main.rs`: arguments, `TapeApp` assembled with its services;
+  `src/lib.rs`: window, actions, key bindings.
+- `src/root.rs`, `src/root/*.rs`: `TapeRoot`, the only GPUI view. It holds
+  the view models of `tape-app` (one field each, replaced whole by
+  `root/subscriptions.rs`) and the state that is the UI's alone: selection,
+  scroll positions, overlays.
+- `src/components/<surface>.rs`: one surface per file, as
+  `impl TapeRoot { fn render_<surface>(&self, cx) -> AnyElement }` and its
+  handlers.
+- `src/components/ui.rs`: the presentational pieces (buttons, `icon`,
+  `h_flex`/`v_flex`, dialog `card`, `modal_layer`, badges). No app state.
+- `src/theme.rs`: every colour and reused size.
+
+Rules:
+1. Data and business rules belong to `tape-app`. The UI shows view models
+   and sends commands with `self.dispatch(AppCommand::…)`. A UI that has to
+   compute something from several rows is missing a view-model field.
+2. Build from `ui.rs`: a button, dialog card, backdrop or icon is never
+   rebuilt from `div()` in a component. Add a piece to `ui.rs` when a second
+   place needs it, not before.
+3. Colours come from `theme()`; a new colour is a new token in `theme.rs`.
+4. A modal or menu is a variant of `Overlay` (`root/overlays.rs`), drawn by
+   `render_overlay`, its state inside the variant; never a flag on
+   `TapeRoot`. The stack gives Escape and focus.
+5. A new view model: one `self.watch(…)` in `root/subscriptions.rs` and its
+   reset in `apply_state_snapshot`.
+6. An answer to an async request applies only if `ui_generation` has not
+   changed since it was asked.
+7. A track row goes through `track_row_behaviour` (selection, playback,
+   menu, drag); clicks on a track are not wired again elsewhere.
+8. Less code: reuse before adding, delete what is no longer used (no
+   `allow(dead_code)`), split a file that passes 900 lines by surface.
+9. Before finishing: `cargo fmt`, `cargo clippy -p tape --all-targets -- -D
+   warnings`, `cargo test -p tape`, each with its own `CARGO_TARGET_DIR`.
 
 État actuel :
 - cette crate ouvre une fenêtre native `GPUI` ;
@@ -108,10 +136,6 @@ au changement de période, sans rafraîchissement continu.
 TODO proche :
 - renommer un tag ;
 - travailler la navigation, l'input de recherche et les surfaces avant de discuter polish visuel sérieux.
-
-Dette technique actuelle :
-- la couche de style reste codée en dur dans les vues ;
-- `src/root.rs` est encore un gros fichier (état de la vue racine, fenêtre, rendu).
 
 Flux icônes actuel :
 - le code UI référence des `Icon` logiques, pas des noms de fichiers dispersés ;

@@ -1,5 +1,12 @@
 //! Whole-library listening statistics, drawn with GPUI divs.
-use crate::{components::tooltip::Tooltip, root::TapeRoot, theme::theme};
+use crate::{
+    components::{
+        tooltip::Tooltip,
+        ui::{h_flex, header_button, v_flex},
+    },
+    root::TapeRoot,
+    theme::theme,
+};
 use gpui::{Context, SharedString, div, prelude::*, px, relative};
 use tape_app::{AppCommand, CatalogCommand, StatsPeriod};
 
@@ -13,7 +20,7 @@ fn duration(seconds: i64) -> String {
     }
 }
 fn card(title: &str) -> gpui::Div {
-    div()
+    v_flex()
         .flex_1()
         .min_w_0()
         .p_2()
@@ -21,17 +28,13 @@ fn card(title: &str) -> gpui::Div {
         .border_1()
         .border_color(theme().border_modal)
         .rounded_md()
-        .flex()
-        .flex_col()
         .gap_2()
         .child(div().text_size(px(12.)).child(title.to_owned()))
 }
 fn ranked(title: &str, entries: &[tape_app::StatsEntry], time: bool) -> gpui::Div {
     let max = entries.first().map_or(1, |e| e.value.max(1));
     card(title).children(entries.iter().map(|e| {
-        div()
-            .flex()
-            .flex_col()
+        v_flex()
             .gap_1()
             .child(
                 div()
@@ -75,14 +78,14 @@ impl TapeRoot {
     pub(crate) fn render_listening_stats(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let view = &self.listening_stats_view;
         let stats = &view.totals;
-        let mut controls = div().flex().flex_wrap().items_center().gap_1();
+        let mut controls = h_flex().flex_wrap().gap_1();
         for (period, label) in [
             (StatsPeriod::Week, "Week"),
             (StatsPeriod::Month, "Month"),
             (StatsPeriod::Year, "Year"),
             (StatsPeriod::AllTime, "All time"),
         ] {
-            controls = controls.child(Self::header_button(
+            controls = controls.child(header_button(
                 label,
                 label,
                 self.stats_period == period,
@@ -95,7 +98,7 @@ impl TapeRoot {
         let period = view.period;
         let back = view.back;
         if period != StatsPeriod::AllTime {
-            controls = controls.child(Self::header_button(
+            controls = controls.child(header_button(
                 "stats-back",
                 "‹",
                 false,
@@ -115,7 +118,7 @@ impl TapeRoot {
                 div()
                     .id("stats-forward")
                     .when(!view.can_go_forward, |d| d.opacity(0.3))
-                    .child(Self::header_button(
+                    .child(header_button(
                         "stats-next",
                         "›",
                         false,
@@ -128,9 +131,7 @@ impl TapeRoot {
                     )),
             );
         }
-        let mut pane = div()
-            .flex()
-            .flex_col()
+        let mut pane = v_flex()
             .gap_3()
             .text_size(px(11.))
             .text_color(theme().text_primary)
@@ -190,13 +191,11 @@ impl TapeRoot {
         let every = stats.buckets.len().div_ceil(8).max(1);
         for (i, bucket) in stats.buckets.iter().enumerate() {
             bars = bars.child(
-                div()
+                v_flex()
                     .id(("stats-bucket", i))
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .flex()
-                    .flex_col()
                     .justify_end()
                     .tooltip(Tooltip::builder(
                         bucket.name.clone().into(),
@@ -246,11 +245,7 @@ impl TapeRoot {
             .into_iter()
             .enumerate()
         {
-            let mut row = div()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .child(div().w(px(26.)).child(label));
+            let mut row = h_flex().gap(px(2.)).child(div().w(px(26.)).child(label));
             for hour in 0..24 {
                 let value = stats.hours.get(day * 24 + hour).copied().unwrap_or(0);
                 row = row.child(

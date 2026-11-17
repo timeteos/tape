@@ -3,11 +3,11 @@
 use std::time::Duration;
 
 use gpui::Context;
-use tape_app::{AppView, Session, SetupView, StateView};
+use tape_app::{AppError, AppView, Session, SetupView, StateView, TapeMode};
 use tokio::sync::watch;
 
+use super::TapeRoot;
 use super::scroll::ListingScroll;
-use super::{TapeRoot, command_facades, initial_views};
 use crate::search_list;
 
 impl TapeRoot {
@@ -53,59 +53,37 @@ impl TapeRoot {
     }
 
     fn spawn_setup_subscriptions(&mut self, setup: SetupView, cx: &mut Context<Self>) {
-        let mut status_updates = setup.status.updates;
-
-        self.session_tasks.push(cx.spawn(async move |this, cx| {
-            loop {
-                if status_updates.changed().await.is_err() {
-                    break;
-                }
-                let next_view = status_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    this.status_view = next_view;
-                    this.local_error = None;
-                    cx.notify();
-                });
-            }
-        }));
+        self.watch(
+            setup.status.updates,
+            |this, next_view, cx| {
+                this.status_view = next_view;
+                this.local_error = None;
+                cx.notify();
+            },
+            cx,
+        );
     }
 
     fn spawn_app_subscriptions(&mut self, app: AppView, cx: &mut Context<Self>) {
         self.listening_stats_view = app.listening_stats.view;
-        let mut stats_updates = app.listening_stats.updates;
-        self.session_tasks.push(cx.spawn(async move |this, cx| {
-            while stats_updates.changed().await.is_ok() {
-                let next = stats_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    this.listening_stats_view = next;
-                    cx.notify();
-                });
-            }
-        }));
-        let mut player_updates = app.player.updates;
-        let mut catalog_updates = app.catalog.updates;
-        let mut tracklist_updates = app.tracklist.updates;
-        let mut search_updates = app.search_palette.updates;
-        let mut tags_updates = app.tags.updates;
-        let mut track_tags_updates = app.track_tags.updates;
-        let mut status_updates = app.status.updates;
-        let mut library_info_updates = app.library_info.updates;
-        let mut downloads_updates = app.downloads.updates;
+        self.watch(
+            app.listening_stats.updates,
+            |this, next, cx| {
+                this.listening_stats_view = next;
+                cx.notify();
+            },
+            cx,
+        );
 
-        self.session_tasks.push(cx.spawn(async move |this, cx| {
-            loop {
-                if player_updates.changed().await.is_err() {
-                    break;
-                }
-
-                let next_view = player_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    this.player_view = next_view;
-                    this.local_error = None;
-                    cx.notify();
-                });
-            }
-        }));
+        self.watch(
+            app.player.updates,
+            |this, next_view, cx| {
+                this.player_view = next_view;
+                this.local_error = None;
+                cx.notify();
+            },
+            cx,
+        );
 
         // The position moves between publishes; repaint while playing.
         self.session_tasks.push(cx.spawn(async move |this, cx| {
@@ -126,176 +104,160 @@ impl TapeRoot {
             }
         }));
 
-        self.session_tasks.push(cx.spawn(async move |this, cx| {
-            loop {
-                if catalog_updates.changed().await.is_err() {
-                    break;
+        self.watch(
+            app.catalog.updates,
+            |this, next_view, cx| {
+                // The selection is of the rows shown: other rows clear it.
+                if this.scroll.show(&next_view) {
+                    this.clear_selection();
                 }
+                this.catalog_view = next_view;
+                // The window asked for is loaded, or the app showed
+                // other rows on its own (a tag deleted, say): the list
+                // asks again from what is loaded now.
+                this.requested_track_rows = None;
+                this.local_error = None;
 
-                let next_view = catalog_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    // The selection is of the rows shown: other rows clear it.
-                    if this.scroll.show(&next_view) {
-                        this.clear_selection();
-                    }
-                    this.catalog_view = next_view;
-                    // The window asked for is loaded, or the app showed
-                    // other rows on its own (a tag deleted, say): the list
-                    // asks again from what is loaded now.
-                    this.requested_track_rows = None;
-                    this.local_error = None;
+                cx.notify();
+            },
+            cx,
+        );
 
+        self.watch(
+            app.tracklist.updates,
+            |this, next_view, cx| {
+                this.tracklist_view = next_view;
+                this.local_error = None;
+                cx.notify();
+            },
+            cx,
+        );
+
+        self.watch(
+            app.search_palette.updates,
+            |this, next_view, cx| {
+                // The answer to an older text is not shown.
+                if let Some(search) = this.search_mut()
+                    && next_view.query == search.input.read(cx).text()
+                {
+                    search.results = next_view;
+                    search.expanded = [false; 3];
+                    search.selected = search_list::first_selectable(&search.rows());
+                    search.scroll.scroll_to_item(0);
                     cx.notify();
-                });
-            }
-        }));
-
-        self.session_tasks.push(cx.spawn(async move |this, cx| {
-            loop {
-                if tracklist_updates.changed().await.is_err() {
-                    break;
                 }
+            },
+            cx,
+        );
 
-                let next_view = tracklist_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    this.tracklist_view = next_view;
-                    this.local_error = None;
-                    cx.notify();
-                });
-            }
-        }));
+        self.watch(
+            app.tags.updates,
+            |this, next_view, cx| {
+                this.tags_view = next_view;
+                this.local_error = None;
+                cx.notify();
+            },
+            cx,
+        );
 
-        self.session_tasks.push(cx.spawn(async move |this, cx| {
-            loop {
-                if search_updates.changed().await.is_err() {
-                    break;
+        self.watch(
+            app.track_tags.updates,
+            |this, next_view, cx| {
+                this.track_tags = next_view;
+                cx.notify();
+            },
+            cx,
+        );
+
+        self.watch(
+            app.status.updates,
+            |this, next_view, cx| {
+                // The core clears the error when it starts leaving, so
+                // an error while leaving means that leaving failed.
+                if this.is_leaving_library && next_view.last_error.is_some() {
+                    this.is_leaving_library = false;
+                    this.leave_armed_at = None;
                 }
+                this.status_view = next_view;
+                this.local_error = None;
+                cx.notify();
+            },
+            cx,
+        );
 
-                let next_view = search_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    // The answer to an older text is not shown.
-                    if let Some(search) = this.search_mut()
-                        && next_view.query == search.input.read(cx).text()
-                    {
-                        search.results = next_view;
-                        search.expanded = [false; 3];
-                        search.selected = search_list::first_selectable(&search.rows());
-                        search.scroll.scroll_to_item(0);
-                        cx.notify();
-                    }
-                });
-            }
-        }));
+        self.watch(
+            app.library_info.updates,
+            |this, next_view, cx| {
+                this.library_info_view = next_view;
+                this.local_error = None;
+                cx.notify();
+            },
+            cx,
+        );
 
+        self.watch(
+            app.downloads.updates,
+            |this, next_view, cx| {
+                this.downloads_view = next_view;
+                this.local_error = None;
+                cx.notify();
+            },
+            cx,
+        );
+    }
+
+    fn watch<T: Clone + 'static>(
+        &mut self,
+        mut updates: watch::Receiver<T>,
+        apply: impl Fn(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         self.session_tasks.push(cx.spawn(async move |this, cx| {
-            loop {
-                if tags_updates.changed().await.is_err() {
-                    break;
-                }
-
-                let next_view = tags_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    this.tags_view = next_view;
-                    this.local_error = None;
-                    cx.notify();
-                });
-            }
-        }));
-
-        self.session_tasks.push(cx.spawn(async move |this, cx| {
-            loop {
-                if track_tags_updates.changed().await.is_err() {
-                    break;
-                }
-
-                let next_view = track_tags_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    this.track_tags = next_view;
-                    cx.notify();
-                });
-            }
-        }));
-
-        self.session_tasks.push(cx.spawn(async move |this, cx| {
-            loop {
-                if status_updates.changed().await.is_err() {
-                    break;
-                }
-
-                let next_view = status_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    // The core clears the error when it starts leaving, so
-                    // an error while leaving means that leaving failed.
-                    if this.is_leaving_library && next_view.last_error.is_some() {
-                        this.is_leaving_library = false;
-                        this.leave_armed_at = None;
-                    }
-                    this.status_view = next_view;
-                    this.local_error = None;
-                    cx.notify();
-                });
-            }
-        }));
-
-        self.session_tasks.push(cx.spawn(async move |this, cx| {
-            loop {
-                if library_info_updates.changed().await.is_err() {
-                    break;
-                }
-
-                let next_view = library_info_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    this.library_info_view = next_view;
-                    this.local_error = None;
-                    cx.notify();
-                });
-            }
-        }));
-
-        self.session_tasks.push(cx.spawn(async move |this, cx| {
-            loop {
-                if downloads_updates.changed().await.is_err() {
-                    break;
-                }
-
-                let next_view = downloads_updates.borrow().clone();
-                let _ = this.update(cx, |this, cx| {
-                    this.downloads_view = next_view;
-                    this.local_error = None;
-                    cx.notify();
-                });
+            while updates.changed().await.is_ok() {
+                let next = updates.borrow().clone();
+                let _ = this.update(cx, |this, cx| apply(this, next, cx));
             }
         }));
     }
 
-    fn apply_state_snapshot(&mut self, state: &StateView) {
-        let (
-            app_mode,
-            player_view,
-            catalog_view,
-            tracklist_view,
-            tags_view,
-            status_view,
-            library_info_view,
-            downloads_view,
-        ) = initial_views(state);
-
-        self.app_mode = app_mode;
+    pub(super) fn apply_state_snapshot(&mut self, state: &StateView) {
+        self.player_view = None;
+        self.catalog_view = Default::default();
+        self.tracklist_view = Default::default();
+        self.tags_view = Default::default();
+        self.status_view = Default::default();
+        self.library_info_view = Default::default();
+        self.downloads_view = Default::default();
+        self.app_commands = None;
+        self.setup_commands = None;
+        self.app_mode = match state {
+            StateView::Loading => TapeMode::Loading,
+            StateView::Error(error) => {
+                self.status_view.last_error = Some(AppError::Failed(error.clone()));
+                TapeMode::Error
+            }
+            StateView::Setup(setup) => {
+                self.status_view = setup.views.status.view.clone();
+                self.setup_commands = Some(setup.commands.clone());
+                TapeMode::Setup
+            }
+            StateView::App(app) => {
+                self.player_view = app.views.player.view.clone();
+                self.catalog_view = app.views.catalog.view.clone();
+                self.tracklist_view = app.views.tracklist.view.clone();
+                self.tags_view = app.views.tags.view.clone();
+                self.status_view = app.views.status.view.clone();
+                self.library_info_view = app.views.library_info.view.clone();
+                self.downloads_view = app.views.downloads.view.clone();
+                self.app_commands = Some(app.commands.clone());
+                TapeMode::App
+            }
+        };
         self.is_leaving_library = false;
         self.leave_armed_at = None;
-        self.player_view = player_view;
         self.scroll = ListingScroll::default();
-        self.scroll.show(&catalog_view);
-        self.catalog_view = catalog_view;
+        self.scroll.show(&self.catalog_view);
         self.requested_track_rows = None;
-        self.tracklist_view = tracklist_view;
-        self.tags_view = tags_view;
-        self.status_view = status_view;
-        self.library_info_view = library_info_view;
-        self.downloads_view = downloads_view;
-        let (app_commands, setup_commands) = command_facades(state);
-        self.app_commands = app_commands;
-        self.setup_commands = setup_commands;
         self.is_filter_panel_open = true;
         self.is_tracklist_panel_open = false;
         self.clear_selection();

@@ -1,9 +1,9 @@
 use gpui::prelude::*;
-use gpui::{
-    Context, MouseButton, MouseDownEvent, ObjectFit, SharedString, canvas, div, img, px, relative,
-};
+use gpui::{Context, MouseButton, MouseDownEvent, SharedString, canvas, div, px, relative};
 use tape_app::PlaybackState;
 
+use crate::components::track_list::artwork;
+use crate::components::ui::{h_flex, icon_button, v_flex};
 use crate::helpers::format_millis;
 use crate::icons::Icon;
 use crate::root::TapeRoot;
@@ -55,7 +55,7 @@ impl TapeRoot {
             .map(|d| format_millis(d.saturating_sub(position_ms)))
             .unwrap_or_else(|| "--:--".to_owned());
 
-        div()
+        h_flex()
             .w_full()
             .h(px(64.))
             .flex_none()
@@ -63,18 +63,14 @@ impl TapeRoot {
             .bg(t.bg_header)
             .border_b_1()
             .border_color(t.border)
-            .flex()
-            .items_center()
             .gap_3()
             // ── Music controls (previous, play/pause, next) ──
             .child(
-                div()
+                h_flex()
                     .flex_none()
                     .pl_3()
-                    .flex()
-                    .items_center()
                     .gap_1()
-                    .child(Self::icon_button(
+                    .child(icon_button(
                         "previous-track",
                         Icon::PlayerPrevious,
                         false,
@@ -83,7 +79,7 @@ impl TapeRoot {
                             cx.notify();
                         }),
                     ))
-                    .child(Self::icon_button(
+                    .child(icon_button(
                         "play-pause",
                         play_icon,
                         matches!(player.state, PlaybackState::Playing),
@@ -92,7 +88,7 @@ impl TapeRoot {
                             cx.notify();
                         }),
                     ))
-                    .child(Self::icon_button(
+                    .child(icon_button(
                         "next-track",
                         Icon::PlayerNext,
                         false,
@@ -103,48 +99,18 @@ impl TapeRoot {
                     )),
             )
             // ── Album artwork (square, full height) ──
-            .child(match &player.artwork_path {
-                Some(path) => div()
+            .child(artwork(player.artwork_path.clone(), || {
+                div()
                     .w(px(64.))
                     .h(px(64.))
                     .flex_none()
-                    .overflow_hidden()
-                    .bg(t.artwork_fallback_bg)
-                    .child(
-                        img(path.clone())
-                            .size_full()
-                            .object_fit(ObjectFit::Cover)
-                            .with_fallback(|| {
-                                let t = theme();
-                                div()
-                                    .size_full()
-                                    .bg(t.artwork_fallback_bg)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(t.artwork_fallback_text)
-                                    .child("♪")
-                                    .into_any_element()
-                            }),
-                    ),
-                None => div()
-                    .w(px(64.))
-                    .h(px(64.))
-                    .flex_none()
-                    .bg(t.artwork_fallback_bg)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(t.artwork_fallback_text)
-                    .child("♪"),
-            })
+                    .bg(theme().artwork_fallback_bg)
+            }))
             // ── Track info + progress bar (fills remaining space) ──
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .overflow_hidden()
-                    .flex()
-                    .flex_col()
                     .justify_center()
                     .gap(px(2.))
                     // Row 1: track title (bold)
@@ -165,9 +131,7 @@ impl TapeRoot {
                     )
                     // Row 3: elapsed / total — progress bar — remaining
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        h_flex()
                             .gap_1()
                             .child(
                                 div()
@@ -191,7 +155,7 @@ impl TapeRoot {
                     ),
             )
             // ── Tracklist button ──
-            .child(div().flex_none().pr_3().child(Self::icon_button(
+            .child(div().flex_none().pr_3().child(icon_button(
                 "queue-toggle",
                 Icon::ListMusic,
                 self.is_tracklist_panel_open,

@@ -2,6 +2,7 @@ use gpui::prelude::*;
 use gpui::{Context, Decorations, MouseButton, Window, WindowControlArea, div, px};
 use tape_app::TapeMode;
 
+use crate::components::ui::{ghost_icon_button, h_flex, icon, link_button, window_button};
 use crate::icons::Icon;
 use crate::root::{LibrarySetupModal, TapeRoot};
 use crate::theme::theme;
@@ -47,7 +48,7 @@ impl TapeRoot {
         // maximised, the compositor sets `tiling` flags and the corresponding
         // corners become square so the header sits flush against the screen
         // edge.  The bottom corners are handled by the root element.
-        div()
+        h_flex()
             .id("window-header")
             .w_full()
             .h(t.title_bar_height)
@@ -70,16 +71,12 @@ impl TapeRoot {
                         d.rounded_tr(APP_ROUNDING)
                     }),
             })
-            .flex()
-            .items_center()
             .children(leading_actions)
             .child(
-                div()
+                h_flex()
                     .id("window-drag-area")
                     .flex_1()
                     .h_full()
-                    .flex()
-                    .items_center()
                     // Make the drag area behave like a native titlebar: single
                     // click-and-drag moves the window, double-click toggles
                     // maximise.  `WindowControlArea::Drag` tells the compositor
@@ -105,26 +102,24 @@ impl TapeRoot {
                     Icon::GenericMaximize
                 };
                 this.child(
-                    div()
+                    h_flex()
                         .flex_none()
                         .h_full()
                         .px_3()
-                        .flex()
-                        .items_center()
                         .gap_3()
-                        .child(Self::window_button(
+                        .child(window_button(
                             "window-minimize",
                             Icon::GenericMinimize,
                             WindowControlArea::Min,
                             |_, window, _| window.minimize_window(),
                         ))
-                        .child(Self::window_button(
+                        .child(window_button(
                             "window-maximize",
                             maximize_icon,
                             WindowControlArea::Max,
                             |_, window, _| window.zoom_window(),
                         ))
-                        .child(Self::window_button(
+                        .child(window_button(
                             "window-close",
                             Icon::GenericClose,
                             WindowControlArea::Close,
@@ -146,24 +141,22 @@ impl TapeRoot {
         let downloads = self.downloads_view.active;
         let macos = cfg!(target_os = "macos");
 
-        div()
+        h_flex()
             .id("header-actions")
             .flex_none()
-            .flex()
-            .items_center()
             .gap_1()
             // On the outer side of the actions (right-aligned on macOS, left
             // elsewhere), so that its coming and going moves no other button.
             .when(downloads && macos, |d| {
                 d.child(self.render_downloads_button(cx))
             })
-            .child(Self::ghost_icon_button(
+            .child(ghost_icon_button(
                 "header-app-settings",
                 Icon::Settings,
                 cx.listener(|this, _, window, cx| this.open_settings_modal(window, cx)),
             ))
             .when(can_import, |d| {
-                d.child(Self::ghost_icon_button(
+                d.child(ghost_icon_button(
                     "header-import-music",
                     Icon::Import,
                     cx.listener(|this, _, window, cx| {
@@ -172,19 +165,19 @@ impl TapeRoot {
                 ))
             })
             .when(library_open, |d| {
-                d.child(Self::ghost_text_button(
+                d.child(link_button(
                     "header-library-care",
                     "Library care",
-                    cx.listener(|this, _, window, cx| {
+                    Some(Box::new(cx.listener(|this, _, window, cx| {
                         this.open_library_care(window, cx);
-                    }),
+                    }))),
                 ))
             })
             // The library name with a chevron, so it reads as a button that
             // opens the library settings.
             .when(library_open, |d| {
                 d.child(
-                    div()
+                    h_flex()
                         .id("header-library-settings")
                         .flex_none()
                         .h(px(22.))
@@ -193,8 +186,6 @@ impl TapeRoot {
                         .gap(px(6.))
                         .rounded_sm()
                         .cursor_pointer()
-                        .flex()
-                        .items_center()
                         .text_size(px(12.))
                         .text_color(t.text_primary)
                         .hover(|style| style.bg(theme().ghost_hover))
@@ -203,9 +194,9 @@ impl TapeRoot {
                             cx.stop_propagation();
                             this.open_library_info_modal(window, cx);
                         }))
-                        .child(Self::icon_image_colored(Icon::BookCopy, 14., t.icon))
+                        .child(icon(Icon::BookCopy, 14., t.icon))
                         .child(self.library_info_view.library_name.clone())
-                        .child(Self::icon_image_colored(Icon::ChevronDown, 12., t.icon)),
+                        .child(icon(Icon::ChevronDown, 12., t.icon)),
                 )
             })
             .when(downloads && !macos, |d| {

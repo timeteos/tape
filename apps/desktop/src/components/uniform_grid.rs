@@ -1,8 +1,9 @@
+use super::uniform_list::{clamp_scroll_offset, update_scroll_content};
+
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, Element, ElementId, GlobalElementId,
     Hitbox, InspectorElementId, InteractiveElement, Interactivity, IntoElement, LayoutId, Overflow,
-    Pixels, Point, StatefulInteractiveElement, UniformListScrollHandle, Window, point, px,
-    relative, size,
+    Pixels, StatefulInteractiveElement, UniformListScrollHandle, Window, point, px, relative, size,
 };
 use smallvec::SmallVec;
 use std::{cmp, rc::Rc};
@@ -23,7 +24,6 @@ pub struct UniformGrid {
     bottom_padding: Pixels,
     item_extra_height: Pixels,
     overscan_rows: usize,
-    auto_height: bool,
     interactivity: Interactivity,
     render_item: RenderItemCallback,
 }
@@ -112,7 +112,6 @@ impl UniformGrid {
             bottom_padding: px(0.0),
             item_extra_height: px(DEFAULT_ITEM_EXTRA_HEIGHT),
             overscan_rows: DEFAULT_OVERSCAN_ROWS,
-            auto_height: false,
             interactivity,
             render_item: Rc::new(render_item),
         };
@@ -214,12 +213,6 @@ impl Element for UniformGrid {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let auto_height = self.auto_height;
-        let item_count = self.item_count;
-        let sizing = self.sizing();
-        let top_padding = self.top_padding;
-        let bottom_padding = self.bottom_padding;
-
         let layout_id = self.interactivity.request_layout(
             id,
             inspector_id,
@@ -229,28 +222,10 @@ impl Element for UniformGrid {
                 let mut style = style;
                 style.size.width = relative(1.).into();
 
-                if auto_height {
-                    style.flex_grow = 0.0;
-                    style.flex_shrink = 0.0;
-
-                    window.request_measured_layout(style, move |_known, available, _window, _cx| {
-                        let w = match available.width {
-                            AvailableSpace::Definite(w) => w,
-                            _ => px(0.0),
-                        };
-                        let w = w.max(px(0.0));
-                        let metrics = sizing.metrics(w, item_count);
-                        let content_h =
-                            metrics.row_stride * metrics.row_count + top_padding + bottom_padding;
-                        size(w, content_h)
-                    })
-                } else {
-                    style.size.height = relative(1.).into();
-                    style.flex_grow = 1.0;
-                    style.flex_shrink = 1.0;
-
-                    window.request_layout(style, [], _cx)
-                }
+                style.size.height = relative(1.).into();
+                style.flex_grow = 1.0;
+                style.flex_shrink = 1.0;
+                window.request_layout(style, [], _cx)
             },
         );
 
@@ -285,7 +260,6 @@ impl Element for UniformGrid {
         let content_size = self.content_size_for(bounds);
         let scroll_handle = self.scroll_handle.clone();
         let metrics_for_bounds = self.compute_metrics(bounds.size.width);
-        let auto_height = self.auto_height;
 
         self.interactivity.prepaint(
             id,
@@ -297,76 +271,18 @@ impl Element for UniformGrid {
             move |_, mut scroll_offset, hitbox, window, cx| {
                 let metrics = metrics_for_bounds;
 
-                if let Some(ref scroll_handle) = scroll_handle {
-                    let mut state = scroll_handle.0.borrow_mut();
-                    state.last_item_size = Some(gpui::ItemSize {
-                        item: bounds.size,
-                        contents: content_size,
-                    });
-                    state.y_flipped = false;
-                }
+                update_scroll_content(&scroll_handle, bounds.size, content_size);
 
                 if metrics.row_count == 0 || metrics.row_stride <= px(0.0) {
                     return hitbox;
                 }
 
-                if auto_height {
-                    let mask_bounds = Bounds {
-                        origin: bounds.origin,
-                        size: size(bounds.size.width, content_size.height),
-                    };
-                    let content_mask = ContentMask {
-                        bounds: mask_bounds,
-                    };
-                    window.with_content_mask(Some(content_mask), |window| {
-                        for row in 0..metrics.row_count {
-                            let row_y = bounds.origin.y + top_padding + metrics.row_stride * row;
-
-                            for col in 0..metrics.columns {
-                                let idx = row * metrics.columns + col;
-                                if idx >= item_count {
-                                    break;
-                                }
-
-                                let origin = point(
-                                    bounds.origin.x
-                                        + metrics.offset_x
-                                        + (metrics.item_width + gap) * col,
-                                    row_y,
-                                );
-
-                                let mut item = (render_item)(idx, window, cx);
-                                let available_space = size(
-                                    AvailableSpace::Definite(metrics.item_width),
-                                    AvailableSpace::Definite(metrics.item_height),
-                                );
-
-                                item.layout_as_root(available_space, window, cx);
-                                item.prepaint_at(origin, window, cx);
-                                frame_state.items.push(item);
-                            }
-                        }
-                    });
-
-                    return hitbox;
-                }
-
-                let min_vertical_scroll_offset = bounds.size.height - content_size.height;
-                if scroll_offset.y < min_vertical_scroll_offset {
-                    scroll_offset.y = min_vertical_scroll_offset;
-                }
-
-                if scroll_offset.y > px(0.0) {
-                    scroll_offset.y = px(0.0);
-                }
-
-                if let Some(ref scroll_handle) = scroll_handle {
-                    scroll_handle
-                        .0
-                        .borrow()
-                        .base_handle
-                        .set_offset(Point::new(scroll_offset.x, scroll_offset.y));
-                }
+                clamp_scroll_offset(
+                    &scroll_handle,
+                    &mut scroll_offset,
+                    bounds.size,
+                    content_size,
+                );
 
                 let viewport_start = (-scroll_offset.y - top_padding).max(px(0.0));
                 let viewport_end =

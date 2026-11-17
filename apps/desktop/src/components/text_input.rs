@@ -13,9 +13,10 @@ use gpui::{
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
     KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
     Pixels, Point, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle,
-    Window, actions, div, fill, point, px, relative, size,
+    Window, actions, fill, point, px, relative, size,
 };
 
+use crate::components::ui::h_flex;
 use crate::theme::theme;
 
 actions!(
@@ -792,12 +793,10 @@ impl Render for TextInput {
             gpui::FontWeight::NORMAL,
         ));
         let line_height = px(size + 5.);
-        div()
+        h_flex()
             .w_full()
             .h(line_height + px(12.))
             .px(px(8.))
-            .flex()
-            .items_center()
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)

@@ -2,11 +2,13 @@ use gpui::prelude::*;
 use gpui::{Context, Div, SharedString, div, px};
 use tape_app::{AppCommand, PlaybackCommand, PlaybackState, TrackRowViewModel};
 
+use crate::components::drag::DragPreview;
 use crate::components::rail::Rail;
 use crate::components::track_list::track_artwork;
+use crate::components::ui::{ghost_icon_button, h_flex, icon, link_button, v_flex};
 use crate::components::uniform_list::uniform_list;
 use crate::icons::Icon;
-use crate::root::{TagTarget, TapeRoot};
+use crate::root::TapeRoot;
 use crate::theme::theme;
 
 /// Height of a tracklist row; the list is virtualized with a fixed height.
@@ -40,32 +42,6 @@ enum RowKind {
     Queued(usize),
 }
 
-/// The small card that follows the pointer during a drag.
-struct TracklistDragPreview {
-    title: SharedString,
-}
-
-impl Render for TracklistDragPreview {
-    fn render(&mut self, _window: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme();
-        div()
-            // A drag is laid out outside the window's root element.
-            .font_family(crate::assets::FONT_FAMILY)
-            .max_w(px(240.))
-            .px(px(10.))
-            .py(px(6.))
-            .rounded_md()
-            .bg(t.bg_panel)
-            .border_1()
-            .border_color(t.border_modal)
-            .shadow_md()
-            .truncate()
-            .text_sm()
-            .text_color(t.text_primary)
-            .child(self.title.clone())
-    }
-}
-
 impl TapeRoot {
     pub(crate) fn render_tracklist_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
@@ -76,20 +52,16 @@ impl TapeRoot {
             format!("{total} tracks")
         };
 
-        let header = div()
+        let header = h_flex()
             .w_full()
             .h(px(32.))
             .flex_none()
             .px(px(10.))
-            .flex()
-            .items_center()
             .justify_between()
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                h_flex()
                     .gap(px(6.))
-                    .child(Self::icon_image_colored(Icon::ListMusic, 14., t.icon))
+                    .child(icon(Icon::ListMusic, 14., t.icon))
                     .child(
                         div()
                             .text_size(px(13.))
@@ -105,24 +77,22 @@ impl TapeRoot {
                     ),
             )
             .child(self.tracklist_page_buttons(false, cx))
-            .child(Self::ghost_text_button(
+            .child(link_button(
                 "clear-tracklist",
                 "Clear",
-                cx.listener(|this, _, _, cx| {
+                Some(Box::new(cx.listener(|this, _, _, cx| {
                     this.clear_tracklist();
                     cx.notify();
-                }),
+                }))),
             ));
 
         let items = self.tracklist_items();
         let item_count = items.len();
 
         let body = if item_count == 0 {
-            div()
+            h_flex()
                 .flex_1()
                 .p_3()
-                .flex()
-                .items_center()
                 .justify_center()
                 .text_sm()
                 .text_color(t.text_muted)
@@ -187,7 +157,7 @@ impl TapeRoot {
                 .into_any_element()
         };
 
-        div()
+        v_flex()
             .w(t.panel_width)
             .h_full()
             .flex_none()
@@ -195,8 +165,6 @@ impl TapeRoot {
             .bg(t.bg_panel)
             .border_l_1()
             .border_color(t.border)
-            .flex()
-            .flex_col()
             .child(header)
             .child(Self::sidebar_divider())
             .child(body)
@@ -262,10 +230,10 @@ impl TapeRoot {
                         } else {
                             start.saturating_sub(50)
                         };
-                        Self::ghost_text_button(
+                        link_button(
                             ("tracklist-page", (added as usize) * 2 + next as usize),
                             label,
-                            cx.listener(move |this, _, _, cx| {
+                            Some(Box::new(cx.listener(move |this, _, _, cx| {
                                 this.dispatch(AppCommand::Playback(
                                     PlaybackCommand::ReadTracklistPage {
                                         tape_start: Some(if added { tape } else { target }),
@@ -273,21 +241,21 @@ impl TapeRoot {
                                     },
                                 ));
                                 cx.notify();
-                            }),
+                            }))),
                         )
                     }),
             )
             .when(!added, |row| {
-                row.child(Self::ghost_text_button(
+                row.child(link_button(
                     "tracklist-follow",
                     "Current",
-                    cx.listener(move |this, _, _, cx| {
+                    Some(Box::new(cx.listener(move |this, _, _, cx| {
                         this.dispatch(AppCommand::Playback(PlaybackCommand::ReadTracklistPage {
                             tape_start: None,
                             added_start: queue,
                         }));
                         cx.notify();
-                    }),
+                    }))),
                 ))
             })
             .into_any_element()
@@ -310,9 +278,7 @@ impl TapeRoot {
             .items_end()
             .justify_between()
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                h_flex()
                     .gap(px(6.))
                     .text_size(px(13.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -334,13 +300,13 @@ impl TapeRoot {
     }
 
     fn render_queue_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let clear = Self::ghost_text_button(
+        let clear = link_button(
             "clear-queue",
             "Clear",
-            cx.listener(|this, _, _, cx| {
+            Some(Box::new(cx.listener(|this, _, _, cx| {
                 this.dispatch(AppCommand::Playback(PlaybackCommand::ClearQueue));
                 cx.notify();
-            }),
+            }))),
         );
         Self::section_header_frame(
             "Queue",
@@ -384,8 +350,6 @@ impl TapeRoot {
             .as_ref()
             .is_some_and(|player| player.state != PlaybackState::Playing);
 
-        let tag_menu_track_id = entry.id.clone();
-        let tag_menu_track_title = entry.title.clone();
         let tag_button_active = self.tag_picker_on(&entry.id);
         let group: SharedString = format!("tracklist-row-{index}").into();
         let title: SharedString = entry.title.clone().into();
@@ -401,16 +365,14 @@ impl TapeRoot {
             .child(track_artwork(entry.artwork_path.clone(), ARTWORK_SIZE))
             .when(is_current, |this| {
                 this.child(
-                    div()
+                    h_flex()
                         .absolute()
                         .top_0()
                         .left_0()
                         .size_full()
-                        .flex()
-                        .items_center()
                         .justify_center()
                         .bg(t.bg_overlay)
-                        .child(Self::icon_image_colored(
+                        .child(icon(
                             if paused {
                                 Icon::PlayerPause
                             } else {
@@ -428,22 +390,9 @@ impl TapeRoot {
                 this.invisible()
                     .group_hover(group.clone(), |style| style.visible())
             })
-            .child(Self::track_tag_button(
-                ("tracklist-entry-tags", index),
-                tag_button_active,
-                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.open_tag_picker(
-                        TagTarget::Track(tag_menu_track_id.clone()),
-                        tag_menu_track_title.clone(),
-                        event.position(),
-                        window,
-                        cx,
-                    );
-                }),
-            ));
+            .child(self.track_tags_button(("tracklist-entry-tags", index), entry, cx));
 
-        div()
+        h_flex()
             .id(("tracklist-entry", index))
             .group(group.clone())
             .relative()
@@ -452,8 +401,6 @@ impl TapeRoot {
             .flex_none()
             .px(px(10.))
             .gap(px(10.))
-            .flex()
-            .items_center()
             .border_1()
             .border_color(gpui::transparent_black())
             .cursor_pointer()
@@ -463,11 +410,9 @@ impl TapeRoot {
             })
             .child(artwork)
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .flex_col()
                     .child(
                         div()
                             .truncate()
@@ -497,7 +442,7 @@ impl TapeRoot {
                         .flex_none()
                         .invisible()
                         .group_hover(group.clone(), |style| style.visible())
-                        .child(Self::ghost_icon_button(
+                        .child(ghost_icon_button(
                             ("tracklist-queue-remove", index),
                             Icon::Close,
                             cx.listener(move |this, _, _, cx| {
@@ -541,10 +486,7 @@ impl TapeRoot {
                         place,
                         title: title.clone(),
                     },
-                    |drag, _, _, cx| {
-                        let title = drag.title.clone();
-                        cx.new(|_| TracklistDragPreview { title })
-                    },
+                    |drag, _, _, cx| DragPreview::new(&drag.title, cx),
                 )
                 .drag_over::<TracklistDrag>(|style, _, _, _| {
                     style

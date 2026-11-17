@@ -7,6 +7,7 @@ use tape_app::{
 
 use crate::components::progress_ring::progress_ring;
 use crate::components::tooltip::Tooltip;
+use crate::components::ui::{h_flex, icon};
 use crate::helpers::format_bytes;
 use crate::icons::Icon;
 use crate::root::TapeRoot;
@@ -146,19 +147,15 @@ impl TapeRoot {
         let (title, lines) = tooltip_text(&status);
         let lines: Vec<SharedString> = lines.into_iter().map(SharedString::from).collect();
         let icon = match &status {
-            FileStatus::Local => Self::icon_image_colored(Icon::Check, 14., t.icon_muted),
-            FileStatus::Downloadable { .. } => {
-                Self::icon_image_colored(Icon::CloudDownload, 14., t.text_primary)
-            }
+            FileStatus::Local => icon(Icon::Check, 14., t.icon_muted),
+            FileStatus::Downloadable { .. } => icon(Icon::CloudDownload, 14., t.text_primary),
             FileStatus::Downloading { bytes } => {
                 let fraction = bytes.map(|(received, size)| fraction(received, size));
                 // The ring gives way to a cross on hover.
                 let group = SharedString::from(format!("{id:?}"));
-                div()
+                h_flex()
                     .size_full()
                     .relative()
-                    .flex()
-                    .items_center()
                     .justify_center()
                     .group(group.clone())
                     .child(
@@ -167,39 +164,29 @@ impl TapeRoot {
                             .child(progress_ring(13., fraction, t.accent)),
                     )
                     .child(
-                        div()
+                        h_flex()
                             .absolute()
                             .size_full()
-                            .flex()
-                            .items_center()
                             .justify_center()
                             .opacity(0.)
                             .group_hover(group, |style| style.opacity(1.))
-                            .child(Self::icon_image_colored(Icon::Close, 14., t.text_primary)),
+                            .child(icon(Icon::Close, 14., t.text_primary)),
                     )
                     .into_any_element()
             }
-            FileStatus::Failed { .. } => {
-                Self::icon_image_colored(Icon::Warning, 14., t.danger_text)
-            }
-            FileStatus::Missing { .. } => {
-                Self::icon_image_colored(Icon::CircleAlert, 14., t.warning)
-            }
-            FileStatus::Unavailable { .. } => {
-                Self::icon_image_colored(Icon::Disconnected, 14., t.icon_disabled)
-            }
+            FileStatus::Failed { .. } => icon(Icon::Warning, 14., t.danger_text),
+            FileStatus::Missing { .. } => icon(Icon::CircleAlert, 14., t.warning),
+            FileStatus::Unavailable { .. } => icon(Icon::Disconnected, 14., t.icon_disabled),
         };
         let track_id = track.id.clone();
         let track_title = track.title.clone();
         let acts = !matches!(status, FileStatus::Unavailable { .. });
-        div()
+        h_flex()
             .id(id)
             .w(px(20.))
             .h(px(20.))
             .flex_none()
             .rounded_sm()
-            .flex()
-            .items_center()
             .justify_center()
             .when(acts, |this| {
                 this.cursor_pointer()

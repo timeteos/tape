@@ -1,12 +1,12 @@
 use gpui::prelude::*;
-use gpui::{Context, ObjectFit, div, img, px};
-use tape_app::{
-    AppCommand, CatalogCommand, CatalogViewModel, DownloadScope, PlaybackCommand, QueueSource,
-};
+use gpui::{Context, div, px};
+use tape_app::{AppCommand, CatalogViewModel, DownloadScope, PlaybackCommand, QueueSource};
 
 use crate::components::metadata_editor::EditorOrigin;
-use crate::helpers::{format_millis, with_year};
-use crate::root::{TagTarget, TapeRoot};
+use crate::components::track_list::artwork;
+use crate::components::ui::{link_button, v_flex};
+use crate::helpers::with_year;
+use crate::root::TapeRoot;
 use crate::theme::theme;
 
 /// The album's cover, in pixels: the size of its thumbnail.
@@ -20,39 +20,19 @@ impl TapeRoot {
             _ => return div().into_any_element(),
         };
 
-        let back_button = div()
-            .id("album-detail-back")
-            .cursor_pointer()
-            .text_sm()
-            .text_color(t.accent)
-            .hover(|style| style.text_color(theme().text_primary))
-            .child("← Back")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.dispatch(AppCommand::Catalog(CatalogCommand::ClosePage));
-                cx.notify();
-            }));
+        let back_button = Self::detail_back_button("album-detail-back", cx);
 
-        let artwork = match &album.artwork_path {
-            Some(path) => div()
+        let artwork = artwork(album.artwork_path.clone(), || {
+            div()
                 .w(px(ALBUM_ARTWORK_SIZE))
                 .h(px(ALBUM_ARTWORK_SIZE))
                 .flex_none()
-                .overflow_hidden()
                 .rounded_lg()
-                .child(
-                    img(path.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                        .with_fallback(artwork_fallback),
-                )
-                .into_any_element(),
-            None => artwork_fallback(),
-        };
+                .text_xl()
+        });
 
         let album_header = div().w_full().flex().gap_4().child(artwork).child(
-            div()
-                .flex()
-                .flex_col()
+            v_flex()
                 .justify_center()
                 .gap_2()
                 .child(
@@ -84,10 +64,10 @@ impl TapeRoot {
                                     .into_iter()
                                     .map(|(next, label)| {
                                         let id = album.id.clone();
-                                        Self::ghost_text_button(
+                                        link_button(
                                             ("album-queue", next as usize),
                                             label,
-                                            cx.listener(move |this, _, _, cx| {
+                                            Some(Box::new(cx.listener(move |this, _, _, cx| {
                                                 let source = QueueSource::Album(id.clone());
                                                 this.dispatch(AppCommand::Playback(if next {
                                                     PlaybackCommand::PlayNext(source)
@@ -95,7 +75,7 @@ impl TapeRoot {
                                                     PlaybackCommand::AddToQueue(source)
                                                 }));
                                                 cx.notify();
-                                            }),
+                                            }))),
                                         )
                                     }),
                             ),
@@ -105,10 +85,10 @@ impl TapeRoot {
                 .child(div().flex().child({
                     let id = album.id.clone();
                     let tracks: Vec<_> = album.tracks.iter().map(|t| t.id.clone()).collect();
-                    Self::ghost_text_button(
+                    link_button(
                         "album-edit",
                         "Edit album",
-                        cx.listener(move |this, _, window, cx| {
+                        Some(Box::new(cx.listener(move |this, _, window, cx| {
                             this.open_metadata_editor(
                                 tracks.clone(),
                                 EditorOrigin::Album(id.clone()),
@@ -116,7 +96,7 @@ impl TapeRoot {
                                 cx,
                             );
                             cx.notify();
-                        }),
+                        }))),
                     )
                 }))
                 .children(self.render_collection_files(
@@ -128,7 +108,7 @@ impl TapeRoot {
                 )),
         );
 
-        let tracks = div().w_full().flex().flex_col().children(
+        let tracks = v_flex().w_full().children(
             album
                 .tracks
                 .iter()
@@ -139,86 +119,31 @@ impl TapeRoot {
                         .iter()
                         .position(|disc| disc.tracks.start == index)
                         .map(|position| disc_header(&album.discs[position], position));
-                    let tag_menu_track_id = track.id.clone();
-                    let tag_menu_track_title = track.title.clone();
-                    // Only a track whose file is on this device can be played.
-                    let playable = matches!(track.file, tape_app::FileStatus::Local(_));
-                    let tag_button_active = self.tag_picker_on(&track.id);
-                    let duration = track
-                        .duration_ms
-                        .map(format_millis)
-                        .unwrap_or_else(|| "--:--".to_owned());
-
-                    let row = div()
-                        .id(("album-detail-track", index))
-                        .w_full()
-                        .min_h(px(36.))
-                        .px_3()
-                        .py_1()
-                        .bg(t.track_bg)
-                        .when(!playable, |row| row.text_color(t.text_muted))
-                        .hover(|style| style.bg(theme().track_bg_hover))
-                        .border_b_1()
-                        .border_color(t.border)
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(self.file_status_icon(
-                            ("album-detail-file-status", index),
-                            track,
-                            cx,
-                        ))
-                        .child(
-                            div()
-                                .w(px(28.))
-                                .flex_none()
-                                .text_right()
-                                .text_color(t.text_muted)
-                                .children(track.track_number.map(|number| number.to_string())),
-                        )
-                        .child(
-                            div()
-                                .flex_grow(1.)
-                                .truncate()
-                                .text_left()
-                                .child(track.title.clone()),
-                        )
-                        .child(Self::track_tag_button(
-                            ("album-detail-track-tags", index),
-                            tag_button_active,
-                            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                                cx.stop_propagation();
-                                this.open_tag_picker(
-                                    TagTarget::Track(tag_menu_track_id.clone()),
-                                    tag_menu_track_title.clone(),
-                                    event.position(),
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        ))
-                        .child(
-                            div()
-                                .w(t.duration_column_width)
-                                .flex_none()
-                                .truncate()
-                                .text_left()
-                                .text_color(t.text_muted)
-                                .child(duration),
-                        );
-                    let row = self
-                        .track_row_behaviour(row, index, track, cx)
+                    let leading = div()
+                        .w(px(28.))
+                        .flex_none()
+                        .text_right()
+                        .text_color(t.text_muted)
+                        .children(track.track_number.map(|number| number.to_string()))
                         .into_any_element();
+                    let row = self.detail_track_row(
+                        [
+                            "album-detail-track",
+                            "album-detail-file-status",
+                            "album-detail-track-tags",
+                        ],
+                        index,
+                        track,
+                        leading,
+                        cx,
+                    );
                     disc_header.into_iter().chain([row])
                 })
                 .collect::<Vec<_>>(),
         );
 
-        div()
+        v_flex()
             .flex_1()
-            .flex()
-            .flex_col()
             .overflow_hidden()
             .child(
                 div()
@@ -227,11 +152,9 @@ impl TapeRoot {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll.page)
                     .child(
-                        div()
+                        v_flex()
                             .w_full()
                             .py_3()
-                            .flex()
-                            .flex_col()
                             .gap_4()
                             .child(div().px_3().child(back_button))
                             .child(div().px_3().child(album_header))
@@ -260,22 +183,5 @@ fn disc_header(disc: &tape_app::AlbumDiscViewModel, position: usize) -> gpui::An
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(t.text_secondary)
         .child(label)
-        .into_any_element()
-}
-
-fn artwork_fallback() -> gpui::AnyElement {
-    let t = theme();
-    div()
-        .w(px(ALBUM_ARTWORK_SIZE))
-        .h(px(ALBUM_ARTWORK_SIZE))
-        .flex_none()
-        .rounded_lg()
-        .bg(t.artwork_fallback_bg)
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(t.artwork_fallback_text)
-        .text_xl()
-        .child("♪")
         .into_any_element()
 }

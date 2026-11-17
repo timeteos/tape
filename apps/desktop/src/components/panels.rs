@@ -8,6 +8,7 @@ use tape_core::TagId;
 use crate::components::drag;
 use crate::components::file_status::fraction;
 use crate::components::progress_ring::progress_ring;
+use crate::components::ui::{ghost_icon_button, h_flex, icon, link_button, v_flex};
 use crate::helpers::{format_bytes, format_total_duration};
 use crate::icons::Icon;
 use crate::root::TapeRoot;
@@ -89,7 +90,7 @@ impl TapeRoot {
             Self::sidebar_row(
                 "local-only-row",
                 local_only,
-                Self::icon_image_colored(
+                icon(
                     Icon::AudioOn,
                     14.,
                     if local_only { t.icon } else { t.icon_muted },
@@ -104,7 +105,7 @@ impl TapeRoot {
             })),
         );
 
-        div()
+        v_flex()
             .w(t.sidebar_width)
             .h_full()
             .flex_none()
@@ -112,8 +113,6 @@ impl TapeRoot {
             .bg(t.bg_panel)
             .border_r_1()
             .border_color(t.border)
-            .flex()
-            .flex_col()
             .child(search_header)
             .child(local_only_row)
             .child(Self::sidebar_divider())
@@ -128,55 +127,53 @@ impl TapeRoot {
                 }),
             ))
             .when(!library_collapsed, |this| {
-                this.child(div().flex().flex_col().px_1().children(
-                    library_rows.into_iter().enumerate().map(
-                        |(index, (label, icon, is_selected, show))| {
-                            Self::sidebar_row(
-                                ("library-row", index),
-                                is_selected,
-                                Self::icon_image_colored(
-                                    icon,
-                                    14.,
-                                    if is_selected { t.icon } else { t.icon_muted },
-                                ),
-                            )
-                            .child(div().flex_1().min_w_0().truncate().child(label))
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.dispatch(show());
-                                    cx.notify();
-                                },
-                            ))
-                        },
-                    ),
-                ))
+                this.child(
+                    v_flex()
+                        .px_1()
+                        .children(library_rows.into_iter().enumerate().map(
+                            |(index, (label, row_icon, is_selected, show))| {
+                                Self::sidebar_row(
+                                    ("library-row", index),
+                                    is_selected,
+                                    icon(
+                                        row_icon,
+                                        14.,
+                                        if is_selected { t.icon } else { t.icon_muted },
+                                    ),
+                                )
+                                .child(div().flex_1().min_w_0().truncate().child(label))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.dispatch(show());
+                                        cx.notify();
+                                    },
+                                ))
+                            },
+                        )),
+                )
             })
             .child(Self::sidebar_divider())
             .child(
-                div()
+                v_flex()
                     .when(!tags_collapsed, |this| this.flex_1().min_h_0())
-                    .flex()
-                    .flex_col()
                     .child(Self::sidebar_section_header(
                         "tags-section-header",
                         "Tags",
                         Self::disclosure_icon(tags_collapsed),
                         Some(
-                            div()
-                                .flex()
-                                .items_center()
+                            h_flex()
                                 .gap_1()
                                 .when(has_active_filter, |this| {
-                                    this.child(Self::ghost_text_button(
+                                    this.child(link_button(
                                         "tag-reset",
                                         "Reset",
-                                        cx.listener(|this, _, _, cx| {
+                                        Some(Box::new(cx.listener(|this, _, _, cx| {
                                             this.set_tag_filter(None);
                                             cx.notify();
-                                        }),
+                                        }))),
                                     ))
                                 })
-                                .child(Self::ghost_icon_button(
+                                .child(ghost_icon_button(
                                     "new-tag-panel-button",
                                     Icon::Plus,
                                     cx.listener(|this, _, window, cx| {
@@ -198,8 +195,8 @@ impl TapeRoot {
                                 .min_h_0()
                                 .px_1()
                                 .overflow_y_scroll()
-                                .child(div().flex().flex_col().children(
-                                    tags.into_iter().enumerate().map(|(index, tag)| {
+                                .child(v_flex().children(tags.into_iter().enumerate().map(
+                                    |(index, tag)| {
                                         let tag_id = tag.id.clone();
                                         let point_tag_id = tag.id.clone();
                                         let drop_tag_id = tag.id.clone();
@@ -209,7 +206,7 @@ impl TapeRoot {
                                         Self::sidebar_row(
                                             ("tag-panel-row", index),
                                             is_selected,
-                                            Self::icon_image_colored(Icon::Hash, 14., t.icon_muted),
+                                            icon(Icon::Hash, 14., t.icon_muted),
                                         )
                                         // The whole row filters by the tag; only the
                                         // trailing dot has the "add to selection" click.
@@ -234,13 +231,11 @@ impl TapeRoot {
                                             ))
                                         })
                                         .child(
-                                            div()
+                                            h_flex()
                                                 .id(("tag-panel-point", index))
                                                 .w(px(14.))
                                                 .h(px(14.))
                                                 .flex_none()
-                                                .flex()
-                                                .items_center()
                                                 .justify_center()
                                                 .child(
                                                     div()
@@ -268,8 +263,8 @@ impl TapeRoot {
                                                     cx.notify();
                                                 })),
                                         )
-                                    }),
-                                )),
+                                    },
+                                ))),
                         )
                     }),
             )
@@ -294,14 +289,12 @@ impl TapeRoot {
         }
         parts.push(format_bytes(totals.downloaded_bytes));
         Some(
-            div()
+            h_flex()
                 .w_full()
                 .h(px(28.))
                 .flex_none()
                 .mt_auto()
                 .px(px(10.))
-                .flex()
-                .items_center()
                 .justify_center()
                 .border_t_1()
                 .border_color(t.border)
@@ -324,14 +317,12 @@ impl TapeRoot {
         on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     ) -> gpui::AnyElement {
         let t = theme();
-        div()
+        h_flex()
             .id(id)
             .w_full()
             .h(px(32.))
             .flex_none()
             .px(px(10.))
-            .flex()
-            .items_center()
             .justify_between()
             .cursor_pointer()
             .text_size(px(13.))
@@ -339,11 +330,9 @@ impl TapeRoot {
             .text_color(t.text_primary)
             .hover(|style| style.bg(theme().ghost_hover))
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                h_flex()
                     .gap(px(6.))
-                    .child(Self::icon_image_colored(leading_icon, 14., t.icon))
+                    .child(icon(leading_icon, 14., t.icon))
                     .child(label),
             )
             .children(end_slot)
@@ -377,15 +366,13 @@ impl TapeRoot {
         icon: gpui::AnyElement,
     ) -> gpui::Stateful<gpui::Div> {
         let t = theme();
-        div()
+        h_flex()
             .id(id)
             .w_full()
             .h(px(24.))
             .px(px(6.))
             .gap(px(6.))
-            .flex()
             .flex_none()
-            .items_center()
             .rounded_sm()
             .cursor_pointer()
             .text_sm()

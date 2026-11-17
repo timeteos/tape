@@ -3,16 +3,14 @@
 //! Escape and Cancel close it.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, ClickEvent, Context, Window, div, px};
+use gpui::{AnyElement, ClickEvent, Context, Window, div, px};
 use tape_app::{AppCommand, CatalogCommand, DownloadScope, TagCommand};
 use tape_core::TagId;
 
-use crate::components::modal::modal_layer;
+use crate::components::ui::{OnClick, h_flex, link_button, modal_card, modal_layer};
 use crate::helpers::tracks_text;
 use crate::root::{Overlay, TapeRoot};
 use crate::theme::theme;
-
-pub(crate) type OnConfirm = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// What a confirmed deletion deletes.
 #[derive(Debug, Clone, PartialEq)]
@@ -82,18 +80,16 @@ pub(crate) fn render_confirmation(
     title: String,
     body: impl IntoElement,
     label: String,
-    on_confirm: Option<OnConfirm>,
+    on_confirm: Option<OnClick>,
     cx: &mut Context<TapeRoot>,
 ) -> AnyElement {
     let t = theme();
-    let confirm = div()
+    let confirm = h_flex()
         .id((id, 3usize))
         .flex_none()
         .h(px(26.))
         .px(px(10.))
         .rounded_sm()
-        .flex()
-        .items_center()
         .text_size(px(12.))
         .font_weight(gpui::FontWeight::MEDIUM)
         .bg(t.danger)
@@ -107,31 +103,23 @@ pub(crate) fn render_confirmation(
                 .on_click(on_confirm),
         });
 
-    let card = div()
-        .w(px(420.))
+    let card = modal_card(420.)
         .px_4()
         .py_4()
-        .bg(t.bg_surface)
-        .border_1()
-        .border_color(t.border_modal)
-        .rounded_lg()
-        .shadow_lg()
-        .flex()
-        .flex_col()
         .gap_3()
         .text_size(px(13.))
         .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
         .child(body)
         .child(
-            div()
-                .flex()
+            h_flex()
                 .justify_end()
-                .items_center()
                 .gap_2()
-                .child(TapeRoot::ghost_text_button(
+                .child(link_button(
                     (id, 2usize),
                     "Cancel",
-                    cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
+                    Some(Box::new(cx.listener(|this, _, window, cx| {
+                        this.close_overlay(window, cx)
+                    }))),
                 ))
                 .child(confirm),
         );
@@ -161,31 +149,12 @@ impl TapeRoot {
             name,
             count: None,
         };
-        self.open_overlay(Overlay::Confirm(confirmation), window, cx);
-        let app = self.app_shell.clone();
-        // An answer counts only for this opening of the modal.
-        self.ui_generation += 1;
-        let generation = self.ui_generation;
-        cx.spawn_in(window, async move |this, cx| {
-            let plan = app.plan_removal(scope).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.ui_generation != generation {
-                    return;
-                }
-                let Some(confirmation) = this.confirm_mut() else {
-                    return;
-                };
-                match plan {
-                    Ok(plan) => confirmation.count = Some(plan.scope_tracks),
-                    Err(error) => {
-                        this.close_overlay(window, cx);
-                        this.local_error = Some(error.to_string());
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        let overlay = Overlay::Confirm(confirmation);
+        self.open_counting(overlay, scope, window, cx, |this, plan| {
+            if let Some(confirmation) = this.confirm_mut() {
+                confirmation.count = Some(plan.scope_tracks);
+            }
+        });
     }
 
     /// Asks to delete a tag; `name` is its name in quotes.
@@ -211,7 +180,7 @@ impl TapeRoot {
     ) -> AnyElement {
         let t = theme();
         let body = confirmation.body();
-        let on_confirm: Option<OnConfirm> = body.is_some().then(|| {
+        let on_confirm: Option<OnClick> = body.is_some().then(|| {
             Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
                 let Some(confirmation) = this.confirm_mut().map(|c| c.clone()) else {
                     return;
@@ -221,7 +190,7 @@ impl TapeRoot {
                 }
                 this.dispatch(confirmation.command());
                 this.close_overlay(window, cx);
-            })) as OnConfirm
+            })) as OnClick
         });
         render_confirmation(
             "confirmation-modal",

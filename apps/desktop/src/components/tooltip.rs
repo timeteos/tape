@@ -1,6 +1,7 @@
 use gpui::prelude::*;
 use gpui::{AnyView, App, Context, SharedString, Window, div, px};
 
+use crate::components::ui::v_flex;
 use crate::theme::theme;
 
 /// A small hover tooltip: a title and, under it, one muted line per entry.
@@ -34,11 +35,9 @@ impl Render for Tooltip {
             .pl_2()
             .pt(px(10.))
             .child(
-                div()
+                v_flex()
                     .px_2()
                     .py_1()
-                    .flex()
-                    .flex_col()
                     .bg(t.bg_surface)
                     .border_1()
                     .border_color(t.border_modal)

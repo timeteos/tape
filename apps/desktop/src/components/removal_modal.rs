@@ -2,7 +2,8 @@ use gpui::prelude::*;
 use gpui::{ClickEvent, Context, Window, div};
 use tape_app::{AppCommand, DownloadScope, FileCommand, RemovalPlan};
 
-use crate::components::confirmation::{OnConfirm, render_confirmation};
+use crate::components::confirmation::render_confirmation;
+use crate::components::ui::{OnClick, v_flex};
 use crate::helpers::{format_bytes, tracks_text};
 use crate::root::{Overlay, TapeRoot};
 use crate::theme::theme;
@@ -80,7 +81,24 @@ impl TapeRoot {
             name,
             plan: None,
         };
-        self.open_overlay(Overlay::Removal(modal), window, cx);
+        self.open_counting(Overlay::Removal(modal), scope, window, cx, |this, plan| {
+            if let Some(modal) = this.removal_mut() {
+                modal.plan = Some(plan);
+            }
+        });
+    }
+
+    /// Opens `overlay`, which waits for what removing `scope` would do: `fill`
+    /// gives it the plan. A failure closes it with an error.
+    pub(crate) fn open_counting(
+        &mut self,
+        overlay: Overlay,
+        scope: DownloadScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        fill: fn(&mut Self, RemovalPlan),
+    ) {
+        self.open_overlay(overlay, window, cx);
         let app = self.app_shell.clone();
         // An answer counts only for this opening of the modal.
         self.ui_generation += 1;
@@ -91,11 +109,8 @@ impl TapeRoot {
                 if this.ui_generation != generation {
                     return;
                 }
-                let Some(modal) = this.removal_mut() else {
-                    return;
-                };
                 match plan {
-                    Ok(plan) => modal.plan = Some(plan),
+                    Ok(plan) => fill(this, plan),
                     Err(error) => {
                         this.close_overlay(window, cx);
                         this.local_error = Some(error.to_string());
@@ -123,11 +138,11 @@ impl TapeRoot {
             .map(|plan| removal_text(plan, playing_title));
         let button = text.as_ref().and_then(|text| text.button.clone());
         let scope = modal.scope.clone();
-        let on_confirm: Option<OnConfirm> = button.is_some().then(|| {
+        let on_confirm: Option<OnClick> = button.is_some().then(|| {
             Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.dispatch(AppCommand::Files(FileCommand::DeleteFiles(scope.clone())));
                 this.close_overlay(window, cx);
-            })) as OnConfirm
+            })) as OnClick
         });
 
         let body = match text {
@@ -135,9 +150,7 @@ impl TapeRoot {
                 .text_color(t.text_muted)
                 .child("Counting the files…")
                 .into_any_element(),
-            Some(text) => div()
-                .flex()
-                .flex_col()
+            Some(text) => v_flex()
                 .gap_2()
                 .text_color(t.text_muted)
                 .child(text.body)

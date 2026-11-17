@@ -1,10 +1,10 @@
 use gpui::prelude::*;
-use gpui::{Context, Entity, PathPromptOptions, Window, div, px, svg};
+use gpui::{Context, Entity, PathPromptOptions, Window, div, px};
 
 use tape_app::{AppCommand, ImportCommand, ImportProgressPhase, SetupCommand};
 
-use crate::components::modal::modal_layer;
 use crate::components::text_input::{Edited, TextInput};
+use crate::components::ui::{h_flex, header_button, icon, modal_card, modal_layer, v_flex};
 use crate::icons::Icon;
 use crate::root::overlays::{LibrarySetup, Overlay};
 use crate::root::{ImportState, LibrarySetupModal, TapeRoot};
@@ -78,18 +78,9 @@ impl TapeRoot {
         setup: &LibrarySetup,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let t = theme();
-        let card = div()
-            .w(px(460.))
+        let card = modal_card(460.)
             .px_4()
             .py_4()
-            .bg(t.bg_surface)
-            .border_1()
-            .border_color(t.border_modal)
-            .rounded_lg()
-            .shadow_lg()
-            .flex()
-            .flex_col()
             .gap_3()
             .children(match setup {
                 LibrarySetup::Create(input) => {
@@ -100,7 +91,7 @@ impl TapeRoot {
                 }
                 LibrarySetup::Import => self.render_import_music_modal_body(cx),
             })
-            .child(div().flex().justify_between().child(Self::header_button(
+            .child(div().flex().justify_between().child(header_button(
                 "close-library-setup-modal",
                 "Close",
                 false,
@@ -129,13 +120,13 @@ impl TapeRoot {
                 .flex()
                 .justify_end()
                 .gap_2()
-                .child(Self::header_button(
+                .child(header_button(
                     "cancel-create-library",
                     "Cancel",
                     false,
                     cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
                 ))
-                .child(Self::header_button(
+                .child(header_button(
                     "confirm-create-library",
                     "Create",
                     false,
@@ -173,13 +164,13 @@ impl TapeRoot {
                 .flex()
                 .justify_end()
                 .gap_2()
-                .child(Self::header_button(
+                .child(header_button(
                     "cancel-join-library",
                     "Cancel",
                     false,
                     cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
                 ))
-                .child(Self::header_button(
+                .child(header_button(
                     "confirm-join-library",
                     "Join",
                     false,
@@ -205,10 +196,8 @@ impl TapeRoot {
         match &self.import_state {
             ImportState::Idle => {
                 children.push(
-                    div()
+                    h_flex()
                         .id("browse-filesystem")
-                        .flex()
-                        .items_center()
                         .gap_2()
                         .py_2()
                         .px_2()
@@ -216,13 +205,7 @@ impl TapeRoot {
                         .rounded_sm()
                         .hover(|style| style.bg(theme().bg_muted))
                         .text_color(t.text_muted)
-                        .child(
-                            svg()
-                                .path(Icon::FolderOpen.asset_path())
-                                .w(px(20.))
-                                .h(px(20.))
-                                .text_color(t.text_muted),
-                        )
+                        .child(icon(Icon::FolderOpen, 20., t.text_muted))
                         .child("Browse for music or playlists…")
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.import_state = ImportState::PickingPath;
@@ -322,9 +305,7 @@ impl TapeRoot {
                 let import_path = path.clone();
 
                 children.push(
-                    div()
-                        .flex()
-                        .flex_col()
+                    v_flex()
                         .gap_2()
                         .child(
                             div()
@@ -352,7 +333,7 @@ impl TapeRoot {
                         div()
                             .flex()
                             .gap_2()
-                            .child(Self::header_button(
+                            .child(header_button(
                                 "confirm-import",
                                 "Import",
                                 false,
@@ -369,7 +350,7 @@ impl TapeRoot {
                                     )));
                                 }),
                             ))
-                            .child(Self::header_button(
+                            .child(header_button(
                                 "cancel-import-preview",
                                 "Pick another file or folder",
                                 false,
@@ -387,7 +368,7 @@ impl TapeRoot {
                             .child("No audio files or playlists found.")
                             .into_any_element(),
                     );
-                    children.push(Self::header_button(
+                    children.push(header_button(
                         "pick-another-folder",
                         "Pick another file or folder",
                         false,
@@ -466,9 +447,7 @@ impl TapeRoot {
                 let progress_width = gpui::relative(progress_ratio);
 
                 children.push(
-                    div()
-                        .flex()
-                        .flex_col()
+                    v_flex()
                         .gap_2()
                         .child(
                             div()
@@ -500,10 +479,8 @@ impl TapeRoot {
                 );
                 if !problems.is_empty() {
                     children.push(
-                        div()
+                        v_flex()
                             .id("import-problems")
-                            .flex()
-                            .flex_col()
                             .gap_1()
                             .max_h(px(160.))
                             .overflow_y_scroll()
@@ -514,7 +491,7 @@ impl TapeRoot {
                     );
                 }
                 children.push(if running {
-                    Self::header_button(
+                    header_button(
                         "cancel-import",
                         "Stop importing",
                         false,
@@ -524,7 +501,7 @@ impl TapeRoot {
                         }),
                     )
                 } else {
-                    Self::header_button(
+                    header_button(
                         "close-import",
                         "Close",
                         false,

@@ -13,6 +13,7 @@ use crate::components::rail::Rail;
 use crate::components::sort_header::{
     ALBUM_BASIS, ARTIST_BASIS, NUMBER_WIDTH, TITLE_BASIS, YEAR_WIDTH, fixed, growing,
 };
+use crate::components::ui::{h_flex, header_button, icon, modal_card, v_flex};
 use crate::components::uniform_list::uniform_list;
 use crate::helpers::format_millis;
 use crate::icons::Icon;
@@ -90,6 +91,95 @@ impl TapeRoot {
         }))
     }
 
+    pub(crate) fn track_tags_button(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        track: &TrackRowViewModel,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let track_id = track.id.clone();
+        let title = track.title.clone();
+        Self::track_tag_button(
+            id,
+            self.tag_picker_on(&track.id),
+            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.open_tag_picker(
+                    TagTarget::Track(track_id.clone()),
+                    title.clone(),
+                    event.position(),
+                    window,
+                    cx,
+                );
+            }),
+        )
+    }
+
+    pub(crate) fn detail_back_button(id: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id(id)
+            .cursor_pointer()
+            .text_sm()
+            .text_color(theme().accent)
+            .hover(|style| style.text_color(theme().text_primary))
+            .child("← Back")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.dispatch(AppCommand::Catalog(CatalogCommand::ClosePage));
+                cx.notify();
+            }))
+    }
+
+    pub(crate) fn detail_track_row(
+        &self,
+        ids: [&'static str; 3],
+        index: usize,
+        track: &TrackRowViewModel,
+        leading: gpui::AnyElement,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = theme();
+        // Only a track whose file is on this device can be played.
+        let playable = matches!(track.file, tape_app::FileStatus::Local(_));
+        let duration = track
+            .duration_ms
+            .map(format_millis)
+            .unwrap_or_else(|| "--:--".to_owned());
+        let row = h_flex()
+            .id((ids[0], index))
+            .w_full()
+            .min_h(px(36.))
+            .px_3()
+            .py_1()
+            .bg(t.track_bg)
+            .when(!playable, |row| row.text_color(t.text_muted))
+            .hover(|style| style.bg(theme().track_bg_hover))
+            .border_b_1()
+            .border_color(t.border)
+            .cursor_pointer()
+            .gap_2()
+            .child(self.file_status_icon((ids[1], index), track, cx))
+            .child(leading)
+            .child(
+                div()
+                    .flex_grow(1.)
+                    .truncate()
+                    .text_left()
+                    .child(track.title.clone()),
+            )
+            .child(self.track_tags_button((ids[2], index), track, cx))
+            .child(
+                div()
+                    .w(t.duration_column_width)
+                    .flex_none()
+                    .truncate()
+                    .text_left()
+                    .text_color(t.text_muted)
+                    .child(duration),
+            );
+        self.track_row_behaviour(row, index, track, cx)
+            .into_any_element()
+    }
+
     pub(crate) fn render_track_row(
         &self,
         index: usize,
@@ -97,11 +187,8 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let tag_menu_track_id = track.id.clone();
-        let tag_menu_track_title = track.title.clone();
         // Only a track whose file is on this device can be played.
         let playable = matches!(track.file, tape_app::FileStatus::Local(_));
-        let tag_button_active = self.tag_picker_on(&track.id);
         let duration = track
             .duration_ms
             .map(format_millis)
@@ -109,7 +196,7 @@ impl TapeRoot {
         let reorderable = self.reorderable_tag().is_some();
         let drop_track_id = track.id.clone();
 
-        let row = div()
+        let row = h_flex()
             .id(("track-row", index))
             .w_full()
             .h(px(36.))
@@ -123,8 +210,6 @@ impl TapeRoot {
             .border_b_1()
             .border_color(t.border)
             .cursor_pointer()
-            .flex()
-            .items_center()
             .gap_2()
             .child(self.file_status_icon(("track-file-status", index), track, cx))
             .child(track_artwork(track.artwork_path.clone(), 28.))
@@ -141,20 +226,7 @@ impl TapeRoot {
                     .text_color(t.text_muted)
                     .children(track.track_number.map(|number| number.to_string())),
             )
-            .child(Self::track_tag_button(
-                ("track-tags", index),
-                tag_button_active,
-                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.open_tag_picker(
-                        TagTarget::Track(tag_menu_track_id.clone()),
-                        tag_menu_track_title.clone(),
-                        event.position(),
-                        window,
-                        cx,
-                    );
-                }),
-            ))
+            .child(self.track_tags_button(("track-tags", index), track, cx))
             .child(fixed(div(), t.duration_column_width).child(duration));
         self.track_row_behaviour(row, index, track, cx)
             .when(reorderable, |row| {
@@ -201,11 +273,9 @@ impl TapeRoot {
         };
 
         if track_data.total_count == 0 {
-            return div()
+            return h_flex()
                 .flex_1()
                 .p_3()
-                .flex()
-                .items_center()
                 .justify_center()
                 .text_color(t.text_muted)
                 .child("No tracks found.")
@@ -220,10 +290,8 @@ impl TapeRoot {
         let window_entity = entity.clone();
         let base_handle = self.scroll.tracks.0.borrow().base_handle.clone();
 
-        div()
+        v_flex()
             .flex_1()
-            .flex()
-            .flex_col()
             .overflow_hidden()
             .child(self.render_sort_header(cx))
             .child(
@@ -283,19 +351,17 @@ impl TapeRoot {
         on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     ) -> gpui::AnyElement {
         let t = theme();
-        div()
+        h_flex()
             .id(id)
             .w(px(28.))
             .h(px(28.))
             .flex_none()
             .rounded_md()
             .cursor_pointer()
-            .flex()
-            .items_center()
             .justify_center()
             .bg(if active { t.bg_active } else { t.bg_base })
             .hover(|style| style.bg(theme().bg_muted))
-            .child(Self::icon_image(Icon::Tag, 14.))
+            .child(icon(Icon::Tag, 14., theme().text_primary))
             .on_click(on_click)
             .into_any_element()
     }
@@ -348,30 +414,20 @@ impl TapeRoot {
                     ),
             )
             .child(
-                div()
+                modal_card(260.)
                     .id("track-tag-menu")
                     .absolute()
                     .left(left)
                     .top(top)
-                    .w(px(260.))
                     .max_h(px(340.))
                     .occlude()
                     .overflow_y_scroll()
                     .px_3()
                     .py_3()
-                    .bg(t.bg_surface)
-                    .border_1()
-                    .border_color(t.border_modal)
-                    .rounded_lg()
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
                     .gap_2()
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        h_flex()
                             .justify_between()
                             .gap_2()
                             .child(
@@ -382,7 +438,7 @@ impl TapeRoot {
                             )
                             // A new tag is made for one track.
                             .children(new_tag_track.map(|track_id| {
-                                Self::header_button(
+                                header_button(
                                     "new-tag-from-track-menu",
                                     "New",
                                     false,
@@ -403,7 +459,7 @@ impl TapeRoot {
                     .children(tags.into_iter().enumerate().map(|(index, tag)| {
                         let tag_id = tag.id.clone();
                         let is_selected = checked.contains(&tag.id);
-                        div()
+                        h_flex()
                             .id(("track-tag-menu-row", index))
                             .px_2()
                             .py_2()
@@ -415,8 +471,6 @@ impl TapeRoot {
                                 t.bg_surface
                             })
                             .hover(|style| style.bg(theme().bg_muted))
-                            .flex()
-                            .items_center()
                             .gap_2()
                             .text_color(if is_selected {
                                 t.text_primary
@@ -503,29 +557,35 @@ fn track_placeholder(index: usize) -> gpui::AnyElement {
 
 /// A square artwork thumbnail of `size` pixels, with a note as fallback.
 pub(crate) fn track_artwork(path: Option<std::path::PathBuf>, size: f32) -> gpui::AnyElement {
-    let t = theme();
-    let fallback = move || {
+    artwork(path, move || {
         div()
             .w(px(size))
             .h(px(size))
             .flex_none()
             .rounded_sm()
+            .text_xs()
+    })
+}
+
+/// Callers keep the frame's sizing and typography for both images and notes.
+pub(crate) fn artwork(
+    path: Option<std::path::PathBuf>,
+    frame: impl Fn() -> Div + Clone + 'static,
+) -> gpui::AnyElement {
+    let fallback_frame = frame.clone();
+    let fallback = move || {
+        let t = theme();
+        fallback_frame()
             .bg(t.artwork_fallback_bg)
             .flex()
             .items_center()
             .justify_center()
             .text_color(t.artwork_fallback_text)
-            .text_xs()
             .child("♪")
             .into_any_element()
     };
-
     match path {
-        Some(path) => div()
-            .w(px(size))
-            .h(px(size))
-            .flex_none()
-            .rounded_sm()
+        Some(path) => frame()
             .overflow_hidden()
             .child(
                 img(path)

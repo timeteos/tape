@@ -8,9 +8,9 @@ use gpui::{
     relative, transparent_black,
 };
 use tape_app::{
-    AlbumRowViewModel, AppCommand, AppError, CatalogViewModel, CommandSender, DownloadPlan,
+    AlbumRowViewModel, AppCommand, CatalogViewModel, CommandSender, DownloadPlan,
     DownloadsViewModel, LibraryInfoViewModel, PlayerViewModel, RemovalPlan, SetupCommand,
-    StateView, StatusViewModel, TagViewModel, TagsViewModel, TapeApp, TapeMode, TrackTagsViewModel,
+    StatusViewModel, TagViewModel, TagsViewModel, TapeApp, TapeMode, TrackTagsViewModel,
     TracklistViewModel,
 };
 
@@ -18,6 +18,7 @@ use crate::components::metadata_editor::EditorOrigin;
 use tape_core::{AlbumId, TrackId};
 
 use crate::components::rail::Rails;
+use crate::components::ui::v_flex;
 
 use crate::theme::theme;
 use crate::{EditMetadata, ImportMusic, Minimize, OpenSettings, Zoom};
@@ -34,9 +35,6 @@ mod subscriptions;
 pub(crate) mod tags;
 
 pub(crate) use overlays::Overlay;
-
-// TODO(ui-maint): split this monolithic root view into smaller modules once the surface
-// stabilizes. It currently owns window chrome, player controls, library list and modal state.
 
 /// Size of the invisible resize border around the window when using client-side
 /// decorations. The user can grab this area to resize the window. Matches the
@@ -220,109 +218,25 @@ pub(crate) enum ProgressInteractionState {
     Dragging { ratio: f32 },
 }
 
-fn initial_views(
-    state: &StateView,
-) -> (
-    TapeMode,
-    Option<PlayerViewModel>,
-    CatalogViewModel,
-    TracklistViewModel,
-    TagsViewModel,
-    StatusViewModel,
-    LibraryInfoViewModel,
-    DownloadsViewModel,
-) {
-    match state {
-        StateView::Loading => (
-            TapeMode::Loading,
-            None,
-            CatalogViewModel::default(),
-            TracklistViewModel::default(),
-            TagsViewModel::default(),
-            StatusViewModel::default(),
-            LibraryInfoViewModel::default(),
-            DownloadsViewModel::default(),
-        ),
-        StateView::Error(error) => (
-            TapeMode::Error,
-            None,
-            CatalogViewModel::default(),
-            TracklistViewModel::default(),
-            TagsViewModel::default(),
-            StatusViewModel {
-                last_error: Some(AppError::Failed(error.clone())),
-                ..StatusViewModel::default()
-            },
-            LibraryInfoViewModel::default(),
-            DownloadsViewModel::default(),
-        ),
-        StateView::Setup(setup) => (
-            TapeMode::Setup,
-            None,
-            CatalogViewModel::default(),
-            TracklistViewModel::default(),
-            TagsViewModel::default(),
-            setup.views.status.view.clone(),
-            LibraryInfoViewModel::default(),
-            DownloadsViewModel::default(),
-        ),
-        StateView::App(app) => (
-            TapeMode::App,
-            app.views.player.view.clone(),
-            app.views.catalog.view.clone(),
-            app.views.tracklist.view.clone(),
-            app.views.tags.view.clone(),
-            app.views.status.view.clone(),
-            app.views.library_info.view.clone(),
-            app.views.downloads.view.clone(),
-        ),
-    }
-}
-
-fn command_facades(
-    state: &StateView,
-) -> (
-    Option<CommandSender<AppCommand>>,
-    Option<CommandSender<SetupCommand>>,
-) {
-    match state {
-        StateView::Loading => (None, None),
-        StateView::Error(_) => (None, None),
-        StateView::Setup(setup) => (None, Some(setup.commands.clone())),
-        StateView::App(app) => (Some(app.commands.clone()), None),
-    }
-}
-
 impl TapeRoot {
     pub(crate) fn new(app_shell: TapeApp, cx: &mut Context<Self>) -> Self {
         // Subscribe before reading the initial state so no transition is missed.
         let sessions = app_shell.watch_session();
         let state = app_shell.view_state();
-        let (
-            app_mode,
-            player_view,
-            catalog_view,
-            tracklist_view,
-            tags_view,
-            status_view,
-            library_info_view,
-            downloads_view,
-        ) = initial_views(&state);
-        let (app_commands, setup_commands) = command_facades(&state);
         let mut this = Self {
             app_shell,
-            app_mode,
-            app_commands,
-            setup_commands,
+            app_mode: TapeMode::Loading,
+            app_commands: None,
+            setup_commands: None,
             focus_handle: cx.focus_handle(),
-            player_view,
-            catalog_view,
-            tracklist_view,
-            tags_view,
+            player_view: None,
+            catalog_view: Default::default(),
+            tracklist_view: Default::default(),
+            tags_view: Default::default(),
             track_tags: TrackTagsViewModel::default(),
-            status_view,
-            library_info_view,
-            downloads_view,
+            status_view: Default::default(),
+            library_info_view: Default::default(),
+            downloads_view: Default::default(),
             listening_stats_view: Default::default(),
             stats_period: Default::default(),
             library_section: 0,
@@ -348,6 +262,7 @@ impl TapeRoot {
             session_tasks: Vec::new(),
         };
 
+        this.apply_state_snapshot(&state);
         this.spawn_state_subscriptions(state, cx);
         Self::spawn_session_watch(sessions, cx);
 
@@ -385,12 +300,22 @@ fn frame_overlay_actions<E: InteractiveElement>(element: E, _: &mut Context<Tape
 impl Render for TapeRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame_start = Instant::now();
-        // TODO(ui-maint): the root view still mixes command dispatch, transient UI state and
-        // service-backed state. Push more of this into `tape-app` as view models/commands.
         let t = theme();
         self.sync_tag_header(window, cx);
         let decorations = window.window_decorations();
-        let rounding = px(8.);
+        let round_frame = |element: gpui::Stateful<gpui::Div>, tiling: Tiling| {
+            element
+                .when(!(tiling.top || tiling.left), |d| d.rounded_tl(px(8.)))
+                .when(!(tiling.top || tiling.right), |d| d.rounded_tr(px(8.)))
+                .when(!(tiling.bottom || tiling.left), |d| d.rounded_bl(px(8.)))
+                .when(!(tiling.bottom || tiling.right), |d| d.rounded_br(px(8.)))
+        };
+        let error = self.local_error.clone().or_else(|| {
+            self.status_view
+                .last_error
+                .as_ref()
+                .map(ToString::to_string)
+        });
 
         // The outermost element is a transparent backdrop that provides an
         // invisible resize border around the visible window. When using
@@ -457,10 +382,7 @@ impl Render for TapeRoot {
                     .when(!tiling.bottom, |d| d.pb(px(RESIZE_BORDER_PX)))
                     .when(!tiling.left, |d| d.pl(px(RESIZE_BORDER_PX)))
                     .when(!tiling.right, |d| d.pr(px(RESIZE_BORDER_PX)))
-                    .when(!(tiling.top || tiling.left), |d| d.rounded_tl(rounding))
-                    .when(!(tiling.top || tiling.right), |d| d.rounded_tr(rounding))
-                    .when(!(tiling.bottom || tiling.left), |d| d.rounded_bl(rounding))
-                    .when(!(tiling.bottom || tiling.right), |d| d.rounded_br(rounding))
+                    .map(|d| round_frame(d, tiling))
                     .on_mouse_down(MouseButton::Left, move |e, window, _| {
                         let size = window.window_bounds().get_bounds().size;
                         if let Some(edge) =
@@ -482,11 +404,7 @@ impl Render for TapeRoot {
             .cursor(CursorStyle::Arrow)
             .map(|d| match decorations {
                 gpui::Decorations::Server => d,
-                gpui::Decorations::Client { tiling } => d
-                    .when(!(tiling.top || tiling.left), |d| d.rounded_tl(rounding))
-                    .when(!(tiling.top || tiling.right), |d| d.rounded_tr(rounding))
-                    .when(!(tiling.bottom || tiling.left), |d| d.rounded_bl(rounding))
-                    .when(!(tiling.bottom || tiling.right), |d| d.rounded_br(rounding)),
+                gpui::Decorations::Client { tiling } => round_frame(d, tiling),
             })
             .overflow_hidden()
             .key_context(
@@ -531,10 +449,8 @@ impl Render for TapeRoot {
             .text_color(t.text_primary)
             .relative()
             .child(
-                div()
+                v_flex()
                     .size_full()
-                    .flex()
-                    .flex_col()
                     .child(self.render_window_header(window, cx))
                     .when(
                         self.app_mode == TapeMode::App && self.player_view.is_some(),
@@ -542,25 +458,15 @@ impl Render for TapeRoot {
                     )
                     .when(self.app_mode != TapeMode::App, |this| {
                         this.child(
-                            div()
+                            v_flex()
                                 .flex_1()
                                 .overflow_hidden()
                                 .p_3()
-                                .flex()
-                                .flex_col()
-                                .when_some(
-                                    self.local_error.clone().or_else(|| {
-                                        self.status_view
-                                            .last_error
-                                            .as_ref()
-                                            .map(ToString::to_string)
-                                    }),
-                                    |this, error| {
-                                        this.child(
-                                            div().text_sm().text_color(t.text_error).child(error),
-                                        )
-                                    },
-                                )
+                                .when_some(error.clone(), |this, error| {
+                                    this.child(
+                                        div().text_sm().text_color(t.text_error).child(error),
+                                    )
+                                })
                                 .child(self.render_empty_library(cx)),
                         )
                     })
@@ -581,31 +487,21 @@ impl Render for TapeRoot {
                                         .flex()
                                         .overflow_hidden()
                                         .child(
-                                            div()
+                                            v_flex()
                                                 .flex_1()
                                                 .flex_basis(relative(0.))
                                                 .overflow_hidden()
-                                                .flex()
-                                                .flex_col()
                                                 .children(self.render_content_header(window, cx))
-                                                .when_some(
-                                                    self.local_error.clone().or_else(|| {
-                                                        self.status_view
-                                                            .last_error
-                                                            .as_ref()
-                                                            .map(ToString::to_string)
-                                                    }),
-                                                    |this, error| {
-                                                        this.child(
-                                                            div()
-                                                                .px_3()
-                                                                .py_2()
-                                                                .text_sm()
-                                                                .text_color(t.text_error)
-                                                                .child(error),
-                                                        )
-                                                    },
-                                                )
+                                                .when_some(error.clone(), |this, error| {
+                                                    this.child(
+                                                        div()
+                                                            .px_3()
+                                                            .py_2()
+                                                            .text_sm()
+                                                            .text_color(t.text_error)
+                                                            .child(error),
+                                                    )
+                                                })
                                                 .child(match &self.catalog_view {
                                                     _ if self.is_library_empty() => {
                                                         self.render_empty_library(cx)

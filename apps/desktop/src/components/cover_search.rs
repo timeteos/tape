@@ -8,8 +8,10 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, ObjectFit, Window, div, img, px};
 use tape_app::CoverCandidate;
 
-use crate::components::form::{OnClick, link_button, primary_button, secondary_button};
 use crate::components::progress_ring::spinner;
+use crate::components::ui::{
+    OnClick, h_flex, link_button, primary_button, secondary_button, v_flex,
+};
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
@@ -192,9 +194,7 @@ pub(crate) fn render_cover_search(
 ) -> AnyElement {
     let t = theme();
     let query = format!("\"{} – {}\"", search.artist, search.album);
-    let intro = div()
-        .flex()
-        .items_center()
+    let intro = h_flex()
         .gap_2()
         .child(
             div()
@@ -221,9 +221,7 @@ pub(crate) fn render_cover_search(
     let plural = if found == 1 { "" } else { "s" };
     let status = match search.state {
         SearchState::Searching => Some(
-            div()
-                .flex()
-                .items_center()
+            h_flex()
                 .gap_2()
                 .child(spinner("cover-search-spinner", 14., t.accent))
                 .child(if found == 0 {
@@ -289,9 +287,7 @@ pub(crate) fn render_cover_search(
         }
     };
 
-    div()
-        .flex()
-        .flex_col()
+    v_flex()
         .gap_3()
         .child(intro)
         .children(status)
@@ -335,13 +331,11 @@ fn candidate_card(
             Some(on_use),
         ),
         CardAction::Disabled => link_button(("cover-candidate-use", index), "Use this cover", None),
-        CardAction::Downloading => div()
+        CardAction::Downloading => h_flex()
             .id(("cover-candidate-use", index))
             .flex_none()
             .h(px(22.))
             .px(px(6.))
-            .flex()
-            .items_center()
             .gap(px(6.))
             .text_size(px(12.))
             .text_color(t.text_secondary)
@@ -381,11 +375,9 @@ fn candidate_card(
                 ),
         )
         .child(
-            div()
+            v_flex()
                 .flex_1()
                 .min_w_0()
-                .flex()
-                .flex_col()
                 .gap(px(2.))
                 .child(div().truncate().child(candidate.release_title.clone()))
                 .child(

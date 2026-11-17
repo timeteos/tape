@@ -3,6 +3,7 @@ use gpui::{Context, div, px};
 use tape_app::{AppCommand, CatalogCommand, CatalogViewModel};
 
 use crate::components::rail::Rail;
+use crate::components::ui::{h_flex, v_flex};
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
@@ -14,11 +15,9 @@ impl TapeRoot {
         };
 
         if data.rows.is_empty() {
-            return div()
+            return h_flex()
                 .flex_1()
                 .p_3()
-                .flex()
-                .items_center()
                 .justify_center()
                 .text_color(t.text_muted)
                 .child("No artists found.")
@@ -35,10 +34,10 @@ impl TapeRoot {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll.artists)
-                    .child(div().w_full().flex().flex_col().children(
-                        data.rows.iter().enumerate().map(|(index, artist)| {
+                    .child(v_flex().w_full().children(data.rows.iter().enumerate().map(
+                        |(index, artist)| {
                             let artist_id = artist.id.clone();
-                            div()
+                            h_flex()
                                 .id(("artist-row", index))
                                 .w_full()
                                 .min_h(px(40.))
@@ -50,8 +49,6 @@ impl TapeRoot {
                                 .border_color(t.border)
                                 .cursor_pointer()
                                 .hover(|style| style.bg(theme().track_bg_hover))
-                                .flex()
-                                .items_center()
                                 .child(
                                     div()
                                         .flex_1()
@@ -65,8 +62,8 @@ impl TapeRoot {
                                     )));
                                     cx.notify();
                                 }))
-                        }),
-                    )),
+                        },
+                    ))),
             )
             .child(
                 Rail {

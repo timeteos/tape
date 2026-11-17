@@ -1,7 +1,9 @@
 use gpui::prelude::*;
 use gpui::{MouseButton, ObjectFit, Pixels, Window, div, img, px};
 
-use crate::components::modal::{modal_layer, modal_layer_at};
+use crate::components::ui::{
+    h_flex, header_button, icon, modal_card, modal_layer, modal_layer_at, v_flex,
+};
 use crate::icons::Icon;
 use crate::root::TapeRoot;
 use crate::root::overlays::{NewTag, SearchPalette};
@@ -30,10 +32,8 @@ impl TapeRoot {
     ) -> gpui::AnyElement {
         let t = theme();
         let rows = search.rows();
-        let list = div()
+        let list = v_flex()
             .id("search-palette-list")
-            .flex()
-            .flex_col()
             .max_h(px(440.))
             .overflow_y_scroll()
             .track_scroll(&search.scroll)
@@ -43,30 +43,16 @@ impl TapeRoot {
                     .map(|(ix, row)| Self::render_search_row(search, ix, *row, cx)),
             );
 
-        let card = div()
-            .w(px(550.))
+        let card = modal_card(550.)
             .max_h(px(500.))
-            .bg(t.bg_surface)
-            .border_1()
-            .border_color(t.border_modal)
-            .rounded_lg()
-            .shadow_lg()
             .overflow_hidden()
-            .flex()
-            .flex_col()
             .child(
-                div()
+                h_flex()
                     .w_full()
                     .min_h(px(44.))
                     .px_3()
-                    .flex()
-                    .items_center()
                     .gap_2()
-                    .child(Self::icon_image_colored(
-                        Icon::MagnifyingGlass,
-                        14.,
-                        t.icon_muted,
-                    ))
+                    .child(icon(Icon::MagnifyingGlass, 14., t.icon_muted))
                     .child(div().flex_1().child(search.input.clone())),
             )
             .when(!rows.is_empty(), |card| {
@@ -146,7 +132,7 @@ impl TapeRoot {
         let thumbnail = if !is_item {
             None
         } else if is_artist {
-            Some(Self::icon_image_colored(Icon::Person, 16., t.icon_muted))
+            Some(icon(Icon::Person, 16., t.icon_muted))
         } else {
             Some(match artwork {
                 Some(path) => div()
@@ -165,13 +151,11 @@ impl TapeRoot {
             })
         };
 
-        div()
+        h_flex()
             .id(("search-row", ix))
             .h(px(32.))
             .px_3()
-            .flex()
             .flex_none()
-            .items_center()
             .gap_2()
             .cursor_pointer()
             .when(search.selected == Some(ix), |d| d.bg(t.track_bg_hover))
@@ -226,18 +210,9 @@ impl TapeRoot {
         new_tag: &NewTag,
         cx: &mut gpui::Context<Self>,
     ) -> gpui::AnyElement {
-        let t = theme();
-        let card = div()
-            .w(px(420.))
+        let card = modal_card(420.)
             .px_4()
             .py_4()
-            .bg(t.bg_surface)
-            .border_1()
-            .border_color(t.border_modal)
-            .rounded_lg()
-            .shadow_lg()
-            .flex()
-            .flex_col()
             .gap_3()
             .child(
                 div()
@@ -250,13 +225,13 @@ impl TapeRoot {
                     .flex()
                     .justify_end()
                     .gap_2()
-                    .child(Self::header_button(
+                    .child(header_button(
                         "cancel-new-tag",
                         "Cancel",
                         false,
                         cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
                     ))
-                    .child(Self::header_button(
+                    .child(header_button(
                         "create-new-tag",
                         "Create",
                         false,

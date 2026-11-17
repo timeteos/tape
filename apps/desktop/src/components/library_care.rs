@@ -17,13 +17,12 @@ use tape_app::{
 use tape_core::TrackId;
 
 use crate::components::cover_search::{CoverSearch, OnUse, SearchOwner, render_cover_search};
-use crate::components::form::{
-    OnClick, badge, card, checkbox, chip, link_button, primary_button, secondary_button,
-    warning_note,
-};
 use crate::components::metadata_editor::EditorOrigin;
 use crate::components::metadata_editor::draft::{Change, display, field_edits, label};
-use crate::components::modal::modal_layer;
+use crate::components::ui::{
+    OnClick, badge, card, checkbox, chip, h_flex, icon, link_button, modal_layer, primary_button,
+    secondary_button, v_flex, warning_note,
+};
 use crate::helpers::{format_bytes, format_seconds, tracks_text};
 use crate::icons::Icon;
 use crate::root::{Overlay, TapeRoot};
@@ -109,7 +108,7 @@ impl LibraryCare {
     }
 }
 
-fn icon(kind: FindingKind) -> Icon {
+fn finding_icon(kind: FindingKind) -> Icon {
     match kind {
         FindingKind::MissingInfo => Icon::Warning,
         FindingKind::CheckInfo => Icon::CircleAlert,
@@ -484,10 +483,8 @@ impl TapeRoot {
             .items_start()
             .gap_3()
             .child(
-                div()
+                v_flex()
                     .flex_1()
-                    .flex()
-                    .flex_col()
                     .gap(px(2.))
                     .child(
                         div()
@@ -513,17 +510,13 @@ impl TapeRoot {
             ));
 
         let Some(_) = care.report.as_ref() else {
-            return div()
+            return v_flex()
                 .size_full()
-                .flex()
-                .flex_col()
                 .gap_3()
                 .child(header)
                 .child(
-                    div()
+                    v_flex()
                         .flex_1()
-                        .flex()
-                        .flex_col()
                         .items_center()
                         .justify_center()
                         .gap_3()
@@ -583,10 +576,8 @@ impl TapeRoot {
 
         let visible = care.visible();
         let list = if visible.is_empty() {
-            div()
+            h_flex()
                 .flex_1()
-                .flex()
-                .items_center()
                 .justify_center()
                 .text_color(t.text_muted)
                 .child("Nothing to look at here.")
@@ -604,29 +595,21 @@ impl TapeRoot {
                     root.update(cx, |this, cx| {
                         let key = finding.key.clone();
                         let selected = this.care().is_some_and(|c| c.selected == index);
-                        div()
+                        h_flex()
                             .id(("care-finding", index))
                             .h(px(56.))
                             .px_2()
                             .py(px(6.))
-                            .flex()
-                            .items_center()
                             .gap_2()
                             .rounded_sm()
                             .cursor_pointer()
                             .when(selected, |this| this.bg(t.bg_active))
                             .hover(|style| style.bg(theme().ghost_hover))
-                            .child(TapeRoot::icon_image_colored(
-                                icon(finding.kind),
-                                14.,
-                                t.icon,
-                            ))
+                            .child(icon(finding_icon(finding.kind), 14., t.icon))
                             .child(
-                                div()
+                                v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .flex()
-                                    .flex_col()
                                     .child(div().truncate().child(finding.subject.clone()))
                                     .child(
                                         div()
@@ -660,10 +643,8 @@ impl TapeRoot {
             .into_any_element()
         };
 
-        div()
+        v_flex()
             .size_full()
-            .flex()
-            .flex_col()
             .gap_3()
             .child(header)
             .child(chips)
@@ -673,11 +654,9 @@ impl TapeRoot {
                     .map(|error| div().text_color(t.text_error).child(error)),
             )
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_h_0()
-                    .flex()
-                    .flex_col()
                     .border_t_1()
                     .border_b_1()
                     .border_color(t.divider)
@@ -719,11 +698,9 @@ impl TapeRoot {
             .items_start()
             .gap_3()
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .flex_col()
                     .gap(px(2.))
                     .child(
                         div()
@@ -818,10 +795,8 @@ impl TapeRoot {
                 let mut actions = Vec::new();
                 if has_cover {
                     actions.push(
-                        div()
+                        h_flex()
                             .id("care-replace-covers")
-                            .flex()
-                            .items_center()
                             .gap_1()
                             .cursor_pointer()
                             .text_size(px(12.))
@@ -866,10 +841,8 @@ impl TapeRoot {
             _ => Some("A rule on this device suggested this; nothing was looked up online."),
         };
 
-        div()
+        v_flex()
             .size_full()
-            .flex()
-            .flex_col()
             .gap_3()
             .child(header)
             .child(
@@ -888,12 +861,10 @@ impl TapeRoot {
                     .child(note)
             }))
             .child(
-                div()
+                h_flex()
                     .pt_3()
                     .border_t_1()
                     .border_color(t.divider)
-                    .flex()
-                    .items_center()
                     .justify_end()
                     .gap_2()
                     .children(actions),
@@ -954,9 +925,7 @@ impl TapeRoot {
                 .into_any_element(),
             (_, false) => div().into_any_element(),
         };
-        div()
-            .flex()
-            .flex_col()
+        v_flex()
             .gap_3()
             .child(summary)
             .child(search)
@@ -1001,9 +970,7 @@ fn suggestion_table(finding: &Finding, details: &[TrackDetails]) -> gpui::AnyEle
         .child(cell("Field".to_owned(), t.text_muted))
         .child(cell("Current".to_owned(), t.text_muted))
         .child(cell("Suggested".to_owned(), t.text_muted));
-    div()
-        .flex()
-        .flex_col()
+    v_flex()
         .child(header)
         .children(finding.changes.iter().map(|change| {
             div()
@@ -1095,9 +1062,7 @@ fn duplicate_table(details: &[TrackDetails]) -> gpui::AnyElement {
             })
             .collect(),
     );
-    div()
-        .flex()
-        .flex_col()
+    v_flex()
         .child(row(
             "",
             (0..shown_tracks.len())

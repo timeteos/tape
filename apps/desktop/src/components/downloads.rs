@@ -3,9 +3,11 @@ use gpui::{Context, SharedString, Window, div, px, relative};
 use tape_app::{AppCommand, CollectionFiles, DownloadPlan, DownloadScope, FileCommand};
 
 use crate::components::file_status::fraction;
-use crate::components::modal::modal_layer;
 use crate::components::progress_ring::{half_disc, progress_ring};
 use crate::components::tooltip::Tooltip;
+use crate::components::ui::{
+    ghost_icon_button, h_flex, icon, link_button, modal_card, modal_layer, v_flex,
+};
 use crate::helpers::{format_bytes, tracks_text};
 use crate::icons::Icon;
 use crate::root::{Overlay, TapeRoot};
@@ -105,32 +107,27 @@ impl TapeRoot {
     ) -> Option<gpui::AnyElement> {
         let t = theme();
         let state = collection_state(files);
-        let row = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .text_size(px(12.))
-            .text_color(t.text_muted);
+        let row = h_flex().gap_2().text_size(px(12.)).text_color(t.text_muted);
         let download = |label: String, cx: &mut Context<Self>| {
             let scope = scope.clone();
-            Self::ghost_text_button(
+            link_button(
                 (id, 0usize),
                 label,
-                cx.listener(move |this, _, window, cx| {
+                Some(Box::new(cx.listener(move |this, _, window, cx| {
                     this.request_download(scope.clone(), window, cx);
                     cx.notify();
-                }),
+                }))),
             )
         };
         let remove = |cx: &mut Context<Self>| {
             let scope = scope.clone();
             let name = name.clone();
-            Self::ghost_text_button(
+            link_button(
                 (id, 1usize),
                 "Remove…",
-                cx.listener(move |this, _, window, cx| {
+                Some(Box::new(cx.listener(move |this, _, window, cx| {
                     this.open_removal_modal(scope.clone(), name.clone(), window, cx);
-                }),
+                }))),
             )
         };
         let row = match state {
@@ -159,19 +156,19 @@ impl TapeRoot {
                         "Downloading {} · {local} of {tracks} on this device",
                         tracks_text(downloading as usize)
                     ))
-                    .child(Self::ghost_text_button(
+                    .child(link_button(
                         (id, 2usize),
                         "Cancel",
-                        cx.listener(move |this, _, _, cx| {
+                        Some(Box::new(cx.listener(move |this, _, _, cx| {
                             this.dispatch(AppCommand::Files(FileCommand::CancelDownloads(
                                 scope.clone(),
                             )));
                             cx.notify();
-                        }),
+                        }))),
                     ))
             }
             CollectionState::AllHere { bytes } => row
-                .child(Self::icon_image_colored(Icon::Check, 12., t.icon_muted))
+                .child(icon(Icon::Check, 12., t.icon_muted))
                 .child(format!("On this device · {}", format_bytes(bytes)))
                 .child(remove(cx)),
         };
@@ -195,7 +192,7 @@ impl TapeRoot {
         if !downloads.failures.is_empty() {
             lines.push(format!("{} failed", downloads.failures.len()).into());
         }
-        div()
+        h_flex()
             .id("header-downloads")
             .flex_none()
             .w(px(22.))
@@ -203,21 +200,15 @@ impl TapeRoot {
             .relative()
             .rounded_sm()
             .cursor_pointer()
-            .flex()
-            .items_center()
             .justify_center()
             .hover(|style| style.bg(theme().ghost_hover))
             .active(|style| style.bg(theme().ghost_selected))
             .child(progress_ring(18., Some(done), t.accent))
-            .child(
-                div()
-                    .absolute()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(Self::icon_image_colored(Icon::ArrowDown, 10., t.icon)),
-            )
+            .child(h_flex().absolute().size_full().justify_center().child(icon(
+                Icon::ArrowDown,
+                10.,
+                t.icon,
+            )))
             .when(!downloads.failures.is_empty(), |this| {
                 this.child(
                     div()
@@ -251,12 +242,10 @@ impl TapeRoot {
                 format_bytes(downloads.remaining_bytes)
             )
         };
-        let header = div()
+        let header = h_flex()
             .w_full()
             .h(px(40.))
             .px(px(10.))
-            .flex()
-            .items_center()
             .gap_2()
             .child(
                 div()
@@ -266,16 +255,16 @@ impl TapeRoot {
                     .child("Downloads"),
             )
             .when(downloads.remaining > 0, |this| {
-                this.child(Self::ghost_text_button(
+                this.child(link_button(
                     "cancel-all-downloads",
                     "Cancel all",
-                    cx.listener(|this, _, _, cx| {
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
                         this.dispatch(AppCommand::Files(FileCommand::CancelAllDownloads));
                         cx.notify();
-                    }),
+                    }))),
                 ))
             })
-            .child(Self::ghost_icon_button(
+            .child(ghost_icon_button(
                 "close-downloads",
                 Icon::Close,
                 cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
@@ -283,16 +272,12 @@ impl TapeRoot {
 
         let running = downloads.running.iter().enumerate().map(|(index, file)| {
             let blob = file.blob;
-            div()
+            v_flex()
                 .w_full()
                 .py_1()
-                .flex()
-                .flex_col()
                 .gap_1()
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
+                    h_flex()
                         .gap_2()
                         .child(
                             div()
@@ -312,7 +297,7 @@ impl TapeRoot {
                                     format_bytes(file.size)
                                 )),
                         )
-                        .child(Self::ghost_icon_button(
+                        .child(ghost_icon_button(
                             ("cancel-download", index),
                             Icon::Close,
                             cx.listener(move |this, _, _, cx| {
@@ -336,19 +321,15 @@ impl TapeRoot {
 
         let failures = downloads.failures.iter().enumerate().map(|(index, file)| {
             let blob = file.blob;
-            div()
+            h_flex()
                 .w_full()
                 .py_1()
-                .flex()
-                .items_center()
                 .gap_2()
-                .child(Self::icon_image_colored(Icon::Warning, 14., t.danger_text))
+                .child(icon(Icon::Warning, 14., t.danger_text))
                 .child(
-                    div()
+                    v_flex()
                         .flex_1()
                         .min_w_0()
-                        .flex()
-                        .flex_col()
                         .child(div().truncate().child(file.title.clone()))
                         .child(
                             div()
@@ -358,38 +339,28 @@ impl TapeRoot {
                                 .child(file.reason.clone()),
                         ),
                 )
-                .child(Self::ghost_text_button(
+                .child(link_button(
                     ("retry-download", index),
                     "Retry",
-                    cx.listener(move |this, _, window, cx| {
+                    Some(Box::new(cx.listener(move |this, _, window, cx| {
                         this.request_download(DownloadScope::File(blob), window, cx);
                         cx.notify();
-                    }),
+                    }))),
                 ))
         });
 
         let card =
-            div()
-                .w(px(480.))
+            modal_card(480.)
                 .max_w_full()
                 .pb_2()
-                .bg(t.bg_surface)
-                .border_1()
-                .border_color(t.border_modal)
-                .rounded_lg()
-                .shadow_lg()
-                .flex()
-                .flex_col()
                 .text_size(px(13.))
                 .child(header)
                 .child(
-                    div()
+                    v_flex()
                         .id("downloads-list")
                         .max_h(px(420.))
                         .overflow_y_scroll()
                         .px(px(10.))
-                        .flex()
-                        .flex_col()
                         .gap_1()
                         .children(downloads.paused.clone().map(|paused| {
                             div().text_size(px(12.)).text_color(t.warning).child(paused)
@@ -439,17 +410,9 @@ impl TapeRoot {
                 this.close_overlay(window, cx)
             })
         };
-        let card = div()
-            .w(px(380.))
+        let card = modal_card(380.)
             .px_4()
             .py_4()
-            .bg(t.bg_surface)
-            .border_1()
-            .border_color(t.border_modal)
-            .rounded_lg()
-            .shadow_lg()
-            .flex()
-            .flex_col()
             .gap_3()
             .text_size(px(13.))
             .child(
@@ -463,10 +426,10 @@ impl TapeRoot {
                 tracks_text(plan.tracks as usize),
                 format_bytes(plan.free_bytes.unwrap_or_default())
             )))
-            .child(div().flex().justify_end().child(Self::ghost_text_button(
+            .child(div().flex().justify_end().child(link_button(
                 "close-no-space",
                 "OK",
-                close(),
+                Some(Box::new(close())),
             )));
         modal_layer("no-space-modal", card, Some(Box::new(close())))
     }
@@ -476,7 +439,7 @@ impl TapeRoot {
 pub(crate) fn collection_badge(files: &CollectionFiles) -> Option<gpui::AnyElement> {
     let t = theme();
     if files.tracks > 0 && files.local >= files.tracks {
-        Some(TapeRoot::icon_image_colored(Icon::Check, 14., t.icon_muted))
+        Some(icon(Icon::Check, 14., t.icon_muted))
     } else if files.local > 0 {
         Some(half_disc(11., t.icon_muted).into_any_element())
     } else {

@@ -5,6 +5,7 @@ use gpui::prelude::*;
 use gpui::{App, ClickEvent, Div, ElementId, FontWeight, Stateful, Styled, Window, div, relative};
 use tape_app::{SortBy, SortOrder};
 
+use crate::components::ui::h_flex;
 use crate::theme::theme;
 
 /// The row's status icon (20), its gap (8) and the artwork (28).
@@ -59,10 +60,8 @@ pub(crate) fn sort_header_cell(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let first = mark.is_some_and(|mark| mark.rank == 1);
-    div()
+    h_flex()
         .id(id)
-        .flex()
-        .items_center()
         .gap_1()
         .cursor_pointer()
         .when(first, |cell| {

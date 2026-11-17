@@ -3,6 +3,7 @@ use gpui::{Context, div, px};
 
 use tape_app::{CatalogViewModel, TapeMode};
 
+use crate::components::ui::{h_flex, header_button, v_flex};
 use crate::root::{LibrarySetupModal, TapeRoot};
 use crate::theme::theme;
 
@@ -30,7 +31,7 @@ impl TapeRoot {
                 div()
                     .flex()
                     .gap_2()
-                    .child(Self::header_button(
+                    .child(header_button(
                         "setup-create-library",
                         "Create library",
                         false,
@@ -42,7 +43,7 @@ impl TapeRoot {
                             );
                         }),
                     ))
-                    .child(Self::header_button(
+                    .child(header_button(
                         "setup-join-library",
                         "Join a library",
                         false,
@@ -59,7 +60,7 @@ impl TapeRoot {
             TapeMode::App if self.status_view.can_import => (
                 "Your library is empty",
                 "Import local music to add tracks to this library.",
-                div().flex().gap_2().child(Self::header_button(
+                div().flex().gap_2().child(header_button(
                     "empty-import-music",
                     "Import music",
                     false,
@@ -76,13 +77,11 @@ impl TapeRoot {
             _ => ("Library", "", div().flex()),
         };
 
-        div()
+        h_flex()
             .flex_1()
-            .flex()
-            .items_center()
             .justify_center()
             .child(
-                div()
+                v_flex()
                     .w(px(460.))
                     .px_4()
                     .py_4()
@@ -90,8 +89,6 @@ impl TapeRoot {
                     .border_1()
                     .border_color(t.border)
                     .rounded_xl()
-                    .flex()
-                    .flex_col()
                     .gap_4()
                     .child(
                         div()

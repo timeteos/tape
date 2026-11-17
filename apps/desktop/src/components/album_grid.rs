@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{Context, ObjectFit, div, img, px, relative};
+use gpui::{Context, div, px, relative};
 use tape_app::{
     AlbumSortKey, AlbumsViewModel, AppCommand, CatalogCommand, CatalogViewModel, SortBy,
     default_album_sort,
@@ -9,6 +9,8 @@ use crate::components::downloads::collection_badge;
 use crate::components::drag::{DragPreview, DraggedAlbum};
 use crate::components::rail::Rail;
 use crate::components::sort_header::{sort_header_cell, sort_mark};
+use crate::components::track_list::artwork;
+use crate::components::ui::{h_flex, v_flex};
 use crate::components::uniform_grid::uniform_grid;
 use crate::helpers::with_year;
 use crate::root::TapeRoot;
@@ -37,11 +39,9 @@ impl TapeRoot {
             .map(|data| data.sort)
             .unwrap_or_else(default_album_sort);
 
-        div()
+        h_flex()
             .w_full()
             .h(px(28.))
-            .flex()
-            .items_center()
             .gap_3()
             .pr_4()
             .text_sm()
@@ -77,11 +77,9 @@ impl TapeRoot {
         };
 
         if album_data.rows.is_empty() {
-            return div()
+            return h_flex()
                 .flex_1()
                 .p_3()
-                .flex()
-                .items_center()
                 .justify_center()
                 .text_color(t.text_muted)
                 .child("No albums found.")
@@ -110,22 +108,9 @@ impl TapeRoot {
                 };
                 let open_menu = TapeRoot::album_context_menu_opener(album, entity.clone());
 
-                let artwork = match artwork_path {
-                    Some(path) => div()
-                        .w_full()
-                        .flex_1()
-                        .overflow_hidden()
-                        .child(
-                            img(path)
-                                .size_full()
-                                .object_fit(ObjectFit::Cover)
-                                .with_fallback(artwork_fallback),
-                        )
-                        .into_any_element(),
-                    None => artwork_fallback(),
-                };
+                let artwork = artwork(artwork_path, || div().w_full().flex_1().text_xl());
 
-                div()
+                v_flex()
                     .id(("album-card", index))
                     .size_full()
                     .bg(t.bg_surface)
@@ -133,19 +118,13 @@ impl TapeRoot {
                     .overflow_hidden()
                     .cursor_pointer()
                     .hover(|style| style.bg(theme().bg_muted))
-                    .flex()
-                    .flex_col()
                     .child(artwork)
                     .child(
-                        div()
+                        v_flex()
                             .p_2()
-                            .flex()
-                            .flex_col()
                             .gap_1()
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
+                                h_flex()
                                     .gap_1()
                                     .child(
                                         div()
@@ -211,12 +190,10 @@ impl TapeRoot {
         // No bottom padding: the grid scrolls down to the window's edge, and
         // its own padding spaces the last row. No right padding either: the
         // rail is at the window's edge, and the grid leaves room for it.
-        div()
+        v_flex()
             .flex_1()
             .flex_basis(relative(0.))
             .min_h_0()
-            .flex()
-            .flex_col()
             .gap_2()
             .pl_3()
             .pt_3()
@@ -244,19 +221,4 @@ fn album_sort_label(key: AlbumSortKey) -> &'static str {
         AlbumSortKey::Artist => "Artist",
         AlbumSortKey::Year => "Year",
     }
-}
-
-fn artwork_fallback() -> gpui::AnyElement {
-    let t = theme();
-    div()
-        .w_full()
-        .flex_1()
-        .bg(t.artwork_fallback_bg)
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(t.artwork_fallback_text)
-        .text_xl()
-        .child("♪")
-        .into_any_element()
 }

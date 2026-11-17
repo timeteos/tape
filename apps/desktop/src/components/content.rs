@@ -9,6 +9,7 @@ use crate::components::sort_header::{
     ALBUM_BASIS, ARTIST_BASIS, LEADING_WIDTH, NUMBER_WIDTH, SortMark, TAG_BUTTON_WIDTH,
     TITLE_BASIS, YEAR_WIDTH, fixed, growing, sort_header_cell, sort_mark,
 };
+use crate::components::ui::{OnClick, ghost_icon_button, h_flex, play_button, v_flex};
 use crate::icons::Icon;
 use crate::root::TapeRoot;
 use crate::root::tags::{DESCRIPTION_LIMIT, collapsed};
@@ -47,21 +48,16 @@ impl TapeRoot {
             .filter(|selected| selected.len() == 1)
             .and_then(|selected| self.tags_view.tags.iter().find(|tag| tag.id == selected[0]));
         let buttons = self.render_play_buttons("content-play", totals.downloaded_bytes > 0, cx);
-        let row = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap_2()
-            .when(selected.is_some(), |row| {
-                row.child(Self::ghost_icon_button(
-                    "tag-header-back",
-                    Icon::ArrowLeft,
-                    cx.listener(|this, _, _, cx| {
-                        this.set_tag_filter(None);
-                        cx.notify();
-                    }),
-                ))
-            });
+        let row = h_flex().w_full().gap_2().when(selected.is_some(), |row| {
+            row.child(ghost_icon_button(
+                "tag-header-back",
+                Icon::ArrowLeft,
+                cx.listener(|this, _, _, cx| {
+                    this.set_tag_filter(None);
+                    cx.notify();
+                }),
+            ))
+        });
         let row = match tag.zip(self.tag_header.as_ref()) {
             Some((tag, header)) => {
                 row.child(self.render_tag_header_edit(tag, header, buttons, window, cx))
@@ -80,14 +76,12 @@ impl TapeRoot {
                 .child(buttons),
         };
         Some(
-            div()
+            v_flex()
                 .w_full()
                 .flex_none()
                 .px_4()
                 .pt_4()
                 .pb_2()
-                .flex()
-                .flex_col()
                 .child(row)
                 .into_any_element(),
         )
@@ -153,7 +147,7 @@ impl TapeRoot {
                         .bg(t.bg_surface)
                         .invisible()
                         .group_hover("tag-header-image", |style| style.visible())
-                        .child(Self::ghost_icon_button(
+                        .child(ghost_icon_button(
                             "tag-header-image-remove",
                             Icon::Close,
                             cx.listener(move |this, _, _, _| {
@@ -178,23 +172,17 @@ impl TapeRoot {
                 .on_click(choose);
             (None, Some(add))
         };
-        div()
+        h_flex()
             .flex_1()
             .min_w_0()
-            .flex()
-            .items_center()
             .gap_3()
             .children(square)
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .flex_col()
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
+                        v_flex()
                             .key_context("TapeTagHeader")
                             .on_action(cx.listener(Self::save_tag_header))
                             .on_action(cx.listener(Self::cancel_tag_header))
@@ -248,10 +236,8 @@ impl TapeRoot {
                     )
                     // Outside the key context: Enter and Escape in the input never reach them.
                     .child(
-                        div()
+                        h_flex()
                             .py_1()
-                            .flex()
-                            .items_center()
                             .gap_2()
                             .child(play_buttons)
                             .children(add_image),
@@ -279,11 +265,9 @@ impl TapeRoot {
                 }),
             )
         };
-        div()
+        h_flex()
             .w_full()
             .h(px(28.))
-            .flex()
-            .items_center()
             .pl_3()
             .pr_4()
             .gap_2()
@@ -335,6 +319,41 @@ impl TapeRoot {
                 column(5, TrackSortKey::Duration),
                 t.duration_column_width,
             ))
+            .into_any_element()
+    }
+
+    /// The Play and Shuffle buttons of the view shown, for a place that has
+    /// the unique `id_prefix`; both disabled unless `enabled`.
+    pub(crate) fn render_play_buttons(
+        &self,
+        id_prefix: &'static str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        div()
+            .flex_none()
+            .flex()
+            .gap_2()
+            .children(
+                [
+                    (false, Icon::PlayerPlay, "Play"),
+                    (true, Icon::Shuffle, "Shuffle"),
+                ]
+                .map(|(random, icon, label)| {
+                    play_button(
+                        (id_prefix, random as usize),
+                        icon,
+                        label,
+                        !random,
+                        enabled.then(|| -> OnClick {
+                            Box::new(cx.listener(move |this, _, _, cx| {
+                                this.play_view(random);
+                                cx.notify();
+                            }))
+                        }),
+                    )
+                }),
+            )
             .into_any_element()
     }
 }

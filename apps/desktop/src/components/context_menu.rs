@@ -12,6 +12,7 @@ use tape_app::{
 use tape_core::{TagId, TrackId};
 
 use crate::components::metadata_editor::EditorOrigin;
+use crate::components::ui::{h_flex, v_flex};
 use crate::helpers::format_bytes;
 use crate::helpers::tracks_text;
 use crate::root::{
@@ -91,16 +92,14 @@ pub(crate) fn render_context_menu(
     let on_action = Rc::new(on_action);
 
     let item = |index: usize| {
-        div()
+        h_flex()
             .id((id, index))
             .h(px(24.))
             .px(px(6.))
             .rounded_sm()
-            .flex()
-            .items_center()
             .text_size(px(13.))
     };
-    let menu = div()
+    let menu = v_flex()
         .id(id)
         .min_w(px(180.))
         .p(px(4.))
@@ -110,8 +109,6 @@ pub(crate) fn render_context_menu(
         .border_color(t.border_modal)
         .rounded_lg()
         .shadow_lg()
-        .flex()
-        .flex_col()
         .children(entries.into_iter().enumerate().map(|(index, entry)| {
             match entry {
                 Entry::Separator => div()
