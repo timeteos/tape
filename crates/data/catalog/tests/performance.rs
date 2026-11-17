@@ -83,6 +83,8 @@ fn artist_tracks(artist: usize, random: &mut Lcg) -> Vec<(NewTrack, Option<(Blob
                     artist: name.clone(),
                     album: Some(format!("{title} {album}")),
                     album_artist: None,
+                    artist_sort_name: None,
+                    album_artist_sort_name: None,
                     track_number: Some(number as u32 + 1),
                     disc_number: Some(1),
                     year: Some(1980 + (random.next() % 40) as u32),

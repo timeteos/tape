@@ -1,6 +1,6 @@
 # 0001. Operation log and replication
 
-- Status: Accepted, implemented (`tape.replication/5`). Not implemented:
+- Status: Accepted, implemented (`tape.replication/6`). Not implemented:
   rebuilding the tables from the log on a schema change (a catalog of an
   older schema is refused), and starting a device from a snapshot
 - Date: 2026-11-08
@@ -262,6 +262,8 @@ tracks          id, blob_id, size, duration_seconds,  set once, by the import
                 artist,        artist_v,              editable field
                 album,         album_v,
                 album_artist,  album_artist_v,
+                artist_sort_name, artist_sort_name_v,
+                album_artist_sort_name, album_artist_sort_name_v,
                 track_number,  track_number_v,
                 disc_number,   disc_number_v,
                 year,          year_v,
@@ -353,7 +355,8 @@ can conflict.
 #### `RegisterTrack`: a track was imported
 
 Emitted once per imported audio file. Fields: blob id and size, duration,
-title, artist, album, album artist, track and disc number, year.
+title, artist, album, album artist, optional artist and album-artist sort names,
+track and disc number, year.
 
 - Inserts a `tracks` row whose id is this operation's id. Every editable field
   starts with this operation's version, so any later edit wins over it.
@@ -367,10 +370,11 @@ title, artist, album, album artist, track and disc number, year.
 #### `SetTrackField` / `ClearTrackField`: a field of a track changed
 
 Fields: track id, which field (`u8`), and for `SetTrackField` the new value:
-a `String` for title, artist, album, album artist; an integer for numbers
+a `String` for title, artist, album, album artist and the two sort names; an integer for numbers
 and year; a blob id and size for the cover art. One operation per field,
 since each field has its own version. `ClearTrackField` empties a field;
-title and artist cannot be cleared.
+title and artist cannot be cleared. Explicit sort names must not be blank;
+clear them to restore automatic sorting.
 
 - `UPDATE tracks SET field = ?, field_v = ? WHERE id = ? AND ? > field_v`
   (`NULL` for a clear). The cover is stored in two columns (`cover_blob_id`,
@@ -1041,7 +1045,7 @@ failure: the whole request is answered with `BadRequest`.
 
 #### Messages
 
-Protocol identifier: **`tape.replication/3`**. The version changes with any
+Protocol identifier: **`tape.replication/6`**. The version changes with any
 incompatible change to the messages; a device that does not serve this
 identifier answers `NoHandler` (section 7).
 
@@ -1098,8 +1102,8 @@ the kind's fields:
 | Kind | Byte | Fields |
 |------|------|--------|
 | `Observed` | 0 | `clock` |
-| `RegisterTrack` | 1 | `blob`, `size: u64`, `duration_seconds: option<u32>`, `track_number: option<u32>`, `disc_number: option<u32>`, `year: option<u32>`, `title: text`, `artist: text`, `album: option<text>`, `album_artist: option<text>` |
-| `SetTrackField` | 2 | `track: op_id`, `field: u8`, then the value: `text` for fields 0 to 3, `u32` for 4 to 6, `blob` and `size: u64` for 7 |
+| `RegisterTrack` | 1 | `blob`, `size: u64`, `duration_seconds: option<u32>`, `track_number: option<u32>`, `disc_number: option<u32>`, `year: option<u32>`, `title: text`, `artist: text`, `album: option<text>`, `album_artist: option<text>`, `artist_sort_name: option<text>`, `album_artist_sort_name: option<text>` |
+| `SetTrackField` | 2 | `track: op_id`, `field: u8`, then the value: `text` for fields 0 to 3 and 8 to 9, `u32` for 4 to 6, `blob` and `size: u64` for 7 |
 | `ClearTrackField` | 3 | `track: op_id`, `field: u8` |
 | `DeleteTrack` | 4 | `track: op_id` |
 | `RecordListen` | 5 | `track: op_id`, `count: u32` |
@@ -1121,7 +1125,7 @@ the kind's fields:
 | `RecordPlayIntent` | 21 | `source: u8`, then `id: text` for sources 0 and 1, `tag: op_id` for 2 |
 
 Track fields: 0 title, 1 artist, 2 album, 3 album artist, 4 track number,
-5 disc number, 6 year, 7 cover. Tag fields: 0 description, 1 image. Play
+5 disc number, 6 year, 7 cover, 8 artist sort name, 9 album-artist sort name. Tag fields: 0 description, 1 image. Play
 intent sources: 0 album, 1 artist, 2 tag. A
 track or a tag is the `op_id` of the
 operation that created it. An unknown tag, kind, field or source byte is

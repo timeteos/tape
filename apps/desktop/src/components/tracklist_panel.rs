@@ -2,11 +2,11 @@ use gpui::prelude::*;
 use gpui::{Context, Div, SharedString, div, px};
 use tape_app::{AppCommand, PlaybackCommand, PlaybackState, TrackRowViewModel};
 
-use crate::components::scrollbar::render_scrollbar;
+use crate::components::rail::Rail;
 use crate::components::track_list::track_artwork;
 use crate::components::uniform_list::uniform_list;
 use crate::icons::Icon;
-use crate::root::TapeRoot;
+use crate::root::{TagTarget, TapeRoot};
 use crate::theme::theme;
 
 /// Height of a tracklist row; the list is virtualized with a fixed height.
@@ -183,11 +183,7 @@ impl TapeRoot {
                         })
                     },
                 ))
-                .child(render_scrollbar(
-                    &base_handle,
-                    &self.tracklist_scrollbar_drag,
-                    notify_id,
-                ))
+                .child(Rail::plain(&base_handle, &self.rails.tracklist, notify_id).render())
                 .into_any_element()
         };
 
@@ -390,10 +386,7 @@ impl TapeRoot {
 
         let tag_menu_track_id = entry.id.clone();
         let tag_menu_track_title = entry.title.clone();
-        let tag_button_active = self
-            .track_tag_menu
-            .as_ref()
-            .is_some_and(|menu| menu.track_id == entry.id);
+        let tag_button_active = self.tag_picker_on(&entry.id);
         let group: SharedString = format!("tracklist-row-{index}").into();
         let title: SharedString = entry.title.clone().into();
 
@@ -438,14 +431,15 @@ impl TapeRoot {
             .child(Self::track_tag_button(
                 ("tracklist-entry-tags", index),
                 tag_button_active,
-                cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    this.open_track_tag_menu(
-                        tag_menu_track_id.clone(),
+                    this.open_tag_picker(
+                        TagTarget::Track(tag_menu_track_id.clone()),
                         tag_menu_track_title.clone(),
                         event.position(),
+                        window,
+                        cx,
                     );
-                    cx.notify();
                 }),
             ));
 

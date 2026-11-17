@@ -89,3 +89,14 @@ or makes a network call. Online candidates can be absent or ambiguous; local
 image selection remains available. Provenance is shown during selection but is
 not a new replicated field. Fingerprints, persistent dismissals, provider IDs in
 the library, and reversible duplicate merging require later model decisions.
+
+### Artist sort names
+
+Track and album editors expose optional artist and album-artist sort names,
+including mixed values and batch changes. Clearing them restores automatic sorting.
+Import reads the corresponding audio tags; export writes the explicit values.
+Each is an independent replicated field. Name changes preserve explicit sort names.
+There is no heuristic reversal of personal names: absent tags use the displayed
+name with the existing leading-article rule. Explicit sort names retain articles.
+Artist browsing groups multiple track credits by identity, preferring explicit sort keys to automatic ones. Albums use the same rule.
+Among conflicting explicit keys, the minimum wins deterministically.

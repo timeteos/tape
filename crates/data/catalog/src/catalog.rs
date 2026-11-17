@@ -8,7 +8,7 @@ use tape_core::ops::{
 };
 use tape_core::{
     Album, AlbumGroup, AlbumGroupQuery, AlbumId, AlbumQuery, Artist, ArtistId, ArtistQuery, BlobId,
-    Placement, TagId, TagQuery, TrackFilter, TrackId, TrackQuery,
+    Placement, TagId, TagQuery, TrackFilter, TrackId, TrackQuery, TrackSortOrder,
 };
 use tokio::sync::{Mutex, broadcast};
 use turso::{Builder, Connection, params, params_from_iter};
@@ -537,10 +537,23 @@ impl Catalog {
     }
 
     pub async fn delete_track(&self, track: &TrackId) -> Result<(), CatalogError> {
-        let track = track_op_id(track)?;
-        self.write(vec![OperationKind::DeleteTrack { track }])
-            .await
-            .map(drop)
+        self.delete_tracks(std::slice::from_ref(track)).await
+    }
+
+    /// Delete these tracks, in one write.
+    pub async fn delete_tracks(&self, tracks: &[TrackId]) -> Result<(), CatalogError> {
+        let kinds = tracks
+            .iter()
+            .map(|track| {
+                Ok(OperationKind::DeleteTrack {
+                    track: track_op_id(track)?,
+                })
+            })
+            .collect::<Result<Vec<_>, CatalogError>>()?;
+        if kinds.is_empty() {
+            return Ok(());
+        }
+        self.write(kinds).await.map(drop)
     }
 
     /// This device reports having the audio files `blobs`, in one write.
@@ -947,6 +960,8 @@ impl Catalog {
                 album_id: AlbumId(row.get(7)?),
                 album: row.get(8)?,
                 album_artist: row.get(9)?,
+                artist_sort_name: row.get(16)?,
+                album_artist_sort_name: row.get(17)?,
                 track_number: row.get::<Option<i64>>(10)?.map(|value| value as u32),
                 disc_number: row.get::<Option<i64>>(11)?.map(|value| value as u32),
                 year: row.get::<Option<i64>>(12)?.map(|value| value as u32),
@@ -1055,6 +1070,7 @@ impl Catalog {
                     .transpose()?,
                 track_number: row.get::<Option<i64>>(11)?.map(|value| value as u32),
                 disc_number: row.get::<Option<i64>>(12)?.map(|value| value as u32),
+                year: row.get::<Option<i64>>(13)?.map(|value| value as u32),
             });
         }
         drop(rows);
@@ -1245,6 +1261,27 @@ impl Catalog {
         self.count(query_sql::track_count_query(filter)?).await
     }
 
+    /// The sections of the tracks matching `filter` sorted by `order`, in
+    /// that order, with their track counts (`query_sql::track_sections_query`).
+    pub async fn track_sections(
+        &self,
+        filter: &TrackFilter,
+        order: TrackSortOrder,
+    ) -> Result<Vec<(Option<String>, usize)>, CatalogError> {
+        let query = query_sql::track_sections_query(filter, order)?;
+        let mut rows = self
+            .inner
+            .readers
+            .query(&query.sql, params_from_iter(query.params))
+            .await?;
+        let mut sections = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let count: i64 = row.get(1)?;
+            sections.push((row.get(0)?, count.max(0) as usize));
+        }
+        Ok(sections)
+    }
+
     /// The number of album groups `album_groups` lists for this track
     /// filter, without pagination.
     pub async fn count_album_groups(&self, filter: &TrackFilter) -> Result<usize, CatalogError> {
@@ -1378,6 +1415,7 @@ impl Catalog {
                 total_duration_seconds: duration
                     .map(|value| i64_to_u32(value, "duration"))
                     .transpose()?,
+                artist_sort: row.get::<Option<String>>(7)?.unwrap_or_default(),
             });
         }
         drop(rows);

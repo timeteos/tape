@@ -5,10 +5,12 @@ use tape_app::{TrackDetails, TrackEdit, TrackField, TrackValue};
 use tape_core::ops::MAX_TEXT_BYTES;
 
 /// The text fields, in the form's Tab order.
-pub(crate) const TEXT_FIELDS: [TrackField; 7] = [
+pub(crate) const TEXT_FIELDS: [TrackField; 9] = [
     TrackField::Title,
     TrackField::Artist,
     TrackField::AlbumArtist,
+    TrackField::ArtistSortName,
+    TrackField::AlbumArtistSortName,
     TrackField::Album,
     TrackField::TrackNumber,
     TrackField::DiscNumber,
@@ -21,6 +23,8 @@ pub(crate) fn label(field: TrackField) -> &'static str {
         TrackField::Artist => "Artist",
         TrackField::Album => "Album",
         TrackField::AlbumArtist => "Album artist",
+        TrackField::ArtistSortName => "Artist sort name",
+        TrackField::AlbumArtistSortName => "Album artist sort name",
         TrackField::TrackNumber => "Track",
         TrackField::DiscNumber => "Disc",
         TrackField::Year => "Year",
@@ -34,7 +38,9 @@ pub(crate) fn display(value: &TrackValue) -> String {
         TrackValue::Title(text)
         | TrackValue::Artist(text)
         | TrackValue::Album(text)
-        | TrackValue::AlbumArtist(text) => text.clone(),
+        | TrackValue::AlbumArtist(text)
+        | TrackValue::ArtistSortName(text)
+        | TrackValue::AlbumArtistSortName(text) => text.clone(),
         TrackValue::TrackNumber(number)
         | TrackValue::DiscNumber(number)
         | TrackValue::Year(number) => number.to_string(),
@@ -186,6 +192,8 @@ pub(crate) fn parse(field: TrackField, text: &str) -> Result<TrackValue, &'stati
         TrackField::Artist => Ok(TrackValue::Artist(text.to_owned())),
         TrackField::Album => Ok(TrackValue::Album(text.to_owned())),
         TrackField::AlbumArtist => Ok(TrackValue::AlbumArtist(text.to_owned())),
+        TrackField::ArtistSortName => Ok(TrackValue::ArtistSortName(text.to_owned())),
+        TrackField::AlbumArtistSortName => Ok(TrackValue::AlbumArtistSortName(text.to_owned())),
         TrackField::TrackNumber => number().map(TrackValue::TrackNumber),
         TrackField::DiscNumber => number().map(TrackValue::DiscNumber),
         TrackField::Year => number().map(TrackValue::Year),

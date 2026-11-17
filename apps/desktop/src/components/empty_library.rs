@@ -34,18 +34,24 @@ impl TapeRoot {
                         "setup-create-library",
                         "Create library",
                         false,
-                        cx.listener(|this, _, _, cx| {
-                            this.open_library_setup_modal(LibrarySetupModal::CreateLibrary);
-                            cx.notify();
+                        cx.listener(|this, _, window, cx| {
+                            this.open_library_setup_modal(
+                                LibrarySetupModal::CreateLibrary,
+                                window,
+                                cx,
+                            );
                         }),
                     ))
                     .child(Self::header_button(
                         "setup-join-library",
                         "Join a library",
                         false,
-                        cx.listener(|this, _, _, cx| {
-                            this.open_library_setup_modal(LibrarySetupModal::JoinLibrary);
-                            cx.notify();
+                        cx.listener(|this, _, window, cx| {
+                            this.open_library_setup_modal(
+                                LibrarySetupModal::JoinLibrary,
+                                window,
+                                cx,
+                            );
                         }),
                     )),
             ),
@@ -57,9 +63,8 @@ impl TapeRoot {
                     "empty-import-music",
                     "Import music",
                     false,
-                    cx.listener(|this, _, _, cx| {
-                        this.open_library_setup_modal(LibrarySetupModal::ImportMusic);
-                        cx.notify();
+                    cx.listener(|this, _, window, cx| {
+                        this.open_library_setup_modal(LibrarySetupModal::ImportMusic, window, cx);
                     }),
                 )),
             ),

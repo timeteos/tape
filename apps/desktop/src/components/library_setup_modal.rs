@@ -1,37 +1,62 @@
 use gpui::prelude::*;
-use gpui::{Context, KeyDownEvent, PathPromptOptions, div, px, svg};
+use gpui::{Context, Entity, PathPromptOptions, Window, div, px, svg};
 
 use tape_app::{AppCommand, ImportCommand, ImportProgressPhase, SetupCommand};
 
 use crate::components::modal::modal_layer;
+use crate::components::text_input::{Edited, TextInput};
 use crate::icons::Icon;
+use crate::root::overlays::{LibrarySetup, Overlay};
 use crate::root::{ImportState, LibrarySetupModal, TapeRoot};
 use crate::theme::theme;
 
+/// The longest pairing code.
+const JOIN_CODE_LIMIT: usize = 16;
+
 impl TapeRoot {
-    pub(crate) fn open_library_setup_modal(&mut self, modal: LibrarySetupModal) {
-        self.close_search_modal();
-        self.is_settings_modal_open = false;
-        self.close_library_info_modal();
-        match modal {
+    pub(crate) fn open_library_setup_modal(
+        &mut self,
+        modal: LibrarySetupModal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let setup = match modal {
             LibrarySetupModal::CreateLibrary => {
-                self.create_library_name = self.app_shell.config().library_name.clone();
+                let name = self.app_shell.config().library_name.clone();
+                LibrarySetup::Create(cx.new(|cx| TextInput::new(name, cx)))
             }
-            LibrarySetupModal::JoinLibrary => self.join_code.clear(),
-            LibrarySetupModal::ImportMusic => {}
-        }
-        self.library_setup_modal = Some(modal);
+            LibrarySetupModal::JoinLibrary => {
+                let input = cx.new(|cx| {
+                    let mut input = TextInput::new("", cx);
+                    input.set_placeholder("XXXX-XXXX-XXXX");
+                    input
+                });
+                // A code is upper case letters, digits and dashes.
+                let subscription =
+                    cx.subscribe(&input, |_, input: Entity<TextInput>, _: &Edited, cx| {
+                        let text = input.read(cx).text();
+                        let code: String = text
+                            .chars()
+                            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+                            .take(JOIN_CODE_LIMIT)
+                            .map(|c| c.to_ascii_uppercase())
+                            .collect();
+                        if code != text {
+                            input.update(cx, |input, cx| input.set_text(code, cx));
+                        }
+                    });
+                LibrarySetup::Join {
+                    input,
+                    _subscription: subscription,
+                }
+            }
+            LibrarySetupModal::ImportMusic => LibrarySetup::Import,
+        };
+        self.open_overlay(Overlay::LibrarySetup(setup), window, cx);
     }
 
-    pub(crate) fn close_library_setup_modal(&mut self) {
-        self.library_setup_modal = None;
-        self.create_library_name.clear();
-        self.join_code.clear();
-        self.import_state = ImportState::Idle;
-    }
-
-    pub(crate) fn submit_join_library(&mut self) {
-        let code = self.join_code.trim().to_owned();
+    pub(crate) fn submit_join_library(&mut self, code: &str) {
+        let code = code.trim().to_owned();
         if code.is_empty() {
             self.local_error = Some("Type the code shown on the other device.".to_owned());
             return;
@@ -39,41 +64,8 @@ impl TapeRoot {
         self.dispatch_setup(SetupCommand::JoinLibrary { code });
     }
 
-    pub(crate) fn handle_join_library_key_down(&mut self, event: &KeyDownEvent) -> bool {
-        match event.keystroke.key.as_str() {
-            "escape" => {
-                self.close_library_setup_modal();
-                true
-            }
-            "enter" => {
-                self.submit_join_library();
-                true
-            }
-            "backspace" => {
-                self.join_code.pop();
-                true
-            }
-            _ => {
-                let modifiers = event.keystroke.modifiers;
-                if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
-                    return false;
-                }
-                let Some(text) = &event.keystroke.key_char else {
-                    return false;
-                };
-                if !text.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-                    return false;
-                }
-                if self.join_code.len() < 16 {
-                    self.join_code.push_str(&text.to_ascii_uppercase());
-                }
-                true
-            }
-        }
-    }
-
-    pub(crate) fn submit_create_library(&mut self) {
-        let name = self.create_library_name.trim().to_owned();
+    pub(crate) fn submit_create_library(&mut self, name: &str) {
+        let name = name.trim().to_owned();
         if name.is_empty() {
             self.local_error = Some("Library name cannot be empty.".to_owned());
             return;
@@ -81,50 +73,11 @@ impl TapeRoot {
         self.dispatch_setup(SetupCommand::CreateLibrary { name });
     }
 
-    pub(crate) fn handle_create_library_key_down(&mut self, event: &KeyDownEvent) -> bool {
-        match event.keystroke.key.as_str() {
-            "escape" => {
-                self.close_library_setup_modal();
-                true
-            }
-            "enter" => {
-                self.submit_create_library();
-                true
-            }
-            "backspace" => {
-                self.create_library_name.pop();
-                true
-            }
-            _ => {
-                let modifiers = event.keystroke.modifiers;
-                let allows_text = !modifiers.control
-                    && !modifiers.alt
-                    && !modifiers.platform
-                    && !modifiers.function;
-
-                if !allows_text {
-                    return false;
-                }
-
-                let Some(text) = &event.keystroke.key_char else {
-                    return false;
-                };
-
-                if text.chars().any(char::is_control) {
-                    return false;
-                }
-
-                self.create_library_name.push_str(text);
-                true
-            }
-        }
-    }
-
-    pub(crate) fn render_library_setup_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let Some(modal) = self.library_setup_modal.as_ref() else {
-            return div().into_any_element();
-        };
-
+    pub(crate) fn render_library_setup_modal(
+        &self,
+        setup: &LibrarySetup,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let t = theme();
         let card = div()
             .w(px(460.))
@@ -138,24 +91,29 @@ impl TapeRoot {
             .flex()
             .flex_col()
             .gap_3()
-            .children(match modal {
-                LibrarySetupModal::CreateLibrary => self.render_create_library_modal_body(cx),
-                LibrarySetupModal::JoinLibrary => self.render_join_library_modal_body(cx),
-                LibrarySetupModal::ImportMusic => self.render_import_music_modal_body(cx),
+            .children(match setup {
+                LibrarySetup::Create(input) => {
+                    self.render_create_library_modal_body(input.clone(), cx)
+                }
+                LibrarySetup::Join { input, .. } => {
+                    self.render_join_library_modal_body(input.clone(), cx)
+                }
+                LibrarySetup::Import => self.render_import_music_modal_body(cx),
             })
             .child(div().flex().justify_between().child(Self::header_button(
                 "close-library-setup-modal",
                 "Close",
                 false,
-                cx.listener(|this, _, _, cx| {
-                    this.close_library_setup_modal();
-                    cx.notify();
-                }),
+                cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
             )));
         modal_layer("library-setup-modal-backdrop", card, None)
     }
 
-    fn render_create_library_modal_body(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn render_create_library_modal_body(
+        &self,
+        input: Entity<TextInput>,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
         let t = theme();
         vec![
             div()
@@ -166,21 +124,7 @@ impl TapeRoot {
                 .text_color(t.text_muted)
                 .child("Choose the name shown for this library on your devices.")
                 .into_any_element(),
-            div()
-                .w_full()
-                .min_h(px(40.))
-                .px_3()
-                .py_2()
-                .bg(t.bg_input)
-                .border_1()
-                .border_color(t.border_input)
-                .rounded_sm()
-                .child(if self.create_library_name.is_empty() {
-                    "Library name".to_owned()
-                } else {
-                    format!("{}|", self.create_library_name)
-                })
-                .into_any_element(),
+            input.clone().into_any_element(),
             div()
                 .flex()
                 .justify_end()
@@ -189,17 +133,15 @@ impl TapeRoot {
                     "cancel-create-library",
                     "Cancel",
                     false,
-                    cx.listener(|this, _, _, cx| {
-                        this.close_library_setup_modal();
-                        cx.notify();
-                    }),
+                    cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
                 ))
                 .child(Self::header_button(
                     "confirm-create-library",
                     "Create",
                     false,
-                    cx.listener(|this, _, _, cx| {
-                        this.submit_create_library();
+                    cx.listener(move |this, _, _, cx| {
+                        let name = input.read(cx).text().to_owned();
+                        this.submit_create_library(&name);
                         cx.notify();
                     }),
                 ))
@@ -207,7 +149,11 @@ impl TapeRoot {
         ]
     }
 
-    fn render_join_library_modal_body(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn render_join_library_modal_body(
+        &self,
+        input: Entity<TextInput>,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
         let t = theme();
         vec![
             div()
@@ -222,22 +168,7 @@ impl TapeRoot {
                      the same network.",
                 )
                 .into_any_element(),
-            div()
-                .w_full()
-                .min_h(px(40.))
-                .px_3()
-                .py_2()
-                .bg(t.bg_input)
-                .border_1()
-                .border_color(t.border_input)
-                .rounded_sm()
-                .text_xl()
-                .child(if self.join_code.is_empty() {
-                    "XXXX-XXXX-XXXX".to_owned()
-                } else {
-                    format!("{}|", self.join_code)
-                })
-                .into_any_element(),
+            input.clone().into_any_element(),
             div()
                 .flex()
                 .justify_end()
@@ -246,17 +177,15 @@ impl TapeRoot {
                     "cancel-join-library",
                     "Cancel",
                     false,
-                    cx.listener(|this, _, _, cx| {
-                        this.close_library_setup_modal();
-                        cx.notify();
-                    }),
+                    cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
                 ))
                 .child(Self::header_button(
                     "confirm-join-library",
                     "Join",
                     false,
-                    cx.listener(|this, _, _, cx| {
-                        this.submit_join_library();
+                    cx.listener(move |this, _, _, cx| {
+                        let code = input.read(cx).text().to_owned();
+                        this.submit_join_library(&code);
                         cx.notify();
                     }),
                 ))
@@ -599,10 +528,7 @@ impl TapeRoot {
                         "close-import",
                         "Close",
                         false,
-                        cx.listener(|this, _, _, cx| {
-                            this.close_library_setup_modal();
-                            cx.notify();
-                        }),
+                        cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
                     )
                 });
             }

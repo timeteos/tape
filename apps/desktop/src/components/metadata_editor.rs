@@ -26,9 +26,9 @@ use crate::components::text_input::{Edited, TextInput};
 use crate::components::tooltip::Tooltip;
 use crate::helpers::{format_bytes, format_seconds, tracks_text};
 use crate::icons::Icon;
-use crate::root::TapeRoot;
+use crate::root::{Overlay, TapeRoot};
 use crate::theme::theme;
-use crate::{CancelEdit, FocusNextField, FocusPreviousField, SaveEdit};
+use crate::{FocusNextField, FocusPreviousField, SaveEdit};
 
 pub(crate) mod draft;
 
@@ -44,7 +44,7 @@ pub(crate) struct MetadataEditor {
     /// Guards late answers: they count only for this opening.
     id: u64,
     tracks: Vec<TrackId>,
-    origin: EditorOrigin,
+    pub(crate) origin: EditorOrigin,
     /// `None` while the tracks are read.
     loaded: Option<Vec<TrackDetails>>,
     fields: Vec<FieldInput>,
@@ -275,7 +275,15 @@ impl MetadataEditor {
                 continue;
             }
             field.cleared = false;
-            let (text, placeholder) = initial_text(&field.current, details.len());
+            let (text, mut placeholder) = initial_text(&field.current, details.len());
+            if placeholder.is_empty()
+                && matches!(
+                    field.field,
+                    TrackField::ArtistSortName | TrackField::AlbumArtistSortName
+                )
+            {
+                placeholder = "Automatic when empty".into();
+            }
             field.input.update(cx, |input, cx| {
                 input.set_placeholder(placeholder);
                 input.set_text(text, cx);
@@ -314,14 +322,6 @@ impl TapeRoot {
         if tracks.is_empty() {
             return;
         }
-        self.track_context_menu = None;
-        self.track_tag_menu = None;
-        self.tag_context_menu = None;
-        self.close_search_modal();
-        // From Library care, care stays under the editor.
-        if !matches!(origin, EditorOrigin::Care(_)) {
-            self.library_care = None;
-        }
         self.ui_generation += 1;
         let id = self.ui_generation;
 
@@ -336,7 +336,7 @@ impl TapeRoot {
                     input
                 });
                 subscriptions.push(cx.subscribe(&input, move |this, _, _: &Edited, cx| {
-                    if let Some(editor) = this.metadata_editor.as_mut() {
+                    if let Some(editor) = this.editor_mut() {
                         if let Some(f) = editor.fields.iter_mut().find(|f| f.field == field) {
                             f.cleared = false;
                         }
@@ -358,12 +358,13 @@ impl TapeRoot {
         } else {
             TrackField::Album
         };
-        if let Some(field) = fields.iter().find(|f| f.field == first) {
-            let handle = field.input.read(cx).focus_handle(cx);
-            handle.focus(window, cx);
-        }
+        let first_input = fields
+            .iter()
+            .find(|f| f.field == first)
+            .map(|field| field.input.read(cx).focus_handle(cx));
 
-        self.metadata_editor = Some(MetadataEditor {
+        // From Library care, care stays under the editor.
+        let editor = MetadataEditor {
             id,
             tracks: tracks.clone(),
             origin,
@@ -379,13 +380,17 @@ impl TapeRoot {
             discard_armed_at: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
-        });
+        };
+        self.open_overlay(Overlay::Editor(editor), window, cx);
+        if let Some(handle) = first_input {
+            handle.focus(window, cx);
+        }
 
         let app = self.app_shell.clone();
         cx.spawn(async move |this, cx| {
             let details = app.track_details(tracks).await;
             let _ = this.update(cx, |this, cx| {
-                let Some(editor) = this.metadata_editor.as_mut().filter(|e| e.id == id) else {
+                let Some(editor) = this.editor_mut().filter(|e| e.id == id) else {
                     return;
                 };
                 match details {
@@ -402,21 +407,12 @@ impl TapeRoot {
         .detach();
     }
 
-    /// Closes the editor and gives the keys back to what is under it.
-    fn close_metadata_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.metadata_editor = None;
-        match self.library_care.as_ref() {
-            Some(care) => care.focus_handle.focus(window, cx),
-            None => self.focus_handle.focus(window, cx),
-        }
-        cx.notify();
-    }
-
-    fn cancel_edit(&mut self, _: &CancelEdit, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.metadata_editor.as_mut() else {
+    /// Escape: closes the search for a cover, then the editor, unless it has
+    /// changes, which it keeps until a second Escape.
+    pub(crate) fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor_mut() else {
             return;
         };
-        cx.stop_propagation();
         if editor
             .fields
             .iter()
@@ -436,7 +432,7 @@ impl TapeRoot {
             .discard_armed_at
             .is_some_and(|at| at.elapsed() < DISCARD_WINDOW);
         if armed || editor.loaded.is_none() || !editor.has_changes(cx) {
-            self.close_metadata_editor(window, cx);
+            self.close_overlay(window, cx);
         } else {
             editor.discard_armed_at = Some(Instant::now());
             cx.notify();
@@ -451,7 +447,7 @@ impl TapeRoot {
     /// Places a new cover first if there is one, then writes every edit in
     /// one transaction.
     fn save_metadata_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.metadata_editor.as_mut() else {
+        let Some(editor) = self.editor_mut() else {
             return;
         };
         if editor.is_busy() || editor.covers.is_some() || editor.loaded.is_none() {
@@ -496,9 +492,7 @@ impl TapeRoot {
                     }
                     Err(error) => {
                         let _ = this.update(cx, |this, cx| {
-                            if let Some(editor) =
-                                this.metadata_editor.as_mut().filter(|e| e.id == id)
-                            {
+                            if let Some(editor) = this.editor_mut().filter(|e| e.id == id) {
                                 if let Some(draft) = editor.draft_mut(slot) {
                                     *draft = CoverDraft::Keep;
                                 }
@@ -522,7 +516,7 @@ impl TapeRoot {
             let conflicts = match outcome {
                 Ok(outcome) if outcome.conflicts.is_empty() => {
                     let _ = this.update_in(cx, |this, window, cx| {
-                        if this.metadata_editor.as_ref().is_some_and(|e| e.id == id) {
+                        if this.editor().is_some_and(|e| e.id == id) {
                             this.finish_edit(outcome, window, cx);
                         }
                     });
@@ -531,7 +525,7 @@ impl TapeRoot {
                 Ok(outcome) => outcome.conflicts,
                 Err(error) => {
                     let _ = this.update(cx, |this, cx| {
-                        if let Some(editor) = this.metadata_editor.as_mut().filter(|e| e.id == id) {
+                        if let Some(editor) = this.editor_mut().filter(|e| e.id == id) {
                             editor.phase = Phase::Failed(error.to_string());
                             editor.set_read_only(false, cx);
                             cx.notify();
@@ -544,7 +538,7 @@ impl TapeRoot {
             // elsewhere and keep the rest as typed.
             let details = app.track_details(tracks).await;
             let _ = this.update(cx, |this, cx| {
-                let Some(editor) = this.metadata_editor.as_mut().filter(|e| e.id == id) else {
+                let Some(editor) = this.editor_mut().filter(|e| e.id == id) else {
                     return;
                 };
                 editor.conflicts = conflicts;
@@ -565,10 +559,12 @@ impl TapeRoot {
 
     /// After a save without conflicts.
     fn finish_edit(&mut self, outcome: EditResult, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.metadata_editor.take() else {
+        let Some(editor) = self.editor() else {
             return;
         };
-        match editor.origin {
+        let origin = editor.origin.clone();
+        self.close_overlay(window, cx);
+        match origin {
             EditorOrigin::Album(old) => {
                 let mut albums: Vec<AlbumId> = Vec::new();
                 for (_, album) in outcome.albums {
@@ -587,7 +583,6 @@ impl TapeRoot {
             EditorOrigin::Care(key) => self.care_finding_done(&key),
             EditorOrigin::Library => {}
         }
-        self.close_metadata_editor(window, cx);
     }
 
     /// Asks for one image file; `then` gets it, unless the dialog is
@@ -616,13 +611,13 @@ impl TapeRoot {
     /// Asks for an image file for the draft `target` (`None`: the album-wide
     /// one).
     fn choose_cover_file(&mut self, target: Option<usize>, cx: &mut Context<Self>) {
-        let Some(editor) = self.metadata_editor.as_mut() else {
+        let Some(editor) = self.editor_mut() else {
             return;
         };
         editor.cover_target = target;
         let id = editor.id;
         self.choose_image(cx, move |this, path, cx| {
-            if let Some(editor) = this.metadata_editor.as_mut().filter(|e| e.id == id)
+            if let Some(editor) = this.editor_mut().filter(|e| e.id == id)
                 && let Some(draft) = editor.draft_mut(target)
             {
                 *draft = CoverDraft::Image {
@@ -637,7 +632,7 @@ impl TapeRoot {
 
     /// The value typed in a field, trimmed, if the form holds one.
     fn editor_text(&self, field: TrackField, cx: &App) -> Option<String> {
-        let editor = self.metadata_editor.as_ref()?;
+        let editor = self.editor()?;
         let input = &editor.fields.iter().find(|f| f.field == field)?.input;
         let text = input.read(cx).text().trim().to_owned();
         (!text.is_empty()).then_some(text)
@@ -655,7 +650,7 @@ impl TapeRoot {
         };
         self.ui_generation += 1;
         let search_id = self.ui_generation;
-        if let Some(editor) = self.metadata_editor.as_mut() {
+        if let Some(editor) = self.editor_mut() {
             editor.cover_target = target;
             editor.covers = Some(CoverSearch::new(search_id, artist, album));
         }
@@ -663,10 +658,11 @@ impl TapeRoot {
         cx.notify();
     }
 
-    pub(crate) fn render_metadata_editor(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let Some(editor) = self.metadata_editor.as_ref() else {
-            return div().into_any_element();
-        };
+    pub(crate) fn render_metadata_editor(
+        &self,
+        editor: &MetadataEditor,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let t = theme();
         let count = editor.tracks.len();
         let title = match (&editor.origin, count) {
@@ -717,7 +713,6 @@ impl TapeRoot {
             .id("metadata-editor")
             .key_context("TapeEditor")
             .track_focus(&editor.focus_handle)
-            .on_action(cx.listener(Self::cancel_edit))
             .on_action(cx.listener(Self::save_edit_action))
             .on_action(cx.listener(|_, _: &FocusNextField, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPreviousField, window, cx| window.focus_prev(cx)))
@@ -730,14 +725,14 @@ impl TapeRoot {
             card,
             Some(Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
                 // A click outside closes only an editor without changes.
-                let Some(editor) = this.metadata_editor.as_mut() else {
+                let Some(editor) = this.editor_mut() else {
                     return;
                 };
                 if editor.is_busy() && editor.loaded.is_some() {
                     return;
                 }
                 if editor.loaded.is_none() || !editor.has_changes(cx) {
-                    this.close_metadata_editor(window, cx);
+                    this.close_overlay(window, cx);
                 } else {
                     editor.discard_armed_at = Some(Instant::now());
                     cx.notify();
@@ -763,7 +758,7 @@ impl TapeRoot {
                         SearchOwner::Editor,
                         index,
                         move |this, path, cx| {
-                            if let Some(editor) = this.metadata_editor.as_mut() {
+                            if let Some(editor) = this.editor_mut() {
                                 if let Some(draft) = editor.draft_mut(editor.cover_target) {
                                     *draft = CoverDraft::Image {
                                         path,
@@ -786,7 +781,7 @@ impl TapeRoot {
             })
         };
         // The disc the cover is for, if it is a disc's.
-        let disc = self.metadata_editor.as_ref().and_then(|editor| {
+        let disc = self.editor().and_then(|editor| {
             let index = editor.cover_target?;
             editor.disc_covers.get(index).map(|d| d.disc)
         });
@@ -814,7 +809,7 @@ impl TapeRoot {
                         "editor-covers-back",
                         "Back",
                         Some(Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            if let Some(editor) = this.metadata_editor.as_mut() {
+                            if let Some(editor) = this.editor_mut() {
                                 editor.covers = None;
                             }
                             cx.notify();
@@ -860,6 +855,10 @@ impl TapeRoot {
             .child(row(vec![
                 field(TrackField::Artist, cx),
                 field(TrackField::AlbumArtist, cx),
+            ]))
+            .child(row(vec![
+                field(TrackField::ArtistSortName, cx),
+                field(TrackField::AlbumArtistSortName, cx),
             ]))
             .child(field(TrackField::Album, cx))
             .child(row(vec![
@@ -964,7 +963,7 @@ impl TapeRoot {
 
         let revert: Option<OnClick> = (changed && editable).then(|| -> OnClick {
             Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                let Some(editor) = this.metadata_editor.as_mut() else {
+                let Some(editor) = this.editor_mut() else {
                     return;
                 };
                 let tracks = editor.loaded.as_ref().map_or(0, Vec::len);
@@ -979,7 +978,7 @@ impl TapeRoot {
         let clear: Option<OnClick> = (mixed && field.is_clearable() && !input.cleared && editable)
             .then(|| -> OnClick {
                 Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    let Some(editor) = this.metadata_editor.as_mut() else {
+                    let Some(editor) = this.editor_mut() else {
                         return;
                     };
                     if let Some(f) = editor.fields.iter_mut().find(|f| f.field == field) {
@@ -1162,7 +1161,7 @@ impl TapeRoot {
             && !matches!(editor.cover, CoverDraft::Clear))
         .then(|| -> OnClick {
             Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-                if let Some(editor) = this.metadata_editor.as_mut() {
+                if let Some(editor) = this.editor_mut() {
                     editor.cover = CoverDraft::Clear;
                 }
                 cx.notify();
@@ -1171,7 +1170,7 @@ impl TapeRoot {
         let revert: Option<OnClick> =
             (editable && !matches!(editor.cover, CoverDraft::Keep)).then(|| -> OnClick {
                 Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    if let Some(editor) = this.metadata_editor.as_mut() {
+                    if let Some(editor) = this.editor_mut() {
                         editor.cover = CoverDraft::Keep;
                     }
                     cx.notify();
@@ -1259,7 +1258,7 @@ impl TapeRoot {
                             tracks_text(loaded.len() - with_cover)
                         ))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if let Some(editor) = this.metadata_editor.as_mut() {
+                            if let Some(editor) = this.editor_mut() {
                                 editor.cover_only_missing = Some(!only_missing);
                             }
                             cx.notify();
@@ -1335,8 +1334,7 @@ impl TapeRoot {
                     .then(|| -> OnClick {
                         Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             if let Some(draft) = this
-                                .metadata_editor
-                                .as_mut()
+                                .editor_mut()
                                 .and_then(|editor| editor.draft_mut(target))
                             {
                                 *draft = CoverDraft::Clear;
@@ -1348,8 +1346,7 @@ impl TapeRoot {
                 (editable && kind != CoverKind::Keep).then(|| -> OnClick {
                     Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if let Some(draft) = this
-                            .metadata_editor
-                            .as_mut()
+                            .editor_mut()
                             .and_then(|editor| editor.draft_mut(target))
                         {
                             *draft = CoverDraft::Keep;
@@ -1522,9 +1519,7 @@ impl TapeRoot {
             )
         });
         let cancel: Option<OnClick> = (editor.phase != Phase::Saving).then(|| -> OnClick {
-            Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.close_metadata_editor(window, cx)
-            }))
+            Box::new(cx.listener(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx)))
         });
 
         div()

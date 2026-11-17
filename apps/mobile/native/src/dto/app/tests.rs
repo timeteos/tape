@@ -61,6 +61,7 @@ fn rows_say_where_their_file_is_with_the_desktop_vocabulary() {
         album: None,
         track_number: None,
         disc_number: None,
+        year: None,
         artwork_path: None,
         duration_ms: None,
         blob: Some(tape_core::BlobId([2; 32])),
@@ -88,6 +89,7 @@ fn library_header_carries_full_listing_totals_without_loaded_rows() {
             duration_seconds: 12345,
             downloaded_bytes: 987654321,
         },
+        sort: tape_app::default_track_sort(),
         ..Default::default()
     });
     let json = serde_json::to_value(LibraryViewDto::try_from(view).unwrap()).unwrap();

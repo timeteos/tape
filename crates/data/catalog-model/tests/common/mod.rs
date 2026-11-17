@@ -18,6 +18,8 @@ pub fn new_track(title: &str, blob: u8) -> OperationKind {
         artist: "Band".into(),
         album: Some("Album".into()),
         album_artist: None,
+        artist_sort_name: None,
+        album_artist_sort_name: None,
         track_number: None,
         disc_number: None,
         year: Some(2000),

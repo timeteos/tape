@@ -7,6 +7,15 @@ pub(crate) fn tracks_text(count: usize) -> String {
     }
 }
 
+/// "Artist · 1989": the text with an album's year after it, if it has one.
+pub(crate) fn with_year(text: impl Into<String>, year: Option<u32>) -> String {
+    let text = text.into();
+    match year {
+        Some(year) => format!("{text} · {year}"),
+        None => text,
+    }
+}
+
 pub(crate) fn format_millis(value_ms: u64) -> String {
     format_seconds(value_ms / 1_000)
 }
@@ -67,6 +76,12 @@ mod tests {
         assert_eq!(format_total_duration(3 * 3600 + 12 * 60), "3 h 12 min");
         assert_eq!(format_total_duration(81 * 3600 + 5 * 60), "81 h 5 min");
         assert_eq!(format_total_duration(120 * 3600 + 5 * 60), "120 h");
+    }
+
+    #[test]
+    fn the_year_follows_the_text_when_known() {
+        assert_eq!(with_year("Artist", Some(1989)), "Artist · 1989");
+        assert_eq!(with_year("Artist", None), "Artist");
     }
 
     #[test]

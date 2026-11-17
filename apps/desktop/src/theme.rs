@@ -165,7 +165,7 @@ impl Theme {
             scrollbar_thumb: rgba(0xffffff26),
             scrollbar_thumb_hover: rgba(0xffffff40),
             scrollbar_thumb_active: rgba(0xffffff59),
-            scrollbar_width: px(8.),
+            scrollbar_width: px(14.),
 
             // Reused layout sizes
             panel_width: px(320.),

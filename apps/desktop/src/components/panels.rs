@@ -5,6 +5,7 @@ use gpui::{Context, div, px};
 use tape_app::{AppCommand, CatalogCommand, CatalogViewModel, MAX_TRACK_ROWS};
 use tape_core::TagId;
 
+use crate::components::drag;
 use crate::components::file_status::fraction;
 use crate::components::progress_ring::progress_ring;
 use crate::helpers::{format_bytes, format_total_duration};
@@ -80,10 +81,7 @@ impl TapeRoot {
                     })
                     .into_any_element(),
             ),
-            cx.listener(|this, _, _, cx| {
-                this.open_search_modal();
-                cx.notify();
-            }),
+            cx.listener(|this, _, window, cx| this.open_search_modal(window, cx)),
         );
         // A toggle: selected while the lists show only what is on this device.
         let local_only = self.tags_view.local_only;
@@ -181,9 +179,8 @@ impl TapeRoot {
                                 .child(Self::ghost_icon_button(
                                     "new-tag-panel-button",
                                     Icon::Plus,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.open_new_tag_modal(None);
-                                        cx.notify();
+                                    cx.listener(|this, _, window, cx| {
+                                        this.open_new_tag_modal(None, window, cx);
                                     }),
                                 ))
                                 .into_any_element(),
@@ -205,6 +202,7 @@ impl TapeRoot {
                                     tags.into_iter().enumerate().map(|(index, tag)| {
                                         let tag_id = tag.id.clone();
                                         let point_tag_id = tag.id.clone();
+                                        let drop_tag_id = tag.id.clone();
                                         let is_selected = selected.contains(&tag.id);
                                         let open_menu = Self::tag_context_menu_opener(&tag, cx);
                                         let files = tag.files;
@@ -226,6 +224,7 @@ impl TapeRoot {
                                             cx.notify();
                                         }))
                                         .on_mouse_down(gpui::MouseButton::Right, open_menu)
+                                        .map(|row| drag::tag_drop_target(row, drop_tag_id, cx))
                                         .child(div().flex_1().min_w_0().truncate().child(tag.name))
                                         .when(files.downloading > 0, |row| {
                                             row.child(progress_ring(

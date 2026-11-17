@@ -66,8 +66,8 @@ pub(crate) enum SearchOwner {
 impl TapeRoot {
     fn cover_search_mut(&mut self, owner: SearchOwner) -> Option<&mut CoverSearch> {
         match owner {
-            SearchOwner::Editor => self.metadata_editor.as_mut()?.covers.as_mut(),
-            SearchOwner::Care => self.library_care.as_mut()?.covers.as_mut(),
+            SearchOwner::Editor => self.editor_mut()?.covers.as_mut(),
+            SearchOwner::Care => self.care_mut()?.covers.as_mut(),
         }
     }
 

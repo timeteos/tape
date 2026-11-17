@@ -766,6 +766,7 @@ pub(crate) async fn plan_removal(
         }
     }
     Ok(RemovalPlan {
+        scope_tracks: files.tracks,
         tracks: files.local,
         bytes: files.local_bytes,
         last_copies,

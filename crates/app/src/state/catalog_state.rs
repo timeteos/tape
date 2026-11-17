@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use tape_core::{AlbumId, ArtistId, TagId};
 
-use crate::{AlbumSortSpec, DEFAULT_ALBUM_SORT, TrackSortSpec};
+use crate::{AlbumSortSpec, TrackSortSpec, default_album_sort};
 
 /// Source of truth for what the catalog should show. Each method is one
 /// command (`AppCommand`); none can make a meaningless state.
@@ -32,7 +32,7 @@ impl Default for Listing {
     fn default() -> Self {
         Self {
             shown: Shown::Albums {
-                sort: DEFAULT_ALBUM_SORT,
+                sort: default_album_sort(),
             },
             selected_tags: None,
             local_only: false,
@@ -132,10 +132,13 @@ impl CatalogState {
         self.show_listing_from_start();
     }
 
-    /// `SetTrackSort`: dropped unless tracks are shown without a page.
+    /// `SetTrackSort`: dropped unless tracks are shown without a page. The
+    /// rows restart at the first: the list shows its top in a new order.
     pub(crate) fn set_track_sort(&mut self, sort: TrackSortSpec) {
-        if let (None, Shown::Tracks { sort: shown, .. }) = (&self.page, &mut self.library.shown) {
+        if let (None, Shown::Tracks { sort: shown, range }) = (&self.page, &mut self.library.shown)
+        {
             *shown = sort;
+            *range = 0..range.len();
         }
     }
 

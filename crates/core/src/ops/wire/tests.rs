@@ -59,6 +59,8 @@ fn every_kind() -> Vec<OperationKind> {
             artist: "Band".into(),
             album: Some("Album".into()),
             album_artist: None,
+            artist_sort_name: Some("Bowie, David".into()),
+            album_artist_sort_name: Some("Bowie, David".into()),
             track_number: Some(3),
             disc_number: None,
             year: Some(1999),
@@ -85,6 +87,22 @@ fn every_kind() -> Vec<OperationKind> {
         OperationKind::ClearTrackField {
             track: TRACK,
             field: TrackField::Cover,
+        },
+        OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::ArtistSortName("Bowie, David".into()),
+        },
+        OperationKind::SetTrackField {
+            track: TRACK,
+            value: TrackValue::AlbumArtistSortName("Bowie, David".into()),
+        },
+        OperationKind::ClearTrackField {
+            track: TRACK,
+            field: TrackField::ArtistSortName,
+        },
+        OperationKind::ClearTrackField {
+            track: TRACK,
+            field: TrackField::AlbumArtistSortName,
         },
         OperationKind::DeleteTrack { track: TRACK },
         OperationKind::RecordListen {
@@ -368,5 +386,38 @@ fn invalid_positions_do_not_decode() {
         encoded.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
         encoded.extend(bytes);
         assert_eq!(decode(&encoded), Err(DecodeError::InvalidPosition));
+    }
+}
+
+#[test]
+fn blank_sort_names_are_rejected_in_registration_and_edits() {
+    for blank in ["", " \t\n"] {
+        for value in [
+            TrackValue::ArtistSortName(blank.into()),
+            TrackValue::AlbumArtistSortName(blank.into()),
+        ] {
+            assert!(
+                op(OperationKind::SetTrackField {
+                    track: TRACK,
+                    value
+                })
+                .validate()
+                .is_err()
+            );
+        }
+        for album in [false, true] {
+            let mut kind = every_kind()
+                .into_iter()
+                .find(|kind| matches!(kind, OperationKind::RegisterTrack(_)))
+                .unwrap();
+            if let OperationKind::RegisterTrack(track) = &mut kind {
+                if album {
+                    track.album_artist_sort_name = Some(blank.into());
+                } else {
+                    track.artist_sort_name = Some(blank.into());
+                }
+            }
+            assert!(op(kind).validate().is_err());
+        }
     }
 }

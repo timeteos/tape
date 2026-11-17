@@ -4,6 +4,7 @@ use tape_core::TrackId;
 #[test]
 fn the_last_copies_are_warned_of_and_still_removed() {
     let plan = RemovalPlan {
+        scope_tracks: 10,
         tracks: 10,
         bytes: 46_000_000,
         last_copies: 2,
@@ -26,6 +27,7 @@ fn the_last_copies_are_warned_of_and_still_removed() {
 #[test]
 fn the_track_playing_is_kept_and_not_counted() {
     let plan = RemovalPlan {
+        scope_tracks: 1,
         tracks: 1,
         bytes: 5_000_000,
         last_copies: 0,

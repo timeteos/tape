@@ -8,7 +8,7 @@ from it. See [ADR 0001](../../../docs/decisions/0001-operation-log-and-replicati
 
 - **Writes** user actions as operations of this device (`write`, and helpers
   such as `register_tracks`, `create_tag`, `add_tag_to_tracks`,
-  `set_track_field`, `delete_track`), applied in one transaction. The
+  `set_track_field`, `delete_track`, `delete_tracks`), applied in one transaction. The
   `Author` that numbers them is restored from the log when the catalog opens.
 - **Appends** operations received from peers (`append`), each causally
   ready, and serves its own (`clock`, `missing_from`) — what the replication
@@ -99,6 +99,12 @@ Schema changes require recreating libraries; no migrations are supported.
 used by replication), then writes only changed fields in one transaction. Any
 conflict rejects the complete patch. It uses existing replicated field operations;
 no projection rule changes are involved.
+Optional `artist_sort_name` and `album_artist_sort_name` are replicated editable fields,
+read from and written to audio sort tags. Explicit names sort trimmed and lower-case,
+without removing articles. Clearing an override restores the automatic name-based
+key (lower-case without one leading article). Renaming an artist preserves its override.
+The derived keys drive track, album and artist browsing. Schema changes require
+recreating development libraries.
 `add_tag_to_tracks` appends newly tagged tracks under the author lock.
 `move_tracks_in_tag` moves an ordered batch just before or just after a track
 (`Placement`), splitting equal-position runs when needed. `TrackSort::TagOrder` requires one

@@ -1,14 +1,14 @@
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{Context, SharedString, div, px};
+use gpui::{Context, SharedString, Window, div, px};
 
 use tape_app::{AppCommand, DeviceCommand, NotificationCommand};
 
 use crate::components::library_export::Export;
 use crate::components::modal::modal_layer;
 use crate::icons::Icon;
-use crate::root::TapeRoot;
+use crate::root::{Overlay, TapeRoot};
 use crate::theme::theme;
 
 /// A second click on "Leave library" counts only this long after the first,
@@ -16,11 +16,8 @@ use crate::theme::theme;
 const LEAVE_CONFIRM_DELAY: Duration = Duration::from_millis(600);
 
 impl TapeRoot {
-    pub(crate) fn open_settings_modal(&mut self) {
-        self.close_search_modal();
-        self.library_setup_modal = None;
-        self.close_library_info_modal();
-        self.is_settings_modal_open = true;
+    pub(crate) fn open_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_overlay(Overlay::Settings, window, cx);
         // Notifications are set through the app core, which only an open
         // library has: the modal says so.
         if self.app_commands.is_some() {
@@ -30,24 +27,12 @@ impl TapeRoot {
         }
     }
 
-    pub(crate) fn close_settings_modal(&mut self) {
-        self.is_settings_modal_open = false;
-    }
-
-    pub(crate) fn open_library_info_modal(&mut self) {
-        self.close_search_modal();
-        self.library_setup_modal = None;
-        self.is_settings_modal_open = false;
-        self.is_library_info_modal_open = true;
+    pub(crate) fn open_library_info_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_overlay(Overlay::LibraryInfo, window, cx);
         self.library_section = 0;
         self.request_listening_stats(self.stats_period, 0);
         self.leave_armed_at = None;
         self.dispatch(AppCommand::Devices(DeviceCommand::RefreshDeviceName));
-    }
-
-    pub(crate) fn close_library_info_modal(&mut self) {
-        self.is_library_info_modal_open = false;
-        self.leave_armed_at = None;
     }
 
     /// A click on the leave button: the first arms it, a second one, after
@@ -73,18 +58,11 @@ impl TapeRoot {
     }
 
     pub(crate) fn render_settings_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if !self.is_settings_modal_open {
-            return div().into_any_element();
-        }
-
         self.render_header_modal(
             "settings-modal",
             "Settings",
             self.notification_settings(cx),
-            cx.listener(|this, _, _, cx| {
-                this.close_settings_modal();
-                cx.notify();
-            }),
+            cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
         )
     }
 
@@ -174,10 +152,6 @@ impl TapeRoot {
     }
 
     pub(crate) fn render_library_info_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if !self.is_library_info_modal_open {
-            return div().into_any_element();
-        }
-
         let t = theme();
         let mut navigation = div()
             .w(px(138.))
@@ -254,9 +228,8 @@ impl TapeRoot {
         modal_layer(
             "library-info-modal",
             card,
-            Some(Box::new(cx.listener(|this, _, _, cx| {
-                this.close_library_info_modal();
-                cx.notify();
+            Some(Box::new(cx.listener(|this, _, window, cx| {
+                this.close_overlay(window, cx)
             }))),
         )
     }
@@ -321,10 +294,7 @@ impl TapeRoot {
             .child(Self::ghost_icon_button(
                 "close-library-info",
                 Icon::Close,
-                cx.listener(|this, _, _, cx| {
-                    this.close_library_info_modal();
-                    cx.notify();
-                }),
+                cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
             ))
             .into_any_element()
     }

@@ -4,8 +4,8 @@ use tape_app::{
     AlbumViewModel, AppCommand, CatalogCommand, CatalogViewModel, DownloadScope, TrackRowViewModel,
 };
 
-use crate::helpers::format_millis;
-use crate::root::TapeRoot;
+use crate::helpers::{format_millis, with_year};
+use crate::root::{TagTarget, TapeRoot};
 use crate::theme::theme;
 
 impl TapeRoot {
@@ -69,6 +69,7 @@ impl TapeRoot {
                     .id("artist-detail-scroll")
                     .size_full()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll.page)
                     .child(
                         div()
                             .w_full()
@@ -78,19 +79,23 @@ impl TapeRoot {
                             .gap_4()
                             .child(back_button)
                             .child(header)
-                            .children(
-                                artist.albums.iter().enumerate().map(|(index, album)| {
-                                    self.render_artist_album(index, album, cx)
-                                }),
-                            ),
+                            .children(artist.albums.iter().enumerate().map(|(index, album)| {
+                                let first_row = artist.albums[..index]
+                                    .iter()
+                                    .map(|before| before.tracks.len())
+                                    .sum();
+                                self.render_artist_album(index, first_row, album, cx)
+                            })),
                     ),
             )
             .into_any_element()
     }
 
+    /// `first_row`: the place in the page of the album's first track row.
     fn render_artist_album(
         &self,
         index: usize,
+        first_row: usize,
         album: &AlbumViewModel,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -130,20 +135,21 @@ impl TapeRoot {
                                 .text_color(t.text_primary)
                                 .child(album.name.clone()),
                         )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(t.text_muted)
-                                .child(format!("{} tracks", album.tracks.len())),
-                        ),
+                        .child(div().text_sm().text_color(t.text_muted).child(with_year(
+                            format!("{} tracks", album.tracks.len()),
+                            album.year,
+                        ))),
                 ),
             )
-            .child(self.render_artist_track_rows(&album.tracks, cx))
+            .child(self.render_artist_track_rows(first_row, &album.tracks, cx))
             .into_any_element()
     }
 
+    /// The rows of an album's tracks, the first being row `first_row` of the
+    /// page: the selection counts the rows of all its albums.
     fn render_artist_track_rows(
         &self,
+        first_row: usize,
         tracks: &[TrackRowViewModel],
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -153,22 +159,19 @@ impl TapeRoot {
             .flex()
             .flex_col()
             .children(tracks.iter().enumerate().map(|(index, track)| {
-                let track_id = track.id.clone();
+                let row_index = first_row + index;
                 let tag_menu_track_id = track.id.clone();
                 let tag_menu_track_title = track.title.clone();
                 // Only a track whose file is on this device can be played.
                 let playable = matches!(track.file, tape_app::FileStatus::Local(_));
-                let tag_button_active = self
-                    .track_tag_menu
-                    .as_ref()
-                    .is_some_and(|menu| menu.track_id == track.id);
+                let tag_button_active = self.tag_picker_on(&track.id);
                 let duration = track
                     .duration_ms
                     .map(format_millis)
                     .unwrap_or_else(|| "--:--".to_owned());
 
-                div()
-                    .id(("artist-detail-track", index))
+                let row = div()
+                    .id(("artist-detail-track", row_index))
                     .w_full()
                     .min_h(px(36.))
                     .px_3()
@@ -182,20 +185,25 @@ impl TapeRoot {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(self.file_status_icon(("artist-detail-file-status", index), track, cx))
+                    .child(self.file_status_icon(
+                        ("artist-detail-file-status", row_index),
+                        track,
+                        cx,
+                    ))
                     .child(track_artwork(track.artwork_path.clone()))
                     .child(div().flex_grow(1.).truncate().child(track.title.clone()))
                     .child(Self::track_tag_button(
-                        ("artist-detail-track-tags", index),
+                        ("artist-detail-track-tags", row_index),
                         tag_button_active,
-                        cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                             cx.stop_propagation();
-                            this.open_track_tag_menu(
-                                tag_menu_track_id.clone(),
+                            this.open_tag_picker(
+                                TagTarget::Track(tag_menu_track_id.clone()),
                                 tag_menu_track_title.clone(),
                                 event.position(),
+                                window,
+                                cx,
                             );
-                            cx.notify();
                         }),
                     ))
                     .child(
@@ -206,17 +214,8 @@ impl TapeRoot {
                             .text_left()
                             .text_color(t.text_muted)
                             .child(duration),
-                    )
-                    .on_mouse_down(
-                        gpui::MouseButton::Right,
-                        Self::track_context_menu_opener(track, cx),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if playable {
-                            this.activate_track_from_view(track_id.clone());
-                        }
-                        cx.notify();
-                    }))
+                    );
+                self.track_row_behaviour(row, row_index, track, cx)
             }))
             .into_any_element()
     }

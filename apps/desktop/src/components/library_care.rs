@@ -26,9 +26,9 @@ use crate::components::metadata_editor::draft::{Change, display, field_edits, la
 use crate::components::modal::modal_layer;
 use crate::helpers::{format_bytes, format_seconds, tracks_text};
 use crate::icons::Icon;
-use crate::root::TapeRoot;
+use crate::root::{Overlay, TapeRoot};
 use crate::theme::theme;
-use crate::{CareBack, CareNext, CareOpen, CarePrevious};
+use crate::{CareNext, CareOpen, CarePrevious};
 
 pub(crate) struct LibraryCare {
     /// Guards late answers: they count only for this opening.
@@ -120,38 +120,26 @@ fn icon(kind: FindingKind) -> Icon {
 
 impl TapeRoot {
     pub(crate) fn open_library_care(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.library_care.is_none() {
-            self.close_menus_and_modals();
-            self.ui_generation += 1;
-            self.library_care = Some(LibraryCare {
-                id: self.ui_generation,
-                report: None,
-                scanning: false,
-                error: None,
-                filter: None,
-                selected: 0,
-                done: HashSet::new(),
-                screen: CareScreen::List,
-                covers: None,
-                focus_handle: cx.focus_handle(),
-                scroll: UniformListScrollHandle::new(),
-            });
-        }
-        if let Some(care) = &self.library_care {
-            care.focus_handle.focus(window, cx);
-        }
-        cx.notify();
-    }
-
-    fn close_library_care(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.library_care = None;
-        self.focus_handle.focus(window, cx);
-        cx.notify();
+        self.ui_generation += 1;
+        let care = LibraryCare {
+            id: self.ui_generation,
+            report: None,
+            scanning: false,
+            error: None,
+            filter: None,
+            selected: 0,
+            done: HashSet::new(),
+            screen: CareScreen::List,
+            covers: None,
+            focus_handle: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+        };
+        self.open_overlay(Overlay::Care(care), window, cx);
     }
 
     /// A finding the user dealt with: it leaves the list.
     pub(crate) fn care_finding_done(&mut self, key: &str) {
-        if let Some(care) = self.library_care.as_mut() {
+        if let Some(care) = self.care_mut() {
             care.done.insert(key.to_owned());
             care.screen = CareScreen::List;
             care.covers = None;
@@ -161,7 +149,7 @@ impl TapeRoot {
     }
 
     fn scan_library(&mut self, cx: &mut Context<Self>) {
-        let Some(care) = self.library_care.as_mut() else {
+        let Some(care) = self.care_mut() else {
             return;
         };
         if care.scanning {
@@ -174,7 +162,7 @@ impl TapeRoot {
         cx.spawn(async move |this, cx| {
             let report = app.scan_library().await;
             let _ = this.update(cx, |this, cx| {
-                let Some(care) = this.library_care.as_mut().filter(|c| c.id == id) else {
+                let Some(care) = this.care_mut().filter(|c| c.id == id) else {
                     return;
                 };
                 care.scanning = false;
@@ -199,7 +187,7 @@ impl TapeRoot {
     /// Opens the finding: the editor for info to fill in or check without a
     /// suggestion (missing info, album credits), its screen otherwise.
     fn open_care_finding(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(care) = self.library_care.as_mut() else {
+        let Some(care) = self.care_mut() else {
             return;
         };
         let Some(finding) = care.finding(&key).cloned() else {
@@ -228,7 +216,7 @@ impl TapeRoot {
             let _ = this.update(cx, |this, cx| {
                 this.ui_generation += 1;
                 let search_id = this.ui_generation;
-                let Some(care) = this.library_care.as_mut().filter(|c| c.id == id) else {
+                let Some(care) = this.care_mut().filter(|c| c.id == id) else {
                     return;
                 };
                 let Some(screen) = care.screen_mut().filter(|s| s.key == key) else {
@@ -257,9 +245,9 @@ impl TapeRoot {
         cx.notify();
     }
 
-    fn care_back(&mut self, _: &CareBack, window: &mut Window, cx: &mut Context<Self>) {
-        cx.stop_propagation();
-        let Some(care) = self.library_care.as_mut() else {
+    /// Escape: back from a finding to the list, then closes Library care.
+    pub(crate) fn care_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(care) = self.care_mut() else {
             return;
         };
         match &care.screen {
@@ -269,12 +257,12 @@ impl TapeRoot {
                 care.covers = None;
                 cx.notify();
             }
-            CareScreen::List => self.close_library_care(window, cx),
+            CareScreen::List => self.close_overlay(window, cx),
         }
     }
 
     fn care_move(&mut self, down: bool, cx: &mut Context<Self>) {
-        let Some(care) = self.library_care.as_mut() else {
+        let Some(care) = self.care_mut() else {
             return;
         };
         if !matches!(care.screen, CareScreen::List) {
@@ -296,7 +284,7 @@ impl TapeRoot {
 
     fn care_open_selected(&mut self, _: &CareOpen, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
-        let Some(care) = self.library_care.as_ref() else {
+        let Some(care) = self.care() else {
             return;
         };
         if !matches!(care.screen, CareScreen::List) {
@@ -309,7 +297,7 @@ impl TapeRoot {
 
     /// The finding's screen leaves without marking it done.
     fn care_skip(&mut self, cx: &mut Context<Self>) {
-        if let Some(care) = self.library_care.as_mut() {
+        if let Some(care) = self.care_mut() {
             care.screen = CareScreen::List;
             care.covers = None;
             let count = care.visible().len();
@@ -322,7 +310,7 @@ impl TapeRoot {
 
     /// Writes the finding's suggested changes, all or nothing.
     fn apply_suggestion(&mut self, cx: &mut Context<Self>) {
-        let Some(care) = self.library_care.as_mut() else {
+        let Some(care) = self.care_mut() else {
             return;
         };
         let id = care.id;
@@ -355,7 +343,7 @@ impl TapeRoot {
 
     /// After a write from a finding's screen: done, or a message.
     fn finish_care_write(&mut self, id: u64, key: &str, outcome: tape_app::AppResult<bool>) {
-        let Some(care) = self.library_care.as_mut().filter(|c| c.id == id) else {
+        let Some(care) = self.care_mut().filter(|c| c.id == id) else {
             return;
         };
         let Some(screen) = care.screen_mut().filter(|s| s.key == key) else {
@@ -377,7 +365,7 @@ impl TapeRoot {
     /// Places the image, then gives it to the finding's tracks without a
     /// cover (or all, if asked).
     fn apply_care_cover(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let Some(care) = self.library_care.as_mut() else {
+        let Some(care) = self.care_mut() else {
             return;
         };
         let id = care.id;
@@ -426,20 +414,21 @@ impl TapeRoot {
     }
 
     fn choose_care_cover(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.library_care.as_ref().map(|c| c.id) else {
+        let Some(id) = self.care().map(|c| c.id) else {
             return;
         };
         self.choose_image(cx, move |this, path, cx| {
-            if this.library_care.as_ref().is_some_and(|c| c.id == id) {
+            if this.care().is_some_and(|c| c.id == id) {
                 this.apply_care_cover(path, cx);
             }
         });
     }
 
-    pub(crate) fn render_library_care(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let Some(care) = self.library_care.as_ref() else {
-            return div().into_any_element();
-        };
+    pub(crate) fn render_library_care(
+        &self,
+        care: &LibraryCare,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let body = match &care.screen {
             CareScreen::List => self.render_care_list(care, cx),
             CareScreen::Finding(screen) => match care.finding(&screen.key) {
@@ -452,7 +441,6 @@ impl TapeRoot {
             .h(px(560.))
             .key_context("TapeCare")
             .track_focus(&care.focus_handle)
-            .on_action(cx.listener(Self::care_back))
             .on_action(cx.listener(Self::care_open_selected))
             .on_action(cx.listener(|this, _: &CareNext, _, cx| this.care_move(true, cx)))
             .on_action(cx.listener(|this, _: &CarePrevious, _, cx| this.care_move(false, cx)))
@@ -461,11 +449,11 @@ impl TapeRoot {
             "library-care-backdrop",
             card,
             Some(Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
-                let busy = this.library_care.as_ref().is_some_and(
+                let busy = this.care().is_some_and(
                     |care| matches!(&care.screen, CareScreen::Finding(screen) if screen.busy),
                 );
                 if !busy {
-                    this.close_library_care(window, cx);
+                    this.close_overlay(window, cx);
                 }
             }))),
         )
@@ -520,7 +508,7 @@ impl TapeRoot {
                 "care-close",
                 "Close",
                 Some(Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.close_library_care(window, cx)
+                    this.close_overlay(window, cx)
                 }))),
             ));
 
@@ -569,7 +557,7 @@ impl TapeRoot {
                 format!("All {}", care.count(None)),
                 care.filter.is_none(),
                 Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    if let Some(care) = this.library_care.as_mut() {
+                    if let Some(care) = this.care_mut() {
                         care.filter = None;
                         care.selected = 0;
                         care.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -583,7 +571,7 @@ impl TapeRoot {
                     format!("{name} {}", care.count(Some(kind))),
                     care.filter == Some(kind),
                     Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if let Some(care) = this.library_care.as_mut() {
+                        if let Some(care) = this.care_mut() {
                             care.filter = Some(kind);
                             care.selected = 0;
                             care.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -615,10 +603,7 @@ impl TapeRoot {
                     let finding = &findings[index];
                     root.update(cx, |this, cx| {
                         let key = finding.key.clone();
-                        let selected = this
-                            .library_care
-                            .as_ref()
-                            .is_some_and(|c| c.selected == index);
+                        let selected = this.care().is_some_and(|c| c.selected == index);
                         div()
                             .id(("care-finding", index))
                             .h(px(56.))
@@ -662,7 +647,7 @@ impl TapeRoot {
                                     .child("Review →"),
                             )
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                if let Some(care) = this.library_care.as_mut() {
+                                if let Some(care) = this.care_mut() {
                                     care.selected = index;
                                 }
                                 this.open_care_finding(key.clone(), window, cx);
@@ -722,7 +707,7 @@ impl TapeRoot {
         };
         let back: Option<OnClick> = (!screen.busy).then(|| -> OnClick {
             Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-                if let Some(care) = this.library_care.as_mut() {
+                if let Some(care) = this.care_mut() {
                     care.screen = CareScreen::List;
                     care.covers = None;
                 }
@@ -844,9 +829,7 @@ impl TapeRoot {
                             .child(checkbox(replace))
                             .child("Replace existing covers too")
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if let Some(screen) =
-                                    this.library_care.as_mut().and_then(|c| c.screen_mut())
-                                {
+                                if let Some(screen) = this.care_mut().and_then(|c| c.screen_mut()) {
                                     screen.replace_covers = !screen.replace_covers;
                                 }
                                 cx.notify();

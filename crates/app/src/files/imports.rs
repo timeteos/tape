@@ -171,6 +171,7 @@ async fn run(
         sources: Vec::new(),
         in_batch: HashSet::new(),
         resolved: HashMap::new(),
+        placing: None,
     };
     import.show(true);
     let outcome = import.run(service, root, cancelled).await;
@@ -213,6 +214,10 @@ struct Import {
     in_batch: HashSet<BlobId>,
     /// Successfully imported (or cached) source paths for playlist membership.
     resolved: HashMap<PathBuf, BlobId>,
+    /// Held from the first file of a batch being put in place until its
+    /// tracks are written (`Device::unused_files`): no deletion sees a file
+    /// placed for a track that is not written yet as unused.
+    placing: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
 impl Import {
@@ -408,6 +413,10 @@ impl Import {
     /// batch unless the library has it already.
     async fn take(&mut self, source: &Source, prepared: Prepared) -> AppResult<()> {
         let blob = prepared.audio.blob;
+        if self.placing.is_none() {
+            let unused_files = self.state.device.unused_files.clone();
+            self.placing = Some(unused_files.lock_owned().await);
+        }
         let library = &self.state.library;
         let known = self.in_batch.contains(&blob)
             || !library.catalog.tracks_with_blob(&blob).await?.is_empty();
@@ -457,6 +466,8 @@ impl Import {
     /// Writes the tracks of the batch, their covers, and the sources dealt
     /// with, then asks for the views to be refreshed.
     async fn write_batch(&mut self) -> AppResult<()> {
+        // Released when the batch is written, or failed to be.
+        let _placing = self.placing.take();
         let batch = std::mem::take(&mut self.batch);
         let sources = std::mem::take(&mut self.sources);
         self.in_batch.clear();

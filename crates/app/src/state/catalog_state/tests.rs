@@ -1,21 +1,34 @@
 use super::*;
-use crate::{AlbumSortAttribute, DEFAULT_TRACK_SORT, SortOrder, TrackSortAttribute};
+use crate::view_models::sort_first;
+use crate::{AlbumSortKey, SortBy, SortOrder, TrackSortKey, default_track_sort};
 
 fn tracks(range: Range<usize>) -> Shown {
     Shown::Tracks {
-        sort: DEFAULT_TRACK_SORT,
+        sort: default_track_sort(),
         range,
     }
 }
 
+fn by_year() -> AlbumSortSpec {
+    let year = SortBy {
+        key: AlbumSortKey::Year,
+        order: SortOrder::Down,
+    };
+    sort_first(year, &default_album_sort())
+}
+
+/// The default sort, by duration first.
+fn by_duration() -> TrackSortSpec {
+    let duration = SortBy {
+        key: TrackSortKey::Duration,
+        order: SortOrder::Down,
+    };
+    sort_first(duration, &default_track_sort())
+}
+
 #[test]
 fn browsing_an_album_keeps_sort_page_and_tag_selection() {
-    let sort = [
-        TrackSortAttribute::Title(SortOrder::Up),
-        TrackSortAttribute::Artist(SortOrder::Up),
-        TrackSortAttribute::Album(SortOrder::Up),
-        TrackSortAttribute::Duration(SortOrder::Down),
-    ];
+    let sort = by_duration();
     let mut state = CatalogState::default();
     state.set_selected_tags(Some(vec![TagId::from("tag:b")]), Shown::Artists);
     state.show(Shown::Tracks {
@@ -32,9 +45,7 @@ fn browsing_an_album_keeps_sort_page_and_tag_selection() {
 #[test]
 fn closing_a_page_restores_the_listing_untouched() {
     let mut state = CatalogState::default();
-    state.show(Shown::Albums {
-        sort: [AlbumSortAttribute::Year(SortOrder::Up); 2],
-    });
+    state.show(Shown::Albums { sort: by_year() });
     state.set_local_only(true);
     let before = state.clone();
 
@@ -90,7 +101,7 @@ fn a_view_is_a_tag_selection() {
 
 #[test]
 fn a_sort_applies_only_to_its_listing_without_a_page() {
-    let sort = [TrackSortAttribute::Duration(SortOrder::Up); 4];
+    let sort = by_duration();
     let mut state = CatalogState::default();
     let albums = state.clone();
     state.set_track_sort(sort);
@@ -111,8 +122,21 @@ fn a_sort_applies_only_to_its_listing_without_a_page() {
             range: 0..200
         }
     );
-    let by_year = [AlbumSortAttribute::Year(SortOrder::Up); 2];
     let tracks_shown = state.clone();
-    state.set_album_sort(by_year);
+    state.set_album_sort(by_year());
     assert_eq!(state, tracks_shown);
+}
+
+#[test]
+fn a_sort_change_restarts_the_rows_at_the_first() {
+    let mut state = CatalogState::default();
+    state.show(tracks(400..600));
+    state.set_track_sort(by_duration());
+    assert_eq!(
+        state.library.shown,
+        Shown::Tracks {
+            sort: by_duration(),
+            range: 0..200
+        }
+    );
 }

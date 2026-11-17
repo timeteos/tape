@@ -38,6 +38,8 @@ pub(crate) struct TrackState {
     pub(crate) artist: Lww<String>,
     pub(crate) album: Lww<Option<String>>,
     pub(crate) album_artist: Lww<Option<String>>,
+    pub(crate) artist_sort_name: Lww<Option<String>>,
+    pub(crate) album_artist_sort_name: Lww<Option<String>>,
     pub(crate) track_number: Lww<Option<u32>>,
     pub(crate) disc_number: Lww<Option<u32>>,
     pub(crate) year: Lww<Option<u32>>,
@@ -304,6 +306,8 @@ impl Library {
                     artist: Lww::new(new.artist.clone(), version),
                     album: Lww::new(new.album.clone(), version),
                     album_artist: Lww::new(new.album_artist.clone(), version),
+                    artist_sort_name: Lww::new(new.artist_sort_name.clone(), version),
+                    album_artist_sort_name: Lww::new(new.album_artist_sort_name.clone(), version),
                     track_number: Lww::new(new.track_number, version),
                     disc_number: Lww::new(new.disc_number, version),
                     year: Lww::new(new.year, version),
@@ -459,6 +463,10 @@ fn set_field(track: &mut TrackState, value: &TrackValue, version: Version) {
         TrackValue::Artist(text) => track.artist.set(text.clone(), version),
         TrackValue::Album(text) => track.album.set(Some(text.clone()), version),
         TrackValue::AlbumArtist(text) => track.album_artist.set(Some(text.clone()), version),
+        TrackValue::ArtistSortName(text) => track.artist_sort_name.set(Some(text.clone()), version),
+        TrackValue::AlbumArtistSortName(text) => track
+            .album_artist_sort_name
+            .set(Some(text.clone()), version),
         TrackValue::TrackNumber(number) => track.track_number.set(Some(*number), version),
         TrackValue::DiscNumber(number) => track.disc_number.set(Some(*number), version),
         TrackValue::Year(number) => track.year.set(Some(*number), version),
@@ -472,6 +480,8 @@ fn clear_field(track: &mut TrackState, field: TrackField, version: Version) {
         TrackField::Title | TrackField::Artist => {}
         TrackField::Album => track.album.set(None, version),
         TrackField::AlbumArtist => track.album_artist.set(None, version),
+        TrackField::ArtistSortName => track.artist_sort_name.set(None, version),
+        TrackField::AlbumArtistSortName => track.album_artist_sort_name.set(None, version),
         TrackField::TrackNumber => track.track_number.set(None, version),
         TrackField::DiscNumber => track.disc_number.set(None, version),
         TrackField::Year => track.year.set(None, version),

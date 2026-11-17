@@ -11,6 +11,8 @@ fn track(id: u64, title: &str, artist: &str, duration: Option<u32>, blob: u8) ->
         album_id: tape_core::AlbumId(format!("{artist}\0album")),
         album: None,
         album_artist: None,
+        artist_sort_name: None,
+        album_artist_sort_name: None,
         track_number: None,
         disc_number: None,
         year: None,

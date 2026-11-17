@@ -17,6 +17,9 @@ pub struct AlbumGroup {
     pub title: String,
     pub artist_id: Option<ArtistId>,
     pub artist_name: Option<String>,
+    /// Effective artist sort key: explicit names take priority; automatic
+    /// names omit their leading article. Empty without an artist.
+    pub artist_sort: String,
     pub year: Option<i32>,
     pub cover_art: Option<BlobId>,
     pub track_count: u32,

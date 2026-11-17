@@ -4,22 +4,20 @@ use std::time::Instant;
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, Context, CursorStyle, FocusHandle, Focusable, HitboxBehavior, MouseButton, Pixels,
-    Render, ResizeEdge, ScrollHandle, Task, Tiling, UniformListScrollHandle, Window, canvas, div,
-    point, px, relative, transparent_black,
+    Render, ResizeEdge, Task, Tiling, UniformListScrollHandle, Window, canvas, div, point, px,
+    relative, transparent_black,
 };
 use tape_app::{
-    AppCommand, AppError, CatalogViewModel, CommandSender, DownloadPlan, DownloadsViewModel,
-    LibraryInfoViewModel, PlayerViewModel, RemovalPlan, SearchPaletteViewModel, SetupCommand,
+    AlbumRowViewModel, AppCommand, AppError, CatalogViewModel, CommandSender, DownloadPlan,
+    DownloadsViewModel, LibraryInfoViewModel, PlayerViewModel, RemovalPlan, SetupCommand,
     StateView, StatusViewModel, TagViewModel, TagsViewModel, TapeApp, TapeMode, TrackTagsViewModel,
     TracklistViewModel,
 };
 
-use crate::components::library_care::LibraryCare;
-use crate::components::metadata_editor::{EditorOrigin, MetadataEditor};
-pub(crate) use crate::components::removal_modal::RemovalModal;
-use tape_core::TrackId;
+use crate::components::metadata_editor::EditorOrigin;
+use tape_core::{AlbumId, TrackId};
 
-use crate::components::scrollbar::{ScrollbarDrag, new_scrollbar_drag};
+use crate::components::rail::Rails;
 
 use crate::theme::theme;
 use crate::{EditMetadata, ImportMusic, Minimize, OpenSettings, Zoom};
@@ -27,10 +25,15 @@ use crate::{EditMetadata, ImportMusic, Minimize, OpenSettings, Zoom};
 pub(crate) mod catalog;
 mod commands;
 mod input;
+pub(crate) mod overlays;
 mod progress;
+pub(crate) mod scroll;
 mod search;
+mod selection;
 mod subscriptions;
 pub(crate) mod tags;
+
+pub(crate) use overlays::Overlay;
 
 // TODO(ui-maint): split this monolithic root view into smaller modules once the surface
 // stabilizes. It currently owns window chrome, player controls, library list and modal state.
@@ -94,19 +97,8 @@ pub(crate) struct TapeRoot {
     pub(crate) stats_period: tape_app::StatsPeriod,
     pub(crate) library_section: usize,
     pub(crate) downloads_view: DownloadsViewModel,
-    /// What is typed in the search palette.
-    pub(crate) search_draft: String,
-    pub(crate) is_search_modal_open: bool,
-    /// The latest answer of the app; it counts only while its `query` is
-    /// the draft.
-    pub(crate) search_results: SearchPaletteViewModel,
-    /// Per section (artists, albums, tracks): all its items are listed.
-    pub(crate) search_expanded: [bool; 3],
-    /// The selected row of `search_rows()`.
-    pub(crate) search_selected: Option<usize>,
-    pub(crate) search_scroll: ScrollHandle,
-    pub(crate) is_settings_modal_open: bool,
-    pub(crate) is_library_info_modal_open: bool,
+    /// The modals and menus shown over the window, bottom to top.
+    pub(crate) overlays: Vec<Overlay>,
     /// When "Leave library" was first clicked: a second click counts only
     /// after a short delay, and the warning shows until then.
     pub(crate) leave_armed_at: Option<std::time::Instant>,
@@ -114,31 +106,13 @@ pub(crate) struct TapeRoot {
     pub(crate) is_leaving_library: bool,
     /// The library export: running, or what came of the last one.
     pub(crate) export: Option<crate::components::library_export::Export>,
-    pub(crate) library_setup_modal: Option<LibrarySetupModal>,
-    pub(crate) new_tag_modal: Option<NewTagContext>,
     pub(crate) tag_header: Option<crate::root::tags::TagHeader>,
-    pub(crate) removal_modal: Option<RemovalModal>,
-    pub(crate) metadata_editor: Option<MetadataEditor>,
-    pub(crate) library_care: Option<LibraryCare>,
     /// Bumped by every opening of the editor, Library care or a cover
     /// search, and by a session change: an async answer counts only if its
     /// generation is still shown.
     pub(crate) ui_generation: u64,
-    /// A download refused for the space it needs.
-    pub(crate) no_space: Option<DownloadPlan>,
-    pub(crate) is_downloads_modal_open: bool,
-    pub(crate) new_tag_draft: String,
-    pub(crate) track_tag_menu: Option<TrackTagMenuContext>,
-    pub(crate) track_context_menu: Option<TrackContextMenuContext>,
-    pub(crate) tag_context_menu: Option<TagContextMenu>,
-    /// The tracks selected in the track list (Ctrl/Cmd- or Shift-click),
-    /// for its context menu.
-    pub(crate) selected_tracks: Vec<TrackId>,
-    /// The row a Shift-click extends the selection from.
-    pub(crate) selection_anchor: Option<usize>,
-    pub(crate) create_library_name: String,
-    /// The pairing code being typed in the "Join a library" modal.
-    pub(crate) join_code: String,
+    /// The tracks selected in the rows shown; `root/selection.rs`.
+    pub(crate) selection: selection::Selection,
     pub(crate) is_filter_panel_open: bool,
     pub(crate) is_library_section_collapsed: bool,
     pub(crate) is_tags_section_collapsed: bool,
@@ -149,18 +123,14 @@ pub(crate) struct TapeRoot {
     pub(crate) progress_interaction: ProgressInteractionState,
     pub(crate) progress_bar_bounds: Option<Bounds<Pixels>>,
     pub(crate) local_error: Option<String>,
-    pub(crate) track_scroll_handle: UniformListScrollHandle,
+    pub(crate) scroll: scroll::ListingScroll,
     /// The rows of the track listing last asked for while scrolling: not
     /// asked again while the visible rows are in them. Forgotten when what is
     /// listed can change (listing, sort, filter, page), when a catalog view
     /// arrives, and when the library changes.
     pub(crate) requested_track_rows: Option<std::ops::Range<usize>>,
     pub(crate) tracklist_scroll_handle: UniformListScrollHandle,
-    pub(crate) scrollbar_drag: ScrollbarDrag,
-    /// Separate from `scrollbar_drag`: every scrollbar's mouse-move handler
-    /// scrolls its list while its drag state is set, so sharing one state
-    /// would scroll both lists at once.
-    pub(crate) tracklist_scrollbar_drag: ScrollbarDrag,
+    pub(crate) rails: Rails,
     /// Subscriptions bound to the current core session; replaced (and thereby
     /// cancelled) on every session change.
     session_tasks: Vec<Task<()>>,
@@ -173,15 +143,23 @@ pub(crate) enum LibrarySetupModal {
     ImportMusic,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct NewTagContext {
-    pub(crate) track_id: Option<TrackId>,
+/// What the tag picker acts on.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum TagTarget {
+    /// The tags of one track: a click toggles one.
+    Track(TrackId),
+    /// A click adds these tracks to a tag.
+    Tracks(Vec<TrackId>),
+    /// A click adds the album's tracks to a tag.
+    Album(AlbumId),
 }
 
+/// The menu that lists the tags for `target`.
 #[derive(Debug, Clone)]
-pub(crate) struct TrackTagMenuContext {
-    pub(crate) track_id: TrackId,
-    pub(crate) track_title: String,
+pub(crate) struct TagPicker {
+    pub(crate) target: TagTarget,
+    /// What the menu is titled with: the track, `3 tracks`, the album.
+    pub(crate) title: String,
     pub(crate) position: gpui::Point<Pixels>,
 }
 
@@ -200,6 +178,13 @@ pub(crate) struct TrackContextMenuContext {
     /// What downloading and removing `tracks` would do, once counted.
     pub(crate) download: Option<DownloadPlan>,
     pub(crate) removal: Option<RemovalPlan>,
+}
+
+/// The context menu of an album card (right-click).
+#[derive(Debug, Clone)]
+pub(crate) struct AlbumContextMenu {
+    pub(crate) album: AlbumRowViewModel,
+    pub(crate) position: gpui::Point<Pixels>,
 }
 
 /// The context menu of a tag in the sidebar (right-click).
@@ -338,37 +323,16 @@ impl TapeRoot {
             status_view,
             library_info_view,
             downloads_view,
-            search_draft: String::new(),
             listening_stats_view: Default::default(),
             stats_period: Default::default(),
             library_section: 0,
-            is_search_modal_open: false,
-            search_results: SearchPaletteViewModel::default(),
-            search_expanded: [false; 3],
-            search_selected: None,
-            search_scroll: ScrollHandle::new(),
-            is_settings_modal_open: false,
-            is_library_info_modal_open: false,
+            overlays: Vec::new(),
             leave_armed_at: None,
             is_leaving_library: false,
             export: None,
-            library_setup_modal: None,
-            new_tag_modal: None,
             tag_header: None,
-            removal_modal: None,
-            metadata_editor: None,
-            library_care: None,
             ui_generation: 0,
-            no_space: None,
-            is_downloads_modal_open: false,
-            new_tag_draft: String::new(),
-            track_tag_menu: None,
-            track_context_menu: None,
-            tag_context_menu: None,
-            selected_tracks: Vec::new(),
-            selection_anchor: None,
-            create_library_name: String::new(),
-            join_code: String::new(),
+            selection: selection::Selection::default(),
             is_filter_panel_open: true,
             is_library_section_collapsed: false,
             is_tags_section_collapsed: false,
@@ -377,11 +341,10 @@ impl TapeRoot {
             progress_interaction: ProgressInteractionState::Idle,
             progress_bar_bounds: None,
             local_error: None,
-            track_scroll_handle: UniformListScrollHandle::default(),
+            scroll: Default::default(),
             requested_track_rows: None,
             tracklist_scroll_handle: UniformListScrollHandle::default(),
-            scrollbar_drag: new_scrollbar_drag(),
-            tracklist_scrollbar_drag: new_scrollbar_drag(),
+            rails: Rails::default(),
             session_tasks: Vec::new(),
         };
 
@@ -527,21 +490,10 @@ impl Render for TapeRoot {
             })
             .overflow_hidden()
             .key_context(
-                if self.is_search_modal_open
-                    || self.library_setup_modal.is_some()
-                    || self.new_tag_modal.is_some()
-                    || self.removal_modal.is_some()
-                    || self.tracklist_view.replacement.is_some()
-                    || self.no_space.is_some()
-                    || self.is_downloads_modal_open
-                    || self.is_settings_modal_open
-                    || self.is_library_info_modal_open
-                    || self.metadata_editor.is_some()
-                    || self.library_care.is_some()
-                {
-                    "TapeSearch"
-                } else {
+                if self.overlays.is_empty() && self.tracklist_view.replacement.is_none() {
                     "Tape"
+                } else {
+                    "TapeOverlay"
                 },
             )
             .track_focus(&self.focus_handle)
@@ -549,25 +501,22 @@ impl Render for TapeRoot {
             .on_action(cx.listener(Self::toggle_tracklist_action))
             .on_action(cx.listener(Self::open_search_action))
             .on_action(cx.listener(Self::toggle_playback_action))
-            .on_action(cx.listener(Self::clear_search_action))
-            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
-                this.open_settings_modal();
-                cx.notify();
+            .on_action(cx.listener(Self::dismiss))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings_modal(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ImportMusic, _, cx| {
+            .on_action(cx.listener(|this, _: &ImportMusic, window, cx| {
                 // As the header's import button: a device that can import,
                 // into an open library.
                 if this.app_mode == TapeMode::App && this.status_view.can_import {
-                    this.open_library_setup_modal(LibrarySetupModal::ImportMusic);
-                    cx.notify();
+                    this.open_library_setup_modal(LibrarySetupModal::ImportMusic, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &EditMetadata, window, cx| {
                 // The selection of the track list, if any.
-                if this.app_mode == TapeMode::App && !this.selected_tracks.is_empty() {
-                    let tracks = this.selected_tracks.clone();
+                if this.app_mode == TapeMode::App && !this.selection.is_empty() {
+                    let tracks = this.selection.tracks();
                     this.open_metadata_editor(tracks, EditorOrigin::Library, window, cx);
-                    cx.notify();
                 }
             }))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
@@ -685,20 +634,11 @@ impl Render for TapeRoot {
                         )
                     }),
             )
-            .child(self.render_search_modal(cx))
-            .child(self.render_track_tag_menu_overlay(cx))
-            .child(self.render_track_context_menu_overlay(cx))
-            .child(self.render_tag_context_menu_overlay(cx))
-            .child(self.render_library_setup_modal(cx))
-            .child(self.render_settings_modal(cx))
-            .child(self.render_library_info_modal(cx))
-            .child(self.render_new_tag_modal(cx))
-            .child(self.render_downloads_modal(cx))
-            .child(self.render_removal_modal(cx))
-            .child(self.render_library_care(cx))
-            // Last: it can sit over Library care.
-            .child(self.render_metadata_editor(cx))
-            .child(self.render_no_space_modal(cx))
+            .children(
+                self.overlays
+                    .iter()
+                    .map(|overlay| self.render_overlay(overlay, window, cx)),
+            )
             .child(self.render_playback_confirmation(cx));
 
         let frame_elapsed = frame_start.elapsed();

@@ -46,6 +46,8 @@ pub fn prepare(source: &Source, scratch: &Path) -> Result<Prepared, ImportError>
             artist: fields.artist,
             album: fields.album,
             album_artist: fields.album_artist,
+            artist_sort_name: fields.artist_sort_name,
+            album_artist_sort_name: fields.album_artist_sort_name,
             track_number: fields.track_number,
             disc_number: fields.disc_number,
             year: fields.year,

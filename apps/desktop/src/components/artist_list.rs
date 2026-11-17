@@ -2,6 +2,7 @@ use gpui::prelude::*;
 use gpui::{Context, div, px};
 use tape_app::{AppCommand, CatalogCommand, CatalogViewModel};
 
+use crate::components::rail::Rail;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
@@ -26,12 +27,14 @@ impl TapeRoot {
 
         div()
             .flex_1()
+            .relative()
             .overflow_hidden()
             .child(
                 div()
                     .id("artist-list-scroll")
                     .size_full()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll.artists)
                     .child(div().w_full().flex().flex_col().children(
                         data.rows.iter().enumerate().map(|(index, artist)| {
                             let artist_id = artist.id.clone();
@@ -39,7 +42,9 @@ impl TapeRoot {
                                 .id(("artist-row", index))
                                 .w_full()
                                 .min_h(px(40.))
-                                .px_3()
+                                .pl_3()
+                                // Room for the rail over the listing.
+                                .pr_4()
                                 .py_2()
                                 .border_b_1()
                                 .border_color(t.border)
@@ -62,6 +67,18 @@ impl TapeRoot {
                                 }))
                         }),
                     )),
+            )
+            .child(
+                Rail {
+                    handle: &self.scroll.artists,
+                    state: &self.rails.artists,
+                    notify_id: cx.entity().entity_id(),
+                    rows: data.rows.len(),
+                    per_line: 1,
+                    marks: &data.marks,
+                    label_at: &|index| data.rows.get(index).map(|artist| artist.name.clone()),
+                }
+                .render(),
             )
             .into_any_element()
     }

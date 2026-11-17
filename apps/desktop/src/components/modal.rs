@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{AnyElement, App, ClickEvent, Window, div};
+use gpui::{AnyElement, App, ClickEvent, Pixels, Window, div};
 
 use crate::theme::theme;
 
@@ -14,6 +14,17 @@ pub(crate) fn modal_layer(
     backdrop_id: &'static str,
     card: impl IntoElement,
     on_backdrop_click: Option<BackdropClick>,
+) -> AnyElement {
+    modal_layer_at(backdrop_id, card, on_backdrop_click, None)
+}
+
+/// [`modal_layer`] with the top edge of the card `top` from the window's, so
+/// that a card that grows does not move; centered when `None`.
+pub(crate) fn modal_layer_at(
+    backdrop_id: &'static str,
+    card: impl IntoElement,
+    on_backdrop_click: Option<BackdropClick>,
+    top: Option<Pixels>,
 ) -> AnyElement {
     let t = theme();
     div()
@@ -39,7 +50,10 @@ pub(crate) fn modal_layer(
                 .size_full()
                 .flex()
                 .justify_center()
-                .items_center()
+                .map(|this| match top {
+                    Some(top) => this.items_start().pt(top),
+                    None => this.items_center(),
+                })
                 .child(
                     // The card gets its own hitbox so clicks on it never reach the backdrop.
                     div().id((backdrop_id, 1usize)).occlude().child(card),

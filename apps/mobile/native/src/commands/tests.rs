@@ -119,6 +119,8 @@ impl tape_app::Importer for LargeArtistImporter {
                 artist: "Large Artist".into(),
                 album: (index < 201).then(|| "Large Album".into()),
                 album_artist: None,
+                artist_sort_name: None,
+                album_artist_sort_name: None,
                 track_number: Some(index + 1),
                 disc_number: None,
                 year: None,
@@ -286,11 +288,17 @@ fn selected_tags_downloads_keep_the_whole_selection() {
 fn a_chosen_sort_attribute_has_its_order() {
     assert_eq!(
         parse_track_sort("year", SortOrder::Down).unwrap(),
-        TrackSortAttribute::Year(SortOrder::Down)
+        SortBy {
+            key: TrackSortKey::Year,
+            order: SortOrder::Down
+        }
     );
     assert_eq!(
         parse_album_sort("artist", SortOrder::Up).unwrap(),
-        AlbumSortAttribute::Artist(SortOrder::Up)
+        SortBy {
+            key: AlbumSortKey::Artist,
+            order: SortOrder::Up
+        }
     );
     assert!(parse_track_sort("name", SortOrder::Up).is_err());
 }

@@ -204,12 +204,12 @@ impl TapeRoot {
             .when(acts, |this| {
                 this.cursor_pointer()
                     .hover(|style| style.bg(theme().ghost_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         let scope = DownloadScope::Track(track_id.clone());
                         match &status {
                             FileStatus::Local => {
-                                this.open_removal_modal(scope, track_title.clone(), cx)
+                                this.open_removal_modal(scope, track_title.clone(), window, cx)
                             }
                             FileStatus::Downloading { .. } => {
                                 this.dispatch(AppCommand::Files(FileCommand::CancelDownloads(
@@ -218,7 +218,9 @@ impl TapeRoot {
                             }
                             FileStatus::Downloadable { .. }
                             | FileStatus::Failed { .. }
-                            | FileStatus::Missing { .. } => this.request_download(scope, cx),
+                            | FileStatus::Missing { .. } => {
+                                this.request_download(scope, window, cx)
+                            }
                             FileStatus::Unavailable { .. } => {}
                         }
                         cx.notify();

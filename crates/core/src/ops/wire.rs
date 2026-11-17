@@ -155,6 +155,8 @@ fn field_tag(field: TrackField) -> u8 {
         TrackField::DiscNumber => 5,
         TrackField::Year => 6,
         TrackField::Cover => 7,
+        TrackField::ArtistSortName => 8,
+        TrackField::AlbumArtistSortName => 9,
     }
 }
 
@@ -287,6 +289,8 @@ impl Encoder {
                 self.text(&track.artist)?;
                 self.option_text(track.album.as_deref())?;
                 self.option_text(track.album_artist.as_deref())?;
+                self.option_text(track.artist_sort_name.as_deref())?;
+                self.option_text(track.album_artist_sort_name.as_deref())?;
             }
             OperationKind::SetTrackField { track, value } => {
                 self.u8(kind::SET_TRACK_FIELD);
@@ -296,7 +300,9 @@ impl Encoder {
                     TrackValue::Title(text)
                     | TrackValue::Artist(text)
                     | TrackValue::Album(text)
-                    | TrackValue::AlbumArtist(text) => self.text(text)?,
+                    | TrackValue::AlbumArtist(text)
+                    | TrackValue::ArtistSortName(text)
+                    | TrackValue::AlbumArtistSortName(text) => self.text(text)?,
                     TrackValue::TrackNumber(number)
                     | TrackValue::DiscNumber(number)
                     | TrackValue::Year(number) => self.u32(*number),
@@ -570,6 +576,8 @@ impl<'a> Decoder<'a> {
                     artist: self.text()?,
                     album: self.option(Self::text)?,
                     album_artist: self.option(Self::text)?,
+                    artist_sort_name: self.option(Self::text)?,
+                    album_artist_sort_name: self.option(Self::text)?,
                     track_number,
                     disc_number,
                     year,
@@ -582,6 +590,10 @@ impl<'a> Decoder<'a> {
                     TrackField::Artist => TrackValue::Artist(self.text()?),
                     TrackField::Album => TrackValue::Album(self.text()?),
                     TrackField::AlbumArtist => TrackValue::AlbumArtist(self.text()?),
+                    TrackField::ArtistSortName => TrackValue::ArtistSortName(self.text()?),
+                    TrackField::AlbumArtistSortName => {
+                        TrackValue::AlbumArtistSortName(self.text()?)
+                    }
                     TrackField::TrackNumber => TrackValue::TrackNumber(self.u32()?),
                     TrackField::DiscNumber => TrackValue::DiscNumber(self.u32()?),
                     TrackField::Year => TrackValue::Year(self.u32()?),

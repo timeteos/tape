@@ -1,54 +1,23 @@
 use std::ops::Range;
 
 use gpui::prelude::*;
-use gpui::{Context, ObjectFit, SharedString, div, img, px, relative};
+use gpui::{Context, Div, ObjectFit, Stateful, div, img, px};
 use tape_app::{
     AppCommand, CatalogCommand, CatalogViewModel, MAX_TRACK_ROWS, TagCommand, TrackRowViewModel,
-    TrackSortAttribute, TracksViewModel,
+    TrackSortKey, TracksViewModel,
 };
-use tape_core::{Placement, TagId, TrackId};
+use tape_core::{Placement, TagId};
 
-use crate::components::scrollbar::render_scrollbar;
+use crate::components::drag::{DragPreview, DraggedTracks};
+use crate::components::rail::Rail;
+use crate::components::sort_header::{
+    ALBUM_BASIS, ARTIST_BASIS, NUMBER_WIDTH, TITLE_BASIS, YEAR_WIDTH, fixed, growing,
+};
 use crate::components::uniform_list::uniform_list;
 use crate::helpers::format_millis;
 use crate::icons::Icon;
-use crate::root::TapeRoot;
+use crate::root::{TagPicker, TagTarget, TapeRoot};
 use crate::theme::theme;
-
-/// What is carried while rows of a tag's listing are dragged: the tracks that
-/// move, in list order, and the row the drag started on.
-#[derive(Clone)]
-struct DraggedTracks {
-    from: usize,
-    tracks: Vec<TrackId>,
-    label: SharedString,
-}
-
-/// The small card that follows the pointer during a drag.
-struct DraggedTracksPreview {
-    label: SharedString,
-}
-
-impl Render for DraggedTracksPreview {
-    fn render(&mut self, _window: &mut gpui::Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme();
-        div()
-            // A drag is laid out outside the window's root element.
-            .font_family(crate::assets::FONT_FAMILY)
-            .max_w(px(240.))
-            .px(px(10.))
-            .py(px(6.))
-            .rounded_md()
-            .bg(t.bg_panel)
-            .border_1()
-            .border_color(t.border_modal)
-            .shadow_md()
-            .truncate()
-            .text_sm()
-            .text_color(t.text_primary)
-            .child(self.label.clone())
-    }
-}
 
 impl TapeRoot {
     fn track_data(&self) -> Option<&TracksViewModel> {
@@ -61,19 +30,23 @@ impl TapeRoot {
     /// The tag whose order the rows can be dragged to change: the one tag
     /// selected, when its tracks are listed in its order.
     fn reorderable_tag(&self) -> Option<&TagId> {
-        let [tag] = self.tags_view.selected_tags.as_deref()? else {
+        let [tag] = self.listed_tags()? else {
             return None;
         };
         let data = self.track_data()?;
-        (data.sort[0] == TrackSortAttribute::TagOrder).then_some(tag)
+        let tag_order = data
+            .sort
+            .first()
+            .is_some_and(|by| by.key == TrackSortKey::TagOrder);
+        tag_order.then_some(tag)
     }
 
     /// The tracks a drag of row `index` (`track`) moves: the whole selection
     /// if it is part of it, rows not loaded included, otherwise only it. The
     /// catalog keeps their order.
     fn dragged_tracks(&self, index: usize, track: &TrackRowViewModel) -> DraggedTracks {
-        let tracks = if self.selected_tracks.contains(&track.id) {
-            self.selected_tracks.clone()
+        let tracks = if self.selection.contains(&track.id) {
+            self.selection.tracks()
         } else {
             vec![track.id.clone()]
         };
@@ -88,6 +61,35 @@ impl TapeRoot {
         }
     }
 
+    /// What every track row does, in the track list and on the album and
+    /// artist pages: a selected row's highlight, the right-click menu, the
+    /// drag (the selection if the row is in it, else its track) and the
+    /// click (`track_clicked`). `index` is its place in the rows shown.
+    pub(crate) fn track_row_behaviour(
+        &self,
+        row: Stateful<Div>,
+        index: usize,
+        track: &TrackRowViewModel,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let track_id = track.id.clone();
+        // Only a track whose file is on this device can be played.
+        let playable = matches!(track.file, tape_app::FileStatus::Local(_));
+        row.when(self.selection.contains(&track.id), |row| {
+            row.bg(theme().ghost_selected)
+        })
+        .on_mouse_down(
+            gpui::MouseButton::Right,
+            Self::track_context_menu_opener(track, cx),
+        )
+        .on_drag(self.dragged_tracks(index, track), |dragged, _, _, cx| {
+            DragPreview::new(&dragged.label, cx)
+        })
+        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+            this.track_clicked(index, &track_id, playable, event.modifiers(), cx);
+        }))
+    }
+
     pub(crate) fn render_track_row(
         &self,
         index: usize,
@@ -95,33 +97,27 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let track_id = track.id.clone();
         let tag_menu_track_id = track.id.clone();
         let tag_menu_track_title = track.title.clone();
         // Only a track whose file is on this device can be played.
         let playable = matches!(track.file, tape_app::FileStatus::Local(_));
-        let tag_button_active = self
-            .track_tag_menu
-            .as_ref()
-            .is_some_and(|menu| menu.track_id == track.id);
+        let tag_button_active = self.tag_picker_on(&track.id);
         let duration = track
             .duration_ms
             .map(format_millis)
             .unwrap_or_else(|| "--:--".to_owned());
-        let selected = self.selected_tracks.contains(&track.id);
-        let dragged = self
-            .reorderable_tag()
-            .map(|_| self.dragged_tracks(index, track));
+        let reorderable = self.reorderable_tag().is_some();
         let drop_track_id = track.id.clone();
 
-        div()
+        let row = div()
             .id(("track-row", index))
             .w_full()
             .h(px(36.))
             .relative()
-            .px_3()
+            .pl_3()
+            // Room for the rail over the listing.
+            .pr_4()
             .py_1()
-            .when(selected, |row| row.bg(t.ghost_selected))
             .when(!playable, |row| row.text_color(t.text_muted))
             .hover(|style| style.bg(theme().track_bg_hover))
             .border_b_1()
@@ -132,75 +128,51 @@ impl TapeRoot {
             .gap_2()
             .child(self.file_status_icon(("track-file-status", index), track, cx))
             .child(track_artwork(track.artwork_path.clone(), 28.))
+            .child(growing(div(), TITLE_BASIS).child(track.title.clone()))
+            .child(growing(div(), ALBUM_BASIS).child(track.album.clone().unwrap_or_default()))
+            .child(growing(div(), ARTIST_BASIS).child(track.artist.clone()))
             .child(
-                div()
-                    .flex_grow(1.)
-                    .flex_basis(relative(0.38))
-                    .truncate()
-                    .text_left()
-                    .child(track.title.clone()),
+                fixed(div(), px(YEAR_WIDTH))
+                    .text_color(t.text_muted)
+                    .children(track.year.map(|year| year.to_string())),
             )
             .child(
-                div()
-                    .flex_grow(1.)
-                    .flex_basis(relative(0.28))
-                    .truncate()
-                    .text_left()
-                    .child(track.album.clone().unwrap_or_default()),
-            )
-            .child(
-                div()
-                    .flex_grow(1.)
-                    .flex_basis(relative(0.24))
-                    .truncate()
-                    .text_left()
-                    .child(track.artist.clone()),
+                fixed(div(), px(NUMBER_WIDTH))
+                    .text_color(t.text_muted)
+                    .children(track.track_number.map(|number| number.to_string())),
             )
             .child(Self::track_tag_button(
                 ("track-tags", index),
                 tag_button_active,
-                cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    this.open_track_tag_menu(
-                        tag_menu_track_id.clone(),
+                    this.open_tag_picker(
+                        TagTarget::Track(tag_menu_track_id.clone()),
                         tag_menu_track_title.clone(),
                         event.position(),
+                        window,
+                        cx,
                     );
-                    cx.notify();
                 }),
             ))
-            .child(
-                div()
-                    .w(t.duration_column_width)
-                    .flex_none()
-                    .truncate()
-                    .text_left()
-                    .child(duration),
-            )
-            .on_mouse_down(
-                gpui::MouseButton::Right,
-                Self::track_context_menu_opener(track, cx),
-            )
-            .when_some(dragged, |row, dragged| {
+            .child(fixed(div(), t.duration_column_width).child(duration));
+        self.track_row_behaviour(row, index, track, cx)
+            .when(reorderable, |row| {
                 let over_id = drop_track_id.clone();
-                row.on_drag(dragged, |dragged, _, _, cx| {
-                    let label = dragged.label.clone();
-                    cx.new(|_| DraggedTracksPreview { label })
-                })
-                // A line where the tracks would land: above the row when they
-                // come from below it, under it otherwise.
-                .drag_over::<DraggedTracks>(move |style, dragged, _, _| {
-                    let accent = theme().accent;
-                    if dragged.tracks.contains(&over_id) {
-                        style
-                    } else if index > dragged.from {
-                        style.border_b_2().border_color(accent)
-                    } else {
-                        style.border_t_2().border_b_0().border_color(accent)
-                    }
-                })
-                .on_drop(cx.listener(
-                    move |this, dragged: &DraggedTracks, _, _| {
+                row
+                    // A line where the tracks would land: above the row when they
+                    // come from below it, under it otherwise.
+                    .drag_over::<DraggedTracks>(move |style, dragged, _, _| {
+                        let accent = theme().accent;
+                        if dragged.tracks.contains(&over_id) {
+                            style
+                        } else if index > dragged.from {
+                            style.border_b_2().border_color(accent)
+                        } else {
+                            style.border_t_2().border_b_0().border_color(accent)
+                        }
+                    })
+                    .on_drop(cx.listener(move |this, dragged: &DraggedTracks, _, _| {
                         if dragged.tracks.contains(&drop_track_id) {
                             return;
                         }
@@ -217,32 +189,8 @@ impl TapeRoot {
                             track_ids: dragged.tracks.clone(),
                             placement,
                         }));
-                    },
-                ))
+                    }))
             })
-            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                let modifiers = event.modifiers();
-                if modifiers.secondary() || modifiers.shift {
-                    let (first, rows) = this
-                        .track_data()
-                        .map_or((0, &[][..]), |data| (data.visible_range.start, &data.rows));
-                    (this.selected_tracks, this.selection_anchor) = select(
-                        rows,
-                        first,
-                        &this.selected_tracks,
-                        this.selection_anchor,
-                        index,
-                        modifiers.shift,
-                    );
-                } else {
-                    this.selected_tracks.clear();
-                    this.selection_anchor = None;
-                    if playable {
-                        this.activate_track_from_view(track_id.clone());
-                    }
-                }
-                cx.notify();
-            }))
             .into_any_element()
     }
 
@@ -270,7 +218,7 @@ impl TapeRoot {
         let row_count = track_data.total_count;
         let entity = cx.entity().clone();
         let window_entity = entity.clone();
-        let base_handle = self.track_scroll_handle.0.borrow().base_handle.clone();
+        let base_handle = self.scroll.tracks.0.borrow().base_handle.clone();
 
         div()
             .flex_1()
@@ -288,7 +236,7 @@ impl TapeRoot {
                             "track-scroll",
                             row_count,
                             px(36.),
-                            self.track_scroll_handle.clone(),
+                            self.scroll.tracks.clone(),
                             move |index, _window, cx| {
                                 entity.update(cx, |this, cx| {
                                     match index.checked_sub(loaded_from).and_then(|at| rows.get(at))
@@ -303,11 +251,28 @@ impl TapeRoot {
                             window_entity.update(cx, |this, _| this.request_track_rows(visible));
                         }),
                     )
-                    .child(render_scrollbar(
-                        &base_handle,
-                        &self.scrollbar_drag,
-                        notify_id,
-                    )),
+                    .child(
+                        Rail {
+                            handle: &base_handle,
+                            state: &self.rails.tracks,
+                            notify_id,
+                            rows: row_count,
+                            per_line: 1,
+                            marks: &track_data.marks,
+                            // Only the rows loaded say their value.
+                            label_at: &|row| {
+                                let track = track_data.rows.get(row.checked_sub(loaded_from)?)?;
+                                match track_data.sort.first()?.key {
+                                    TrackSortKey::Title => Some(track.title.clone()),
+                                    TrackSortKey::Artist => Some(track.artist.clone()),
+                                    TrackSortKey::Album => track.album.clone(),
+                                    TrackSortKey::Year => track.year.map(|year| year.to_string()),
+                                    _ => None,
+                                }
+                            },
+                        }
+                        .render(),
+                    ),
             )
             .into_any_element()
     }
@@ -335,20 +300,25 @@ impl TapeRoot {
             .into_any_element()
     }
 
-    pub(crate) fn render_track_tag_menu_overlay(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let Some(menu) = self.track_tag_menu.clone() else {
-            return div().into_any_element();
-        };
-
+    pub(crate) fn render_tag_picker_overlay(
+        &self,
+        menu: &TagPicker,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let t = theme();
-        let selected: std::collections::HashSet<TagId> =
-            if self.track_tags.track_id.as_ref() == Some(&menu.track_id) {
-                self.track_tags.tag_ids.iter().cloned().collect()
-            } else {
-                Default::default()
-            };
+        // Only one track's tags are checked.
+        let (checked, new_tag_track) = match &menu.target {
+            TagTarget::Track(track_id) => (
+                if self.track_tags.track_id.as_ref() == Some(track_id) {
+                    self.track_tags.tag_ids.iter().cloned().collect()
+                } else {
+                    std::collections::HashSet::<TagId>::new()
+                },
+                Some(track_id.clone()),
+            ),
+            TagTarget::Tracks(_) | TagTarget::Album(_) => (Default::default(), None),
+        };
         let tags = self.tags_view.tags.clone();
-        let track_id = menu.track_id.clone();
         let left = menu.position.x;
         let top = menu.position.y + px(8.);
 
@@ -370,17 +340,11 @@ impl TapeRoot {
                     .occlude()
                     .on_mouse_down(
                         gpui::MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.close_track_tag_menu();
-                            cx.notify();
-                        }),
+                        cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
                     )
                     .on_mouse_down(
                         gpui::MouseButton::Right,
-                        cx.listener(|this, _, _, cx| {
-                            this.close_track_tag_menu();
-                            cx.notify();
-                        }),
+                        cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
                     ),
             )
             .child(
@@ -414,18 +378,19 @@ impl TapeRoot {
                                 div()
                                     .truncate()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(menu.track_title),
+                                    .child(menu.title.clone()),
                             )
-                            .child(Self::header_button(
-                                "new-tag-from-track-menu",
-                                "New",
-                                false,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.open_new_tag_modal(Some(track_id.clone()));
-                                    this.close_track_tag_menu();
-                                    cx.notify();
-                                }),
-                            )),
+                            // A new tag is made for one track.
+                            .children(new_tag_track.map(|track_id| {
+                                Self::header_button(
+                                    "new-tag-from-track-menu",
+                                    "New",
+                                    false,
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.open_new_tag_modal(Some(track_id.clone()), window, cx);
+                                    }),
+                                )
+                            })),
                     )
                     .when(tags.is_empty(), |this| {
                         this.child(
@@ -437,7 +402,7 @@ impl TapeRoot {
                     })
                     .children(tags.into_iter().enumerate().map(|(index, tag)| {
                         let tag_id = tag.id.clone();
-                        let is_selected = selected.contains(&tag.id);
+                        let is_selected = checked.contains(&tag.id);
                         div()
                             .id(("track-tag-menu-row", index))
                             .px_2()
@@ -464,9 +429,8 @@ impl TapeRoot {
                                 t.text_faint
                             }))
                             .child(div().truncate().child(tag.name))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_track_tag_from_menu(tag_id.clone());
-                                cx.notify();
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.pick_tag(tag_id.clone(), window, cx);
                             }))
                     })),
             )
@@ -535,44 +499,6 @@ fn track_placeholder(index: usize) -> gpui::AnyElement {
         .border_b_1()
         .border_color(theme().border)
         .into_any_element()
-}
-
-/// The selection after a Ctrl/Cmd-click on row `index` (toggles it, and
-/// anchors there) or a Shift-click (`extend`: the rows from the anchor to
-/// it). Rows are indices into the whole listing; `rows` are those loaded,
-/// from index `first`. A Shift-click range covering rows that are not loaded
-/// selects only the loaded rows of it. Returns the selection and its anchor.
-fn select(
-    rows: &[TrackRowViewModel],
-    first: usize,
-    selected: &[TrackId],
-    anchor: Option<usize>,
-    index: usize,
-    extend: bool,
-) -> (Vec<TrackId>, Option<usize>) {
-    let Some(row) = index.checked_sub(first).and_then(|at| rows.get(at)) else {
-        return (selected.to_vec(), anchor);
-    };
-    match anchor.filter(|_| extend) {
-        Some(anchor) => {
-            let from = anchor.min(index).max(first);
-            let to = (anchor.max(index) + 1).min(first + rows.len());
-            let ids = rows
-                .get(from - first..to.saturating_sub(first))
-                .unwrap_or_default();
-            (ids.iter().map(|row| row.id.clone()).collect(), Some(anchor))
-        }
-        None => {
-            let mut selected = selected.to_vec();
-            match selected.iter().position(|id| *id == row.id) {
-                Some(at) => {
-                    selected.remove(at);
-                }
-                None => selected.push(row.id.clone()),
-            }
-            (selected, Some(index))
-        }
-    }
 }
 
 /// A square artwork thumbnail of `size` pixels, with a note as fallback.

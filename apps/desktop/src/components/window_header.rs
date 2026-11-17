@@ -160,18 +160,14 @@ impl TapeRoot {
             .child(Self::ghost_icon_button(
                 "header-app-settings",
                 Icon::Settings,
-                cx.listener(|this, _, _, cx| {
-                    this.open_settings_modal();
-                    cx.notify();
-                }),
+                cx.listener(|this, _, window, cx| this.open_settings_modal(window, cx)),
             ))
             .when(can_import, |d| {
                 d.child(Self::ghost_icon_button(
                     "header-import-music",
                     Icon::Import,
-                    cx.listener(|this, _, _, cx| {
-                        this.open_library_setup_modal(LibrarySetupModal::ImportMusic);
-                        cx.notify();
+                    cx.listener(|this, _, window, cx| {
+                        this.open_library_setup_modal(LibrarySetupModal::ImportMusic, window, cx);
                     }),
                 ))
             })
@@ -203,10 +199,9 @@ impl TapeRoot {
                         .text_color(t.text_primary)
                         .hover(|style| style.bg(theme().ghost_hover))
                         .active(|style| style.bg(theme().ghost_selected))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
-                            this.open_library_info_modal();
-                            cx.notify();
+                            this.open_library_info_modal(window, cx);
                         }))
                         .child(Self::icon_image_colored(Icon::BookCopy, 14., t.icon))
                         .child(self.library_info_view.library_name.clone())

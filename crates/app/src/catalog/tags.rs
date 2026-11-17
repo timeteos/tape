@@ -41,6 +41,17 @@ pub(crate) async fn handle(
         TagCommand::AddTracksToTag { tag_id, track_ids } => {
             add_tracks(state, tag_id, track_ids).await
         }
+        TagCommand::AddAlbumToTag { tag_id, album_id } => {
+            let rows = (state.library.catalog)
+                .track_view_rows(super::album_tracks(&album_id))
+                .await?;
+            add_tracks(
+                state,
+                tag_id,
+                rows.into_iter().map(|row| row.track_id).collect(),
+            )
+            .await
+        }
         TagCommand::MoveTracks {
             tag_id,
             track_ids,

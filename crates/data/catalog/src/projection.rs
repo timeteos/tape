@@ -255,10 +255,12 @@ async fn register_track(
                    title, title_v, artist, artist_v, album, album_v, album_artist, album_artist_v,
                    track_number, track_number_v, disc_number, disc_number_v, year, year_v,
                    cover_blob_id, cover_size, cover_v, created_at_ms, artist_sort, album_artist_sort,
-                   availability,
+                   artist_sort_name, artist_sort_name_v, album_artist_sort_name, album_artist_sort_name_v,
+                   artist_auto_sort, album_artist_auto_sort, album_artist_sort_override, availability,
                    artist_id, album_id, album_artist_id, search_title, search_artist, search_album, search_credit)
                VALUES (?1, ?2, ?3, ?4, ?5, ?11, ?6, ?11, ?7, ?11, ?8, ?11, ?9, ?11, ?10, ?11, ?12, ?11,
-                       NULL, NULL, ?11, ?13, ?14, ?15,
+                       NULL, NULL, ?11, ?13, COALESCE(?23, ?14), CASE WHEN ?8 IS NULL THEN NULL ELSE COALESCE(?24, ?15) END,
+                       ?21, ?11, ?22, ?11, ?14, ?15, ?24,
                        CASE WHEN EXISTS (SELECT 1 FROM remote_storage WHERE blob_id = ?2 AND device = ?16)
                             THEN 'local' ELSE 'remote' END,
                        {artist_id}, {album_id}, {album_artist_id},
@@ -292,17 +294,39 @@ async fn register_track(
                     .map(search::indexed)
                     .unwrap_or_default(),
                 search::indexed(track.album_artist.as_deref().unwrap_or(&track.artist)),
+                track.artist_sort_name.as_deref(),
+                track.album_artist_sort_name.as_deref(),
+                track.artist_sort_name.as_deref().map(|s| s.trim().to_lowercase()),
+                track.album_artist_sort_name.as_deref().map(|s| s.trim().to_lowercase()),
             ],
         )
         .await?;
     Ok(())
 }
 
-/// How a name sorts: without surrounding spaces, in lower case (Unicode,
-/// which SQLite's `lower()` is not). Stored next to the artist and album
+/// Lower-case articles a name sorts without, when a word follows.
+const ARTICLES: [&str; 15] = [
+    "the", "a", "an", "le", "la", "les", "der", "die", "das", "el", "los", "las", "il", "lo", "gli",
+];
+/// Articles that need no space after them (`l'impératrice`).
+const ELIDED_ARTICLES: [&str; 2] = ["l'", "l’"];
+
+/// How a name sorts: without surrounding spaces and one leading article
+/// (`The Cure` at C), in lower case (Unicode, which SQLite's `lower()` is
+/// not). An article alone is the name. Stored next to the artist and album
 /// artist, which the views sort by.
 fn sort_key(name: &str) -> String {
-    name.trim().to_lowercase()
+    let key = name.trim().to_lowercase();
+    let spaced = ARTICLES
+        .iter()
+        .filter_map(|article| key.strip_prefix(article)?.strip_prefix(char::is_whitespace));
+    let elided = ELIDED_ARTICLES
+        .iter()
+        .filter_map(|article| key.strip_prefix(article));
+    match spaced.chain(elided).next().map(str::trim_start) {
+        Some(rest) if !rest.is_empty() => rest.to_owned(),
+        _ => key,
+    }
 }
 
 /// The assignments that write a field, with what derives from it
@@ -315,17 +339,33 @@ fn field_assignments(field: TrackField) -> (String, usize, &'static str) {
     let (assignments, count, version) = match field {
         // ?3 name, ?4 sort key, ?5 folded name
         TrackField::Artist => (
-            "artist = ?3, artist_sort = ?4, artist_v = ?1,
+            "artist = ?3, artist_auto_sort = ?4,
+             artist_sort = CASE WHEN artist_sort_name IS NULL THEN ?4 ELSE artist_sort END, artist_v = ?1,
              search_artist = ?5,
              search_credit = CASE WHEN album_artist IS NULL THEN ?5 ELSE search_credit END",
             3,
             "artist_v",
         ),
         TrackField::AlbumArtist => (
-            "album_artist = ?3, album_artist_sort = ?4, album_artist_v = ?1,
+            "album_artist = ?3, album_artist_auto_sort = ?4,
+             album_artist_sort = CASE WHEN ?3 IS NULL THEN NULL WHEN album_artist_sort_name IS NULL THEN ?4 ELSE album_artist_sort_override END,
+             album_artist_v = ?1,
              search_credit = COALESCE(?5, search_artist)",
             3,
             "album_artist_v",
+        ),
+        TrackField::ArtistSortName => (
+            "artist_sort_name = ?3, artist_sort = COALESCE(?4, artist_auto_sort),
+             artist_sort_name_v = ?1",
+            2,
+            "artist_sort_name_v",
+        ),
+        TrackField::AlbumArtistSortName => (
+            "album_artist_sort_name = ?3, album_artist_sort_override = ?4,
+             album_artist_sort = CASE WHEN album_artist IS NULL THEN NULL ELSE COALESCE(?4, album_artist_auto_sort) END,
+             album_artist_sort_name_v = ?1",
+            2,
+            "album_artist_sort_name_v",
         ),
         // ?3 title, ?4 folded title
         TrackField::Title => ("title = ?3, search_title = ?4, title_v = ?1", 2, "title_v"),
@@ -374,6 +414,9 @@ async fn set_field(
 ) -> Result<(), CatalogError> {
     let text = |text: &str| Value::Text(text.to_owned());
     let values = match value {
+        TrackValue::ArtistSortName(name) | TrackValue::AlbumArtistSortName(name) => {
+            vec![text(name), text(&name.trim().to_lowercase())]
+        }
         TrackValue::Title(title) => vec![text(title), text(&search::indexed(title))],
         TrackValue::Album(album) => vec![text(album), text(&search::indexed(album))],
         TrackValue::Artist(name) | TrackValue::AlbumArtist(name) => vec![
@@ -695,3 +738,6 @@ async fn set_position(
         .await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

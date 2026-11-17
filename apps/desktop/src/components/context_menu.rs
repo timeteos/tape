@@ -2,62 +2,104 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    Anchor, App, ClickEvent, Context, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
-    Window, anchored, div, px,
+    Anchor, App, Context, Entity, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
+    anchored, div, px,
 };
 use tape_app::{
-    AppCommand, DownloadPlan, DownloadScope, FileStatus, PlaybackCommand, QueueSource, RemovalPlan,
-    TagViewModel, TrackRowViewModel,
+    AlbumRowViewModel, AppCommand, CollectionFiles, DownloadPlan, DownloadScope, FileStatus,
+    PlaybackCommand, QueueSource, RemovalPlan, TagViewModel, TrackRowViewModel,
 };
-use tape_core::TrackId;
+use tape_core::{TagId, TrackId};
 
 use crate::components::metadata_editor::EditorOrigin;
 use crate::helpers::format_bytes;
 use crate::helpers::tracks_text;
-use crate::root::{TagContextMenu, TapeRoot, TrackContextMenuContext};
+use crate::root::{
+    AlbumContextMenu, Overlay, TagContextMenu, TagTarget, TapeRoot, TrackContextMenuContext,
+};
 use crate::theme::theme;
 
-type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+/// What a menu item does when clicked.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum MenuAction {
+    Play(TrackId),
+    Queue {
+        source: QueueSource,
+        next: bool,
+    },
+    Download(DownloadScope),
+    /// Remove the files from this device (asks first); `name` is for the title.
+    Remove {
+        scope: DownloadScope,
+        name: String,
+    },
+    Edit(Vec<TrackId>),
+    PickTag {
+        target: TagTarget,
+        title: String,
+        position: Point<Pixels>,
+    },
+    /// Delete from the library (asks first).
+    DeleteTracks {
+        scope: DownloadScope,
+        name: String,
+    },
+    DeleteTag {
+        tag_id: TagId,
+        name: String,
+    },
+}
 
 /// One line of a context menu.
+#[derive(Debug, PartialEq)]
 pub(crate) enum Entry {
     Item {
         label: SharedString,
         /// A disabled item is muted and does nothing.
         enabled: bool,
-        handler: Handler,
+        action: MenuAction,
     },
+    /// Muted text that does nothing.
+    Label(SharedString),
     Separator,
 }
 
 impl Entry {
-    pub(crate) fn item(
-        label: impl Into<SharedString>,
-        enabled: bool,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub(crate) fn item(label: impl Into<SharedString>, enabled: bool, action: MenuAction) -> Self {
         Self::Item {
             label: label.into(),
             enabled,
-            handler: Box::new(handler),
+            action,
         }
     }
 }
 
 /// A Zed-style context menu at `position`, kept inside the window. It sits
 /// on a full-window backdrop that swallows clicks; a click on it calls
-/// `on_dismiss`.
+/// `on_dismiss`, a click on an item `on_action`.
 pub(crate) fn render_context_menu(
     id: &'static str,
     position: Point<Pixels>,
     entries: Vec<Entry>,
+    on_action: impl Fn(&MenuAction, &mut Window, &mut App) + 'static,
     on_dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> gpui::AnyElement {
     let t = theme();
     let on_dismiss = Rc::new(on_dismiss);
     let dismiss_left = on_dismiss.clone();
     let dismiss_right = on_dismiss;
+    let on_action = Rc::new(on_action);
 
+    let item = |index: usize| {
+        div()
+            .id((id, index))
+            .h(px(24.))
+            .px(px(6.))
+            .rounded_sm()
+            .flex()
+            .items_center()
+            .text_size(px(13.))
+    };
     let menu = div()
         .id(id)
         .min_w(px(180.))
@@ -78,31 +120,31 @@ pub(crate) fn render_context_menu(
                     .w_full()
                     .bg(t.divider)
                     .into_any_element(),
+                Entry::Label(label) => item(index)
+                    .text_color(t.text_muted)
+                    .child(label)
+                    .into_any_element(),
                 Entry::Item {
                     label,
                     enabled,
-                    handler,
-                } => div()
-                    .id((id, index))
-                    .h(px(24.))
-                    .px(px(6.))
-                    .rounded_sm()
-                    .flex()
-                    .items_center()
-                    .text_size(px(13.))
-                    .child(label)
-                    .when(enabled, |this| {
-                        this.cursor_pointer()
-                            .text_color(t.text_primary)
-                            .hover(|style| style.bg(theme().ghost_hover))
-                            .active(|style| style.bg(theme().ghost_selected))
-                            .on_click(move |event, window, cx| {
-                                cx.stop_propagation();
-                                handler(event, window, cx);
-                            })
-                    })
-                    .when(!enabled, |this| this.text_color(t.text_muted))
-                    .into_any_element(),
+                    action,
+                } => {
+                    let on_action = on_action.clone();
+                    item(index)
+                        .child(label)
+                        .when(enabled, |this| {
+                            this.cursor_pointer()
+                                .text_color(t.text_primary)
+                                .hover(|style| style.bg(theme().ghost_hover))
+                                .active(|style| style.bg(theme().ghost_selected))
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    on_action(&action, window, cx);
+                                })
+                        })
+                        .when(!enabled, |this| this.text_color(t.text_muted))
+                        .into_any_element()
+                }
             }
         }));
 
@@ -146,6 +188,14 @@ pub(crate) fn tracks_scope(tracks: &[TrackId]) -> DownloadScope {
     }
 }
 
+/// How a title names a track or a few: `"Sing"`, `3 tracks`.
+fn tracks_name(tracks: &[TrackId], title: &str) -> String {
+    match tracks.len() {
+        1 => format!("\"{title}\""),
+        count => format!("{count} tracks"),
+    }
+}
+
 /// The download entry of a menu: its label, and whether it acts.
 fn download_entry(plan: Option<&DownloadPlan>) -> (String, bool) {
     match plan {
@@ -171,6 +221,200 @@ fn removal_entry(plan: Option<&RemovalPlan>) -> (String, bool) {
     }
 }
 
+/// The entries of a menu for tracks: of one track, or of a selection.
+/// `can_queue`: the tracklist is not empty.
+fn track_entries(menu: &TrackContextMenuContext, can_queue: bool) -> Vec<Entry> {
+    let name = tracks_name(&menu.tracks, &menu.track_title);
+    let scope = tracks_scope(&menu.tracks);
+    let (download_label, can_download) = download_entry(menu.download.as_ref());
+    let (removal_label, can_remove) = removal_entry(menu.removal.as_ref());
+    let files = [
+        Entry::item(
+            download_label,
+            can_download,
+            MenuAction::Download(scope.clone()),
+        ),
+        Entry::item(
+            removal_label,
+            can_remove,
+            MenuAction::Remove {
+                scope: scope.clone(),
+                name: name.clone(),
+            },
+        ),
+        Entry::Separator,
+    ];
+    let delete = Entry::item(
+        "Delete from library…",
+        true,
+        MenuAction::DeleteTracks { scope, name },
+    );
+    let pick_tag = |target, label: &str, title| {
+        Entry::item(
+            label.to_owned(),
+            true,
+            MenuAction::PickTag {
+                target,
+                title,
+                position: menu.position,
+            },
+        )
+    };
+    if menu.tracks.len() > 1 {
+        let count = menu.tracks.len();
+        [
+            Entry::Label(format!("{count} tracks selected").into()),
+            Entry::item(
+                format!("Edit {count} tracks…"),
+                true,
+                MenuAction::Edit(menu.tracks.clone()),
+            ),
+            pick_tag(
+                TagTarget::Tracks(menu.tracks.clone()),
+                "Add to tag…",
+                format!("{count} tracks"),
+            ),
+            Entry::Separator,
+        ]
+        .into_iter()
+        .chain(files)
+        .chain([delete])
+        .collect()
+    } else {
+        let queue = |label, next| {
+            Entry::item(
+                label,
+                menu.playable && can_queue,
+                MenuAction::Queue {
+                    source: QueueSource::Track(menu.track_id.clone()),
+                    next,
+                },
+            )
+        };
+        [
+            Entry::item(
+                "Play",
+                menu.playable,
+                MenuAction::Play(menu.track_id.clone()),
+            ),
+            queue("Play next", true),
+            queue("Add to queue", false),
+            Entry::Separator,
+        ]
+        .into_iter()
+        .chain(files)
+        .chain([
+            Entry::item(
+                "Edit metadata…",
+                true,
+                MenuAction::Edit(menu.tracks.clone()),
+            ),
+            pick_tag(
+                TagTarget::Track(menu.track_id.clone()),
+                "Tags…",
+                menu.track_title.clone(),
+            ),
+            Entry::Separator,
+            delete,
+        ])
+        .collect()
+    }
+}
+
+/// What the menus of an album and of a tag share: queueing it, and its
+/// files on this device. `download`: the label of the download entry.
+fn collection_entries(
+    files: &CollectionFiles,
+    can_queue: bool,
+    source: QueueSource,
+    scope: DownloadScope,
+    name: String,
+    download: &str,
+) -> Vec<Entry> {
+    let queue = |label, next| {
+        Entry::item(
+            label,
+            files.local > 0 && can_queue,
+            MenuAction::Queue {
+                source: source.clone(),
+                next,
+            },
+        )
+    };
+    vec![
+        queue("Play next", true),
+        queue("Add to queue", false),
+        Entry::item(
+            download.to_owned(),
+            files.tracks > files.local + files.downloading,
+            MenuAction::Download(scope.clone()),
+        ),
+        Entry::item(
+            "Remove from this device",
+            files.local > 0,
+            MenuAction::Remove { scope, name },
+        ),
+    ]
+}
+
+fn album_entries(menu: &AlbumContextMenu, can_queue: bool) -> Vec<Entry> {
+    let album = &menu.album;
+    let name = format!("\"{}\"", album.title);
+    let scope = DownloadScope::Album(album.id.clone());
+    let mut entries = collection_entries(
+        &album.files,
+        can_queue,
+        QueueSource::Album(album.id.clone()),
+        scope.clone(),
+        name.clone(),
+        "Download",
+    );
+    entries.extend([
+        Entry::Separator,
+        Entry::item(
+            "Add to tag…",
+            true,
+            MenuAction::PickTag {
+                target: TagTarget::Album(album.id.clone()),
+                title: album.title.clone(),
+                position: menu.position,
+            },
+        ),
+        Entry::Separator,
+        Entry::item(
+            "Delete from library…",
+            true,
+            MenuAction::DeleteTracks { scope, name },
+        ),
+    ]);
+    entries
+}
+
+fn tag_entries(menu: &TagContextMenu, can_queue: bool) -> Vec<Entry> {
+    let tag = &menu.tag;
+    let name = format!("\"{}\"", tag.name);
+    let mut entries = collection_entries(
+        &tag.files,
+        can_queue,
+        QueueSource::Tag(tag.id.clone()),
+        DownloadScope::Tags(vec![tag.id.clone()]),
+        name.clone(),
+        "Download tag",
+    );
+    entries.extend([
+        Entry::Separator,
+        Entry::item(
+            "Delete tag…",
+            true,
+            MenuAction::DeleteTag {
+                tag_id: tag.id.clone(),
+                name,
+            },
+        ),
+    ]);
+    entries
+}
+
 impl TapeRoot {
     /// The right-click handler of a track row: opens the menu at the
     /// pointer, for the selection if the row is in it, else for the track.
@@ -182,17 +426,14 @@ impl TapeRoot {
         let track_title = track.title.clone();
         // Only a track whose file is on this device can be played or queued.
         let playable = matches!(track.file, FileStatus::Local(_));
-        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-            this.track_tag_menu = None;
-            this.tag_context_menu = None;
-            let tracks = if this.selected_tracks.contains(&track_id) {
-                this.selected_tracks.clone()
+        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+            let tracks = if this.selection.contains(&track_id) {
+                this.selection.tracks()
             } else {
-                this.selected_tracks.clear();
-                this.selection_anchor = None;
+                this.clear_selection();
                 vec![track_id.clone()]
             };
-            this.track_context_menu = Some(TrackContextMenuContext {
+            let menu = TrackContextMenuContext {
                 track_id: track_id.clone(),
                 track_title: track_title.clone(),
                 tracks: tracks.clone(),
@@ -200,10 +441,10 @@ impl TapeRoot {
                 position: event.position,
                 download: None,
                 removal: None,
-            });
+            };
+            this.open_overlay(Overlay::TrackMenu(menu), window, cx);
             this.count_menu_tracks(tracks, cx);
             cx.stop_propagation();
-            cx.notify();
         })
     }
 
@@ -215,9 +456,7 @@ impl TapeRoot {
             let download = app.plan_download(scope.clone()).await.ok();
             let removal = app.plan_removal(scope).await.ok();
             let _ = this.update(cx, |this, cx| {
-                if let Some(menu) =
-                    (this.track_context_menu.as_mut()).filter(|m| m.tracks == tracks)
-                {
+                if let Some(menu) = this.track_menu_mut().filter(|m| m.tracks == tracks) {
                     menu.download = download;
                     menu.removal = removal;
                     cx.notify();
@@ -227,219 +466,115 @@ impl TapeRoot {
         .detach();
     }
 
+    /// The right-click handler of an album card; the grid's cards are built
+    /// outside the root's context, so it takes the root.
+    pub(crate) fn album_context_menu_opener(
+        album: &AlbumRowViewModel,
+        root: Entity<Self>,
+    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+        let album = album.clone();
+        move |event, window, cx| {
+            let menu = AlbumContextMenu {
+                album: album.clone(),
+                position: event.position,
+            };
+            root.update(cx, |this, cx| {
+                this.open_overlay(Overlay::AlbumMenu(menu), window, cx);
+            });
+            cx.stop_propagation();
+        }
+    }
+
     /// The right-click handler of a tag in the sidebar.
     pub(crate) fn tag_context_menu_opener(
         tag: &TagViewModel,
         cx: &mut Context<Self>,
     ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
         let tag = tag.clone();
-        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-            this.track_tag_menu = None;
-            this.track_context_menu = None;
-            this.tag_context_menu = Some(TagContextMenu {
+        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+            let menu = TagContextMenu {
                 tag: tag.clone(),
                 position: event.position,
-            });
+            };
+            this.open_overlay(Overlay::TagMenu(menu), window, cx);
             cx.stop_propagation();
-            cx.notify();
         })
+    }
+
+    /// A menu of `entries`: an item closes it and does its action.
+    fn render_menu(
+        &self,
+        id: &'static str,
+        position: Point<Pixels>,
+        entries: Vec<Entry>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        render_context_menu(
+            id,
+            position,
+            entries,
+            cx.listener(|this, action: &MenuAction, window, cx| {
+                this.close_overlay(window, cx);
+                this.run_menu_action(action.clone(), window, cx);
+            }),
+            cx.listener(|this, _: &MouseDownEvent, window, cx| this.close_overlay(window, cx)),
+        )
+    }
+
+    fn run_menu_action(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            MenuAction::Play(track_id) => self.activate_track_from_view(track_id),
+            MenuAction::Queue { source, next } => {
+                self.dispatch(AppCommand::Playback(if next {
+                    PlaybackCommand::PlayNext(source)
+                } else {
+                    PlaybackCommand::AddToQueue(source)
+                }));
+            }
+            MenuAction::Download(scope) => self.request_download(scope, window, cx),
+            MenuAction::Remove { scope, name } => self.open_removal_modal(scope, name, window, cx),
+            MenuAction::Edit(tracks) => {
+                self.open_metadata_editor(tracks, EditorOrigin::Library, window, cx);
+            }
+            MenuAction::PickTag {
+                target,
+                title,
+                position,
+            } => self.open_tag_picker(target, title, position, window, cx),
+            MenuAction::DeleteTracks { scope, name } => {
+                self.open_delete_tracks_modal(scope, name, window, cx);
+            }
+            MenuAction::DeleteTag { tag_id, name } => {
+                self.open_delete_tag_modal(tag_id, name, window, cx);
+            }
+        }
     }
 
     pub(crate) fn render_tag_context_menu_overlay(
         &self,
+        menu: &TagContextMenu,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let Some(menu) = self.tag_context_menu.clone() else {
-            return div().into_any_element();
-        };
-        let files = menu.tag.files;
-        let scope = DownloadScope::Tags(vec![menu.tag.id.clone()]);
-        let download = {
-            let scope = scope.clone();
-            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.tag_context_menu = None;
-                this.request_download(scope.clone(), cx);
-                cx.notify();
-            })
-        };
-        let remove = {
-            let name = format!("\"{}\"", menu.tag.name);
-            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.open_removal_modal(scope.clone(), name.clone(), cx);
-                cx.notify();
-            })
-        };
-        let missing = files.tracks > files.local + files.downloading;
-        render_context_menu(
-            "tag-context-menu",
-            menu.position,
-            vec![
-                Entry::item(
-                    "Play next",
-                    files.local > 0 && self.tracklist_view.total_count > 0,
-                    {
-                        let id = menu.tag.id.clone();
-                        cx.listener(move |this, _, _, cx| {
-                            this.tag_context_menu = None;
-                            this.dispatch(AppCommand::Playback(PlaybackCommand::PlayNext(
-                                QueueSource::Tag(id.clone()),
-                            )));
-                            cx.notify();
-                        })
-                    },
-                ),
-                Entry::item(
-                    "Add to queue",
-                    files.local > 0 && self.tracklist_view.total_count > 0,
-                    {
-                        let id = menu.tag.id.clone();
-                        cx.listener(move |this, _, _, cx| {
-                            this.tag_context_menu = None;
-                            this.dispatch(AppCommand::Playback(PlaybackCommand::AddToQueue(
-                                QueueSource::Tag(id.clone()),
-                            )));
-                            cx.notify();
-                        })
-                    },
-                ),
-                Entry::item("Download tag", missing, download),
-                Entry::item("Remove from this device", files.local > 0, remove),
-            ],
-            cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                this.tag_context_menu = None;
-                cx.notify();
-            }),
-        )
+        let entries = tag_entries(menu, self.tracklist_view.total_count > 0);
+        self.render_menu("tag-context-menu", menu.position, entries, cx)
+    }
+
+    pub(crate) fn render_album_context_menu_overlay(
+        &self,
+        menu: &AlbumContextMenu,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let entries = album_entries(menu, self.tracklist_view.total_count > 0);
+        self.render_menu("album-context-menu", menu.position, entries, cx)
     }
 
     pub(crate) fn render_track_context_menu_overlay(
         &self,
+        menu: &TrackContextMenuContext,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let Some(menu) = self.track_context_menu.clone() else {
-            return div().into_any_element();
-        };
-        let playable = menu.playable;
-
-        let play = {
-            let track_id = menu.track_id.clone();
-            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.track_context_menu = None;
-                this.activate_track_from_view(track_id.clone());
-                cx.notify();
-            })
-        };
-        let play_next = {
-            let track_id = menu.track_id.clone();
-            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.track_context_menu = None;
-                this.dispatch(AppCommand::Playback(PlaybackCommand::PlayNext(
-                    QueueSource::Track(track_id.clone()),
-                )));
-                cx.notify();
-            })
-        };
-        let add_to_queue = {
-            let track_id = menu.track_id.clone();
-            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.track_context_menu = None;
-                this.dispatch(AppCommand::Playback(PlaybackCommand::AddToQueue(
-                    QueueSource::Track(track_id.clone()),
-                )));
-                cx.notify();
-            })
-        };
-        let tags = {
-            let menu = menu.clone();
-            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.track_context_menu = None;
-                this.open_track_tag_menu(
-                    menu.track_id.clone(),
-                    menu.track_title.clone(),
-                    menu.position,
-                );
-                cx.notify();
-            })
-        };
-
-        let scope = tracks_scope(&menu.tracks);
-        let (download_label, can_download) = download_entry(menu.download.as_ref());
-        let download = {
-            let scope = scope.clone();
-            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.track_context_menu = None;
-                this.request_download(scope.clone(), cx);
-                cx.notify();
-            })
-        };
-        let (removal_label, can_remove) = removal_entry(menu.removal.as_ref());
-        let remove = {
-            let name = match menu.tracks.len() {
-                1 => format!("\"{}\"", menu.track_title),
-                count => format!("{count} tracks"),
-            };
-            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.open_removal_modal(scope.clone(), name.clone(), cx);
-                cx.notify();
-            })
-        };
-        let edit = {
-            let tracks = menu.tracks.clone();
-            cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.track_context_menu = None;
-                this.open_metadata_editor(tracks.clone(), EditorOrigin::Library, window, cx);
-                cx.notify();
-            })
-        };
-        let files = [
-            Entry::item(download_label, can_download, download),
-            Entry::item(removal_label, can_remove, remove),
-        ];
-        let entries: Vec<Entry> = if menu.tracks.len() > 1 {
-            let header = format!("{} tracks selected", menu.tracks.len());
-            let edit_label = format!("Edit {} tracks…", menu.tracks.len());
-            [
-                Entry::item(header, false, |_, _, _| {}),
-                Entry::item(edit_label, true, edit),
-                Entry::Separator,
-            ]
-            .into_iter()
-            .chain(files)
-            .collect()
-        } else {
-            vec![
-                Entry::item("Play", playable, play),
-                Entry::item(
-                    "Play next",
-                    playable && self.tracklist_view.total_count > 0,
-                    play_next,
-                ),
-                Entry::item(
-                    "Add to queue",
-                    playable && self.tracklist_view.total_count > 0,
-                    add_to_queue,
-                ),
-                Entry::Separator,
-            ]
-            .into_iter()
-            .chain(files)
-            .chain([
-                Entry::Separator,
-                Entry::item("Edit metadata…", true, edit),
-                Entry::item("Tags…", true, tags),
-            ])
-            .collect()
-        };
-
-        render_context_menu(
-            "track-context-menu",
-            menu.position,
-            entries,
-            cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                this.track_context_menu = None;
-                cx.notify();
-            }),
-        )
+        let entries = track_entries(menu, self.tracklist_view.total_count > 0);
+        self.render_menu("track-context-menu", menu.position, entries, cx)
     }
 }
 

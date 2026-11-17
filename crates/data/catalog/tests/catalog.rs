@@ -112,6 +112,8 @@ fn new_track(title: &str, album: &str, blob: u8) -> NewTrack {
         artist: "Daft Punk".into(),
         album: Some(album.into()),
         album_artist: None,
+        artist_sort_name: None,
+        album_artist_sort_name: None,
         track_number: Some(u32::from(blob)),
         disc_number: None,
         year: Some(2001),
@@ -1729,6 +1731,8 @@ async fn an_album_artist_finds_the_album_but_is_not_listed_as_an_artist() {
         .register_tracks(vec![NewTrack {
             artist: "Guest Singer".into(),
             album_artist: Some("Orchestra Baobab".into()),
+            artist_sort_name: None,
+            album_artist_sort_name: None,
             ..new_track("Duet", "Night Sessions", 1)
         }])
         .await
@@ -3056,7 +3060,7 @@ async fn previous_schema_is_rejected_without_legacy_support() {
         .unwrap();
     drop(catalog);
     match Catalog::open(path).await {
-        Err(CatalogError::Schema(message)) => assert!(message.contains("expected 21")),
+        Err(CatalogError::Schema(message)) => assert!(message.contains("expected 22")),
         _ => panic!("schema 18 must require recreating the library"),
     }
 }
@@ -3096,4 +3100,281 @@ async fn readers_see_metadata_and_browsing_keys_from_one_committed_version() {
         assert_eq!(track.album_id.0, album);
     }
     task.await.unwrap();
+}
+
+#[tokio::test]
+async fn names_sort_without_their_article_and_the_the_is_ordinary() {
+    let catalog = memory_catalog(LAPTOP).await;
+    let by = |artist: &str, title: &str, blob: u8| NewTrack {
+        artist: artist.into(),
+        album_artist: Some(artist.into()),
+        artist_sort_name: None,
+        album_artist_sort_name: None,
+        ..new_track(title, title, blob)
+    };
+    catalog
+        .register_tracks(vec![
+            by("The The", "Infected", 1),
+            by("The Cure", "Faith", 2),
+            by("Abba", "Arrival", 3),
+        ])
+        .await
+        .unwrap();
+    let artists: Vec<String> = catalog
+        .artists(tape_core::ArtistQuery::new())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|artist| artist.name)
+        .collect();
+    assert_eq!(artists, ["Abba", "The Cure", "The The"]);
+    let tracks = catalog
+        .tracks(TrackQuery::new().sort([TrackSort::Artist]))
+        .await
+        .unwrap();
+    let artists_of_tracks: Vec<&str> = tracks.iter().map(|t| t.artist.as_str()).collect();
+    assert_eq!(artists_of_tracks, ["Abba", "The Cure", "The The"]);
+    let mut by_artist = AlbumGroupQuery::new();
+    by_artist.sort = vec![tape_core::AlbumSortOrder::new(
+        tape_core::AlbumSort::Artist,
+        true,
+    )];
+    let albums: Vec<String> = catalog
+        .album_groups(by_artist)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|album| album.title)
+        .collect();
+    assert_eq!(albums, ["Arrival", "Faith", "Infected"]);
+
+    // The rest of what reads such a name: pages, files, search.
+    let the_the = ArtistId("artist:The The".into());
+    let rows = catalog
+        .track_view_rows(TrackQuery::new().filter(TrackFilter::artist(the_the.clone())))
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        catalog.artist(&the_the).await.unwrap().unwrap().name,
+        "The The"
+    );
+    assert_eq!(catalog.artist_files(&[the_the]).await.unwrap().len(), 1);
+    for text in ["the", "the the", "The The", "t", "the cure"] {
+        catalog.search(text, 50).await.unwrap();
+    }
+    assert_eq!(
+        catalog.search("the the", 50).await.unwrap().tracks[0].title,
+        "Infected"
+    );
+}
+
+#[tokio::test]
+async fn track_sections_follow_the_order_of_the_listing() {
+    use tape_core::TrackSortOrder;
+    let catalog = memory_catalog(LAPTOP).await;
+    let named = |title: &str, artist: &str, year: Option<u32>, blob: u8| {
+        let mut track = new_track(title, "Album", blob);
+        track.artist = artist.into();
+        track.year = year;
+        track
+    };
+    let tracks = catalog
+        .register_tracks(vec![
+            named("banana", "The Cure", Some(1999), 1),
+            named("Apple", "Abba", Some(1999), 2),
+            named("avocado", "Émile", None, 3),
+            named("99 Luftballons", "99 Posse", Some(1980), 4),
+            named("Émile", "abba", Some(1980), 5),
+            named("(intro)", "Cat Power", Some(2001), 6),
+        ])
+        .await
+        .unwrap();
+    catalog
+        .released_files((1..=6).map(blob).collect())
+        .await
+        .unwrap();
+    catalog
+        .acquired_files(vec![blob(1), blob(4)])
+        .await
+        .unwrap();
+    let tag = catalog.create_tag("Evening").await.unwrap();
+    catalog
+        .add_tag_to_tracks(
+            &tag,
+            &[tracks[0].clone(), tracks[1].clone(), tracks[2].clone()],
+        )
+        .await
+        .unwrap();
+
+    let sections = |filter: TrackFilter, sort: TrackSort, ascending: bool| {
+        let catalog = catalog.clone();
+        async move {
+            catalog
+                .track_sections(&filter, TrackSortOrder::new(sort, ascending))
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|(label, count)| (label.unwrap_or_default(), count))
+                .collect::<Vec<_>>()
+        }
+    };
+    let of = |sections: &[(&str, usize)]| {
+        sections
+            .iter()
+            .map(|(label, count)| (label.to_string(), *count))
+            .collect::<Vec<_>>()
+    };
+
+    // Mixed case merges; punctuation and digits stay apart for the caller to
+    // fold; a non-ASCII letter sorts after `z`, as `NOCASE` orders it.
+    let by_title = of(&[("(", 1), ("9", 1), ("A", 2), ("B", 1), ("É", 1)]);
+    assert_eq!(
+        sections(TrackFilter::All, TrackSort::Title, true).await,
+        by_title
+    );
+    let backwards: Vec<_> = by_title.iter().rev().cloned().collect();
+    assert_eq!(
+        sections(TrackFilter::All, TrackSort::Title, false).await,
+        backwards
+    );
+    // Artists sort by their name without its article, in lower case.
+    assert_eq!(
+        sections(TrackFilter::All, TrackSort::Artist, true).await,
+        of(&[("9", 1), ("a", 2), ("c", 2), ("é", 1)])
+    );
+    assert_eq!(
+        sections(TrackFilter::All, TrackSort::Year, false).await,
+        of(&[("2001", 1), ("1999", 2), ("1980", 2), ("", 1)])
+    );
+    // A filter narrows the sections as it narrows the rows.
+    assert_eq!(
+        sections(TrackFilter::has_tag(tag.clone()), TrackSort::Title, true).await,
+        of(&[("A", 2), ("B", 1)])
+    );
+    assert_eq!(
+        sections(
+            TrackFilter::and(vec![TrackFilter::has_tag(tag), TrackFilter::local()]),
+            TrackSort::Title,
+            true
+        )
+        .await,
+        of(&[("B", 1)])
+    );
+    assert_eq!(
+        sections(TrackFilter::local(), TrackSort::Album, true).await,
+        of(&[("A", 2)])
+    );
+    assert!(
+        catalog
+            .track_sections(
+                &TrackFilter::All,
+                TrackSortOrder::new(TrackSort::Duration, true)
+            )
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn explicit_sort_names_survive_renames_sync_and_rebuild_and_clear_to_automatic() {
+    let a = memory_catalog(LAPTOP).await;
+    let b = empty_catalog(PHONE).await;
+    let mut new = new_track("Song", "Album", 99);
+    new.artist = "David Bowie".into();
+    new.album_artist = Some("David Bowie".into());
+    new.artist_sort_name = Some("Bowie, David".into());
+    new.album_artist_sort_name = Some("Bowie, David".into());
+    let id = a.register_tracks(vec![new]).await.unwrap()[0].clone();
+    assert_eq!(
+        a.artists(Default::default()).await.unwrap()[0].sort_name,
+        "bowie, david"
+    );
+    a.set_track_field(&id, TrackValue::Artist("The Artist".into()))
+        .await
+        .unwrap();
+    a.set_track_field(&id, TrackValue::AlbumArtist("The Artist".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        a.artists(Default::default()).await.unwrap()[0].sort_name,
+        "bowie, david"
+    );
+    a.clear_track_field(&id, TrackField::AlbumArtist)
+        .await
+        .unwrap();
+    a.set_track_field(&id, TrackValue::AlbumArtist("The Artist".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        a.artists(Default::default()).await.unwrap()[0].sort_name,
+        "bowie, david"
+    );
+    sync(&a, &b).await;
+    assert_eq!(a.track(&id).await.unwrap(), b.track(&id).await.unwrap());
+    b.rebuild().await.unwrap();
+    assert_eq!(
+        b.artists(Default::default()).await.unwrap()[0].sort_name,
+        "bowie, david"
+    );
+    a.clear_track_field(&id, TrackField::ArtistSortName)
+        .await
+        .unwrap();
+    a.clear_track_field(&id, TrackField::AlbumArtistSortName)
+        .await
+        .unwrap();
+    let artists = a.artists(Default::default()).await.unwrap();
+    assert_eq!(artists.len(), 1);
+    assert_eq!(artists[0].sort_name, "artist");
+    sync(&a, &b).await;
+    assert_eq!(a.track(&id).await.unwrap(), b.track(&id).await.unwrap());
+}
+
+#[tokio::test]
+async fn explicit_sort_keeps_articles_and_artist_identity_is_unique() {
+    let catalog = memory_catalog(LAPTOP).await;
+    let mut first = new_track("One", "Album", 97);
+    first.artist = "The Artist".into();
+    first.artist_sort_name = Some("The Artist".into());
+    catalog.register_tracks(vec![first.clone()]).await.unwrap();
+    assert_eq!(
+        catalog.artists(Default::default()).await.unwrap()[0].sort_name,
+        "the artist"
+    );
+    first.blob = BlobId([98; 32]);
+    first.artist_sort_name = None;
+    catalog.register_tracks(vec![first]).await.unwrap();
+    let artists = catalog.artists(Default::default()).await.unwrap();
+    assert_eq!(artists.len(), 1);
+    assert_eq!(artists[0].sort_name, "the artist");
+    assert_eq!(
+        catalog.album_groups(Default::default()).await.unwrap()[0].artist_sort,
+        "the artist"
+    );
+}
+
+#[tokio::test]
+async fn album_group_prefers_explicit_album_artist_sort() {
+    let catalog = memory_catalog(LAPTOP).await;
+    let mut track = new_track("One", "Album", 95);
+    track.artist = "Guest".into();
+    track.album_artist = Some("Ahmad Jamal".into());
+    track.album_artist_sort_name = Some("Jamal, Ahmad".into());
+    catalog.register_tracks(vec![track.clone()]).await.unwrap();
+    track.blob = BlobId([96; 32]);
+    track.album_artist_sort_name = None;
+    catalog.register_tracks(vec![track]).await.unwrap();
+    assert_eq!(
+        catalog.album_groups(Default::default()).await.unwrap()[0].artist_sort,
+        "jamal, ahmad"
+    );
+    let artists = catalog.artists(Default::default()).await.unwrap();
+    assert_eq!(
+        artists
+            .iter()
+            .find(|a| a.name == "Ahmad Jamal")
+            .unwrap()
+            .sort_name,
+        "jamal, ahmad"
+    );
 }

@@ -1,42 +1,20 @@
 //! Dispatch of commands to the app core, and the playback and tracklist commands built on it.
 
 use gpui::ScrollStrategy;
-use tape_app::{AppCommand, CatalogCommand, Order, PlaybackCommand, SetupCommand};
+use tape_app::{AppCommand, Order, PlaybackCommand, SetupCommand};
 
 use super::TapeRoot;
 
 impl TapeRoot {
     /// Whether the command was sent; a failure is shown in `local_error`.
     pub(crate) fn dispatch(&mut self, command: AppCommand) -> bool {
+        // Dispatch only enqueues: the command runs on the app's controller task,
+        // results arrive through the view-model subscriptions and failures are
+        // reported in `status_view.last_error`.
         let Some(commands) = self.app_commands.as_ref() else {
             self.local_error = Some("app commands are not available in the active mode".to_owned());
             return false;
         };
-
-        // A new listing starts at its top; a refresh of the same one stays put.
-        if matches!(
-            command,
-            AppCommand::Catalog(
-                CatalogCommand::ShowTracks { .. }
-                    | CatalogCommand::ShowAlbums
-                    | CatalogCommand::SetTrackSort(_)
-                    | CatalogCommand::SetAlbumSort(_)
-                    | CatalogCommand::ShowArtists
-                    | CatalogCommand::OpenAlbum(_)
-                    | CatalogCommand::OpenArtist(_)
-                    | CatalogCommand::ClosePage
-                    | CatalogCommand::SetTagFilter { .. }
-                    | CatalogCommand::SetLocalOnly(_)
-            )
-        ) {
-            self.track_scroll_handle
-                .scroll_to_item(0, ScrollStrategy::Top);
-            self.requested_track_rows = None;
-        }
-
-        // Dispatch only enqueues: the command runs on the app's controller task,
-        // results arrive through the view-model subscriptions and failures are
-        // reported in `status_view.last_error`.
         match commands.dispatch(command) {
             Ok(()) => true,
             Err(error) => {

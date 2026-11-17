@@ -38,6 +38,8 @@ fn tags(cover: Option<PathBuf>) -> ExportTags {
         artist: "Edited Artist".into(),
         album: Some("Edited Album".into()),
         album_artist: Some("Various".into()),
+        artist_sort_name: Some("Artist, Edited".into()),
+        album_artist_sort_name: Some("Artist, Edited".into()),
         track_number: Some(7),
         disc_number: Some(2),
         year: Some(1999),
@@ -89,12 +91,12 @@ fn export_copies_each_format_with_the_library_fields_and_cover() {
         );
         assert_eq!(
             tag.get_string(ItemKey::TrackArtistSortOrder),
-            None,
+            Some("Artist, Edited"),
             "{fixture}"
         );
         assert_eq!(
             tag.get_string(ItemKey::AlbumArtistSortOrder),
-            None,
+            Some("Artist, Edited"),
             "{fixture}"
         );
         assert_eq!(tag.track(), Some(7), "{fixture}");
@@ -106,6 +108,25 @@ fn export_copies_each_format_with_the_library_fields_and_cover() {
             assert_eq!(tag.pictures()[0].pic_type(), PictureType::CoverFront);
         }
         assert_eq!(tag.pictures()[0].data(), PNG, "{fixture}");
+        let metadata = fs::metadata(&path).unwrap();
+        let imported = prepare(
+            &Source {
+                path: path.clone(),
+                size: metadata.len(),
+                modified: metadata.modified().unwrap(),
+                folder_cover: None,
+            },
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(
+            imported.track.artist_sort_name.as_deref(),
+            Some("Artist, Edited")
+        );
+        assert_eq!(
+            imported.track.album_artist_sort_name.as_deref(),
+            Some("Artist, Edited")
+        );
         fs::remove_file(path).unwrap();
     }
 }

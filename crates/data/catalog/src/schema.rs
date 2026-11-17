@@ -30,7 +30,7 @@ use turso::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 21;
+pub const CATALOG_SCHEMA_VERSION: i64 = 22;
 
 const KEPT_SQL: &str = r#"
 CREATE TABLE schema_meta (
@@ -97,7 +97,17 @@ CREATE TABLE tracks (
     cover_size INTEGER,
     cover_v BLOB NOT NULL,
     created_at_ms INTEGER NOT NULL,
-    -- How the artist and album artist sort (trimmed, Unicode lower case).
+    -- Explicit replicated sort names, independent of the displayed credits.
+    artist_sort_name TEXT,
+    artist_sort_name_v BLOB NOT NULL,
+    album_artist_sort_name TEXT,
+    album_artist_sort_name_v BLOB NOT NULL,
+    -- Derived Unicode keys: automatic names and the optional album override.
+    -- Keep the latter even when the album credit is temporarily absent.
+    artist_auto_sort TEXT NOT NULL,
+    album_artist_auto_sort TEXT,
+    album_artist_sort_override TEXT,
+    -- Effective keys used by browsing and indexes.
     artist_sort TEXT NOT NULL,
     album_artist_sort TEXT,
     -- Browsing identities, computed by projection with their metadata.
@@ -225,7 +235,9 @@ SELECT album_id AS id,
        COALESCE(MIN(CASE WHEN trim(album, ' ' || char(9) || char(10) || char(13)) = '' THEN NULL ELSE album END), 'Unknown album') AS title,
        COALESCE(album_artist_id, artist_id) AS artist_id,
        MIN(CASE WHEN COALESCE(album_artist_id, artist_id) = 'unknown-artist' THEN 'Unknown artist' ELSE COALESCE(album_artist, artist) END) AS artist,
-       MIN(COALESCE(album_artist_sort, artist_sort)) AS artist_sort,
+       COALESCE(MIN(CASE WHEN album_artist IS NOT NULL THEN album_artist_sort_override
+                         WHEN artist_sort_name IS NOT NULL THEN artist_sort END),
+                MIN(COALESCE(album_artist_sort, artist_sort))) AS artist_sort,
        MIN(year) AS year,
        MIN(created_at_ms) AS created_at_ms,
        COUNT(*) AS tracks,
@@ -237,10 +249,12 @@ GROUP BY album_id, COALESCE(album_artist_id, artist_id);
 // Everyone named as a track's artist or album artist.
 const ARTISTS_SQL: &str = r#"
 CREATE MATERIALIZED VIEW artists AS
-SELECT artist_id AS id, CASE WHEN artist_id = 'unknown-artist' THEN 'Unknown artist' ELSE artist END AS name, artist_sort AS sort_name FROM tracks
+SELECT id, name, COALESCE(MIN(explicit_sort), MIN(sort_name)) AS sort_name FROM (
+SELECT artist_id AS id, CASE WHEN artist_id = 'unknown-artist' THEN 'Unknown artist' ELSE artist END AS name, artist_sort AS sort_name, CASE WHEN artist_sort_name IS NOT NULL THEN artist_sort END AS explicit_sort FROM tracks
 UNION
-SELECT album_artist_id, CASE WHEN album_artist_id = 'unknown-artist' THEN 'Unknown artist' ELSE album_artist END, album_artist_sort FROM tracks
-WHERE album_artist_id IS NOT NULL;
+SELECT album_artist_id, CASE WHEN album_artist_id = 'unknown-artist' THEN 'Unknown artist' ELSE album_artist END, album_artist_sort, album_artist_sort_override FROM tracks
+WHERE album_artist_id IS NOT NULL
+) GROUP BY id, name;
 "#;
 
 const SEARCH_INDEX_NAME: &str = "tracks_search";

@@ -77,20 +77,23 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
     // The views shown, if computed for the same data.
     let shown = shown.filter(|shown| shown.data == data);
     if shown.is_none() {
-        // First: it drops from the catalog state the tags that are gone.
+        // First: it drops from the catalog state the tags and the page
+        // that are gone.
         tags::refresh(state).await?;
+        catalog::close_gone_page(state).await?;
     }
     let wanted = state.catalog_state.current();
     if shown.as_ref().is_some_and(|shown| shown.catalog == wanted) {
         return Ok(());
     }
-    // Paging or sorting the same listing does not change its totals: they
-    // are not read again on each scroll.
-    let known_totals = shown
+    // Paging or sorting the same listing does not change its totals, and
+    // paging does not change its marks: they are not read again on each
+    // scroll.
+    let known = shown
         .filter(|shown| catalog::same_listing(&shown.catalog, &wanted))
-        .and_then(|_| state.catalog.read(catalog::listing_totals_of));
+        .and_then(|_| state.catalog.read(catalog::known_of));
     let failures = crate::files::downloads::failures(state);
-    let view = catalog::catalog_view(&state.library, &wanted, &failures, known_totals).await?;
+    let view = catalog::catalog_view(&state.library, &wanted, &failures, known).await?;
     // Not published if the state changed meanwhile: that change woke the
     // projection, which computes for it next.
     if state.publish_catalog_for(&wanted, view) {

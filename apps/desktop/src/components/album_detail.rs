@@ -5,8 +5,8 @@ use tape_app::{
 };
 
 use crate::components::metadata_editor::EditorOrigin;
-use crate::helpers::format_millis;
-use crate::root::TapeRoot;
+use crate::helpers::{format_millis, with_year};
+use crate::root::{TagTarget, TapeRoot};
 use crate::theme::theme;
 
 /// The album's cover, in pixels: the size of its thumbnail.
@@ -66,7 +66,7 @@ impl TapeRoot {
                     div()
                         .text_base()
                         .text_color(t.text_secondary)
-                        .child(album.artist_name.clone()),
+                        .child(with_year(album.artist_name.clone(), album.year)),
                 )
                 .child(
                     div()
@@ -139,15 +139,11 @@ impl TapeRoot {
                         .iter()
                         .position(|disc| disc.tracks.start == index)
                         .map(|position| disc_header(&album.discs[position], position));
-                    let track_id = track.id.clone();
                     let tag_menu_track_id = track.id.clone();
                     let tag_menu_track_title = track.title.clone();
                     // Only a track whose file is on this device can be played.
                     let playable = matches!(track.file, tape_app::FileStatus::Local(_));
-                    let tag_button_active = self
-                        .track_tag_menu
-                        .as_ref()
-                        .is_some_and(|menu| menu.track_id == track.id);
+                    let tag_button_active = self.tag_picker_on(&track.id);
                     let duration = track
                         .duration_ms
                         .map(format_millis)
@@ -191,14 +187,15 @@ impl TapeRoot {
                         .child(Self::track_tag_button(
                             ("album-detail-track-tags", index),
                             tag_button_active,
-                            cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                                 cx.stop_propagation();
-                                this.open_track_tag_menu(
-                                    tag_menu_track_id.clone(),
+                                this.open_tag_picker(
+                                    TagTarget::Track(tag_menu_track_id.clone()),
                                     tag_menu_track_title.clone(),
                                     event.position(),
+                                    window,
+                                    cx,
                                 );
-                                cx.notify();
                             }),
                         ))
                         .child(
@@ -209,17 +206,9 @@ impl TapeRoot {
                                 .text_left()
                                 .text_color(t.text_muted)
                                 .child(duration),
-                        )
-                        .on_mouse_down(
-                            gpui::MouseButton::Right,
-                            Self::track_context_menu_opener(track, cx),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if playable {
-                                this.activate_track_from_view(track_id.clone());
-                            }
-                            cx.notify();
-                        }))
+                        );
+                    let row = self
+                        .track_row_behaviour(row, index, track, cx)
                         .into_any_element();
                     disc_header.into_iter().chain([row])
                 })
@@ -236,6 +225,7 @@ impl TapeRoot {
                     .id("album-detail-scroll")
                     .size_full()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll.page)
                     .child(
                         div()
                             .w_full()

@@ -7,8 +7,9 @@ use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackId};
 /// tape-player for it.
 pub use tape_player::Position;
 
-pub type TrackSortSpec = [TrackSortAttribute; 4];
-pub type AlbumSortSpec = [AlbumSortAttribute; 2];
+/// A sort: three keys, none repeated; each breaks the ties of those before.
+pub type TrackSortSpec = [SortBy<TrackSortKey>; 3];
+pub type AlbumSortSpec = [SortBy<AlbumSortKey>; 3];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SortOrder {
@@ -17,74 +18,87 @@ pub enum SortOrder {
     Down,
 }
 
+/// One key of a sort and its direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrackSortAttribute {
+pub struct SortBy<K> {
+    pub key: K,
+    pub order: SortOrder,
+}
+
+impl<K: Copy + PartialEq> SortBy<K> {
+    /// What a click on the column of `key` asks for: its order flipped if it
+    /// is what `sort` sorts by first, A to Z otherwise.
+    pub fn clicked(sort: &[SortBy<K>], key: K) -> Self {
+        let order = match sort.first() {
+            Some(first) if first.key == key && first.order == SortOrder::Up => SortOrder::Down,
+            _ => SortOrder::Up,
+        };
+        Self { key, order }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackSortKey {
     /// The order of a tag's tracks; only for a selection of exactly one tag.
     /// Never reversed: it is the order the user arranged, and the one its
     /// rows are dragged in.
     TagOrder,
-    Title(SortOrder),
-    Artist(SortOrder),
-    Album(SortOrder),
-    Year(SortOrder),
-    TrackNumber(SortOrder),
-    Duration(SortOrder),
+    Title,
+    Artist,
+    Album,
+    Year,
+    TrackNumber,
+    Duration,
 }
 
-impl Default for TrackSortAttribute {
-    fn default() -> Self {
-        Self::Title(SortOrder::default())
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlbumSortKey {
+    Title,
+    Artist,
+    Year,
 }
 
-pub const DEFAULT_TRACK_SORT: TrackSortSpec = [
-    TrackSortAttribute::Artist(SortOrder::Up),
-    TrackSortAttribute::Year(SortOrder::Up),
-    TrackSortAttribute::Album(SortOrder::Up),
-    TrackSortAttribute::TrackNumber(SortOrder::Up),
-];
+/// `SortOrder::Up` is A to Z.
+fn ascending<K>(keys: [K; 3]) -> [SortBy<K>; 3] {
+    keys.map(|key| SortBy {
+        key,
+        order: SortOrder::Up,
+    })
+}
+
+/// The tracks of an album then come in their order: the listing ends every
+/// sort by the track number.
+pub fn default_track_sort() -> TrackSortSpec {
+    use TrackSortKey::*;
+    ascending([Artist, Year, Album])
+}
 
 /// What a selection of one tag shows when it never showed tracks before.
-pub const TAG_TRACK_SORT: TrackSortSpec = [
-    TrackSortAttribute::TagOrder,
-    TrackSortAttribute::Artist(SortOrder::Up),
-    TrackSortAttribute::Year(SortOrder::Up),
-    TrackSortAttribute::Album(SortOrder::Up),
-];
+pub fn tag_track_sort() -> TrackSortSpec {
+    use TrackSortKey::*;
+    ascending([TagOrder, Artist, Year])
+}
+
+pub fn default_album_sort() -> AlbumSortSpec {
+    use AlbumSortKey::*;
+    ascending([Artist, Year, Title])
+}
 
 /// The most rows of tracks one view holds, whatever range is asked.
 pub const MAX_TRACK_ROWS: usize = 1024;
 
-pub const FALLBACK_TRACK_SORT: TrackSortSpec = [
-    TrackSortAttribute::Title(SortOrder::Down),
-    TrackSortAttribute::Artist(SortOrder::Down),
-    TrackSortAttribute::Year(SortOrder::Down),
-    TrackSortAttribute::TrackNumber(SortOrder::Down),
-];
-
-/// `sort`, with `first` ahead of it: the previous order breaks ties.
-pub(crate) fn prepend_track_sort(first: TrackSortAttribute, sort: TrackSortSpec) -> TrackSortSpec {
-    [first, sort[0], sort[1], sort[2]]
+/// `sort`, with `first` ahead of it: its key leaves the place it had, or the
+/// last key goes. The previous order breaks ties.
+pub(crate) fn sort_first<K: Copy + PartialEq>(
+    first: SortBy<K>,
+    sort: &[SortBy<K>; 3],
+) -> [SortBy<K>; 3] {
+    let mut sort = *sort;
+    let at = sort.iter().position(|by| by.key == first.key).unwrap_or(2);
+    sort[..=at].rotate_right(1);
+    sort[0] = first;
+    sort
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AlbumSortAttribute {
-    Title(SortOrder),
-    Artist(SortOrder),
-    Year(SortOrder),
-}
-
-impl Default for AlbumSortAttribute {
-    fn default() -> Self {
-        Self::Title(SortOrder::Up)
-    }
-}
-
-/// `SortOrder::Up` is A to Z, as for tracks.
-pub const DEFAULT_ALBUM_SORT: AlbumSortSpec = [
-    AlbumSortAttribute::Title(SortOrder::Up),
-    AlbumSortAttribute::Artist(SortOrder::Up),
-];
 
 /// A catalog length in seconds, as view models show it: milliseconds.
 pub(crate) fn duration_ms(duration_seconds: Option<u32>) -> Option<u64> {
@@ -135,11 +149,45 @@ pub struct ListingTotals {
     pub downloaded_bytes: u64,
 }
 
+/// Where a section of a listing starts: the first row whose primary sort
+/// value begins it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SectionMark {
+    pub row: usize,
+    pub label: String,
+}
+
+/// What narrows a listing. With its kind, it names the view shown.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ListingFilter {
+    /// The tag selection, sorted; `None`: the whole library.
+    pub tags: Option<Vec<TagId>>,
+    pub local_only: bool,
+}
+
+impl Default for TracksViewModel {
+    fn default() -> Self {
+        Self {
+            filter: ListingFilter::default(),
+            total_count: 0,
+            totals: ListingTotals::default(),
+            sort: default_track_sort(),
+            marks: Vec::new(),
+            rows: Vec::new(),
+            visible_range: 0..0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TracksViewModel {
+    pub filter: ListingFilter,
     pub total_count: usize,
     pub totals: ListingTotals,
     pub sort: TrackSortSpec,
+    /// The sections of all the tracks, not only the loaded rows, by the
+    /// primary sort key; none for the keys that have no sections.
+    pub marks: Vec<SectionMark>,
     pub rows: Vec<TrackRowViewModel>,
     pub visible_range: Range<usize>,
 }
@@ -152,9 +200,10 @@ pub struct TrackRowViewModel {
     pub album: Option<String>,
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
+    pub year: Option<u32>,
     pub artwork_path: Option<PathBuf>,
     pub duration_ms: Option<u64>,
-    /// The audio file: [`DownloadsViewModel::running`] has its bytes while it
+    /// The audio file:[`DownloadsViewModel::running`] has its bytes while it
     /// downloads (rows are not published again for each byte).
     pub blob: Option<BlobId>,
     pub file: FileStatus,
@@ -171,13 +220,30 @@ pub struct FileHolder {
     pub name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+impl Default for AlbumsViewModel {
+    fn default() -> Self {
+        Self {
+            filter: ListingFilter::default(),
+            total_count: 0,
+            library_is_empty: false,
+            totals: ListingTotals::default(),
+            sort: default_album_sort(),
+            marks: Vec::new(),
+            rows: Vec::new(),
+            visible_range: 0..0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlbumsViewModel {
+    pub filter: ListingFilter,
     pub total_count: usize,
     /// The library has no tracks at all, independent of the listing filter.
     pub library_is_empty: bool,
     pub totals: ListingTotals,
     pub sort: AlbumSortSpec,
+    pub marks: Vec<SectionMark>,
     pub rows: Vec<AlbumRowViewModel>,
     pub visible_range: Range<usize>,
 }
@@ -187,6 +253,7 @@ pub struct AlbumViewModel {
     pub id: AlbumId,
     pub name: String,
     pub artist_name: String,
+    pub year: Option<u32>,
     pub artwork_path: Option<PathBuf>,
     /// All its tracks', not only the rows loaded.
     pub files: CollectionFiles,
@@ -206,8 +273,10 @@ pub struct AlbumDiscViewModel {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ArtistsViewModel {
+    pub filter: ListingFilter,
     pub total_count: usize,
     pub totals: ListingTotals,
+    pub marks: Vec<SectionMark>,
     pub rows: Vec<ArtistRowViewModel>,
     pub visible_range: Range<usize>,
 }
@@ -252,6 +321,7 @@ pub struct AlbumRowViewModel {
     pub id: AlbumId,
     pub title: String,
     pub artist: String,
+    pub year: Option<u32>,
     pub artwork_path: Option<PathBuf>,
     /// All its tracks', whatever the listing's filter.
     pub files: CollectionFiles,
@@ -459,6 +529,9 @@ pub struct DownloadPlan {
 /// confirm it: the tracks whose file this device reported having.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RemovalPlan {
+    /// All the tracks of the scope, whether their file is here or not: what
+    /// `DeleteTracks` deletes.
+    pub scope_tracks: u32,
     pub tracks: u32,
     pub bytes: u64,
     /// Of them, those no other member reported having: their file may not

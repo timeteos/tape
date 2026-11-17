@@ -1,4 +1,192 @@
 use super::*;
+use gpui::point;
+use tape_app::CollectionFiles;
+use tape_core::AlbumId;
+
+/// The entries as text: `-` a separator, `~` a disabled item.
+fn lines(entries: &[Entry]) -> Vec<String> {
+    entries
+        .iter()
+        .map(|entry| match entry {
+            Entry::Separator => "-".to_owned(),
+            Entry::Label(label) => format!("~{label}"),
+            Entry::Item {
+                label,
+                enabled: false,
+                ..
+            } => format!("~{label}"),
+            Entry::Item { label, .. } => label.to_string(),
+        })
+        .collect()
+}
+
+fn track_menu(ids: &[&str], playable: bool) -> TrackContextMenuContext {
+    let tracks: Vec<TrackId> = ids.iter().map(|id| TrackId((*id).to_owned())).collect();
+    TrackContextMenuContext {
+        track_id: tracks[0].clone(),
+        track_title: "Sing".to_owned(),
+        tracks,
+        playable,
+        position: point(px(0.), px(0.)),
+        download: None,
+        removal: None,
+    }
+}
+
+#[test]
+fn the_menu_of_one_track_ends_with_the_deletion() {
+    let entries = track_entries(&track_menu(&["a"], true), true);
+    assert_eq!(
+        lines(&entries),
+        [
+            "Play",
+            "Play next",
+            "Add to queue",
+            "-",
+            "~Download",
+            "~Remove from this device",
+            "-",
+            "Edit metadata…",
+            "Tags…",
+            "-",
+            "Delete from library…",
+        ]
+    );
+    assert_eq!(
+        entries.last(),
+        Some(&Entry::item(
+            "Delete from library…",
+            true,
+            MenuAction::DeleteTracks {
+                scope: DownloadScope::Track(TrackId("a".to_owned())),
+                name: "\"Sing\"".to_owned(),
+            }
+        ))
+    );
+    // A track that is not here is not played or queued.
+    assert_eq!(
+        lines(&track_entries(&track_menu(&["a"], false), true))[..3],
+        ["~Play", "~Play next", "~Add to queue"]
+    );
+}
+
+#[test]
+fn the_menu_of_a_selection_adds_to_a_tag_and_deletes_them_all() {
+    let entries = track_entries(&track_menu(&["a", "b", "c"], true), true);
+    assert_eq!(
+        lines(&entries),
+        [
+            "~3 tracks selected",
+            "Edit 3 tracks…",
+            "Add to tag…",
+            "-",
+            "~Download",
+            "~Remove from this device",
+            "-",
+            "Delete from library…",
+        ]
+    );
+    let Some(Entry::Item { action, .. }) = entries.last() else {
+        panic!("no last item");
+    };
+    assert_eq!(
+        action,
+        &MenuAction::DeleteTracks {
+            scope: DownloadScope::Tracks(vec![
+                TrackId("a".to_owned()),
+                TrackId("b".to_owned()),
+                TrackId("c".to_owned())
+            ]),
+            name: "3 tracks".to_owned(),
+        }
+    );
+}
+
+fn files(tracks: u32, local: u32) -> CollectionFiles {
+    CollectionFiles {
+        tracks,
+        local,
+        ..CollectionFiles::default()
+    }
+}
+
+#[test]
+fn the_menu_of_an_album_queues_downloads_tags_and_deletes() {
+    let album = AlbumRowViewModel {
+        id: AlbumId("m".to_owned()),
+        title: "Moon Safari".to_owned(),
+        artist: "Air".to_owned(),
+        year: None,
+        artwork_path: None,
+        files: files(10, 4),
+    };
+    let menu = AlbumContextMenu {
+        album,
+        position: point(px(0.), px(0.)),
+    };
+    assert_eq!(
+        lines(&album_entries(&menu, true)),
+        [
+            "Play next",
+            "Add to queue",
+            "Download",
+            "Remove from this device",
+            "-",
+            "Add to tag…",
+            "-",
+            "Delete from library…",
+        ]
+    );
+    // Nothing here and nothing to play: only the tag and the deletion act.
+    let mut empty = menu.clone();
+    empty.album.files = files(10, 0);
+    assert_eq!(
+        lines(&album_entries(&empty, false))[..4],
+        [
+            "~Play next",
+            "~Add to queue",
+            "Download",
+            "~Remove from this device"
+        ]
+    );
+}
+
+#[test]
+fn the_menu_of_a_tag_ends_with_its_deletion() {
+    let menu = TagContextMenu {
+        tag: TagViewModel {
+            id: TagId("g".to_owned()),
+            name: "jazz".to_owned(),
+            description: None,
+            image_path: None,
+            has_image: false,
+            files: files(2, 2),
+        },
+        position: point(px(0.), px(0.)),
+    };
+    let entries = tag_entries(&menu, true);
+    assert_eq!(
+        lines(&entries),
+        [
+            "Play next",
+            "Add to queue",
+            "~Download tag",
+            "Remove from this device",
+            "-",
+            "Delete tag…",
+        ]
+    );
+    let Some(Entry::Item { action, .. }) = entries.last() else {
+        panic!("no last item");
+    };
+    assert_eq!(
+        action,
+        &MenuAction::DeleteTag {
+            tag_id: TagId("g".to_owned()),
+            name: "\"jazz\"".to_owned(),
+        }
+    );
+}
 
 #[test]
 fn one_track_alone_is_its_own_scope() {

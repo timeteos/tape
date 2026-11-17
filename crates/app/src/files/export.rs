@@ -48,6 +48,8 @@ impl TapeApp {
                         artist: track.artist,
                         album: track.album,
                         album_artist: track.album_artist,
+                        artist_sort_name: track.artist_sort_name,
+                        album_artist_sort_name: track.album_artist_sort_name,
                         track_number: track.track_number,
                         disc_number: track.disc_number,
                         year: track.year,

@@ -5,7 +5,7 @@
 use super::ConfigStore;
 use crate::state::catalog_state::ListingKind;
 use crate::{
-    AlbumSortAttribute, AlbumSortSpec, AppResult, SortOrder, TrackSortAttribute, TrackSortSpec,
+    AlbumSortKey, AlbumSortSpec, AppResult, SortBy, SortOrder, TrackSortKey, TrackSortSpec,
 };
 
 /// What this device remembers of a selection's listing view. `None` for what
@@ -95,70 +95,71 @@ fn decode_kind(text: &str) -> Option<ListingKind> {
     }
 }
 
+const TRACK_KEYS: [(TrackSortKey, &str); 7] = [
+    (TrackSortKey::TagOrder, "tag"),
+    (TrackSortKey::Title, "title"),
+    (TrackSortKey::Artist, "artist"),
+    (TrackSortKey::Album, "album"),
+    (TrackSortKey::Year, "year"),
+    (TrackSortKey::TrackNumber, "track"),
+    (TrackSortKey::Duration, "duration"),
+];
+
+const ALBUM_KEYS: [(AlbumSortKey, &str); 3] = [
+    (AlbumSortKey::Title, "title"),
+    (AlbumSortKey::Artist, "artist"),
+    (AlbumSortKey::Year, "year"),
+];
+
 /// A sort is kept as tokens `<name><+|->` joined by commas, `+` ascending
-/// (`artist+,year+,album+,track+`).
-fn encode_sort<const N: usize>(parts: [(&str, SortOrder); N]) -> String {
-    let token = |(name, order): (&str, SortOrder)| {
-        let sign = if order == SortOrder::Up { '+' } else { '-' };
-        format!("{name}{sign}")
+/// (`artist+,year+,album+,track+`), by the names of `keys`.
+fn encode_sort<K: Copy + PartialEq>(sort: &[SortBy<K>], keys: &[(K, &str)]) -> String {
+    let token = |by: &SortBy<K>| {
+        let name = keys
+            .iter()
+            .find(|(key, _)| *key == by.key)
+            .map(|(_, name)| name);
+        let sign = if by.order == SortOrder::Up { '+' } else { '-' };
+        format!("{}{sign}", name.unwrap_or(&""))
     };
-    parts.map(token).join(",")
+    sort.iter().map(token).collect::<Vec<_>>().join(",")
 }
 
-/// The attributes of `text`, read by `attribute`; `None` unless there are
-/// exactly `N` readable ones.
-fn decode_sort<T, const N: usize>(
-    text: &str,
-    attribute: impl Fn(&str, SortOrder) -> Option<T>,
-) -> Option<[T; N]> {
-    let token = |token: &str| match token.strip_suffix('+') {
-        Some(name) => attribute(name, SortOrder::Up),
-        None => attribute(token.strip_suffix('-')?, SortOrder::Down),
+/// The sort `text` holds; `None` unless it has three tokens, all readable,
+/// and none repeats a key.
+fn decode_sort<K: Copy + PartialEq>(text: &str, keys: &[(K, &str)]) -> Option<[SortBy<K>; 3]> {
+    let token = |token: &str| {
+        let (name, order) = match token.strip_suffix('+') {
+            Some(name) => (name, SortOrder::Up),
+            None => (token.strip_suffix('-')?, SortOrder::Down),
+        };
+        let key = keys.iter().find(|(_, known)| *known == name)?.0;
+        Some(SortBy { key, order })
     };
-    let attributes: Option<Vec<T>> = text.split(',').map(token).collect();
-    attributes?.try_into().ok()
+    let sort: Vec<SortBy<K>> = text.split(',').map(token).collect::<Option<_>>()?;
+    let repeats = |at: usize| sort[..at].iter().any(|by| by.key == sort[at].key);
+    let unique = (0..sort.len()).all(|at| !repeats(at));
+    sort.try_into().ok().filter(|_| unique)
 }
 
 fn encode_track_sort(sort: &TrackSortSpec) -> String {
-    encode_sort(sort.map(|attribute| match attribute {
-        TrackSortAttribute::TagOrder => ("tag", SortOrder::Up),
-        TrackSortAttribute::Title(order) => ("title", order),
-        TrackSortAttribute::Artist(order) => ("artist", order),
-        TrackSortAttribute::Album(order) => ("album", order),
-        TrackSortAttribute::Year(order) => ("year", order),
-        TrackSortAttribute::TrackNumber(order) => ("track", order),
-        TrackSortAttribute::Duration(order) => ("duration", order),
-    }))
+    encode_sort(sort, &TRACK_KEYS)
 }
 
 fn decode_track_sort(text: &str) -> Option<TrackSortSpec> {
-    decode_sort(text, |name, order| match name {
-        "tag" if order == SortOrder::Up => Some(TrackSortAttribute::TagOrder),
-        "title" => Some(TrackSortAttribute::Title(order)),
-        "artist" => Some(TrackSortAttribute::Artist(order)),
-        "album" => Some(TrackSortAttribute::Album(order)),
-        "year" => Some(TrackSortAttribute::Year(order)),
-        "track" => Some(TrackSortAttribute::TrackNumber(order)),
-        "duration" => Some(TrackSortAttribute::Duration(order)),
-        _ => None,
+    // A tag's order is never reversed.
+    decode_sort(text, &TRACK_KEYS).filter(|sort| {
+        sort.iter()
+            .all(|by| by.key != TrackSortKey::TagOrder || by.order == SortOrder::Up)
     })
 }
 
 fn encode_album_sort(sort: &AlbumSortSpec) -> String {
-    encode_sort(sort.map(|attribute| match attribute {
-        AlbumSortAttribute::Title(order) => ("title", order),
-        AlbumSortAttribute::Artist(order) => ("artist", order),
-        AlbumSortAttribute::Year(order) => ("year", order),
-    }))
+    encode_sort(sort, &ALBUM_KEYS)
 }
 
 fn decode_album_sort(text: &str) -> Option<AlbumSortSpec> {
-    decode_sort(text, |name, order| match name {
-        "title" => Some(AlbumSortAttribute::Title(order)),
-        "artist" => Some(AlbumSortAttribute::Artist(order)),
-        "year" => Some(AlbumSortAttribute::Year(order)),
-        _ => None,
-    })
+    decode_sort(text, &ALBUM_KEYS)
 }
 
 #[cfg(test)]

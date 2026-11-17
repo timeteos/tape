@@ -10,6 +10,7 @@ fn track(file: TrackFile, holders: &[(&str, &str)]) -> TrackRowViewModel {
         album: None,
         track_number: None,
         disc_number: None,
+        year: None,
         artwork_path: None,
         duration_ms: None,
         blob: Some(BlobId([1; 32])),

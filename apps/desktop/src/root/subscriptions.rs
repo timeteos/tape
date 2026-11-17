@@ -3,9 +3,10 @@
 use std::time::Duration;
 
 use gpui::Context;
-use tape_app::{AppView, Session, SetupView, StateView, TapeMode};
+use tape_app::{AppView, Session, SetupView, StateView};
 use tokio::sync::watch;
 
+use super::scroll::ListingScroll;
 use super::{TapeRoot, command_facades, initial_views};
 use crate::search_list;
 
@@ -20,10 +21,9 @@ impl TapeRoot {
         cx.spawn(async move |this, cx| {
             while sessions.changed().await.is_ok() {
                 let updated = this.update(cx, |this, cx| {
-                    // Their tracks belong to the session that ended; late
+                    // What they show belongs to the session that ended; late
                     // answers to it are ignored.
-                    this.metadata_editor = None;
-                    this.library_care = None;
+                    this.overlays.clear();
                     this.ui_generation += 1;
                     let state = this.app_shell.view_state();
                     this.apply_state_snapshot(&state);
@@ -134,6 +134,10 @@ impl TapeRoot {
 
                 let next_view = catalog_updates.borrow().clone();
                 let _ = this.update(cx, |this, cx| {
+                    // The selection is of the rows shown: other rows clear it.
+                    if this.scroll.show(&next_view) {
+                        this.clear_selection();
+                    }
                     this.catalog_view = next_view;
                     // The window asked for is loaded, or the app showed
                     // other rows on its own (a tag deleted, say): the list
@@ -170,11 +174,13 @@ impl TapeRoot {
                 let next_view = search_updates.borrow().clone();
                 let _ = this.update(cx, |this, cx| {
                     // The answer to an older text is not shown.
-                    if this.is_search_modal_open && next_view.query == this.search_draft {
-                        this.search_results = next_view;
-                        this.search_expanded = [false; 3];
-                        this.search_selected = search_list::first_selectable(&this.search_rows());
-                        this.search_scroll.scroll_to_item(0);
+                    if let Some(search) = this.search_mut()
+                        && next_view.query == search.input.read(cx).text()
+                    {
+                        search.results = next_view;
+                        search.expanded = [false; 3];
+                        search.selected = search_list::first_selectable(&search.rows());
+                        search.scroll.scroll_to_item(0);
                         cx.notify();
                     }
                 });
@@ -275,20 +281,14 @@ impl TapeRoot {
         ) = initial_views(state);
 
         self.app_mode = app_mode;
-        if app_mode == TapeMode::App {
-            self.library_setup_modal = None;
-        } else {
-            // Left the library (or it closed): no modal of it stays open.
-            self.close_library_info_modal();
-            self.is_settings_modal_open = false;
-        }
         self.is_leaving_library = false;
         self.leave_armed_at = None;
         self.player_view = player_view;
+        self.scroll = ListingScroll::default();
+        self.scroll.show(&catalog_view);
         self.catalog_view = catalog_view;
         self.requested_track_rows = None;
         self.tracklist_view = tracklist_view;
-        self.close_search_modal();
         self.tags_view = tags_view;
         self.status_view = status_view;
         self.library_info_view = library_info_view;
@@ -298,13 +298,6 @@ impl TapeRoot {
         self.setup_commands = setup_commands;
         self.is_filter_panel_open = true;
         self.is_tracklist_panel_open = false;
-        self.removal_modal = None;
-        self.no_space = None;
-        self.is_downloads_modal_open = false;
-        self.track_tag_menu = None;
-        self.track_context_menu = None;
-        self.tag_context_menu = None;
-        self.selected_tracks.clear();
-        self.selection_anchor = None;
+        self.clear_selection();
     }
 }

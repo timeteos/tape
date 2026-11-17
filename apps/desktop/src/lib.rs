@@ -51,7 +51,7 @@ actions!(
         ToggleTracklist,
         OpenSearch,
         TogglePlayback,
-        ClearSearch,
+        Dismiss,
         Quit,
         OpenSettings,
         ImportMusic,
@@ -65,7 +65,6 @@ actions!(
         CancelEdit,
         FocusNextField,
         FocusPreviousField,
-        CareBack,
         CareOpen,
         CareNext,
         CarePrevious,
@@ -94,11 +93,12 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                 KeyBinding::new("secondary-f", OpenSearch, Some("Tape")),
                 // Not in a text input: there, a space is text.
                 KeyBinding::new("space", TogglePlayback, Some("Tape && !TapeTextInput")),
-                KeyBinding::new("escape", ClearSearch, Some("TapeSearch")),
+                // Escape closes what is on top; a focused input outside the
+                // overlays has its own (below).
+                KeyBinding::new("escape", Dismiss, Some("Tape")),
+                KeyBinding::new("escape", Dismiss, Some("TapeOverlay")),
                 KeyBinding::new("secondary-i", EditMetadata, Some("Tape")),
-                // The metadata editor, and Library care; deeper contexts
-                // than "TapeSearch", so their Escape wins.
-                KeyBinding::new("escape", CancelEdit, Some("TapeEditor")),
+                // The metadata editor, and Library care.
                 KeyBinding::new("enter", SaveEdit, Some("TapeEditor")),
                 KeyBinding::new("secondary-enter", SaveEdit, Some("TapeEditor")),
                 KeyBinding::new("tab", FocusNextField, Some("TapeEditor")),
@@ -106,14 +106,13 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                 // The selected tag's header, inside "Tape".
                 KeyBinding::new("escape", CancelEdit, Some("TapeTagHeader")),
                 KeyBinding::new("enter", SaveEdit, Some("TapeTagHeader")),
-                KeyBinding::new("escape", CareBack, Some("TapeCare")),
                 KeyBinding::new("enter", CareOpen, Some("TapeCare")),
                 KeyBinding::new("down", CareNext, Some("TapeCare")),
                 KeyBinding::new("up", CarePrevious, Some("TapeCare")),
             ]);
             components::text_input::bind_keys(cx);
 
-            // No context: works in both the "Tape" and "TapeSearch" key contexts.
+            // No context: works in both the "Tape" and "TapeOverlay" key contexts.
             #[cfg(feature = "frame-overlay")]
             cx.bind_keys([
                 KeyBinding::new("f12", ToggleFrameOverlay, None),
@@ -166,6 +165,14 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                     window.set_debug_frame_overlay_mode(gpui::DebugFrameOverlayMode::Full);
                     let view = cx.new(|cx| TapeRoot::new(app_shell, cx));
                     view.focus_handle(cx).focus(window, cx);
+                    // What had the keys left the window (an overlay with an
+                    // input closed): the root takes them back.
+                    view.update(cx, |_, cx| {
+                        cx.on_focus_lost(window, |this, window, cx| {
+                            this.focus_handle.focus(window, cx);
+                        })
+                        .detach();
+                    });
                     view
                 },
             )

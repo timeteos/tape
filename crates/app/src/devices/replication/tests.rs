@@ -52,6 +52,8 @@ fn track(title: &str, blob: u8) -> NewTrack {
         artist: "Artist".into(),
         album: None,
         album_artist: None,
+        artist_sort_name: None,
+        album_artist_sort_name: None,
         track_number: None,
         disc_number: None,
         year: None,

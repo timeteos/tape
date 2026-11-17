@@ -2,9 +2,9 @@ use std::future::Future;
 use std::sync::Mutex;
 
 use tape_app::{
-    AlbumSortAttribute, AppCommand, AppView, CatalogCommand, CollectionKind, CommandView,
-    DeviceCommand, DownloadScope, FileCommand, NotificationCommand, Order, PlaybackCommand,
-    SetupCommand, SortOrder, StateView, TapeApp, TrackSortAttribute,
+    AlbumSortKey, AppCommand, AppView, CatalogCommand, CollectionKind, CommandView, DeviceCommand,
+    DownloadScope, FileCommand, NotificationCommand, Order, PlaybackCommand, SetupCommand, SortBy,
+    SortOrder, StateView, TapeApp, TrackSortKey,
 };
 use tape_core::TagId;
 
@@ -65,32 +65,34 @@ pub enum MobileLibraryGroupBy {
     Artist,
 }
 
-fn parse_track_sort(name: &str, order: SortOrder) -> MobileBridgeResult<TrackSortAttribute> {
-    Ok(match name {
-        "artist" => TrackSortAttribute::Artist(order),
-        "title" => TrackSortAttribute::Title(order),
-        "album" => TrackSortAttribute::Album(order),
-        "year" => TrackSortAttribute::Year(order),
-        "duration" => TrackSortAttribute::Duration(order),
+fn parse_track_sort(name: &str, order: SortOrder) -> MobileBridgeResult<SortBy<TrackSortKey>> {
+    let key = match name {
+        "artist" => TrackSortKey::Artist,
+        "title" => TrackSortKey::Title,
+        "album" => TrackSortKey::Album,
+        "year" => TrackSortKey::Year,
+        "duration" => TrackSortKey::Duration,
         other => {
             return Err(MobileBridgeError::new(format!(
                 "unknown track sort: {other}"
             )));
         }
-    })
+    };
+    Ok(SortBy { key, order })
 }
 
-fn parse_album_sort(name: &str, order: SortOrder) -> MobileBridgeResult<AlbumSortAttribute> {
-    Ok(match name {
-        "title" => AlbumSortAttribute::Title(order),
-        "artist" => AlbumSortAttribute::Artist(order),
-        "year" => AlbumSortAttribute::Year(order),
+fn parse_album_sort(name: &str, order: SortOrder) -> MobileBridgeResult<SortBy<AlbumSortKey>> {
+    let key = match name {
+        "title" => AlbumSortKey::Title,
+        "artist" => AlbumSortKey::Artist,
+        "year" => AlbumSortKey::Year,
         other => {
             return Err(MobileBridgeError::new(format!(
                 "unknown album sort: {other}"
             )));
         }
-    })
+    };
+    Ok(SortBy { key, order })
 }
 
 /// The rows of the track listing asked for when it is shown; the UI asks for

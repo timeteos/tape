@@ -163,6 +163,13 @@ impl UniformGrid {
         }
     }
 
+    /// The items a line holds in a grid `viewport_width` wide.
+    pub fn columns(&self, viewport_width: Pixels) -> usize {
+        self.sizing()
+            .metrics(viewport_width, self.item_count)
+            .columns
+    }
+
     fn compute_metrics(&self, viewport_width: Pixels) -> GridMetrics {
         self.sizing().metrics(viewport_width, self.item_count)
     }

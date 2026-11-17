@@ -133,10 +133,12 @@ impl Sim {
             },
             20..=31 => {
                 let track = *rng.pick(&tracks)?;
-                let value = match rng.below(5) {
+                let value = match rng.below(7) {
                     0 => TrackValue::Title(format!("Title {}", rng.below(4))),
                     1 => TrackValue::Artist(format!("Artist {}", rng.below(3))),
                     2 => TrackValue::Album(format!("Album {}", rng.below(3))),
+                    5 => TrackValue::ArtistSortName(format!("Sort {}", rng.below(3))),
+                    6 => TrackValue::AlbumArtistSortName(format!("Sort {}", rng.below(3))),
                     3 => TrackValue::AlbumArtist(format!("Artist {}", rng.below(3))),
                     _ => TrackValue::Year(1990 + rng.below(5) as u32),
                 };
@@ -147,6 +149,8 @@ impl Sim {
                 field: *rng.pick(&[
                     TrackField::Album,
                     TrackField::AlbumArtist,
+                    TrackField::ArtistSortName,
+                    TrackField::AlbumArtistSortName,
                     TrackField::TrackNumber,
                     TrackField::DiscNumber,
                     TrackField::Year,
@@ -350,6 +354,8 @@ pub fn new_track(blob: u8) -> OperationKind {
         artist: "Band".into(),
         album: Some("Album".into()),
         album_artist: None,
+        artist_sort_name: None,
+        album_artist_sort_name: None,
         track_number: None,
         disc_number: None,
         year: Some(2000),

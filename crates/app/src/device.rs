@@ -34,6 +34,11 @@ pub(crate) struct Device {
     pub(crate) row_changes: RowChanges,
     /// `None`: syncing is off (not asked for, or the network cannot start).
     pub(crate) network: Option<Network>,
+    /// Held while deleting the files no track has any more, from finding
+    /// them unused to deleting them, and by an import from placing a file
+    /// to writing its track: a file an import just reused is never deleted
+    /// as unused.
+    pub(crate) unused_files: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// The device on the network (ADR 0004), present or absent as a whole.
@@ -93,6 +98,7 @@ impl Device {
             store,
             row_changes,
             network,
+            unused_files: Arc::default(),
         })
     }
 }

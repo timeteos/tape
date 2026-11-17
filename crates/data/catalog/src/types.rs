@@ -47,6 +47,8 @@ pub struct Track {
     pub album_id: AlbumId,
     pub album: Option<String>,
     pub album_artist: Option<String>,
+    pub artist_sort_name: Option<String>,
+    pub album_artist_sort_name: Option<String>,
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
     pub year: Option<u32>,
@@ -109,6 +111,7 @@ pub struct CatalogTrackRow {
     pub duration_seconds: Option<u32>,
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
+    pub year: Option<u32>,
 }
 
 /// The audio files of a collection (an album, an artist, a tag, the
@@ -209,6 +212,11 @@ impl Track {
             F::Artist => Some(V::Artist(self.artist.clone())),
             F::Album => self.album.clone().map(V::Album),
             F::AlbumArtist => self.album_artist.clone().map(V::AlbumArtist),
+            F::ArtistSortName => self.artist_sort_name.clone().map(V::ArtistSortName),
+            F::AlbumArtistSortName => self
+                .album_artist_sort_name
+                .clone()
+                .map(V::AlbumArtistSortName),
             F::TrackNumber => self.track_number.map(V::TrackNumber),
             F::DiscNumber => self.disc_number.map(V::DiscNumber),
             F::Year => self.year.map(V::Year),

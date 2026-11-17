@@ -85,6 +85,12 @@ fn write_tags(path: &Path, file_type: FileType, fields: &ExportTags) -> Result<(
     if let Some(album_artist) = &fields.album_artist {
         tag.insert_text(ItemKey::AlbumArtist, album_artist.clone());
     }
+    if let Some(name) = &fields.artist_sort_name {
+        tag.insert_text(ItemKey::TrackArtistSortOrder, name.clone());
+    }
+    if let Some(name) = &fields.album_artist_sort_name {
+        tag.insert_text(ItemKey::AlbumArtistSortOrder, name.clone());
+    }
     if let Some(number) = fields.track_number {
         tag.set_track(number);
     }

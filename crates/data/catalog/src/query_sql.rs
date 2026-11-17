@@ -21,7 +21,8 @@ pub fn tracks_query(query: TrackQuery) -> Result<SqlQuery, CatalogError> {
                tracks.artist_id, tracks.artist, tracks.album_id, tracks.album, tracks.album_artist,
                tracks.track_number, tracks.disc_number, tracks.year,
                tracks.cover_blob_id, tracks.cover_size,
-               (SELECT COALESCE(SUM(listens), 0) FROM plays WHERE plays.track_id = tracks.id)
+               (SELECT COALESCE(SUM(listens), 0) FROM plays WHERE plays.track_id = tracks.id),
+               tracks.artist_sort_name, tracks.album_artist_sort_name
         FROM {from}
         "#,
     );
@@ -79,7 +80,8 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
             tracks.cover_size,
             tracks.duration_seconds,
             tracks.track_number,
-            tracks.disc_number
+            tracks.disc_number,
+            tracks.year
         FROM {from}
         "#,
         artist_label = crate::grouping::artist_label("tracks.artist"),
@@ -134,6 +136,58 @@ pub fn track_count_query(filter: TrackFilter) -> Result<SqlQuery, CatalogError> 
     })
 }
 
+/// The sections of a listing sorted by `order`, in its order, with their
+/// number of tracks: the first character of the title, album or artist
+/// sort key (NULL when there is none), or the year as text. Sections the
+/// order does not keep apart (a letter and its capital after `upper`, two
+/// that fold to one label) are adjacent: the caller merges them. Only for
+/// those sorts.
+pub fn track_sections_query(
+    filter: &TrackFilter,
+    order: TrackSortOrder,
+) -> Result<SqlQuery, CatalogError> {
+    let direction = if order.ascending { "ASC" } else { "DESC" };
+    // The column and collation `track_order_by` sorts by.
+    let (section, column, collation) = match order.sort {
+        // `upper` is ASCII only, as `NOCASE` is: the letters it merges are
+        // the ones the order does not tell apart.
+        TrackSort::Title => (
+            "upper(substr(tracks.title, 1, 1))",
+            "tracks.title",
+            "NOCASE",
+        ),
+        TrackSort::Album => (
+            "upper(substr(tracks.album, 1, 1))",
+            "tracks.album",
+            "NOCASE",
+        ),
+        TrackSort::Artist => (
+            "substr(tracks.artist_sort, 1, 1)",
+            "tracks.artist_sort",
+            "BINARY",
+        ),
+        TrackSort::Year => ("CAST(tracks.year AS TEXT)", "tracks.year", "BINARY"),
+        _ => {
+            return Err(CatalogError::InvalidInput(
+                "sections only exist for the title, album, artist and year sorts".into(),
+            ));
+        }
+    };
+    let mut builder = SqlBuilder::new();
+    let mut sql = format!("SELECT {section}, COUNT(*) FROM tracks");
+    if let Some(where_sql) = builder.track_filter(filter, "tracks")? {
+        sql.push_str(" WHERE ");
+        sql.push_str(&where_sql);
+    }
+    sql.push_str(&format!(
+        " GROUP BY 1 ORDER BY MIN({column} COLLATE {collation}) COLLATE {collation} {direction}"
+    ));
+    Ok(SqlQuery {
+        sql,
+        params: builder.params,
+    })
+}
+
 /// The number of rows `album_groups_query` returns without pagination: the
 /// albums with at least one track matching `filter`.
 pub fn album_group_count_query(filter: &TrackFilter) -> Result<SqlQuery, CatalogError> {
@@ -172,14 +226,14 @@ pub fn album_groups_query(
         None => String::from(
             r#"
             SELECT albums.id, albums.title, albums.artist_id, albums.artist, albums.year,
-                   albums.tracks, albums.duration
+                   albums.tracks, albums.duration, albums.artist_sort
             FROM albums
             "#,
         ),
         Some(where_sql) => format!(
             r#"
             SELECT albums.id, albums.title, albums.artist_id, albums.artist, albums.year,
-                   COUNT(tracks.id), SUM(tracks.duration_seconds)
+                   COUNT(tracks.id), SUM(tracks.duration_seconds), albums.artist_sort
             FROM albums
             JOIN tracks ON tracks.album_id = albums.id
             WHERE {where_sql}

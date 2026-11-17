@@ -155,7 +155,14 @@ enum Page { Album(AlbumId), Artist(ArtistId) }
 
 Only the track listing comes by ranges of rows, at most `MAX_TRACK_ROWS` in one view whatever
 range is asked; albums and artists come whole. A page opens over the listing, which it leaves
-untouched. The UI sends only what changes:
+untouched. Each listing's view also has `marks` (`SectionMark { row, label }`): where each section
+of the primary sort key starts, for a navigation rail: the first letter of a name (`#` for what is
+no letter; an artist by its name without article), the year (`—` unknown); none for a track
+number, a duration or a tag's order. Albums and artists make them from their rows; the tracks
+from one grouped query over the whole listing (`Catalog::track_sections`), as the rows are not
+all loaded. They are kept, like the totals, while only the window of rows changes, and read again
+when the sort does (`catalog::Known`). Each listing's view also says what narrows it (`filter`: the
+sorted tag selection, `local_only`), so a frontend knows which view arrived. The UI sends only what changes:
 
 - `ShowTracks { range }`, `ShowAlbums`, `ShowArtists` replace what the listing
   shows and close any page. The sort is not the UI's to choose: each tag selection remembers, in
@@ -163,16 +170,33 @@ untouched. The UI sends only what changes:
   of each listing. `SetTagFilter` shows the new selection's listing; a selection never seen keeps
   the listing shown, in its default sort. Showing a selection, by either command, remembers its
   listing.
-- `SetTrackSort`, `SetAlbumSort` put an attribute first in the sort shown and remember it for the
-  view. Dropped when that listing is not shown, or a page is open.
-- `TrackSortAttribute::TagOrder` (`tag+` in the device database) is the order of a tag's tracks
+- `SetTrackSort(SortBy<TrackSortKey>)`, `SetAlbumSort(SortBy<AlbumSortKey>)` put a key, in the
+  given order, first in the sort shown and remember it for the view: its key leaves the place it
+  had, or the last key goes; the others keep their order and break ties. A sort is three keys,
+  none twice (`artist+,year+,album+` in the device database). After them, the track listing
+  always ends by the track number, so an album's tracks come in their order. Default sorts are
+  `default_track_sort()` (artist, year, album), `tag_track_sort()` and `default_album_sort()`
+  (artist, year, title). Dropped when that listing is not shown, or a page is open.
+- `TrackSortKey::TagOrder` (`tag+` in the device database) is the order of a tag's tracks
   ([ADR 0001](../../docs/decisions/0001-operation-log-and-replication.md), "Positions in a tag"),
   for a selection of exactly one tag. It has no direction: a reversed playlist means nothing to
   the user, and rows are dragged in its order. A selection of one tag never seen sorts by
-  `TAG_TRACK_SORT` (tag order, artist, year, album); every other keeps `DEFAULT_TRACK_SORT`.
+  `tag_track_sort()` (tag order, artist, year); every other keeps `default_track_sort()`.
   `SetTrackSort(TagOrder)` is dropped for any other selection, and a remembered `TagOrder` is
   left out of the query when the selection is not one tag. A selection of one tag filters with
   `has_tag`, the filter the catalog's tag order needs.
+- `AlbumViewModel::year` and `AlbumRowViewModel::year` are the album's year as the catalog's
+  `albums` view has it (the earliest of its tracks').
+- `CatalogCommand::DeleteTracks(DownloadScope)` deletes the scope's tracks from the library for
+  every device (`DeleteTrack` operations, one write). Their downloads stop and their audio files
+  go from this device (`files/cleanup.rs`, with the safety rules of `DeleteFiles`), the track
+  playing included; a file another track of the library, another library on the device, or the
+  user's own folders hold stays. The playing track is then handled as one deleted on another
+  device: the player view drops it. Covers stay in the device storage; nothing sweeps them
+  (only leaving a library does). `RemovalPlan::scope_tracks` counts the scope's tracks, whether
+  their file is here or not.
+- `TagCommand::AddAlbumToTag { tag_id, album_id }` adds the album's tracks, in its order (disc,
+  track number), as `AddTracksToTag` does.
 - `TagCommand::MoveTracks { tag_id, track_ids, placement }` moves tracks of a tag (keeping
   their order relative to each other) just before or after a track of it (`Placement`); the
   listing follows.

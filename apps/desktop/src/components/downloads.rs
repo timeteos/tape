@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{Context, SharedString, div, px, relative};
+use gpui::{Context, SharedString, Window, div, px, relative};
 use tape_app::{AppCommand, CollectionFiles, DownloadPlan, DownloadScope, FileCommand};
 
 use crate::components::file_status::fraction;
@@ -8,7 +8,7 @@ use crate::components::progress_ring::{half_disc, progress_ring};
 use crate::components::tooltip::Tooltip;
 use crate::helpers::{format_bytes, tracks_text};
 use crate::icons::Icon;
-use crate::root::TapeRoot;
+use crate::root::{Overlay, TapeRoot};
 use crate::theme::theme;
 
 /// Whether a download fits in the free space (unknown: it may).
@@ -67,15 +67,19 @@ pub(crate) fn collection_state(files: &CollectionFiles) -> CollectionState {
 impl TapeRoot {
     /// Downloads `scope`, or, if it does not fit in the free space, says so
     /// instead.
-    pub(crate) fn request_download(&mut self, scope: DownloadScope, cx: &mut Context<Self>) {
+    pub(crate) fn request_download(
+        &mut self,
+        scope: DownloadScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let app = self.app_shell.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let plan = app.plan_download(scope.clone()).await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 match plan {
                     Ok(plan) if !fits(&plan) => {
-                        this.close_menus_and_modals();
-                        this.no_space = Some(plan);
+                        this.open_overlay(Overlay::NoSpace(plan), window, cx);
                     }
                     // A plan that cannot be read: the command says why.
                     _ => {
@@ -112,8 +116,8 @@ impl TapeRoot {
             Self::ghost_text_button(
                 (id, 0usize),
                 label,
-                cx.listener(move |this, _, _, cx| {
-                    this.request_download(scope.clone(), cx);
+                cx.listener(move |this, _, window, cx| {
+                    this.request_download(scope.clone(), window, cx);
                     cx.notify();
                 }),
             )
@@ -124,9 +128,8 @@ impl TapeRoot {
             Self::ghost_text_button(
                 (id, 1usize),
                 "Remove…",
-                cx.listener(move |this, _, _, cx| {
-                    this.open_removal_modal(scope.clone(), name.clone(), cx);
-                    cx.notify();
+                cx.listener(move |this, _, window, cx| {
+                    this.open_removal_modal(scope.clone(), name.clone(), window, cx);
                 }),
             )
         };
@@ -228,28 +231,15 @@ impl TapeRoot {
                 )
             })
             .tooltip(Tooltip::builder("Downloads".into(), lines))
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
-                this.close_menus_and_modals();
-                this.is_downloads_modal_open = true;
-                cx.notify();
+                this.open_overlay(Overlay::Downloads, window, cx);
             }))
             .into_any_element()
     }
 
-    /// Closing the downloads' overview: the failures it showed are seen.
-    pub(crate) fn close_downloads_modal(&mut self) {
-        if self.is_downloads_modal_open {
-            self.is_downloads_modal_open = false;
-            self.dispatch(AppCommand::Files(FileCommand::ClearDownloadFailures));
-        }
-    }
-
     /// What remains, the files running and those that failed.
     pub(crate) fn render_downloads_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if !self.is_downloads_modal_open {
-            return div().into_any_element();
-        }
         let t = theme();
         let downloads = &self.downloads_view;
         let summary = if downloads.remaining == 0 {
@@ -288,10 +278,7 @@ impl TapeRoot {
             .child(Self::ghost_icon_button(
                 "close-downloads",
                 Icon::Close,
-                cx.listener(|this, _, _, cx| {
-                    this.close_downloads_modal();
-                    cx.notify();
-                }),
+                cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
             ));
 
         let running = downloads.running.iter().enumerate().map(|(index, file)| {
@@ -374,8 +361,8 @@ impl TapeRoot {
                 .child(Self::ghost_text_button(
                     ("retry-download", index),
                     "Retry",
-                    cx.listener(move |this, _, _, cx| {
-                        this.request_download(DownloadScope::File(blob), cx);
+                    cx.listener(move |this, _, window, cx| {
+                        this.request_download(DownloadScope::File(blob), window, cx);
                         cx.notify();
                     }),
                 ))
@@ -434,23 +421,22 @@ impl TapeRoot {
         modal_layer(
             "downloads-modal",
             card,
-            Some(Box::new(cx.listener(|this, _, _, cx| {
-                this.close_downloads_modal();
-                cx.notify();
+            Some(Box::new(cx.listener(|this, _, window, cx| {
+                this.close_overlay(window, cx)
             }))),
         )
     }
 
     /// A download refused for the space it needs.
-    pub(crate) fn render_no_space_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let Some(plan) = self.no_space else {
-            return div().into_any_element();
-        };
+    pub(crate) fn render_no_space_modal(
+        &self,
+        plan: DownloadPlan,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let t = theme();
         let close = || {
-            cx.listener(|this: &mut Self, _: &gpui::ClickEvent, _, cx| {
-                this.no_space = None;
-                cx.notify();
+            cx.listener(|this: &mut Self, _: &gpui::ClickEvent, window, cx| {
+                this.close_overlay(window, cx)
             })
         };
         let card = div()

@@ -45,12 +45,26 @@ impl Operation {
                 }
             }
             OperationKind::RegisterTrack(track) => {
-                if track.title.is_empty() || track.artist.is_empty() {
+                if track.title.is_empty()
+                    || track.artist.is_empty()
+                    || [
+                        track.artist_sort_name.as_deref(),
+                        track.album_artist_sort_name.as_deref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .any(|name| name.trim().is_empty())
+                {
                     return Err(InvalidOperation::EmptyRequiredText);
                 }
             }
             OperationKind::SetTrackField { value, .. } => match value {
                 TrackValue::Title(text) | TrackValue::Artist(text) if text.is_empty() => {
+                    return Err(InvalidOperation::EmptyRequiredText);
+                }
+                TrackValue::ArtistSortName(text) | TrackValue::AlbumArtistSortName(text)
+                    if text.trim().is_empty() =>
+                {
                     return Err(InvalidOperation::EmptyRequiredText);
                 }
                 _ => {}
@@ -106,6 +120,8 @@ impl Operation {
                 Some(track.artist.as_str()),
                 track.album.as_deref(),
                 track.album_artist.as_deref(),
+                track.artist_sort_name.as_deref(),
+                track.album_artist_sort_name.as_deref(),
             ]
             .into_iter()
             .flatten()
@@ -115,7 +131,9 @@ impl Operation {
                     TrackValue::Title(text)
                     | TrackValue::Artist(text)
                     | TrackValue::Album(text)
-                    | TrackValue::AlbumArtist(text),
+                    | TrackValue::AlbumArtist(text)
+                    | TrackValue::ArtistSortName(text)
+                    | TrackValue::AlbumArtistSortName(text),
                 ..
             } => vec![text.as_str()],
             OperationKind::SetTagField {
@@ -284,6 +302,8 @@ pub struct NewTrack {
     pub artist: String,
     pub album: Option<String>,
     pub album_artist: Option<String>,
+    pub artist_sort_name: Option<String>,
+    pub album_artist_sort_name: Option<String>,
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
     pub year: Option<u32>,
@@ -296,6 +316,8 @@ pub enum TrackField {
     Artist,
     Album,
     AlbumArtist,
+    ArtistSortName,
+    AlbumArtistSortName,
     TrackNumber,
     DiscNumber,
     Year,
@@ -304,7 +326,7 @@ pub enum TrackField {
 }
 
 impl TrackField {
-    pub const ALL: [TrackField; 8] = [
+    pub const ALL: [TrackField; 10] = [
         TrackField::Title,
         TrackField::Artist,
         TrackField::Album,
@@ -313,6 +335,8 @@ impl TrackField {
         TrackField::DiscNumber,
         TrackField::Year,
         TrackField::Cover,
+        TrackField::ArtistSortName,
+        TrackField::AlbumArtistSortName,
     ];
 
     /// Title and artist cannot be empty.
@@ -328,6 +352,8 @@ pub enum TrackValue {
     Artist(String),
     Album(String),
     AlbumArtist(String),
+    ArtistSortName(String),
+    AlbumArtistSortName(String),
     TrackNumber(u32),
     DiscNumber(u32),
     Year(u32),
@@ -341,6 +367,8 @@ impl TrackValue {
             TrackValue::Artist(_) => TrackField::Artist,
             TrackValue::Album(_) => TrackField::Album,
             TrackValue::AlbumArtist(_) => TrackField::AlbumArtist,
+            TrackValue::ArtistSortName(_) => TrackField::ArtistSortName,
+            TrackValue::AlbumArtistSortName(_) => TrackField::AlbumArtistSortName,
             TrackValue::TrackNumber(_) => TrackField::TrackNumber,
             TrackValue::DiscNumber(_) => TrackField::DiscNumber,
             TrackValue::Year(_) => TrackField::Year,
@@ -373,7 +401,7 @@ impl fmt::Display for InvalidOperation {
                 f.write_str("an Observed clock cannot list its author's own operations")
             }
             Self::EmptyRequiredText => {
-                f.write_str("title, artist, tag and device names cannot be empty")
+                f.write_str("title, artist, sort, tag and device names cannot be empty")
             }
             Self::BadDeviceKey => f.write_str("not a compressed P-256 public key"),
             Self::NotClearable(field) => write!(f, "{field:?} cannot be cleared"),

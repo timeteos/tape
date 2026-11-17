@@ -1,12 +1,16 @@
 use gpui::prelude::*;
 use gpui::{Context, ObjectFit, div, img, px, relative};
 use tape_app::{
-    AlbumSortAttribute, AlbumsViewModel, AppCommand, CatalogCommand, CatalogViewModel,
-    DEFAULT_ALBUM_SORT, SortOrder,
+    AlbumSortKey, AlbumsViewModel, AppCommand, CatalogCommand, CatalogViewModel, SortBy,
+    default_album_sort,
 };
 
 use crate::components::downloads::collection_badge;
+use crate::components::drag::{DragPreview, DraggedAlbum};
+use crate::components::rail::Rail;
+use crate::components::sort_header::{sort_header_cell, sort_mark};
 use crate::components::uniform_grid::uniform_grid;
+use crate::helpers::with_year;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
@@ -31,8 +35,7 @@ impl TapeRoot {
         let sort = self
             .album_data()
             .map(|data| data.sort)
-            .unwrap_or(DEFAULT_ALBUM_SORT);
-        let current = sort[0];
+            .unwrap_or_else(default_album_sort);
 
         div()
             .w_full()
@@ -40,31 +43,29 @@ impl TapeRoot {
             .flex()
             .items_center()
             .gap_3()
+            .pr_4()
             .text_sm()
             .text_color(t.text_secondary)
             .children(
-                [AlbumSortKey::Title, AlbumSortKey::Artist]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, key)| {
-                        let next = next_album_sort(key, current);
-                        let suffix = if same_album_sort_key(current, next) {
-                            sort_suffix(current)
-                        } else {
-                            ""
-                        };
-
-                        div()
-                            .id(("album-sort", index))
-                            .cursor_pointer()
-                            .child(format!("{}{}", album_sort_label(next), suffix))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.dispatch(AppCommand::Catalog(CatalogCommand::SetAlbumSort(
-                                    next,
-                                )));
-                                cx.notify();
-                            }))
-                    }),
+                [
+                    AlbumSortKey::Title,
+                    AlbumSortKey::Artist,
+                    AlbumSortKey::Year,
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(index, key)| {
+                    let next = SortBy::clicked(&sort, key);
+                    sort_header_cell(
+                        ("album-sort", index),
+                        album_sort_label(key),
+                        sort_mark(&sort, key),
+                        cx.listener(move |this, _, _, cx| {
+                            this.dispatch(AppCommand::Catalog(CatalogCommand::SetAlbumSort(next)));
+                            cx.notify();
+                        }),
+                    )
+                }),
             )
             .into_any_element()
     }
@@ -89,9 +90,127 @@ impl TapeRoot {
 
         let albums = album_data.rows.clone();
         let entity = cx.entity().clone();
+        let notify_id = entity.entity_id();
+        let handle = self.scroll.albums.0.borrow().base_handle.clone();
+        let grid = uniform_grid(
+            "album-grid",
+            albums.len(),
+            self.scroll.albums.clone(),
+            move |index, _window, _cx| {
+                let album = &albums[index];
+                let t = theme();
+                let album_id = album.id.clone();
+                let title = album.title.clone();
+                let artist = with_year(album.artist.clone(), album.year);
+                let artwork_path = album.artwork_path.clone();
+                let entity = entity.clone();
+                let dragged = DraggedAlbum {
+                    id: album.id.clone(),
+                    label: album.title.clone().into(),
+                };
+                let open_menu = TapeRoot::album_context_menu_opener(album, entity.clone());
+
+                let artwork = match artwork_path {
+                    Some(path) => div()
+                        .w_full()
+                        .flex_1()
+                        .overflow_hidden()
+                        .child(
+                            img(path)
+                                .size_full()
+                                .object_fit(ObjectFit::Cover)
+                                .with_fallback(artwork_fallback),
+                        )
+                        .into_any_element(),
+                    None => artwork_fallback(),
+                };
+
+                div()
+                    .id(("album-card", index))
+                    .size_full()
+                    .bg(t.bg_surface)
+                    .rounded_lg()
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme().bg_muted))
+                    .flex()
+                    .flex_col()
+                    .child(artwork)
+                    .child(
+                        div()
+                            .p_2()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_color(t.text_primary)
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .truncate()
+                                            .child(title),
+                                    )
+                                    .children(collection_badge(&album.files)),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(t.text_secondary)
+                                    .truncate()
+                                    .child(artist),
+                            ),
+                    )
+                    .on_mouse_down(gpui::MouseButton::Right, open_menu)
+                    .on_drag(dragged, |dragged, _, _, cx| {
+                        DragPreview::new(&dragged.label, cx)
+                    })
+                    .on_click(move |_, _, cx| {
+                        entity.update(cx, |this, cx| {
+                            this.dispatch(AppCommand::Catalog(CatalogCommand::OpenAlbum(
+                                album_id.clone(),
+                            )));
+                            cx.notify();
+                        });
+                    })
+                    .into_any_element()
+            },
+        )
+        .min_item_width(px(MIN_CARD_SIZE))
+        .max_item_width(px(MAX_CARD_SIZE))
+        .item_extra_height(px(72.0))
+        .gap(px(CARD_GAP))
+        .py(px(GRID_PADDING_Y));
+        // As the grid was laid out last.
+        let per_line = grid.columns(handle.bounds().size.width);
+        let rail = Rail {
+            handle: &handle,
+            state: &self.rails.albums,
+            notify_id,
+            rows: album_data.rows.len(),
+            per_line,
+            marks: &album_data.marks,
+            label_at: &|index| {
+                let album = album_data.rows.get(index)?;
+                Some(match album_data.sort.first()?.key {
+                    AlbumSortKey::Title => album.title.clone(),
+                    AlbumSortKey::Artist => album.artist.clone(),
+                    AlbumSortKey::Year => {
+                        album.year.map_or("—".to_owned(), |year| year.to_string())
+                    }
+                })
+            },
+        }
+        .render();
 
         // No bottom padding: the grid scrolls down to the window's edge, and
-        // its own padding spaces the last row.
+        // its own padding spaces the last row. No right padding either: the
+        // rail is at the window's edge, and the grid leaves room for it.
         div()
             .flex_1()
             .flex_basis(relative(0.))
@@ -99,165 +218,31 @@ impl TapeRoot {
             .flex()
             .flex_col()
             .gap_2()
-            .px_3()
+            .pl_3()
             .pt_3()
             .overflow_hidden()
             .child(self.render_album_sort_header(cx))
             .child(
                 // The grid fills its parent's height: give it the space left
                 // under the sort header, not the whole column.
-                div().flex_1().flex_basis(relative(0.)).min_h_0().child(
-                    uniform_grid(
-                        "album-grid",
-                        albums.len(),
-                        None,
-                        move |index, _window, _cx| {
-                            let album = &albums[index];
-                            let t = theme();
-                            let album_id = album.id.clone();
-                            let title = album.title.clone();
-                            let artist = album.artist.clone();
-                            let artwork_path = album.artwork_path.clone();
-                            let entity = entity.clone();
-
-                            let artwork = match artwork_path {
-                                Some(path) => div()
-                                    .w_full()
-                                    .flex_1()
-                                    .overflow_hidden()
-                                    .child(
-                                        img(path)
-                                            .size_full()
-                                            .object_fit(ObjectFit::Cover)
-                                            .with_fallback(artwork_fallback),
-                                    )
-                                    .into_any_element(),
-                                None => artwork_fallback(),
-                            };
-
-                            div()
-                                .id(("album-card", index))
-                                .size_full()
-                                .bg(t.bg_surface)
-                                .rounded_lg()
-                                .overflow_hidden()
-                                .cursor_pointer()
-                                .hover(|style| style.bg(theme().bg_muted))
-                                .flex()
-                                .flex_col()
-                                .child(artwork)
-                                .child(
-                                    div()
-                                        .p_2()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .text_color(t.text_primary)
-                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                        .truncate()
-                                                        .child(title),
-                                                )
-                                                .children(collection_badge(&album.files)),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .text_color(t.text_secondary)
-                                                .truncate()
-                                                .child(artist),
-                                        ),
-                                )
-                                .on_click(move |_, _, cx| {
-                                    entity.update(cx, |this, cx| {
-                                        this.dispatch(AppCommand::Catalog(
-                                            CatalogCommand::OpenAlbum(album_id.clone()),
-                                        ));
-                                        cx.notify();
-                                    });
-                                })
-                                .into_any_element()
-                        },
-                    )
-                    .min_item_width(px(MIN_CARD_SIZE))
-                    .max_item_width(px(MAX_CARD_SIZE))
-                    .item_extra_height(px(72.0))
-                    .gap(px(CARD_GAP))
-                    .py(px(GRID_PADDING_Y)),
-                ),
+                div()
+                    .flex_1()
+                    .flex_basis(relative(0.))
+                    .min_h_0()
+                    .relative()
+                    .pr_4()
+                    .child(grid)
+                    .child(rail),
             )
             .into_any_element()
     }
 }
 
-#[derive(Clone, Copy)]
-enum AlbumSortKey {
-    Title,
-    Artist,
-}
-
-fn album_sort_label(attribute: AlbumSortAttribute) -> &'static str {
-    match attribute {
-        AlbumSortAttribute::Title(_) => "Title",
-        AlbumSortAttribute::Artist(_) => "Artist",
-        AlbumSortAttribute::Year(_) => "Year",
-    }
-}
-
-fn same_album_sort_key(left: AlbumSortAttribute, right: AlbumSortAttribute) -> bool {
-    matches!(
-        (left, right),
-        (AlbumSortAttribute::Title(_), AlbumSortAttribute::Title(_))
-            | (AlbumSortAttribute::Artist(_), AlbumSortAttribute::Artist(_))
-            | (AlbumSortAttribute::Year(_), AlbumSortAttribute::Year(_))
-    )
-}
-
-fn next_album_sort(key: AlbumSortKey, current: AlbumSortAttribute) -> AlbumSortAttribute {
-    let order = if matches!(
-        (key, current),
-        (AlbumSortKey::Title, AlbumSortAttribute::Title(_))
-            | (AlbumSortKey::Artist, AlbumSortAttribute::Artist(_))
-    ) {
-        toggle_order(album_sort_order(current))
-    } else {
-        // A newly chosen key starts A to Z.
-        SortOrder::Up
-    };
-
+fn album_sort_label(key: AlbumSortKey) -> &'static str {
     match key {
-        AlbumSortKey::Title => AlbumSortAttribute::Title(order),
-        AlbumSortKey::Artist => AlbumSortAttribute::Artist(order),
-    }
-}
-
-fn album_sort_order(attribute: AlbumSortAttribute) -> SortOrder {
-    match attribute {
-        AlbumSortAttribute::Title(order)
-        | AlbumSortAttribute::Artist(order)
-        | AlbumSortAttribute::Year(order) => order,
-    }
-}
-
-fn toggle_order(order: SortOrder) -> SortOrder {
-    match order {
-        SortOrder::Up => SortOrder::Down,
-        SortOrder::Down => SortOrder::Up,
-    }
-}
-
-fn sort_suffix(attribute: AlbumSortAttribute) -> &'static str {
-    match album_sort_order(attribute) {
-        SortOrder::Up => " ↑",
-        SortOrder::Down => " ↓",
+        AlbumSortKey::Title => "Title",
+        AlbumSortKey::Artist => "Artist",
+        AlbumSortKey::Year => "Year",
     }
 }
 

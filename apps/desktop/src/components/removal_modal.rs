@@ -1,10 +1,10 @@
 use gpui::prelude::*;
-use gpui::{Context, div, px};
+use gpui::{ClickEvent, Context, Window, div};
 use tape_app::{AppCommand, DownloadScope, FileCommand, RemovalPlan};
 
-use crate::components::modal::modal_layer;
-use crate::helpers::format_bytes;
-use crate::root::TapeRoot;
+use crate::components::confirmation::{OnConfirm, render_confirmation};
+use crate::helpers::{format_bytes, tracks_text};
+use crate::root::{Overlay, TapeRoot};
 use crate::theme::theme;
 
 /// Asking to remove a scope's audio files from this device.
@@ -29,14 +29,6 @@ struct RemovalText {
     button: Option<String>,
 }
 
-fn tracks(count: u32) -> String {
-    if count == 1 {
-        "1 track".to_owned()
-    } else {
-        format!("{count} tracks")
-    }
-}
-
 /// `playing_title`: the title of the track playing, if the player shows it.
 fn removal_text(plan: &RemovalPlan, playing_title: Option<&str>) -> RemovalText {
     let kept = u32::from(plan.playing.is_some());
@@ -57,7 +49,7 @@ fn removal_text(plan: &RemovalPlan, playing_title: Option<&str>) -> RemovalText 
         } else {
             format!(
                 "{} are only on this device: removing them deletes the last copy.",
-                tracks(plan.last_copies)
+                tracks_text(plan.last_copies as usize)
             )
         }
     });
@@ -69,7 +61,7 @@ fn removal_text(plan: &RemovalPlan, playing_title: Option<&str>) -> RemovalText 
         body,
         warning,
         playing,
-        button: (removed > 0).then(|| format!("Remove {}", tracks(removed))),
+        button: (removed > 0).then(|| format!("Remove {}", tracks_text(removed as usize))),
     }
 }
 
@@ -80,33 +72,32 @@ impl TapeRoot {
         &mut self,
         scope: DownloadScope,
         name: String,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_menus_and_modals();
-        self.removal_modal = Some(RemovalModal {
+        let modal = RemovalModal {
             scope: scope.clone(),
             name,
             plan: None,
-        });
+        };
+        self.open_overlay(Overlay::Removal(modal), window, cx);
         let app = self.app_shell.clone();
-        cx.spawn(async move |this, cx| {
-            let plan = app.plan_removal(scope.clone()).await;
-            let _ = this.update(cx, |this, cx| {
-                if !this
-                    .removal_modal
-                    .as_ref()
-                    .is_some_and(|m| m.scope == scope)
-                {
+        // An answer counts only for this opening of the modal.
+        self.ui_generation += 1;
+        let generation = self.ui_generation;
+        cx.spawn_in(window, async move |this, cx| {
+            let plan = app.plan_removal(scope).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.ui_generation != generation {
                     return;
                 }
+                let Some(modal) = this.removal_mut() else {
+                    return;
+                };
                 match plan {
-                    Ok(plan) => {
-                        if let Some(modal) = this.removal_modal.as_mut() {
-                            modal.plan = Some(plan);
-                        }
-                    }
+                    Ok(plan) => modal.plan = Some(plan),
                     Err(error) => {
-                        this.removal_modal = None;
+                        this.close_overlay(window, cx);
                         this.local_error = Some(error.to_string());
                     }
                 }
@@ -116,14 +107,11 @@ impl TapeRoot {
         .detach();
     }
 
-    pub(crate) fn close_removal_modal(&mut self) {
-        self.removal_modal = None;
-    }
-
-    pub(crate) fn render_removal_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let Some(modal) = self.removal_modal.clone() else {
-            return div().into_any_element();
-        };
+    pub(crate) fn render_removal_modal(
+        &self,
+        modal: &RemovalModal,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let t = theme();
         let playing = modal.plan.as_ref().and_then(|plan| plan.playing.clone());
         let playing_title = (self.player_view.as_ref())
@@ -135,35 +123,12 @@ impl TapeRoot {
             .map(|plan| removal_text(plan, playing_title));
         let button = text.as_ref().and_then(|text| text.button.clone());
         let scope = modal.scope.clone();
-
-        let remove = div()
-            .id("removal-confirm")
-            .flex_none()
-            .h(px(26.))
-            .px(px(10.))
-            .rounded_sm()
-            .flex()
-            .items_center()
-            .text_size(px(12.))
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .bg(t.danger)
-            .text_color(t.danger_on_fill)
-            .child(button.clone().unwrap_or_else(|| "Remove".to_owned()))
-            .map(|this| {
-                if button.is_none() {
-                    this.opacity(0.4)
-                } else {
-                    this.cursor_pointer()
-                        .hover(|style| style.bg(theme().danger_fill_hover))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.dispatch(AppCommand::Files(FileCommand::DeleteFiles(
-                                scope.clone(),
-                            )));
-                            this.close_removal_modal();
-                            cx.notify();
-                        }))
-                }
-            });
+        let on_confirm: Option<OnConfirm> = button.is_some().then(|| {
+            Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.dispatch(AppCommand::Files(FileCommand::DeleteFiles(scope.clone())));
+                this.close_overlay(window, cx);
+            })) as OnConfirm
+        });
 
         let body = match text {
             None => div()
@@ -191,49 +156,13 @@ impl TapeRoot {
                 .into_any_element(),
         };
 
-        let card = div()
-            .w(px(420.))
-            .px_4()
-            .py_4()
-            .bg(t.bg_surface)
-            .border_1()
-            .border_color(t.border_modal)
-            .rounded_lg()
-            .shadow_lg()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .text_size(px(13.))
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(format!("Remove {} from this device?", modal.name)),
-            )
-            .child(body)
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .items_center()
-                    .gap_2()
-                    .child(Self::ghost_text_button(
-                        "cancel-removal",
-                        "Cancel",
-                        cx.listener(|this, _, _, cx| {
-                            this.close_removal_modal();
-                            cx.notify();
-                        }),
-                    ))
-                    .child(remove),
-            );
-
-        modal_layer(
-            "removal-modal-backdrop",
-            card,
-            Some(Box::new(cx.listener(|this, _, _, cx| {
-                this.close_removal_modal();
-                cx.notify();
-            }))),
+        render_confirmation(
+            "removal-modal",
+            format!("Remove {} from this device?", modal.name),
+            body,
+            button.unwrap_or_else(|| "Remove".to_owned()),
+            on_confirm,
+            cx,
         )
     }
 }

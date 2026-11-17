@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use tape_app::{
-    AlbumRowViewModel, AlbumSortAttribute, AlbumViewModel, ArtistRowViewModel, ArtistViewModel,
+    AlbumRowViewModel, AlbumSortKey, AlbumViewModel, ArtistRowViewModel, ArtistViewModel,
     CatalogViewModel, FileStatus, LibraryInfoViewModel, SortOrder, StatusViewModel,
-    TrackRowViewModel, TrackSortAttribute, TracklistViewModel,
+    TrackRowViewModel, TrackSortKey, TracklistViewModel,
 };
 
 use crate::MobileBridgeResult;
@@ -555,21 +555,21 @@ impl TryFrom<tape_app::TracksViewModel> for TrackDataDto {
             visible_start,
             visible_end,
             rows: value.rows.into_iter().map(TrackRowDto::from).collect(),
-            sort_attribute: first_sort.into(),
-            sort_ascending: sort_is_up(first_sort),
+            sort_attribute: first_sort.key.into(),
+            sort_ascending: first_sort.order == SortOrder::Up,
         })
     }
 }
 
-impl From<TrackSortAttribute> for TrackSortAttributeDto {
-    fn from(value: TrackSortAttribute) -> Self {
+impl From<TrackSortKey> for TrackSortAttributeDto {
+    fn from(value: TrackSortKey) -> Self {
         match value {
             // The mobile app never sets it.
-            TrackSortAttribute::TagOrder | TrackSortAttribute::Title(_) => Self::Title,
-            TrackSortAttribute::Artist(_) => Self::Artist,
-            TrackSortAttribute::Duration(_) => Self::Duration,
-            TrackSortAttribute::Year(_) => Self::Year,
-            TrackSortAttribute::Album(_) | TrackSortAttribute::TrackNumber(_) => Self::Album,
+            TrackSortKey::TagOrder | TrackSortKey::Title => Self::Title,
+            TrackSortKey::Artist => Self::Artist,
+            TrackSortKey::Duration => Self::Duration,
+            TrackSortKey::Year => Self::Year,
+            TrackSortKey::Album | TrackSortKey::TrackNumber => Self::Album,
         }
     }
 }
@@ -603,18 +603,18 @@ impl TryFrom<tape_app::AlbumsViewModel> for AlbumDataDto {
                 .into_iter()
                 .map(AlbumRowDto::try_from)
                 .collect::<Result<_, _>>()?,
-            sort_attribute: first_sort.into(),
-            sort_ascending: album_sort_is_up(first_sort),
+            sort_attribute: first_sort.key.into(),
+            sort_ascending: first_sort.order == SortOrder::Up,
         })
     }
 }
 
-impl From<AlbumSortAttribute> for AlbumSortAttributeDto {
-    fn from(value: AlbumSortAttribute) -> Self {
+impl From<AlbumSortKey> for AlbumSortAttributeDto {
+    fn from(value: AlbumSortKey) -> Self {
         match value {
-            AlbumSortAttribute::Artist(_) => Self::Artist,
-            AlbumSortAttribute::Title(_) => Self::Title,
-            AlbumSortAttribute::Year(_) => Self::Year,
+            AlbumSortKey::Artist => Self::Artist,
+            AlbumSortKey::Title => Self::Title,
+            AlbumSortKey::Year => Self::Year,
         }
     }
 }
@@ -797,24 +797,4 @@ fn duration_label(duration_ms: Option<u64>) -> String {
     let minutes = total_seconds / 60;
     let seconds = total_seconds % 60;
     format!("{minutes}:{seconds:02}")
-}
-
-fn sort_is_up(sort: TrackSortAttribute) -> bool {
-    match sort {
-        TrackSortAttribute::TagOrder => true,
-        TrackSortAttribute::Title(order)
-        | TrackSortAttribute::Artist(order)
-        | TrackSortAttribute::Album(order)
-        | TrackSortAttribute::Year(order)
-        | TrackSortAttribute::TrackNumber(order)
-        | TrackSortAttribute::Duration(order) => order == SortOrder::Up,
-    }
-}
-
-fn album_sort_is_up(sort: AlbumSortAttribute) -> bool {
-    match sort {
-        AlbumSortAttribute::Title(order)
-        | AlbumSortAttribute::Artist(order)
-        | AlbumSortAttribute::Year(order) => order == SortOrder::Up,
-    }
 }

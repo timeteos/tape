@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use tape_core::{AlbumId, ArtistId, BlobId, Placement, TagId, TrackId};
 
-use crate::{AlbumSortAttribute, TrackSortAttribute};
+use crate::{AlbumSortKey, SortBy, TrackSortKey};
 
 /// What a frontend asks of the app, grouped by who handles it.
 #[derive(Debug)]
@@ -65,14 +65,22 @@ pub enum CatalogCommand {
     /// Other rows of the tracks listed. Dropped when tracks are not shown:
     /// it comes from a screen that is gone.
     SetTrackRange(Range<usize>),
-    /// Sort the tracks listed by this attribute first, the previous order
-    /// breaking ties, and remember it for this view on this device. Dropped
-    /// when tracks are not shown, or a page is open.
-    SetTrackSort(TrackSortAttribute),
-    /// Sort the albums listed by this attribute first, the previous first
-    /// attribute breaking ties, and remember it for this view on this
-    /// device. Dropped when albums are not shown, or a page is open.
-    SetAlbumSort(AlbumSortAttribute),
+    /// Sort the tracks listed by this key first, in this order; the two
+    /// keys before it, without this one, break ties. Remembered for this view on
+    /// this device; the tracks listed restart at the first row. Dropped when
+    /// tracks are not shown, or a page is open;
+    /// `TagOrder` (always `Up`) also unless exactly one tag is selected.
+    SetTrackSort(SortBy<TrackSortKey>),
+    /// Sort the albums listed by this key first, as `SetTrackSort`. Dropped
+    /// when albums are not shown, or a page is open.
+    SetAlbumSort(SortBy<AlbumSortKey>),
+    /// Delete the tracks of this scope from the library, for every device:
+    /// `DeleteTrack` operations, irreversible. Their downloads stop and
+    /// their audio files are deleted from this device, the playing track's
+    /// too, except those the user's own folders hold and those another
+    /// track or library on the device uses (`plan_removal` counts them).
+    /// Covers stay in the device storage.
+    DeleteTracks(DownloadScope),
     /// Show only the tracks, albums and artists that are on this device.
     /// Closes any page; the tracks listed restart at the first row.
     SetLocalOnly(bool),
@@ -185,6 +193,11 @@ pub enum TagCommand {
     AddTracksToTag {
         tag_id: TagId,
         track_ids: Vec<TrackId>,
+    },
+    /// Add the tracks of the album, in its order (disc, track number).
+    AddAlbumToTag {
+        tag_id: TagId,
+        album_id: AlbumId,
     },
     /// Move these tracks of the tag, in this order, to the gap `placement`
     /// names: just before or after a track of the tag that is not moved.

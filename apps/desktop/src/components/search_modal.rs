@@ -1,33 +1,46 @@
 use gpui::prelude::*;
-use gpui::{MouseButton, ObjectFit, SharedString, div, img, px};
+use gpui::{MouseButton, ObjectFit, Pixels, Window, div, img, px};
 
-use crate::components::modal::modal_layer;
+use crate::components::modal::{modal_layer, modal_layer_at};
 use crate::icons::Icon;
 use crate::root::TapeRoot;
+use crate::root::overlays::{NewTag, SearchPalette};
 use crate::search_list::{Row, Section};
 use crate::theme::theme;
 
+/// The tallest the palette gets.
+const PALETTE_HEIGHT: f32 = 500.;
+/// The least space over the palette.
+const PALETTE_MARGIN: f32 = 16.;
+
+/// Where the palette's top edge is: where it would be if centered at its
+/// tallest, so that the input stays still as the rows come and go.
+fn palette_top(window_height: Pixels) -> Pixels {
+    ((window_height - px(PALETTE_HEIGHT)) / 2.).max(px(PALETTE_MARGIN))
+}
+
 impl TapeRoot {
     /// The search palette: an input over the artists, albums and tracks the
-    /// typed text finds. The keys are handled in `root.rs`.
-    pub(crate) fn render_search_modal(&self, cx: &mut gpui::Context<Self>) -> gpui::AnyElement {
-        if !self.is_search_modal_open {
-            return div().into_any_element();
-        }
-
+    /// typed text finds. Enter, Up and Down are handled in `input.rs`.
+    pub(crate) fn render_search_modal(
+        &self,
+        search: &SearchPalette,
+        window: &Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> gpui::AnyElement {
         let t = theme();
-        let rows = self.search_rows();
+        let rows = search.rows();
         let list = div()
             .id("search-palette-list")
             .flex()
             .flex_col()
             .max_h(px(440.))
             .overflow_y_scroll()
-            .track_scroll(&self.search_scroll)
+            .track_scroll(&search.scroll)
             .children(
                 rows.iter()
                     .enumerate()
-                    .map(|(ix, row)| self.render_search_row(ix, *row, cx)),
+                    .map(|(ix, row)| Self::render_search_row(search, ix, *row, cx)),
             );
 
         let card = div()
@@ -54,36 +67,30 @@ impl TapeRoot {
                         14.,
                         t.icon_muted,
                     ))
-                    .child(if self.search_draft.is_empty() {
-                        div()
-                            .text_color(t.text_muted)
-                            .child("Search artists, albums and tracks")
-                    } else {
-                        div().child(SharedString::from(format!("{}|", self.search_draft)))
-                    }),
+                    .child(div().flex_1().child(search.input.clone())),
             )
             .when(!rows.is_empty(), |card| {
                 card.child(div().h(px(1.)).bg(t.divider)).child(list)
             });
 
-        modal_layer(
+        modal_layer_at(
             "search-modal-backdrop",
             card,
-            Some(Box::new(cx.listener(|this, _, _, cx| {
-                this.close_search_modal();
-                cx.notify();
+            Some(Box::new(cx.listener(|this, _, window, cx| {
+                this.close_overlay(window, cx);
             }))),
+            Some(palette_top(window.viewport_size().height)),
         )
     }
 
     fn render_search_row(
-        &self,
+        search: &SearchPalette,
         ix: usize,
         row: Row,
         cx: &mut gpui::Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let results = &self.search_results;
+        let results = &search.results;
         let (artwork, name, detail) = match row {
             Row::Header(section) => {
                 return div()
@@ -167,16 +174,18 @@ impl TapeRoot {
             .items_center()
             .gap_2()
             .cursor_pointer()
-            .when(self.search_selected == Some(ix), |d| d.bg(t.track_bg_hover))
+            .when(search.selected == Some(ix), |d| d.bg(t.track_bg_hover))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if *hovered && this.search_selected != Some(ix) {
-                    this.search_selected = Some(ix);
+                if let Some(search) = this.search_mut()
+                    && *hovered
+                    && search.selected != Some(ix)
+                {
+                    search.selected = Some(ix);
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.activate_search_row(ix);
-                cx.notify();
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.activate_search_row(ix, window, cx);
             }))
             .on_mouse_down(
                 MouseButton::Middle,
@@ -212,11 +221,11 @@ impl TapeRoot {
             .into_any_element()
     }
 
-    pub(crate) fn render_new_tag_modal(&self, cx: &mut gpui::Context<Self>) -> gpui::AnyElement {
-        if self.new_tag_modal.is_none() {
-            return div().into_any_element();
-        }
-
+    pub(crate) fn render_new_tag_modal(
+        &self,
+        new_tag: &NewTag,
+        cx: &mut gpui::Context<Self>,
+    ) -> gpui::AnyElement {
         let t = theme();
         let card = div()
             .w(px(420.))
@@ -235,22 +244,7 @@ impl TapeRoot {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child("New tag"),
             )
-            .child(
-                div()
-                    .w_full()
-                    .min_h(px(40.))
-                    .px_3()
-                    .py_2()
-                    .bg(t.bg_input)
-                    .border_1()
-                    .border_color(t.border_input)
-                    .rounded_sm()
-                    .child(if self.new_tag_draft.is_empty() {
-                        SharedString::from("Tag name")
-                    } else {
-                        SharedString::from(format!("{}|", self.new_tag_draft))
-                    }),
-            )
+            .child(new_tag.input.clone())
             .child(
                 div()
                     .flex()
@@ -260,17 +254,14 @@ impl TapeRoot {
                         "cancel-new-tag",
                         "Cancel",
                         false,
-                        cx.listener(|this, _, _, cx| {
-                            this.close_new_tag_modal();
-                            cx.notify();
-                        }),
+                        cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
                     ))
                     .child(Self::header_button(
                         "create-new-tag",
                         "Create",
                         false,
-                        cx.listener(|this, _, _, cx| {
-                            this.apply_new_tag();
+                        cx.listener(|this, _, window, cx| {
+                            this.apply_new_tag(window, cx);
                             cx.notify();
                         }),
                     )),
@@ -279,10 +270,12 @@ impl TapeRoot {
         modal_layer(
             "new-tag-modal-backdrop",
             card,
-            Some(Box::new(cx.listener(|this, _, _, cx| {
-                this.close_new_tag_modal();
-                cx.notify();
+            Some(Box::new(cx.listener(|this, _, window, cx| {
+                this.close_overlay(window, cx)
             }))),
         )
     }
 }
+
+#[cfg(test)]
+mod tests;

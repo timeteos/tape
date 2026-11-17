@@ -1,0 +1,243 @@
+//! What is shown over the window: the stack of overlays, how one opens and
+//! closes, and what Escape does.
+
+use gpui::{AnyElement, Context, Entity, Focusable, ScrollHandle, Subscription, Window};
+use tape_app::{AppCommand, DownloadPlan, FileCommand, PlaybackCommand, SearchPaletteViewModel};
+use tape_core::TrackId;
+
+use super::{
+    AlbumContextMenu, ImportState, TagContextMenu, TagPicker, TapeRoot, TrackContextMenuContext,
+};
+use crate::Dismiss;
+use crate::components::confirmation::Confirmation;
+use crate::components::library_care::LibraryCare;
+use crate::components::metadata_editor::{EditorOrigin, MetadataEditor};
+use crate::components::removal_modal::RemovalModal;
+use crate::components::text_input::TextInput;
+
+/// What is shown over the window, bottom to top. Only the last one takes input.
+pub(crate) enum Overlay {
+    Search(SearchPalette),
+    NewTag(NewTag),
+    Settings,
+    LibraryInfo,
+    Downloads,
+    LibrarySetup(LibrarySetup),
+    Removal(RemovalModal),
+    /// Asking to delete from the library, or a tag.
+    Confirm(Confirmation),
+    /// A download refused for the space it needs.
+    NoSpace(DownloadPlan),
+    Care(LibraryCare),
+    Editor(MetadataEditor),
+    TagPicker(TagPicker),
+    TrackMenu(TrackContextMenuContext),
+    AlbumMenu(AlbumContextMenu),
+    TagMenu(TagContextMenu),
+}
+
+pub(crate) struct SearchPalette {
+    pub(crate) input: Entity<TextInput>,
+    /// The latest answer of the app; it counts only while its `query` is
+    /// the input's text.
+    pub(crate) results: SearchPaletteViewModel,
+    /// Per section (artists, albums, tracks): all its items are listed.
+    pub(crate) expanded: [bool; 3],
+    /// The selected row of the palette's rows.
+    pub(crate) selected: Option<usize>,
+    pub(crate) scroll: ScrollHandle,
+    pub(crate) _subscription: Subscription,
+}
+
+pub(crate) struct NewTag {
+    pub(crate) track_id: Option<TrackId>,
+    pub(crate) input: Entity<TextInput>,
+}
+
+/// What the setup screen's buttons open (`LibrarySetupModal`), with the input
+/// each needs.
+pub(crate) enum LibrarySetup {
+    /// The library's name.
+    Create(Entity<TextInput>),
+    /// The pairing code; the subscription keeps it well formed.
+    Join {
+        input: Entity<TextInput>,
+        _subscription: Subscription,
+    },
+    Import,
+}
+
+impl Overlay {
+    fn is_menu(&self) -> bool {
+        matches!(
+            self,
+            Self::TagPicker(_) | Self::TrackMenu(_) | Self::AlbumMenu(_) | Self::TagMenu(_)
+        )
+    }
+
+    /// Whether it opens over what is shown instead of replacing it: a menu,
+    /// and the editor opened from Library care, which stays under it.
+    fn opens_over(&self) -> bool {
+        self.is_menu()
+            || matches!(self, Self::Editor(editor) if matches!(editor.origin, EditorOrigin::Care(_)))
+    }
+}
+
+/// Puts `overlay` on the stack and returns what left it: a menu on top never
+/// stays under another overlay, and a modal replaces all the others.
+fn push(stack: &mut Vec<Overlay>, overlay: Overlay) -> Vec<Overlay> {
+    let mut left = Vec::new();
+    if stack.last().is_some_and(Overlay::is_menu) {
+        left.extend(stack.pop());
+    }
+    if !overlay.opens_over() {
+        left.append(stack);
+    }
+    stack.push(overlay);
+    left
+}
+
+/// The state of the topmost overlay of a kind, to read (`get`) or change
+/// (`get_mut`).
+macro_rules! accessors {
+    ($($get:ident: $variant:ident($ty:ty);)*) => {
+        impl TapeRoot {$(
+            pub(crate) fn $get(&self) -> Option<&$ty> {
+                self.overlays.iter().rev().find_map(|overlay| match overlay {
+                    Overlay::$variant(state) => Some(state),
+                    _ => None,
+                })
+            }
+        )*}
+    };
+    (mut $($get_mut:ident: $variant:ident($ty:ty);)*) => {
+        impl TapeRoot {$(
+            pub(crate) fn $get_mut(&mut self) -> Option<&mut $ty> {
+                self.overlays.iter_mut().rev().find_map(|overlay| match overlay {
+                    Overlay::$variant(state) => Some(state),
+                    _ => None,
+                })
+            }
+        )*}
+    };
+}
+
+accessors! {
+    search: Search(SearchPalette);
+    new_tag: NewTag(NewTag);
+    care: Care(LibraryCare);
+    editor: Editor(MetadataEditor);
+    tag_picker: TagPicker(TagPicker);
+}
+
+accessors! { mut
+    search_mut: Search(SearchPalette);
+    removal_mut: Removal(RemovalModal);
+    confirm_mut: Confirm(Confirmation);
+    care_mut: Care(LibraryCare);
+    editor_mut: Editor(MetadataEditor);
+    track_menu_mut: TrackMenu(TrackContextMenuContext);
+}
+
+impl TapeRoot {
+    pub(crate) fn open_overlay(
+        &mut self,
+        overlay: Overlay,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for left in push(&mut self.overlays, overlay) {
+            self.closed(left);
+        }
+        self.focus_top(window, cx);
+        cx.notify();
+    }
+
+    /// Closes the top overlay and gives the keys back to what is under it.
+    pub(crate) fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(left) = self.overlays.pop() {
+            self.closed(left);
+        }
+        self.focus_top(window, cx);
+        cx.notify();
+    }
+
+    /// What closing an overlay leaves to do.
+    fn closed(&mut self, overlay: Overlay) {
+        match overlay {
+            // The failures it showed are seen.
+            Overlay::Downloads => {
+                self.dispatch(AppCommand::Files(FileCommand::ClearDownloadFailures));
+            }
+            Overlay::LibraryInfo => self.leave_armed_at = None,
+            Overlay::LibrarySetup(_) => self.import_state = ImportState::Idle,
+            _ => {}
+        }
+    }
+
+    /// The input of the top overlay takes the keys; else its own focus, else
+    /// the root.
+    fn focus_top(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = match self.overlays.last() {
+            Some(Overlay::Search(search)) => search.input.read(cx).focus_handle(cx),
+            Some(Overlay::NewTag(tag)) => tag.input.read(cx).focus_handle(cx),
+            Some(Overlay::LibrarySetup(
+                LibrarySetup::Create(input) | LibrarySetup::Join { input, .. },
+            )) => input.read(cx).focus_handle(cx),
+            Some(Overlay::Care(care)) => care.focus_handle.clone(),
+            _ => self.focus_handle.clone(),
+        };
+        handle.focus(window, cx);
+    }
+
+    /// Escape: answers the playback confirmation first, then asks the top
+    /// overlay (the editor and Library care keep their own steps), else
+    /// clears the track selection.
+    pub(crate) fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(request_id) = self.tracklist_view.replacement {
+            self.dispatch(AppCommand::Playback(
+                PlaybackCommand::ConfirmTracklistReplacement {
+                    request_id,
+                    replace: false,
+                },
+            ));
+        } else {
+            match self.overlays.last() {
+                Some(Overlay::Editor(_)) => self.cancel_edit(window, cx),
+                Some(Overlay::Care(_)) => self.care_back(window, cx),
+                Some(_) => self.close_overlay(window, cx),
+                None => self.clear_selection(),
+            }
+        }
+        cx.notify();
+    }
+
+    /// Each overlay under its own `render_*`.
+    pub(crate) fn render_overlay(
+        &self,
+        overlay: &Overlay,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match overlay {
+            Overlay::Search(search) => self.render_search_modal(search, window, cx),
+            Overlay::NewTag(tag) => self.render_new_tag_modal(tag, cx),
+            Overlay::Settings => self.render_settings_modal(cx),
+            Overlay::LibraryInfo => self.render_library_info_modal(cx),
+            Overlay::Downloads => self.render_downloads_modal(cx),
+            Overlay::LibrarySetup(setup) => self.render_library_setup_modal(setup, cx),
+            Overlay::Removal(modal) => self.render_removal_modal(modal, cx),
+            Overlay::Confirm(confirmation) => self.render_confirmation_modal(confirmation, cx),
+            Overlay::NoSpace(plan) => self.render_no_space_modal(*plan, cx),
+            Overlay::Care(care) => self.render_library_care(care, cx),
+            Overlay::Editor(editor) => self.render_metadata_editor(editor, cx),
+            Overlay::TagPicker(menu) => self.render_tag_picker_overlay(menu, cx),
+            Overlay::TrackMenu(menu) => self.render_track_context_menu_overlay(menu, cx),
+            Overlay::AlbumMenu(menu) => self.render_album_context_menu_overlay(menu, cx),
+            Overlay::TagMenu(menu) => self.render_tag_context_menu_overlay(menu, cx),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

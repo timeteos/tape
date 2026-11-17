@@ -1,11 +1,12 @@
 //! Tags and the menus and modals around them: new tag, track tag menu, tag filter, the
-//! header that edits the selected tag, closing all overlays.
+//! header that edits the selected tag.
 
 use gpui::Pixels;
 use tape_app::{AppCommand, CatalogCommand, TagCommand};
 use tape_core::{TagId, TrackId};
 
-use super::{NewTagContext, TapeRoot, TrackTagMenuContext};
+use super::overlays::{NewTag, Overlay};
+use super::{TagPicker, TagTarget, TapeRoot};
 
 use crate::components::text_input::{Edited, TextInput};
 use crate::theme::theme;
@@ -36,9 +37,7 @@ impl TapeRoot {
     /// changes, none otherwise; the text follows the tag unless being edited.
     pub(crate) fn sync_tag_header(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tag = self
-            .tags_view
-            .selected_tags
-            .as_ref()
+            .listed_tags()
             .filter(|selected| selected.len() == 1)
             .and_then(|selected| self.tags_view.tags.iter().find(|tag| tag.id == selected[0]))
             .cloned();
@@ -198,90 +197,81 @@ impl TapeRoot {
         self.focus_handle.focus(window, cx);
     }
 
-    pub(crate) fn open_new_tag_modal(&mut self, track_id: Option<TrackId>) {
-        self.new_tag_modal = Some(NewTagContext { track_id });
-        self.new_tag_draft.clear();
-        self.is_search_modal_open = false;
-        self.is_settings_modal_open = false;
-        self.close_library_info_modal();
-    }
-
-    pub(crate) fn close_new_tag_modal(&mut self) {
-        self.new_tag_modal = None;
-        self.new_tag_draft.clear();
-    }
-
-    /// Before another modal opens.
-    pub(crate) fn close_menus_and_modals(&mut self) {
-        self.close_new_tag_modal();
-        self.close_search_modal();
-        self.is_settings_modal_open = false;
-        self.close_library_info_modal();
-        self.close_downloads_modal();
-        self.removal_modal = None;
-        self.metadata_editor = None;
-        self.library_care = None;
-        self.no_space = None;
-        self.track_tag_menu = None;
-        self.track_context_menu = None;
-        self.tag_context_menu = None;
-    }
-
-    pub(crate) fn open_track_tag_menu(
+    pub(crate) fn open_new_tag_modal(
         &mut self,
-        track_id: TrackId,
-        track_title: String,
-        position: gpui::Point<Pixels>,
+        track_id: Option<TrackId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
-        self.dispatch(AppCommand::Tags(TagCommand::LoadTrackTags(
-            track_id.clone(),
-        )));
-        self.track_tag_menu = Some(TrackTagMenuContext {
-            track_id,
-            track_title,
-            position,
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new("", cx);
+            input.set_placeholder("Tag name");
+            input
         });
+        self.open_overlay(Overlay::NewTag(NewTag { track_id, input }), window, cx);
     }
 
-    pub(crate) fn close_track_tag_menu(&mut self) {
-        self.track_tag_menu = None;
+    /// Opens the tag picker for `target`, titled `title`.
+    pub(crate) fn open_tag_picker(
+        &mut self,
+        target: TagTarget,
+        title: String,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let TagTarget::Track(track_id) = &target {
+            self.dispatch(AppCommand::Tags(TagCommand::LoadTrackTags(
+                track_id.clone(),
+            )));
+        }
+        let menu = TagPicker {
+            target,
+            title,
+            position,
+        };
+        self.open_overlay(Overlay::TagPicker(menu), window, cx);
     }
 
-    pub(crate) fn toggle_track_tag_from_menu(&mut self, tag_id: TagId) {
-        // The checks follow the tags the app republishes.
-        let Some(track_id) = self.track_tag_menu.as_ref().map(|m| m.track_id.clone()) else {
+    /// Whether the picker shows the tags of this track.
+    pub(crate) fn tag_picker_on(&self, track_id: &TrackId) -> bool {
+        self.tag_picker()
+            .is_some_and(|picker| picker.target == TagTarget::Track(track_id.clone()))
+    }
+
+    /// A click on a tag of the picker: toggles it on the one track (the
+    /// checks follow the tags the app republishes), or adds the tracks or the
+    /// album to it and closes the picker.
+    pub(crate) fn pick_tag(&mut self, tag_id: TagId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.tag_picker().map(|picker| picker.target.clone()) else {
             return;
         };
-        self.dispatch(AppCommand::Tags(TagCommand::ToggleTrackTag {
-            track_id,
-            tag_id,
-        }));
+        let (command, closes) = match target {
+            TagTarget::Track(track_id) => (TagCommand::ToggleTrackTag { track_id, tag_id }, false),
+            TagTarget::Tracks(track_ids) => {
+                (TagCommand::AddTracksToTag { tag_id, track_ids }, true)
+            }
+            TagTarget::Album(album_id) => (TagCommand::AddAlbumToTag { tag_id, album_id }, true),
+        };
+        self.dispatch(AppCommand::Tags(command));
+        if closes {
+            self.close_overlay(window, cx);
+        }
+        cx.notify();
     }
 
-    pub(crate) fn apply_new_tag(&mut self) {
-        let name = self.new_tag_draft.trim().to_owned();
+    pub(crate) fn apply_new_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(new_tag) = self.new_tag() else {
+            return;
+        };
+        let name = new_tag.input.read(cx).text().trim().to_owned();
         if name.is_empty() {
             self.local_error = Some("Tag name cannot be empty.".to_owned());
             return;
         }
-
-        let track_id = self
-            .new_tag_modal
-            .as_ref()
-            .and_then(|context| context.track_id.clone());
-        let command = if let Some(track_id) = track_id {
-            AppCommand::Tags(TagCommand::CreateTag {
-                name,
-                track_id: Some(track_id),
-            })
-        } else {
-            AppCommand::Tags(TagCommand::CreateTag {
-                name,
-                track_id: None,
-            })
-        };
-        self.dispatch(command);
-        self.close_new_tag_modal();
+        let track_id = new_tag.track_id.clone();
+        self.dispatch(AppCommand::Tags(TagCommand::CreateTag { name, track_id }));
+        self.close_overlay(window, cx);
     }
 
     pub(crate) fn set_tag_filter(

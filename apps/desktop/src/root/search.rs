@@ -1,127 +1,170 @@
-//! The search palette: opening, closing, the draft, the rows and their selection.
+//! The search palette: opening, the rows and their selection.
 
+use gpui::{AppContext, Context, Window};
 use tape_app::{AppCommand, CatalogCommand, PlaybackCommand, QueueSource, SearchPaletteViewModel};
 
 use super::TapeRoot;
+use super::overlays::{Overlay, SearchPalette};
+use crate::components::text_input::{Edited, TextInput};
 use crate::search_list::{self, Row, Section};
+
+impl SearchPalette {
+    /// The rows the palette lists for the answer it holds.
+    pub(crate) fn rows(&self) -> Vec<Row> {
+        search_list::display_rows(
+            [
+                self.results.artists.len(),
+                self.results.albums.len(),
+                self.results.tracks.len(),
+            ],
+            self.expanded,
+        )
+    }
+
+    /// Forgets the answer shown, and what was done with it.
+    pub(crate) fn clear_results(&mut self) {
+        self.results = SearchPaletteViewModel::default();
+        self.expanded = [false; 3];
+        self.selected = None;
+    }
+}
 
 impl TapeRoot {
     /// Opens the search palette, empty. The app's answer goes back to the
     /// empty text too: it publishes only answers that differ from the last
     /// one, so typing again the text of the last session would otherwise
     /// get no answer.
-    pub(crate) fn open_search_modal(&mut self) {
-        self.reset_search();
+    pub(crate) fn open_search_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dispatch(AppCommand::Catalog(CatalogCommand::SearchPalette(
             String::new(),
         )));
-        self.is_settings_modal_open = false;
-        self.close_library_info_modal();
-        self.is_search_modal_open = true;
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new("", cx);
+            input.set_placeholder("Search artists, albums and tracks");
+            input
+        });
+        let subscription = cx.subscribe(&input, |this, _, _: &Edited, cx| {
+            this.search_text_changed(cx);
+        });
+        self.open_overlay(
+            Overlay::Search(SearchPalette {
+                input,
+                results: SearchPaletteViewModel::default(),
+                expanded: [false; 3],
+                selected: None,
+                scroll: Default::default(),
+                _subscription: subscription,
+            }),
+            window,
+            cx,
+        );
     }
 
-    /// Closes the palette and forgets what it held.
-    pub(crate) fn close_search_modal(&mut self) {
-        self.is_search_modal_open = false;
-        self.reset_search();
-    }
-
-    fn reset_search(&mut self) {
-        self.search_draft.clear();
-        self.search_results = SearchPaletteViewModel::default();
-        self.search_expanded = [false; 3];
-        self.search_selected = None;
-    }
-
-    /// The rows the palette lists for the answer it holds.
-    pub(crate) fn search_rows(&self) -> Vec<Row> {
-        search_list::display_rows(
-            [
-                self.search_results.artists.len(),
-                self.search_results.albums.len(),
-                self.search_results.tracks.len(),
-            ],
-            self.search_expanded,
-        )
-    }
-
-    /// The draft changed: ask for what it finds. An empty draft shows
-    /// nothing at once.
-    pub(super) fn search_draft_changed(&mut self) {
-        if self.search_draft.is_empty() {
-            self.search_results = SearchPaletteViewModel::default();
-            self.search_expanded = [false; 3];
-            self.search_selected = None;
+    /// The text changed: ask for what it finds. An empty text shows nothing
+    /// at once.
+    fn search_text_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(search) = self.search_mut() else {
+            return;
+        };
+        let text = search.input.read(cx).text().to_owned();
+        if text.is_empty() {
+            search.clear_results();
         }
-        self.dispatch(AppCommand::Catalog(CatalogCommand::SearchPalette(
-            self.search_draft.clone(),
-        )));
+        self.dispatch(AppCommand::Catalog(CatalogCommand::SearchPalette(text)));
+        cx.notify();
     }
 
     pub(crate) fn move_search_selection(&mut self, forward: bool) {
-        let rows = self.search_rows();
-        self.search_selected = search_list::move_selection(&rows, self.search_selected, forward);
-        if let Some(row) = self.search_selected {
-            self.search_scroll.scroll_to_item(row);
+        let Some(search) = self.search_mut() else {
+            return;
+        };
+        search.selected = search_list::move_selection(&search.rows(), search.selected, forward);
+        if let Some(row) = search.selected {
+            search.scroll.scroll_to_item(row);
+        }
+    }
+
+    /// Enter: runs the selected row. While the answer to the text typed last
+    /// is on its way, the rows shown are those of an older text: Enter waits
+    /// for it rather than open what the user did not search for.
+    pub(crate) fn activate_selected_search_row(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(search) = self.search() else {
+            return;
+        };
+        let answered = search.results.query == search.input.read(cx).text();
+        if let Some(row) = search.selected.filter(|_| answered) {
+            self.activate_search_row(row, window, cx);
         }
     }
 
     /// Runs the row: opens an artist, an album or a track's album and
     /// closes the palette; "show more" expands its section instead.
-    pub(crate) fn activate_search_row(&mut self, row: usize) {
-        let Some(&row) = self.search_rows().get(row) else {
+    pub(crate) fn activate_search_row(
+        &mut self,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(search) = self.search_mut() else {
             return;
         };
-        match row {
-            Row::Header(_) => {}
+        let Some(&row) = search.rows().get(row) else {
+            return;
+        };
+        let command = match row {
+            Row::Header(_) => return,
             Row::ShowMore { section, .. } => {
-                self.search_expanded[section.slot()] = true;
+                search.expanded[section.slot()] = true;
                 // Rest on the first item that was hidden.
-                let rows = self.search_rows();
-                self.search_selected = rows.iter().position(|r| {
+                search.selected = search.rows().iter().position(|r| {
                     matches!(r, Row::Item { section: s, index }
                         if *s == section && *index == search_list::PREVIEW_ITEMS)
                 });
+                cx.notify();
+                return;
             }
-            Row::Item { section, index } => {
-                match section {
-                    Section::Artists => {
-                        if let Some(artist) = self.search_results.artists.get(index) {
-                            let id = artist.id.clone();
-                            self.dispatch(AppCommand::Catalog(CatalogCommand::OpenArtist(id)));
-                        }
-                    }
-                    Section::Albums => {
-                        if let Some(album) = self.search_results.albums.get(index) {
-                            let id = album.id.clone();
-                            self.dispatch(AppCommand::Catalog(CatalogCommand::OpenAlbum(id)));
-                        }
-                    }
-                    Section::Tracks => {
-                        if let Some(track) = self.search_results.tracks.get(index) {
-                            let command = AppCommand::Catalog(CatalogCommand::OpenAlbum(
-                                track.album_id.clone(),
-                            ));
-                            self.dispatch(command);
-                        }
-                    }
-                }
-                self.close_search_modal();
-            }
+            Row::Item { section, index } => match section {
+                Section::Artists => search
+                    .results
+                    .artists
+                    .get(index)
+                    .map(|artist| CatalogCommand::OpenArtist(artist.id.clone())),
+                Section::Albums => search
+                    .results
+                    .albums
+                    .get(index)
+                    .map(|album| CatalogCommand::OpenAlbum(album.id.clone())),
+                Section::Tracks => search
+                    .results
+                    .tracks
+                    .get(index)
+                    .map(|track| CatalogCommand::OpenAlbum(track.album_id.clone())),
+            },
+        };
+        if let Some(command) = command {
+            self.dispatch(AppCommand::Catalog(command));
         }
+        self.close_overlay(window, cx);
     }
 
     /// Middle click on a track row plays it next; the app refuses a track
     /// that is not on this device. Other rows do nothing.
     pub(crate) fn play_search_row_next(&mut self, row: usize) {
+        let Some(search) = self.search() else {
+            return;
+        };
         let Some(Row::Item {
             section: Section::Tracks,
             index,
-        }) = self.search_rows().get(row).copied()
+        }) = search.rows().get(row).copied()
         else {
             return;
         };
-        if let Some(track) = self.search_results.tracks.get(index) {
+        if let Some(track) = search.results.tracks.get(index) {
             let id = track.id.clone();
             self.dispatch(AppCommand::Playback(PlaybackCommand::PlayNext(
                 QueueSource::Track(id),

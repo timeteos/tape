@@ -226,3 +226,29 @@ fn discs_need_at_least_two_and_come_in_order() {
         [None, Some(1), Some(2)]
     );
 }
+
+#[test]
+fn sort_names_support_mixed_values_setting_and_return_to_automatic() {
+    for (field, value) in [
+        (
+            TrackField::ArtistSortName,
+            TrackValue::ArtistSortName("Bowie, David".into()),
+        ),
+        (
+            TrackField::AlbumArtistSortName,
+            TrackValue::AlbumArtistSortName("Bowie, David".into()),
+        ),
+    ] {
+        let mixed = vec![(Some("Bowie, David".into()), 2), (None, 1)];
+        assert_eq!(change(field, &mixed, "", false), Ok(Change::Keep));
+        assert_eq!(change(field, &mixed, "", true), Ok(Change::Clear));
+        assert_eq!(
+            change(field, &mixed, " Bowie, David ", false),
+            Ok(Change::Set(value))
+        );
+        assert_eq!(
+            change(field, &one("Bowie, David"), "", false),
+            Ok(Change::Clear)
+        );
+    }
+}
