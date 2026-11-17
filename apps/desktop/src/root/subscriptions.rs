@@ -110,12 +110,19 @@ impl TapeRoot {
                 // The selection is of the rows shown: other rows clear it.
                 if this.scroll.show(&next_view) {
                     this.clear_selection();
+                    this.row_motion = Default::default();
                 }
                 this.catalog_view = next_view;
                 // The window asked for is loaded, or the app showed
                 // other rows on its own (a tag deleted, say): the list
                 // asks again from what is loaded now.
-                this.requested_rows = None;
+                if let (Some(rows), Some(at)) =
+                    (this.requested_rows.take(), this.requested_at.take())
+                {
+                    let took = at.elapsed();
+                    log::info!("rows {rows:?} arrive after {} ms", took.as_millis());
+                    this.row_load_time.record(took);
+                }
                 this.local_error = None;
 
                 cx.notify();
@@ -258,6 +265,8 @@ impl TapeRoot {
         self.scroll = ListingScroll::default();
         self.scroll.show(&self.catalog_view);
         self.requested_rows = None;
+        self.requested_at = None;
+        self.row_motion = Default::default();
         self.is_filter_panel_open = true;
         self.is_tracklist_panel_open = false;
         self.clear_selection();
