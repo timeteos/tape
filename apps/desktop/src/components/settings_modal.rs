@@ -68,6 +68,13 @@ impl TapeRoot {
             ))
             .child(self.track_column_settings(cx))
             .child(self.setting_choices(
+                "Player file info",
+                self.settings.player_file_info,
+                [("Shown", true), ("Hidden", false)],
+                DeviceSettingsChange::SetPlayerFileInfo,
+                cx,
+            ))
+            .child(self.setting_choices(
                 "Scrollbar side",
                 self.settings.rail_side,
                 [("Left", RailSide::Left), ("Right", RailSide::Right)],

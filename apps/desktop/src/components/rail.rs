@@ -35,15 +35,17 @@ const CARD_HEIGHT: Pixels = px(26.);
 /// A longer label is cut.
 const CARD_MAX_WIDTH: Pixels = px(240.);
 
-pub(crate) fn list_rail_padding<E: Styled>(element: E, side: RailSide) -> E {
-    pad_for_rail(element.px(px(12.)), side, HIT_WIDTH + px(4.))
-}
-
-pub(crate) fn pad_for_rail<E: Styled>(element: E, side: RailSide, padding: Pixels) -> E {
-    match side {
-        RailSide::Left => element.pl(padding),
-        RailSide::Right => element.pr(padding),
-    }
+/// The side gutters of the catalog column, each [`HIT_WIDTH`] wide: the rail
+/// lives in the one on its side (over the inset of the `uniform_list` or
+/// grid, which spans the full width so the wheel scrolls over the gutters
+/// too), the other stays empty, so the column is symmetric whichever side
+/// the rail is on. Everything else (rows, separators, backgrounds, headers)
+/// goes between the gutters: lists and grids take `inset(HIT_WIDTH)`, other
+/// content `catalog_gutters` inside its scroll area. They are also
+/// what keeps those out of the window's rounded corners, which GPUI does not
+/// clip children to: a gutter is wider than the corner radius.
+pub(crate) fn catalog_gutters<E: Styled>(element: E) -> E {
+    element.px(HIT_WIDTH)
 }
 
 fn on_side<E: Styled>(element: E, side: RailSide, offset: Pixels) -> E {

@@ -2,16 +2,97 @@
 //! layer, badges. Components use them rather than building their own button,
 //! card, backdrop or icon; add one here only when a second place needs it.
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, MouseButton, MouseDownEvent, Pixels, Point, Rgba,
-    SharedString, Stateful, Window, WindowControlArea, anchored, div, px, rems, svg,
+    AnyElement, App, ClickEvent, Decorations, Div, ElementId, MouseButton, MouseDownEvent, Pixels,
+    Point, Rgba, SharedString, Stateful, Window, WindowControlArea, anchored, div, px, rems, svg,
 };
 
 use crate::icons::Icon;
 use crate::theme::theme;
 
 pub(crate) type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// The radius of the window's rounded corners.
+const WINDOW_ROUNDING: Pixels = px(8.);
+
+/// The window's rounded corners, as bits: top left, top right, bottom left,
+/// bottom right. Set once per frame by the root, like the theme.
+static WINDOW_CORNERS: AtomicU8 = AtomicU8::new(0);
+
+/// Which corners of the window are rounded: with client-side decorations,
+/// those not against a tiled screen edge. GPUI clips children to rectangles,
+/// not to rounded corners, so each element painted into a corner of the
+/// window rounds that corner itself.
+#[derive(Clone, Copy)]
+pub(crate) struct WindowCorners(u8);
+
+impl WindowCorners {
+    const TOP_LEFT: u8 = 1;
+    const TOP_RIGHT: u8 = 2;
+    const BOTTOM_LEFT: u8 = 4;
+    const BOTTOM_RIGHT: u8 = 8;
+
+    /// Reads them from the window and makes them [`Self::current`].
+    pub(crate) fn publish(window: &Window) {
+        let corners = match window.window_decorations() {
+            Decorations::Server => 0,
+            Decorations::Client { tiling } => [
+                (!(tiling.top || tiling.left), Self::TOP_LEFT),
+                (!(tiling.top || tiling.right), Self::TOP_RIGHT),
+                (!(tiling.bottom || tiling.left), Self::BOTTOM_LEFT),
+                (!(tiling.bottom || tiling.right), Self::BOTTOM_RIGHT),
+            ]
+            .into_iter()
+            .filter(|(rounded, _)| *rounded)
+            .fold(0, |bits, (_, corner)| bits | corner),
+        };
+        WINDOW_CORNERS.store(corners, Ordering::Relaxed);
+    }
+
+    pub(crate) fn current() -> Self {
+        Self(WINDOW_CORNERS.load(Ordering::Relaxed))
+    }
+
+    /// Only its top corners.
+    pub(crate) fn top(self) -> Self {
+        Self(self.0 & (Self::TOP_LEFT | Self::TOP_RIGHT))
+    }
+
+    /// Rounds `element`'s corners that are rounded corners of the window.
+    pub(crate) fn round<E: Styled>(self, element: E) -> E {
+        let radius = |corner: u8| {
+            if self.0 & corner != 0 {
+                WINDOW_ROUNDING
+            } else {
+                px(0.)
+            }
+        };
+        element
+            .rounded_tl(radius(Self::TOP_LEFT))
+            .rounded_tr(radius(Self::TOP_RIGHT))
+            .rounded_bl(radius(Self::BOTTOM_LEFT))
+            .rounded_br(radius(Self::BOTTOM_RIGHT))
+    }
+
+    /// For an element along the window's bottom edge, touching its left
+    /// and/or right end: rounds the bottom corners it is in, and pads its
+    /// bottom so that its children, which are not clipped to the curve,
+    /// stay above it.
+    pub(crate) fn round_bottom<E: Styled>(self, element: E, left: bool, right: bool) -> E {
+        let owned = (if left { Self::BOTTOM_LEFT } else { 0 })
+            | (if right { Self::BOTTOM_RIGHT } else { 0 });
+        let corners = Self(self.0 & owned);
+        let element = corners.round(element);
+        if corners.0 != 0 {
+            element.pb(WINDOW_ROUNDING)
+        } else {
+            element
+        }
+    }
+}
 
 /// A row: flex, children centered on the cross axis.
 pub(crate) fn h_flex() -> Div {
@@ -423,6 +504,7 @@ pub(crate) fn modal_layer_at(
                 .right_0()
                 .bottom_0()
                 .bg(theme().bg_overlay)
+                .map(|backdrop| WindowCorners::current().round(backdrop))
                 .occlude()
                 .when_some(on_backdrop_click, |this, on_click| this.on_click(on_click)),
         )

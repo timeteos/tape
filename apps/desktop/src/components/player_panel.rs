@@ -4,7 +4,7 @@ use tape_app::PlaybackState;
 
 use crate::components::track_list::artwork;
 use crate::components::ui::{h_flex, icon_button, v_flex};
-use crate::helpers::format_millis;
+use crate::helpers::{format_audio_info, format_millis};
 use crate::icons::Icon;
 use crate::root::TapeRoot;
 use crate::theme::theme;
@@ -37,6 +37,12 @@ impl TapeRoot {
         } else {
             SharedString::from(format!("{} · {}", artist, album))
         };
+
+        let file_info = player
+            .audio
+            .as_ref()
+            .filter(|_| self.settings.player_file_info)
+            .map(format_audio_info);
 
         let progress = self.progress_ratio();
         let duration_ms = player.duration_ms;
@@ -115,11 +121,24 @@ impl TapeRoot {
                     .gap(px(2.))
                     // Row 1: track title (bold)
                     .child(
-                        div()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_sm()
-                            .truncate()
-                            .child(title),
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_sm()
+                                    .truncate()
+                                    .child(title),
+                            )
+                            .children(file_info.map(|info| {
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(t.text_faint)
+                                    .child(info)
+                            })),
                     )
                     // Row 2: artist · album
                     .child(

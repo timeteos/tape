@@ -422,7 +422,7 @@ impl TapeApp {
             notification_state.notifications.run().await;
         });
         state.start_command_workers(&self.inner.runtime);
-        state.start_playback(&self.inner.runtime);
+        state.start_playback(&self.inner.runtime, self.inner.services.importer.clone());
         state.start_projections(&self.inner.runtime);
         start_library_sync(
             &state,

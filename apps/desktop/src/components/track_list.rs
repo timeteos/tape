@@ -10,7 +10,7 @@ use tape_app::{
 use tape_core::{Placement, TagId, TrackSort};
 
 use crate::components::drag::{DragPreview, DraggedTracks};
-use crate::components::rail::{Rail, list_rail_padding};
+use crate::components::rail::{HIT_WIDTH, Rail};
 use crate::components::sort_header::{
     ALBUM_BASIS, ARTIST_BASIS, NUMBER_WIDTH, TITLE_BASIS, YEAR_WIDTH, fixed, growing,
     track_column_visible,
@@ -224,7 +224,7 @@ impl TapeRoot {
             .w_full()
             .h(self.track_row_height())
             .relative()
-            .map(|row| list_rail_padding(row, self.settings.rail_side))
+            .px(px(12.))
             .py(ROW_PADDING_Y)
             .when(!playable, |row| row.text_color(t.text_muted))
             .hover(|style| style.bg(theme().track_bg_hover))
@@ -350,6 +350,7 @@ impl TapeRoot {
                                 })
                             },
                         )
+                        .inset(HIT_WIDTH)
                         .on_visible_range(move |visible, _window, cx| {
                             window_entity.update(cx, |this, _| this.request_rows(visible));
                         }),

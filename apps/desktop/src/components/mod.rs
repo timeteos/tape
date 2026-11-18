@@ -6,6 +6,7 @@ pub(crate) mod confirmation;
 mod content;
 pub(crate) mod context_menu;
 pub(crate) mod cover_search;
+pub(crate) mod cover_viewer;
 mod downloads;
 pub(crate) mod drag;
 mod empty_library;

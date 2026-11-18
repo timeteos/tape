@@ -39,6 +39,7 @@ async fn device_settings_round_trip_after_reopening_the_config_store() {
             duration: false,
         },
         rail_side: RailSide::Right,
+        player_file_info: false,
         notifications: NotificationPreferences {
             download_errors: false,
             now_playing: true,

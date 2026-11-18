@@ -3,6 +3,8 @@ use gpui::{Context, div, px};
 use tape_app::{AppCommand, CatalogViewModel, DownloadScope, PlaybackCommand, QueueSource};
 
 use crate::components::metadata_editor::EditorOrigin;
+use crate::components::rail::catalog_gutters;
+use crate::components::tooltip::Tooltip;
 use crate::components::track_list::artwork;
 use crate::components::ui::{link_button, v_flex};
 use crate::helpers::with_year;
@@ -30,6 +32,19 @@ impl TapeRoot {
                 .rounded_lg()
                 .text_xl()
         });
+        let artwork = div()
+            .id("album-cover")
+            .flex_none()
+            .when_some(album.cover, |cover, blob| {
+                let thumbnail = album.artwork_path.clone();
+                cover
+                    .cursor_pointer()
+                    .tooltip(Tooltip::builder("View cover".into(), Vec::new()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_cover_viewer(blob, thumbnail.clone(), window, cx);
+                    }))
+            })
+            .child(artwork);
 
         let album_header = div().w_full().flex().gap_4().child(artwork).child(
             v_flex()
@@ -152,8 +167,7 @@ impl TapeRoot {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll.page)
                     .child(
-                        v_flex()
-                            .w_full()
+                        catalog_gutters(v_flex().w_full())
                             .py(px(12.))
                             .gap_4()
                             .child(div().px(px(12.)).child(back_button))

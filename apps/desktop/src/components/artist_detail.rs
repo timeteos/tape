@@ -2,6 +2,7 @@ use gpui::prelude::*;
 use gpui::{Context, div, px};
 use tape_app::{AlbumViewModel, CatalogViewModel, DownloadScope, TrackRowViewModel};
 
+use crate::components::rail::catalog_gutters;
 use crate::components::track_list::artwork;
 use crate::components::ui::{h_flex, v_flex};
 use crate::helpers::with_year;
@@ -48,7 +49,6 @@ impl TapeRoot {
 
         v_flex()
             .flex_1()
-            .p(px(12.))
             .overflow_hidden()
             .child(
                 div()
@@ -57,9 +57,8 @@ impl TapeRoot {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll.page)
                     .child(
-                        v_flex()
-                            .w_full()
-                            .p(px(12.))
+                        catalog_gutters(v_flex().w_full())
+                            .py(px(24.))
                             .gap_4()
                             .child(back_button)
                             .child(header)

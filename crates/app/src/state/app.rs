@@ -179,7 +179,11 @@ impl AppState {
     /// One task publishes the player and tracklist views from the state,
     /// one reads the events for accounting, one writes the listens, one
     /// shows problems. The writer's completion is waited for on shutdown.
-    pub(crate) fn start_playback(&self, runtime: &Handle) {
+    pub(crate) fn start_playback(
+        &self,
+        runtime: &Handle,
+        importer: Option<Arc<dyn crate::files::importer::Importer>>,
+    ) {
         let (writes, receiver) = mpsc::unbounded_channel();
         self.accounting_done.send_replace(false);
         let writer_done = self.accounting_done.clone();
@@ -209,7 +213,7 @@ impl AppState {
         let publisher_state = self.clone();
         self.spawn_session_task(
             runtime,
-            crate::playback::publish_loop(publisher_state, states),
+            crate::playback::publish_loop(publisher_state, states, importer),
         );
     }
 

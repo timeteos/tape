@@ -6019,6 +6019,38 @@ fn metadata_api_reads_remote_tracks_edits_without_audio_and_refreshes_views() {
 }
 
 #[test]
+fn cover_details_read_the_original_file_and_are_none_when_it_is_not_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    app_with_library(&app);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(7, 5)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let png = png.into_inner();
+    let blob = real_file(&app, &png, true);
+
+    let details = app
+        .inner
+        .runtime
+        .block_on(app.cover_details(blob))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (details.width, details.height, details.size_bytes),
+        (7, 5, png.len() as u64)
+    );
+    assert_eq!(details.format.as_deref(), Some("PNG"));
+    assert!(
+        app.inner
+            .runtime
+            .block_on(app.cover_details(blob_text(9)))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn artwork_edits_after_join_download_new_images_without_audio() {
     let laptop_dir = tempfile::tempdir().unwrap();
     let phone_dir = tempfile::tempdir().unwrap();

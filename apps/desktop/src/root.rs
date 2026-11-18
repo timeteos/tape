@@ -19,7 +19,7 @@ use tape_core::{AlbumId, TrackId};
 
 use crate::components::rail::Rails;
 use crate::components::scrollbar::ScrollbarState;
-use crate::components::ui::v_flex;
+use crate::components::ui::{WindowCorners, v_flex};
 
 use crate::theme::theme;
 use crate::{EditMetadata, ImportMusic, Minimize, OpenSettings, Zoom};
@@ -326,13 +326,8 @@ impl Render for TapeRoot {
         let t = theme();
         self.sync_tag_header(window, cx);
         let decorations = window.window_decorations();
-        let round_frame = |element: gpui::Stateful<gpui::Div>, tiling: Tiling| {
-            element
-                .when(!(tiling.top || tiling.left), |d| d.rounded_tl(px(8.)))
-                .when(!(tiling.top || tiling.right), |d| d.rounded_tr(px(8.)))
-                .when(!(tiling.bottom || tiling.left), |d| d.rounded_bl(px(8.)))
-                .when(!(tiling.bottom || tiling.right), |d| d.rounded_br(px(8.)))
-        };
+        WindowCorners::publish(window);
+        let corners = WindowCorners::current();
         let error = self.local_error.clone().or_else(|| {
             self.status_view
                 .last_error
@@ -405,7 +400,7 @@ impl Render for TapeRoot {
                     .when(!tiling.bottom, |d| d.pb(px(RESIZE_BORDER_PX)))
                     .when(!tiling.left, |d| d.pl(px(RESIZE_BORDER_PX)))
                     .when(!tiling.right, |d| d.pr(px(RESIZE_BORDER_PX)))
-                    .map(|d| round_frame(d, tiling))
+                    .map(|d| corners.round(d))
                     .on_mouse_down(MouseButton::Left, move |e, window, _| {
                         let size = window.window_bounds().get_bounds().size;
                         if let Some(edge) =
@@ -417,18 +412,18 @@ impl Render for TapeRoot {
                 }
             });
 
-        // The inner content div holds the actual visible window. It gets its
-        // own rounding + overflow_hidden so child elements are clipped to the
-        // rounded shape. The on_mouse_move stops propagation so that the
+        // The inner content div holds the actual visible window. Its
+        // background is rounded, but its children are clipped to a
+        // rectangle: the side panels painted into a corner round it
+        // themselves (`WindowCorners`), and the catalog column keeps its
+        // content out of the corners with its gutters (`catalog_gutters`).
+        // The on_mouse_move stops propagation so that the
         // backdrop's resize cursor doesn't bleed into the content area.
         let content = div()
             .id("tape-root")
             .on_mouse_move(|_e, _, cx| cx.stop_propagation())
             .cursor(CursorStyle::Arrow)
-            .map(|d| match decorations {
-                gpui::Decorations::Server => d,
-                gpui::Decorations::Client { tiling } => round_frame(d, tiling),
-            })
+            .map(|d| corners.round(d))
             .overflow_hidden()
             .key_context(
                 if self.overlays.is_empty() && self.tracklist_view.replacement.is_none() {

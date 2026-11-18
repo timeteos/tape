@@ -13,6 +13,16 @@ pub struct TrackDetails {
     pub local: bool,
     pub audio_properties: Option<tape_core::import::AudioProperties>,
 }
+/// The original file of a cover, on this device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoverDetails {
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    pub size_bytes: u64,
+    /// Upper case, as in "JPEG"; `None` when the image crate does not know it.
+    pub format: Option<String>,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FindingKind {
     MissingInfo,
@@ -77,6 +87,43 @@ impl TapeApp {
                     });
                 }
                 Ok(result)
+            })
+            .await
+            .map_err(|e| crate::AppError::Failed(e.to_string()))?
+    }
+    /// The original file of a cover, `None` if it is not on this device. A
+    /// file that is there but cannot be read as an image is an error.
+    pub async fn cover_details(&self, blob: BlobId) -> AppResult<Option<CoverDetails>> {
+        let state = self.app_state()?;
+        self.inner
+            .runtime
+            .spawn(async move {
+                let Some(path) = state.library.files.locate(blob).await? else {
+                    return Ok(None);
+                };
+                tokio::task::spawn_blocking(move || {
+                    let failed = |error: &dyn std::fmt::Display| {
+                        crate::AppError::Failed(format!("cannot read the cover: {error}"))
+                    };
+                    let size_bytes = std::fs::metadata(&path).map_err(|e| failed(&e))?.len();
+                    // The stored file may have no extension: the format is guessed from its content.
+                    let reader = image::ImageReader::open(&path)
+                        .and_then(|reader| reader.with_guessed_format())
+                        .map_err(|e| failed(&e))?;
+                    let format = reader
+                        .format()
+                        .map(|format| format!("{format:?}").to_uppercase());
+                    let (width, height) = reader.into_dimensions().map_err(|e| failed(&e))?;
+                    Ok(Some(CoverDetails {
+                        path,
+                        width,
+                        height,
+                        size_bytes,
+                        format,
+                    }))
+                })
+                .await
+                .map_err(|e| crate::AppError::Failed(e.to_string()))?
             })
             .await
             .map_err(|e| crate::AppError::Failed(e.to_string()))?
