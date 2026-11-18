@@ -2,7 +2,7 @@
 
 The persisted tape, head and added queue ([ADR 0007](../../../docs/decisions/0007-playback.md)).
 `Tracklist::open(path)` restores a Turso database; `new()` creates a disposable one.
-The crate has no catalog or native-player dependency. Track values must support serde.
+The table models are in [src/schema.rs](src/schema.rs). The crate has no catalog or native-player dependency. Track values must support serde.
 
 Sources are frozen, indexed by source and ordinal, and written with `source()` in batches
 of 128 records. `play_source` replaces the whole list; `queue_source` prepends or appends

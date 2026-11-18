@@ -46,6 +46,10 @@ catalog's SQL (materialized views, the full-text index) is written for this
 version, and 0.8.3 computed materialized views wrongly (a `MIN` became `NULL`
 after a delete) and failed to commit large transactions with a view.
 
+[ADR 0014](0014-toasty-orm.md) defines how Tape uses Toasty with
+Turso and how to evaluate upgrades. The device database and tracklist use
+SQLite's `user_version`. The catalog keeps its schema version in `schema_meta`.
+
 Two experimental flags are on: materialized views and index methods (the
 full-text index). Concurrent writes (MVCC) stay off: Turso refuses
 materialized views in that mode, and the catalog's writes are serialized by
@@ -59,7 +63,9 @@ get an error, reads included. So:
   read their rows. Turso uses WAL, so a reader sees what is committed, never a
   write in progress.
 - **Device database**: its one connection, shared by the config store and the
-  device storage, is behind a lock that every read and write takes.
+  device storage, is leased through a one-connection Toasty pool. The file
+  lookup for catalog windows binds 32-byte blob IDs directly, avoiding hex
+  formatting and parsing in that path.
 
 ### Albums and artists: materialized views
 
@@ -213,10 +219,8 @@ middle of a word (40% against 15%).
   version is refused when opened, and the app's data directory is deleted by
   hand: the app has no users to stay compatible with.
 
-- **A pre-release dependency**, pinned exactly. Upgrading Turso means running
-  the catalog's tests (the model test replays random histories and compares
-  the materialized views with what the model shows) and the timing test
-  (`crates/data/catalog/tests/performance.rs`, ignored by default).
+- **A pre-release dependency**, pinned exactly. Follow
+  [ADR 0014](0014-toasty-orm.md) when evaluating a new Turso version.
 - **Folding is the app's job.** No Turso tokenizer removes accents, and none
   can be added. If Turso adds a folding option ([turso#8911](https://github.com/tursodatabase/turso/issues/8911),
   where this use case is described), the four `search_*` columns can index

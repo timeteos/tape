@@ -75,7 +75,9 @@ pub(crate) async fn missing_from(
         values.push(turso::Value::Integer(i64::from(sequence)));
     }
     sql.push_str(" ORDER BY position LIMIT ?");
-    values.push(turso::Value::Integer(limit as i64 + 1));
+    values.push(turso::Value::Integer(
+        limit.saturating_add(1).min(i64::MAX as usize) as i64,
+    ));
     let mut rows = connection
         .query(&sql, turso::params_from_iter(values))
         .await?;

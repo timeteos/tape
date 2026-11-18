@@ -3143,15 +3143,15 @@ async fn previous_schema_is_rejected_without_legacy_support() {
     catalog
         .connection_for_tests()
         .execute(
-            "UPDATE schema_meta SET value = '18' WHERE key = 'catalog_schema_version'",
+            "UPDATE schema_meta SET value = '22' WHERE key = 'catalog_schema_version'",
             (),
         )
         .await
         .unwrap();
     drop(catalog);
     match Catalog::open(path).await {
-        Err(CatalogError::Schema(message)) => assert!(message.contains("expected 22")),
-        _ => panic!("schema 18 must require recreating the library"),
+        Err(CatalogError::Schema(message)) => assert!(message.contains("expected 23")),
+        _ => panic!("schema 22 must require recreating the library"),
     }
 }
 
@@ -3524,4 +3524,23 @@ async fn album_group_prefers_explicit_album_artist_sort() {
             .sort_name,
         "jamal, ahmad"
     );
+}
+
+#[tokio::test]
+async fn reopening_recreates_the_disposable_download_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.db");
+    let catalog = Catalog::create(common::config(LAPTOP, &path))
+        .await
+        .unwrap();
+    catalog
+        .connection_for_tests()
+        .execute("DROP TABLE downloading", ())
+        .await
+        .unwrap();
+    drop(catalog);
+
+    let catalog = Catalog::open(path).await.unwrap();
+    catalog.set_downloading(&[]).await.unwrap();
+    assert_eq!(catalog.device_id(), LAPTOP);
 }

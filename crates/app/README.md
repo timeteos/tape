@@ -88,16 +88,15 @@ library is closed completely (playback closed, listens written, tasks aborted, w
 seconds) before the next state is installed. A task still running past that deadline holds only
 its own library.
 
-`ConfigStore` owns the app DB connection used for library records, settings, and future persisted
-app state.
+`ConfigStore` shares the device database with file storage. Its Toasty models cover library
+records, settings and peer addresses.
 
 `LibraryInfo` is value metadata. `Library` is the active library handle: `LibraryInfo` plus a
 `tape_catalog::Catalog` for that library. A library catalog only exists inside `AppState`,
 so setup mode cannot accidentally query app-mode catalog state.
 
-The databases use Turso (`turso`, pinned). A Turso connection serves one task at a time, so the
-app database's connection (shared by `ConfigStore` and the device storage) is behind a lock that
-every read and write takes, and the catalog reads on pooled connections of its own.
+The databases use Turso (`turso`, pinned). Toasty leases the device database's sole connection
+for each query or transaction. The catalog has its own readers and writer.
 
 ## Views
 

@@ -45,6 +45,7 @@ crates/
   core/                 tape-core          ids, operations, clocks, wire encoding
   app/                  tape-app           commands -> views, wires the crates together
   data/
+    db/                 tape-db            Toasty driver for the pinned Turso engine (0009)
     catalog/            tape-catalog       per-library SQLite: operation log + read model (0001)
     catalog-model/      tape-catalog-model reference merge model, test-only (0001)
     storage/            tape-storage       which files this device has, for all its libraries (0003)

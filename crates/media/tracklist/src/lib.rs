@@ -3,6 +3,7 @@
 //! pages are resident. Random order uses a seeded Feistel permutation.
 
 mod feistel;
+mod schema;
 mod storage;
 use feistel::FeistelPermutation;
 use pollster::block_on;
@@ -70,12 +71,12 @@ impl<T: Track> Tracklist<T> {
     fn open_inner(path: Option<&Path>) -> Result<Self> {
         let storage = Storage::open(path)?;
         let state = {
-            let c = storage.connection.lock().unwrap();
-            let mut rows = block_on(c.query("SELECT value FROM state WHERE id=1", ()))?;
-            match block_on(rows.next())? {
-                Some(r) => serde_json::from_str(&r.get::<String>(0)?)?,
-                None => State::default(),
-            }
+            let _connection = storage.connection.lock().unwrap();
+            storage
+                .saved_state()?
+                .map(|value| serde_json::from_str(&value))
+                .transpose()?
+                .unwrap_or_default()
         };
         Ok(Self {
             storage,
@@ -111,11 +112,7 @@ impl<T: Track> Tracklist<T> {
                 execute(&c, "BEGIN IMMEDIATE", ())?;
                 let result = f(&c, &mut state)?;
                 state.version += 1;
-                execute(
-                    &c,
-                    "INSERT OR REPLACE INTO state VALUES(1,?)",
-                    [serde_json::to_string(&state)?],
-                )?;
+                self.storage.save_state(serde_json::to_string(&state)?)?;
                 execute(&c, "COMMIT", ())?;
                 Ok(result)
             })()
@@ -595,7 +592,7 @@ impl<T: Track> Tracklist<T> {
         let at = self.head().map_or(0, |h| h + 1);
         let count = self.len() - at.min(self.len());
         self.edit(|c, s| {
-            execute(c, "CREATE TEMP TABLE IF NOT EXISTS reorder(pos INTEGER PRIMARY KEY,record INTEGER)", ())?;
+            execute(c, schema::REORDER_SQL, ())?;
             execute(c, "DELETE FROM reorder", ())?;
             if let Some(seed) = seed {
                 let permutation = FeistelPermutation::new(count, seed);

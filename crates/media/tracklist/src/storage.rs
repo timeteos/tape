@@ -1,13 +1,16 @@
 //! Device-local Turso storage. All callers serialize access to a connection;
 //! source builders flush bounded batches and never hold a transaction across awaits.
 
-use crate::Track;
+use crate::{
+    Track,
+    schema::{self, Record, SavedState, Sequence},
+};
 use pollster::block_on;
 use std::{
     marker::PhantomData,
     path::Path,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -16,7 +19,8 @@ use turso::{Connection, IntoParams, params};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 pub(crate) struct Storage {
-    pub connection: Mutex<Connection>,
+    pub connection: Mutex<Arc<Connection>>,
+    db: toasty::Db,
     pub ids: AtomicU64,
     _directory: Option<tempfile::TempDir>,
 }
@@ -28,25 +32,56 @@ impl Storage {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| directory.as_ref().unwrap().path().join("tracklist.db"));
         let database = block_on(turso::Builder::new_local(&path.to_string_lossy()).build())?;
-        let connection = database.connect()?;
-        block_on(connection.execute_batch("PRAGMA cache_size = -2048; PRAGMA temp_store = FILE;
-            CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY, source INTEGER, ordinal INTEGER, value TEXT NOT NULL);
-            CREATE UNIQUE INDEX IF NOT EXISTS source_ordinal ON records(source, ordinal);
-            CREATE INDEX IF NOT EXISTS record_value ON records(value);
-            CREATE TABLE IF NOT EXISTS sequence(lane INTEGER, pos INTEGER, record INTEGER);
-            CREATE UNIQUE INDEX IF NOT EXISTS sequence_position ON sequence(lane, pos);
-            CREATE INDEX IF NOT EXISTS sequence_record ON sequence(record);
-            CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY, value TEXT NOT NULL);"))?;
+        let connection = Arc::new(database.connect()?);
+        let db = {
+            // The tracklist API is synchronous, including on native audio threads.
+            // Toasty's connection worker must run independently of the caller.
+            static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+            let runtime = RUNTIME.get_or_init(|| {
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .enable_time()
+                    .build()
+                    .expect("start tracklist database worker")
+            });
+            let _runtime = runtime.enter();
+            block_on(tape_db::attach(
+                connection.clone(),
+                toasty::models!(Record, Sequence, SavedState),
+            ))?
+        };
+        block_on(tape_db::initialize(&connection, &db, schema::VERSION))?;
+        block_on(connection.execute_batch("PRAGMA cache_size = -2048; PRAGMA temp_store = FILE;"))?;
         if directory.is_some() {
             execute(&connection, "PRAGMA synchronous = OFF", ())?;
         }
         let next = scalar(&connection, "SELECT coalesce(max(id),0)+1 FROM records", ())? as u64;
         Ok(Arc::new(Self {
             connection: Mutex::new(connection),
+            db,
             ids: AtomicU64::new(next),
             _directory: directory,
         }))
     }
+    /// Call under the native connection lock, including during edits.
+    pub fn saved_state(&self) -> Result<Option<String>> {
+        Ok(block_on(
+            SavedState::filter_by_id(1)
+                .first()
+                .exec(&mut self.db.clone()),
+        )?
+        .map(|row| row.value))
+    }
+
+    pub fn save_state(&self, value: String) -> Result<()> {
+        block_on(
+            SavedState::upsert_by_id(1)
+                .value(value)
+                .exec(&mut self.db.clone()),
+        )?;
+        Ok(())
+    }
+
     pub fn id(&self) -> u64 {
         self.ids.fetch_add(1, Ordering::Relaxed)
     }
@@ -145,32 +180,21 @@ impl<T: Track> SourceBuilder<T> {
         Ok(())
     }
     fn flush(&mut self) -> Result<()> {
-        let c = self.storage.connection.lock().unwrap();
-        execute(&c, "BEGIN IMMEDIATE", ())?;
-        let result = (|| {
-            let mut insert = block_on(c.prepare("INSERT INTO records VALUES(?,?,?,?)"))?;
-            for (i, (id, value)) in self.batch.iter().enumerate() {
-                block_on(insert.execute(params![
-                    *id as i64,
-                    self.id as i64,
-                    (self.len + i) as i64,
-                    serde_json::to_string(value)?
-                ]))?;
-            }
-            execute(&c, "COMMIT", ())?;
-            Ok(())
-        })();
-        match result {
-            Ok(()) => {
-                self.len += self.batch.len();
-                self.batch.clear();
-                Ok(())
-            }
-            Err(e) => {
-                let _ = execute(&c, "ROLLBACK", ());
-                Err(e)
-            }
+        let mut insert = Record::create_many();
+        for (i, (id, value)) in self.batch.iter().enumerate() {
+            insert = insert.item(
+                Record::create()
+                    .id(*id as i64)
+                    .source(self.id as i64)
+                    .ordinal((self.len + i) as i64)
+                    .value(serde_json::to_string(value)?),
+            );
         }
+        let _connection = self.storage.connection.lock().unwrap();
+        block_on(insert.exec(&mut self.storage.db.clone()))?;
+        self.len += self.batch.len();
+        self.batch.clear();
+        Ok(())
     }
     pub fn finish(mut self) -> Result<Source<T>> {
         self.flush()?;

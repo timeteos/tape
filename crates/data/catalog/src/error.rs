@@ -40,3 +40,9 @@ impl From<turso::Error> for CatalogError {
         Self::Database(format!("turso error: {error}"))
     }
 }
+
+impl From<toasty::Error> for CatalogError {
+    fn from(error: toasty::Error) -> Self {
+        Self::Database(error.to_string())
+    }
+}
