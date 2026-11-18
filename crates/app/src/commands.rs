@@ -15,6 +15,7 @@ pub enum AppCommand {
     Tags(TagCommand),
     Devices(DeviceCommand),
     Notifications(NotificationCommand),
+    UpdateDeviceSettings(crate::DeviceSettingsChange),
     /// This device leaves the library: it writes its own `RemoveDevice`,
     /// tries to hand it (and what is pending) to reachable members for a few
     /// seconds, forgets the library and goes back to setup, then deletes the
@@ -25,11 +26,6 @@ pub enum AppCommand {
 
 #[derive(Debug)]
 pub enum NotificationCommand {
-    /// Patch only supplied fields, using current preferences on the command queue.
-    SetNotificationPreferences {
-        download_errors: Option<bool>,
-        now_playing: Option<bool>,
-    },
     RequestNotificationPermission,
     RefreshNotificationPermission,
 }
@@ -240,6 +236,16 @@ pub enum FileCommand {
     /// and those outside the app's folders; for one track, keeping it is
     /// refused with the reason.
     DeleteFiles(DownloadScope),
+    /// Choose whether to keep every track of the open library carrying this tag.
+    /// The audio of kept tracks is
+    /// downloaded by itself, those tagged later on other devices included, while
+    /// the free space stays above `DeviceSettings::auto_download_margin_bytes`
+    /// (ADR 0005, "Automatic downloads"). It only adds files: untagging
+    /// or choosing fewer tags deletes nothing.
+    SetAutoDownloadTag {
+        tag: TagId,
+        keep: bool,
+    },
 }
 
 /// Which tracks a download or a removal is about.
@@ -261,6 +267,7 @@ pub enum DownloadScope {
 
 #[derive(Debug)]
 pub enum SetupCommand {
+    UpdateDeviceSettings(crate::DeviceSettingsChange),
     CreateLibrary {
         name: String,
     },

@@ -1,9 +1,9 @@
 use gpui::prelude::*;
-use gpui::{ClickEvent, Context, Window, div};
+use gpui::{ClickEvent, Context, Window, div, px};
 use tape_app::{AppCommand, DownloadScope, FileCommand, RemovalPlan};
 
 use crate::components::confirmation::render_confirmation;
-use crate::components::ui::{OnClick, v_flex};
+use crate::components::ui::{OnClick, v_flex, warning_note};
 use crate::helpers::{format_bytes, tracks_text};
 use crate::root::{Overlay, TapeRoot};
 use crate::theme::theme;
@@ -24,6 +24,8 @@ struct RemovalText {
     body: String,
     /// The last copies the removal deletes.
     warning: Option<String>,
+    /// The tracks kept by an automatic-download tag.
+    auto_kept: Option<String>,
     /// The track playing, kept.
     playing: Option<String>,
     /// The confirm button's label; `None`: nothing to remove.
@@ -32,15 +34,12 @@ struct RemovalText {
 
 /// `playing_title`: the title of the track playing, if the player shows it.
 fn removal_text(plan: &RemovalPlan, playing_title: Option<&str>) -> RemovalText {
-    let kept = u32::from(plan.playing.is_some());
-    let removed = plan.tracks.saturating_sub(kept);
     let body = if plan.tracks == 0 {
-        "None of its files are on this device.".to_owned()
+        "There are no files to remove.".to_owned()
     } else {
         format!(
-            "Frees {}{}. The tracks stay in the library: you can download them again from \
+            "Frees {}. The tracks stay in the library: you can download them again from \
              another device.",
-            if kept > 0 { "up to " } else { "" },
             format_bytes(plan.bytes),
         )
     };
@@ -54,6 +53,18 @@ fn removal_text(plan: &RemovalPlan, playing_title: Option<&str>) -> RemovalText 
             )
         }
     });
+    let auto_kept = (plan.auto_kept > 0).then(|| {
+        let (verb, pronoun) = if plan.auto_kept == 1 {
+            ("stays", "it")
+        } else {
+            ("stay", "them")
+        };
+        format!(
+            "{} {verb} on this device: an automatic-download tag keeps {pronoun}. \
+             Turn off the tag in Settings to remove {pronoun}.",
+            tracks_text(plan.auto_kept as usize),
+        )
+    });
     let playing = plan.playing.as_ref().map(|_| match playing_title {
         Some(title) => format!("\"{title}\" is playing; it is kept."),
         None => "The track playing is kept.".to_owned(),
@@ -61,8 +72,9 @@ fn removal_text(plan: &RemovalPlan, playing_title: Option<&str>) -> RemovalText 
     RemovalText {
         body,
         warning,
+        auto_kept,
         playing,
-        button: (removed > 0).then(|| format!("Remove {}", tracks_text(removed as usize))),
+        button: (plan.tracks > 0).then(|| format!("Remove {}", tracks_text(plan.tracks as usize))),
     }
 }
 
@@ -156,8 +168,8 @@ impl TapeRoot {
                 .child(text.body)
                 .children(text.warning.map(|warning| {
                     div()
-                        .px_2()
-                        .py_2()
+                        .px(px(8.))
+                        .py(px(8.))
                         .rounded_sm()
                         .border_1()
                         .border_color(t.warning)
@@ -165,6 +177,7 @@ impl TapeRoot {
                         .text_color(t.text_primary)
                         .child(warning)
                 }))
+                .children(text.auto_kept.map(warning_note))
                 .children(text.playing)
                 .into_any_element(),
         };

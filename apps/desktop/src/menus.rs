@@ -18,7 +18,6 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
-        KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-m", Minimize, None),
     ]);
 

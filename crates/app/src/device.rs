@@ -12,13 +12,17 @@ use tape_network::discovery::{Discovery, DiscoveryConfig};
 use tape_network::identity::Identity;
 use tape_network::lan::{LanConfig, LanNetwork, Peers};
 use tokio::runtime::Handle;
-use tokio::sync::broadcast;
+use tokio::sync::{Mutex, broadcast};
 
 use crate::devices::device_name::DeviceName;
 use crate::devices::sync::{AppPeers, MAX_ADDRESSES};
 use crate::files::downloads::RowChanges;
+use crate::runtime::RuntimeNode;
 use crate::store::ConfigStore;
-use crate::{AppError, AppResult, LibraryStorageService, TapeAppConfig, TapeAppServices};
+use crate::{
+    AppError, AppResult, DeviceSettings, LibraryStorageService, ListingView, TapeAppConfig,
+    TapeAppServices,
+};
 
 pub(crate) struct Device {
     /// This device's key pair: who it is to the other devices.
@@ -28,6 +32,9 @@ pub(crate) struct Device {
     /// The device database: the libraries, the settings, the addresses of
     /// other devices, and the device storage (`store.files`).
     pub(crate) store: ConfigStore,
+    pub(crate) settings: RuntimeNode<DeviceSettings>,
+    /// One settings edit at a time, each applied to the last saved settings.
+    pub(crate) settings_write: Mutex<()>,
     /// Each change of a `downloading` row of the device storage (ADR 0005):
     /// the open library's table and its file reports (ADR 0001, section 4,
     /// `AcquiredFile`) follow them.
@@ -65,6 +72,7 @@ impl Device {
         let store = ConfigStore::open(config.db_path.clone())
             .await
             .map_err(|error| AppError::Failed(format!("failed to open config store: {error}")))?;
+        let settings = RuntimeNode::named("device.settings", store.device_settings().await);
         let name = store
             .device_name(&config.device_name)
             .await
@@ -96,10 +104,36 @@ impl Device {
             identity,
             name: DeviceName::new(name, services.device_name.clone()),
             store,
+            settings,
+            settings_write: Mutex::default(),
             row_changes,
             network,
             unused_files: Arc::default(),
         })
+    }
+
+    pub(crate) fn listing_view(&self, selection: &crate::TagSelection) -> ListingView {
+        self.settings.read(|settings| {
+            settings
+                .listings
+                .get(selection)
+                .copied()
+                .unwrap_or_default()
+        })
+    }
+
+    /// Each edit sees the last persisted and published settings.
+    pub(crate) async fn update_settings(
+        &self,
+        edit: impl FnOnce(&mut DeviceSettings),
+    ) -> AppResult<(DeviceSettings, DeviceSettings)> {
+        let _write = self.settings_write.lock().await;
+        let previous = self.settings.current();
+        let mut next = previous.clone();
+        edit(&mut next);
+        self.store.set_device_settings(&next).await?;
+        self.settings.publish(next.clone());
+        Ok((previous, next))
     }
 }
 

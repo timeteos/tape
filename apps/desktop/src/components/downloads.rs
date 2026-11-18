@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{Context, SharedString, Window, div, px, relative};
+use gpui::{Context, SharedString, Window, div, px, relative, rems};
 use tape_app::{
     AppCommand, CollectionAvailability, CollectionFiles, CollectionState, DownloadPlan,
     DownloadScope, FileCommand,
@@ -67,7 +67,7 @@ impl TapeRoot {
             downloading,
             ..
         } = *files;
-        let row = h_flex().gap_2().text_size(px(12.)).text_color(t.text_muted);
+        let row = h_flex().gap_2().text_xs().text_color(t.text_muted);
         let download = |label: String, cx: &mut Context<Self>| {
             let scope = scope.clone();
             link_button(
@@ -210,7 +210,7 @@ impl TapeRoot {
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(14.))
+                    .text_sm()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child("Downloads"),
             )
@@ -230,60 +230,57 @@ impl TapeRoot {
                 cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
             ));
 
-        let running = downloads.running.iter().enumerate().map(|(index, file)| {
-            let blob = file.blob;
-            v_flex()
-                .w_full()
-                .py_1()
-                .gap_1()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(file.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(px(12.))
-                                .text_color(t.text_muted)
-                                .child(format!(
+        let running =
+            downloads.running.iter().enumerate().map(|(index, file)| {
+                let blob = file.blob;
+                v_flex()
+                    .w_full()
+                    .py(px(4.))
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(file.title.clone()),
+                            )
+                            .child(div().flex_none().text_xs().text_color(t.text_muted).child(
+                                format!(
                                     "{} of {}",
                                     format_bytes(file.received),
                                     format_bytes(file.size)
-                                )),
-                        )
-                        .child(ghost_icon_button(
-                            ("cancel-download", index),
-                            Icon::Close,
-                            cx.listener(move |this, _, _, cx| {
-                                this.dispatch(AppCommand::Files(FileCommand::CancelDownloads(
-                                    DownloadScope::File(blob),
-                                )));
-                                cx.notify();
-                            }),
-                        )),
-                )
-                .child(
-                    div().w_full().h(px(3.)).rounded_sm().bg(t.divider).child(
-                        div()
-                            .h_full()
-                            .rounded_sm()
-                            .bg(t.accent)
-                            .w(relative(fraction(file.received, file.size))),
-                    ),
-                )
-        });
+                                ),
+                            ))
+                            .child(ghost_icon_button(
+                                ("cancel-download", index),
+                                Icon::Close,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.dispatch(AppCommand::Files(FileCommand::CancelDownloads(
+                                        DownloadScope::File(blob),
+                                    )));
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(
+                        div().w_full().h(px(3.)).rounded_sm().bg(t.divider).child(
+                            div()
+                                .h_full()
+                                .rounded_sm()
+                                .bg(t.accent)
+                                .w(relative(fraction(file.received, file.size))),
+                        ),
+                    )
+            });
 
         let failures = downloads.failures.iter().enumerate().map(|(index, file)| {
             let blob = file.blob;
             h_flex()
                 .w_full()
-                .py_1()
+                .py(px(4.))
                 .gap_2()
                 .child(icon(Icon::Warning, 14., t.danger_text))
                 .child(
@@ -294,7 +291,7 @@ impl TapeRoot {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(12.))
+                                .text_xs()
                                 .text_color(t.danger_text)
                                 .child(file.reason.clone()),
                         ),
@@ -309,45 +306,42 @@ impl TapeRoot {
                 ))
         });
 
-        let card =
-            modal_card(480.)
-                .max_w_full()
-                .pb_2()
-                .text_size(px(13.))
-                .child(header)
-                .child(
-                    v_flex()
-                        .id("downloads-list")
-                        .max_h(px(420.))
-                        .overflow_y_scroll()
-                        .px(px(10.))
-                        .gap_1()
-                        .children(downloads.paused.clone().map(|paused| {
-                            div().text_size(px(12.)).text_color(t.warning).child(paused)
-                        }))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(t.text_muted)
-                                .child(summary),
-                        )
-                        .children(downloads.message.clone().map(|message| {
-                            div()
-                                .text_size(px(12.))
-                                .text_color(t.text_muted)
-                                .child(message)
-                        }))
-                        .children(running)
-                        .when(!downloads.failures.is_empty(), |this| {
-                            this.child(Self::sidebar_divider())
-                                .child(
-                                    div()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .child("Failed"),
-                                )
-                                .children(failures)
-                        }),
-                );
+        let card = modal_card(480.)
+            .max_w_full()
+            .pb(px(8.))
+            .text_size(rems(13. / 16.))
+            .child(header)
+            .child(
+                v_flex()
+                    .id("downloads-list")
+                    .max_h(px(420.))
+                    .overflow_y_scroll()
+                    .px(px(10.))
+                    .gap_1()
+                    .children(
+                        downloads
+                            .paused
+                            .clone()
+                            .map(|paused| div().text_xs().text_color(t.warning).child(paused)),
+                    )
+                    .child(div().text_xs().text_color(t.text_muted).child(summary))
+                    .children(
+                        downloads
+                            .message
+                            .clone()
+                            .map(|message| div().text_xs().text_color(t.text_muted).child(message)),
+                    )
+                    .children(running)
+                    .when(!downloads.failures.is_empty(), |this| {
+                        this.child(Self::sidebar_divider())
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child("Failed"),
+                            )
+                            .children(failures)
+                    }),
+            );
 
         modal_layer(
             "downloads-modal",
@@ -371,10 +365,10 @@ impl TapeRoot {
             })
         };
         let card = modal_card(380.)
-            .px_4()
-            .py_4()
+            .px(px(16.))
+            .py(px(16.))
             .gap_3()
-            .text_size(px(13.))
+            .text_size(rems(13. / 16.))
             .child(
                 div()
                     .font_weight(gpui::FontWeight::SEMIBOLD)

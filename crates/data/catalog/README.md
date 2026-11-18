@@ -37,7 +37,8 @@ reported (`availability`) and, for the open library, what it is downloading
 (`downloading`, kept by the app: `set_downloading`, `mark_downloading`);
 from them it counts a collection's files in one query (`CollectionFiles`:
 `collection_files`, `album_files`, `artist_files`, `tag_files`), and what a
-download or a removal would involve (`to_download`, `last_copies`).
+download or a removal would involve (`to_download`, `last_copies`), and which audio
+blobs, each once with its size, a download would fetch (`audio_to_download`).
 
 ## Tables
 

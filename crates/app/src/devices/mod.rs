@@ -58,7 +58,7 @@ pub(crate) async fn invite(state: &AppState) -> AppResult<()> {
         "this device is not on a local network",
     ))?;
     let library = InvitedLibrary {
-        id: state.library.info.library_id.clone(),
+        id: state.library.info.library_id.0.clone(),
         name: state.library.info.name.clone(),
         inviter: state.library.device_id(),
         secret: state

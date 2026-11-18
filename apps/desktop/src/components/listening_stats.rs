@@ -7,7 +7,7 @@ use crate::{
     root::TapeRoot,
     theme::theme,
 };
-use gpui::{Context, SharedString, div, prelude::*, px, relative};
+use gpui::{Context, SharedString, div, prelude::*, px, relative, rems};
 use tape_app::{AppCommand, CatalogCommand, StatsPeriod};
 
 fn duration(seconds: i64) -> String {
@@ -23,13 +23,13 @@ fn card(title: &str) -> gpui::Div {
     v_flex()
         .flex_1()
         .min_w_0()
-        .p_2()
+        .p(px(8.))
         .bg(theme().bg_base)
         .border_1()
         .border_color(theme().border_modal)
         .rounded_md()
         .gap_2()
-        .child(div().text_size(px(12.)).child(title.to_owned()))
+        .child(div().text_xs().child(title.to_owned()))
 }
 fn ranked(title: &str, entries: &[tape_app::StatsEntry], time: bool) -> gpui::Div {
     let max = entries.first().map_or(1, |e| e.value.max(1));
@@ -133,7 +133,7 @@ impl TapeRoot {
         }
         let mut pane = v_flex()
             .gap_3()
-            .text_size(px(11.))
+            .text_size(rems(11. / 16.))
             .text_color(theme().text_primary)
             .child(controls);
         if stats.seconds == 0 && stats.listens == 0 {
@@ -175,7 +175,7 @@ impl TapeRoot {
                 .into_iter()
                 .map(|(label, value, detail)| {
                     card(label)
-                        .child(div().text_size(px(18.)).child(value))
+                        .child(div().text_lg().child(value))
                         .child(div().text_color(theme().text_muted).child(detail))
                 }),
             ),
@@ -206,7 +206,7 @@ impl TapeRoot {
                             .h(px(85. * bucket.value as f32 / max as f32))
                             .bg(theme().accent),
                     )
-                    .child(div().h(px(18.)).truncate().text_size(px(9.)).child(
+                    .child(div().h(px(18.)).truncate().text_size(rems(9. / 16.)).child(
                         if i % every == 0 {
                             bucket.detail.clone()
                         } else {

@@ -59,12 +59,18 @@ pub struct DownloadState {
     /// Why nothing is handed to the downloader any more (a full disk). The
     /// queue stays; the next request resumes it.
     pub paused: Option<String>,
+    /// Cancelled jobs whose downloader has yet to finish.
+    pub cancelling: bool,
 }
 
 impl DownloadState {
     /// Nothing queued.
     pub fn is_idle(&self) -> bool {
         self.remaining == 0
+    }
+
+    pub fn can_start_background(&self) -> bool {
+        self.is_idle() && self.paused.is_none() && !self.cancelling
     }
 }
 
@@ -91,7 +97,12 @@ pub struct Downloads {
 }
 
 enum Command {
-    Request(Vec<Wanted>, Arc<dyn Sources>, oneshot::Sender<usize>),
+    Request {
+        files: Vec<Wanted>,
+        sources: Arc<dyn Sources>,
+        only_if_idle: bool,
+        reply: oneshot::Sender<Option<usize>>,
+    },
     /// `None`: everything.
     Cancel(Option<Vec<BlobId>>, oneshot::Sender<()>),
     ClearFailures,
@@ -135,15 +146,31 @@ impl Downloads {
     /// that is, once they are queued (and the state shows them). Resumes
     /// paused downloads if it queues a file.
     pub async fn request(&self, files: Vec<Wanted>, sources: Arc<dyn Sources>) -> usize {
+        self.send_request(files, sources, false).await.unwrap_or(0)
+    }
+
+    /// Admit a background batch only when the queue and downloader are idle.
+    /// Returns whether the engine accepted the request, even if every file was present.
+    pub async fn request_if_idle(&self, files: Vec<Wanted>, sources: Arc<dyn Sources>) -> bool {
+        self.send_request(files, sources, true).await.is_some()
+    }
+
+    async fn send_request(
+        &self,
+        files: Vec<Wanted>,
+        sources: Arc<dyn Sources>,
+        only_if_idle: bool,
+    ) -> Option<usize> {
         let (reply, queued) = oneshot::channel();
-        if self
-            .commands
-            .send(Command::Request(files, sources, reply))
-            .is_err()
-        {
-            return 0;
-        }
-        queued.await.unwrap_or(0)
+        self.commands
+            .send(Command::Request {
+                files,
+                sources,
+                only_if_idle,
+                reply,
+            })
+            .ok()?;
+        queued.await.ok().flatten()
     }
 
     /// Stop downloading these files; those running are cancelled and their
@@ -267,10 +294,14 @@ impl<N: Network> Engine<N> {
                 Some(answer) = answers.recv() => self.on_answer(answer).await,
                 command = commands.recv() => match command {
                     None => return,
-                    Some(Command::Request(files, sources, reply)) => {
+                    Some(Command::Request { files, sources, only_if_idle, reply }) => {
+                        if only_if_idle && !self.state.can_start_background() {
+                            let _ = reply.send(None);
+                            continue;
+                        }
                         let queued = self.on_request(files, sources).await;
                         self.publish();
-                        let _ = reply.send(queued);
+                        let _ = reply.send(Some(queued));
                     }
                     Some(Command::Cancel(blobs, reply)) => {
                         self.on_cancel(blobs);
@@ -803,6 +834,7 @@ impl<N: Network> Engine<N> {
     /// O(running + failures): the counters are kept as files change phase.
     fn publish(&mut self) {
         self.state.remaining = self.files.len();
+        self.state.cancelling = !self.stopping.is_empty();
         let state = &self.state;
         self.published.send_if_modified(|published| {
             let changed = published != state;

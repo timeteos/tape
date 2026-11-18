@@ -9,6 +9,11 @@ pub(crate) async fn handle(
     command: SetupCommand,
 ) -> Result<(), AppError> {
     match command {
+        SetupCommand::UpdateDeviceSettings(change) => state
+            .device
+            .update_settings(|settings| settings.apply(change))
+            .await
+            .map(|_| ()),
         SetupCommand::CreateLibrary { name } => create_library::handle(app, &state, name).await,
         SetupCommand::JoinLibrary { code } => join_library::handle(app, &state, &code).await,
     }

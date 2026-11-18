@@ -15,7 +15,7 @@
 //!   [`start_downloads`] serves the library and publishes the downloads'
 //!   state as it changes.
 //! - The commands ([`download`], [`cancel`], [`cancel_all`]) and the plans
-//!   the UI reads before asking ([`plan_download`], [`plan_removal`]).
+//!   the UI reads before asking ([`plan_download`]).
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -44,7 +44,7 @@ use crate::state::app::AppState;
 use crate::store::library::write_artwork_thumbnails;
 use crate::{
     AppError, AppResult, DownloadPlan, DownloadScope, DownloadsViewModel, FailedFile, Library,
-    LibraryStorageService, RemovalPlan, RunningFile, StorageViewModel,
+    LibraryStorageService, RunningFile, StorageViewModel,
 };
 
 /// Covers larger than this get no thumbnails (they would be read whole
@@ -65,7 +65,7 @@ pub(crate) struct AppShelf {
 
 impl Shelf for AppShelf {
     fn library(&self) -> String {
-        self.library.info.library_id.clone()
+        self.library.info.library_id.0.clone()
     }
 
     /// In two queries, without hashing anything: a file that went missing
@@ -290,7 +290,7 @@ impl MemberSources {
     /// The session's library's, on the device's network.
     fn of(state: &AppState, network: &Network) -> Arc<dyn Sources> {
         Arc::new(Self {
-            library: state.library.info.library_id.clone(),
+            library: state.library.info.library_id.0.clone(),
             peers: Arc::clone(&network.peers),
             background: false,
         })
@@ -631,7 +631,7 @@ async fn forget_missing(files: &Storage, blobs: &[BlobId]) {
 }
 
 /// The space left where downloaded files go, if it can be read.
-fn free_space(library: &Library) -> Option<u64> {
+pub(crate) fn free_space(library: &Library) -> Option<u64> {
     fs4::available_space(files_folder(library)?).ok()
 }
 
@@ -642,7 +642,7 @@ fn files_folder(library: &Library) -> Option<PathBuf> {
     Some(folder.to_owned())
 }
 
-fn wanted_files(files: Vec<tape_catalog::NeededFile>) -> Vec<Wanted> {
+pub(crate) fn wanted_files(files: Vec<tape_catalog::NeededFile>) -> Vec<Wanted> {
     files
         .into_iter()
         .map(|file| {
@@ -695,7 +695,7 @@ pub(crate) async fn download_covers(state: &AppState) -> AppResult<()> {
         return Ok(());
     }
     let sources = Arc::new(MemberSources {
-        library: state.library.info.library_id.clone(),
+        library: state.library.info.library_id.0.clone(),
         peers: Arc::clone(&network.peers),
         background: true,
     });
@@ -744,33 +744,6 @@ pub(crate) async fn plan_download(
         tracks,
         bytes,
         free_bytes: free_space(&state.library),
-    })
-}
-
-/// What `DeleteFiles` of `scope` would delete, from what this device
-/// reported having.
-pub(crate) async fn plan_removal(
-    state: &AppState,
-    scope: &DownloadScope,
-) -> AppResult<RemovalPlan> {
-    let catalog = &state.library.catalog;
-    let filter = scope_filter(scope);
-    let files = catalog.collection_files(&filter).await?;
-    let last_copies = catalog.last_copies(&filter).await?;
-    let mut playing = crate::files::cleanup::playing(state);
-    if let Some(track) = &playing {
-        let in_scope = TrackFilter::and(vec![filter, TrackFilter::id(track.clone())]);
-        let here = catalog.collection_files(&in_scope).await?;
-        if here.local == 0 {
-            playing = None;
-        }
-    }
-    Ok(RemovalPlan {
-        scope_tracks: files.tracks,
-        tracks: files.local,
-        bytes: files.local_bytes,
-        last_copies,
-        playing,
     })
 }
 

@@ -1,13 +1,13 @@
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{Context, SharedString, Window, div, px};
+use gpui::{Context, SharedString, Window, div, px, rems};
 
-use tape_app::{AppCommand, DeviceCommand, NotificationCommand};
+use tape_app::{AppCommand, DeviceCommand};
 
 use crate::components::library_export::Export;
 use crate::components::ui::{
-    ghost_icon_button, h_flex, header_button, link_button, modal_card, modal_layer, v_flex,
+    ghost_icon_button, h_flex, link_button, modal_card, modal_layer, v_flex,
 };
 use crate::icons::Icon;
 use crate::root::{Overlay, TapeRoot};
@@ -18,17 +18,6 @@ use crate::theme::theme;
 const LEAVE_CONFIRM_DELAY: Duration = Duration::from_millis(600);
 
 impl TapeRoot {
-    pub(crate) fn open_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_overlay(Overlay::Settings, window, cx);
-        // Notifications are set through the app core, which only an open
-        // library has: the modal says so.
-        if self.app_commands.is_some() {
-            self.dispatch(AppCommand::Notifications(
-                NotificationCommand::RefreshNotificationPermission,
-            ));
-        }
-    }
-
     pub(crate) fn open_library_info_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_overlay(Overlay::LibraryInfo, window, cx);
         self.library_section = 0;
@@ -59,100 +48,6 @@ impl TapeRoot {
         }
     }
 
-    pub(crate) fn render_settings_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        self.render_header_modal(
-            "settings-modal",
-            "Settings",
-            self.notification_settings(cx),
-            cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
-        )
-    }
-
-    fn notification_settings(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        if self.app_commands.is_none() {
-            return vec![
-                div()
-                    .text_color(theme().text_muted)
-                    .child("Open a library to configure notifications.")
-                    .into_any_element(),
-            ];
-        }
-        use tape_app::NotificationPermission as Permission;
-        let preferences = self.status_view.notification_preferences;
-        let permission = self.status_view.notification_permission;
-        let label = match permission {
-            Permission::Granted | Permission::NotRequired => "Notifications allowed",
-            Permission::Denied => "Notifications disabled in system settings",
-            Permission::NotDetermined => "Permission needed",
-            Permission::Unsupported => "Notifications unavailable",
-            Permission::Unknown => "Checking notification permission…",
-        };
-        vec![
-            div()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child("Notifications")
-                .into_any_element(),
-            div()
-                .text_sm()
-                .text_color(theme().text_muted)
-                .child(label)
-                .into_any_element(),
-            header_button(
-                "notification-permission",
-                if self.status_view.notification_permission_pending {
-                    "Waiting for permission…"
-                } else {
-                    "Allow notifications"
-                },
-                false,
-                cx.listener(|this, _, _, cx| {
-                    this.dispatch(AppCommand::Notifications(
-                        NotificationCommand::RequestNotificationPermission,
-                    ));
-                    cx.notify();
-                }),
-            ),
-            header_button(
-                "notification-download-errors",
-                format!(
-                    "Download errors: {}",
-                    if preferences.download_errors {
-                        "On"
-                    } else {
-                        "Off"
-                    }
-                ),
-                preferences.download_errors,
-                cx.listener(move |this, _, _, cx| {
-                    this.dispatch(AppCommand::Notifications(
-                        NotificationCommand::SetNotificationPreferences {
-                            download_errors: Some(!preferences.download_errors),
-                            now_playing: None,
-                        },
-                    ));
-                    cx.notify();
-                }),
-            ),
-            header_button(
-                "notification-now-playing",
-                format!(
-                    "Track changes: {}",
-                    if preferences.now_playing { "On" } else { "Off" }
-                ),
-                preferences.now_playing,
-                cx.listener(move |this, _, _, cx| {
-                    this.dispatch(AppCommand::Notifications(
-                        NotificationCommand::SetNotificationPreferences {
-                            download_errors: None,
-                            now_playing: Some(!preferences.now_playing),
-                        },
-                    ));
-                    cx.notify();
-                }),
-            ),
-        ]
-    }
-
     pub(crate) fn render_library_info_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
         let mut navigation = v_flex()
@@ -160,7 +55,7 @@ impl TapeRoot {
             .border_r_1()
             .border_color(t.border_modal)
             .flex_none()
-            .p_2()
+            .p(px(8.))
             .gap_1();
         for (section, label) in ["Listening", "Devices", "Downloads", "Leave library"]
             .into_iter()
@@ -172,8 +67,8 @@ impl TapeRoot {
             navigation = navigation.child(
                 div()
                     .id(("library-section", section))
-                    .px_2()
-                    .py_1()
+                    .px(px(8.))
+                    .py(px(4.))
                     .rounded_sm()
                     .when(self.library_section == section, |d| d.bg(t.bg_input))
                     .text_color(if section == 3 {
@@ -202,7 +97,7 @@ impl TapeRoot {
             .h(px(760.))
             .max_h(gpui::relative(0.9))
             .max_w_full()
-            .py_1()
+            .py(px(4.))
             .child(self.render_library_info_header(cx))
             .child(Self::sidebar_divider())
             .child(
@@ -212,7 +107,7 @@ impl TapeRoot {
                         .flex_1()
                         .min_w_0()
                         .overflow_y_scroll()
-                        .p_3()
+                        .p(px(12.))
                         .child(pane),
                 ),
             );
@@ -224,32 +119,6 @@ impl TapeRoot {
                 this.close_overlay(window, cx)
             }))),
         )
-    }
-
-    fn render_header_modal(
-        &self,
-        id: &'static str,
-        title: impl Into<String>,
-        children: Vec<gpui::AnyElement>,
-        on_close: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-    ) -> gpui::AnyElement {
-        let card = modal_card(520.)
-            .px_4()
-            .py_4()
-            .gap_3()
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(title.into()),
-            )
-            .children(children)
-            .child(div().flex().justify_end().child(header_button(
-                "close-header-modal",
-                "Close",
-                false,
-                on_close,
-            )));
-        modal_layer(id, card, None)
     }
 
     /// The library's name, and closing.
@@ -267,7 +136,7 @@ impl TapeRoot {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(14.))
+                    .text_sm()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(t.text_primary)
                     .child(self.library_info_view.library_name.clone()),
@@ -292,7 +161,7 @@ impl TapeRoot {
             .flex_none()
             .justify_between()
             .gap_2()
-            .text_size(px(13.))
+            .text_size(rems(13. / 16.))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(theme().text_primary)
             .child(title)
@@ -316,7 +185,7 @@ impl TapeRoot {
         });
         let mut section = v_flex()
             .px(px(10.))
-            .pb_1()
+            .pb(px(4.))
             .child(Self::modal_section_title("Devices", add));
         for device in &info.devices {
             let status = if device.this_device {
@@ -330,7 +199,7 @@ impl TapeRoot {
                 .h(px(28.))
                 .flex_none()
                 .gap_2()
-                .text_size(px(13.))
+                .text_size(rems(13. / 16.))
                 .child(
                     div()
                         .flex_1()
@@ -344,7 +213,7 @@ impl TapeRoot {
                         .flex_none()
                         .max_w(px(200.))
                         .truncate()
-                        .text_size(px(12.))
+                        .text_xs()
                         .text_color(t.text_muted)
                         .child(status),
                 );
@@ -368,8 +237,8 @@ impl TapeRoot {
                 v_flex()
                     .mt_1()
                     .mb_1()
-                    .px_3()
-                    .py_3()
+                    .px(px(12.))
+                    .py(px(12.))
                     .bg(t.bg_input)
                     .border_1()
                     .border_color(t.border_input)
@@ -385,7 +254,7 @@ impl TapeRoot {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_xs()
                             .text_center()
                             .text_color(t.text_muted)
                             .child(
@@ -406,7 +275,7 @@ impl TapeRoot {
         if let Some(message) = &info.devices_message {
             section = section.child(
                 div()
-                    .text_size(px(12.))
+                    .text_xs()
                     .text_color(t.text_muted)
                     .child(message.clone()),
             );
@@ -422,7 +291,7 @@ impl TapeRoot {
             div()
                 .w_full()
                 .truncate()
-                .text_size(px(12.))
+                .text_xs()
                 .text_color(t.text_muted)
                 .child(text)
         };
@@ -440,7 +309,7 @@ impl TapeRoot {
         let export_message = self.export.as_ref().map(Export::render);
         v_flex()
             .px(px(10.))
-            .pb_1()
+            .pb(px(4.))
             .gap_1()
             .child(Self::modal_section_title("Files", export))
             .child(muted(
@@ -494,7 +363,7 @@ impl TapeRoot {
             .border_1()
             .border_color(t.danger_border)
             .justify_center()
-            .text_size(px(13.))
+            .text_size(rems(13. / 16.))
             .font_weight(gpui::FontWeight::MEDIUM)
             .when(leaving, |this| this.text_color(t.text_muted))
             .when(!leaving && armed, |this| {
@@ -516,15 +385,10 @@ impl TapeRoot {
             }));
         v_flex()
             .px(px(10.))
-            .py_2()
+            .py(px(8.))
             .gap_2()
             .when(armed, |this| {
-                this.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(t.text_error)
-                        .child(warning),
-                )
+                this.child(div().text_xs().text_color(t.text_error).child(warning))
             })
             .child(button)
             .when(armed, |this| {

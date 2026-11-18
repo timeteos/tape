@@ -5,8 +5,8 @@ use std::time::SystemTime;
 use std::collections::HashMap;
 
 use tape_catalog::{Catalog, CatalogConfig};
-use tape_core::BlobId;
 use tape_core::ops::{self, DeviceId, DeviceKey};
+use tape_core::{BlobId, LibraryId};
 use tape_storage::{Status, Storage, StoredFile};
 
 use crate::store::library_storage::{
@@ -19,7 +19,7 @@ pub struct LibraryInfo {
     /// Local: this device's record of the library.
     pub id: u64,
     /// The library's id on every device that has it.
-    pub library_id: String,
+    pub library_id: LibraryId,
     pub name: String,
     pub created_at: SystemTime,
     pub db_path: PathBuf,
@@ -83,7 +83,7 @@ impl Library {
                 device_id,
                 device_key,
                 device_name: device_name.into(),
-                library_id: info.library_id.clone(),
+                library_id: info.library_id.0.clone(),
                 library_name: info.name.clone(),
             },
             secret,

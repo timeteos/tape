@@ -34,10 +34,9 @@ impl<V: Clone> RuntimeNode<V> {
     }
 
     pub(crate) fn view_node(&self) -> ViewNode<V> {
-        ViewNode {
-            view: self.current(),
-            updates: self.tx.subscribe(),
-        }
+        let mut updates = self.tx.subscribe();
+        let view = updates.borrow_and_update().clone();
+        ViewNode { view, updates }
     }
 
     /// Unconditionally replace the value and notify subscribers.
@@ -187,7 +186,16 @@ impl SessionTasks {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        let handle = runtime.spawn(future).abort_handle();
+        drop(self.spawn_joinable(runtime, future));
+    }
+
+    pub(crate) fn spawn_joinable(
+        &self,
+        runtime: &Handle,
+        future: impl Future<Output = ()> + Send + 'static,
+    ) -> tokio::task::JoinHandle<()> {
+        let task = runtime.spawn(future);
+        let handle = task.abort_handle();
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.closed {
             handle.abort();
@@ -195,6 +203,7 @@ impl SessionTasks {
             inner.handles.retain(|handle| !handle.is_finished());
             inner.handles.push(handle);
         }
+        task
     }
 
     /// The drain runs independently of callers waiting for it. A caller's

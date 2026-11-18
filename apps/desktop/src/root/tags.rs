@@ -9,7 +9,6 @@ use super::overlays::{NewTag, Overlay};
 use super::{TagPicker, TagTarget, TapeRoot};
 
 use crate::components::text_input::{Edited, TextInput};
-use crate::theme::theme;
 use crate::{CancelEdit, SaveEdit};
 use gpui::{AppContext, Context, Entity, Focusable, Subscription, Window};
 
@@ -55,17 +54,16 @@ impl TapeRoot {
             return;
         };
         if self.tag_header.is_none() {
-            let t = theme();
             let name = cx.new(|cx| {
                 TextInput::new(tag.name.clone(), cx).bare(
                     20.,
-                    t.text_primary,
+                    |theme| theme.text_primary,
                     gpui::FontWeight::SEMIBOLD,
                 )
             });
             let description = cx.new(|cx| {
                 let mut input = TextInput::new(tag.description.clone().unwrap_or_default(), cx)
-                    .bare(14., t.text_secondary, gpui::FontWeight::NORMAL);
+                    .bare(14., |theme| theme.text_secondary, gpui::FontWeight::NORMAL);
                 input.set_placeholder("Add a description");
                 input
             });

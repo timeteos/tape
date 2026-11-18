@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tape_core::ops::DeviceId;
+use tape_core::{LibraryId, ops::DeviceId};
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -12,7 +12,9 @@ use tape_network::identity::Identity;
 use turso::{IntoParams, params};
 
 use super::LibraryInfo;
-use crate::{AppError, AppResult};
+use crate::{AppError, AppResult, DeviceSettings};
+
+const DEVICE_SETTINGS_KEY: &str = "device_settings";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateLibraryInput {
@@ -20,7 +22,7 @@ pub struct CreateLibraryInput {
     pub db_path: PathBuf,
     /// The library's id on every device: drawn by the caller for a new
     /// library, the inviter's for a library joined with a pairing code.
-    pub library_id: String,
+    pub library_id: LibraryId,
 }
 
 #[derive(Clone)]
@@ -96,7 +98,7 @@ impl ConfigStore {
             }
             log::warn!(
                 "forgetting library record {}: no database at {}",
-                library.library_id,
+                library.library_id.0,
                 library.db_path.display()
             );
             self.write("DELETE FROM libraries WHERE id = ?1", [library.id as i64])
@@ -191,11 +193,15 @@ impl ConfigStore {
     /// The library id comes from another device (pairing): it must be a
     /// UUID written the canonical way, so that it cannot name a path
     /// anywhere else.
-    pub(crate) fn library_db_path(&self, library_id: &str, device: DeviceId) -> AppResult<PathBuf> {
-        let canonical = uuid::Uuid::parse_str(library_id)
+    pub(crate) fn library_db_path(
+        &self,
+        library_id: &LibraryId,
+        device: DeviceId,
+    ) -> AppResult<PathBuf> {
+        let canonical = uuid::Uuid::parse_str(&library_id.0)
             .ok()
             .map(|id| id.to_string())
-            .filter(|id| id == library_id)
+            .filter(|id| id == &library_id.0)
             .ok_or_else(|| AppError::Invalid(format!("not a library id: {library_id:?}")))?;
         let relative = Path::new("libraries")
             .join(canonical)
@@ -210,7 +216,11 @@ impl ConfigStore {
     /// Forget the other records of `library_id` than `keep` (copies from a
     /// previous membership), and delete their folders as far as possible:
     /// a file still open elsewhere may stay behind, harmlessly.
-    pub(crate) async fn forget_other_copies(&self, library_id: &str, keep: u64) -> AppResult<()> {
+    pub(crate) async fn forget_other_copies(
+        &self,
+        library_id: &LibraryId,
+        keep: u64,
+    ) -> AppResult<()> {
         let libraries = self.libraries().await?;
         let kept = libraries
             .iter()
@@ -218,7 +228,7 @@ impl ConfigStore {
             .map(|library| library.db_path.as_path());
         for library in libraries
             .iter()
-            .filter(|library| library.library_id == library_id && library.id != keep)
+            .filter(|library| &library.library_id == library_id && library.id != keep)
         {
             self.write("DELETE FROM libraries WHERE id = ?1", [library.id as i64])
                 .await?;
@@ -230,10 +240,10 @@ impl ConfigStore {
     /// Forget the library on this device: its records and the active
     /// choice, so that the next start enters setup. Nothing on disk is
     /// deleted (the catalog file, the audio files and their rows stay).
-    pub(crate) async fn forget_library(&self, library_id: &str) -> AppResult<()> {
+    pub(crate) async fn forget_library(&self, library_id: &LibraryId) -> AppResult<()> {
         self.write(
             "DELETE FROM libraries WHERE library_id = ?1",
-            params![library_id],
+            params![library_id.0.as_str()],
         )
         .await?;
         self.clear_active_library().await?;
@@ -273,7 +283,7 @@ impl ConfigStore {
             VALUES (?1, ?2, ?3, NULL, ?4)
             ON CONFLICT(db_path) DO UPDATE SET name = excluded.name, library_id = excluded.library_id
             "#,
-            params![name.as_str(), db_path_text.as_str(), now, library_id.as_str()],
+            params![name.as_str(), db_path_text.as_str(), now, library_id.0.as_str()],
         )
         .await?;
 
@@ -343,36 +353,21 @@ impl ConfigStore {
         Ok(name)
     }
 
-    pub(crate) async fn notification_preferences(
-        &self,
-    ) -> AppResult<crate::NotificationPreferences> {
-        let default = crate::NotificationPreferences::default();
-        let (download_errors, now_playing) =
-            match self.meta("notification_preferences").await?.as_deref() {
-                Some("00") => (false, false),
-                Some("01") => (false, true),
-                Some("11") => (true, true),
-                // Never set, "10", or anything unexpected.
-                _ => (default.download_errors, default.now_playing),
-            };
-        Ok(crate::NotificationPreferences {
-            download_errors,
-            now_playing,
-        })
+    pub(crate) async fn device_settings(&self) -> DeviceSettings {
+        self.meta(DEVICE_SETTINGS_KEY)
+            .await
+            .inspect_err(|error| log::warn!("cannot read device settings: {error}"))
+            .ok()
+            .flatten()
+            .map(|value| DeviceSettings::decode(&value))
+            .unwrap_or_default()
     }
-    pub(crate) async fn set_notification_preferences(
-        &self,
-        preferences: crate::NotificationPreferences,
-    ) -> AppResult<()> {
-        self.set_meta(
-            "notification_preferences",
-            &format!(
-                "{}{}",
-                u8::from(preferences.download_errors),
-                u8::from(preferences.now_playing)
-            ),
-        )
-        .await
+
+    pub(crate) async fn set_device_settings(&self, settings: &DeviceSettings) -> AppResult<()> {
+        let json = settings
+            .encode()
+            .map_err(|error| AppError::Failed(format!("cannot encode device settings: {error}")))?;
+        self.set_meta(DEVICE_SETTINGS_KEY, &json).await
     }
 
     /// Last known addresses of other devices, the most recent first.
@@ -549,19 +544,6 @@ async fn initialize_config_store(connection: &turso::Connection) -> AppResult<()
             (),
         )
         .await?;
-    connection
-        .execute(
-            r#"
-            CREATE TABLE IF NOT EXISTS listing_views (
-                selection TEXT PRIMARY KEY,
-                shown TEXT,
-                track_sort TEXT,
-                album_sort TEXT
-            )
-            "#,
-            (),
-        )
-        .await?;
     let mut rows = connection
         .query(
             "SELECT value FROM config_store_meta WHERE key = 'schema_version'",
@@ -621,7 +603,7 @@ fn library_info_from_row(root: &Path, row: turso::Row) -> AppResult<LibraryInfo>
     let db_path = root.join(row.get::<String>(2)?);
     let created_at_ms = row.get(3)?;
     let last_synced_ms = row.get::<Option<i64>>(4)?;
-    let library_id = row.get(5)?;
+    let library_id = LibraryId(row.get(5)?);
 
     Ok(LibraryInfo {
         id: u64::try_from(id).map_err(|_| AppError::Failed("library id is negative".to_owned()))?,
@@ -679,9 +661,6 @@ pub(crate) fn remove_copy(db_path: &Path, kept: Option<&Path>) {
         }
     }
 }
-
-mod listing_views;
-pub(crate) use listing_views::ListingView;
 
 #[cfg(test)]
 mod tests;

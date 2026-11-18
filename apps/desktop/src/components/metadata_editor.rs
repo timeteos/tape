@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use gpui::prelude::*;
 use gpui::{
     App, ClickEvent, Context, Entity, FocusHandle, Focusable, ObjectFit, PathPromptOptions,
-    SharedString, Subscription, Window, div, img, px,
+    SharedString, Subscription, Window, div, img, px, rems,
 };
 use tape_app::{
     AppCommand, CatalogCommand, CoverCandidate, EditResult, TrackDetails, TrackEdit, TrackField,
@@ -438,6 +438,22 @@ impl TapeRoot {
         }
     }
 
+    /// A click outside or another modal may replace a clean editor.
+    pub(crate) fn can_replace_editor(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(editor) = self.editor_mut() else {
+            return true;
+        };
+        if editor.is_busy() && editor.loaded.is_some() {
+            return false;
+        }
+        if editor.loaded.is_some() && editor.has_changes(cx) {
+            editor.discard_armed_at = Some(Instant::now());
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
     fn save_edit_action(&mut self, _: &SaveEdit, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         self.save_metadata_edit(window, cx);
@@ -684,13 +700,13 @@ impl TapeRoot {
             .gap(px(2.))
             .child(
                 div()
-                    .text_size(px(15.))
+                    .text_size(rems(15. / 16.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(title),
             )
             .children(subtitle.map(|subtitle| {
                 div()
-                    .text_size(px(12.))
+                    .text_xs()
                     .text_color(t.text_muted)
                     .truncate()
                     .child(subtitle)
@@ -721,18 +737,8 @@ impl TapeRoot {
             "metadata-editor-backdrop",
             card,
             Some(Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
-                // A click outside closes only an editor without changes.
-                let Some(editor) = this.editor_mut() else {
-                    return;
-                };
-                if editor.is_busy() && editor.loaded.is_some() {
-                    return;
-                }
-                if editor.loaded.is_none() || !editor.has_changes(cx) {
+                if this.can_replace_editor(cx) {
                     this.close_overlay(window, cx);
-                } else {
-                    editor.discard_armed_at = Some(Instant::now());
-                    cx.notify();
                 }
             }))),
         )
@@ -920,12 +926,7 @@ impl TapeRoot {
             .when(!editor.disc_covers.is_empty(), |this| {
                 this.child(self.render_disc_covers(editor, cx))
             })
-            .children(info.map(|info| {
-                div()
-                    .text_size(px(12.))
-                    .text_color(t.text_faint)
-                    .child(info)
-            }))
+            .children(info.map(|info| div().text_xs().text_color(t.text_faint).child(info)))
             .into_any_element()
     }
 
@@ -999,7 +1000,7 @@ impl TapeRoot {
             label_row = label_row
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(rems(11. / 16.))
                         .text_color(t.text_faint)
                         .child("Mixed"),
                 )
@@ -1054,9 +1055,7 @@ impl TapeRoot {
                     }))
                     .child(div().flex_1().min_w_0().child(input.input.clone())),
             )
-            .children(
-                note.map(|(text, color)| div().text_size(px(12.)).text_color(color).child(text)),
-            )
+            .children(note.map(|(text, color)| div().text_xs().text_color(color).child(text)))
             .into_any_element()
     }
 
@@ -1110,7 +1109,7 @@ impl TapeRoot {
                         .id("editor-cover-only-missing")
                         .gap_1()
                         .cursor_pointer()
-                        .text_size(px(12.))
+                        .text_xs()
                         .text_color(t.text_secondary)
                         .child(checkbox(only_missing))
                         .child(format!(
@@ -1249,7 +1248,7 @@ impl TapeRoot {
         let mut elements = vec![tile.into_any_element()];
         elements.extend(caption.map(|caption| {
             div()
-                .text_size(px(11.))
+                .text_size(rems(11. / 16.))
                 .text_color(t.text_muted)
                 .child(caption)
                 .into_any_element()
@@ -1310,7 +1309,7 @@ impl TapeRoot {
                 .gap_1()
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_xs()
                         .text_color(t.text_secondary)
                         .child(disc_label(disc.disc)),
                 )
@@ -1403,11 +1402,11 @@ impl TapeRoot {
         });
 
         h_flex()
-            .pt_3()
+            .pt(px(12.))
             .border_t_1()
             .border_color(t.divider)
             .gap_3()
-            .child(div().flex_1().min_w_0().text_size(px(12.)).child(message))
+            .child(div().flex_1().min_w_0().text_xs().child(message))
             .child(secondary_button("editor-cancel", "Cancel", cancel))
             .child(primary_button("editor-save", save_label, save))
             .into_any_element()

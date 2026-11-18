@@ -83,8 +83,8 @@ impl TapeRoot {
             .child(
                 v_flex()
                     .w(px(460.))
-                    .px_4()
-                    .py_4()
+                    .px(px(16.))
+                    .py(px(16.))
                     .bg(t.bg_surface)
                     .border_1()
                     .border_color(t.border)

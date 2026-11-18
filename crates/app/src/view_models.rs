@@ -6,8 +6,8 @@ pub use tape_catalog::{
     CollectionFiles, CollectionKind, ListingTotals, SortValue, StoredCollection,
 };
 use tape_core::{
-    AlbumId, AlbumSort, AlbumSortOrder, ArtistId, BlobId, SortOrder, TagId, TrackId, TrackSort,
-    TrackSortOrder,
+    AlbumId, AlbumSort, AlbumSortOrder, ArtistId, BlobId, LibraryId, SortOrder, TagId, TrackId,
+    TrackSort, TrackSortOrder,
 };
 /// The position in the playing track, so frontends do not depend on
 /// tape-player for it.
@@ -400,7 +400,6 @@ pub struct TagViewModel {
 /// playback, imports and catalog work are reported.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StatusViewModel {
-    pub notification_preferences: crate::NotificationPreferences,
     pub notification_permission: crate::NotificationPermission,
     pub notification_permission_pending: bool,
     pub last_error: Option<crate::AppError>,
@@ -448,6 +447,7 @@ pub enum ImportProgressPhase {
 pub struct LibraryInfoViewModel {
     pub device_name: String,
     pub device_id: String,
+    pub library_id: LibraryId,
     pub library_name: String,
     pub database_path: PathBuf,
     pub files_path: PathBuf,
@@ -479,6 +479,10 @@ pub struct DownloadsViewModel {
     pub paused: Option<String>,
     /// About the last request ("Nothing to download"), or the last removal.
     pub message: Option<String>,
+    /// Set when the automatic downloads stopped for want of space (the free
+    /// space would fall under the margin of the device's settings): the bytes of
+    /// the files they still want. Cleared by a run that fits them all.
+    pub auto_download_stopped: Option<u64>,
 }
 
 /// A file being downloaded: bytes received of its size.
@@ -509,19 +513,22 @@ pub struct DownloadPlan {
     pub free_bytes: Option<u64>,
 }
 
-/// What `DeleteFiles` of a scope would delete (`TapeApp::plan_removal`), to
-/// confirm it: the tracks whose file this device reported having.
+/// The catalog's estimate for confirming `DeleteFiles`
+/// (`TapeApp::plan_removal`). Deletion also checks other libraries and paths.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RemovalPlan {
     /// All the tracks of the scope, whether their file is here or not: what
     /// `DeleteTracks` deletes.
     pub scope_tracks: u32,
+    /// Tracks in scope whose files would be removed.
     pub tracks: u32,
+    /// Total size of the distinct files that would be removed.
     pub bytes: u64,
-    /// Of them, those no other member reported having: their file may not
-    /// be downloaded again. Deleted all the same.
+    /// Removed tracks whose audio no other member reported having.
     pub last_copies: u32,
-    /// The track playing, if it is in the scope: its file is kept.
+    /// Local tracks in scope whose audio is kept by an automatic-download tag.
+    pub auto_kept: u32,
+    /// The track playing, if its file is kept in this scope.
     pub playing: Option<TrackId>,
 }
 

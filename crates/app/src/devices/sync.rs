@@ -215,7 +215,7 @@ pub(crate) fn start_library_sync(
         return;
     };
     let replicator = Arc::new(Replicator::new(
-        LibraryId(state.library.info.library_id.clone()),
+        LibraryId(state.library.info.library_id.0.clone()),
         Arc::new(state.library.replication_log()),
         network.lan.clone(),
     ));
@@ -266,11 +266,12 @@ async fn run_sync_loop(
         // After each sync the catalog lists every cover its tracks show: the
         // missing ones are asked for, whatever was missed meanwhile (an
         // edit received while closed, a member offline, a failed transfer).
-        if synced
-            && covers_due
-            && let Err(error) = crate::files::downloads::download_covers(&state).await
-        {
-            log::warn!("cannot request the covers: {error}");
+        if synced && covers_due {
+            if let Err(error) = crate::files::downloads::download_covers(&state).await {
+                log::warn!("cannot request the covers: {error}");
+            }
+            // The same moment for the tags' tracks (ADR 0005).
+            state.auto_download_wanted();
         }
         covers_due = true;
         let next_round = tokio::time::Instant::now() + SYNC_INTERVAL;
@@ -307,6 +308,8 @@ async fn run_sync_loop(
                 }
                 refresh_members(&state).await;
                 state.data_changed();
+                // Tracks may have been tagged there.
+                state.auto_download_wanted();
                 if change.covers
                     && let Err(error) = crate::files::downloads::download_covers(&state).await
                 {
@@ -365,7 +368,7 @@ pub(crate) async fn final_round(state: &AppState, deadline: Duration) -> usize {
         return 0;
     }
     let replicator = Arc::new(Replicator::new(
-        LibraryId(state.library.info.library_id.clone()),
+        LibraryId(state.library.info.library_id.0.clone()),
         Arc::new(state.library.replication_log()),
         network.lan.clone(),
     ));

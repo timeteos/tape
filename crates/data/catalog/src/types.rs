@@ -137,6 +137,17 @@ pub struct CollectionFiles {
     pub local_bytes: u64,
 }
 
+/// Catalog estimates for removing a scope's local audio files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RemovalCounts {
+    pub scope_tracks: u32,
+    pub tracks: u32,
+    pub bytes: u64,
+    pub last_copies: u32,
+    pub auto_kept: u32,
+    pub playing: bool,
+}
+
 /// How collections are grouped, for [`Catalog::stored_collections`](crate::Catalog::stored_collections).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CollectionKind {

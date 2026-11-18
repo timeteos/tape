@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, ObjectFit, Window, div, img, px};
+use gpui::{AnyElement, App, ObjectFit, Window, div, img, px, rems};
 use tape_app::CoverCandidate;
 
 use crate::components::progress_ring::spinner;
@@ -199,7 +199,7 @@ pub(crate) fn render_cover_search(
         .child(
             div()
                 .flex_1()
-                .text_size(px(12.))
+                .text_xs()
                 .text_color(t.text_muted)
                 .child(format!(
                     "Searches MusicBrainz for {query}. Nothing else about your library is sent."
@@ -238,7 +238,7 @@ pub(crate) fn render_cover_search(
         ))),
         _ => None,
     }
-    .map(|status| status.text_size(px(12.)).text_color(t.text_muted));
+    .map(|status| status.text_xs().text_color(t.text_muted));
 
     let body = if !search.candidates.is_empty() {
         div()
@@ -301,7 +301,7 @@ pub(crate) fn render_cover_search(
         })
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(rems(11. / 16.))
                 .text_color(t.text_faint)
                 .child("Release data from MusicBrainz. Artwork from the Cover Art Archive."),
         )
@@ -337,7 +337,7 @@ fn candidate_card(
             .h(px(22.))
             .px(px(6.))
             .gap(px(6.))
-            .text_size(px(12.))
+            .text_xs()
             .text_color(t.text_secondary)
             .child(spinner(("cover-candidate-spinner", index), 12., t.accent))
             .child("Downloading cover…")
@@ -382,28 +382,23 @@ fn candidate_card(
                 .child(div().truncate().child(candidate.release_title.clone()))
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_xs()
                         .text_color(t.text_muted)
                         .truncate()
                         .child(details),
                 )
+                .child(div().text_xs().text_color(t.text_muted).child(counts))
                 .child(
                     div()
-                        .text_size(px(12.))
-                        .text_color(t.text_muted)
-                        .child(counts),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
+                        .text_size(rems(11. / 16.))
                         .text_color(t.text_faint)
                         .truncate()
                         .child(format!("MBID {}", candidate.release_mbid)),
                 )
-                .child(div().pt_1().child(button))
+                .child(div().pt(px(4.)).child(button))
                 .children(error.map(|error| {
                     div()
-                        .text_size(px(11.))
+                        .text_size(rems(11. / 16.))
                         .text_color(t.text_error)
                         .child(format!("Download failed: {error}"))
                 })),

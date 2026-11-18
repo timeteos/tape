@@ -1,12 +1,13 @@
 use gpui::prelude::*;
-use gpui::{Context, Focusable, Window, div, px};
+use gpui::{Context, Focusable, Window, div, px, rems};
 
 use tape_app::{AppCommand, CatalogViewModel, TagCommand, clicked_sort, default_track_sort};
 use tape_core::{TrackSort, TrackSortOrder};
 
+use crate::components::rail::list_rail_padding;
 use crate::components::sort_header::{
     ALBUM_BASIS, ARTIST_BASIS, LEADING_WIDTH, NUMBER_WIDTH, SortMark, TAG_BUTTON_WIDTH,
-    TITLE_BASIS, YEAR_WIDTH, fixed, growing, sort_header_cell, sort_mark,
+    TITLE_BASIS, YEAR_WIDTH, fixed, growing, sort_header_cell, sort_mark, track_column_visible,
 };
 use crate::components::ui::{OnClick, ghost_icon_button, h_flex, play_button, v_flex};
 use crate::icons::Icon;
@@ -62,7 +63,7 @@ impl TapeRoot {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(20.))
+                        .text_xl()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(t.text_primary)
                         .child(title),
@@ -73,9 +74,9 @@ impl TapeRoot {
             v_flex()
                 .w_full()
                 .flex_none()
-                .px_4()
-                .pt_4()
-                .pb_2()
+                .px(px(16.))
+                .pt(px(16.))
+                .pb(px(8.))
                 .child(row)
                 .into_any_element(),
         )
@@ -200,8 +201,8 @@ impl TapeRoot {
                                         .hover(|style| {
                                             style.bg(t.bg_input).border_color(t.border_input)
                                         })
-                                        .text_size(px(14.))
-                                        .line_height(px(19.))
+                                        .text_sm()
+                                        .line_height(rems(19. / 16.))
                                         .map(|text_div| {
                                             if text.is_empty() {
                                                 text_div
@@ -217,7 +218,7 @@ impl TapeRoot {
                             .when(description_focused, |column| {
                                 column.child(
                                     div()
-                                        .px_2()
+                                        .px(px(8.))
                                         .text_xs()
                                         .text_color(if count > DESCRIPTION_LIMIT {
                                             t.text_error
@@ -231,7 +232,7 @@ impl TapeRoot {
                     // Outside the key context: Enter and Escape in the input never reach them.
                     .child(
                         h_flex()
-                            .py_1()
+                            .py(px(4.))
                             .gap_2()
                             .child(play_buttons)
                             .children(add_image),
@@ -259,12 +260,12 @@ impl TapeRoot {
                 }),
             )
         };
+        let visible = |key| track_column_visible(self.settings.columns, key);
         h_flex()
             .w_full()
             .h(px(28.))
-            .pl_3()
-            .pr_4()
-            .gap_2()
+            .map(|header| list_rail_padding(header, self.settings.rail_side))
+            .gap(px(8.))
             .border_b_1()
             .border_color(t.border)
             .text_sm()
@@ -297,16 +298,26 @@ impl TapeRoot {
                 }
             })
             .child(growing(column(0, TrackSort::Title), TITLE_BASIS))
-            .child(growing(column(1, TrackSort::Album), ALBUM_BASIS))
-            .child(growing(column(2, TrackSort::Artist), ARTIST_BASIS))
-            .child(fixed(column(3, TrackSort::Year), px(YEAR_WIDTH)))
-            .child(fixed(column(4, TrackSort::TrackNumber), px(NUMBER_WIDTH)))
+            .when(visible(TrackSort::Album), |header| {
+                header.child(growing(column(1, TrackSort::Album), ALBUM_BASIS))
+            })
+            .when(visible(TrackSort::Artist), |header| {
+                header.child(growing(column(2, TrackSort::Artist), ARTIST_BASIS))
+            })
+            .when(visible(TrackSort::Year), |header| {
+                header.child(fixed(column(3, TrackSort::Year), px(YEAR_WIDTH)))
+            })
+            .when(visible(TrackSort::TrackNumber), |header| {
+                header.child(fixed(column(4, TrackSort::TrackNumber), px(NUMBER_WIDTH)))
+            })
             // The row's tag button.
             .child(div().w(px(TAG_BUTTON_WIDTH)).flex_none())
-            .child(fixed(
-                column(5, TrackSort::Duration),
-                t.duration_column_width,
-            ))
+            .when(visible(TrackSort::Duration), |header| {
+                header.child(fixed(
+                    column(5, TrackSort::Duration),
+                    t.duration_column_width,
+                ))
+            })
             .into_any_element()
     }
 

@@ -91,6 +91,7 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                 KeyBinding::new("secondary-alt-b", ToggleTracklist, Some("Tape")),
                 KeyBinding::new("secondary-p", OpenSearch, Some("Tape")),
                 KeyBinding::new("secondary-f", OpenSearch, Some("Tape")),
+                KeyBinding::new("secondary-,", OpenSettings, Some("Tape")),
                 // Not in a text input: there, a space is text.
                 KeyBinding::new("space", TogglePlayback, Some("Tape && !TapeTextInput")),
                 // Escape closes what is on top; a focused input outside the
@@ -168,6 +169,8 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                     // What had the keys left the window (an overlay with an
                     // input closed): the root takes them back.
                     view.update(cx, |_, cx| {
+                        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+                            .detach();
                         cx.on_focus_lost(window, |this, window, cx| {
                             this.focus_handle.focus(window, cx);
                         })

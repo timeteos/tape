@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{Context, Div, SharedString, div, px};
+use gpui::{Context, Div, SharedString, div, px, rems};
 use tape_app::{AppCommand, PlaybackCommand, PlaybackState, TrackRowViewModel};
 
 use crate::components::drag::DragPreview;
@@ -64,17 +64,12 @@ impl TapeRoot {
                     .child(icon(Icon::ListMusic, 14., t.icon))
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(rems(13. / 16.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.text_primary)
                             .child("Tracklist"),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(t.text_muted)
-                            .child(count_label),
-                    ),
+                    .child(div().text_xs().text_color(t.text_muted).child(count_label)),
             )
             .child(self.tracklist_page_buttons(false, cx))
             .child(link_button(
@@ -92,7 +87,7 @@ impl TapeRoot {
         let body = if item_count == 0 {
             h_flex()
                 .flex_1()
-                .p_3()
+                .p(px(12.))
                 .justify_center()
                 .text_sm()
                 .text_color(t.text_muted)
@@ -287,13 +282,13 @@ impl TapeRoot {
             .child(
                 h_flex()
                     .gap(px(6.))
-                    .text_size(px(13.))
+                    .text_size(rems(13. / 16.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(t.text_primary)
                     .child(label)
                     .children(count.map(|count| {
                         div()
-                            .text_size(px(12.))
+                            .text_xs()
                             .font_weight(gpui::FontWeight::NORMAL)
                             .text_color(t.text_muted)
                             .child(count.to_string())
@@ -437,7 +432,7 @@ impl TapeRoot {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(12.))
+                            .text_xs()
                             .text_color(t.text_muted)
                             .child(entry.artist.clone()),
                     ),

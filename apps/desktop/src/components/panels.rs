@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use gpui::prelude::*;
-use gpui::{Context, div, px};
+use gpui::{Context, div, px, rems};
 use tape_app::{AppCommand, CatalogCommand, CatalogViewModel};
 use tape_core::TagId;
 
@@ -68,7 +68,7 @@ impl TapeRoot {
             Some(
                 div()
                     .flex_none()
-                    .text_size(px(12.))
+                    .text_xs()
                     .font_weight(gpui::FontWeight::NORMAL)
                     .text_color(t.text_muted)
                     .child(if cfg!(target_os = "macos") {
@@ -82,7 +82,7 @@ impl TapeRoot {
         );
         // A toggle: selected while the lists show only what is on this device.
         let local_only = self.tags_view.local_only;
-        let local_only_row = div().px_1().child(
+        let local_only_row = div().px(px(4.)).child(
             Self::sidebar_row(
                 "local-only-row",
                 local_only,
@@ -125,7 +125,7 @@ impl TapeRoot {
             .when(!library_collapsed, |this| {
                 this.child(
                     v_flex()
-                        .px_1()
+                        .px(px(4.))
                         .children(library_rows.into_iter().enumerate().map(
                             |(index, (label, row_icon, is_selected, show))| {
                                 Self::sidebar_row(
@@ -189,7 +189,7 @@ impl TapeRoot {
                                 .id("tag-panel-scroll")
                                 .flex_1()
                                 .min_h_0()
-                                .px_1()
+                                .px(px(4.))
                                 .overflow_y_scroll()
                                 .child(v_flex().children(tags.into_iter().enumerate().map(
                                     |(index, tag)| {
@@ -296,7 +296,7 @@ impl TapeRoot {
                 .justify_center()
                 .border_t_1()
                 .border_color(t.border)
-                .text_size(px(11.))
+                .text_size(rems(11. / 16.))
                 .text_color(t.text_muted)
                 .child(div().min_w_0().truncate().child(parts.join(" · ")))
                 .into_any_element(),
@@ -323,7 +323,7 @@ impl TapeRoot {
             .px(px(10.))
             .justify_between()
             .cursor_pointer()
-            .text_size(px(13.))
+            .text_size(rems(13. / 16.))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(t.text_primary)
             .hover(|style| style.bg(theme().ghost_hover))

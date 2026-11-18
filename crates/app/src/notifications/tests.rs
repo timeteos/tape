@@ -39,10 +39,16 @@ async fn track_changes_replace_and_ticks_pause_and_resume_do_not_notify() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let service = Arc::new(AppNotifications::new(
         Arc::new(Recorder(tx)),
-        NotificationPreferences {
-            now_playing: true,
-            download_errors: true,
-        },
+        RuntimeNode::named(
+            "test.settings",
+            DeviceSettings {
+                notifications: NotificationPreferences {
+                    now_playing: true,
+                    ..NotificationPreferences::default()
+                },
+                ..DeviceSettings::default()
+            },
+        ),
     ));
     let task = {
         let service = service.clone();
@@ -77,9 +83,10 @@ async fn track_changes_replace_and_ticks_pause_and_resume_do_not_notify() {
 #[tokio::test]
 async fn pending_notifications_coalesce_and_disabled_categories_are_silent() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let settings = RuntimeNode::named("test.settings", DeviceSettings::default());
     let service = Arc::new(AppNotifications::new(
         Arc::new(Recorder(tx)),
-        NotificationPreferences::default(),
+        settings.clone(),
     ));
     service.player(Some(&player(1)));
     for count in 1..100 {
@@ -94,10 +101,13 @@ async fn pending_notifications_coalesce_and_disabled_categories_are_silent() {
         .unwrap()
         .unwrap();
     assert_eq!(notification.title, "99 files could not be downloaded");
-    service.set_preferences(NotificationPreferences {
+    let previous = settings.current().notifications;
+    let disabled = NotificationPreferences {
         download_errors: false,
         now_playing: false,
-    });
+    };
+    settings.update(|current| current.notifications = disabled);
+    service.clear_disabled(previous, disabled);
     service.download_error("Failed".into(), 1);
     service.player(Some(&player(2)));
     tokio::task::yield_now().await;

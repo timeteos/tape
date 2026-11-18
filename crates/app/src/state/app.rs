@@ -15,6 +15,7 @@ use tokio::sync::{mpsc, watch};
 
 #[derive(Clone)]
 pub struct AppView {
+    pub settings: ViewNode<crate::DeviceSettings>,
     pub listening_stats: ViewNode<crate::ListeningStatsViewModel>,
     pub player: ViewNode<Option<PlayerViewModel>>,
     pub catalog: ViewNode<CatalogViewModel>,
@@ -47,7 +48,7 @@ pub(crate) struct AppState {
     status: RuntimeNode<StatusViewModel>,
     library_info: RuntimeNode<LibraryInfoViewModel>,
     downloads: RuntimeNode<DownloadsViewModel>,
-    session_tasks: Arc<SessionTasks>,
+    pub(crate) session_tasks: Arc<SessionTasks>,
     /// Whether the accounting writer ended. True until playback starts, so
     /// a state whose tasks never started shuts down at once.
     accounting_done: watch::Sender<bool>,
@@ -57,6 +58,7 @@ pub(crate) struct AppState {
     pub(crate) imports: Arc<crate::files::imports::ImportQueue>,
     /// What tells the catalog, tags and search views to be computed again.
     projections: Arc<crate::projection::Projections>,
+    pub(crate) auto_download: Arc<crate::files::auto_download::AutomaticDownloads>,
     /// The commands of the playback and files owners, run one by one in the
     /// order queued by a worker task each. The receivers wait here until
     /// the session's tasks start (`start_command_workers`).
@@ -80,6 +82,7 @@ impl AppState {
         let library_info = LibraryInfoViewModel {
             device_name: device.name.current(),
             device_id: crate::tape::device_text(active_library.device_id()),
+            library_id: active_library.info.library_id.clone(),
             library_name: active_library.info.name.clone(),
             database_path: active_library.info.db_path.clone(),
             ..LibraryInfoViewModel::default()
@@ -106,13 +109,7 @@ impl AppState {
             ),
             tags: RuntimeNode::named("app.tags", TagsViewModel::default()),
             track_tags: RuntimeNode::named("app.track_tags", TrackTagsViewModel::default()),
-            status: RuntimeNode::named(
-                "app.status",
-                StatusViewModel {
-                    notification_preferences: notifications.preferences(),
-                    ..StatusViewModel::default()
-                },
-            ),
+            status: RuntimeNode::named("app.status", StatusViewModel::default()),
             notifications,
             library_info: RuntimeNode::named("app.library_info", library_info),
             listening_stats: RuntimeNode::named(
@@ -125,6 +122,7 @@ impl AppState {
             device,
             imports: Arc::default(),
             projections: Arc::default(),
+            auto_download: Arc::default(),
         }
     }
 
@@ -246,6 +244,7 @@ impl AppState {
 
     pub(crate) fn to_view(&self) -> AppView {
         AppView {
+            settings: self.device.settings.view_node(),
             player: self.player.view_node(),
             catalog: self.catalog.view_node(),
             tracklist: self.tracklist.view_node(),
@@ -358,6 +357,12 @@ impl AppState {
     /// the tags and catalog views are computed again.
     pub(crate) fn data_changed(&self) {
         self.projections.data_changed();
+    }
+
+    /// Ask for a run of the automatic downloads (`files::auto_download`):
+    /// asks made while one waits or runs share one more run.
+    pub(crate) fn auto_download_wanted(&self) {
+        self.auto_download.wanted.notify_one();
     }
 
     pub(crate) fn projections(&self) -> &crate::projection::Projections {

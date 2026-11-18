@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{MouseButton, ObjectFit, Pixels, Window, div, img, px};
+use gpui::{MouseButton, ObjectFit, Pixels, Window, div, img, px, rems};
 
 use crate::components::ui::{
     h_flex, header_button, icon, modal_card, modal_layer, modal_layer_at, v_flex,
@@ -50,7 +50,7 @@ impl TapeRoot {
                 h_flex()
                     .w_full()
                     .min_h(px(44.))
-                    .px_3()
+                    .px(px(12.))
                     .gap_2()
                     .child(icon(Icon::MagnifyingGlass, 14., t.icon_muted))
                     .child(div().flex_1().child(search.input.clone())),
@@ -80,10 +80,10 @@ impl TapeRoot {
         let (artwork, name, detail) = match row {
             Row::Header(section) => {
                 return div()
-                    .px_3()
-                    .pt_2()
-                    .pb_1()
-                    .text_size(px(11.))
+                    .px(px(12.))
+                    .pt(px(8.))
+                    .pb(px(4.))
+                    .text_size(rems(11. / 16.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(t.text_muted)
                     .child(section.title())
@@ -154,7 +154,7 @@ impl TapeRoot {
         h_flex()
             .id(("search-row", ix))
             .h(px(32.))
-            .px_3()
+            .px(px(12.))
             .flex_none()
             .gap_2()
             .cursor_pointer()
@@ -197,7 +197,7 @@ impl TapeRoot {
                         .flex_none()
                         .max_w(px(200.))
                         .truncate()
-                        .text_size(px(12.))
+                        .text_xs()
                         .text_color(t.text_muted)
                         .child(detail),
                 )
@@ -211,8 +211,8 @@ impl TapeRoot {
         cx: &mut gpui::Context<Self>,
     ) -> gpui::AnyElement {
         let card = modal_card(420.)
-            .px_4()
-            .py_4()
+            .px(px(16.))
+            .py(px(16.))
             .gap_3()
             .child(
                 div()

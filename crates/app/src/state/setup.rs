@@ -2,13 +2,14 @@ use std::sync::Arc;
 
 use crate::device::Device;
 use crate::runtime::RuntimeNode;
-use crate::{CommandSender, CommandView, SetupCommand, StatusViewModel, ViewNode};
+use crate::{CommandSender, CommandView, DeviceSettings, SetupCommand, StatusViewModel, ViewNode};
 
 #[derive(Clone)]
 pub struct SetupView {
     pub device_name: String,
     pub device_id: String,
     pub status: ViewNode<StatusViewModel>,
+    pub settings: ViewNode<DeviceSettings>,
 }
 
 #[derive(Clone)]
@@ -33,6 +34,7 @@ impl SetupState {
             device_name: self.device_name.clone(),
             device_id: self.device.identity.peer_id().0,
             status: self.status.view_node(),
+            settings: self.device.settings.view_node(),
         }
     }
 

@@ -11,12 +11,10 @@ use tape_core::{
     TrackQuery, TrackSort, TrackSortOrder,
 };
 
-use crate::CatalogCommand;
 use crate::files::downloads::Failures;
 use crate::state::app::AppState;
-use crate::state::catalog_state::{CatalogState, Listing, ListingKind, Page, Shown, selection_key};
+use crate::state::catalog_state::{CatalogState, Listing, Page, Shown};
 use crate::store::Library;
-use crate::store::config_store::ListingView;
 use crate::store::library::LocalFiles;
 use crate::view_models::sort_first;
 use crate::{
@@ -26,6 +24,7 @@ use crate::{
     TrackRowViewModel, TracksViewModel, default_album_sort, default_track_sort, duration_ms,
     tag_track_sort,
 };
+use crate::{CatalogCommand, ListingKind, ListingView, TagSelection};
 
 /// Listing/search commands say what to show; session projections compute them.
 /// Listening statistics are read once on request and published directly.
@@ -53,14 +52,19 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
                                 || is_one_tag(&catalog.library.selected_tags)) =>
                     {
                         Some((
-                            selection_key(&catalog.library.selected_tags),
+                            TagSelection::from_sorted_tags(
+                                catalog.library.selected_tags.as_deref(),
+                            ),
                             sort_first(first, sort),
                         ))
                     }
                     _ => None,
                 });
-            if let Some((key, sort)) = shown {
-                state.device.store.set_track_sort(&key, &sort).await?;
+            if let Some((selection, sort)) = shown {
+                state
+                    .device
+                    .update_settings(|settings| settings.set_track_sort(selection, sort))
+                    .await?;
                 state.update_catalog_state(|catalog| catalog.set_track_sort(sort));
             }
         }
@@ -72,13 +76,16 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
                 .catalog_state
                 .read(|catalog| match &catalog.library.shown {
                     Shown::Albums { sort } if catalog.page.is_none() => Some((
-                        selection_key(&catalog.library.selected_tags),
+                        TagSelection::from_sorted_tags(catalog.library.selected_tags.as_deref()),
                         sort_first(first, sort),
                     )),
                     _ => None,
                 });
-            if let Some((key, sort)) = shown {
-                state.device.store.set_album_sort(&key, &sort).await?;
+            if let Some((selection, sort)) = shown {
+                state
+                    .device
+                    .update_settings(|settings| settings.set_album_sort(selection, sort))
+                    .await?;
                 state.update_catalog_state(|catalog| catalog.set_album_sort(sort));
             }
         }
@@ -112,34 +119,35 @@ fn is_one_tag(selected_tags: &Option<Vec<TagId>>) -> bool {
 /// Show `kind` for the tag selection, in the sort this device remembers for
 /// it, and remember it as the selection's listing.
 async fn show(state: &AppState, kind: ListingKind) -> AppResult<()> {
-    let selection = state
+    let selected_tags = state
         .catalog_state
         .read(|catalog| catalog.library.selected_tags.clone());
-    let key = selection_key(&selection);
-    let store = &state.device.store;
-    let shown = shown(&store.listing_view(&key).await?, &selection, kind);
-    store.set_listing_kind(&key, kind).await?;
+    let selection = TagSelection::from_sorted_tags(selected_tags.as_deref());
+    let row = state.device.listing_view(&selection);
+    let shown = shown(&row, &selected_tags, kind);
+    state
+        .device
+        .update_settings(|settings| settings.set_listing_kind(selection, kind))
+        .await?;
     state.update_catalog_state(|catalog| catalog.show(shown));
     Ok(())
 }
 
 /// What a library opens on: the listing all the music last showed on this
-/// device, albums the first time, which is then remembered. The default when
-/// the device database cannot say: opening never depends on it.
+/// device, albums the first time.
 pub(crate) async fn first_listing(state: &AppState) -> Shown {
-    let store = &state.device.store;
-    let remembered = async {
-        let key = selection_key(&None);
-        let row = store.listing_view(&key).await?;
-        let kind = row.kind.unwrap_or(ListingKind::Albums);
-        let shown = shown(&row, &None, kind);
-        store.set_listing_kind(&key, kind).await?;
-        AppResult::Ok(shown)
-    };
-    remembered.await.unwrap_or_else(|error| {
-        log::warn!("cannot read the listing last shown: {error}");
-        shown(&ListingView::default(), &None, ListingKind::Albums)
-    })
+    let selection = TagSelection::from_sorted_tags(None);
+    let row = state.device.listing_view(&selection);
+    let kind = row.kind.unwrap_or(ListingKind::Albums);
+    if row.kind.is_none()
+        && let Err(error) = state
+            .device
+            .update_settings(|settings| settings.set_listing_kind(selection, kind))
+            .await
+    {
+        log::warn!("cannot remember the opening listing: {error}");
+    }
+    shown(&row, &None, kind)
 }
 
 /// The listing `kind` with the sort the view remembers for it, the default

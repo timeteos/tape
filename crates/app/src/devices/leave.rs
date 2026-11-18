@@ -29,6 +29,7 @@ pub(crate) async fn handle(app: &TapeApp, state: &AppState) -> AppResult<()> {
     // Downloads belong to the device and outlive the session: ask them to
     // stop (their files go when each has stopped). Imports die with the
     // session.
+    state.auto_download.stop().await;
     crate::files::downloads::cancel_all(state).await;
     crate::files::imports::cancel(state);
     let info = state.library.info.clone();
@@ -49,7 +50,14 @@ pub(crate) async fn handle(app: &TapeApp, state: &AppState) -> AppResult<()> {
         state.library.catalog.remove_device(own).await?;
         crate::devices::sync::final_round(state, LAST_SYNC).await;
     }
-    device.store.forget_library(&info.library_id).await?;
+    {
+        let mut forgotten = state.auto_download.preferences.lock().await;
+        device
+            .update_settings(|settings| settings.forget_library(&info.library_id))
+            .await?;
+        device.store.forget_library(&info.library_id).await?;
+        *forgotten = true;
+    }
     if let Some(network) = &device.network {
         let mut progress = network.downloads.state();
         let stopped = tokio::time::timeout(DOWNLOADS_STOP, progress.wait_for(|d| d.is_idle()));

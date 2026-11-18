@@ -2,7 +2,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{Context, Div, ObjectFit, Stateful, div, img, point, px};
+use gpui::{Context, Div, ObjectFit, Pixels, Stateful, div, img, point, px};
 use tape_app::{
     AppCommand, CatalogCommand, CatalogViewModel, MAX_ROWS, TagCommand, TrackRowViewModel,
     TracksViewModel,
@@ -10,18 +10,39 @@ use tape_app::{
 use tape_core::{Placement, TagId, TrackSort};
 
 use crate::components::drag::{DragPreview, DraggedTracks};
-use crate::components::rail::Rail;
+use crate::components::rail::{Rail, list_rail_padding};
 use crate::components::sort_header::{
     ALBUM_BASIS, ARTIST_BASIS, NUMBER_WIDTH, TITLE_BASIS, YEAR_WIDTH, fixed, growing,
+    track_column_visible,
 };
 use crate::components::ui::{anchored_menu, h_flex, header_button, icon, modal_card, v_flex};
 use crate::components::uniform_list::uniform_list;
 use crate::helpers::format_millis;
 use crate::icons::Icon;
 use crate::root::{TagPicker, TagTarget, TapeRoot};
-use crate::theme::theme;
+use crate::theme::{theme, track_row_height};
+
+const ROW_PADDING_Y: Pixels = px(4.);
+const ARTWORK_SIZE: f32 = 28.;
 
 impl TapeRoot {
+    fn track_row_height(&self) -> Pixels {
+        track_row_height(self.settings.row_density, self.settings.text_size)
+    }
+
+    pub(crate) fn track_row_artwork(&self, track: &TrackRowViewModel) -> gpui::AnyElement {
+        let inner_height = self.track_row_height() - ROW_PADDING_Y * 2.;
+        h_flex()
+            .w(px(ARTWORK_SIZE))
+            .flex_none()
+            .justify_center()
+            .child(track_artwork(
+                track.artwork_path.clone(),
+                inner_height.as_f32().min(ARTWORK_SIZE),
+            ))
+            .into_any_element()
+    }
+
     fn track_data(&self) -> Option<&TracksViewModel> {
         match &self.catalog_view {
             CatalogViewModel::Tracks(data) => Some(data),
@@ -148,9 +169,9 @@ impl TapeRoot {
         let row = h_flex()
             .id((ids[0], index))
             .w_full()
-            .min_h(px(36.))
-            .px_3()
-            .py_1()
+            .h(self.track_row_height())
+            .px(px(12.))
+            .py(ROW_PADDING_Y)
             .bg(t.track_bg)
             .when(!playable, |row| row.text_color(t.text_muted))
             .hover(|style| style.bg(theme().track_bg_hover))
@@ -196,39 +217,50 @@ impl TapeRoot {
             .unwrap_or_else(|| "--:--".to_owned());
         let reorderable = self.reorderable_tag().is_some();
         let drop_track_id = track.id.clone();
+        let visible = |key| track_column_visible(self.settings.columns, key);
 
         let row = h_flex()
             .id(("track-row", index))
             .w_full()
-            .h(px(36.))
+            .h(self.track_row_height())
             .relative()
-            // Room for the rail at the left.
-            .pl_6()
-            .pr_3()
-            .py_1()
+            .map(|row| list_rail_padding(row, self.settings.rail_side))
+            .py(ROW_PADDING_Y)
             .when(!playable, |row| row.text_color(t.text_muted))
             .hover(|style| style.bg(theme().track_bg_hover))
             .border_b_1()
             .border_color(t.border)
             .cursor_pointer()
-            .gap_2()
+            .gap(px(8.))
             .child(self.file_status_icon(("track-file-status", index), track, cx))
-            .child(track_artwork(track.artwork_path.clone(), 28.))
+            .child(self.track_row_artwork(track))
             .child(growing(div(), TITLE_BASIS).child(track.title.clone()))
-            .child(growing(div(), ALBUM_BASIS).child(track.album.clone().unwrap_or_default()))
-            .child(growing(div(), ARTIST_BASIS).child(track.artist.clone()))
-            .child(
-                fixed(div(), px(YEAR_WIDTH))
-                    .text_color(t.text_muted)
-                    .children(track.year.map(|year| year.to_string())),
-            )
-            .child(
-                fixed(div(), px(NUMBER_WIDTH))
-                    .text_color(t.text_muted)
-                    .children(track.track_number.map(|number| number.to_string())),
-            )
+            .when(visible(TrackSort::Album), |row| {
+                row.child(
+                    growing(div(), ALBUM_BASIS).child(track.album.clone().unwrap_or_default()),
+                )
+            })
+            .when(visible(TrackSort::Artist), |row| {
+                row.child(growing(div(), ARTIST_BASIS).child(track.artist.clone()))
+            })
+            .when(visible(TrackSort::Year), |row| {
+                row.child(
+                    fixed(div(), px(YEAR_WIDTH))
+                        .text_color(t.text_muted)
+                        .children(track.year.map(|year| year.to_string())),
+                )
+            })
+            .when(visible(TrackSort::TrackNumber), |row| {
+                row.child(
+                    fixed(div(), px(NUMBER_WIDTH))
+                        .text_color(t.text_muted)
+                        .children(track.track_number.map(|number| number.to_string())),
+                )
+            })
             .child(self.track_tags_button(("track-tags", index), track, cx))
-            .child(fixed(div(), t.duration_column_width).child(duration));
+            .when(visible(TrackSort::Duration), |row| {
+                row.child(fixed(div(), t.duration_column_width).child(duration))
+            });
         self.track_row_behaviour(row, index, track, cx)
             .when(reorderable, |row| {
                 let over_id = drop_track_id.clone();
@@ -277,7 +309,7 @@ impl TapeRoot {
         if window.metadata.total_count == 0 {
             return h_flex()
                 .flex_1()
-                .p_3()
+                .p(px(12.))
                 .justify_center()
                 .text_color(t.text_muted)
                 .child("No tracks found.")
@@ -291,6 +323,7 @@ impl TapeRoot {
         let entity = cx.entity().clone();
         let window_entity = entity.clone();
         let base_handle = self.scroll.tracks.0.borrow().base_handle.clone();
+        let row_height = self.track_row_height();
 
         v_flex()
             .flex_1()
@@ -305,14 +338,14 @@ impl TapeRoot {
                         uniform_list(
                             "track-scroll",
                             row_count,
-                            px(36.),
+                            row_height,
                             self.scroll.tracks.clone(),
                             move |index, _window, cx| {
                                 entity.update(cx, |this, cx| {
                                     match index.checked_sub(loaded_from).and_then(|at| rows.get(at))
                                     {
                                         Some(track) => this.render_track_row(index, track, cx),
-                                        None => track_placeholder(index),
+                                        None => track_placeholder(index, row_height),
                                     }
                                 })
                             },
@@ -323,13 +356,14 @@ impl TapeRoot {
                     )
                     .child(
                         Rail {
+                            side: self.settings.rail_side,
                             handle: &base_handle,
                             state: &self.rails.tracks,
                             notify_id,
                             rail: &window.metadata.rail,
                             total: row_count,
                             per_line: 1,
-                            line_height: px(36.),
+                            line_height: row_height,
                             top_padding: px(0.),
                         }
                         .render(),
@@ -348,6 +382,7 @@ impl TapeRoot {
             .id(id)
             .w(px(28.))
             .h(px(28.))
+            .max_h_full()
             .flex_none()
             .rounded_md()
             .cursor_pointer()
@@ -384,8 +419,8 @@ impl TapeRoot {
                 .id("track-tag-menu")
                 .max_h(px(340.))
                 .overflow_y_scroll()
-                .px_3()
-                .py_3()
+                .px(px(12.))
+                .py(px(12.))
                 .gap_2()
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(
@@ -423,8 +458,8 @@ impl TapeRoot {
                     let is_selected = checked.contains(&tag.id);
                     h_flex()
                         .id(("track-tag-menu-row", index))
-                        .px_2()
-                        .py_2()
+                        .px(px(8.))
+                        .py(px(8.))
                         .rounded_sm()
                         .cursor_pointer()
                         .bg(if is_selected {
@@ -691,11 +726,11 @@ impl TapeRoot {
 }
 
 /// A row whose track is not loaded yet.
-fn track_placeholder(index: usize) -> gpui::AnyElement {
+fn track_placeholder(index: usize, height: Pixels) -> gpui::AnyElement {
     div()
         .id(("track-row", index))
         .w_full()
-        .h(px(36.))
+        .h(height)
         .border_b_1()
         .border_color(theme().border)
         .into_any_element()

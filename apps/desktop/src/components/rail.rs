@@ -1,4 +1,4 @@
-//! The rail of a catalog listing: ticks along the left edge of its scrolling
+//! The rail of a catalog listing: ticks along one edge of its scrolling
 //! area, vertically centered. Tick `i` stands for row `i * step` and sits at
 //! that row's share of the rail's height. The tick of the first row on screen
 //! is drawn larger. The pointer over the rail grows the ticks near it, like a
@@ -14,7 +14,7 @@ use gpui::{
     AnyElement, App, Bounds, DispatchPhase, EntityId, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, ScrollHandle, Window, canvas, div, point, px,
 };
-use tape_app::{ListingRail, SortValue};
+use tape_app::{ListingRail, RailSide, SortValue};
 
 use crate::helpers::format_seconds;
 use crate::theme::theme;
@@ -34,6 +34,24 @@ const HEIGHT_SHARE: f32 = 0.8;
 const CARD_HEIGHT: Pixels = px(26.);
 /// A longer label is cut.
 const CARD_MAX_WIDTH: Pixels = px(240.);
+
+pub(crate) fn list_rail_padding<E: Styled>(element: E, side: RailSide) -> E {
+    pad_for_rail(element.px(px(12.)), side, HIT_WIDTH + px(4.))
+}
+
+pub(crate) fn pad_for_rail<E: Styled>(element: E, side: RailSide, padding: Pixels) -> E {
+    match side {
+        RailSide::Left => element.pl(padding),
+        RailSide::Right => element.pr(padding),
+    }
+}
+
+fn on_side<E: Styled>(element: E, side: RailSide, offset: Pixels) -> E {
+    match side {
+        RailSide::Left => element.left(offset),
+        RailSide::Right => element.right(offset),
+    }
+}
 
 #[derive(Default)]
 struct RailCells {
@@ -59,8 +77,9 @@ pub(crate) struct Rails {
 
 /// The rail over the scrolling content of `handle`: place it as a sibling of
 /// the content inside a `.relative()` container exactly as large as the
-/// content, with at least [`HIT_WIDTH`] of room at the left of the content.
+/// content, with at least [`HIT_WIDTH`] of room on the rail's side.
 pub(crate) struct Rail<'a> {
+    pub side: RailSide,
     /// The handle attached to the scroll container.
     pub handle: &'a ScrollHandle,
     pub state: &'a RailState,
@@ -146,7 +165,7 @@ impl Rail<'_> {
             div()
                 .absolute()
                 .top(y - TICK_HEIGHT / 2.)
-                .left(px(2.))
+                .map(|tick| on_side(tick, self.side, px(2.)))
                 .w(base + MAX_GROWTH * growth)
                 .h(TICK_HEIGHT)
                 .bg(if i == current {
@@ -163,28 +182,32 @@ impl Rail<'_> {
             // The card is as wide as its label, up to the box it is in: an
             // absolute element is laid out within its parent, the rail,
             // whose width would leave it none.
+            let card = div()
+                .absolute()
+                .top(y - CARD_HEIGHT / 2.)
+                .w(CARD_MAX_WIDTH)
+                .flex();
+            let offset = HIT_WIDTH + px(4.);
+            let card = match self.side {
+                RailSide::Left => card.left(offset),
+                RailSide::Right => card.right(offset).justify_end(),
+            };
             Some(
-                div()
-                    .absolute()
-                    .top(y - CARD_HEIGHT / 2.)
-                    .left(HIT_WIDTH + px(4.))
-                    .w(CARD_MAX_WIDTH)
-                    .flex()
-                    .child(
-                        div()
-                            .min_w(px(0.))
-                            .px(px(10.))
-                            .py(px(4.))
-                            .rounded_md()
-                            .bg(t.bg_panel)
-                            .border_1()
-                            .border_color(t.border_modal)
-                            .shadow_md()
-                            .truncate()
-                            .text_sm()
-                            .text_color(t.text_primary)
-                            .child(label),
-                    ),
+                card.child(
+                    div()
+                        .min_w(px(0.))
+                        .px(px(10.))
+                        .py(px(4.))
+                        .rounded_md()
+                        .bg(t.bg_panel)
+                        .border_1()
+                        .border_color(t.border_modal)
+                        .shadow_md()
+                        .truncate()
+                        .text_sm()
+                        .text_color(t.text_primary)
+                        .child(label),
+                ),
             )
         });
 
@@ -202,7 +225,7 @@ impl Rail<'_> {
         div()
             .id("rail")
             .absolute()
-            .left(px(0.))
+            .map(|rail| on_side(rail, self.side, px(0.)))
             .top(top)
             .w(HIT_WIDTH)
             .h(height)

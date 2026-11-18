@@ -1,18 +1,129 @@
-use super::{ConfigStore, CreateLibraryInput, PeerId, SocketAddr, params};
-use tape_core::ops::DeviceId;
+use super::{ConfigStore, CreateLibraryInput, DEVICE_SETTINGS_KEY, PeerId, SocketAddr, params};
+use crate::{
+    DeviceSettings, ListingKind, NotificationPreferences, RailSide, RowDensity, TapeAppConfig,
+    TapeAppServices, TextSize, ThemeChoice, TrackColumns,
+};
+use tape_core::{LibraryId, TagId, ops::DeviceId};
 
 async fn library(store: &ConfigStore, id: &str, device: u64) -> super::LibraryInfo {
     store
         .create(CreateLibraryInput {
             name: "Music".to_owned(),
-            db_path: store.library_db_path(id, DeviceId(device)).unwrap(),
-            library_id: id.to_owned(),
+            db_path: store.library_db_path(&id.into(), DeviceId(device)).unwrap(),
+            library_id: id.into(),
         })
         .await
         .unwrap()
 }
 
 const ID: &str = "0b5b9d1e-6f2c-4a57-9a1e-3c7b2d8f4e10";
+
+#[tokio::test]
+async fn device_settings_round_trip_after_reopening_the_config_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("device.db");
+    let store = ConfigStore::open(path.clone()).await.unwrap();
+    assert_eq!(store.device_settings().await, DeviceSettings::default());
+    let settings = DeviceSettings {
+        theme: ThemeChoice::Dark,
+        row_density: RowDensity::Compact,
+        text_size: TextSize::Large,
+        columns: TrackColumns {
+            number: false,
+            artist: false,
+            album: false,
+            year: false,
+            duration: false,
+        },
+        rail_side: RailSide::Right,
+        notifications: NotificationPreferences {
+            download_errors: false,
+            now_playing: true,
+        },
+        auto_download_margin_bytes: 10_000_000_000,
+        ..DeviceSettings::default()
+    };
+    store.set_device_settings(&settings).await.unwrap();
+    drop(store);
+
+    let reopened = ConfigStore::open(path).await.unwrap();
+    assert_eq!(reopened.device_settings().await, settings);
+}
+
+#[tokio::test]
+async fn unreadable_device_settings_use_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConfigStore::open(dir.path().join("device.db"))
+        .await
+        .unwrap();
+    let settings = DeviceSettings {
+        theme: ThemeChoice::Dark,
+        ..DeviceSettings::default()
+    };
+    let mut envelope: serde_json::Value =
+        serde_json::from_str(&settings.encode().unwrap()).unwrap();
+    let version = envelope["version"].as_u64().unwrap();
+    envelope["version"] = (version + 1).into();
+    let unsupported_version = envelope.to_string();
+    envelope["version"] = version.into();
+    envelope["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("listings");
+    let incomplete = envelope.to_string();
+    for json in [
+        "{",
+        r#"{"theme":"Dark"}"#,
+        &unsupported_version,
+        &incomplete,
+    ] {
+        store.set_meta(DEVICE_SETTINGS_KEY, json).await.unwrap();
+        assert_eq!(store.device_settings().await, DeviceSettings::default());
+    }
+}
+
+#[tokio::test]
+async fn overlapping_settings_edits_keep_both_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = TapeAppConfig::new("machine", dir.path().join("device.db"));
+    let device = crate::device::Device::open(&config, &TapeAppServices::default())
+        .await
+        .unwrap();
+    let tag = TagId("tag".to_owned());
+    let selection = crate::TagSelection::from_sorted_tags(Some(std::slice::from_ref(&tag)));
+    let library_id = LibraryId::from(ID);
+    let listing = device.update_settings(|settings| {
+        settings.set_listing_kind(selection.clone(), ListingKind::Tracks);
+    });
+    let download =
+        device.update_settings(|settings| settings.set_auto_download_tag(&library_id, &tag, true));
+    tokio::pin!(listing, download);
+
+    // Poll both edits while the database is busy. If both snapshot the
+    // original settings, the second write will lose the first one's change.
+    let connection = device.store.connection.lock().await;
+    tokio::select! {
+        biased;
+        _ = &mut listing => panic!("listing edit did not wait for the database"),
+        _ = &mut download => panic!("tag edit did not wait for the database"),
+        () = std::future::ready(()) => {}
+    }
+    drop(connection);
+    let (listing, download) = tokio::join!(listing, download);
+    listing.unwrap();
+    download.unwrap();
+
+    let settings = device.store.device_settings().await;
+    assert_eq!(
+        settings.listings[&selection].kind,
+        Some(ListingKind::Tracks)
+    );
+    assert_eq!(
+        settings.auto_download_tags[&library_id],
+        [tag.clone()].into()
+    );
+    assert_eq!(device.settings.current(), settings);
+}
 
 async fn raw_db_path(store: &ConfigStore) -> String {
     let connection = store.connection.lock().await;
@@ -51,7 +162,7 @@ async fn an_absolute_path_inside_the_root_becomes_relative_at_open() {
     let tempdir = tempfile::tempdir().unwrap();
     let db_path = tempdir.path().join("device.db");
     let store = ConfigStore::open(db_path.clone()).await.unwrap();
-    let inside = store.library_db_path(ID, DeviceId(1)).unwrap();
+    let inside = store.library_db_path(&ID.into(), DeviceId(1)).unwrap();
     std::fs::create_dir_all(inside.parent().unwrap()).unwrap();
     std::fs::write(&inside, b"catalog").unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
@@ -132,7 +243,7 @@ fn a_library_id_from_another_device_cannot_name_another_path() {
     let store = runtime
         .block_on(ConfigStore::open(tempdir.path().join("device.db")))
         .unwrap();
-    let path = store.library_db_path(ID, DeviceId(0xab)).unwrap();
+    let path = store.library_db_path(&ID.into(), DeviceId(0xab)).unwrap();
     assert_eq!(
         path,
         tempdir
@@ -151,7 +262,7 @@ fn a_library_id_from_another_device_cannot_name_another_path() {
         &format!("{ID}/.."),
     ] {
         assert!(
-            store.library_db_path(hostile, DeviceId(1)).is_err(),
+            store.library_db_path(&hostile.into(), DeviceId(1)).is_err(),
             "{hostile:?}"
         );
     }
@@ -170,7 +281,7 @@ async fn joining_again_keeps_one_record_and_drops_the_old_copy() {
     let new = library(&store, ID, 2).await;
     // Both records exist until the new copy is ready.
     assert_eq!(store.libraries().await.unwrap().len(), 2);
-    store.forget_other_copies(ID, new.id).await.unwrap();
+    store.forget_other_copies(&ID.into(), new.id).await.unwrap();
     let libraries = store.libraries().await.unwrap();
     assert_eq!(
         libraries.iter().map(|l| l.id).collect::<Vec<_>>(),
@@ -196,14 +307,14 @@ async fn an_old_copy_in_a_parent_folder_goes_without_the_new_one() {
         .create(CreateLibraryInput {
             name: "Music".to_owned(),
             db_path: old_path.clone(),
-            library_id: ID.to_owned(),
+            library_id: ID.into(),
         })
         .await
         .unwrap();
     let new = library(&store, ID, 2).await;
     std::fs::create_dir_all(new.db_path.parent().unwrap()).unwrap();
     std::fs::write(&new.db_path, b"new copy").unwrap();
-    store.forget_other_copies(ID, new.id).await.unwrap();
+    store.forget_other_copies(&ID.into(), new.id).await.unwrap();
     assert!(!old_path.exists());
     assert!(!old_path.with_file_name("catalog.db-wal").exists());
     assert_eq!(std::fs::read(&new.db_path).unwrap(), b"new copy");
@@ -236,7 +347,7 @@ async fn create_library_sets_active_library() {
         .create(CreateLibraryInput {
             name: "Tape Library".to_owned(),
             db_path: library_db.clone(),
-            library_id: uuid::Uuid::new_v4().to_string(),
+            library_id: uuid::Uuid::new_v4().to_string().into(),
         })
         .await
         .unwrap();

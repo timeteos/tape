@@ -93,10 +93,11 @@ fn a_new_listing_or_filter_restarts_the_rows_at_the_first() {
 
 #[test]
 fn a_view_is_a_tag_selection() {
-    let tags = |ids: &[&str]| Some(ids.iter().map(|id| TagId::from(*id)).collect());
-    assert_eq!(selection_key(&None), "");
-    assert_eq!(selection_key(&tags(&[])), ":");
-    assert_eq!(selection_key(&tags(&["a", "b"])), ":a,b");
+    let tags = |ids: &[&str]| Some(ids.iter().map(|id| TagId::from(*id)).collect::<Vec<_>>());
+    for (selection, key) in [(None, ""), (tags(&[]), ":"), (tags(&["a", "b"]), ":a,b")] {
+        let selection = crate::TagSelection::from_sorted_tags(selection.as_deref());
+        assert_eq!(serde_json::to_value(selection).unwrap(), key);
+    }
 }
 
 #[test]

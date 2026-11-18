@@ -13,13 +13,14 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use tape_catalog::Catalog;
-use tape_core::{BlobId, TrackId, TrackQuery};
+use tape_core::{BlobId, LibraryId, TrackFilter, TrackId, TrackQuery};
 use tape_storage::{Status, Storage, StoredFile};
 
+use crate::files::{auto_download::chosen_tags, downloads::scope_filter};
 use crate::state::app::AppState;
 use crate::store::ConfigStore;
 use crate::store::library_storage::LibraryStorageService;
-use crate::{AppError, AppResult, DownloadScope};
+use crate::{AppError, AppResult, DownloadScope, RemovalPlan};
 
 /// What a sweep did.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -69,15 +70,18 @@ fn refuse(reason: String) -> Cleanup {
 async fn used_by_libraries(
     config: &ConfigStore,
     blobs: &[BlobId],
-    except: Option<&str>,
+    except: Option<&LibraryId>,
 ) -> Result<HashSet<BlobId>, String> {
+    if blobs.is_empty() {
+        return Ok(HashSet::new());
+    }
     let libraries = config
         .libraries()
         .await
         .map_err(|error| format!("cannot list the libraries: {error}"))?;
     let mut used: HashSet<BlobId> = HashSet::new();
     for library in libraries {
-        if except == Some(library.library_id.as_str()) {
+        if except == Some(&library.library_id) {
             continue;
         }
         // A record whose catalog was never written (an interrupted join or
@@ -116,12 +120,13 @@ pub(crate) fn playing(state: &AppState) -> Option<TrackId> {
 /// stay, on the members that have their files. A file no other member has
 /// is deleted too: the UI warned first (`plan_removal`).
 ///
-/// Cancels the scope's downloads first. Refuses, with nothing changed, if a
-/// library cannot be read. Keeps, and counts, the file of the track playing,
+/// Keeps the file of the track playing, those kept by a chosen download tag,
 /// those another library on the device uses, and those outside the app's
-/// folders. The outcome is the downloads' message; for one track, a file
-/// kept is refused with the reason instead. Files that could not be deleted
-/// keep their row and report, and fail the command.
+/// folders. Cancels downloads for the scope's audio except for blobs kept by
+/// tags. Refuses the deletion if a library cannot be read. The outcome is
+/// the downloads' message. For one track, a file kept is refused with the
+/// reason instead. Files that could not be deleted keep their row and report,
+/// and fail the command.
 pub(crate) async fn delete_files(state: &AppState, scope: DownloadScope) -> AppResult<()> {
     let one = matches!(scope, DownloadScope::Track(_));
     state.update_status(|status| status.last_error = None);
@@ -153,6 +158,7 @@ struct Removal {
     bytes: u64,
     playing: usize,
     shared: usize,
+    auto_kept: Vec<BlobId>,
     outside: usize,
     failed: Vec<String>,
 }
@@ -169,6 +175,7 @@ impl Removal {
         for (count, why) in [
             (self.playing, "playing"),
             (self.shared, "another library on this device uses"),
+            (self.auto_kept.len(), "an automatic-download tag keeps them"),
             (self.outside, "outside the app's folders"),
         ] {
             if count > 0 {
@@ -184,6 +191,8 @@ impl Removal {
             "This track is playing".to_owned()
         } else if self.shared > 0 {
             "Another library on this device uses this file".to_owned()
+        } else if !self.auto_kept.is_empty() {
+            "An automatic-download tag keeps this track on this device".to_owned()
         } else if self.outside > 0 {
             "This file is not in the app's folders, so the app does not delete it".to_owned()
         } else {
@@ -195,13 +204,13 @@ impl Removal {
 /// The scope's tracks, and the tracks of each audio file they have.
 async fn scope_tracks(
     state: &AppState,
-    scope: &DownloadScope,
+    filter: TrackFilter,
 ) -> AppResult<(Vec<TrackId>, HashMap<BlobId, Vec<TrackId>>)> {
     let rows = state
         .library
         .catalog
         .track_view_rows(TrackQuery {
-            filter: crate::files::downloads::scope_filter(scope),
+            filter,
             ..TrackQuery::new()
         })
         .await?;
@@ -215,20 +224,61 @@ async fn scope_tracks(
     Ok((ids, tracks_of))
 }
 
+pub(crate) async fn plan_removal(
+    state: &AppState,
+    scope: &DownloadScope,
+) -> AppResult<RemovalPlan> {
+    let playing = playing(state);
+    let counts = state
+        .library
+        .catalog
+        .removal_counts(&scope_filter(scope), chosen_tags(state), playing.as_ref())
+        .await?;
+    Ok(RemovalPlan {
+        scope_tracks: counts.scope_tracks,
+        tracks: counts.tracks,
+        bytes: counts.bytes,
+        last_copies: counts.last_copies,
+        auto_kept: counts.auto_kept,
+        playing: playing.filter(|_| counts.playing),
+    })
+}
+
 async fn delete(state: &AppState, scope: &DownloadScope) -> AppResult<Removal> {
-    let (_, tracks_of) = scope_tracks(state, scope).await?;
-    cancel_downloads(state, &tracks_of).await;
-    delete_audio(state, &tracks_of, true).await
+    let _preferences = state.auto_download.preferences.lock().await;
+    let filter = scope_filter(scope);
+    let tagged = state
+        .library
+        .catalog
+        .audio_kept_by_tags(&filter, chosen_tags(state))
+        .await?;
+    let (_, tracks_of) = scope_tracks(state, filter).await?;
+    cancel_downloads(
+        state,
+        tracks_of
+            .keys()
+            .filter(|blob| !tagged.contains(blob))
+            .copied(),
+    )
+    .await;
+    let playing = match playing(state) {
+        Some(id) => state
+            .library
+            .catalog
+            .track(&id)
+            .await?
+            .map(|track| track.blob_id),
+        None => None,
+    };
+    let (kept, files) = removable_audio(state, &tracks_of, playing, &tagged).await?;
+    delete_audio(state, &tracks_of, kept, files).await
 }
 
 /// None of them becomes `present` (and reported) after this: a cancelled
 /// download is abandoned however it ends, and only `present` rows go.
-async fn cancel_downloads(state: &AppState, tracks_of: &HashMap<BlobId, Vec<TrackId>>) {
+async fn cancel_downloads(state: &AppState, blobs: impl Iterator<Item = BlobId>) {
     if let Some(network) = &state.device.network {
-        network
-            .downloads
-            .cancel(tracks_of.keys().copied().collect())
-            .await;
+        network.downloads.cancel(blobs.collect()).await;
     }
 }
 
@@ -241,7 +291,7 @@ async fn cancel_downloads(state: &AppState, tracks_of: &HashMap<BlobId, Vec<Trac
 /// that none is kept for being played. The covers stay in the storage;
 /// nothing sweeps them.
 pub(crate) async fn delete_tracks(state: &AppState, scope: DownloadScope) -> AppResult<()> {
-    let (ids, tracks_of) = scope_tracks(state, &scope).await?;
+    let (ids, tracks_of) = scope_tracks(state, scope_filter(&scope)).await?;
     state.library.catalog.delete_tracks(&ids).await?;
     for track in &ids {
         if let Ok(track) = tape_core::ops::TrackId::try_from(track) {
@@ -278,47 +328,39 @@ async fn delete_unused_audio(
         })?;
     used.extend(library.catalog.used_among(&blobs).await?);
     tracks_of.retain(|blob, _| !used.contains(blob));
-    cancel_downloads(state, &tracks_of).await;
-    delete_audio(state, &tracks_of, false).await
+    cancel_downloads(state, tracks_of.keys().copied()).await;
+    let (kept, files) = removable_audio(state, &tracks_of, None, &HashSet::new()).await?;
+    delete_audio(state, &tracks_of, kept, files).await
 }
 
-/// Delete the audio files of `tracks_of` that this device has, but those
-/// another library on the device uses. `tracks_stay` (`DeleteFiles`): keep
-/// that of the track playing.
-async fn delete_audio(
+/// The present files that can be removed, along with what keeps the others.
+async fn removable_audio(
     state: &AppState,
     tracks_of: &HashMap<BlobId, Vec<TrackId>>,
-    tracks_stay: bool,
-) -> AppResult<Removal> {
+    playing: Option<BlobId>,
+    tagged: &HashSet<BlobId>,
+) -> AppResult<(Removal, Vec<StoredFile>)> {
     let library = &state.library;
-    let storage_error = |error| AppError::Storage(format!("storage error: {error}"));
-    let blobs: Vec<BlobId> = tracks_of.keys().copied().collect();
-    let playing_blob = match playing(state).filter(|_| tracks_stay) {
-        Some(track) => library
-            .catalog
-            .track(&track)
-            .await?
-            .map(|track| track.blob_id),
-        None => None,
-    };
-
+    let blobs: Vec<_> = tracks_of.keys().copied().collect();
     let mut removal = Removal::default();
-    let mut files: Vec<(StoredFile, BlobId)> = Vec::new();
+    let mut files = Vec::new();
     let present = (library.files.get_many(&blobs).await)
-        .map_err(storage_error)?
+        .map_err(|error| AppError::Storage(format!("storage error: {error}")))?
         .into_values()
         .filter(|row| row.status == Status::Present);
     for row in present {
         let blob = row.blob;
-        if playing_blob.as_ref() == Some(&blob) {
+        if playing == Some(blob) {
             removal.playing += 1;
+        } else if tagged.contains(&blob) {
+            removal.auto_kept.push(blob);
         } else if !in_app_folders(&row.path, &blob, library.storage.as_ref()) {
             removal.outside += 1;
         } else {
-            files.push((row, blob));
+            files.push(row);
         }
     }
-    let candidates: Vec<BlobId> = files.iter().map(|(_, blob)| *blob).collect();
+    let candidates: Vec<_> = files.iter().map(|file| file.blob).collect();
     let shared = used_by_libraries(
         &state.device.store,
         &candidates,
@@ -326,32 +368,40 @@ async fn delete_audio(
     )
     .await
     .map_err(|reason| AppError::Failed(format!("Cannot check the other libraries: {reason}")))?;
-    files.retain(|(_, blob)| {
-        if shared.contains(blob) {
+    files.retain(|file| {
+        if shared.contains(&file.blob) {
             removal.shared += 1;
             return false;
         }
         true
     });
+    Ok((removal, files))
+}
+
+async fn delete_audio(
+    state: &AppState,
+    tracks_of: &HashMap<BlobId, Vec<TrackId>>,
+    mut removal: Removal,
+    files: Vec<StoredFile>,
+) -> AppResult<Removal> {
     if files.is_empty() {
         return Ok(removal);
     }
-
+    let library = &state.library;
     // Before deleting: a crash in between leaves a file reported absent
     // while it is there, and the next opening reports it again. A failed
     // batch is reported again.
-    let released: Vec<BlobId> = files.iter().map(|(_, blob)| *blob).collect();
+    let released: Vec<_> = files.iter().map(|file| file.blob).collect();
     for batch in released.chunks(RELEASE_BATCH) {
         if let Err(error) = library.catalog.released_files(batch.to_vec()).await {
             crate::files::reports::report_present(library, released.clone()).await;
             return Err(error.into());
         }
     }
-    let rows: Vec<StoredFile> = files.into_iter().map(|(row, _)| row).collect();
     let (deleted, failed) = tokio::task::spawn_blocking(move || {
         let mut deleted = Vec::new();
         let mut failed = Vec::new();
-        for file in rows {
+        for file in files {
             match std::fs::remove_file(&file.path) {
                 Ok(()) => deleted.push(file),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => deleted.push(file),
@@ -379,7 +429,7 @@ async fn delete_audio(
         .files
         .remove_many(&removed)
         .await
-        .map_err(storage_error)?;
+        .map_err(|error| AppError::Storage(format!("storage error: {error}")))?;
 
     // The player may hold the path of an upcoming item prepared before:
     // forgetting the tracks rebuilds its window without them, as for a file

@@ -42,14 +42,28 @@ impl TapeRoot {
         // Dropping the previous session's tasks cancels them, so subscriptions
         // to a replaced state cannot keep running (and writing stale views).
         self.session_tasks.clear();
-        match state {
+        let settings = match state {
             // Static per session: a new message is a new session.
-            StateView::Loading | StateView::Error(_) => {}
-            StateView::Setup(setup) => self.spawn_setup_subscriptions(setup.views, cx),
-            StateView::App(app) => {
-                self.spawn_app_subscriptions(app.views, cx);
+            StateView::Loading | StateView::Error(_) => return,
+            StateView::Setup(setup) => {
+                let settings = setup.views.settings.updates.clone();
+                self.spawn_setup_subscriptions(setup.views, cx);
+                settings
             }
-        }
+            StateView::App(app) => {
+                let settings = app.views.settings.updates.clone();
+                self.spawn_app_subscriptions(app.views, cx);
+                settings
+            }
+        };
+        self.watch(
+            settings,
+            |this, next, cx| {
+                this.settings = next;
+                cx.notify();
+            },
+            cx,
+        );
     }
 
     fn spawn_setup_subscriptions(&mut self, setup: SetupView, cx: &mut Context<Self>) {
@@ -225,6 +239,7 @@ impl TapeRoot {
         self.tracklist_view = Default::default();
         self.tags_view = Default::default();
         self.status_view = Default::default();
+        self.settings = Default::default();
         self.library_info_view = Default::default();
         self.downloads_view = Default::default();
         self.app_commands = None;
@@ -236,11 +251,13 @@ impl TapeRoot {
                 TapeMode::Error
             }
             StateView::Setup(setup) => {
+                self.settings = setup.views.settings.view.clone();
                 self.status_view = setup.views.status.view.clone();
                 self.setup_commands = Some(setup.commands.clone());
                 TapeMode::Setup
             }
             StateView::App(app) => {
+                self.settings = app.views.settings.view.clone();
                 self.player_view = app.views.player.view.clone();
                 self.catalog_view = app.views.catalog.view.clone();
                 self.tracklist_view = app.views.tracklist.view.clone();
