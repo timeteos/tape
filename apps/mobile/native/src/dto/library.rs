@@ -554,7 +554,7 @@ impl TryFrom<tape_app::TracksViewModel> for TrackDataDto {
             total_count: u32::try_from(value.total_count)?,
             visible_start,
             visible_end,
-            rows: value.rows.into_iter().map(TrackRowDto::from).collect(),
+            rows: value.rows.iter().cloned().map(TrackRowDto::from).collect(),
             sort_attribute: first_sort.key.into(),
             sort_ascending: first_sort.order == SortOrder::Up,
         })
@@ -600,7 +600,8 @@ impl TryFrom<tape_app::AlbumsViewModel> for AlbumDataDto {
             visible_end,
             rows: value
                 .rows
-                .into_iter()
+                .iter()
+                .cloned()
                 .map(AlbumRowDto::try_from)
                 .collect::<Result<_, _>>()?,
             sort_attribute: first_sort.key.into(),
@@ -668,7 +669,8 @@ impl TryFrom<tape_app::ArtistsViewModel> for ArtistDataDto {
             visible_end,
             rows: value
                 .rows
-                .into_iter()
+                .iter()
+                .cloned()
                 .map(ArtistRowDto::try_from)
                 .collect::<Result<_, _>>()?,
         })

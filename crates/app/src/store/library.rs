@@ -34,6 +34,11 @@ pub struct Library {
     pub(crate) storage: Arc<dyn LibraryStorageService>,
     /// Which files this device has, for all its libraries (ADR 0003).
     pub(crate) files: Storage,
+    /// The cover thumbnails found on the disk, by cover and size asked:
+    /// views ask for the same ones on every page. Only those found: one
+    /// made later is found then. A cover's thumbnails are deleted only with
+    /// the cover, once no track uses it, so no view asks for them again.
+    thumbnails: Arc<std::sync::Mutex<HashMap<(BlobId, u32), PathBuf>>>,
 }
 
 impl Library {
@@ -48,6 +53,7 @@ impl Library {
             info,
             catalog,
             storage,
+            thumbnails: Arc::default(),
         }
     }
 
@@ -96,29 +102,18 @@ impl Library {
         crate::CatalogLog::new(self.catalog.clone())
     }
 
-    /// What this device has of these files (one query). The blobs are read
-    /// before the future starts, so that it holds no borrow of them.
+    /// What this device has of these files, as its storage records it (one
+    /// query, no look at the disk: a file gone from it is found by
+    /// `files::watch` where the app's files are watched, else by
+    /// `Storage::locate` when it is opened). The blobs are read before the
+    /// future starts, so that it holds no borrow of them.
     pub(crate) fn local_files<'a>(
         &self,
         blobs: impl IntoIterator<Item = &'a BlobId>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = AppResult<LocalFiles>> + Send>> {
         let blobs: Vec<ops::BlobId> = blobs.into_iter().copied().collect();
         let files = self.files.clone();
-        Box::pin(async move {
-            let mut rows = files.get_many(&blobs).await?;
-            // A present file gone from the disk is recorded missing at once:
-            // it may be shown as a problem, and comes back only once hashed
-            // (`Storage::locate`), not merely because a file is there again.
-            for file in rows.values_mut() {
-                if file.status == Status::Present
-                    && !file.path.exists()
-                    && files.change_status(file, Status::Missing).await?
-                {
-                    file.status = Status::Missing;
-                }
-            }
-            Ok(LocalFiles(rows))
-        })
+        Box::pin(async move { Ok(LocalFiles(files.get_many(&blobs).await?)) })
     }
 
     pub(crate) fn artwork_path_for_view(
@@ -130,15 +125,25 @@ impl Library {
         let Some(blob_id) = blob_id else {
             return original_path;
         };
+        let thumbnails = || self.thumbnails.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(path) = thumbnails().get(&(*blob_id, edge_px)) {
+            return Some(path.clone());
+        }
 
         let mut specs = self.storage.artwork_thumbnail_specs();
         specs.sort_by_key(|spec| spec.edge_px.abs_diff(edge_px));
 
-        specs
+        let found = specs
             .into_iter()
             .map(|spec| self.storage.artwork_thumbnail_path(blob_id, spec))
-            .find(|path| path.exists())
-            .or(original_path)
+            .find(|path| path.exists());
+        match found {
+            Some(path) => {
+                thumbnails().insert((*blob_id, edge_px), path.clone());
+                Some(path)
+            }
+            None => original_path,
+        }
     }
 }
 
@@ -200,10 +205,17 @@ impl LocalFiles {
         self.0.get(blob)
     }
 
-    /// Where the file is, if it is here: present, and on the disk.
+    /// Whether the file is not here, nor on its way: no row (never here) or
+    /// gone. Only then do views say who else has it.
+    pub(crate) fn may_be_elsewhere(&self, blob: &BlobId) -> bool {
+        self.row(blob)
+            .is_none_or(|file| file.status == Status::Missing)
+    }
+
+    /// Where the file is, if its row says it is here.
     pub(crate) fn path(&self, blob: Option<&BlobId>) -> Option<PathBuf> {
         self.row(blob?)
-            .filter(|file| file.status == Status::Present && file.path.exists())
+            .filter(|file| file.status == Status::Present)
             .map(|file| file.path.clone())
     }
 

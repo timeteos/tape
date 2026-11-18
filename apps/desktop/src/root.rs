@@ -123,18 +123,16 @@ pub(crate) struct TapeRoot {
     pub(crate) progress_bar_bounds: Option<Bounds<Pixels>>,
     pub(crate) local_error: Option<String>,
     pub(crate) scroll: scroll::ListingScroll,
-    /// The rows of the listing last asked for while scrolling: not
-    /// asked again while the visible rows are in them. Forgotten when what is
-    /// listed can change (listing, sort, filter, page), when a catalog view
-    /// arrives, and when the library changes.
-    pub(crate) requested_rows: Option<std::ops::Range<usize>>,
-    /// When `requested_rows` were sent.
-    pub(crate) requested_at: Option<std::time::Instant>,
+    /// The rows of the listing last asked for while scrolling, until they
+    /// arrive: not asked again while the visible rows are in them. Forgotten
+    /// when the listing changes, when the library changes, and after
+    /// `PendingRows::PATIENCE`.
+    pub(crate) requested_rows: Option<crate::components::track_list::PendingRows>,
     /// How fast the listing shown scrolls, to ask for the rows it reaches
     /// before it reaches them.
     pub(crate) row_motion: crate::components::track_list::ScrollMotion,
-    /// How long the app takes to answer a window of rows.
-    pub(crate) row_load_time: crate::components::track_list::LoadTime,
+    /// How long the app takes to answer a window of rows, per listing.
+    pub(crate) row_load_times: crate::components::track_list::LoadTimes,
     pub(crate) tracklist_scroll_handle: UniformListScrollHandle,
     pub(crate) rails: Rails,
     /// The scrollbar of the playback queue.
@@ -267,9 +265,8 @@ impl TapeRoot {
             local_error: None,
             scroll: Default::default(),
             requested_rows: None,
-            requested_at: None,
             row_motion: Default::default(),
-            row_load_time: Default::default(),
+            row_load_times: Default::default(),
             tracklist_scroll_handle: UniformListScrollHandle::default(),
             rails: Rails::default(),
             tracklist_scrollbar: ScrollbarState::default(),

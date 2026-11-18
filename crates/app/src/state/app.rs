@@ -368,6 +368,8 @@ impl AppState {
     pub(crate) fn start_projections(&self, runtime: &Handle) {
         self.spawn_session_task(runtime, crate::projection::library(self.clone()));
         self.spawn_session_task(runtime, crate::projection::search(self.clone()));
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        self.spawn_session_task(runtime, crate::files::watch::watch_files(self.clone()));
     }
 
     /// Publish a catalog view (and the matching tag selection) computed for

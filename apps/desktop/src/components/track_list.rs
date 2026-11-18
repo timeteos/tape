@@ -522,7 +522,7 @@ impl ScrollMotion {
     }
 }
 
-/// How long the app takes to answer a window: a running average of the
+/// How long the app takes to answer a full window: a running average of the
 /// last answers, which starts at 50 ms.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LoadTime(Duration);
@@ -546,19 +546,53 @@ impl LoadTime {
     }
 }
 
+/// The load time of each listing: their rows do not cost the same.
+#[derive(Debug, Default)]
+pub(crate) struct LoadTimes([LoadTime; 3]);
+
+impl LoadTimes {
+    fn of(&mut self, view: &CatalogViewModel) -> Option<&mut LoadTime> {
+        let index = match view {
+            CatalogViewModel::Tracks(_) => 0,
+            CatalogViewModel::Albums(_) => 1,
+            CatalogViewModel::Artists(_) => 2,
+            CatalogViewModel::Album(_) | CatalogViewModel::Artist(_) => return None,
+        };
+        Some(&mut self.0[index])
+    }
+}
+
+/// A window of rows asked for and not arrived yet.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingRows {
+    pub(crate) rows: Range<usize>,
+    pub(crate) sent_at: Instant,
+}
+
+impl PendingRows {
+    /// Past this, an answer is not waited for any more (the app may not
+    /// answer a window, say while a page is open): the list asks again.
+    const PATIENCE: Duration = Duration::from_secs(1);
+}
+
 /// The rows of the listing to ask for, so that the rows on screen until a
 /// window asked now arrives are loaded.
 ///
-/// `travel` is how many rows the list moves by until then (negative
-/// upwards); the rows needed are the `visible` ones and the ones it reaches,
-/// plus one screen ahead while it moves. When the `loaded` window or the one
-/// `requested` already holds them, nothing is asked: while a window loads,
-/// asking for one that follows the rows on each frame would make the app drop
-/// each answer for the next request. Otherwise the new window has an eighth
-/// of its size behind the needed rows while the list moves (a quarter when it
-/// is still) and the rest ahead, in the direction the list moves (when it is
-/// still: the direction of the visible rows from the loaded ones), and stays
-/// inside the `total` rows.
+/// - A window `requested` that has the `visible` rows is waited for: asking
+///   for another meanwhile would make the app drop its answer, and doing so
+///   on each frame would starve the list.
+/// - A jump, with none of the visible rows `loaded`: only them and a screen
+///   on each side, which the app answers in a few milliseconds; the full
+///   window is asked once they are there, unless the list moves on faster
+///   than it would load.
+/// - Otherwise the rows needed are the visible ones and those the list
+///   reaches in `travel` rows (negative upwards: its move until a window
+///   asked now arrives), plus one screen ahead while it moves. When the
+///   loaded window is a full one and has them, nothing is asked. Else a
+///   full window has an eighth of its size behind the needed rows while the
+///   list moves (a quarter when it is still) and the rest ahead, in the
+///   direction the list moves (when it is still: the direction of the
+///   visible rows from the loaded ones), inside the `total` rows.
 fn window_to_request(
     visible: &Range<usize>,
     loaded: &Range<usize>,
@@ -566,21 +600,33 @@ fn window_to_request(
     requested: Option<&Range<usize>>,
     travel: isize,
 ) -> Option<Range<usize>> {
-    if visible.is_empty() {
+    let holds = |window: &Range<usize>, rows: &Range<usize>| {
+        window.start <= rows.start && rows.end <= window.end
+    };
+    if visible.is_empty() || requested.is_some_and(|window| holds(window, visible)) {
         return None;
     }
-    // At most half a window: past that, a guess, not a reason to drop the
-    // rows on screen.
-    let travel = travel.clamp(-(MAX_ROWS as isize / 2), MAX_ROWS as isize / 2);
-    let screen = visible.len() as isize;
+    let screen = visible.len();
+    if loaded.end <= visible.start || visible.end <= loaded.start {
+        return Some(visible.start.saturating_sub(screen)..(visible.end + screen).min(total));
+    }
+    // The rows needed fit in a window with its rows behind: past that, a
+    // guess, not a reason to drop the rows on screen.
+    let most = (MAX_ROWS / 2).saturating_sub(screen) as isize;
     let ahead = match travel.signum() {
         0 => 0,
-        sign => travel + sign * screen,
+        sign => (travel + sign * screen as isize).clamp(-most, most),
     };
     let reached = |row: usize| row.saturating_add_signed(ahead).min(total);
     let needed = visible.start.min(reached(visible.start))..visible.end.max(reached(visible.end));
-    let covers = |window: &Range<usize>| window.start <= needed.start && needed.end <= window.end;
-    if covers(loaded) || requested.is_some_and(covers) {
+    let full = loaded.len() >= MAX_ROWS.min(total);
+    if full && holds(loaded, &needed) {
+        return None;
+    }
+    // The rows of a jump, while the list moves on faster than a full window
+    // loads (a drag on the rail): a full window would hold up the next
+    // jump's rows, as the app does not stop a window it computes.
+    if !full && holds(loaded, visible) && travel.unsigned_abs() > MAX_ROWS / 2 {
         return None;
     }
     let down = match ahead.signum() {
@@ -601,7 +647,9 @@ fn window_to_request(
         (needed.end + behind).saturating_sub(MAX_ROWS)
     }
     .min(total.saturating_sub(MAX_ROWS));
-    Some(start..start + MAX_ROWS)
+    let window = start..start + MAX_ROWS;
+    // Already loaded: as full as the listing allows.
+    (*loaded != (start..window.end.min(total))).then_some(window)
 }
 
 impl TapeRoot {
@@ -617,30 +665,65 @@ impl TapeRoot {
 
     /// A listing shows these rows: ask for others if they are not loaded.
     pub(crate) fn request_rows(&mut self, visible: Range<usize>) {
-        self.row_motion.observe(Instant::now(), visible.start);
-        let travel = self.row_motion.travel(self.row_load_time.horizon());
+        let now = Instant::now();
+        self.row_motion.observe(now, visible.start);
+        let horizon = (self.row_load_times.of(&self.catalog_view))
+            .map(|time| time.horizon())
+            .unwrap_or_default();
+        let travel = self.row_motion.travel(horizon);
+        if (self.requested_rows.as_ref())
+            .is_some_and(|pending| now.duration_since(pending.sent_at) > PendingRows::PATIENCE)
+        {
+            self.requested_rows = None;
+        }
         let Some((loaded, total)) = self.loaded_rows() else {
             return;
         };
         if !(loaded.start <= visible.start && visible.end <= loaded.end) {
             log::debug!("rows {visible:?} on screen, loaded {loaded:?}");
         }
-        let window = window_to_request(
-            &visible,
-            loaded,
-            total,
-            self.requested_rows.as_ref(),
-            travel,
-        );
+        let requested = self.requested_rows.as_ref().map(|pending| &pending.rows);
+        let window = window_to_request(&visible, loaded, total, requested, travel);
         if let Some(window) = window {
             log::info!("asking for rows {window:?} (rows {visible:?} on screen)");
             // Recorded once sent: a window that was not sent is asked again.
             if self.dispatch(AppCommand::Catalog(CatalogCommand::SetRange(
                 window.clone(),
             ))) {
-                self.requested_rows = Some(window);
-                self.requested_at = Some(Instant::now());
+                self.requested_rows = Some(PendingRows {
+                    rows: window,
+                    sent_at: now,
+                });
             }
+        }
+    }
+
+    /// A catalog view arrived: if it is the answer to the window asked
+    /// for (its rows start there), the list may ask again, and a full
+    /// window's load time is recorded. Another view (the data changed) is
+    /// not: its answer is still on the way.
+    pub(crate) fn rows_arrived(&mut self) {
+        let Some(pending) = self.requested_rows.clone() else {
+            return;
+        };
+        let Some((loaded, _)) = self.loaded_rows() else {
+            self.requested_rows = None;
+            return;
+        };
+        if loaded.start != pending.rows.start {
+            return;
+        }
+        self.requested_rows = None;
+        let took = pending.sent_at.elapsed();
+        log::info!(
+            "rows {:?} arrive after {} ms",
+            pending.rows,
+            took.as_millis()
+        );
+        if pending.rows.len() == MAX_ROWS
+            && let Some(time) = self.row_load_times.of(&self.catalog_view)
+        {
+            time.record(took);
         }
     }
 }

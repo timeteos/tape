@@ -653,6 +653,10 @@ impl LibraryStorageService for TempLibraryStorage {
         Vec::new()
     }
 
+    fn watched_folders(&self) -> Vec<PathBuf> {
+        vec![self.root.clone()]
+    }
+
     fn audio_path(&self, blob_id: &BlobId, _file_extension: Option<&str>) -> PathBuf {
         self.path("audio", blob_id)
     }
@@ -984,9 +988,73 @@ fn track_id(id: &tape_core::TrackId) -> tape_core::ops::TrackId {
 
 fn track_rows(catalog: &crate::CatalogViewModel) -> Vec<crate::TrackRowViewModel> {
     match catalog {
-        crate::CatalogViewModel::Tracks(view) => view.rows.clone(),
+        crate::CatalogViewModel::Tracks(view) => view.rows.to_vec(),
         _ => Vec::new(),
     }
+}
+
+/// The local path of the first track row, once the catalog shows `count`.
+fn first_local_row(view: &AppCommandView, count: usize) -> (crate::TrackRowViewModel, PathBuf) {
+    view.commands
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::RefreshLibrary,
+        ))
+        .unwrap();
+    let catalog = wait_for(view.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog).len() == count
+    });
+    let row = track_rows(&catalog).remove(0);
+    let crate::FileStatus::Local(path) = row.file.clone() else {
+        panic!("an imported track is local: {:?}", row.file);
+    };
+    (row, path)
+}
+
+/// The app's folders are watched (`files::watch`): a file deleted is shown
+/// missing without the view being asked again.
+#[test]
+fn a_file_deleted_is_shown_missing_without_a_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = music(dir.path(), SIMPLE);
+    let app = open_with_storage(&dir.path().join("app"));
+    let view = app_with_library(&app);
+    import(&view, &music, |import| import.imported == 2);
+    let (row, path) = first_local_row(&view, 2);
+
+    std::fs::remove_file(&path).unwrap();
+    wait_for(view.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog)
+            .iter()
+            .any(|shown| shown.id == row.id && shown.file == crate::FileStatus::Missing)
+    });
+}
+
+/// A file deleted while the app was closed is found when it opens.
+#[test]
+fn a_file_deleted_while_closed_is_missing_when_the_app_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = music(dir.path(), SIMPLE);
+    let app_dir = dir.path().join("app");
+    let app = open_with_storage(&app_dir);
+    let view = app_with_library(&app);
+    import(&view, &music, |import| import.imported == 2);
+    let (row, path) = first_local_row(&view, 2);
+    app.shutdown();
+    drop(view);
+    drop(app);
+
+    std::fs::remove_file(&path).unwrap();
+    let app = open_with_storage(&app_dir);
+    let sessions = app.watch_session();
+    wait_for(sessions, |session| session.mode == TapeMode::App);
+    let view = app_view(&app);
+    wait_for(view.views.catalog.updates.clone(), |catalog| {
+        let rows = track_rows(catalog);
+        rows.len() == 2
+            && rows
+                .iter()
+                .any(|shown| shown.id == row.id && shown.file == crate::FileStatus::Missing)
+    });
 }
 
 /// docs/decisions/0005-downloads.md, section 3: a file deleted behind the
@@ -3394,16 +3462,12 @@ fn a_downloaded_file_is_reported_and_the_others_learn_of_it() {
     assert!(unreported(&phone).is_empty());
     until_synced("the phone's reports on the laptop", || both(&laptop));
 
-    // Its own name is not in its own list; the other's is.
+    // A row of a file on this device names no one: no view uses them then.
     until_reported("the phone's own rows", &phone_view, |rows| {
-        rows.len() == 2 && rows.iter().all(|row| reported_names(row) == ["Laptop"])
+        rows.len() == 2 && rows.iter().all(|row| row.reported_on.is_empty())
     });
-    until_reported("the phone on the laptop's rows", &laptop_view, |rows| {
-        rows.len() == 2
-            && rows.iter().all(|row| {
-                reported_names(row) == ["Phone"]
-                    && row.reported_on[0].device_id == crate::tape::device_text(phone_id)
-            })
+    until_reported("the laptop's own rows", &laptop_view, |rows| {
+        rows.len() == 2 && rows.iter().all(|row| row.reported_on.is_empty())
     });
 
     // A file nobody reported has no names.
@@ -3414,7 +3478,10 @@ fn a_downloaded_file_is_reported_and_the_others_learn_of_it() {
         .block_on(library.catalog.register_tracks(vec![plain_track(9)]))
         .unwrap();
     until_reported("an unreported file", &phone_view, |rows| {
-        rows.len() == 3 && rows.iter().filter(|row| row.reported_on.is_empty()).count() == 1
+        rows.len() == 3
+            && rows
+                .iter()
+                .any(|row| row.file == crate::FileStatus::Remote && row.reported_on.is_empty())
     });
 
     // A member that leaves is no longer named.
@@ -3427,7 +3494,7 @@ fn a_downloaded_file_is_reported_and_the_others_learn_of_it() {
         ))
         .unwrap();
     until_reported("the removed phone", &laptop_view, |rows| {
-        rows.len() == 2 && rows.iter().all(|row| row.reported_on.is_empty())
+        rows.len() == 2 && rows.iter().all(|row| !reported_by(&laptop, row, phone_id))
     });
 }
 
@@ -4400,7 +4467,7 @@ fn a_deleted_file_is_unreported_and_downloading_it_again_reports_it() {
         )))
         .unwrap();
     until_reported("the phone on the laptop's rows", &laptop_view, |rows| {
-        rows.len() == 2 && rows.iter().all(|row| reported_by(row, phone_id))
+        rows.len() == 2 && rows.iter().all(|row| reported_by(&laptop, row, phone_id))
     });
     until_reported("the downloads", &phone_view, |rows| {
         rows.len() == 2
@@ -4427,7 +4494,7 @@ fn a_deleted_file_is_unreported_and_downloading_it_again_reports_it() {
         rows.len() == 2
             && rows
                 .iter()
-                .all(|row| reported_by(row, phone_id) == (row.id != target.id))
+                .all(|row| reported_by(&laptop, row, phone_id) == (row.id != target.id))
     });
 
     phone_view
@@ -4441,14 +4508,20 @@ fn a_deleted_file_is_unreported_and_downloading_it_again_reports_it() {
             .any(|row| row.id == target.id && matches!(row.file, crate::FileStatus::Local(_)))
     });
     until_reported("the report on the laptop", &laptop_view, |rows| {
-        rows.len() == 2 && rows.iter().all(|row| reported_by(row, phone_id))
+        rows.len() == 2 && rows.iter().all(|row| reported_by(&laptop, row, phone_id))
     });
 }
 
-fn reported_by(row: &crate::TrackRowViewModel, device: tape_core::ops::DeviceId) -> bool {
-    row.reported_on
-        .iter()
-        .any(|holder| holder.device_id == crate::tape::device_text(device))
+/// Whether `device` reported having the file of `row`, as `app`'s catalog
+/// knows. Not from the row: a row of a file on this device names no one.
+fn reported_by(
+    app: &TapeApp,
+    row: &crate::TrackRowViewModel,
+    device: tape_core::ops::DeviceId,
+) -> bool {
+    row.blob
+        .as_ref()
+        .is_some_and(|blob| holders(app, blob).contains(&device))
 }
 
 #[test]
@@ -4733,7 +4806,7 @@ fn deleting_every_file_keeps_the_one_playing_and_they_can_be_downloaded_again() 
         rows.len() == 2
             && rows
                 .iter()
-                .all(|row| reported_by(row, phone_id) == (row.id == playing.id))
+                .all(|row| reported_by(&laptop, row, phone_id) == (row.id == playing.id))
     });
 
     phone_view
@@ -5846,13 +5919,13 @@ fn albums_and_artists_load_only_their_window_and_the_rail_follows_the_sort() {
         albums(shown).is_some_and(|albums| albums.visible_range == (1..3))
     });
     let paged = albums(&paged).unwrap();
-    assert_eq!(paged.rows, all.rows[1..]);
+    assert_eq!(paged.rows[..], all.rows[1..]);
     assert_eq!((paged.total_count, paged.rail), (3, all.rail));
     catalog_command(&view, CatalogCommand::SetRange(2..3));
     let paged = wait_for(catalog.clone(), |shown| {
         albums(shown).is_some_and(|albums| albums.visible_range == (2..3))
     });
-    assert_eq!(albums(&paged).unwrap().rows, all.rows[2..]);
+    assert_eq!(albums(&paged).unwrap().rows[..], all.rows[2..]);
 
     // Another sort restarts the rows at the first, of the same number, and
     // has its own rail.
