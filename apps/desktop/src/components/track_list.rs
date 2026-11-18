@@ -2,7 +2,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{Context, Div, ObjectFit, Stateful, div, img, px};
+use gpui::{Context, Div, ObjectFit, Stateful, div, img, point, px};
 use tape_app::{
     AppCommand, CatalogCommand, CatalogViewModel, MAX_ROWS, TagCommand, TrackRowViewModel,
     TrackSortKey, TracksViewModel,
@@ -14,7 +14,7 @@ use crate::components::rail::Rail;
 use crate::components::sort_header::{
     ALBUM_BASIS, ARTIST_BASIS, NUMBER_WIDTH, TITLE_BASIS, YEAR_WIDTH, fixed, growing,
 };
-use crate::components::ui::{h_flex, header_button, icon, modal_card, v_flex};
+use crate::components::ui::{anchored_menu, h_flex, header_button, icon, modal_card, v_flex};
 use crate::components::uniform_list::uniform_list;
 use crate::helpers::format_millis;
 use crate::icons::Icon;
@@ -377,110 +377,79 @@ impl TapeRoot {
             TagTarget::Tracks(_) | TagTarget::Album(_) => (Default::default(), None),
         };
         let tags = self.tags_view.tags.clone();
-        let left = menu.position.x;
-        let top = menu.position.y + px(8.);
-
-        div()
-            .id("track-tag-menu-overlay")
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .child(
-                div()
-                    .id("track-tag-menu-backdrop")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .occlude()
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
-                    )
-                    .on_mouse_down(
-                        gpui::MouseButton::Right,
-                        cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
-                    ),
-            )
-            .child(
-                modal_card(260.)
-                    .id("track-tag-menu")
-                    .absolute()
-                    .left(left)
-                    .top(top)
-                    .max_h(px(340.))
-                    .occlude()
-                    .overflow_y_scroll()
-                    .px_3()
-                    .py_3()
-                    .gap_2()
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(menu.title.clone()),
-                            )
-                            // A new tag is made for one track.
-                            .children(new_tag_track.map(|track_id| {
-                                header_button(
-                                    "new-tag-from-track-menu",
-                                    "New",
-                                    false,
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.open_new_tag_modal(Some(track_id.clone()), window, cx);
-                                    }),
-                                )
-                            })),
-                    )
-                    .when(tags.is_empty(), |this| {
-                        this.child(
+        anchored_menu(
+            menu.position + point(px(0.), px(8.)),
+            modal_card(260.)
+                .id("track-tag-menu")
+                .max_h(px(340.))
+                .overflow_y_scroll()
+                .px_3()
+                .py_3()
+                .gap_2()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .gap_2()
+                        .child(
                             div()
-                                .text_sm()
-                                .text_color(t.text_muted)
-                                .child("No tags yet."),
+                                .truncate()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(menu.title.clone()),
                         )
-                    })
-                    .children(tags.into_iter().enumerate().map(|(index, tag)| {
-                        let tag_id = tag.id.clone();
-                        let is_selected = checked.contains(&tag.id);
-                        h_flex()
-                            .id(("track-tag-menu-row", index))
-                            .px_2()
-                            .py_2()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .bg(if is_selected {
-                                t.bg_active
-                            } else {
-                                t.bg_surface
-                            })
-                            .hover(|style| style.bg(theme().bg_muted))
-                            .gap_2()
-                            .text_color(if is_selected {
-                                t.text_primary
-                            } else {
-                                t.text_muted
-                            })
-                            .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(if is_selected {
-                                t.accent
-                            } else {
-                                t.text_faint
-                            }))
-                            .child(div().truncate().child(tag.name))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.pick_tag(tag_id.clone(), window, cx);
-                            }))
-                    })),
-            )
-            .into_any_element()
+                        // A new tag is made for one track.
+                        .children(new_tag_track.map(|track_id| {
+                            header_button(
+                                "new-tag-from-track-menu",
+                                "New",
+                                false,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.open_new_tag_modal(Some(track_id.clone()), window, cx);
+                                }),
+                            )
+                        })),
+                )
+                .when(tags.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .text_sm()
+                            .text_color(t.text_muted)
+                            .child("No tags yet."),
+                    )
+                })
+                .children(tags.into_iter().enumerate().map(|(index, tag)| {
+                    let tag_id = tag.id.clone();
+                    let is_selected = checked.contains(&tag.id);
+                    h_flex()
+                        .id(("track-tag-menu-row", index))
+                        .px_2()
+                        .py_2()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(if is_selected {
+                            t.bg_active
+                        } else {
+                            t.bg_surface
+                        })
+                        .hover(|style| style.bg(theme().bg_muted))
+                        .gap_2()
+                        .text_color(if is_selected {
+                            t.text_primary
+                        } else {
+                            t.text_muted
+                        })
+                        .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(if is_selected {
+                            t.accent
+                        } else {
+                            t.text_faint
+                        }))
+                        .child(div().truncate().child(tag.name))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.pick_tag(tag_id.clone(), window, cx);
+                        }))
+                })),
+            cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
+        )
     }
 }
 

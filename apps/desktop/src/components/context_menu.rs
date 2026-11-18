@@ -1,10 +1,7 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{
-    Anchor, App, Context, Entity, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
-    anchored, div, px,
-};
+use gpui::{App, Context, Entity, MouseDownEvent, Pixels, Point, SharedString, Window, div, px};
 use tape_app::{
     AlbumRowViewModel, AppCommand, CollectionFiles, DownloadPlan, DownloadScope, FileStatus,
     PlaybackCommand, QueueSource, RemovalPlan, TagViewModel, TrackRowViewModel,
@@ -12,7 +9,7 @@ use tape_app::{
 use tape_core::{TagId, TrackId};
 
 use crate::components::metadata_editor::EditorOrigin;
-use crate::components::ui::{h_flex, v_flex};
+use crate::components::ui::{anchored_menu, h_flex, v_flex};
 use crate::helpers::format_bytes;
 use crate::helpers::tracks_text;
 use crate::root::{
@@ -86,9 +83,6 @@ pub(crate) fn render_context_menu(
     on_dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> gpui::AnyElement {
     let t = theme();
-    let on_dismiss = Rc::new(on_dismiss);
-    let dismiss_left = on_dismiss.clone();
-    let dismiss_right = on_dismiss;
     let on_action = Rc::new(on_action);
 
     let item = |index: usize| {
@@ -103,7 +97,6 @@ pub(crate) fn render_context_menu(
         .id(id)
         .min_w(px(180.))
         .p(px(4.))
-        .occlude()
         .bg(t.bg_surface)
         .border_1()
         .border_color(t.border_modal)
@@ -145,35 +138,7 @@ pub(crate) fn render_context_menu(
             }
         }));
 
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .occlude()
-                .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                    dismiss_left(event, window, cx)
-                })
-                .on_mouse_down(MouseButton::Right, move |event, window, cx| {
-                    dismiss_right(event, window, cx)
-                }),
-        )
-        .child(
-            anchored()
-                .position(position)
-                .anchor(Anchor::TopLeft)
-                .snap_to_window_with_margin(px(8.))
-                .child(menu),
-        )
-        .into_any_element()
+    anchored_menu(position, menu, on_dismiss)
 }
 
 /// The scope of a few tracks: one track alone is `Track` (a missing file

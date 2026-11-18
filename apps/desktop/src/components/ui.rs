@@ -4,8 +4,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, Pixels, Rgba, SharedString, Stateful, Window,
-    WindowControlArea, div, px, svg,
+    AnyElement, App, ClickEvent, Div, ElementId, MouseButton, MouseDownEvent, Pixels, Point, Rgba,
+    SharedString, Stateful, Window, WindowControlArea, anchored, div, px, svg,
 };
 
 use crate::icons::Icon;
@@ -355,6 +355,36 @@ pub(crate) fn card(width: f32) -> Div {
         .gap_3()
         .text_size(px(13.))
         .text_color(theme().text_primary)
+}
+
+/// A menu snapped inside the window, with a backdrop that dismisses it on left or right click.
+pub(crate) fn anchored_menu(
+    position: Point<Pixels>,
+    card: Stateful<Div>,
+    on_dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .child(
+            div()
+                .size_full()
+                .occlude()
+                .on_any_mouse_down(move |event, window, cx| {
+                    if matches!(event.button, MouseButton::Left | MouseButton::Right) {
+                        on_dismiss(event, window, cx);
+                    }
+                }),
+        )
+        .child(
+            anchored()
+                .position(position)
+                .snap_to_window_with_margin(px(8.))
+                .child(card.occlude()),
+        )
+        .into_any_element()
 }
 
 /// A full-window modal layer: a dimmed backdrop that blocks all mouse input
