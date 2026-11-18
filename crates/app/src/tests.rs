@@ -5889,6 +5889,32 @@ fn tracks_sort_and_total(
 }
 
 #[test]
+fn changing_range_reuses_count_until_the_library_is_refreshed() {
+    use crate::{CatalogCommand, CatalogViewModel};
+    let (_dir, app, view) = app_with_two_local_tracks();
+    let updates = view.views.catalog.updates.clone();
+    catalog_command(&view, CatalogCommand::RefreshLibrary);
+    wait_for(updates.clone(), |shown| tracks_total(shown) == Some(4));
+
+    // Write directly to the active catalog so only RefreshLibrary invalidates
+    // the projection. A count query on SetRange would already see five tracks.
+    let catalog = library_catalog(&app);
+    app.inner
+        .runtime
+        .block_on(catalog.register_tracks(vec![plain_track(5)]))
+        .unwrap();
+    catalog_command(&view, CatalogCommand::SetRange(1..2));
+    let paged = wait_for(
+        updates.clone(),
+        |shown| matches!(shown, CatalogViewModel::Tracks(tracks) if tracks.visible_range == (1..2)),
+    );
+    assert_eq!(tracks_total(&paged), Some(4));
+
+    catalog_command(&view, CatalogCommand::RefreshLibrary);
+    wait_for(updates, |shown| tracks_total(shown) == Some(5));
+}
+
+#[test]
 fn albums_and_artists_load_only_their_window_and_the_rail_follows_the_sort() {
     use crate::{AlbumSortKey, CatalogCommand, CatalogViewModel, SortBy, SortOrder, SortValue};
     let (_dir, _app, view) = app_with_two_local_tracks();
