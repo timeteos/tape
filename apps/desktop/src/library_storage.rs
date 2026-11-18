@@ -55,6 +55,11 @@ impl LibraryStorageService for DesktopLibraryStorageService {
         blob_path(&self.artwork_original_root(), blob_id, file_extension)
     }
 
+    /// Its files are in a folder the user can open: they may be deleted.
+    fn watched_folders(&self) -> Vec<PathBuf> {
+        vec![self.files_root.clone()]
+    }
+
     fn artwork_thumbnail_path(&self, blob_id: &BlobId, spec: ArtworkThumbnailSpec) -> PathBuf {
         let stem = blob_stem(blob_id);
         let name = format!("{stem}.{}", spec.format.extension());

@@ -33,4 +33,11 @@ pub trait LibraryStorageService: Send + Sync {
     fn artwork_original_path(&self, blob_id: &BlobId, file_extension: Option<&str>) -> PathBuf;
 
     fn artwork_thumbnail_path(&self, blob_id: &BlobId, spec: ArtworkThumbnailSpec) -> PathBuf;
+
+    /// The folders of the app's files watched for files deleted or moved
+    /// away behind its back (`files::watch`): none by default, where nothing
+    /// else touches them.
+    fn watched_folders(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
 }

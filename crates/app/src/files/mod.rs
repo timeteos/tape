@@ -1,10 +1,11 @@
-pub(crate) mod check;
 pub(crate) mod cleanup;
 pub(crate) mod downloads;
 pub(crate) mod export;
 pub(crate) mod importer;
 pub(crate) mod imports;
 pub(crate) mod reports;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub(crate) mod watch;
 
 use crate::state::app::AppState;
 use crate::{AppResult, FileCommand};

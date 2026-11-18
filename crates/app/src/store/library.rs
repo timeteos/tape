@@ -104,10 +104,9 @@ impl Library {
 
     /// What this device has of these files, as its storage records it (one
     /// query, no look at the disk: a file gone from it is found by
-    /// [`check_shown_files`](crate::files::check::check_shown_files) after
-    /// the view is shown, or by `Storage::locate` when it is opened). The
-    /// blobs are read before the future starts, so that it holds no borrow
-    /// of them.
+    /// `files::watch` where the app's files are watched, else by
+    /// `Storage::locate` when it is opened). The blobs are read before the
+    /// future starts, so that it holds no borrow of them.
     pub(crate) fn local_files<'a>(
         &self,
         blobs: impl IntoIterator<Item = &'a BlobId>,

@@ -118,6 +118,7 @@ CREATE TABLE IF NOT EXISTS storage (
     status  TEXT NOT NULL,
     size    INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS storage_path ON storage (path);
 CREATE TABLE IF NOT EXISTS imported_sources (
     path     TEXT PRIMARY KEY,
     size     INTEGER NOT NULL,
@@ -187,6 +188,30 @@ impl Storage {
             while let Some(row) = rows.next().await? {
                 let file = read_row(&self.root, &row)?;
                 found.insert(file.blob, file);
+            }
+        }
+        Ok(found)
+    }
+
+    /// The rows that say a file is here at one of these paths.
+    pub async fn present_at(&self, paths: &[PathBuf]) -> StorageResult<Vec<StoredFile>> {
+        let mut found = Vec::new();
+        let connection = self.connection.lock().await;
+        for chunk in paths.chunks(CHUNK) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT blob_id, path, status, size FROM storage \
+                 WHERE status = '{}' AND path IN ({placeholders})",
+                Status::Present.as_str()
+            );
+            let texts = (chunk.iter())
+                .map(|path| stored_text(&self.root, path))
+                .collect::<StorageResult<Vec<_>>>()?;
+            let mut rows = connection
+                .query(&sql, turso::params_from_iter(texts))
+                .await?;
+            while let Some(row) = rows.next().await? {
+                found.push(read_row(&self.root, &row)?);
             }
         }
         Ok(found)

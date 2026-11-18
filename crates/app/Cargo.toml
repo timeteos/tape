@@ -29,6 +29,10 @@ tape-downloader.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 
+# Watching the app's files for deletions (`files::watch`): desktop only.
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+notify.workspace = true
+
 [dev-dependencies]
 tape-import-export.workspace = true
 tempfile.workspace = true

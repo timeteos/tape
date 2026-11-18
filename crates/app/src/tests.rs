@@ -653,6 +653,10 @@ impl LibraryStorageService for TempLibraryStorage {
         Vec::new()
     }
 
+    fn watched_folders(&self) -> Vec<PathBuf> {
+        vec![self.root.clone()]
+    }
+
     fn audio_path(&self, blob_id: &BlobId, _file_extension: Option<&str>) -> PathBuf {
         self.path("audio", blob_id)
     }
@@ -987,6 +991,70 @@ fn track_rows(catalog: &crate::CatalogViewModel) -> Vec<crate::TrackRowViewModel
         crate::CatalogViewModel::Tracks(view) => view.rows.to_vec(),
         _ => Vec::new(),
     }
+}
+
+/// The local path of the first track row, once the catalog shows `count`.
+fn first_local_row(view: &AppCommandView, count: usize) -> (crate::TrackRowViewModel, PathBuf) {
+    view.commands
+        .dispatch(crate::AppCommand::Catalog(
+            crate::CatalogCommand::RefreshLibrary,
+        ))
+        .unwrap();
+    let catalog = wait_for(view.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog).len() == count
+    });
+    let row = track_rows(&catalog).remove(0);
+    let crate::FileStatus::Local(path) = row.file.clone() else {
+        panic!("an imported track is local: {:?}", row.file);
+    };
+    (row, path)
+}
+
+/// The app's folders are watched (`files::watch`): a file deleted is shown
+/// missing without the view being asked again.
+#[test]
+fn a_file_deleted_is_shown_missing_without_a_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = music(dir.path(), SIMPLE);
+    let app = open_with_storage(&dir.path().join("app"));
+    let view = app_with_library(&app);
+    import(&view, &music, |import| import.imported == 2);
+    let (row, path) = first_local_row(&view, 2);
+
+    std::fs::remove_file(&path).unwrap();
+    wait_for(view.views.catalog.updates.clone(), |catalog| {
+        track_rows(catalog)
+            .iter()
+            .any(|shown| shown.id == row.id && shown.file == crate::FileStatus::Missing)
+    });
+}
+
+/// A file deleted while the app was closed is found when it opens.
+#[test]
+fn a_file_deleted_while_closed_is_missing_when_the_app_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = music(dir.path(), SIMPLE);
+    let app_dir = dir.path().join("app");
+    let app = open_with_storage(&app_dir);
+    let view = app_with_library(&app);
+    import(&view, &music, |import| import.imported == 2);
+    let (row, path) = first_local_row(&view, 2);
+    app.shutdown();
+    drop(view);
+    drop(app);
+
+    std::fs::remove_file(&path).unwrap();
+    let app = open_with_storage(&app_dir);
+    let sessions = app.watch_session();
+    wait_for(sessions, |session| session.mode == TapeMode::App);
+    let view = app_view(&app);
+    wait_for(view.views.catalog.updates.clone(), |catalog| {
+        let rows = track_rows(catalog);
+        rows.len() == 2
+            && rows
+                .iter()
+                .any(|shown| shown.id == row.id && shown.file == crate::FileStatus::Missing)
+    });
 }
 
 /// docs/decisions/0005-downloads.md, section 3: a file deleted behind the
