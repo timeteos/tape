@@ -7379,6 +7379,8 @@ dependencies = [
  "tape-notifications",
  "tape-player",
  "tokio",
+ "url",
+ "zbus",
 ]
 
 [[package]]
@@ -7558,11 +7560,11 @@ name = "tape-notifications"
 version = "0.1.0"
 dependencies = [
  "mac-usernotifications",
- "notify-rust",
  "tempfile",
  "tokio",
  "uniffi",
  "windows 0.61.3",
+ "zbus",
 ]
 
 [[package]]

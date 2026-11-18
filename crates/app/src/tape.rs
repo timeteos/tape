@@ -1,5 +1,8 @@
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{
+    Arc, Mutex, Weak,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Instant;
 
 use tokio::runtime::{Builder, Handle, Runtime};
@@ -141,6 +144,7 @@ pub struct TapeApp {
 pub(crate) struct TapeAppInner {
     pub(crate) config: TapeAppConfig,
     pub(crate) services: TapeAppServices,
+    window_active: Arc<AtomicBool>,
     pub(crate) commands: mpsc::UnboundedSender<SessionCommand>,
     pub(crate) state: RuntimeNode<TapeState>,
     /// Published after `state` on every transition; see [`Session`].
@@ -237,6 +241,7 @@ impl TapeApp {
         let inner = Arc::new(TapeAppInner {
             config,
             services,
+            window_active: Arc::default(),
             commands,
             state: RuntimeNode::named("tape.state", TapeState::Loading),
             session: watch::channel(Session {
@@ -280,6 +285,11 @@ impl TapeApp {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         (self.session(), self.inner.state.current())
+    }
+
+    /// Report whether the desktop window is active for track-change notifications.
+    pub fn set_window_active(&self, active: bool) {
+        self.inner.window_active.store(active, Ordering::Relaxed);
     }
 
     pub fn mode(&self) -> TapeMode {
@@ -397,6 +407,7 @@ impl TapeApp {
         let notifications = Arc::new(crate::notifications::AppNotifications::new(
             self.inner.services.notifications.clone(),
             device.settings.clone(),
+            self.inner.window_active.clone(),
         ));
         let state = AppState::new(library, playback, device, notifications);
         // The library is shown with its content from the start, in the

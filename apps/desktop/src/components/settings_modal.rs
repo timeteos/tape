@@ -294,7 +294,7 @@ impl TapeRoot {
                     ))
                     .child(setting_checkbox(
                         "track-changes",
-                        "Track changes",
+                        "Track changes while Tape is unfocused",
                         preferences.now_playing,
                         Box::new(cx.listener(|this, _, _, _| {
                             this.update_settings(DeviceSettingsChange::Notifications {

@@ -12,8 +12,9 @@ The default build has no native dependencies. Enable `native` and call
 - macOS/iOS: UserNotifications, via `mac-usernotifications`; real permission
   status and explicit authorization. Requires a correctly bundled application
   with its own bundle ID (and signing for macOS).
-- Linux: the desktop D-Bus notification service via `notify-rust`. Titles are
-  plain text and body markup is escaped. There is no runtime authorization
+- Linux: the desktop D-Bus notification service, with a persistent connection
+  and the installed desktop entry as the application identity. Titles are plain
+  text and body markup is escaped. There is no runtime authorization
   prompt, but the desktop environment may suppress delivery.
 - Windows: WinRT toast notifications. Uses the supplied installed AppUserModelID
   and stable tags/groups to replace and remove notifications. The app's installer
@@ -45,7 +46,8 @@ scheduling, media-session controls and Live Activities are outside this scope.
   A running batch updates at most once per five seconds and is summarized at
   completion. Retries inside the transfer engine and cancellation aren't errors.
 - Track changes are opt-in in desktop Settings or the mobile Settings tab. A notification contains title,
-  artist and local artwork. Position updates and pause/resume do not notify.
+  artist and local artwork. On desktop, track changes notify only while Tape’s
+  window is inactive. Position updates and pause/resume do not notify.
 - Each category has one replaceable pending slot and a stable OS ID. Disabling a
   category discards its pending notice and queues dismissal in delivery order.
 - Session-owned tasks handle delivery, with a five-second delivery timeout.

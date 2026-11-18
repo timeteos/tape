@@ -7,7 +7,7 @@ version.workspace = true
 [features]
 default = []
 uniffi = ["dep:uniffi", "dep:tokio"]
-native = ["dep:mac-usernotifications", "dep:notify-rust", "dep:windows", "dep:tokio", "dep:tempfile"]
+native = ["dep:mac-usernotifications", "dep:zbus", "dep:windows", "dep:tokio", "dep:tempfile"]
 
 [dependencies]
 uniffi = { workspace = true, optional = true }
@@ -18,7 +18,7 @@ mac-usernotifications = { version = "0.3.1", optional = true }
 tempfile = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-notify-rust = { version = "4.18.1", optional = true }
+zbus = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.61.3", optional = true, features = ["Data_Xml_Dom", "UI_Notifications"] }

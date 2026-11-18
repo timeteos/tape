@@ -21,6 +21,7 @@ struct Pending {
 pub(crate) struct AppNotifications {
     pub(crate) backend: Arc<dyn Notifications>,
     settings: RuntimeNode<DeviceSettings>,
+    window_active: Arc<AtomicBool>,
     track: Mutex<Option<tape_core::TrackId>>,
     requesting_permission: AtomicBool,
     refreshing_permission: AtomicBool,
@@ -32,10 +33,12 @@ impl AppNotifications {
     pub(crate) fn new(
         backend: Arc<dyn Notifications>,
         settings: RuntimeNode<DeviceSettings>,
+        window_active: Arc<AtomicBool>,
     ) -> Self {
         Self {
             backend,
             settings,
+            window_active,
             track: Mutex::new(None),
             requesting_permission: AtomicBool::new(false),
             refreshing_permission: AtomicBool::new(false),
@@ -80,6 +83,9 @@ impl AppNotifications {
             return;
         }
         *previous = player.track_id.clone();
+        if self.window_active.load(Ordering::Relaxed) {
+            return;
+        }
         self.settings.read(|settings| {
             if settings.notifications.now_playing {
                 self.set_slot(
@@ -125,7 +131,10 @@ impl AppNotifications {
                 };
                 sent[index] = item.revision;
                 let preferences = self.settings.read(|settings| settings.notifications);
-                let enabled = [preferences.now_playing, preferences.download_errors][index];
+                let enabled = [
+                    preferences.now_playing && !self.window_active.load(Ordering::Relaxed),
+                    preferences.download_errors,
+                ][index];
                 if item.notification.is_some() && !enabled {
                     continue;
                 }

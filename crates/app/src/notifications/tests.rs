@@ -49,6 +49,7 @@ async fn track_changes_replace_and_ticks_pause_and_resume_do_not_notify() {
                 ..DeviceSettings::default()
             },
         ),
+        Arc::default(),
     ));
     let task = {
         let service = service.clone();
@@ -81,12 +82,58 @@ async fn track_changes_replace_and_ticks_pause_and_resume_do_not_notify() {
     task.abort();
 }
 #[tokio::test]
+async fn active_window_suppresses_track_changes_without_replaying_them_on_blur() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let window_active = Arc::new(AtomicBool::new(false));
+    let mut settings = DeviceSettings::default();
+    settings.notifications.now_playing = true;
+    let service = Arc::new(AppNotifications::new(
+        Arc::new(Recorder(tx)),
+        RuntimeNode::named("test.settings", settings),
+        window_active.clone(),
+    ));
+
+    service.player(Some(&player(1)));
+    window_active.store(true, Ordering::Relaxed);
+    service.player(Some(&player(2)));
+    assert_eq!(
+        service.pending.borrow()[0]
+            .as_ref()
+            .and_then(|pending| pending.notification.as_ref())
+            .map(|notification| notification.title.as_str()),
+        Some("Track 1"),
+    );
+    service.download_error("Network unavailable".into(), 1);
+    let task = {
+        let service = service.clone();
+        tokio::spawn(async move { service.run().await })
+    };
+    let download_error = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(download_error.id, DOWNLOAD_ERRORS);
+
+    window_active.store(false, Ordering::Relaxed);
+    service.player(Some(&player(2)));
+    assert_eq!(service.pending.borrow()[0].as_ref().unwrap().revision, 1);
+    service.player(Some(&player(3)));
+    let next = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.title, "Track 3");
+    task.abort();
+}
+
+#[tokio::test]
 async fn pending_notifications_coalesce_and_disabled_categories_are_silent() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let settings = RuntimeNode::named("test.settings", DeviceSettings::default());
     let service = Arc::new(AppNotifications::new(
         Arc::new(Recorder(tx)),
         settings.clone(),
+        Arc::default(),
     ));
     service.player(Some(&player(1)));
     for count in 1..100 {

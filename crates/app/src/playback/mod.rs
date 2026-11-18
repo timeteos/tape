@@ -98,6 +98,9 @@ impl PlaybackRequest {
                 };
             }
             PlaybackCommand::SwapTracklistPlaces(a, b) => Command::SwapPlaces(a, b),
+            PlaybackCommand::Resume => Command::Play,
+            PlaybackCommand::Pause => Command::Pause,
+            PlaybackCommand::Stop => Command::Stop,
             PlaybackCommand::TogglePlayback => Command::Toggle,
             PlaybackCommand::Seek(position) => Command::Seek(position),
             PlaybackCommand::Previous => Command::Previous,

@@ -57,7 +57,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             )),
             player: Arc::new(DesktopPlayerFactory),
             importer: Some(Arc::new(importer::DesktopImporter)),
-            notifications: tape_notifications::platform("com.tape.desktop"),
+            notifications: tape_notifications::platform(notification_app_id()),
             ..TapeAppServices::default()
         },
     )?;
@@ -159,4 +159,12 @@ fn data_home() -> Option<PathBuf> {
 
 fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
+}
+
+fn notification_app_id() -> &'static str {
+    if cfg!(target_os = "linux") {
+        tape_ui::DESKTOP_APP_ID
+    } else {
+        "com.tape.desktop"
+    }
 }

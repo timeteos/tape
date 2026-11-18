@@ -2,6 +2,8 @@ mod assets;
 mod components;
 mod helpers;
 mod icons;
+#[cfg(target_os = "linux")]
+mod media_controls;
 mod menus;
 pub(crate) mod root;
 mod search_list;
@@ -74,11 +76,17 @@ actions!(
 #[cfg(feature = "frame-overlay")]
 actions!(tape_ui, [ToggleFrameOverlay, ResetFrameOverlayStats]);
 
+pub const DESKTOP_APP_ID: &str = "com.timo_obrecht.tape";
+
 pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
     gpui_platform::application()
         .with_assets(UiAssets::new())
         .run(move |cx: &mut App| {
             assets::load_fonts(cx);
+            #[cfg(target_os = "linux")]
+            cx.background_executor()
+                .spawn(media_controls::run(app_shell.clone()))
+                .detach();
             let closing = app_shell.clone();
             cx.on_app_quit(move |_| {
                 closing.shutdown();
@@ -158,17 +166,22 @@ pub fn run(app_shell: TapeApp) -> Result<(), UiError> {
                     window_background: WindowBackgroundAppearance::Transparent,
                     // Wayland compositors take the window's icon from the
                     // `<app_id>.desktop` file (scripts/install-linux.sh).
-                    app_id: Some("com.timo_obrecht.tape".into()),
+                    app_id: Some(DESKTOP_APP_ID.into()),
                     ..Default::default()
                 },
                 move |window, cx| {
                     #[cfg(feature = "frame-overlay")]
                     window.set_debug_frame_overlay_mode(gpui::DebugFrameOverlayMode::Full);
+                    app_shell.set_window_active(window.is_window_active());
                     let view = cx.new(|cx| TapeRoot::new(app_shell, cx));
                     view.focus_handle(cx).focus(window, cx);
                     // What had the keys left the window (an overlay with an
                     // input closed): the root takes them back.
                     view.update(cx, |_, cx| {
+                        cx.observe_window_activation(window, |this, window, _| {
+                            this.app_shell.set_window_active(window.is_window_active());
+                        })
+                        .detach();
                         cx.observe_window_appearance(window, |_, _, cx| cx.notify())
                             .detach();
                         cx.on_focus_lost(window, |this, window, cx| {
