@@ -1,3 +1,4 @@
+pub(crate) mod availability;
 pub(crate) mod cleanup;
 pub(crate) mod downloads;
 pub(crate) mod export;

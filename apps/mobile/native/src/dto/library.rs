@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use tape_app::{
     AlbumRowViewModel, AlbumSortKey, AlbumViewModel, ArtistRowViewModel, ArtistViewModel,
-    CatalogViewModel, FileStatus, LibraryInfoViewModel, SortOrder, StatusViewModel,
-    TrackRowViewModel, TrackSortKey, TracklistViewModel,
+    CatalogViewModel, CollectionAvailability, CollectionState, FileStatus, LibraryInfoViewModel,
+    SortOrder, StatusViewModel, TrackRowViewModel, TrackSortKey, TracklistViewModel,
 };
 
 use crate::MobileBridgeResult;
@@ -75,6 +75,25 @@ pub struct CollectionFilesDto {
     pub downloading: u32,
     pub bytes: u64,
     pub local_bytes: u64,
+    pub all_here: bool,
+    pub download_state: CollectionStateDto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
+pub enum CollectionStateDto {
+    #[default]
+    Empty,
+    Partial {
+        missing_tracks: u32,
+        missing_bytes: u64,
+    },
+    Downloading,
+    AllHere,
 }
 
 impl From<tape_app::CollectionFiles> for CollectionFilesDto {
@@ -85,6 +104,19 @@ impl From<tape_app::CollectionFiles> for CollectionFilesDto {
             downloading: value.downloading,
             bytes: value.bytes,
             local_bytes: value.local_bytes,
+            all_here: value.all_here(),
+            download_state: match value.download_state() {
+                CollectionState::Empty => CollectionStateDto::Empty,
+                CollectionState::Partial {
+                    missing_tracks,
+                    missing_bytes,
+                } => CollectionStateDto::Partial {
+                    missing_tracks,
+                    missing_bytes,
+                },
+                CollectionState::Downloading => CollectionStateDto::Downloading,
+                CollectionState::AllHere => CollectionStateDto::AllHere,
+            },
         }
     }
 }
@@ -386,6 +418,7 @@ pub struct DeviceSyncDto {
     /// send.
     pub progress: Option<SyncProgressDto>,
     pub last_synced_at_ms: Option<u64>,
+    pub can_provide_files: bool,
     /// `unreachable`, `interrupted`, `libraryNotOpen`, `clockAhead` or
     /// `failed` (then `message` says why).
     pub problem: Option<String>,
@@ -404,6 +437,7 @@ pub struct SyncProgressDto {
 impl From<tape_app::DeviceSyncViewModel> for DeviceSyncDto {
     fn from(sync: tape_app::DeviceSyncViewModel) -> Self {
         use tape_app::SyncProblem;
+        let can_provide_files = sync.can_provide_files();
         let (problem, message) = match sync.problem {
             None => (None, None),
             Some(SyncProblem::Unreachable) => (Some("unreachable"), None),
@@ -420,6 +454,7 @@ impl From<tape_app::DeviceSyncViewModel> for DeviceSyncDto {
                 to_send: progress.to_send,
             }),
             last_synced_at_ms: sync.last_synced_at_ms,
+            can_provide_files,
             problem: problem.map(str::to_owned),
             message,
         }

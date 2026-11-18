@@ -64,6 +64,12 @@ export type CollectionFilesDto = {
   downloading: number;
   bytes: number;
   localBytes: number;
+  allHere: boolean;
+  downloadState:
+    | { kind: "empty" }
+    | { kind: "downloading" }
+    | { kind: "allHere" }
+    | { kind: "partial"; missingTracks: number; missingBytes: number };
 };
 
 export type TrackDataDto = {
@@ -167,6 +173,7 @@ export type DeviceDto = {
   sync: {
     progress: unknown | null;
     lastSyncedAtMs: number | null;
+    canProvideFiles: boolean;
     /** "unreachable", "interrupted", "libraryNotOpen", "clockAhead" or "failed". */
     problem: string | null;
     message: string | null;

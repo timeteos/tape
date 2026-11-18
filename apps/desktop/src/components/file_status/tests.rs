@@ -1,5 +1,5 @@
 use super::*;
-use tape_app::{DeviceSyncViewModel, FileHolder, SyncProgressViewModel};
+use tape_app::{DeviceSyncViewModel, FileHolder, SyncProblem, SyncProgressViewModel};
 use tape_core::{BlobId, TrackId};
 
 fn track(file: TrackFile, holders: &[(&str, &str)]) -> TrackRowViewModel {

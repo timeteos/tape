@@ -1,6 +1,9 @@
 use gpui::prelude::*;
 use gpui::{Context, SharedString, Window, div, px, relative};
-use tape_app::{AppCommand, CollectionFiles, DownloadPlan, DownloadScope, FileCommand};
+use tape_app::{
+    AppCommand, CollectionAvailability, CollectionFiles, CollectionState, DownloadPlan,
+    DownloadScope, FileCommand,
+};
 
 use crate::components::file_status::fraction;
 use crate::components::progress_ring::{half_disc, progress_ring};
@@ -16,54 +19,6 @@ use crate::theme::theme;
 /// Whether a download fits in the free space (unknown: it may).
 fn fits(plan: &DownloadPlan) -> bool {
     plan.free_bytes.is_none_or(|free| plan.bytes <= free)
-}
-
-/// Where a collection's files stand, for its header.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum CollectionState {
-    /// No track.
-    Empty,
-    /// Some files are not here: `to_download` tracks, `bytes` of files.
-    Partial {
-        local: u32,
-        tracks: u32,
-        to_download: u32,
-        bytes: u64,
-    },
-    Downloading {
-        downloading: u32,
-        local: u32,
-        tracks: u32,
-        /// Of the collection's bytes, those here.
-        fraction: f32,
-    },
-    AllHere {
-        bytes: u64,
-    },
-}
-
-pub(crate) fn collection_state(files: &CollectionFiles) -> CollectionState {
-    if files.tracks == 0 {
-        CollectionState::Empty
-    } else if files.downloading > 0 {
-        CollectionState::Downloading {
-            downloading: files.downloading,
-            local: files.local,
-            tracks: files.tracks,
-            fraction: fraction(files.local_bytes, files.bytes),
-        }
-    } else if files.local >= files.tracks {
-        CollectionState::AllHere {
-            bytes: files.local_bytes,
-        }
-    } else {
-        CollectionState::Partial {
-            local: files.local,
-            tracks: files.tracks,
-            to_download: files.tracks - files.local,
-            bytes: files.bytes.saturating_sub(files.local_bytes),
-        }
-    }
 }
 
 impl TapeRoot {
@@ -106,7 +61,12 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let t = theme();
-        let state = collection_state(files);
+        let CollectionFiles {
+            local,
+            tracks,
+            downloading,
+            ..
+        } = *files;
         let row = h_flex().gap_2().text_size(px(12.)).text_color(t.text_muted);
         let download = |label: String, cx: &mut Context<Self>| {
             let scope = scope.clone();
@@ -130,28 +90,25 @@ impl TapeRoot {
                 }))),
             )
         };
-        let row = match state {
+        let row = match files.download_state() {
             CollectionState::Empty => return None,
             CollectionState::Partial {
-                local,
-                tracks,
-                to_download,
-                bytes,
+                missing_tracks,
+                missing_bytes,
             } => row
                 .child(format!("{local} of {tracks} on this device"))
                 .child(download(
-                    format!("Download {to_download} · {}", format_bytes(bytes)),
+                    format!(
+                        "Download {missing_tracks} · {}",
+                        format_bytes(missing_bytes)
+                    ),
                     cx,
                 ))
                 .when(local > 0, |row| row.child(remove(cx))),
-            CollectionState::Downloading {
-                downloading,
-                local,
-                tracks,
-                fraction,
-            } => {
+            CollectionState::Downloading => {
                 let scope = scope.clone();
-                row.child(progress_ring(12., Some(fraction), t.accent))
+                let progress = fraction(files.local_bytes, files.bytes);
+                row.child(progress_ring(12., Some(progress), t.accent))
                     .child(format!(
                         "Downloading {} · {local} of {tracks} on this device",
                         tracks_text(downloading as usize)
@@ -167,9 +124,12 @@ impl TapeRoot {
                         }))),
                     ))
             }
-            CollectionState::AllHere { bytes } => row
+            CollectionState::AllHere => row
                 .child(icon(Icon::Check, 12., t.icon_muted))
-                .child(format!("On this device · {}", format_bytes(bytes)))
+                .child(format!(
+                    "On this device · {}",
+                    format_bytes(files.local_bytes)
+                ))
                 .child(remove(cx)),
         };
         Some(row.into_any_element())
@@ -438,7 +398,7 @@ impl TapeRoot {
 /// A small mark on an album: all its files here, or some.
 pub(crate) fn collection_badge(files: &CollectionFiles) -> Option<gpui::AnyElement> {
     let t = theme();
-    if files.tracks > 0 && files.local >= files.tracks {
+    if files.all_here() {
         Some(icon(Icon::Check, 14., t.icon_muted))
     } else if files.local > 0 {
         Some(half_disc(11., t.icon_muted).into_any_element())

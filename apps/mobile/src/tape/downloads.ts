@@ -2,7 +2,7 @@ import { Alert } from "react-native";
 import { router } from "expo-router";
 
 import { tapeMobileClient, type Scope } from "./client";
-import type { CollectionFilesDto, DeviceDto, DownloadPlanDto, RemovalPlanDto, TrackRowDto } from "./types";
+import type { DeviceDto, DownloadPlanDto, RemovalPlanDto, TrackRowDto } from "./types";
 import { currentApp } from "./useAppSnapshot";
 
 /** "46.0 MB", "1.4 GB", as on desktop. */
@@ -30,35 +30,6 @@ export function tracksText(count: number) {
 /** The share done, 0 to 1. */
 export function fraction(done: number, total: number) {
   return total > 0 ? Math.min(1, Math.max(0, done / total)) : 0;
-}
-
-/** Where a collection's files stand, for its button and its badge. */
-export type CollectionState =
-  | { kind: "empty" }
-  | { kind: "partial"; local: number; tracks: number; toDownload: number; bytes: number }
-  | { kind: "downloading"; downloading: number; local: number; tracks: number; fraction: number }
-  | { kind: "allHere"; bytes: number };
-
-export function collectionState(files: CollectionFilesDto): CollectionState {
-  if (files.tracks === 0) return { kind: "empty" };
-  if (files.downloading > 0) {
-    return {
-      kind: "downloading",
-      downloading: files.downloading,
-      local: files.local,
-      tracks: files.tracks,
-      // Moves once per file that arrives.
-      fraction: fraction(files.localBytes, files.bytes),
-    };
-  }
-  if (files.local >= files.tracks) return { kind: "allHere", bytes: files.localBytes };
-  return {
-    kind: "partial",
-    local: files.local,
-    tracks: files.tracks,
-    toDownload: files.tracks - files.local,
-    bytes: Math.max(0, files.bytes - files.localBytes),
-  };
 }
 
 /** Whether a download fits in the free space (unknown: it may). */
@@ -105,19 +76,11 @@ export async function pressFile(track: TrackRowDto) {
   ]);
 }
 
-/** A device can provide files if its last sync attempt reached it (as on desktop). */
-function canProvide(device: DeviceDto) {
-  return (
-    device.sync.lastSyncedAtMs != null &&
-    (device.sync.problem == null || device.sync.problem === "clockAhead")
-  );
-}
-
 /** A remote file no reachable device reported having. */
 export function unavailable(track: TrackRowDto, devices: DeviceDto[]) {
   return (
     track.file === "remote" &&
-    !track.reportedOn.some((id) => devices.some((device) => device.id === id && canProvide(device)))
+    !track.reportedOn.some((id) => devices.some((device) => device.id === id && device.sync.canProvideFiles))
   );
 }
 

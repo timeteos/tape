@@ -7,7 +7,6 @@ import Svg, { Circle, Path, Rect } from "react-native-svg";
 import { tapeMobileClient, type Scope } from "@/src/tape/client";
 import {
   cancelDownloads,
-  collectionState,
   confirmRemoval,
   formatBytes,
   fraction,
@@ -151,7 +150,7 @@ export function fileLabel(track: TrackRowDto) {
 
 /** A small mark on an album: ✓ all here, half-disc some, nothing when none. */
 export function CollectionBadge({ files }: { files: CollectionFilesDto }) {
-  if (files.tracks > 0 && files.local >= files.tracks) return <SharedIcon name="check" size={12} color={MUTED} />;
+  if (files.allHere) return <SharedIcon name="check" size={12} color={MUTED} />;
   if (files.local > 0) return <HalfDisc />;
   return null;
 }
@@ -162,7 +161,7 @@ export function CollectionBadge({ files }: { files: CollectionFilesDto }) {
  * collection), ✓ when all is here (a tap offers removal).
  */
 export function CollectionButton({ scope, name, files }: { scope: Scope; name: string; files: CollectionFilesDto }) {
-  const state = collectionState(files);
+  const { downloadState: state, local, tracks } = files;
   if (state.kind === "empty") return null;
   const remove = () => act(() => confirmRemoval(scope, name));
   let icon: React.ReactNode;
@@ -172,19 +171,19 @@ export function CollectionButton({ scope, name, files }: { scope: Scope; name: s
   switch (state.kind) {
     case "partial":
       icon = <SharedIcon name="download" size={18} />;
-      lines = [`${state.local} of ${state.tracks} on this phone`, `${state.toDownload} more · ${formatBytes(state.bytes)}`];
+      lines = [`${local} of ${tracks} on this phone`, `${state.missingTracks} more · ${formatBytes(state.missingBytes)}`];
       onPress = () => act(() => requestDownload(scope));
-      label = `Download ${tracksText(state.toDownload)}, ${formatBytes(state.bytes)}`;
+      label = `Download ${tracksText(state.missingTracks)}, ${formatBytes(state.missingBytes)}`;
       break;
     case "downloading":
-      icon = <ProgressRing size={24} share={state.fraction} stop />;
-      lines = [`Downloading ${tracksText(state.downloading)}`, `${state.local} of ${state.tracks} on this phone`];
+      icon = <ProgressRing size={24} share={fraction(files.localBytes, files.bytes)} stop />;
+      lines = [`Downloading ${tracksText(files.downloading)}`, `${local} of ${tracks} on this phone`];
       onPress = () => act(() => cancelDownloads(scope));
       label = "Stop downloading";
       break;
     case "allHere":
       icon = <SharedIcon name="check" size={18} />;
-      lines = ["On this phone", formatBytes(state.bytes)];
+      lines = ["On this phone", formatBytes(files.localBytes)];
       onPress = remove;
       label = "On this phone. Remove from this phone";
       break;

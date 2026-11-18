@@ -2,7 +2,7 @@ use gpui::prelude::*;
 use gpui::{Context, SharedString, div, px};
 use tape_app::{
     AppCommand, DeviceViewModel, DownloadScope, FileCommand, FileStatus as TrackFile, RunningFile,
-    SyncProblem, TrackRowViewModel,
+    TrackRowViewModel,
 };
 
 use crate::components::progress_ring::progress_ring;
@@ -31,13 +31,6 @@ pub(crate) enum FileStatus {
     Unavailable { holders: Vec<String> },
 }
 
-/// A device can provide files if its last sync attempt reached it. The
-/// progress of a running sync says nothing: it is set before connecting.
-fn can_provide(device: &DeviceViewModel) -> bool {
-    device.sync.last_synced_at_ms.is_some()
-        && matches!(device.sync.problem, None | Some(SyncProblem::ClockAhead))
-}
-
 pub(crate) fn file_status(
     track: &TrackRowViewModel,
     devices: &[DeviceViewModel],
@@ -58,8 +51,9 @@ pub(crate) fn file_status(
         TrackFile::Remote => {
             let from: Vec<String> = (track.reported_on.iter())
                 .filter(|holder| {
-                    (devices.iter())
-                        .any(|device| device.id == holder.device_id && can_provide(device))
+                    (devices.iter()).any(|device| {
+                        device.id == holder.device_id && device.sync.can_provide_files()
+                    })
                 })
                 .map(|holder| holder.name.clone())
                 .collect();
