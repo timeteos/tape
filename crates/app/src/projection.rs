@@ -29,6 +29,10 @@ pub(crate) struct Projections {
     search: Notify,
     /// The text to search, until the search task takes it.
     wanted: Mutex<Option<String>>,
+    check: Notify,
+    /// The files the catalog view published last shows as here, until the
+    /// check task takes them (`files::check`).
+    to_check: Mutex<Option<Vec<(tape_core::BlobId, std::path::PathBuf)>>>,
 }
 
 impl Projections {
@@ -41,6 +45,15 @@ impl Projections {
     pub(crate) fn data_changed(&self) {
         self.data.fetch_add(1, Ordering::Release);
         self.library.notify_one();
+    }
+
+    /// The files the catalog view published last shows as here, once some
+    /// are there to check.
+    pub(crate) async fn files_to_check(
+        &self,
+    ) -> Option<Vec<(tape_core::BlobId, std::path::PathBuf)>> {
+        self.check.notified().await;
+        lock(&self.to_check).take()
     }
 
     /// Search this text; a text not searched yet is replaced.
@@ -94,6 +107,7 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
         .and_then(|_| state.catalog.read(catalog::known_of));
     let failures = crate::files::downloads::failures(state);
     let view = catalog::catalog_view(&state.library, &wanted, &failures, known).await?;
+    let shown_files = crate::files::check::shown_local_files(&view);
     // Not published if the state changed meanwhile: that change woke the
     // projection, which computes for it next.
     if state.publish_catalog_for(&wanted, view) {
@@ -101,6 +115,10 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
             data,
             catalog: wanted,
         });
+        if !shown_files.is_empty() {
+            *lock(&projections.to_check) = Some(shown_files);
+            projections.check.notify_one();
+        }
     }
     Ok(())
 }

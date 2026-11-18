@@ -189,7 +189,7 @@ impl Default for TracksViewModel {
             totals: ListingTotals::default(),
             sort: default_track_sort(),
             rail: ListingRail::default(),
-            rows: Vec::new(),
+            rows: Default::default(),
             visible_range: 0..0,
         }
     }
@@ -202,7 +202,8 @@ pub struct TracksViewModel {
     pub totals: ListingTotals,
     pub sort: TrackSortSpec,
     pub rail: ListingRail,
-    pub rows: Vec<TrackRowViewModel>,
+    /// Shared: a view keeps them while it draws, and frames draw often.
+    pub rows: std::sync::Arc<[TrackRowViewModel]>,
     pub visible_range: Range<usize>,
 }
 
@@ -221,8 +222,9 @@ pub struct TrackRowViewModel {
     /// downloads (rows are not published again for each byte).
     pub blob: Option<BlobId>,
     pub file: FileStatus,
-    /// The other members that reported having the audio file. A report says
-    /// what a member has, not that it can be downloaded.
+    /// The other members that reported having the audio file, when it is
+    /// not on this device (`Remote` or `Missing`; empty otherwise). A report
+    /// says what a member has, not that it can be downloaded.
     pub reported_on: Vec<FileHolder>,
 }
 
@@ -243,7 +245,7 @@ impl Default for AlbumsViewModel {
             totals: ListingTotals::default(),
             sort: default_album_sort(),
             rail: ListingRail::default(),
-            rows: Vec::new(),
+            rows: Default::default(),
             visible_range: 0..0,
         }
     }
@@ -258,7 +260,8 @@ pub struct AlbumsViewModel {
     pub totals: ListingTotals,
     pub sort: AlbumSortSpec,
     pub rail: ListingRail,
-    pub rows: Vec<AlbumRowViewModel>,
+    /// Shared: a view keeps them while it draws, and frames draw often.
+    pub rows: std::sync::Arc<[AlbumRowViewModel]>,
     pub visible_range: Range<usize>,
 }
 
@@ -291,7 +294,8 @@ pub struct ArtistsViewModel {
     pub total_count: usize,
     pub totals: ListingTotals,
     pub rail: ListingRail,
-    pub rows: Vec<ArtistRowViewModel>,
+    /// Shared: a view keeps them while it draws, and frames draw often.
+    pub rows: std::sync::Arc<[ArtistRowViewModel]>,
     pub visible_range: Range<usize>,
 }
 

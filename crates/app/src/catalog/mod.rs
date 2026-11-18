@@ -185,24 +185,35 @@ pub(crate) fn same_listing(before: &CatalogState, after: &CatalogState) -> bool 
 #[derive(Debug, Clone)]
 pub(crate) struct Known {
     pub totals: ListingTotals,
+    /// The listing's rows: the same in any order.
+    pub total_count: usize,
     /// The order the rail is for: any key of the sort changes it.
     pub shown: Shown,
     pub rail: ListingRail,
 }
 
 pub(crate) fn known_of(view: &CatalogViewModel) -> Option<Known> {
-    let (totals, shown, rail) = match view {
-        CatalogViewModel::Tracks(data) => {
-            (data.totals, Shown::Tracks { sort: data.sort }, &data.rail)
+    let (totals, total_count, shown, rail) = match view {
+        CatalogViewModel::Tracks(data) => (
+            data.totals,
+            data.total_count,
+            Shown::Tracks { sort: data.sort },
+            &data.rail,
+        ),
+        CatalogViewModel::Albums(data) => (
+            data.totals,
+            data.total_count,
+            Shown::Albums { sort: data.sort },
+            &data.rail,
+        ),
+        CatalogViewModel::Artists(data) => {
+            (data.totals, data.total_count, Shown::Artists, &data.rail)
         }
-        CatalogViewModel::Albums(data) => {
-            (data.totals, Shown::Albums { sort: data.sort }, &data.rail)
-        }
-        CatalogViewModel::Artists(data) => (data.totals, Shown::Artists, &data.rail),
         CatalogViewModel::Album(_) | CatalogViewModel::Artist(_) => return None,
     };
     Some(Known {
         totals,
+        total_count,
         shown,
         rail: rail.clone(),
     })
@@ -321,12 +332,17 @@ fn listing_filter(listing: &Listing) -> ListingFilter {
     }
 }
 
-/// The totals and the rail of a listing shown in order `shown`: those
-/// `known` has, when it is for the same order, else `None`.
-fn reuse(known: Option<Known>, shown: &Shown) -> (Option<ListingTotals>, Option<ListingRail>) {
+/// The totals and row count, and the rail, of a listing shown in order
+/// `shown`: those `known` has (the rail only for the same order), else `None`.
+fn reuse(
+    known: Option<Known>,
+    shown: &Shown,
+) -> (Option<(ListingTotals, usize)>, Option<ListingRail>) {
     match known {
-        Some(known) if known.shown == *shown => (Some(known.totals), Some(known.rail)),
-        Some(known) => (Some(known.totals), None),
+        Some(known) if known.shown == *shown => {
+            (Some((known.totals, known.total_count)), Some(known.rail))
+        }
+        Some(known) => (Some((known.totals, known.total_count)), None),
         None => (None, None),
     }
 }
@@ -345,11 +361,13 @@ async fn track_list_view(
 ) -> AppResult<CatalogViewModel> {
     let query = library_tracks(listing, sort);
     let range = &listing.range;
-    let total_count = library.catalog.count_tracks(query.filter.clone()).await?;
     let (totals, rail) = reuse(known, &Shown::Tracks { sort: *sort });
-    let totals = match totals {
+    let (totals, total_count) = match totals {
         Some(totals) => totals,
-        None => listing_totals(library, &query.filter).await?,
+        None => (
+            listing_totals(library, &query.filter).await?,
+            library.catalog.count_tracks(query.filter.clone()).await?,
+        ),
     };
     let rail = match rail {
         Some(rail) => rail,
@@ -367,7 +385,7 @@ async fn track_list_view(
         .track_view_rows(query.limit(range_limit(range)).offset(range_offset(range)))
         .await?;
     let local = local_files(library, &rows).await?;
-    let reported = reported_on(library, &rows).await;
+    let reported = reported_on(library, &rows, &local).await;
     let rows = rows
         .into_iter()
         .map(|track| track_row_view(library, &local, failures, &reported, track))
@@ -382,7 +400,7 @@ async fn track_list_view(
         sort: *sort,
         rail,
         visible_range,
-        rows,
+        rows: rows.into(),
     }))
 }
 
@@ -394,14 +412,16 @@ async fn album_list_view(
 ) -> AppResult<CatalogViewModel> {
     let album_filter = track_filter(&listing.selected_tags, listing.local_only);
     let range = &listing.range;
-    let total_count = library.catalog.count_album_groups(&album_filter).await?;
+    let (totals, rail) = reuse(known, &Shown::Albums { sort: *sort });
+    let (totals, total_count) = match totals {
+        Some(totals) => totals,
+        None => (
+            listing_totals(library, &album_filter).await?,
+            library.catalog.count_album_groups(&album_filter).await?,
+        ),
+    };
     let library_is_empty =
         total_count == 0 && library.catalog.count_tracks(TrackFilter::All).await? == 0;
-    let (totals, rail) = reuse(known, &Shown::Albums { sort: *sort });
-    let totals = match totals {
-        Some(totals) => totals,
-        None => listing_totals(library, &album_filter).await?,
-    };
     let rail = match rail {
         Some(rail) => rail,
         None => {
@@ -456,7 +476,7 @@ async fn album_list_view(
         sort: *sort,
         rail,
         visible_range: range.start..range.start + rows.len(),
-        rows,
+        rows: rows.into(),
     }))
 }
 
@@ -467,11 +487,13 @@ async fn artist_list_view(
 ) -> AppResult<CatalogViewModel> {
     let filter = track_filter(&listing.selected_tags, listing.local_only);
     let range = &listing.range;
-    let total_count = library.catalog.count_artists(&filter).await?;
     let (totals, rail) = reuse(known, &Shown::Artists);
-    let totals = match totals {
+    let (totals, total_count) = match totals {
         Some(totals) => totals,
-        None => listing_totals(library, &filter).await?,
+        None => (
+            listing_totals(library, &filter).await?,
+            library.catalog.count_artists(&filter).await?,
+        ),
     };
     let rail = match rail {
         Some(rail) => rail,
@@ -507,7 +529,7 @@ async fn artist_list_view(
         totals,
         rail,
         visible_range: range.start..range.start + rows.len(),
-        rows,
+        rows: rows.into(),
     }))
 }
 
@@ -528,7 +550,7 @@ async fn album_view(
         .map(|track| track.artist_name.clone())
         .unwrap_or_default();
     let local = local_files(library, &track_rows).await?;
-    let reported = reported_on(library, &track_rows).await;
+    let reported = reported_on(library, &track_rows, &local).await;
     let artwork_path = track_rows.iter().find_map(|track| {
         library.artwork_path_for_view(
             track.artwork_blob_id.as_ref(),
@@ -597,7 +619,7 @@ async fn artist_view(
         .track_view_rows(artist_tracks(artist_id))
         .await?;
     let local = local_files(library, &tracks).await?;
-    let reported = reported_on(library, &tracks).await;
+    let reported = reported_on(library, &tracks, &local).await;
     let album_ids: Vec<AlbumId> = tracks.iter().map(|t| t.album_id.clone()).collect();
     let album_files = library.catalog.album_files(&album_ids).await?;
     let files = library
@@ -739,14 +761,23 @@ async fn local_files(library: &Library, rows: &[CatalogTrackRow]) -> AppResult<L
         .await
 }
 
-/// For each audio file of `rows`, the other members that reported having
-/// it, read once per page. A failure is logged and shows none: the view
-/// does not depend on it.
+/// For each audio file of `rows` that is not on this device (`local`), the
+/// other members that reported having it, read once per page: a file here
+/// shows none, as no view uses them for it. A failure is logged and shows
+/// none: the view does not depend on it.
 async fn reported_on(
     library: &Library,
     rows: &[CatalogTrackRow],
+    local: &LocalFiles,
 ) -> HashMap<BlobId, Vec<FileHolder>> {
-    let blobs: Vec<BlobId> = rows.iter().filter_map(|row| row.blob_id).collect();
+    let blobs: Vec<BlobId> = rows
+        .iter()
+        .filter_map(|row| row.blob_id)
+        .filter(|blob| local.may_be_elsewhere(blob))
+        .collect();
+    if blobs.is_empty() {
+        return HashMap::new();
+    }
     let holders = match library.catalog.file_holders_among(&blobs).await {
         Ok(holders) => holders,
         Err(error) => {
