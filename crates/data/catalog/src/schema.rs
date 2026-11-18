@@ -67,13 +67,6 @@ pub(crate) struct OperationRow {
 }
 
 #[derive(toasty::Model)]
-#[table = "downloading"]
-pub(crate) struct Downloading {
-    #[key]
-    pub(crate) blob_id: String,
-}
-
-#[derive(toasty::Model)]
 #[table = "observed"]
 #[key(author, device)]
 pub(crate) struct Observed {
@@ -245,7 +238,6 @@ pub(crate) async fn attach(connection: Arc<Connection>) -> Result<toasty::Db, Ca
             SchemaMeta,
             LibraryRow,
             OperationRow,
-            Downloading,
             Observed,
             Track,
             Tag,
@@ -260,6 +252,10 @@ pub(crate) async fn attach(connection: Arc<Connection>) -> Result<toasty::Db, Ca
     )
     .await?)
 }
+
+// Recreate this disposable cache if it is missing when a catalog is opened.
+const DOWNLOADING_SQL: &str =
+    "CREATE TABLE IF NOT EXISTS downloading (blob_id TEXT PRIMARY KEY NOT NULL)";
 
 const NATIVE_SQL: &str = r#"
 -- A track carries a tag while one addition remains.
@@ -339,6 +335,7 @@ pub async fn initialize(connection: &Connection, db: &toasty::Db) -> Result<(), 
         _ => None,
     })
     .await?;
+    create_downloading(&tx).await?;
     tx.execute_batch(NATIVE_SQL).await?;
     tx.execute_batch(ALBUMS_SQL).await?;
     tx.execute_batch(ARTISTS_SQL).await?;
@@ -349,6 +346,11 @@ pub async fn initialize(connection: &Connection, db: &toasty::Db) -> Result<(), 
     )
     .await?;
     tx.commit().await?;
+    Ok(())
+}
+
+pub(crate) async fn create_downloading(connection: &Connection) -> Result<(), CatalogError> {
+    connection.execute(DOWNLOADING_SQL, ()).await?;
     Ok(())
 }
 

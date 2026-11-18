@@ -81,6 +81,7 @@ impl Catalog {
         }
         let (connection, readers, models) = connect(&db_path).await?;
         schema::validate(&connection, &models).await?;
+        schema::create_downloading(&connection).await?;
         let device_id = local_device(&connection).await?;
         Self::start(db_path, device_id, connection, readers, models).await
     }
@@ -210,7 +211,8 @@ impl Catalog {
         known: &Clock,
         limit: usize,
     ) -> Result<(Vec<Operation>, bool), CatalogError> {
-        log::missing_from(&mut self.inner.models.clone(), known, limit).await
+        let reader = self.inner.readers.lease()?;
+        log::missing_from(&reader, known, limit).await
     }
 
     /// Every operation, in appending order.

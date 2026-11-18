@@ -5,7 +5,7 @@ use tape_core::ops::wire::{self, OBSERVED_KIND};
 use tape_core::ops::{Author, Clock, DeviceId, OpId, Operation, OperationKind, Timestamp};
 use turso::{Connection, params};
 
-use crate::{CatalogError, schema::OperationRow};
+use crate::CatalogError;
 
 /// Devices are `u64`; SQLite integers are `i64`. Stored bit for bit.
 pub(crate) fn device_to_sql(device: DeviceId) -> i64 {
@@ -61,31 +61,31 @@ pub(crate) async fn clock(connection: &Connection) -> Result<Clock, CatalogError
 /// Up to `limit` operations not in `known`, in appending order (a causal
 /// order), and whether more remain.
 pub(crate) async fn missing_from(
-    db: &mut toasty::Db,
+    connection: &Connection,
     known: &Clock,
     limit: usize,
 ) -> Result<(Vec<Operation>, bool), CatalogError> {
-    let fields = OperationRow::fields();
-    let mut query = OperationRow::all();
+    // Operations of devices `known` lists are skipped up to its sequence;
+    // the condition is built from the clock, which has few entries.
+    let mut sql = String::from("SELECT body FROM operations WHERE 1 = 1");
+    let mut values: Vec<turso::Value> = Vec::new();
     for (device, sequence) in known.iter() {
-        query = query.filter(
-            fields
-                .device()
-                .eq(device_to_sql(device))
-                .and(fields.sequence().le(i64::from(sequence)))
-                .not(),
-        );
+        sql.push_str(" AND NOT (device = ? AND sequence <= ?)");
+        values.push(turso::Value::Integer(device_to_sql(device)));
+        values.push(turso::Value::Integer(i64::from(sequence)));
     }
-    let bodies = query
-        .order_by(fields.position().asc())
-        .limit(limit.saturating_add(1).min(i64::MAX as usize))
-        .select(fields.body())
-        .exec(db)
+    sql.push_str(" ORDER BY position LIMIT ?");
+    values.push(turso::Value::Integer(
+        limit.saturating_add(1).min(i64::MAX as usize) as i64,
+    ));
+    let mut rows = connection
+        .query(&sql, turso::params_from_iter(values))
         .await?;
-    let mut operations = bodies
-        .iter()
-        .map(|body| decode(body))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut operations = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let body: Vec<u8> = row.get(0)?;
+        operations.push(decode(&body)?);
+    }
     let more = operations.len() > limit;
     operations.truncate(limit);
     Ok((operations, more))

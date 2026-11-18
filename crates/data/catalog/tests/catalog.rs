@@ -3525,3 +3525,22 @@ async fn album_group_prefers_explicit_album_artist_sort() {
         "jamal, ahmad"
     );
 }
+
+#[tokio::test]
+async fn reopening_recreates_the_disposable_download_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.db");
+    let catalog = Catalog::create(common::config(LAPTOP, &path))
+        .await
+        .unwrap();
+    catalog
+        .connection_for_tests()
+        .execute("DROP TABLE downloading", ())
+        .await
+        .unwrap();
+    drop(catalog);
+
+    let catalog = Catalog::open(path).await.unwrap();
+    catalog.set_downloading(&[]).await.unwrap();
+    assert_eq!(catalog.device_id(), LAPTOP);
+}

@@ -46,16 +46,17 @@ catalog's SQL (materialized views, the full-text index) is written for this
 version, and 0.8.3 computed materialized views wrongly (a `MIN` became `NULL`
 after a delete) and failed to commit large transactions with a view.
 
-The persistent tables and ordinary indexes are declared as Toasty models
+The durable tables and their ordinary indexes are declared as Toasty models
 in the catalog, device storage and tracklist `schema.rs` modules. Tape's
 `tape-db` adapter runs Toasty 0.11 against the pinned Turso engine. The
-catalog also declares its views, full-text index, partial index, collated
-indexes and check constraints in its schema module. The device database and
+catalog schema module also declares the disposable download cache, views,
+full-text index, partial index, collated indexes and check constraints. The device database and
 tracklist use SQLite's `user_version`; the catalog keeps its schema version
 in `schema_meta`.
 
 Toasty handles device configuration, most file-storage queries, catalog
-metadata and replication batch reads, and tracklist state and source batches.
+metadata, and tracklist state and source batches. Replication batch reads lease
+a catalog reader independently of the model connection.
 The catalog's projection, grouped reads and search use native Turso SQL,
 as do the tracklist's set-based ordering operations. File-storage conditional
 writes that need an affected-row count or a conditional upsert run as a
