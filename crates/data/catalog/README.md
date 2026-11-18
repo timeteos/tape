@@ -42,6 +42,8 @@ blobs, each once with its size, a download would fetch (`audio_to_download`).
 
 ## Tables
 
+[src/schema.rs](src/schema.rs) declares the Toasty table models and the Turso views and indexes.
+
 | Table | Role |
 |-------|------|
 | `operations` | the log, in local appending order (a causal order); each operation in the binary encoding of `tape_core::ops::wire` |

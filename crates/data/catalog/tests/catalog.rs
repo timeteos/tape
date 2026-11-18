@@ -3143,15 +3143,15 @@ async fn previous_schema_is_rejected_without_legacy_support() {
     catalog
         .connection_for_tests()
         .execute(
-            "UPDATE schema_meta SET value = '18' WHERE key = 'catalog_schema_version'",
+            "UPDATE schema_meta SET value = '22' WHERE key = 'catalog_schema_version'",
             (),
         )
         .await
         .unwrap();
     drop(catalog);
     match Catalog::open(path).await {
-        Err(CatalogError::Schema(message)) => assert!(message.contains("expected 22")),
-        _ => panic!("schema 18 must require recreating the library"),
+        Err(CatalogError::Schema(message)) => assert!(message.contains("expected 23")),
+        _ => panic!("schema 22 must require recreating the library"),
     }
 }
 

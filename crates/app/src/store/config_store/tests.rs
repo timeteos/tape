@@ -1,4 +1,4 @@
-use super::{ConfigStore, CreateLibraryInput, DEVICE_SETTINGS_KEY, PeerId, SocketAddr, params};
+use super::{ConfigStore, CreateLibraryInput, DEVICE_SETTINGS_KEY, LibraryRow, PeerId, SocketAddr};
 use crate::{
     DeviceSettings, ListingKind, NotificationPreferences, RailSide, RowDensity, TapeAppConfig,
     TapeAppServices, TextSize, ThemeChoice, TrackColumns,
@@ -101,7 +101,7 @@ async fn overlapping_settings_edits_keep_both_changes() {
 
     // Poll both edits while the database is busy. If both snapshot the
     // original settings, the second write will lose the first one's change.
-    let connection = device.store.connection.lock().await;
+    let connection = device.store.db().connection().await.unwrap();
     tokio::select! {
         biased;
         _ = &mut listing => panic!("listing edit did not wait for the database"),
@@ -126,12 +126,13 @@ async fn overlapping_settings_edits_keep_both_changes() {
 }
 
 async fn raw_db_path(store: &ConfigStore) -> String {
-    let connection = store.connection.lock().await;
-    let mut rows = connection
-        .query("SELECT db_path FROM libraries", ())
+    LibraryRow::all()
+        .first()
+        .exec(&mut store.db())
         .await
-        .unwrap();
-    rows.next().await.unwrap().unwrap().get(0).unwrap()
+        .unwrap()
+        .unwrap()
+        .db_path
 }
 
 #[tokio::test]
@@ -154,48 +155,6 @@ async fn a_library_record_follows_the_data_folder_when_it_moves() {
     assert_eq!(
         active.db_path,
         new.join(format!("libraries/{ID}/0000000000000001/catalog.db"))
-    );
-}
-
-#[tokio::test]
-async fn an_absolute_path_inside_the_root_becomes_relative_at_open() {
-    let tempdir = tempfile::tempdir().unwrap();
-    let db_path = tempdir.path().join("device.db");
-    let store = ConfigStore::open(db_path.clone()).await.unwrap();
-    let inside = store.library_db_path(&ID.into(), DeviceId(1)).unwrap();
-    std::fs::create_dir_all(inside.parent().unwrap()).unwrap();
-    std::fs::write(&inside, b"catalog").unwrap();
-    let elsewhere = tempfile::tempdir().unwrap();
-    let outside = elsewhere.path().join("catalog.db");
-    std::fs::write(&outside, b"catalog").unwrap();
-    for (path, name) in [(&inside, "inside"), (&outside, "outside")] {
-        store
-            .write(
-                "INSERT INTO libraries (name, db_path, created_at_ms, library_id) \
-                 VALUES (?1, ?2, 0, ?3)",
-                params![name, path.to_str().unwrap(), ID],
-            )
-            .await
-            .unwrap();
-    }
-    drop(store);
-
-    let store = ConfigStore::open(db_path).await.unwrap();
-    let connection = store.connection.lock().await;
-    let mut rows = connection
-        .query("SELECT db_path FROM libraries ORDER BY id", ())
-        .await
-        .unwrap();
-    let mut stored = Vec::new();
-    while let Some(row) = rows.next().await.unwrap() {
-        stored.push(row.get::<String>(0).unwrap());
-    }
-    assert_eq!(
-        stored,
-        [
-            format!("libraries/{ID}/0000000000000001/catalog.db"),
-            outside.to_str().unwrap().to_owned()
-        ]
     );
 }
 

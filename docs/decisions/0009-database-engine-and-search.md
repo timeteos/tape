@@ -46,6 +46,21 @@ catalog's SQL (materialized views, the full-text index) is written for this
 version, and 0.8.3 computed materialized views wrongly (a `MIN` became `NULL`
 after a delete) and failed to commit large transactions with a view.
 
+The persistent tables and ordinary indexes are declared as Toasty models
+in the catalog, device storage and tracklist `schema.rs` modules. Tape's
+`tape-db` adapter runs Toasty 0.11 against the pinned Turso engine. The
+catalog also declares its views, full-text index, partial index, collated
+indexes and check constraints in its schema module. The device database and
+tracklist use SQLite's `user_version`; the catalog keeps its schema version
+in `schema_meta`.
+
+Toasty handles device configuration, most file-storage queries, catalog
+metadata and replication batch reads, and tracklist state and source batches.
+The catalog's projection, grouped reads and search use native Turso SQL,
+as do the tracklist's set-based ordering operations. File-storage conditional
+writes that need an affected-row count or a conditional upsert run as a
+single SQL statement through Toasty.
+
 Two experimental flags are on: materialized views and index methods (the
 full-text index). Concurrent writes (MVCC) stay off: Turso refuses
 materialized views in that mode, and the catalog's writes are serialized by
@@ -59,7 +74,7 @@ get an error, reads included. So:
   read their rows. Turso uses WAL, so a reader sees what is committed, never a
   write in progress.
 - **Device database**: its one connection, shared by the config store and the
-  device storage, is behind a lock that every read and write takes.
+  device storage, is leased through a one-connection Toasty pool.
 
 ### Albums and artists: materialized views
 

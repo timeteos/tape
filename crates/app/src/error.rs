@@ -46,8 +46,8 @@ impl fmt::Display for AppError {
 
 impl Error for AppError {}
 
-impl From<turso::Error> for AppError {
-    fn from(error: turso::Error) -> Self {
+impl From<toasty::Error> for AppError {
+    fn from(error: toasty::Error) -> Self {
         Self::Failed(format!("database error: {error}"))
     }
 }

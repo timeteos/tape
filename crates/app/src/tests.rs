@@ -2358,20 +2358,9 @@ fn files_left_being_written_are_settled_at_start_without_network() {
         .enable_all()
         .build()
         .unwrap();
-    let files = runtime.block_on(async {
-        let database = turso::Builder::new_local(app_dir.join("tape.db").to_str().unwrap())
-            .build()
-            .await
-            .unwrap();
-        let connection = database.connect().unwrap();
-        connection.busy_timeout(Duration::from_secs(5)).unwrap();
-        tape_storage::Storage::new(
-            Arc::new(tokio::sync::Mutex::new(connection)),
-            app_dir.clone(),
-        )
-        .await
-        .unwrap()
-    });
+    let files = runtime
+        .block_on(tape_storage::Storage::open(&app_dir.join("tape.db")))
+        .unwrap();
     let present = runtime
         .block_on(files.with_status(tape_storage::Status::Present))
         .unwrap();

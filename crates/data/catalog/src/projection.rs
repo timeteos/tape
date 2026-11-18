@@ -149,8 +149,8 @@ pub(crate) async fn apply(
             // whatever the order. A removed membership stays removed.
             connection
                 .execute(
-                    r#"INSERT INTO devices (id, key, name, name_v, local)
-                       VALUES (?1, ?2, ?3, ?4, ?5)
+                    r#"INSERT INTO devices (id, key, name, name_v, local, removed)
+                       VALUES (?1, ?2, ?3, ?4, ?5, 0)
                        ON CONFLICT (id) DO UPDATE SET name = excluded.name, name_v = excluded.name_v
                        WHERE excluded.name_v > devices.name_v"#,
                     params![

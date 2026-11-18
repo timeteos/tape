@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tape_core::{LibraryId, ops::DeviceId};
 
@@ -9,11 +8,13 @@ use std::net::SocketAddr;
 
 use tape_network::PeerId;
 use tape_network::identity::Identity;
-use turso::{IntoParams, params};
+use tape_storage::schema::{ConfigEntry, LibraryRow, PeerAddress};
+use toasty::Db;
 
 use super::LibraryInfo;
 use crate::{AppError, AppResult, DeviceSettings};
 
+const ACTIVE_LIBRARY_KEY: &str = "active_library_id";
 const DEVICE_SETTINGS_KEY: &str = "device_settings";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,11 +32,6 @@ pub(crate) struct ConfigStore {
     /// The data root: the folder of the device database. A path inside it
     /// is stored relative to it (see `tape_storage`).
     root: PathBuf,
-    /// Shared with the device storage, and behind a lock for every read and
-    /// write: a Turso connection serves one task at a time. A method holds
-    /// the lock while it runs its statements, and must not call another
-    /// method that takes it meanwhile.
-    connection: tape_storage::SharedConnection,
     /// Which files this device has (ADR 0003): a table of this database.
     pub(crate) files: tape_storage::Storage,
 }
@@ -43,55 +39,24 @@ pub(crate) struct ConfigStore {
 impl ConfigStore {
     pub(crate) async fn open(db_path: PathBuf) -> AppResult<Self> {
         create_parent_dir(&db_path)?;
-        let db_existed = db_path.exists();
-        if !db_existed {
-            log::info!(
-                "config store database does not exist, creating {}",
-                db_path.display()
-            );
-        }
-
-        let path = db_path
-            .to_str()
-            .ok_or_else(|| AppError::Failed("the config store path is not UTF-8".to_owned()))?;
-        let database = turso::Builder::new_local(path).build().await?;
-        let connection = database.connect()?;
-        // Another connection may be reading or writing (an app closing in
-        // the same process, a test): wait for it rather than fail at once.
-        connection.busy_timeout(std::time::Duration::from_secs(5))?;
-        initialize_config_store(&connection).await?;
-
-        if !db_existed {
-            log::info!("config store database created {}", db_path.display());
-        }
-
-        let connection = Arc::new(tokio::sync::Mutex::new(connection));
+        let files = tape_storage::Storage::open(&db_path).await?;
         let root = db_path.parent().map(Path::to_owned).unwrap_or_default();
-        let files = tape_storage::Storage::new(Arc::clone(&connection), root.clone()).await?;
         let store = Self {
             db_path,
             root,
-            connection,
             files,
         };
         store.forget_dead_libraries().await?;
         Ok(store)
     }
 
-    /// At open: library paths written absolute inside the data root become
-    /// relative (as `tape_storage` does for files), and the records of a
-    /// library whose database file is not there are forgotten: left by a
-    /// creation or a join that did not end, or by a data folder that moved
-    /// before paths were relative.
+    fn db(&self) -> Db {
+        self.files.database().clone()
+    }
+
+    /// Forget records left by a creation or join that did not finish.
     async fn forget_dead_libraries(&self) -> AppResult<()> {
-        if let Some(root) = self.root.to_str().filter(|root| !root.is_empty()) {
-            self.write(
-                "UPDATE libraries SET db_path = substr(db_path, ?2 + 2) \
-                 WHERE substr(db_path, 1, ?2 + 1) = ?1 || '/'",
-                params![root, root.chars().count() as i64],
-            )
-            .await?;
-        }
+        let mut db = self.db();
         for library in self.libraries().await? {
             if library.db_path.exists() {
                 continue;
@@ -101,87 +66,55 @@ impl ConfigStore {
                 library.library_id.0,
                 library.db_path.display()
             );
-            self.write("DELETE FROM libraries WHERE id = ?1", [library.id as i64])
+            let mut tx = db.transaction().await?;
+            LibraryRow::filter_by_id(library.id as i64)
+                .delete()
+                .exec(&mut tx)
                 .await?;
-            self.write(
-                "DELETE FROM config_store_meta \
-                 WHERE key = 'active_library_id' AND value = ?1",
-                [library.id.to_string()],
+            let fields = ConfigEntry::fields();
+            ConfigEntry::filter(
+                fields
+                    .key()
+                    .eq(ACTIVE_LIBRARY_KEY)
+                    .and(fields.value().eq(library.id.to_string())),
             )
+            .delete()
+            .exec(&mut tx)
             .await?;
+            tx.commit().await?;
         }
         Ok(())
     }
 
-    /// A write statement, alone.
-    async fn write(&self, sql: &str, params: impl IntoParams) -> AppResult<u64> {
-        Ok(self.connection.lock().await.execute(sql, params).await?)
-    }
-
-    /// Libraries for a query returning the libraries' columns.
-    async fn query_libraries(
-        &self,
-        sql: &str,
-        params: impl IntoParams,
-    ) -> AppResult<Vec<LibraryInfo>> {
-        let connection = self.connection.lock().await;
-        let mut rows = connection.query(sql, params).await?;
-        let mut libraries = Vec::new();
-        while let Some(row) = rows.next().await? {
-            libraries.push(library_info_from_row(&self.root, row)?);
-        }
-        Ok(libraries)
-    }
-
     pub async fn libraries(&self) -> AppResult<Vec<LibraryInfo>> {
-        self.query_libraries(
-            r#"
-            SELECT id, name, db_path, created_at_ms, last_synced_ms, library_id
-            FROM libraries
-            ORDER BY created_at_ms ASC, id ASC
-            "#,
-            (),
-        )
-        .await
+        let fields = LibraryRow::fields();
+        LibraryRow::all()
+            .order_by((fields.created_at_ms().asc(), fields.id().asc()))
+            .exec(&mut self.db())
+            .await?
+            .into_iter()
+            .map(|row| library_info(&self.root, row))
+            .collect()
     }
 
     pub async fn active_library(&self) -> AppResult<Option<LibraryInfo>> {
-        if let Some(library) = self
-            .query_libraries(
-                r#"
-                SELECT libraries.id, libraries.name, libraries.db_path, libraries.created_at_ms, libraries.last_synced_ms, libraries.library_id
-                FROM libraries
-                JOIN config_store_meta ON config_store_meta.key = 'active_library_id'
-                    AND config_store_meta.value = CAST(libraries.id AS TEXT)
-                LIMIT 1
-                "#,
-                (),
-            )
+        if let Some(id) = self
+            .meta(ACTIVE_LIBRARY_KEY)
             .await?
-            .into_iter()
-            .next()
+            .and_then(|value| value.parse::<i64>().ok())
+            && let Some(row) = LibraryRow::filter_by_id(id)
+                .first()
+                .exec(&mut self.db())
+                .await?
         {
-            return Ok(Some(library));
+            return Ok(Some(library_info(&self.root, row)?));
         }
 
         let libraries = self.libraries().await?;
-        if libraries.len() == 1 {
-            let library = libraries[0].clone();
-            log::warn!(
-                "config store has one library and no active library; selecting library_id={}",
-                library.id
-            );
+        if let [library] = libraries.as_slice() {
             self.set_active_library(library.id).await?;
-            return Ok(Some(library));
+            return Ok(Some(library.clone()));
         }
-
-        if !libraries.is_empty() {
-            log::warn!(
-                "config store has {} libraries but no active library",
-                libraries.len()
-            );
-        }
-
         Ok(None)
     }
 
@@ -230,7 +163,9 @@ impl ConfigStore {
             .iter()
             .filter(|library| &library.library_id == library_id && library.id != keep)
         {
-            self.write("DELETE FROM libraries WHERE id = ?1", [library.id as i64])
+            LibraryRow::filter_by_id(library.id as i64)
+                .delete()
+                .exec(&mut self.db())
                 .await?;
             remove_copy(&library.db_path, kept);
         }
@@ -241,12 +176,17 @@ impl ConfigStore {
     /// choice, so that the next start enters setup. Nothing on disk is
     /// deleted (the catalog file, the audio files and their rows stay).
     pub(crate) async fn forget_library(&self, library_id: &LibraryId) -> AppResult<()> {
-        self.write(
-            "DELETE FROM libraries WHERE library_id = ?1",
-            params![library_id.0.as_str()],
-        )
-        .await?;
-        self.clear_active_library().await?;
+        let mut db = self.db();
+        let mut tx = db.transaction().await?;
+        LibraryRow::filter(LibraryRow::fields().library_id().eq(&library_id.0))
+            .delete()
+            .exec(&mut tx)
+            .await?;
+        ConfigEntry::filter_by_key(ACTIVE_LIBRARY_KEY)
+            .delete()
+            .exec(&mut tx)
+            .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -277,23 +217,20 @@ impl ConfigStore {
             name,
             db_path.display()
         );
-        self.write(
-            r#"
-            INSERT INTO libraries (name, db_path, created_at_ms, last_synced_ms, library_id)
-            VALUES (?1, ?2, ?3, NULL, ?4)
-            ON CONFLICT(db_path) DO UPDATE SET name = excluded.name, library_id = excluded.library_id
-            "#,
-            params![name.as_str(), db_path_text.as_str(), now, library_id.0.as_str()],
-        )
-        .await?;
-
-        let library = self
-            .library_by_db_path(&db_path_text)
-            .await?
-            .ok_or_else(|| {
-                AppError::Failed("created library record could not be loaded".to_owned())
-            })?;
-        self.set_active_library(library.id).await?;
+        let mut db = self.db();
+        let mut tx = db.transaction().await?;
+        let row = LibraryRow::upsert_by_db_path(db_path_text)
+            .name(name)
+            .library_id(library_id.0)
+            .on_create(|create| create.created_at_ms(now))
+            .exec(&mut tx)
+            .await?;
+        let library = library_info(&self.root, row)?;
+        ConfigEntry::upsert_by_key(ACTIVE_LIBRARY_KEY)
+            .value(library.id.to_string())
+            .exec(&mut tx)
+            .await?;
+        tx.commit().await?;
         Ok(library)
     }
 
@@ -332,8 +269,11 @@ impl ConfigStore {
                 previous.peer_id(),
                 identity.peer_id()
             );
-            self.write("DELETE FROM libraries", ()).await?;
-            self.clear_active_library().await?;
+            LibraryRow::all().delete().exec(&mut self.db()).await?;
+            ConfigEntry::filter_by_key(ACTIVE_LIBRARY_KEY)
+                .delete()
+                .exec(&mut self.db())
+                .await?;
         }
         self.set_meta("device_key", &hex_encode(identity.pkcs8()))
             .await?;
@@ -372,19 +312,15 @@ impl ConfigStore {
 
     /// Last known addresses of other devices, the most recent first.
     pub(crate) async fn peer_addresses(&self) -> AppResult<HashMap<PeerId, Vec<SocketAddr>>> {
-        let connection = self.connection.lock().await;
-        let mut rows = connection
-            .query(
-                "SELECT peer, address FROM peer_addresses ORDER BY peer, rank",
-                (),
-            )
+        let fields = PeerAddress::fields();
+        let rows = PeerAddress::all()
+            .order_by((fields.peer().asc(), fields.rank().asc()))
+            .exec(&mut self.db())
             .await?;
         let mut addresses: HashMap<PeerId, Vec<SocketAddr>> = HashMap::new();
-        while let Some(row) = rows.next().await? {
-            let peer: String = row.get(0)?;
-            let address: String = row.get(1)?;
-            if let Ok(address) = address.parse() {
-                addresses.entry(PeerId(peer)).or_default().push(address);
+        for row in rows {
+            if let Ok(address) = row.address.parse() {
+                addresses.entry(PeerId(row.peer)).or_default().push(address);
             }
         }
         Ok(addresses)
@@ -397,86 +333,43 @@ impl ConfigStore {
         peer: &PeerId,
         addresses: &[SocketAddr],
     ) -> AppResult<()> {
-        let connection = self.connection.lock().await;
-        let transaction = connection.unchecked_transaction().await?;
-        transaction
-            .execute(
-                "DELETE FROM peer_addresses WHERE peer = ?1",
-                [peer.0.as_str()],
-            )
+        let mut db = self.db();
+        let mut tx = db.transaction().await?;
+        PeerAddress::filter(PeerAddress::fields().peer().eq(&peer.0))
+            .delete()
+            .exec(&mut tx)
             .await?;
         for (rank, address) in addresses.iter().enumerate() {
-            transaction
-                .execute(
-                    "INSERT INTO peer_addresses (peer, rank, address) VALUES (?1, ?2, ?3)",
-                    params![peer.0.as_str(), rank as i64, address.to_string()],
-                )
+            PeerAddress::create()
+                .peer(&peer.0)
+                .rank(rank as i64)
+                .address(address.to_string())
+                .exec(&mut tx)
                 .await?;
         }
-        transaction.commit().await?;
+        tx.commit().await?;
         Ok(())
     }
 
     async fn meta(&self, key: &str) -> AppResult<Option<String>> {
-        let connection = self.connection.lock().await;
-        let mut rows = connection
-            .query("SELECT value FROM config_store_meta WHERE key = ?1", [key])
-            .await?;
-        match rows.next().await? {
-            Some(row) => Ok(Some(row.get(0)?)),
-            None => Ok(None),
-        }
+        Ok(ConfigEntry::filter_by_key(key)
+            .first()
+            .exec(&mut self.db())
+            .await?
+            .map(|row| row.value))
     }
 
     async fn set_meta(&self, key: &str, value: &str) -> AppResult<()> {
-        self.write(
-            r#"
-            INSERT INTO config_store_meta (key, value)
-            VALUES (?1, ?2)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value
-            "#,
-            [key, value],
-        )
-        .await?;
-        Ok(())
-    }
-
-    async fn clear_active_library(&self) -> AppResult<()> {
-        self.write(
-            "DELETE FROM config_store_meta WHERE key = 'active_library_id'",
-            (),
-        )
-        .await?;
+        ConfigEntry::upsert_by_key(key)
+            .value(value)
+            .exec(&mut self.db())
+            .await?;
         Ok(())
     }
 
     async fn set_active_library(&self, library_id: u64) -> AppResult<()> {
-        self.write(
-            r#"
-            INSERT INTO config_store_meta (key, value)
-            VALUES ('active_library_id', ?1)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value
-            "#,
-            params![library_id.to_string()],
-        )
-        .await?;
-        Ok(())
-    }
-
-    async fn library_by_db_path(&self, db_path: &str) -> AppResult<Option<LibraryInfo>> {
-        Ok(self
-            .query_libraries(
-                r#"
-                SELECT id, name, db_path, created_at_ms, last_synced_ms, library_id
-                FROM libraries
-                WHERE db_path = ?1
-                LIMIT 1
-                "#,
-                params![db_path],
-            )
-            .await?
-            .into_iter()
-            .next())
+        self.set_meta(ACTIVE_LIBRARY_KEY, &library_id.to_string())
+            .await
     }
 }
 
@@ -504,76 +397,6 @@ fn create_parent_dir(path: &Path) -> AppResult<()> {
     })
 }
 
-async fn initialize_config_store(connection: &turso::Connection) -> AppResult<()> {
-    connection
-        .execute(
-            r#"
-            CREATE TABLE IF NOT EXISTS config_store_meta (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            )
-            "#,
-            (),
-        )
-        .await?;
-    connection
-        .execute(
-            r#"
-            CREATE TABLE IF NOT EXISTS libraries (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
-                db_path TEXT NOT NULL UNIQUE,
-                created_at_ms INTEGER NOT NULL,
-                last_synced_ms INTEGER,
-                library_id TEXT NOT NULL
-            )
-            "#,
-            (),
-        )
-        .await?;
-    connection
-        .execute(
-            r#"
-            CREATE TABLE IF NOT EXISTS peer_addresses (
-                peer TEXT NOT NULL,
-                rank INTEGER NOT NULL,
-                address TEXT NOT NULL,
-                PRIMARY KEY (peer, rank)
-            )
-            "#,
-            (),
-        )
-        .await?;
-    let mut rows = connection
-        .query(
-            "SELECT value FROM config_store_meta WHERE key = 'schema_version'",
-            (),
-        )
-        .await?;
-    let version: Option<String> = match rows.next().await? {
-        Some(row) => Some(row.get(0)?),
-        None => None,
-    };
-    drop(rows);
-    if let Some(version) = version
-        && version != CONFIG_SCHEMA_VERSION
-    {
-        return Err(AppError::Failed(format!(
-            "this config database comes from an older build (schema {version}, expected \
-             {CONFIG_SCHEMA_VERSION}); delete the app's data directory"
-        )));
-    }
-    connection
-        .execute(
-            "INSERT OR IGNORE INTO config_store_meta (key, value) VALUES ('schema_version', ?1)",
-            [CONFIG_SCHEMA_VERSION],
-        )
-        .await?;
-    Ok(())
-}
-
-const CONFIG_SCHEMA_VERSION: &str = "4";
-
 /// A hash of the machine id, so that the raw identifier is not stored.
 fn machine_fingerprint(machine_id: &str) -> String {
     let hash = blake3::derive_key("tape 2026-11 machine fingerprint", machine_id.as_bytes());
@@ -597,21 +420,15 @@ fn hex_decode(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-fn library_info_from_row(root: &Path, row: turso::Row) -> AppResult<LibraryInfo> {
-    let id: i64 = row.get(0)?;
-    let name = row.get(1)?;
-    let db_path = root.join(row.get::<String>(2)?);
-    let created_at_ms = row.get(3)?;
-    let last_synced_ms = row.get::<Option<i64>>(4)?;
-    let library_id = LibraryId(row.get(5)?);
-
+fn library_info(root: &Path, row: LibraryRow) -> AppResult<LibraryInfo> {
     Ok(LibraryInfo {
-        id: u64::try_from(id).map_err(|_| AppError::Failed("library id is negative".to_owned()))?,
-        library_id,
-        name,
-        created_at: system_time_from_ms(created_at_ms)?,
-        db_path,
-        last_synced: last_synced_ms.map(system_time_from_ms).transpose()?,
+        id: u64::try_from(row.id)
+            .map_err(|_| AppError::Failed("library id is negative".to_owned()))?,
+        library_id: LibraryId(row.library_id),
+        name: row.name,
+        created_at: system_time_from_ms(row.created_at_ms)?,
+        db_path: root.join(row.db_path),
+        last_synced: row.last_synced_ms.map(system_time_from_ms).transpose()?,
     })
 }
 

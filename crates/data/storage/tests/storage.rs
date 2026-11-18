@@ -261,52 +261,88 @@ async fn imported_sources_are_remembered_by_path() {
 
 #[tokio::test]
 async fn paths_inside_the_root_are_stored_relative_and_the_others_are_not() {
-    let database = turso::Builder::new_local(":memory:").build().await.unwrap();
-    let connection = std::sync::Arc::new(tokio::sync::Mutex::new(database.connect().unwrap()));
-    let root = Path::new("/data_%root");
-    // Rows from before paths were relative: one inside the root, two out.
-    connection
-        .lock()
-        .await
-        .execute_batch(
-            "CREATE TABLE storage (blob_id TEXT PRIMARY KEY, path TEXT NOT NULL, \
-             status TEXT NOT NULL, size INTEGER NOT NULL);
-             INSERT INTO storage VALUES ('in', '/data_%root/files/a', 'present', 1);
-             INSERT INTO storage VALUES ('near', '/data_%root-other/b', 'present', 1);
-             INSERT INTO storage VALUES ('out', '/music/c', 'present', 1);",
-        )
-        .await
-        .unwrap();
-    let storage = Storage::new(connection.clone(), root.to_owned())
-        .await
-        .unwrap();
-    let new = BlobId([1; 32]);
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("device.db");
+    let storage = Storage::open(&path).await.unwrap();
+    let inside = BlobId([1; 32]);
+    let outside = BlobId([2; 32]);
     let new_path = root.join("files/new");
+    let outside_path = Path::new("/music/out");
     storage
-        .record(&[row(new, &new_path, Status::Downloading, 1)])
+        .record(&[
+            row(inside, &new_path, Status::Downloading, 1),
+            row(outside, outside_path, Status::Present, 1),
+        ])
         .await
         .unwrap();
-    assert!(storage.finish_download(new, &new_path).await.unwrap());
+    assert!(storage.finish_download(inside, &new_path).await.unwrap());
 
-    let stored = |blob: String| {
-        let connection = connection.clone();
-        async move {
-            let connection = connection.lock().await;
-            let mut rows = connection
-                .query("SELECT path FROM storage WHERE blob_id = ?1", [blob])
-                .await
-                .unwrap();
+    let database = turso::Builder::new_local(path.to_str().unwrap())
+        .build()
+        .await
+        .unwrap();
+    let connection = database.connect().unwrap();
+    for (blob, expected) in [(inside, "files/new"), (outside, "/music/out")] {
+        let mut rows = connection
+            .query(
+                "SELECT path FROM storage WHERE blob_id = ?1",
+                [blob.to_text()],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
             rows.next()
                 .await
                 .unwrap()
                 .unwrap()
                 .get::<String>(0)
-                .unwrap()
-        }
-    };
-    assert_eq!(stored("in".into()).await, "files/a");
-    assert_eq!(stored("near".into()).await, "/data_%root-other/b");
-    assert_eq!(stored("out".into()).await, "/music/c");
-    assert_eq!(stored(new.to_text()).await, "files/new");
-    assert_eq!(storage.get(new).await.unwrap().unwrap().path, new_path);
+                .unwrap(),
+            expected
+        );
+    }
+    assert_eq!(storage.get(inside).await.unwrap().unwrap().path, new_path);
+    assert_eq!(
+        storage.get(outside).await.unwrap().unwrap().path,
+        outside_path
+    );
+}
+
+#[tokio::test]
+async fn a_database_from_an_older_build_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("device.db");
+    let database = turso::Builder::new_local(path.to_str().unwrap())
+        .build()
+        .await
+        .unwrap();
+    let connection = database.connect().unwrap();
+    connection
+        .execute(
+            "CREATE TABLE config_store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            (),
+        )
+        .await
+        .unwrap();
+    let error = Storage::open(&path).await.err().unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("unsupported database schema version")
+    );
+    let mut tables = connection
+        .query("SELECT name FROM sqlite_schema WHERE type = 'table'", ())
+        .await
+        .unwrap();
+    assert_eq!(
+        tables
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap(),
+        "config_store_meta"
+    );
+    assert!(tables.next().await.unwrap().is_none());
 }

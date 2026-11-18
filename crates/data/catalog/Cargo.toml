@@ -6,6 +6,8 @@ version.workspace = true
 
 [dependencies]
 turso.workspace = true
+toasty.workspace = true
+tape-db.workspace = true
 tape-core.workspace = true
 tokio.workspace = true
 unicode-normalization.workspace = true

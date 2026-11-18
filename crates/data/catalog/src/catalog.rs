@@ -12,7 +12,7 @@ use tape_core::{
     TrackSortOrder,
 };
 use tokio::sync::{Mutex, broadcast};
-use turso::{Builder, Connection, params, params_from_iter};
+use turso::{Builder, Connection, params_from_iter};
 
 use crate::readers::{BUSY_TIMEOUT, Readers};
 use crate::types::{
@@ -51,6 +51,7 @@ pub(crate) struct CatalogInner {
     /// Every read goes through one of these: they see what is committed,
     /// never the transaction a write has open on `connection`.
     pub(crate) readers: Readers,
+    models: toasty::Db,
     db_path: PathBuf,
     /// Writes and appends take this lock: it serializes changes to the log
     /// and holds the author of this device's next operations.
@@ -78,11 +79,10 @@ impl Catalog {
                 db_path.display()
             )));
         }
-        let (connection, readers) = connect(&db_path).await?;
-        schema::validate(&connection).await?;
-        schema::create_downloading(&connection).await?;
+        let (connection, readers, models) = connect(&db_path).await?;
+        schema::validate(&connection, &models).await?;
         let device_id = local_device(&connection).await?;
-        Self::start(db_path, device_id, connection, readers).await
+        Self::start(db_path, device_id, connection, readers, models).await
     }
 
     /// Create a new catalog, whose first operation adds this device's
@@ -122,19 +122,23 @@ impl Catalog {
     #[doc(hidden)]
     pub async fn create_empty(config: CatalogConfig) -> Result<Self, CatalogError> {
         create_parent_dir(&config.db_path)?;
-        let (connection, readers) = connect(&config.db_path).await?;
-        schema::initialize(&connection).await?;
-        connection
-            .execute(
-                "INSERT INTO library_info (id, library_id, library_name, created_at_ms) VALUES (1, ?1, ?2, ?3)",
-                params![
-                    config.library_id.as_str(),
-                    config.library_name.as_str(),
-                    now_ms() as i64
-                ],
-            )
+        let (connection, readers, models) = connect(&config.db_path).await?;
+        schema::initialize(&connection, &models).await?;
+        schema::LibraryRow::create()
+            .id(1)
+            .library_id(config.library_id.as_str())
+            .library_name(config.library_name.as_str())
+            .created_at_ms(now_ms() as i64)
+            .exec(&mut models.clone())
             .await?;
-        Self::start(config.db_path, config.device_id, connection, readers).await
+        Self::start(
+            config.db_path,
+            config.device_id,
+            connection,
+            readers,
+            models,
+        )
+        .await
     }
 
     async fn start(
@@ -142,6 +146,7 @@ impl Catalog {
         device_id: DeviceId,
         connection: Connection,
         readers: Readers,
+        models: toasty::Db,
     ) -> Result<Self, CatalogError> {
         let author = log::restore_author(&connection, device_id).await?;
         let (events, _) = broadcast::channel(256);
@@ -150,6 +155,7 @@ impl Catalog {
                 device_id,
                 connection,
                 readers,
+                models,
                 db_path,
                 author: Mutex::new(author),
                 events,
@@ -178,22 +184,15 @@ impl Catalog {
     }
 
     pub async fn library_info(&self) -> Result<LibraryInfo, CatalogError> {
-        let mut rows = self
-            .inner
-            .readers
-            .query(
-                "SELECT library_id, library_name, created_at_ms FROM library_info WHERE id = 1",
-                (),
-            )
-            .await?;
-        let row = rows
-            .next()
+        let row = schema::LibraryRow::filter_by_id(1)
+            .first()
+            .exec(&mut self.inner.models.clone())
             .await?
             .ok_or_else(|| CatalogError::NotFound("library_info row".to_owned()))?;
         Ok(LibraryInfo {
-            library_id: row.get(0)?,
-            library_name: row.get(1)?,
-            created_at_ms: row.get(2)?,
+            library_id: row.library_id,
+            library_name: row.library_name,
+            created_at_ms: row.created_at_ms,
         })
     }
 
@@ -211,8 +210,7 @@ impl Catalog {
         known: &Clock,
         limit: usize,
     ) -> Result<(Vec<Operation>, bool), CatalogError> {
-        let reader = self.inner.readers.lease()?;
-        log::missing_from(&reader, known, limit).await
+        log::missing_from(&mut self.inner.models.clone(), known, limit).await
     }
 
     /// Every operation, in appending order.
@@ -1606,16 +1604,16 @@ impl Catalog {
 
     /// The library's discovery secret, if one was set.
     pub async fn discovery_secret(&self) -> Result<Option<DiscoverySecret>, CatalogError> {
-        let mut rows = self
-            .inner
-            .readers
-            .query("SELECT secret FROM discovery_secret WHERE id = 1", ())
-            .await?;
-        let Some(row) = rows.next().await? else {
+        let Some(row) = schema::DiscoverySecret::filter_by_id(1)
+            .first()
+            .exec(&mut self.inner.models.clone())
+            .await?
+        else {
             return Ok(None);
         };
-        let secret: Vec<u8> = row.get(0)?;
-        let secret = <[u8; 32]>::try_from(secret.as_slice())
+        let secret = row
+            .secret
+            .try_into()
             .map_err(|_| CatalogError::Database("discovery secret of the wrong size".to_owned()))?;
         Ok(Some(DiscoverySecret(secret)))
     }
@@ -1696,23 +1694,19 @@ impl Catalog {
     }
 
     pub async fn tag(&self, id: &TagId) -> Result<Option<Tag>, CatalogError> {
-        let mut rows = self
-            .inner
-            .readers
-            .query(
-                "SELECT id, name, display_name, description, image_blob_id, image_size FROM tags WHERE id = ?1",
-                [id.0.as_str()],
-            )
-            .await?;
-        let Some(row) = rows.next().await? else {
+        let Some(row) = schema::Tag::filter_by_id(&id.0)
+            .first()
+            .exec(&mut self.inner.models.clone())
+            .await?
+        else {
             return Ok(None);
         };
         Ok(Some(Tag {
-            id: TagId(row.get(0)?),
-            name: row.get(1)?,
-            display_name: row.get(2)?,
-            description: row.get(3)?,
-            image: option_blob(row.get(4)?)?.zip(row.get::<Option<i64>>(5)?.map(|n| n as u64)),
+            id: TagId(row.id),
+            name: row.name,
+            display_name: row.display_name,
+            description: row.description,
+            image: option_blob(row.image_blob_id)?.zip(row.image_size.map(|n| n as u64)),
         }))
     }
 
@@ -1765,7 +1759,7 @@ fn device_from_row(row: &turso::Row) -> Result<Device, CatalogError> {
 
 /// The connection for writes, and the pool for reads. (Also for `:memory:`:
 /// the connections of a database share its content.)
-async fn connect(path: &Path) -> Result<(Connection, Readers), CatalogError> {
+async fn connect(path: &Path) -> Result<(Connection, Readers, toasty::Db), CatalogError> {
     let path = path
         .to_str()
         .ok_or_else(|| CatalogError::Database(format!("not a UTF-8 path: {}", path.display())))?;
@@ -1776,7 +1770,10 @@ async fn connect(path: &Path) -> Result<(Connection, Readers), CatalogError> {
         .await?;
     let writer = database.connect()?;
     writer.busy_timeout(BUSY_TIMEOUT)?;
-    Ok((writer, Readers::new(database)))
+    let reader = database.connect()?;
+    reader.busy_timeout(BUSY_TIMEOUT)?;
+    let models = schema::attach(Arc::new(reader)).await?;
+    Ok((writer, Readers::new(database), models))
 }
 
 /// This copy's device, from its membership.
