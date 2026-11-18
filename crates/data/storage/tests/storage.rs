@@ -287,7 +287,7 @@ async fn paths_inside_the_root_are_stored_relative_and_the_others_are_not() {
         let mut rows = connection
             .query(
                 "SELECT path FROM storage WHERE blob_id = ?1",
-                [blob.to_text()],
+                turso::params![blob.0.to_vec()],
             )
             .await
             .unwrap();

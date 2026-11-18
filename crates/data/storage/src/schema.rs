@@ -8,7 +8,8 @@ use crate::StorageError;
 #[table = "storage"]
 pub(crate) struct FileRow {
     #[key]
-    pub(crate) blob_id: String,
+    // Bind the digest directly for bulk audio and artwork lookups.
+    pub(crate) blob_id: Vec<u8>,
     #[index]
     pub(crate) path: String,
     pub(crate) status: String,
@@ -22,7 +23,7 @@ pub(crate) struct SourceRow {
     pub(crate) path: String,
     pub(crate) size: i64,
     pub(crate) modified: i64,
-    pub(crate) blob_id: String,
+    pub(crate) blob_id: Vec<u8>,
 }
 
 #[derive(toasty::Model)]
@@ -56,7 +57,7 @@ pub struct PeerAddress {
     pub address: String,
 }
 
-const VERSION: i64 = 5;
+const VERSION: i64 = 6;
 
 pub(crate) async fn open(path: &Path) -> Result<toasty::Db, StorageError> {
     let path = path

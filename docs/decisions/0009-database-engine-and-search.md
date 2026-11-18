@@ -75,7 +75,9 @@ get an error, reads included. So:
   read their rows. Turso uses WAL, so a reader sees what is committed, never a
   write in progress.
 - **Device database**: its one connection, shared by the config store and the
-  device storage, is leased through a one-connection Toasty pool.
+  device storage, is leased through a one-connection Toasty pool. The file
+  lookup for catalog windows binds 32-byte blob IDs directly, avoiding hex
+  formatting and parsing in that path.
 
 ### Albums and artists: materialized views
 

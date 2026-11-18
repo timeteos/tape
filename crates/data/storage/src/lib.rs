@@ -137,7 +137,7 @@ impl Storage {
     }
 
     pub async fn get(&self, blob: BlobId) -> StorageResult<Option<StoredFile>> {
-        FileRow::filter_by_blob_id(blob.to_text())
+        FileRow::filter_by_blob_id(blob.0.to_vec())
             .first()
             .exec(&mut self.db.clone())
             .await?
@@ -150,7 +150,7 @@ impl Storage {
         let mut found = HashMap::new();
         let mut db = self.db.clone();
         for chunk in blobs.chunks(CHUNK) {
-            let ids: Vec<_> = chunk.iter().map(|blob| blob.to_text()).collect();
+            let ids: Vec<_> = chunk.iter().map(|blob| blob.0.to_vec()).collect();
             for row in FileRow::filter(FileRow::fields().blob_id().in_list(ids))
                 .exec(&mut db)
                 .await?
@@ -210,7 +210,7 @@ impl Storage {
     }
 
     pub async fn set_status(&self, blob: BlobId, status: Status) -> StorageResult<()> {
-        FileRow::filter_by_blob_id(blob.to_text())
+        FileRow::filter_by_blob_id(blob.0.to_vec())
             .update()
             .status(status.as_str())
             .exec(&mut self.db.clone())
@@ -232,7 +232,7 @@ impl Storage {
             .mode(TransactionMode::Immediate)
             .begin()
             .await?;
-        let entry = FileRow::filter_by_blob_id(blob.to_text());
+        let entry = FileRow::filter_by_blob_id(blob.0.to_vec());
         let row = entry.clone().first().exec(&mut tx).await?;
         let path = if let Some(row) = row.filter(|row| row.status == Status::Downloading.as_str()) {
             entry.delete().exec(&mut tx).await?;
@@ -245,7 +245,7 @@ impl Storage {
     }
 
     pub async fn remove(&self, blob: BlobId) -> StorageResult<()> {
-        FileRow::filter_by_blob_id(blob.to_text())
+        FileRow::filter_by_blob_id(blob.0.to_vec())
             .delete()
             .exec(&mut self.db.clone())
             .await?;
@@ -256,7 +256,7 @@ impl Storage {
     pub async fn forget_missing(&self, blob: BlobId) -> StorageResult<bool> {
         Ok(
             toasty::sql::statement("DELETE FROM storage WHERE blob_id = ?1 AND status = 'missing'")
-                .bind(blob.to_text())
+                .bind(blob.0.to_vec())
                 .exec(&mut self.db.clone())
                 .await?
                 > 0,
@@ -267,7 +267,7 @@ impl Storage {
         let mut db = self.db.clone();
         let mut tx = db.transaction().await?;
         for chunk in blobs.chunks(CHUNK) {
-            let ids: Vec<_> = chunk.iter().map(|blob| blob.to_text()).collect();
+            let ids: Vec<_> = chunk.iter().map(|blob| blob.0.to_vec()).collect();
             FileRow::filter(FileRow::fields().blob_id().in_list(ids))
                 .delete()
                 .exec(&mut tx)
@@ -329,7 +329,7 @@ impl Storage {
             "UPDATE storage SET status = ?1 WHERE blob_id = ?2 AND status = ?3 AND path = ?4",
         )
         .bind(after.as_str())
-        .bind(blob.to_text())
+        .bind(blob.0.to_vec())
         .bind(before.as_str())
         .bind(stored_text(&self.root, path)?)
         .exec(&mut self.db.clone())
@@ -350,7 +350,7 @@ impl Storage {
                  path = excluded.path, status = excluded.status, size = excluded.size
              WHERE storage.status = 'missing'",
         )
-        .bind(file.blob.to_text())
+        .bind(file.blob.0.to_vec())
         .bind(stored_text(&self.root, &file.path)?)
         .bind(file.status.as_str())
         .bind(size_sql(file.size)?)
@@ -365,7 +365,7 @@ impl Storage {
         db: &mut dyn toasty::Executor,
         only_if_absent: bool,
     ) -> StorageResult<bool> {
-        let upsert = FileRow::upsert_by_blob_id(file.blob.to_text())
+        let upsert = FileRow::upsert_by_blob_id(file.blob.0.to_vec())
             .path(stored_text(&self.root, &file.path)?)
             .status(file.status.as_str())
             .size(size_sql(file.size)?);
@@ -398,7 +398,7 @@ impl Storage {
                         path,
                         size: row.size.max(0) as u64,
                         modified: row.modified,
-                        blob: parse_blob(&row.blob_id)?,
+                        blob: parse_blob(row.blob_id)?,
                     },
                 );
             }
@@ -413,7 +413,7 @@ impl Storage {
             SourceRow::upsert_by_path(path_text(&source.path)?)
                 .size(size_sql(source.size)?)
                 .modified(source.modified)
-                .blob_id(source.blob.to_text())
+                .blob_id(source.blob.0.to_vec())
                 .exec(&mut tx)
                 .await?;
         }
@@ -434,7 +434,7 @@ pub async fn is_file_of(path: &Path, blob: BlobId, size: u64) -> bool {
 impl FileRow {
     fn into_file(self, root: &Path) -> StorageResult<StoredFile> {
         Ok(StoredFile {
-            blob: parse_blob(&self.blob_id)?,
+            blob: parse_blob(self.blob_id)?,
             path: root.join(self.path),
             status: Status::parse(&self.status)?,
             size: self.size.max(0) as u64,
@@ -442,8 +442,10 @@ impl FileRow {
     }
 }
 
-fn parse_blob(blob: &str) -> StorageResult<BlobId> {
-    BlobId::parse_text(blob).map_err(|_| StorageError(format!("bad blob id {blob}")))
+fn parse_blob(bytes: Vec<u8>) -> StorageResult<BlobId> {
+    bytes.try_into().map(BlobId).map_err(|bytes: Vec<u8>| {
+        StorageError(format!("blob id has {} bytes, expected 32", bytes.len()))
+    })
 }
 
 /// What is stored of `path`: relative to `root` if it is inside, as is
