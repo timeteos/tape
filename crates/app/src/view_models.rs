@@ -143,14 +143,7 @@ impl Default for CatalogViewModel {
     }
 }
 
-/// Totals over all the tracks of a listing, not only its loaded rows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ListingTotals {
-    /// Of the tracks whose length is known.
-    pub duration_seconds: u64,
-    /// The audio files on this device.
-    pub downloaded_bytes: u64,
-}
+pub use tape_catalog::ListingTotals;
 
 /// What lies along a whole listing, not only its loaded rows (ADR 0012):
 /// the value of its first sort key at evenly spaced rows. Tick `i` is row

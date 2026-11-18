@@ -17,7 +17,7 @@ use turso::{Builder, Connection, params, params_from_iter};
 use crate::readers::{BUSY_TIMEOUT, Readers};
 use crate::types::{
     CatalogConfig, CatalogTrackRow, Device, FoundAlbum, FoundArtist, FoundTrack, LibraryInfo,
-    SearchResults, SortValue, Tag, TagUsage, Track, TrackFile,
+    ListingTotals, SearchResults, SortValue, Tag, TagUsage, Track,
 };
 use crate::util::{
     append_limit_offset, create_parent_dir, i64_to_u32, invalid_id, now_ms, option_blob, option_id,
@@ -1330,35 +1330,24 @@ impl Catalog {
         Ok(ticks)
     }
 
-    /// The audio file and length of every track matching `filter`, for
-    /// totals over a listing.
-    pub async fn track_files(&self, filter: &TrackFilter) -> Result<Vec<TrackFile>, CatalogError> {
-        self.query_track_files(query_sql::track_files_query(filter)?)
-            .await
-    }
-
-    async fn query_track_files(
+    /// Total known duration and local audio bytes of tracks matching `filter`.
+    pub async fn listing_totals(
         &self,
-        query: query_sql::SqlQuery,
-    ) -> Result<Vec<TrackFile>, CatalogError> {
+        filter: &TrackFilter,
+    ) -> Result<ListingTotals, CatalogError> {
+        let query = query_sql::listing_totals_query(filter)?;
         let mut rows = self
             .inner
             .readers
             .query(&query.sql, params_from_iter(query.params))
             .await?;
-        let mut files = Vec::new();
-        while let Some(row) = rows.next().await? {
-            files.push(TrackFile {
-                blob_id: option_blob(row.get(0)?)?,
-                size_bytes: row.get::<i64>(1)?.max(0) as u64,
-                duration_seconds: row
-                    .get::<Option<i64>>(2)?
-                    .map(|value| i64_to_u32(value, "duration"))
-                    .transpose()?,
-                local: row.get::<i64>(3)? != 0,
-            });
-        }
-        Ok(files)
+        let Some(row) = rows.next().await? else {
+            return Ok(ListingTotals::default());
+        };
+        Ok(ListingTotals {
+            duration_seconds: row.get::<i64>(0)? as u64,
+            downloaded_bytes: row.get::<i64>(1)? as u64,
+        })
     }
 
     /// Runs a `SELECT COUNT(...)` query.

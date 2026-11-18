@@ -365,7 +365,7 @@ async fn track_list_view(
     let (totals, total_count) = match totals {
         Some(totals) => totals,
         None => (
-            listing_totals(library, &query.filter).await?,
+            library.catalog.listing_totals(&query.filter).await?,
             library.catalog.count_tracks(query.filter.clone()).await?,
         ),
     };
@@ -416,7 +416,7 @@ async fn album_list_view(
     let (totals, total_count) = match totals {
         Some(totals) => totals,
         None => (
-            listing_totals(library, &album_filter).await?,
+            library.catalog.listing_totals(&album_filter).await?,
             library.catalog.count_album_groups(&album_filter).await?,
         ),
     };
@@ -491,7 +491,7 @@ async fn artist_list_view(
     let (totals, total_count) = match totals {
         Some(totals) => totals,
         None => (
-            listing_totals(library, &filter).await?,
+            library.catalog.listing_totals(&filter).await?,
             library.catalog.count_artists(&filter).await?,
         ),
     };
@@ -728,26 +728,6 @@ fn album_sorts(sort: &[SortBy<AlbumSortKey>]) -> Vec<AlbumSortOrder> {
             AlbumSortOrder::new(key, by.order == SortOrder::Up)
         })
         .collect()
-}
-
-/// The length of the tracks matching `filter`, and the size of those whose
-/// audio file this device reported having. From the library alone: reading
-/// the device storage for every track would be too slow to do each time
-/// files arrive.
-async fn listing_totals(library: &Library, filter: &TrackFilter) -> AppResult<ListingTotals> {
-    let files = library.catalog.track_files(filter).await?;
-    Ok(ListingTotals {
-        duration_seconds: files
-            .iter()
-            .filter_map(|file| file.duration_seconds)
-            .map(u64::from)
-            .sum(),
-        downloaded_bytes: files
-            .iter()
-            .filter(|file| file.local)
-            .map(|file| file.size_bytes)
-            .sum(),
-    })
 }
 
 /// What this device has of the rows' audio and covers.

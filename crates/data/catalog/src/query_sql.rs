@@ -101,14 +101,12 @@ pub fn track_view_rows_query(query: TrackQuery) -> Result<SqlQuery, CatalogError
     })
 }
 
-/// The audio file and length of every matching track. Every track belongs
-/// to a browsing album, including the virtual unknown albums.
-pub fn track_files_query(filter: &TrackFilter) -> Result<SqlQuery, CatalogError> {
+pub fn listing_totals_query(filter: &TrackFilter) -> Result<SqlQuery, CatalogError> {
     let mut builder = SqlBuilder::new();
     let where_sql = builder.track_filter(filter, "tracks")?;
     let mut sql = String::from(
-        "SELECT tracks.blob_id, tracks.size, tracks.duration_seconds, \
-         tracks.availability = 'local' FROM tracks",
+        "SELECT COALESCE(SUM(duration_seconds), 0), \
+         COALESCE(SUM(CASE WHEN availability = 'local' THEN MAX(size, 0) END), 0) FROM tracks",
     );
     if let Some(where_sql) = where_sql {
         sql.push_str(" WHERE ");
