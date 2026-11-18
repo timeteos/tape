@@ -23,6 +23,7 @@ yet says so in its status.
 | [0011](0011-metadata-and-library-care.md) | Desktop metadata editing, local library checks and explicit online artwork lookup | Accepted; fingerprinting and duplicate merging deferred |
 | [0012](0012-paged-listings-and-rail.md) | Paged listings and their rail | Proposed; implemented; mobile draws no rail |
 | [0013](0013-device-settings.md) | Device settings: one versioned value per device | Proposed; implemented on desktop; mobile edits only notifications |
+| [0014](0014-toasty-orm.md) | Toasty for database schemas and typed queries | Accepted, implemented |
 
 ## Template
 

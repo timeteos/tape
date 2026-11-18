@@ -46,21 +46,9 @@ catalog's SQL (materialized views, the full-text index) is written for this
 version, and 0.8.3 computed materialized views wrongly (a `MIN` became `NULL`
 after a delete) and failed to commit large transactions with a view.
 
-The durable tables and their ordinary indexes are declared as Toasty models
-in the catalog, device storage and tracklist `schema.rs` modules. Tape's
-`tape-db` adapter runs Toasty 0.11 against the pinned Turso engine. The
-catalog schema module also declares the disposable download cache, views,
-full-text index, partial index, collated indexes and check constraints. The device database and
-tracklist use SQLite's `user_version`; the catalog keeps its schema version
-in `schema_meta`.
-
-Toasty handles device configuration, most file-storage queries, catalog
-metadata, and tracklist state and source batches. Replication batch reads lease
-a catalog reader independently of the model connection.
-The catalog's projection, grouped reads and search use native Turso SQL,
-as do the tracklist's set-based ordering operations. File-storage conditional
-writes that need an affected-row count or a conditional upsert run as a
-single SQL statement through Toasty.
+[ADR 0014](0014-toasty-orm.md) defines how Tape uses Toasty with
+Turso and how to evaluate upgrades. The device database and tracklist use
+SQLite's `user_version`. The catalog keeps its schema version in `schema_meta`.
 
 Two experimental flags are on: materialized views and index methods (the
 full-text index). Concurrent writes (MVCC) stay off: Turso refuses
@@ -231,10 +219,8 @@ middle of a word (40% against 15%).
   version is refused when opened, and the app's data directory is deleted by
   hand: the app has no users to stay compatible with.
 
-- **A pre-release dependency**, pinned exactly. Upgrading Turso means running
-  the catalog's tests (the model test replays random histories and compares
-  the materialized views with what the model shows) and the timing test
-  (`crates/data/catalog/tests/performance.rs`, ignored by default).
+- **A pre-release dependency**, pinned exactly. Follow
+  [ADR 0014](0014-toasty-orm.md) when evaluating a new Turso version.
 - **Folding is the app's job.** No Turso tokenizer removes accents, and none
   can be added. If Turso adds a folding option ([turso#8911](https://github.com/tursodatabase/turso/issues/8911),
   where this use case is described), the four `search_*` columns can index
