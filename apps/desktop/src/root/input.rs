@@ -3,7 +3,7 @@
 use gpui::{Context, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, Window};
 use tape_app::TapeMode;
 
-use super::overlays::{LibrarySetup, Overlay};
+use super::overlays::{LibraryOnboarding, Overlay};
 use super::{ProgressInteractionState, TapeRoot};
 use crate::{OpenSearch, ToggleFilters, TogglePlayback, ToggleTracklist};
 
@@ -21,11 +21,11 @@ impl TapeRoot {
             ("enter", Some(Overlay::Search(_))) => self.activate_selected_search_row(window, cx),
             ("up" | "down", Some(Overlay::Search(_))) => self.move_search_selection(key == "down"),
             ("enter", Some(Overlay::NewTag(_))) => self.apply_new_tag(window, cx),
-            ("enter", Some(Overlay::LibrarySetup(LibrarySetup::Create(input)))) => {
+            ("enter", Some(Overlay::LibraryOnboarding(LibraryOnboarding::Create(input)))) => {
                 let name = input.read(cx).text().to_owned();
                 self.submit_create_library(&name);
             }
-            ("enter", Some(Overlay::LibrarySetup(LibrarySetup::Join { input, .. }))) => {
+            ("enter", Some(Overlay::LibraryOnboarding(LibraryOnboarding::Join { input, .. }))) => {
                 let code = input.read(cx).text().to_owned();
                 self.submit_join_library(&code);
             }

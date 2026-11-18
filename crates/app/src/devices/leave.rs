@@ -14,14 +14,14 @@ const DOWNLOADS_STOP: Duration = Duration::from_secs(2);
 
 /// In order: stop what writes files; write the removal of this device;
 /// give it, and what is still pending, to the members that can be reached;
-/// forget the library on this device; go to setup; delete the library's
+/// forget the library on this device; go to onboarding; delete the library's
 /// database; delete the files no library on the device uses.
 ///
 /// Runs in the controller, which handles one command at a time: no library
 /// is created or joined, and no file written for one, while it sweeps.
-/// Going to setup waits for the library to close (ADR 0010). A failure before
+/// Going to onboarding waits for the library to close (ADR 0010). A failure before
 /// the library is forgotten leaves the app where it is, with the error
-/// shown; after it, failures are logged and leaving still ends in setup.
+/// shown; after it, failures are logged and leaving still ends in onboarding.
 pub(crate) async fn handle(app: &TapeApp, state: &AppState) -> AppResult<()> {
     // A failure is then always a change the UI sees, even when the same
     // message is already there from an earlier attempt.
@@ -65,7 +65,7 @@ pub(crate) async fn handle(app: &TapeApp, state: &AppState) -> AppResult<()> {
             log::warn!("leaving: downloads still running");
         }
     }
-    app.enter_setup(device.clone());
+    app.enter_onboarding(device.clone());
 
     // The session is closed when its tasks are aborted. If that did not
     // finish in time, an import may still be writing: sweep another time.

@@ -2,7 +2,7 @@ use gpui::prelude::*;
 use gpui::{Context, ElementId, FontWeight, SharedString, Window, div, px};
 use tape_app::{
     AppCommand, DeviceSettingsChange, FileCommand, NotificationCommand, NotificationPermission,
-    RailSide, RowDensity, SetupCommand, TapeMode, TextSize, ThemeChoice, TrackColumn,
+    OnboardingCommand, RailSide, RowDensity, TapeMode, TextSize, ThemeChoice, TrackColumn,
 };
 
 use crate::components::ui::{
@@ -15,7 +15,8 @@ use crate::theme::theme;
 
 impl TapeRoot {
     pub(crate) fn open_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.app_mode, TapeMode::App | TapeMode::Setup) || !self.can_replace_editor(cx)
+        if !matches!(self.app_mode, TapeMode::App | TapeMode::Onboarding)
+            || !self.can_replace_editor(cx)
         {
             return;
         }
@@ -108,9 +109,9 @@ impl TapeRoot {
         )
     }
 
-    fn update_settings(&mut self, change: DeviceSettingsChange) {
-        if self.app_mode == TapeMode::Setup {
-            self.dispatch_setup(SetupCommand::UpdateDeviceSettings(change));
+    pub(crate) fn update_settings(&mut self, change: DeviceSettingsChange) {
+        if self.app_mode == TapeMode::Onboarding {
+            self.dispatch_onboarding(OnboardingCommand::UpdateDeviceSettings(change));
         } else {
             self.dispatch(AppCommand::UpdateDeviceSettings(change));
         }

@@ -3,8 +3,8 @@ use std::sync::Mutex;
 
 use tape_app::{
     AppCommand, AppView, CatalogCommand, CollectionKind, CommandView, DeviceCommand,
-    DeviceSettingsChange, DownloadScope, FileCommand, NotificationCommand, Order, PlaybackCommand,
-    SetupCommand, StateView, TapeApp,
+    DeviceSettingsChange, DownloadScope, FileCommand, NotificationCommand, OnboardingCommand,
+    Order, PlaybackCommand, StateView, TapeApp,
 };
 use tape_core::{AlbumSort, AlbumSortOrder, TagId, TrackSort, TrackSortOrder};
 
@@ -242,14 +242,18 @@ impl MobileBridge {
         )))
     }
 
-    /// Setup: create a new library on this device.
+    /// Onboarding: create a new library on this device.
     pub fn create_library(&self, name: impl Into<String>) -> MobileBridgeResult<()> {
-        self.dispatch_setup(SetupCommand::CreateLibrary { name: name.into() })
+        self.dispatch_onboarding(OnboardingCommand::CreateLibrary { name: name.into() })
     }
 
-    /// Setup: join a library shown on another device, with its code.
+    /// Onboarding: join a library shown on another device, with its code.
+    /// The mobile app has no onboarding screens to show while the first sync
+    /// goes on: they are finished first, and the library opens when that sync
+    /// is done.
     pub fn join_library(&self, code: impl Into<String>) -> MobileBridgeResult<()> {
-        self.dispatch_setup(SetupCommand::JoinLibrary { code: code.into() })
+        self.dispatch_onboarding(OnboardingCommand::Finish)?;
+        self.dispatch_onboarding(OnboardingCommand::JoinLibrary { code: code.into() })
     }
 
     /// Show a pairing code (in the library info) to add a device.
@@ -354,10 +358,10 @@ impl MobileBridge {
         Ok(())
     }
 
-    fn dispatch_setup(&self, command: SetupCommand) -> MobileBridgeResult<()> {
+    fn dispatch_onboarding(&self, command: OnboardingCommand) -> MobileBridgeResult<()> {
         match self.shell.view_state() {
-            StateView::Setup(setup) => {
-                setup.commands.dispatch(command)?;
+            StateView::Onboarding(onboarding) => {
+                onboarding.commands.dispatch(command)?;
                 Ok(())
             }
             _ => Err(crate::MobileBridgeError::new(

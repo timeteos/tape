@@ -22,7 +22,7 @@ pub(crate) enum Overlay {
     Settings,
     LibraryInfo,
     Downloads,
-    LibrarySetup(LibrarySetup),
+    LibraryOnboarding(LibraryOnboarding),
     Removal(RemovalModal),
     /// Asking to delete from the library, or a tag.
     Confirm(Confirmation),
@@ -54,9 +54,9 @@ pub(crate) struct NewTag {
     pub(crate) input: Entity<TextInput>,
 }
 
-/// What the setup screen's buttons open (`LibrarySetupModal`), with the input
+/// What the onboarding screen's buttons open (`LibraryOnboardingModal`), with the input
 /// each needs.
-pub(crate) enum LibrarySetup {
+pub(crate) enum LibraryOnboarding {
     /// The library's name.
     Create(Entity<TextInput>),
     /// The pairing code; the subscription keeps it well formed.
@@ -170,7 +170,7 @@ impl TapeRoot {
                 self.dispatch(AppCommand::Files(FileCommand::ClearDownloadFailures));
             }
             Overlay::LibraryInfo => self.leave_armed_at = None,
-            Overlay::LibrarySetup(_) => self.import_state = ImportState::Idle,
+            Overlay::LibraryOnboarding(_) => self.import_state = ImportState::Idle,
             _ => {}
         }
     }
@@ -181,8 +181,8 @@ impl TapeRoot {
         let handle = match self.overlays.last() {
             Some(Overlay::Search(search)) => search.input.read(cx).focus_handle(cx),
             Some(Overlay::NewTag(tag)) => tag.input.read(cx).focus_handle(cx),
-            Some(Overlay::LibrarySetup(
-                LibrarySetup::Create(input) | LibrarySetup::Join { input, .. },
+            Some(Overlay::LibraryOnboarding(
+                LibraryOnboarding::Create(input) | LibraryOnboarding::Join { input, .. },
             )) => input.read(cx).focus_handle(cx),
             Some(Overlay::Care(care)) => care.focus_handle.clone(),
             _ => self.focus_handle.clone(),
@@ -225,7 +225,9 @@ impl TapeRoot {
             Overlay::Settings => self.render_settings_modal(window, cx),
             Overlay::LibraryInfo => self.render_library_info_modal(cx),
             Overlay::Downloads => self.render_downloads_modal(cx),
-            Overlay::LibrarySetup(setup) => self.render_library_setup_modal(setup, cx),
+            Overlay::LibraryOnboarding(onboarding) => {
+                self.render_library_onboarding_modal(onboarding, cx)
+            }
             Overlay::Removal(modal) => self.render_removal_modal(modal, cx),
             Overlay::Confirm(confirmation) => self.render_confirmation_modal(confirmation, cx),
             Overlay::NoSpace(plan) => self.render_no_space_modal(*plan, cx),

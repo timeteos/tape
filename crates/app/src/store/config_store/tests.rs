@@ -5,15 +5,18 @@ use crate::{
 };
 use tape_core::{LibraryId, TagId, ops::DeviceId};
 
+/// A library recorded and made active, as creating one does.
 async fn library(store: &ConfigStore, id: &str, device: u64) -> super::LibraryInfo {
-    store
+    let info = store
         .create(CreateLibraryInput {
             name: "Music".to_owned(),
             db_path: store.library_db_path(&id.into(), DeviceId(device)).unwrap(),
             library_id: id.into(),
         })
         .await
-        .unwrap()
+        .unwrap();
+    store.set_active_library(info.id).await.unwrap();
+    info
 }
 
 const ID: &str = "0b5b9d1e-6f2c-4a57-9a1e-3c7b2d8f4e10";
@@ -291,7 +294,7 @@ async fn open_creates_parent_directory_and_database_file() {
 }
 
 #[tokio::test]
-async fn create_library_sets_active_library() {
+async fn a_library_is_active_once_it_is_made_so_not_when_recorded() {
     let tempdir = tempfile::tempdir().unwrap();
     let store = ConfigStore::open(tempdir.path().join("config.db"))
         .await
@@ -313,6 +316,10 @@ async fn create_library_sets_active_library() {
 
     assert_eq!(created.db_path, library_db);
     assert_eq!(store.libraries().await.unwrap(), vec![created.clone()]);
+    // A join interrupted before its first sync is done reopens nothing,
+    // even though its library is the only one.
+    assert_eq!(store.active_library().await.unwrap(), None);
+    store.set_active_library(created.id).await.unwrap();
     assert_eq!(store.active_library().await.unwrap(), Some(created));
 }
 

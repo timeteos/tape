@@ -557,6 +557,28 @@ pub struct DeviceViewModel {
     pub sync: DeviceSyncViewModel,
 }
 
+/// How joining a library stands, in onboarding: pairing with the device
+/// that invited, then the first sync with it. The library opens once that
+/// sync is done and the user has finished the onboarding screens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum JoiningViewModel {
+    /// Not joining.
+    #[default]
+    Idle,
+    Pairing,
+    /// Operations received so far in the running attempt, and how many it
+    /// has to receive (0 until known).
+    Syncing {
+        received: u64,
+        to_receive: u64,
+    },
+    /// The first sync is done: the library opens once the user has finished
+    /// the onboarding screens.
+    Synced,
+    /// The library is being opened.
+    Opening,
+}
+
 /// Where syncing with a device stands. Updated page by page while a sync
 /// runs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

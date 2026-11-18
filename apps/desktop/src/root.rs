@@ -9,9 +9,9 @@ use gpui::{
 };
 use tape_app::{
     AlbumRowViewModel, AppCommand, CatalogViewModel, CommandSender, DeviceSettings, DownloadPlan,
-    DownloadsViewModel, LibraryInfoViewModel, PlayerViewModel, RemovalPlan, SetupCommand,
-    StatusViewModel, TagViewModel, TagsViewModel, TapeApp, TapeMode, TrackTagsViewModel,
-    TracklistViewModel,
+    DownloadsViewModel, JoiningViewModel, LibraryInfoViewModel, OnboardingCommand, PlayerViewModel,
+    RemovalPlan, StatusViewModel, TagViewModel, TagsViewModel, TapeApp, TapeMode,
+    TrackTagsViewModel, TracklistViewModel,
 };
 
 use crate::components::metadata_editor::EditorOrigin;
@@ -81,7 +81,11 @@ pub(crate) struct TapeRoot {
     pub(crate) app_shell: TapeApp,
     pub(crate) app_mode: TapeMode,
     pub(crate) app_commands: Option<CommandSender<AppCommand>>,
-    pub(crate) setup_commands: Option<CommandSender<SetupCommand>>,
+    pub(crate) onboarding_commands: Option<CommandSender<OnboardingCommand>>,
+    /// Joining a library, in onboarding: pairing, then the first sync.
+    pub(crate) joining: JoiningViewModel,
+    /// The screen of the onboarding flow shown while a library syncs.
+    pub(crate) onboarding_step: crate::components::onboarding::OnboardingStep,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) player_view: Option<PlayerViewModel>,
     pub(crate) catalog_view: CatalogViewModel,
@@ -144,7 +148,7 @@ pub(crate) struct TapeRoot {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LibrarySetupModal {
+pub(crate) enum LibraryOnboardingModal {
     CreateLibrary,
     JoinLibrary,
     ImportMusic,
@@ -236,7 +240,9 @@ impl TapeRoot {
             app_shell,
             app_mode: TapeMode::Loading,
             app_commands: None,
-            setup_commands: None,
+            onboarding_commands: None,
+            joining: JoiningViewModel::Idle,
+            onboarding_step: Default::default(),
             focus_handle: cx.focus_handle(),
             player_view: None,
             catalog_view: Default::default(),
@@ -444,7 +450,11 @@ impl Render for TapeRoot {
                 // As the header's import button: a device that can import,
                 // into an open library.
                 if this.app_mode == TapeMode::App && this.status_view.can_import {
-                    this.open_library_setup_modal(LibrarySetupModal::ImportMusic, window, cx);
+                    this.open_library_onboarding_modal(
+                        LibraryOnboardingModal::ImportMusic,
+                        window,
+                        cx,
+                    );
                 }
             }))
             .on_action(cx.listener(|this, _: &EditMetadata, window, cx| {
@@ -479,12 +489,18 @@ impl Render for TapeRoot {
                                 .flex_1()
                                 .overflow_hidden()
                                 .p(px(12.))
-                                .when_some(error.clone(), |this, error| {
-                                    this.child(
-                                        div().text_sm().text_color(t.text_error).child(error),
-                                    )
+                                .when(!self.shows_onboarding_flow(), |this| {
+                                    this.when_some(error.clone(), |this, error| {
+                                        this.child(
+                                            div().text_sm().text_color(t.text_error).child(error),
+                                        )
+                                    })
+                                    .child(self.render_empty_library(cx))
                                 })
-                                .child(self.render_empty_library(cx)),
+                                // It shows the error itself.
+                                .when(self.shows_onboarding_flow(), |this| {
+                                    this.child(self.render_onboarding_flow(error.clone(), cx))
+                                }),
                         )
                     })
                     .when(self.app_mode == TapeMode::App, |this| {

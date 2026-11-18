@@ -2,7 +2,7 @@
 //! as the app runs: who this device is, its database, and its network.
 //!
 //! The device is loaded when the app opens (`crate::tape`), before any
-//! state that can use it: the setup and app states hold it, the loading and
+//! state that can use it: the onboarding and app states hold it, the loading and
 //! error states do not.
 
 use std::collections::HashMap;

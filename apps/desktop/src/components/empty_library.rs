@@ -4,7 +4,7 @@ use gpui::{Context, div, px};
 use tape_app::{CatalogViewModel, TapeMode};
 
 use crate::components::ui::{h_flex, header_button, v_flex};
-use crate::root::{LibrarySetupModal, TapeRoot};
+use crate::root::{LibraryOnboardingModal, TapeRoot};
 use crate::theme::theme;
 
 impl TapeRoot {
@@ -25,31 +25,31 @@ impl TapeRoot {
 
         let (title, body, actions) = match self.app_mode {
             TapeMode::Loading => ("Opening…", "", div().flex()),
-            TapeMode::Setup => (
+            TapeMode::Onboarding => (
                 "Set up a library",
                 "Create a new library on this device, or join one from another device.",
                 div()
                     .flex()
                     .gap_2()
                     .child(header_button(
-                        "setup-create-library",
+                        "onboarding-create-library",
                         "Create library",
                         false,
                         cx.listener(|this, _, window, cx| {
-                            this.open_library_setup_modal(
-                                LibrarySetupModal::CreateLibrary,
+                            this.open_library_onboarding_modal(
+                                LibraryOnboardingModal::CreateLibrary,
                                 window,
                                 cx,
                             );
                         }),
                     ))
                     .child(header_button(
-                        "setup-join-library",
+                        "onboarding-join-library",
                         "Join a library",
                         false,
                         cx.listener(|this, _, window, cx| {
-                            this.open_library_setup_modal(
-                                LibrarySetupModal::JoinLibrary,
+                            this.open_library_onboarding_modal(
+                                LibraryOnboardingModal::JoinLibrary,
                                 window,
                                 cx,
                             );
@@ -65,7 +65,11 @@ impl TapeRoot {
                     "Import music",
                     false,
                     cx.listener(|this, _, window, cx| {
-                        this.open_library_setup_modal(LibrarySetupModal::ImportMusic, window, cx);
+                        this.open_library_onboarding_modal(
+                            LibraryOnboardingModal::ImportMusic,
+                            window,
+                            cx,
+                        );
                     }),
                 )),
             ),

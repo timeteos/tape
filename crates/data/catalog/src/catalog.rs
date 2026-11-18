@@ -880,6 +880,24 @@ impl Catalog {
         self.write(vec![kind]).await.map(drop)
     }
 
+    /// Run `fill`, which fills this catalog in bulk (the first sync of a
+    /// library just joined), with the search index out: kept up to date, it
+    /// costs several times what the rest of registering a track does. It is
+    /// built once `fill` is done. Nothing may search meanwhile.
+    pub async fn fill_without_search_index<T>(
+        &self,
+        fill: impl Future<Output = T>,
+    ) -> Result<T, CatalogError> {
+        {
+            let _author = self.inner.author.lock().await;
+            schema::drop_search_index(&self.inner.connection).await?;
+        }
+        let filled = fill.await;
+        let _author = self.inner.author.lock().await;
+        schema::create_search_index(&self.inner.connection).await?;
+        Ok(filled)
+    }
+
     /// Empty the projected tables and replay the whole log into them (ADR
     /// 0001, section 1). Used after schema changes; tests check that it
     /// gives the same tables as applying operations one by one.
