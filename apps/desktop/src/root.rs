@@ -8,7 +8,7 @@ use gpui::{
     relative, transparent_black,
 };
 use tape_app::{
-    AlbumRowViewModel, AppCommand, CatalogViewModel, CommandSender, DownloadPlan,
+    AlbumRowViewModel, AppCommand, CatalogViewModel, CommandSender, DeviceSettings, DownloadPlan,
     DownloadsViewModel, LibraryInfoViewModel, PlayerViewModel, RemovalPlan, SetupCommand,
     StatusViewModel, TagViewModel, TagsViewModel, TapeApp, TapeMode, TrackTagsViewModel,
     TracklistViewModel,
@@ -91,6 +91,7 @@ pub(crate) struct TapeRoot {
     /// `track_id` is the menu's.
     pub(crate) track_tags: TrackTagsViewModel,
     pub(crate) status_view: StatusViewModel,
+    pub(crate) settings: DeviceSettings,
     pub(crate) library_info_view: LibraryInfoViewModel,
     pub(crate) listening_stats_view: tape_app::ListeningStatsViewModel,
     pub(crate) stats_period: tape_app::StatsPeriod,
@@ -243,6 +244,7 @@ impl TapeRoot {
             tags_view: Default::default(),
             track_tags: TrackTagsViewModel::default(),
             status_view: Default::default(),
+            settings: Default::default(),
             library_info_view: Default::default(),
             downloads_view: Default::default(),
             listening_stats_view: Default::default(),
@@ -311,6 +313,10 @@ fn frame_overlay_actions<E: InteractiveElement>(element: E, _: &mut Context<Tape
 impl Render for TapeRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame_start = Instant::now();
+        crate::theme::set_theme(self.settings.theme, window.appearance());
+        window.set_rem_size(
+            crate::theme::BASE_REM_SIZE * crate::theme::text_scale(self.settings.text_size),
+        );
         let t = theme();
         self.sync_tag_header(window, cx);
         let decorations = window.window_decorations();
@@ -472,7 +478,7 @@ impl Render for TapeRoot {
                             v_flex()
                                 .flex_1()
                                 .overflow_hidden()
-                                .p_3()
+                                .p(px(12.))
                                 .when_some(error.clone(), |this, error| {
                                     this.child(
                                         div().text_sm().text_color(t.text_error).child(error),
@@ -506,8 +512,8 @@ impl Render for TapeRoot {
                                                 .when_some(error.clone(), |this, error| {
                                                     this.child(
                                                         div()
-                                                            .px_3()
-                                                            .py_2()
+                                                            .px(px(12.))
+                                                            .py(px(8.))
                                                             .text_sm()
                                                             .text_color(t.text_error)
                                                             .child(error),

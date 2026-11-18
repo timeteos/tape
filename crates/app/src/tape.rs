@@ -318,11 +318,11 @@ impl TapeApp {
             .map_err(|error| AppError::Failed(error.to_string()))?
     }
 
-    /// What `DeleteFiles(scope)` would delete, to confirm it first: the same,
-    /// with the files no other member has.
+    /// The catalog's estimate for confirming `DeleteFiles(scope)`, including
+    /// the tracks whose audio no other member has.
     pub async fn plan_removal(&self, scope: DownloadScope) -> AppResult<RemovalPlan> {
         let state = self.app_state()?;
-        let plan = async move { crate::files::downloads::plan_removal(&state, &scope).await };
+        let plan = async move { crate::files::cleanup::plan_removal(&state, &scope).await };
         self.inner
             .runtime
             .spawn(plan)
@@ -378,11 +378,7 @@ impl TapeApp {
             crate::files::downloads::open_downloading(&library, &device.row_changes).await;
         let notifications = Arc::new(crate::notifications::AppNotifications::new(
             self.inner.services.notifications.clone(),
-            device
-                .store
-                .notification_preferences()
-                .await
-                .unwrap_or_default(),
+            device.settings.clone(),
         ));
         let state = AppState::new(library, playback, device, notifications);
         // The library is shown with its content from the start, in the
@@ -398,8 +394,11 @@ impl TapeApp {
             state.publish_last_error(error);
             refresh_members(&state).await;
         }
-        self.set_state(TapeState::App(state.clone()))
-            .ok_or(AppError::Stale("application is quitting"))?;
+        crate::files::auto_download::start(&state, &self.inner.runtime);
+        if self.set_state(TapeState::App(state.clone())).is_none() {
+            state.auto_download.stop().await;
+            return Err(AppError::Stale("application is quitting"));
+        }
         let notification_state = state.clone();
         state.spawn_session_task(&self.inner.runtime, async move {
             notification_state.notifications.run().await;

@@ -3,7 +3,7 @@ use std::ops::Range;
 use tape_core::{AlbumId, ArtistId, TagId};
 
 use crate::catalog::FIRST_ROWS;
-use crate::{AlbumSortSpec, TrackSortSpec, default_album_sort};
+use crate::{AlbumSortSpec, ListingKind, TrackSortSpec, default_album_sort};
 
 /// Source of truth for what the catalog should show. Each method is one
 /// command (`AppCommand`); none can make a meaningless state.
@@ -51,33 +51,11 @@ pub(crate) fn sorted_tags(mut tags: Vec<TagId>) -> Vec<TagId> {
     tags
 }
 
-/// What the device database remembers a view by: the tag selection, empty
-/// for none, `:` for the tracks without tags. The local filter is not part
-/// of it.
-pub(crate) fn selection_key(selected_tags: &Option<Vec<TagId>>) -> String {
-    match selected_tags {
-        None => String::new(),
-        Some(tags) => {
-            let ids: Vec<&str> = tags.iter().map(|tag| tag.0.as_str()).collect();
-            format!(":{}", ids.join(","))
-        }
-    }
-}
-
 /// What a listing lists, and in which order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Shown {
     Tracks { sort: TrackSortSpec },
     Albums { sort: AlbumSortSpec },
-    Artists,
-}
-
-/// Which listing is shown, without its sort and range: what a tag selection
-/// remembers it last showed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ListingKind {
-    Tracks,
-    Albums,
     Artists,
 }
 

@@ -1,6 +1,26 @@
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use gpui::{Pixels, Rgba, px, rgb, rgba};
+use gpui::{Pixels, Rgba, WindowAppearance, px, rgb, rgba};
+use tape_app::{RowDensity, TextSize, ThemeChoice};
+
+pub(crate) const BASE_REM_SIZE: Pixels = px(16.);
+
+pub(crate) fn text_scale(size: TextSize) -> f32 {
+    match size {
+        TextSize::Small => 0.9,
+        TextSize::Default => 1.,
+        TextSize::Large => 1.15,
+    }
+}
+
+pub(crate) fn track_row_height(density: RowDensity, size: TextSize) -> Pixels {
+    let base = match density {
+        RowDensity::Comfortable => 36.,
+        RowDensity::Compact => 28.,
+    };
+    px(base * text_scale(size))
+}
 
 /// Semantic design tokens for the Tape UI.
 ///
@@ -92,14 +112,87 @@ pub(crate) struct Theme {
     pub duration_column_width: Pixels,
 }
 
-static THEME: OnceLock<Theme> = OnceLock::new();
+static DARK: OnceLock<Theme> = OnceLock::new();
+static LIGHT: OnceLock<Theme> = OnceLock::new();
+static USE_LIGHT: AtomicBool = AtomicBool::new(false);
+
+fn is_light(choice: ThemeChoice, appearance: WindowAppearance) -> bool {
+    match choice {
+        ThemeChoice::System => matches!(
+            appearance,
+            WindowAppearance::Light | WindowAppearance::VibrantLight
+        ),
+        ThemeChoice::Dark => false,
+        ThemeChoice::Light => true,
+    }
+}
+
+pub(crate) fn set_theme(choice: ThemeChoice, appearance: WindowAppearance) {
+    USE_LIGHT.store(is_light(choice, appearance), Ordering::Relaxed);
+}
 
 /// Returns a `&'static` reference to the active theme.
 pub(crate) fn theme() -> &'static Theme {
-    THEME.get_or_init(Theme::dark)
+    if USE_LIGHT.load(Ordering::Relaxed) {
+        LIGHT.get_or_init(Theme::light)
+    } else {
+        DARK.get_or_init(Theme::dark)
+    }
 }
 
 impl Theme {
+    fn light() -> Self {
+        Self {
+            bg_base: rgb(0xf6f3ee),
+            bg_header: rgb(0xefebe4),
+            bg_panel: rgb(0xf1ede6),
+            bg_surface: rgb(0xfbf9f5),
+            bg_input: rgb(0xffffff),
+            bg_muted: rgb(0xe7e2d9),
+            bg_active: rgb(0xddd6ca),
+            bg_overlay: rgba(0x1a14104d),
+            bg_title_bar: rgb(0xefebe4),
+            ghost_hover: rgb(0xe7e2d9),
+            ghost_selected: rgb(0xddd6ca),
+            icon: rgb(0x5b5348),
+            icon_muted: rgb(0x6f675b),
+            icon_disabled: rgba(0x6f675b66),
+            track_bg: rgb(0xf9f6f1),
+            track_bg_hover: rgb(0xebe5db),
+            border: rgb(0xe2dcd2),
+            border_modal: rgb(0xcfc6b8),
+            border_input: rgb(0xb9ae9d),
+            border_focus: rgb(0xa6583b),
+            divider: rgba(0x0000000f),
+            text_primary: rgb(0x231f1a),
+            text_secondary: rgb(0x4f483e),
+            text_muted: rgb(0x6f675b),
+            text_faint: rgb(0x8a8174),
+            text_error: rgb(0xb23a2e),
+            warning: rgb(0xa86a0c),
+            warning_bg: rgba(0xd9921c1f),
+            danger_text: rgb(0xb23a2e),
+            danger_border: rgba(0xb23a2e66),
+            danger_hover: rgba(0xb23a2e14),
+            danger: rgb(0xb5473c),
+            danger_fill_hover: rgb(0xa23e33),
+            danger_on_fill: rgb(0xfff4f1),
+            accent: rgb(0xa6583b),
+            accent_hover: rgb(0x944c31),
+            accent_on_fill: rgb(0xfff4f1),
+            selection: rgba(0xa6583b40),
+            success: rgb(0x3f7d4a),
+            field_dirty: rgb(0xa6583b),
+            artwork_fallback_bg: rgb(0xd5ccbe),
+            artwork_fallback_text: rgb(0x4f483e),
+            scrollbar_track: rgba(0x00000000),
+            scrollbar_thumb: rgba(0x00000026),
+            scrollbar_thumb_hover: rgba(0x00000040),
+            scrollbar_thumb_active: rgba(0x00000059),
+            ..*DARK.get_or_init(Self::dark)
+        }
+    }
+
     fn dark() -> Self {
         Self {
             // Backgrounds
@@ -175,3 +268,6 @@ impl Theme {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

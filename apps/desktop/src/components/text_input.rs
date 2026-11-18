@@ -13,11 +13,11 @@ use gpui::{
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
     KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
     Pixels, Point, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle,
-    Window, actions, fill, point, px, relative, size,
+    Window, actions, fill, point, px, relative, rems, size,
 };
 
 use crate::components::ui::h_flex;
-use crate::theme::theme;
+use crate::theme::{BASE_REM_SIZE, Theme, theme};
 
 actions!(
     tape_text_input,
@@ -74,6 +74,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
 /// The user changed the text (not [`TextInput::set_text`]).
 pub(crate) struct Edited;
 
+type InputColor = fn(&Theme) -> gpui::Rgba;
+
 pub(crate) struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
@@ -86,7 +88,7 @@ pub(crate) struct TextInput {
     read_only: bool,
     /// Text size, color and weight of an input that reads as plain text: its
     /// box shows only on hover and focus.
-    bare: Option<(f32, gpui::Rgba, gpui::FontWeight)>,
+    bare: Option<(f32, InputColor, gpui::FontWeight)>,
     /// How far the line is scrolled left, so the cursor stays visible.
     scroll_x: Pixels,
     last_layout: Option<ShapedLine>,
@@ -123,7 +125,7 @@ impl TextInput {
     }
 
     /// Draws the input as plain text of this size, color and weight.
-    pub(crate) fn bare(mut self, size: f32, color: gpui::Rgba, weight: gpui::FontWeight) -> Self {
+    pub(crate) fn bare(mut self, size: f32, color: InputColor, weight: gpui::FontWeight) -> Self {
         self.bare = Some((size, color, weight));
         self
     }
@@ -781,18 +783,21 @@ impl Element for TextElement {
 }
 
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme();
-        let (size, color, weight) = self.bare.unwrap_or((
-            13.,
-            if self.read_only {
-                t.text_muted
-            } else {
-                t.text_primary
-            },
-            gpui::FontWeight::NORMAL,
-        ));
-        let line_height = px(size + 5.);
+        let (size, color, weight) = self
+            .bare
+            .map(|(size, color, weight)| (size, color(t), weight))
+            .unwrap_or((
+                13.,
+                if self.read_only {
+                    t.text_muted
+                } else {
+                    t.text_primary
+                },
+                gpui::FontWeight::NORMAL,
+            ));
+        let line_height = window.rem_size() * ((size + 5.) / BASE_REM_SIZE.as_f32());
         h_flex()
             .w_full()
             .h(line_height + px(12.))
@@ -835,7 +840,7 @@ impl Render for TextInput {
                 }
             })
             .focus(|style| style.border_color(theme().border_focus))
-            .text_size(px(size))
+            .text_size(rems(size / 16.))
             .line_height(line_height)
             .font_weight(weight)
             .text_color(color)

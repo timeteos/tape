@@ -2,7 +2,7 @@ use gpui::prelude::*;
 use gpui::{Context, div, px};
 use tape_app::{AppCommand, CatalogCommand, CatalogViewModel};
 
-use crate::components::rail::Rail;
+use crate::components::rail::{Rail, list_rail_padding};
 use crate::components::ui::h_flex;
 use crate::components::uniform_list::uniform_list;
 use crate::root::TapeRoot;
@@ -21,7 +21,7 @@ impl TapeRoot {
         if window.metadata.total_count == 0 {
             return h_flex()
                 .flex_1()
-                .p_3()
+                .p(px(12.))
                 .justify_center()
                 .text_color(t.text_muted)
                 .child("No artists found.")
@@ -33,6 +33,7 @@ impl TapeRoot {
         let entity = cx.entity().clone();
         let window_entity = entity.clone();
         let base_handle = self.scroll.artists.0.borrow().base_handle.clone();
+        let side = self.settings.rail_side;
 
         div()
             .flex_1()
@@ -49,9 +50,7 @@ impl TapeRoot {
                             .id(("artist-row", index))
                             .w_full()
                             .h(px(ARTIST_ROW_HEIGHT))
-                            // Room for the rail at the left.
-                            .pl_6()
-                            .pr_3()
+                            .map(|row| list_rail_padding(row, side))
                             .border_b_1()
                             .border_color(theme().border);
                         // A row not loaded yet is an empty line.
@@ -90,6 +89,7 @@ impl TapeRoot {
             )
             .child(
                 Rail {
+                    side,
                     handle: &base_handle,
                     state: &self.rails.artists,
                     notify_id: cx.entity().entity_id(),

@@ -6,13 +6,15 @@
 
 use std::collections::{HashMap, HashSet};
 
-use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackFilter, TrackQuery};
+use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackFilter, TrackId, TrackQuery};
 use turso::params_from_iter;
 
 use crate::CatalogError;
 use crate::catalog::Catalog;
 use crate::query_sql::{self, FILES_COLUMNS, WITH_DOWNLOADING};
-use crate::types::{CollectionFiles, CollectionKind, FileRole, NeededFile, StoredCollection};
+use crate::types::{
+    CollectionFiles, CollectionKind, FileRole, NeededFile, RemovalCounts, StoredCollection,
+};
 use crate::util::invalid_id;
 
 impl Catalog {
@@ -162,30 +164,133 @@ impl Catalog {
         Ok((count(&row, 0)?, bytes(&row, 1)?))
     }
 
-    /// Of the tracks matching `filter` whose audio file this device has, those
-    /// no other member reported having: their only known copy is here.
-    pub async fn last_copies(&self, filter: &TrackFilter) -> Result<u32, CatalogError> {
+    /// The audio files of the tracks matching `filter` that this device neither
+    /// has nor downloads: each blob once, with its size, in the order of the
+    /// blobs (so that a cut by size falls at the same place every time).
+    pub async fn audio_to_download(
+        &self,
+        filter: &TrackFilter,
+    ) -> Result<Vec<NeededFile>, CatalogError> {
         let query = query_sql::tracks_where(
-            "SELECT COUNT(*) FROM tracks",
+            &format!("SELECT tracks.blob_id, MAX(tracks.size) FROM tracks {WITH_DOWNLOADING}"),
             filter,
             &[
-                "tracks.availability = 'local'",
-                "NOT EXISTS (SELECT 1 FROM remote_storage \
-                 JOIN devices ON devices.id = remote_storage.device \
-                 WHERE remote_storage.blob_id = tracks.blob_id \
-                 AND devices.local = 0 AND devices.removed = 0)",
+                "tracks.availability <> 'local'",
+                "downloading.blob_id IS NULL",
             ],
         )?;
+        let sql = format!(
+            "{} GROUP BY tracks.blob_id ORDER BY tracks.blob_id",
+            query.sql
+        );
         let mut rows = self
             .inner
             .readers
-            .query(&query.sql, params_from_iter(query.params))
+            .query(&sql, params_from_iter(query.params))
             .await?;
-        match rows.next().await? {
-            Some(row) => count(&row, 0),
-            None => Ok(0),
+        let mut files = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let blob: String = row.get(0)?;
+            files.push(NeededFile {
+                blob_id: BlobId::parse_text(&blob).map_err(invalid_id)?,
+                role: FileRole::Audio,
+                size_bytes: bytes(&row, 1)?,
+            });
         }
+        Ok(files)
     }
+
+    /// Removal counts from this catalog's file reports, with chosen tags and
+    /// playback protecting every scoped track that shares the same audio.
+    pub async fn removal_counts(
+        &self,
+        scope: &TrackFilter,
+        tags: Vec<TagId>,
+        playing: Option<&TrackId>,
+    ) -> Result<RemovalCounts, CatalogError> {
+        let kept = kept_blobs(tags)?;
+        let scoped = query_sql::tracks_where(
+            "SELECT tracks.blob_id, COUNT(*) AS scope_tracks,
+                    COUNT(CASE WHEN tracks.availability = 'local' THEN 1 END) AS local_tracks,
+                    MAX(CASE WHEN tracks.availability = 'local' THEN tracks.size END) AS size
+             FROM tracks",
+            scope,
+            &[],
+        )?;
+        let sql = format!(
+            "WITH kept_blobs AS ({}),
+                  scoped AS ({} GROUP BY tracks.blob_id),
+                  classified AS (
+                      SELECT *,
+                             blob_id IN (SELECT blob_id FROM kept_blobs) AS by_tag,
+                             blob_id IS (SELECT blob_id FROM tracks WHERE id = ?) AS by_playback
+                      FROM scoped
+                  )
+             SELECT SUM(scope_tracks),
+                    SUM(CASE WHEN NOT by_tag AND NOT by_playback THEN local_tracks END),
+                    SUM(CASE WHEN NOT by_tag AND NOT by_playback THEN size END),
+                    SUM(CASE WHEN local_tracks > 0 AND NOT by_tag AND NOT by_playback
+                             AND NOT EXISTS (
+                                 SELECT 1 FROM remote_storage
+                                 JOIN devices ON devices.id = remote_storage.device
+                                 WHERE remote_storage.blob_id = classified.blob_id
+                                   AND devices.local = 0 AND devices.removed = 0
+                             ) THEN local_tracks END),
+                    SUM(CASE WHEN by_tag THEN local_tracks END),
+                    SUM(CASE WHEN by_playback THEN local_tracks END)
+             FROM classified",
+            kept.sql, scoped.sql,
+        );
+        let params = kept
+            .params
+            .into_iter()
+            .chain(scoped.params)
+            .chain([playing.map_or(turso::Value::Null, |id| turso::Value::Text(id.0.clone()))]);
+        let mut rows = self
+            .inner
+            .readers
+            .query(&sql, params_from_iter(params))
+            .await?;
+        let Some(row) = rows.next().await? else {
+            return Ok(RemovalCounts::default());
+        };
+        Ok(RemovalCounts {
+            scope_tracks: count(&row, 0)?,
+            tracks: count(&row, 1)?,
+            bytes: bytes(&row, 2)?,
+            last_copies: count(&row, 3)?,
+            auto_kept: count(&row, 4)?,
+            playing: count(&row, 5)? > 0,
+        })
+    }
+
+    /// Audio blobs in the scope that a chosen tag keeps, including when the
+    /// tag is on another track with the same blob.
+    pub async fn audio_kept_by_tags(
+        &self,
+        scope: &TrackFilter,
+        tags: Vec<TagId>,
+    ) -> Result<HashSet<BlobId>, CatalogError> {
+        if tags.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let kept = kept_blobs(tags)?;
+        let scoped = query_sql::tracks_where(
+            "SELECT DISTINCT tracks.blob_id FROM tracks",
+            scope,
+            &["tracks.blob_id IN (SELECT blob_id FROM kept_blobs)"],
+        )?;
+        let sql = format!("WITH kept_blobs AS ({}) {}", kept.sql, scoped.sql);
+        let params = params_from_iter(kept.params.into_iter().chain(scoped.params));
+        let mut rows = self.inner.readers.query(&sql, params).await?;
+        let mut blobs = HashSet::new();
+        while let Some(row) = rows.next().await? {
+            let blob: String = row.get(0)?;
+            blobs.insert(BlobId::parse_text(&blob).map_err(invalid_id)?);
+        }
+        Ok(blobs)
+    }
+
     /// The files of the tracks matching `filter`: their audio, then the
     /// covers they show (their own, or their album's), each once, in the
     /// tracks' order.
@@ -306,6 +411,14 @@ impl Catalog {
         }
         Ok(used)
     }
+}
+
+fn kept_blobs(tags: Vec<TagId>) -> Result<query_sql::SqlQuery, CatalogError> {
+    query_sql::tracks_where(
+        "SELECT tracks.blob_id FROM tracks",
+        &TrackFilter::has_any_tag(tags),
+        &[],
+    )
 }
 
 /// `CollectionFiles` from the columns `FILES_COLUMNS`, from `first` on. Sums

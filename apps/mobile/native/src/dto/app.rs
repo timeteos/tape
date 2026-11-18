@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use tape_app::{AppView, StateView, StatusViewModel};
+use tape_app::{AppView, NotificationPreferences, StateView, StatusViewModel};
 
 use crate::{
     MobileBridgeResult,
@@ -71,8 +71,8 @@ impl TryFrom<StateView> for AppStateDto {
     }
 }
 
-impl From<&StatusViewModel> for NotificationSettingsDto {
-    fn from(status: &StatusViewModel) -> Self {
+impl NotificationSettingsDto {
+    pub(crate) fn new(status: &StatusViewModel, preferences: NotificationPreferences) -> Self {
         Self {
             permission: match status.notification_permission {
                 tape_app::NotificationPermission::Granted => "granted",
@@ -84,8 +84,8 @@ impl From<&StatusViewModel> for NotificationSettingsDto {
             }
             .into(),
             pending: status.notification_permission_pending,
-            download_errors: status.notification_preferences.download_errors,
-            now_playing: status.notification_preferences.now_playing,
+            download_errors: preferences.download_errors,
+            now_playing: preferences.now_playing,
         }
     }
 }
@@ -95,7 +95,10 @@ impl TryFrom<AppView> for AppDto {
 
     fn try_from(value: AppView) -> MobileBridgeResult<Self> {
         Ok(Self {
-            notification_settings: (&value.status.view).into(),
+            notification_settings: NotificationSettingsDto::new(
+                &value.status.view,
+                value.settings.view.notifications,
+            ),
             player: value.player.view.map(PlayerDto::from),
             library: value.catalog.view.try_into()?,
             tracklist: value.tracklist.view.try_into()?,

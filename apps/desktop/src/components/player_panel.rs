@@ -68,7 +68,7 @@ impl TapeRoot {
             .child(
                 h_flex()
                     .flex_none()
-                    .pl_3()
+                    .pl(px(12.))
                     .gap_1()
                     .child(icon_button(
                         "previous-track",
@@ -155,7 +155,7 @@ impl TapeRoot {
                     ),
             )
             // ── Tracklist button ──
-            .child(div().flex_none().pr_3().child(icon_button(
+            .child(div().flex_none().pr(px(12.)).child(icon_button(
                 "queue-toggle",
                 Icon::ListMusic,
                 self.is_tracklist_panel_open,

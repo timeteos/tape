@@ -1,7 +1,7 @@
 use crate::components::ui::{link_button, modal_card, modal_layer};
 use crate::root::TapeRoot;
 use crate::theme::theme;
-use gpui::{Context, div, prelude::*};
+use gpui::{Context, div, prelude::*, px};
 use tape_app::{AppCommand, PlaybackCommand};
 
 impl TapeRoot {
@@ -25,7 +25,7 @@ impl TapeRoot {
             )
         };
         let card = modal_card(420.)
-            .p_4()
+            .p(px(16.))
             .gap_3()
             .text_color(theme().text_primary)
             .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Replace the tracklist?"))

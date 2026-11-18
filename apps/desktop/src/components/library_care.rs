@@ -9,7 +9,7 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{
     App, ClickEvent, Context, FocusHandle, ObjectFit, ScrollStrategy, UniformListScrollHandle,
-    Window, div, img, px,
+    Window, div, img, px, rems,
 };
 use tape_app::{
     CareReport, CoverCandidate, Finding, FindingKind, TrackDetails, TrackField, TrackValue,
@@ -488,11 +488,11 @@ impl TapeRoot {
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_size(px(15.))
+                            .text_size(rems(15. / 16.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child("Library care"),
                     )
-                    .child(div().text_size(px(12.)).text_color(t.text_muted).child(
+                    .child(div().text_xs().text_color(t.text_muted).child(
                         status.unwrap_or_else(|| "A little care for your collection".to_owned()),
                     )),
             )
@@ -527,7 +527,7 @@ impl TapeRoot {
                         )
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_xs()
                                 .text_color(t.text_muted)
                                 .child("The scan reads your library on this device only."),
                         )
@@ -598,7 +598,7 @@ impl TapeRoot {
                         h_flex()
                             .id(("care-finding", index))
                             .h(px(56.))
-                            .px_2()
+                            .px(px(8.))
                             .py(px(6.))
                             .gap_2()
                             .rounded_sm()
@@ -614,7 +614,7 @@ impl TapeRoot {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(12.))
+                                            .text_xs()
                                             .text_color(t.text_muted)
                                             .child(finding.reason.clone()),
                                     ),
@@ -625,7 +625,7 @@ impl TapeRoot {
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_xs()
                                     .text_color(t.text_secondary)
                                     .child("Review →"),
                             )
@@ -660,10 +660,10 @@ impl TapeRoot {
                     .border_t_1()
                     .border_b_1()
                     .border_color(t.divider)
-                    .py_1()
+                    .py(px(4.))
                     .child(list),
             )
-            .child(div().text_size(px(12.)).text_color(t.text_faint).child(
+            .child(div().text_xs().text_color(t.text_faint).child(
                 "Nothing is changed without you. Skipped findings come back at the next scan.",
             ))
             .into_any_element()
@@ -704,14 +704,14 @@ impl TapeRoot {
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_size(px(15.))
+                            .text_size(rems(15. / 16.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(title),
                     )
                     .child(div().truncate().child(finding.subject.clone()))
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_xs()
                             .text_color(t.text_muted)
                             .child(finding.reason.clone()),
                     ),
@@ -799,7 +799,7 @@ impl TapeRoot {
                             .id("care-replace-covers")
                             .gap_1()
                             .cursor_pointer()
-                            .text_size(px(12.))
+                            .text_xs()
                             .text_color(t.text_secondary)
                             .child(checkbox(replace))
                             .child("Replace existing covers too")
@@ -854,15 +854,10 @@ impl TapeRoot {
                     .child(content),
             )
             .children(screen.message.clone().map(warning_note))
-            .children(note.map(|note| {
-                div()
-                    .text_size(px(12.))
-                    .text_color(t.text_faint)
-                    .child(note)
-            }))
+            .children(note.map(|note| div().text_xs().text_color(t.text_faint).child(note)))
             .child(
                 h_flex()
-                    .pt_3()
+                    .pt(px(12.))
                     .border_t_1()
                     .border_color(t.divider)
                     .justify_end()
@@ -880,18 +875,15 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let summary = div()
-            .text_size(px(12.))
-            .text_color(t.text_muted)
-            .child(format!(
-                "{} without a cover",
-                tracks_text(
-                    details
-                        .iter()
-                        .filter(|d| d.track.cover_art.is_none())
-                        .count()
-                )
-            ));
+        let summary = div().text_xs().text_color(t.text_muted).child(format!(
+            "{} without a cover",
+            tracks_text(
+                details
+                    .iter()
+                    .filter(|d| d.track.cover_art.is_none())
+                    .count()
+            )
+        ));
         let search = match (&care.covers, self.status_view.can_import) {
             _ if screen.busy => div()
                 .text_color(t.text_muted)
@@ -919,7 +911,7 @@ impl TapeRoot {
                 render_cover_search(search, on_search, on_use)
             }
             (None, true) => div()
-                .text_size(px(12.))
+                .text_xs()
                 .text_color(t.text_muted)
                 .child("These tracks have no album name to search for; choose a local image.")
                 .into_any_element(),
@@ -962,8 +954,8 @@ fn suggestion_table(finding: &Finding, details: &[TrackDetails]) -> gpui::AnyEle
     let header = div()
         .flex()
         .gap_2()
-        .pb_1()
-        .text_size(px(12.))
+        .pb(px(4.))
+        .text_xs()
         .when(many, |this| {
             this.child(cell("Track".to_owned(), t.text_muted))
         })
@@ -976,7 +968,7 @@ fn suggestion_table(finding: &Finding, details: &[TrackDetails]) -> gpui::AnyEle
             div()
                 .flex()
                 .gap_2()
-                .py_1()
+                .py(px(4.))
                 .border_t_1()
                 .border_color(t.divider)
                 .when(many, |this| {
@@ -997,14 +989,14 @@ fn duplicate_table(details: &[TrackDetails]) -> gpui::AnyElement {
         div()
             .flex()
             .gap_2()
-            .py_1()
+            .py(px(4.))
             .border_t_1()
             .border_color(t.divider)
             .child(
                 div()
                     .w(px(110.))
                     .flex_none()
-                    .text_size(px(12.))
+                    .text_xs()
                     .text_color(t.text_muted)
                     .child(name.to_owned()),
             )
@@ -1099,8 +1091,8 @@ fn duplicate_table(details: &[TrackDetails]) -> gpui::AnyElement {
         .when(details.len() > 3, |this| {
             this.child(
                 div()
-                    .pt_1()
-                    .text_size(px(12.))
+                    .pt(px(4.))
+                    .text_xs()
                     .text_color(t.text_muted)
                     .child(format!("and {} more", details.len() - 3)),
             )

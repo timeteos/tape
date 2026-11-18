@@ -20,6 +20,6 @@ pub use catalog::{Catalog, CatalogOperationEvent, TrackIdRows};
 pub use error::CatalogError;
 pub use types::{
     CatalogConfig, CatalogTrackRow, CollectionFiles, CollectionKind, Device, EditResult, FileRole,
-    FoundAlbum, FoundArtist, FoundTrack, LibraryInfo, ListingTotals, NeededFile, SearchResults,
-    SortValue, StoredCollection, Tag, TagUsage, Track, TrackEdit,
+    FoundAlbum, FoundArtist, FoundTrack, LibraryInfo, ListingTotals, NeededFile, RemovalCounts,
+    SearchResults, SortValue, StoredCollection, Tag, TagUsage, Track, TrackEdit,
 };

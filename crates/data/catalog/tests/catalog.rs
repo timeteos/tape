@@ -1159,6 +1159,73 @@ async fn unreported_blobs_are_the_remote_ones_once_each() {
 }
 
 #[tokio::test]
+async fn removal_counts_protect_audio_shared_with_a_tagged_track_outside_the_scope() {
+    use tape_catalog::RemovalCounts;
+
+    let laptop = memory_catalog(LAPTOP).await;
+    let phone = memory_catalog(PHONE).await;
+    let tracks = laptop
+        .register_tracks(vec![
+            new_track("Tagged", "Other", 1),
+            new_track("Shares tagged audio", "Album", 1),
+            new_track("Last copy", "Album", 2),
+            new_track("Shares last copy", "Album", 2),
+            new_track("On both devices", "Album", 3),
+            new_track("Not local", "Album", 4),
+        ])
+        .await
+        .unwrap();
+    let tag = laptop.create_tag("Keep").await.unwrap();
+    laptop.add_tag_to_tracks(&tag, &tracks[..1]).await.unwrap();
+    laptop
+        .acquired_files(vec![blob(1), blob(2), blob(3)])
+        .await
+        .unwrap();
+    phone.acquired_files(vec![blob(3), blob(4)]).await.unwrap();
+    sync(&phone, &laptop).await;
+    let album = laptop.track(&tracks[1]).await.unwrap().unwrap().album_id;
+    let scope = TrackFilter::album(album);
+    assert_eq!(
+        laptop.removal_counts(&scope, vec![], None).await.unwrap(),
+        RemovalCounts {
+            scope_tracks: 5,
+            tracks: 4,
+            bytes: 12_000,
+            last_copies: 3,
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        laptop
+            .removal_counts(&scope, vec![tag.clone()], None)
+            .await
+            .unwrap(),
+        RemovalCounts {
+            scope_tracks: 5,
+            tracks: 3,
+            bytes: 8_000,
+            last_copies: 2,
+            auto_kept: 1,
+            playing: false,
+        }
+    );
+    assert_eq!(
+        laptop
+            .removal_counts(&scope, vec![tag], Some(&tracks[2]))
+            .await
+            .unwrap(),
+        RemovalCounts {
+            scope_tracks: 5,
+            tracks: 1,
+            bytes: 4_000,
+            last_copies: 0,
+            auto_kept: 1,
+            playing: true,
+        }
+    );
+}
+
+#[tokio::test]
 async fn collections_count_their_files_here_and_being_downloaded() {
     use tape_catalog::CollectionFiles;
     use tape_core::{AlbumId, TagId};
@@ -1266,15 +1333,14 @@ async fn collections_count_their_files_here_and_being_downloaded() {
     // The phone has "Four" too: only "One" has its last copy here.
     phone.acquired_files(vec![blob(4)]).await.unwrap();
     sync(&phone, &laptop).await;
-    assert_eq!(laptop.last_copies(&TrackFilter::All).await.unwrap(), 1);
-    assert_eq!(laptop.last_copies(&in_album).await.unwrap(), 1);
-    assert_eq!(
-        laptop
-            .last_copies(&TrackFilter::album(other.clone()))
-            .await
-            .unwrap(),
-        0
-    );
+    let holders = laptop
+        .file_holders_among(&[blob(1), blob(4)])
+        .await
+        .unwrap();
+    assert_eq!(holders[&blob(1)].len(), 1);
+    assert_eq!(holders[&blob(1)][0].id, LAPTOP);
+    assert_eq!(holders[&blob(4)].len(), 2);
+    assert!(holders[&blob(4)].iter().any(|device| device.id == PHONE));
 
     // Titles, for the files the downloads show.
     let titles = tokio::time::timeout(
@@ -1297,6 +1363,34 @@ async fn collections_count_their_files_here_and_being_downloaded() {
     assert_eq!(
         laptop.collection_files(&in_album).await.unwrap(),
         files(3, 1, 0)
+    );
+
+    // The audio files to fetch: each blob once, with its size, in the
+    // blobs' order, those here or being downloaded left out.
+    let wanted = |filter: TrackFilter| {
+        let laptop = laptop.clone();
+        async move {
+            let files = laptop.audio_to_download(&filter).await.unwrap();
+            files
+                .into_iter()
+                .map(|file| (file.blob_id, file.size_bytes))
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(
+        wanted(TrackFilter::All).await,
+        [(blob(2), 4_000), (blob(3), 4_000)]
+    );
+    laptop.mark_downloading(&blob(2), true).await.unwrap();
+    assert_eq!(wanted(TrackFilter::All).await, [(blob(3), 4_000)]);
+    // The tag holds "One" (here) and "Three".
+    let tagged = TrackFilter::has_any_tag(vec![tag.clone(), TagId("tag:none".into())]);
+    assert_eq!(wanted(tagged).await, [(blob(3), 4_000)]);
+    assert!(wanted(TrackFilter::has_any_tag(vec![])).await.is_empty());
+    assert!(
+        wanted(TrackFilter::has_any_tag(vec![TagId("tag:none".into())]))
+            .await
+            .is_empty()
     );
 }
 

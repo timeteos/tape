@@ -19,6 +19,7 @@ pub use metadata::{
 mod playback;
 mod projection;
 mod runtime;
+mod settings;
 mod state;
 mod store;
 mod tape;
@@ -38,6 +39,10 @@ pub use files::importer::{
     ImportError, ImportPlan, Importer, Playlist, Prepared, PreparedFile, Source,
 };
 pub use runtime::{CommandSender, CommandView, ViewNode};
+pub use settings::{
+    DeviceSettings, DeviceSettingsChange, ListingKind, ListingView, NotificationPreferences,
+    RailSide, RowDensity, TagSelection, TextSize, ThemeChoice, TrackColumn, TrackColumns,
+};
 pub use state::app::AppView;
 pub use state::setup::SetupView;
 pub use store::library_storage::{ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageService};
@@ -49,5 +54,4 @@ pub use view_models::*;
 
 pub use tape_device_name::{DeviceNameProvider, SystemDeviceName};
 
-pub use notifications::NotificationPreferences;
 pub use tape_notifications::{Notifications, Permission as NotificationPermission};

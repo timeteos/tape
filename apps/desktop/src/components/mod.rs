@@ -23,6 +23,7 @@ pub(crate) mod rail;
 pub(crate) mod removal_modal;
 pub(crate) mod scrollbar;
 mod search_modal;
+mod settings_modal;
 pub(crate) mod sort_header;
 pub(crate) mod text_input;
 mod tooltip;

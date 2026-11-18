@@ -7,7 +7,7 @@ use tape_core::AlbumSort;
 
 use crate::components::downloads::collection_badge;
 use crate::components::drag::{DragPreview, DraggedAlbum};
-use crate::components::rail::Rail;
+use crate::components::rail::{HIT_WIDTH, Rail, pad_for_rail};
 use crate::components::sort_header::{sort_header_cell, sort_mark};
 use crate::components::track_list::artwork;
 use crate::components::ui::{h_flex, v_flex};
@@ -43,7 +43,7 @@ impl TapeRoot {
             .w_full()
             .h(px(28.))
             .gap_3()
-            .pr_4()
+            .pr(px(16.))
             .text_sm()
             .text_color(t.text_secondary)
             .children(
@@ -77,7 +77,7 @@ impl TapeRoot {
         if album_data.window.metadata.total_count == 0 {
             return h_flex()
                 .flex_1()
-                .p_3()
+                .p(px(12.))
                 .justify_center()
                 .text_color(t.text_muted)
                 .child("No albums found.")
@@ -130,7 +130,7 @@ impl TapeRoot {
                     .child(artwork)
                     .child(
                         v_flex()
-                            .p_2()
+                            .p(px(8.))
                             .gap_1()
                             .child(
                                 h_flex()
@@ -180,6 +180,7 @@ impl TapeRoot {
         // As the grid was laid out last.
         let per_line = grid.columns(handle.bounds().size.width);
         let rail = Rail {
+            side: self.settings.rail_side,
             handle: &handle,
             state: &self.rails.albums,
             notify_id,
@@ -192,15 +193,14 @@ impl TapeRoot {
         .render();
 
         // No bottom padding: the grid scrolls down to the window's edge, and
-        // its own padding spaces the last row. The grid leaves room at its
-        // left for the rail.
+        // its own padding spaces the last row.
         v_flex()
             .flex_1()
             .flex_basis(relative(0.))
             .min_h_0()
             .gap_2()
-            .pl_3()
-            .pt_3()
+            .pl(px(12.))
+            .pt(px(12.))
             .overflow_hidden()
             .child(self.render_album_sort_header(cx))
             .child(
@@ -211,7 +211,7 @@ impl TapeRoot {
                     .flex_basis(relative(0.))
                     .min_h_0()
                     .relative()
-                    .pl_5()
+                    .map(|grid| pad_for_rail(grid, self.settings.rail_side, HIT_WIDTH))
                     .child(grid)
                     .child(rail),
             )

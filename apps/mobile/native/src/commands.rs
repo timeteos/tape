@@ -2,8 +2,9 @@ use std::future::Future;
 use std::sync::Mutex;
 
 use tape_app::{
-    AppCommand, AppView, CatalogCommand, CollectionKind, CommandView, DeviceCommand, DownloadScope,
-    FileCommand, NotificationCommand, Order, PlaybackCommand, SetupCommand, StateView, TapeApp,
+    AppCommand, AppView, CatalogCommand, CollectionKind, CommandView, DeviceCommand,
+    DeviceSettingsChange, DownloadScope, FileCommand, NotificationCommand, Order, PlaybackCommand,
+    SetupCommand, StateView, TapeApp,
 };
 use tape_core::{AlbumSort, AlbumSortOrder, TagId, TrackSort, TrackSortOrder};
 
@@ -122,8 +123,8 @@ impl MobileBridge {
         download_errors: Option<bool>,
         now_playing: Option<bool>,
     ) -> MobileBridgeResult<()> {
-        self.dispatch_app(AppCommand::Notifications(
-            NotificationCommand::SetNotificationPreferences {
+        self.dispatch_app(AppCommand::UpdateDeviceSettings(
+            DeviceSettingsChange::Notifications {
                 download_errors,
                 now_playing,
             },

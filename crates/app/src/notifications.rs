@@ -1,5 +1,6 @@
 //! App policy for local OS notifications. No network messages or catalog ops.
-use crate::{AppResult, PlaybackState, PlayerViewModel};
+use crate::runtime::RuntimeNode;
+use crate::{AppResult, DeviceSettings, NotificationPreferences, PlaybackState, PlayerViewModel};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -11,20 +12,6 @@ use tokio::sync::watch;
 const NOW_PLAYING: &str = "tape.now-playing";
 const DOWNLOAD_ERRORS: &str = "tape.download-errors";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NotificationPreferences {
-    pub download_errors: bool,
-    pub now_playing: bool,
-}
-impl Default for NotificationPreferences {
-    fn default() -> Self {
-        Self {
-            download_errors: true,
-            now_playing: false,
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 struct Pending {
     revision: u64,
@@ -33,7 +20,7 @@ struct Pending {
 
 pub(crate) struct AppNotifications {
     pub(crate) backend: Arc<dyn Notifications>,
-    preferences: Mutex<NotificationPreferences>,
+    settings: RuntimeNode<DeviceSettings>,
     track: Mutex<Option<tape_core::TrackId>>,
     requesting_permission: AtomicBool,
     refreshing_permission: AtomicBool,
@@ -44,11 +31,11 @@ pub(crate) struct AppNotifications {
 impl AppNotifications {
     pub(crate) fn new(
         backend: Arc<dyn Notifications>,
-        preferences: NotificationPreferences,
+        settings: RuntimeNode<DeviceSettings>,
     ) -> Self {
         Self {
             backend,
-            preferences: Mutex::new(preferences),
+            settings,
             track: Mutex::new(None),
             requesting_permission: AtomicBool::new(false),
             refreshing_permission: AtomicBool::new(false),
@@ -56,15 +43,15 @@ impl AppNotifications {
             pending: watch::channel([None, None]).0,
         }
     }
-    pub(crate) fn preferences(&self) -> NotificationPreferences {
-        *self.preferences.lock().unwrap_or_else(|e| e.into_inner())
-    }
-    pub(crate) fn set_preferences(&self, preferences: NotificationPreferences) {
-        *self.preferences.lock().unwrap_or_else(|e| e.into_inner()) = preferences;
-        if !preferences.now_playing {
+    pub(crate) fn clear_disabled(
+        &self,
+        previous: NotificationPreferences,
+        next: NotificationPreferences,
+    ) {
+        if previous.now_playing && !next.now_playing {
             self.set_slot(0, None);
         }
-        if !preferences.download_errors {
+        if previous.download_errors && !next.download_errors {
             self.set_slot(1, None);
         }
     }
@@ -93,35 +80,39 @@ impl AppNotifications {
             return;
         }
         *previous = player.track_id.clone();
-        if self.preferences().now_playing {
-            self.set_slot(
-                0,
-                Some(Notification {
-                    id: NOW_PLAYING.into(),
-                    title: player.title.clone(),
-                    body: player.artist.clone(),
-                    image: player.artwork_path.clone(),
-                }),
-            );
-        }
+        self.settings.read(|settings| {
+            if settings.notifications.now_playing {
+                self.set_slot(
+                    0,
+                    Some(Notification {
+                        id: NOW_PLAYING.into(),
+                        title: player.title.clone(),
+                        body: player.artist.clone(),
+                        image: player.artwork_path.clone(),
+                    }),
+                );
+            }
+        });
     }
     pub(crate) fn download_error(&self, reason: String, count: usize) {
-        if self.preferences().download_errors {
-            self.set_slot(
-                1,
-                Some(Notification {
-                    id: DOWNLOAD_ERRORS.into(),
-                    title: if count == 1 {
-                        "Download failed".into()
-                    } else {
-                        // Files, not tracks: a track's cover counts too.
-                        format!("{count} files could not be downloaded")
-                    },
-                    body: reason,
-                    image: None,
-                }),
-            );
-        }
+        self.settings.read(|settings| {
+            if settings.notifications.download_errors {
+                self.set_slot(
+                    1,
+                    Some(Notification {
+                        id: DOWNLOAD_ERRORS.into(),
+                        title: if count == 1 {
+                            "Download failed".into()
+                        } else {
+                            // Files, not tracks: a track's cover counts too.
+                            format!("{count} files could not be downloaded")
+                        },
+                        body: reason,
+                        image: None,
+                    }),
+                );
+            }
+        });
     }
     pub(crate) async fn run(&self) {
         let mut pending = self.pending.subscribe();
@@ -133,7 +124,7 @@ impl AppNotifications {
                     continue;
                 };
                 sent[index] = item.revision;
-                let preferences = self.preferences();
+                let preferences = self.settings.read(|settings| settings.notifications);
                 let enabled = [preferences.now_playing, preferences.download_errors][index];
                 if item.notification.is_some() && !enabled {
                     continue;
@@ -200,16 +191,12 @@ impl DownloadAlerts {
     }
 }
 
-pub(crate) async fn handle(
+pub(crate) fn handle(
     state: &crate::state::app::AppState,
     command: crate::NotificationCommand,
 ) -> AppResult<()> {
     use crate::NotificationCommand::*;
     match command {
-        SetNotificationPreferences {
-            download_errors,
-            now_playing,
-        } => set_preferences(state, download_errors, now_playing).await,
         RequestNotificationPermission => {
             request_permission(state);
             Ok(())
@@ -221,25 +208,6 @@ pub(crate) async fn handle(
     }
 }
 
-async fn set_preferences(
-    state: &crate::state::app::AppState,
-    download_errors: Option<bool>,
-    now_playing: Option<bool>,
-) -> AppResult<()> {
-    let current = state.notifications.preferences();
-    let preferences = NotificationPreferences {
-        download_errors: download_errors.unwrap_or(current.download_errors),
-        now_playing: now_playing.unwrap_or(current.now_playing),
-    };
-    state
-        .device
-        .store
-        .set_notification_preferences(preferences)
-        .await?;
-    state.notifications.set_preferences(preferences);
-    state.update_status(|status| status.notification_preferences = preferences);
-    Ok(())
-}
 // The OS dialog can stay open indefinitely. Neither the request nor a status
 // query belongs on the serial command queue. Guards reset even on task abort.
 struct PermissionGuard<'a>(&'a AtomicBool);

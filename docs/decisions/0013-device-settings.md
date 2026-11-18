@@ -1,0 +1,184 @@
+# 0013. Device settings
+
+- Status: Proposed; implemented on desktop (settings modal); mobile edits only
+  its notification preferences
+- Date: 2026-11-18
+
+## Context
+
+Some choices belong to one device, not to a library:
+
+- how the app looks: theme, row density, text size, which track columns
+  show, which side the rail is on;
+- which notifications it sends;
+- which listing and sorts each tag selection last showed;
+- which tags' tracks it keeps on its disk, and how much free space those
+  downloads must leave ([0005](0005-downloads.md), "Automatic downloads").
+
+A library is replicated ([0001](0001-operation-log-and-replication.md)); these
+choices are not. A laptop and a phone sharing a library want different
+columns, text sizes and downloads. Some of the choices exist before any library
+does: the setup screen has a theme too.
+
+The question: where do these choices live, how is their format checked, and how
+does an edit reach the disk and the UI without two edits overwriting each
+other?
+
+## Decision
+
+### One value per device
+
+All of them are one value, `DeviceSettings` (`crates/app/src/settings.rs`).
+It is stored as JSON in the device database
+([0003](0003-device-storage.md)), in `config_store_meta` under the key
+`device_settings`. It is never replicated.
+
+| Field | Holds |
+|---|---|
+| `theme` | `System` (follows the OS), `Dark`, `Light` |
+| `row_density`, `text_size` | track row height and text scale |
+| `columns` | which optional track columns show |
+| `rail_side` | left or right |
+| `notifications` | download errors, track changes |
+| `auto_download_margin_bytes` | free space automatic downloads leave (5 GB) |
+| `listings` | per tag selection (`TagSelection`): the listing last shown, its track sort, its album sort |
+| `auto_download_tags` | per `LibraryId`: the tags whose tracks this device keeps |
+
+A device is one person's: these settings say how that person likes to see and
+keep their music, whichever library they open. They are not per library. The
+listing and sorts of all the music (no tag selected) are one entry, which
+every library on the device opens on. A tag selection's entry is keyed by tag
+ids, which belong to one library. Only the automatic download tags are kept
+per library, keyed by library id, because a tag only exists in its library.
+
+### Format and version
+
+The stored text is an envelope:
+
+```json
+{"version": 1, "settings": { "theme": "System", "...": "..." }}
+```
+
+- `SETTINGS_VERSION` names the format. Any change to the fields or their
+  serialized form bumps it.
+- On reading: no value is the default settings. A different version, or text
+  that does not parse, is the default settings and a warning in the log.
+  There is no migration: a version change resets this device's preferences
+  once.
+- No field has a serde default, so a value written by another format never
+  half-parses into a mix of stored and default fields.
+- A test pins the exact JSON of the default settings. Changing a field without
+  changing that string fails it, and the string sits next to the rule to bump
+  the version.
+- Sorts are the exception. Their keys are `tape_core` types, outside this
+  file and outside the pinned string. A stored sort that does not parse, repeats
+  a key, or orders by tag order descending reads as no sort: the listing takes
+  its default, and the rest of the settings are kept.
+
+### Edits
+
+Every edit goes through `Device::update_settings` as a closure that edits the
+current value. Settings commands carry a `DeviceSettingsChange` (such as
+`SetTheme` or `SetTrackColumn`), which the controller applies to
+`DeviceSettings`. Internal callers use methods on `DeviceSettings` to edit
+listings and automatic download tags. `Device::update_settings`:
+
+1. takes `Device::settings_write`, so edits run one at a time;
+2. applies the change to the current settings;
+3. writes the whole value to the device database;
+4. publishes it on the `device.settings` runtime node;
+5. returns the settings before and after, for callers that react to a
+   difference (notifications turned off, a new margin).
+
+An edit names one field rather than carrying a whole value. Two quick clicks
+(two columns hidden in a row, a sort changed while a tag is ticked) then
+cannot overwrite each other with a stale copy.
+
+```mermaid
+sequenceDiagram
+    participant UI as Desktop / mobile
+    participant C as Controller or files worker
+    participant D as Device::update_settings
+    participant DB as device database
+    participant N as device.settings node
+    UI->>C: a command (settings, sort, listing, tag)
+    C->>D: closure editing DeviceSettings
+    D->>D: lock settings_write, apply to current
+    D->>DB: write JSON envelope
+    D->>N: publish
+    N-->>UI: new DeviceSettings (watch)
+```
+
+Who sends edits:
+
+- the settings modal: `AppCommand::UpdateDeviceSettings`, or
+  `SetupCommand::UpdateDeviceSettings` on the setup screen;
+- the catalog: changing the listing, its sort or the tag selection remembers
+  them (`catalog/mod.rs`, `catalog/tags.rs`);
+- the files worker: `FileCommand::SetAutoDownloadTag`
+  (`files/auto_download.rs`);
+- leaving a library: `DeviceSettings::forget_library` drops its automatic download tags.
+
+The automatic downloads also hold their own lock
+(`AutomaticDownloads::preferences`) around tag and margin edits and around each
+run. A run then never queues files for a tag already turned off. That lock is
+taken before `settings_write`, never the other way around. A run does not hold
+`settings_write` while it reads the catalog, so sorting a list never waits for
+it. Once leaving forgets the library, the lock's flag is set: a tag edit still
+queued for that library is dropped instead of writing its tags back.
+
+### Reading
+
+The same runtime node is in `SetupView` and `AppView`: one value from the setup
+screen to any library, read at `Device::open`. Readers in `tape-app` read the
+node, not the database: the catalog for a selection's listing, the automatic
+downloads for their tags and margin, the notifications for their preferences.
+
+On desktop, the root view keeps the last settings and renders from them:
+
+- **Theme.** Two palettes in `theme.rs`. Each render picks one from the setting
+  and the window's appearance, and a change of the OS appearance re-renders.
+  `System` follows it live.
+- **Text size.** Scales the window's rem size (0.9, 1, 1.15). Everything
+  sized in rems follows it: text, gaps, some padding. The track row height is
+  36 (comfortable) or 28 (compact) pixels times the same scale.
+- **Columns and rail side.** Read by the track list header and rows, and by the
+  rail of each listing.
+
+The settings modal (gear button, Ctrl/Cmd+, and the macOS app menu) edits every
+field except `listings`, which the catalog edits as the person browses. Its
+Downloads section shows the open library's tags, so it lists them only in a
+library, not on the setup screen. Removing downloaded files keeps the audio
+used by tracks with a chosen tag. The removal confirmation explains how to turn
+off the tag in Settings ([0005](0005-downloads.md), "Automatic downloads").
+
+## Alternatives considered
+
+- **A table per kind of setting** (one for listing views, one for automatic
+  download tags, keys in `config_store_meta` for the rest). Each new setting
+  then needs a schema change, its own store code and its own text encoding, and
+  nothing checks their formats together.
+- **Replicated settings**, stored in the library. Columns, text size and the
+  disk's downloads depend on the device. A setting meant for one library
+  across devices would be a library feature, replicated as an operation.
+- **Migrating old formats.** Against the project's policy: settings are cheap
+  to choose again, and a reset is one log line.
+- **Serde defaults for new fields.** A format change would then load silently,
+  with the new fields at their default and nothing saying the version is wrong.
+- **Sending the whole new value from the UI.** Simpler commands, but two edits
+  in flight would each write a copy that misses the other.
+
+## Consequences
+
+- Adding a setting: one field, its default, one `DeviceSettingsChange`
+  variant, a new pinned string and a bumped `SETTINGS_VERSION`. Every
+  device then starts again from the default settings.
+- Every edit rewrites the whole value. It is small, but `listings` gains an
+  entry for each tag selection ever shown and is never pruned. Deleting a tag
+  leaves its selections behind; they match nothing and cost a few bytes each.
+- Leaving a library drops its automatic download tags but keeps its listings.
+  Rejoining it finds its sorts again and no tags.
+- Every edit publishes the whole value. On desktop, a sort change re-renders
+  the root view once more; on mobile, it re-sends the notification preferences.
+- Mobile reads and edits only the notification preferences. A settings screen
+  there needs no change in `tape-app`.

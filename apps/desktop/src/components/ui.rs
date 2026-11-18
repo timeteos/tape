@@ -5,7 +5,7 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, MouseButton, MouseDownEvent, Pixels, Point, Rgba,
-    SharedString, Stateful, Window, WindowControlArea, anchored, div, px, svg,
+    SharedString, Stateful, Window, WindowControlArea, anchored, div, px, rems, svg,
 };
 
 use crate::icons::Icon;
@@ -67,7 +67,7 @@ pub(crate) fn primary_button(
         .h(px(26.))
         .px(px(12.))
         .rounded_sm()
-        .text_size(px(12.))
+        .text_xs()
         .font_weight(gpui::FontWeight::MEDIUM)
         .bg(t.accent)
         .text_color(t.accent_on_fill)
@@ -89,7 +89,7 @@ pub(crate) fn secondary_button(
         .h(px(26.))
         .px(px(10.))
         .rounded_sm()
-        .text_size(px(12.))
+        .text_xs()
         .border_1()
         .border_color(t.border_modal)
         .text_color(t.text_primary)
@@ -111,7 +111,7 @@ pub(crate) fn link_button(
         .h(px(22.))
         .px(px(6.))
         .rounded_sm()
-        .text_size(px(12.))
+        .text_xs()
         .font_weight(gpui::FontWeight::NORMAL)
         .text_color(if on_click.is_some() {
             t.text_secondary
@@ -145,7 +145,7 @@ pub(crate) fn play_button(
         .px(px(10.))
         .gap_1()
         .rounded_sm()
-        .text_size(px(12.))
+        .text_xs()
         .text_color(color)
         .bg(if enabled && primary {
             t.accent
@@ -176,7 +176,7 @@ pub(crate) fn chip(
         .h(px(24.))
         .px(px(10.))
         .rounded_full()
-        .text_size(px(12.))
+        .text_xs()
         .border_1()
         .border_color(if selected { t.border_modal } else { t.border })
         .bg(if selected { t.bg_active } else { t.bg_surface })
@@ -200,8 +200,8 @@ pub(crate) fn header_button(
     let t = theme();
     div()
         .id(id)
-        .px_3()
-        .py_2()
+        .px(px(12.))
+        .py(px(8.))
         .bg(if active { t.bg_active } else { t.bg_base })
         .hover(|style| style.bg(theme().bg_muted))
         .rounded_sm()
@@ -245,8 +245,8 @@ pub(crate) fn window_button(
     let this = h_flex()
         .id(id)
         .justify_center()
-        .w_5()
-        .h_5()
+        .w(px(20.))
+        .h(px(20.))
         .rounded_full()
         .window_control_area(area)
         .on_mouse_move(|_, _, cx| cx.stop_propagation())
@@ -287,7 +287,7 @@ pub(crate) fn ghost_icon_button(
 /// A 12px muted label above a field.
 pub(crate) fn field_label(label: impl Into<SharedString>) -> AnyElement {
     div()
-        .text_size(px(12.))
+        .text_xs()
         .text_color(theme().text_muted)
         .child(label.into())
         .into_any_element()
@@ -297,13 +297,13 @@ pub(crate) fn field_label(label: impl Into<SharedString>) -> AnyElement {
 pub(crate) fn warning_note(text: impl Into<SharedString>) -> AnyElement {
     let t = theme();
     div()
-        .px_2()
-        .py_1()
+        .px(px(8.))
+        .py(px(4.))
         .rounded_sm()
         .border_1()
         .border_color(t.warning)
         .bg(t.warning_bg)
-        .text_size(px(12.))
+        .text_xs()
         .text_color(t.text_primary)
         .child(text.into())
         .into_any_element()
@@ -317,7 +317,7 @@ pub(crate) fn badge(text: impl Into<SharedString>, color: Rgba) -> AnyElement {
         .rounded_sm()
         .border_1()
         .border_color(color)
-        .text_size(px(11.))
+        .text_size(rems(11. / 16.))
         .text_color(color)
         .child(text.into())
         .into_any_element()
@@ -350,10 +350,10 @@ pub(crate) fn modal_card(width: f32) -> Div {
 /// The usual dialog card: [`modal_card`] with padding, gap and 13px text.
 pub(crate) fn card(width: f32) -> Div {
     modal_card(width)
-        .px_4()
-        .py_4()
+        .px(px(16.))
+        .py(px(16.))
         .gap_3()
-        .text_size(px(13.))
+        .text_size(rems(13. / 16.))
         .text_color(theme().text_primary)
 }
 

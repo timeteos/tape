@@ -3,7 +3,8 @@
 
 use gpui::prelude::*;
 use gpui::{App, ClickEvent, Div, ElementId, FontWeight, Stateful, Styled, Window, div, relative};
-use tape_core::SortOrder;
+use tape_app::TrackColumns;
+use tape_core::{SortOrder, TrackSort};
 
 use crate::components::ui::h_flex;
 use crate::theme::theme;
@@ -17,6 +18,18 @@ pub(crate) const TAG_BUTTON_WIDTH: f32 = 28.;
 pub(crate) const TITLE_BASIS: f32 = 0.38;
 pub(crate) const ALBUM_BASIS: f32 = 0.28;
 pub(crate) const ARTIST_BASIS: f32 = 0.24;
+
+/// Settings affect metadata columns. The title and tag order stay eligible.
+pub(crate) fn track_column_visible(columns: TrackColumns, key: TrackSort) -> bool {
+    match key {
+        TrackSort::TagOrder | TrackSort::Title => true,
+        TrackSort::Album => columns.album,
+        TrackSort::Artist => columns.artist,
+        TrackSort::Year => columns.year,
+        TrackSort::TrackNumber => columns.number,
+        TrackSort::Duration => columns.duration,
+    }
+}
 
 /// A column that shares the row's free width, in proportion to `basis`.
 pub(crate) fn growing<E: Styled>(cell: E, basis: f32) -> E {

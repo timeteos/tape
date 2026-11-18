@@ -56,10 +56,10 @@ impl TapeRoot {
                 if traffic_lights {
                     d.pl(TRAFFIC_LIGHT_PADDING)
                 } else {
-                    d.pl_2()
+                    d.pl(px(8.))
                 }
             })
-            .when(macos, |d| d.pr_2())
+            .when(macos, |d| d.pr(px(8.)))
             .bg(t.bg_title_bar)
             .border_b_1()
             .border_color(t.border)
@@ -105,7 +105,7 @@ impl TapeRoot {
                     h_flex()
                         .flex_none()
                         .h_full()
-                        .px_3()
+                        .px(px(12.))
                         .gap_3()
                         .child(window_button(
                             "window-minimize",
@@ -150,11 +150,16 @@ impl TapeRoot {
             .when(downloads && macos, |d| {
                 d.child(self.render_downloads_button(cx))
             })
-            .child(ghost_icon_button(
-                "header-app-settings",
-                Icon::Settings,
-                cx.listener(|this, _, window, cx| this.open_settings_modal(window, cx)),
-            ))
+            .when(
+                matches!(self.app_mode, TapeMode::App | TapeMode::Setup),
+                |d| {
+                    d.child(ghost_icon_button(
+                        "header-app-settings",
+                        Icon::Settings,
+                        cx.listener(|this, _, window, cx| this.open_settings_modal(window, cx)),
+                    ))
+                },
+            )
             .when(can_import, |d| {
                 d.child(ghost_icon_button(
                     "header-import-music",
@@ -186,7 +191,7 @@ impl TapeRoot {
                         .gap(px(6.))
                         .rounded_sm()
                         .cursor_pointer()
-                        .text_size(px(12.))
+                        .text_xs()
                         .text_color(t.text_primary)
                         .hover(|style| style.bg(theme().ghost_hover))
                         .active(|style| style.bg(theme().ghost_selected))

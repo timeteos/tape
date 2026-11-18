@@ -2,7 +2,7 @@ use gpui::prelude::*;
 use gpui::{Context, div, px};
 use tape_app::{AlbumViewModel, CatalogViewModel, DownloadScope, TrackRowViewModel};
 
-use crate::components::track_list::{artwork, track_artwork};
+use crate::components::track_list::artwork;
 use crate::components::ui::{h_flex, v_flex};
 use crate::helpers::with_year;
 use crate::root::TapeRoot;
@@ -33,7 +33,7 @@ impl TapeRoot {
                 "{} albums · {track_count} tracks",
                 artist.albums.len()
             )))
-            .child(div().py_1().child(self.render_play_buttons(
+            .child(div().py(px(4.)).child(self.render_play_buttons(
                 "artist-play",
                 artist.files.local > 0,
                 cx,
@@ -48,7 +48,7 @@ impl TapeRoot {
 
         v_flex()
             .flex_1()
-            .p_3()
+            .p(px(12.))
             .overflow_hidden()
             .child(
                 div()
@@ -59,7 +59,7 @@ impl TapeRoot {
                     .child(
                         v_flex()
                             .w_full()
-                            .p_3()
+                            .p(px(12.))
                             .gap_4()
                             .child(back_button)
                             .child(header)
@@ -131,7 +131,7 @@ impl TapeRoot {
                     ],
                     first_row + index,
                     track,
-                    track_artwork(track.artwork_path.clone(), 28.),
+                    self.track_row_artwork(track),
                     cx,
                 )
             }))

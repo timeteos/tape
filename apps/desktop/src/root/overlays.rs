@@ -222,7 +222,7 @@ impl TapeRoot {
         match overlay {
             Overlay::Search(search) => self.render_search_modal(search, window, cx),
             Overlay::NewTag(tag) => self.render_new_tag_modal(tag, cx),
-            Overlay::Settings => self.render_settings_modal(cx),
+            Overlay::Settings => self.render_settings_modal(window, cx),
             Overlay::LibraryInfo => self.render_library_info_modal(cx),
             Overlay::Downloads => self.render_downloads_modal(cx),
             Overlay::LibrarySetup(setup) => self.render_library_setup_modal(setup, cx),

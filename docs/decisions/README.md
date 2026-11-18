@@ -22,6 +22,7 @@ yet says so in its status.
 | [0010](0010-changing-library.md) | Changing library stops the world | Accepted, implemented (`tape-app`, `TapeApp::set_state`) |
 | [0011](0011-metadata-and-library-care.md) | Desktop metadata editing, local library checks and explicit online artwork lookup | Accepted; fingerprinting and duplicate merging deferred |
 | [0012](0012-paged-listings-and-rail.md) | Paged listings and their rail | Proposed; implemented; mobile draws no rail |
+| [0013](0013-device-settings.md) | Device settings: one versioned value per device | Proposed; implemented on desktop; mobile edits only notifications |
 
 ## Template
 

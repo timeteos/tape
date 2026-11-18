@@ -40,15 +40,14 @@ pub(crate) async fn join_at(
     // A new folder for this membership: a copy kept from a previous one
     // (this device was removed, or reset) stays the library's record until
     // the new one is ready, then goes (ADR 0001, RemoveDevice).
-    let db_path = device
-        .store
-        .library_db_path(&joined.library.id, joined.device)?;
+    let library_id = tape_core::LibraryId(joined.library.id);
+    let db_path = device.store.library_db_path(&library_id, joined.device)?;
     let info = device
         .store
         .create(CreateLibraryInput {
             name: joined.library.name,
             db_path,
-            library_id: joined.library.id,
+            library_id,
         })
         .await?;
     // A library under the device id the inviter drew, with only this

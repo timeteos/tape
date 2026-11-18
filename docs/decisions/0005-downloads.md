@@ -32,7 +32,9 @@ trait and does not know which.
 Decided with the user:
 
 - **On demand only**, in batches: a track, an album, a tag, or the whole
-  library. Nothing downloads by itself, with one exception: covers.
+  library. Nothing downloads by itself, with two exceptions: the tracks of
+  the tags the user keeps on this device (section 4, "Automatic downloads"),
+  and covers.
   **Every cover the library's database refers to must be on every
   device**, always, whatever the user downloaded; after each sync a device
   fetches the covers it lacks (section 4, "Covers").
@@ -436,6 +438,44 @@ download" message, and their sources say `background()`, so a failure
 leaves the queue without being kept in the failures (no row, no
 notification); the next sync asks again.
 
+**Automatic downloads.** Per library, the user picks tags
+(`FileCommand::SetAutoDownloadTag`): every track carrying one of them is kept
+on this device, those tagged later on another device included. The choice is
+stored by library id in this device's settings
+([0013](0013-device-settings.md)) and never replicated. It only adds
+files: untagging a track, choosing fewer tags or deleting a tag removes nothing
+(a deleted tag matches no track). A session task runs them
+(`files/auto_download.rs`):
+
+- a run is asked for when the library opens, when the tags or the margin change,
+  after each sync round that succeeded, and when other devices' operations
+  arrive. One flag holds the asks: those made while a run waits or runs make one
+  more run, not several. Nothing is persisted: the catalog and the storage are
+  the state, so a run starts from what is missing.
+- a run waits for the downloads' queue to be empty. A paused queue (a full
+  disk) is not empty, so it is never resumed or added to, and a user's long
+  batch is not mixed with the tags' files. Then one query
+  (`Catalog::audio_to_download`: the distinct audio blobs of the tracks with
+  one of the tags, `availability <> 'local'`, not in `downloading`, by blob)
+  gives the candidates, which are queued as `background` sources (a failure
+  is not shown; the next run asks again, and `missing` audio is left to the
+  user as for any request). The engine checks that it is still idle when it
+  admits the batch. If a manual batch entered first, the run waits and
+  recomputes before trying again.
+- the margin: files are taken in order while the disk's free space, less
+  `DeviceSettings::auto_download_margin_bytes`, holds them (5 GB by default;
+  a disk whose space cannot be read has no limit). The files that did not fit
+  are skipped, and their bytes published
+  (`DownloadsViewModel::auto_download_stopped`) until a run fits them all,
+  which the next ask (a freed disk, a lower margin) does by itself. A manual
+  `Download` keeps its own rule, a refusal when the batch does not fit.
+- removing files keeps audio used by tracks with a chosen tag, including audio
+  shared with a tagged track outside the removal scope. The command reads the
+  current choice when it runs. The confirmation counts local tracks kept by tags
+  (`RemovalPlan::auto_kept`) and explains how to turn off the tag in Settings.
+  Its removal count, bytes and last-copy warning cover only files eligible for
+  deletion.
+
 Writing directly to the final path needs no rename: the row's status, not
 the file's name, says whether it can be read. The extension a peer sends
 is used only if it is short, lowercase letters and digits; otherwise the
@@ -550,14 +590,21 @@ is that of the screen, not of the queue.
 - `CancelDownloads(scope)`: `cancel` of the scope's files (audio and
   covers). `CancelAllDownloads`: `cancel_all`. `ClearDownloadFailures`.
 - `DeleteFiles(scope)` (Consequences).
-- Read only, for labels and confirmations, one SQL aggregate each:
+- Read only, for labels and confirmations:
   `TapeApp::plan_download(scope) -> { tracks, bytes, free_bytes }`, the
   tracks whose file is neither reported here nor being downloaded, and the
   space left (`fs4::available_space` of the nearest existing folder of the
   audio path; `None` if it cannot be read);
-  `TapeApp::plan_removal(scope) -> { tracks, bytes, last_copies, playing }`,
-  the tracks whose file is reported here, those no other member (not
-  removed) reported having, and the track playing if it is one of them.
+  `TapeApp::plan_removal(scope) -> { scope_tracks, tracks, bytes, last_copies,
+  auto_kept, playing }` uses SQL aggregates over the catalog. It counts all
+  scoped tracks for track deletion, and counts local tracks for file removal,
+  with bytes summed once per blob and last copies counted per track with no
+  reported copy on another current member. Audio shared with any track in
+  the library carrying a chosen automatic-download tag is excluded from
+  removal counts and contributes to `auto_kept`. The playing track's audio
+  is also excluded and the plan identifies the playing track if its audio
+  is local and in scope. The command checks other libraries on the device
+  and file paths at deletion time.
 
 ### 5. The protocol: tickets
 
@@ -653,8 +700,9 @@ mechanism compatible with platform background downloaders. None is implemented.
   replicated to every member): not decided. `DeleteFiles` deletes the file
   and keeps the track; `plan_removal` counts these last copies so that the
   confirmation warns.
-- **Automatic downloads** (a tag kept on the device, new tracks fetched by
-  themselves): out of scope for now.
+- **When the automatic downloads' queue ends**: it asks for no run, so the files
+  left out for lack of space wait for the next ask (a sync round, a catalog
+  change, a settings change; a device without peers: its next start).
 - **Detecting `missing` without use**: a scan at start, or when the
   library opens? For now only when a file is looked for.
 - **Hashing files found again**: a disk of 100,000 tracks plugged back
@@ -700,15 +748,14 @@ mechanism compatible with platform background downloaders. None is implemented.
 - `DeleteFiles(scope)` (a track's file from its row, an album's, an
   artist's, a tag's, the library's: the mobile settings' "Delete
   downloaded music"), in this order:
-  1. It reads the scope's tracks and their audio blobs (one query), and
-     cancels the scope's downloads (`cancel`, above), without waiting for
-     the downloader to stop writing: a cancelled download is abandoned
-     however it ends, so no file of the scope becomes `present` after
-     that, and only `present` rows are deleted.
+  1. It reads the scope's tracks and their audio blobs, and cancels their
+     downloads except for blobs kept by a chosen tag (`cancel`, above),
+     without waiting for the downloader to stop writing. Cancelled downloads
+     cannot become `present`, and only `present` rows are deleted.
   2. Holding the player's command guard until the end, it reads the
      blobs' `present` rows (one read) and keeps, counting each: the file
-     of the track playing, files outside the app's folders, and those
-     another library recorded on the device uses (one check of the other
+     of the track playing, files kept by a chosen tag, files outside the
+     app's folders, and those another library recorded on the device uses (one check of the other
      libraries; one that cannot be read refuses it all).
   3. It writes `ReleasedFile` ([0001](0001-operation-log-and-replication.md))
      in batches of 500, before deleting (a crash between leaves a file

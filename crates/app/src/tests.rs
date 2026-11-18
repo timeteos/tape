@@ -53,9 +53,60 @@ fn recorded_listen_is_published_in_requested_statistics() {
 }
 
 use crate::{
-    ArtworkThumbnailSpec, LibraryStorageService, SetupCommand, StateView, StatusViewModel, TapeApp,
-    TapeAppConfig, TapeAppServices, TapeMode,
+    ArtworkThumbnailSpec, DeviceSettingsChange, LibraryStorageService, SetupCommand, StateView,
+    StatusViewModel, TapeApp, TapeAppConfig, TapeAppServices, TapeMode,
 };
+
+#[test]
+fn settings_changed_in_setup_are_visible_in_app_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let StateView::Setup(setup) = app.view_state() else {
+        panic!("a fresh app should start in setup mode");
+    };
+    let device = app.device();
+    setup
+        .commands
+        .dispatch(SetupCommand::UpdateDeviceSettings(
+            DeviceSettingsChange::SetTheme(crate::ThemeChoice::Dark),
+        ))
+        .unwrap();
+    let mut settings = wait_for(setup.views.settings.updates, |next| {
+        next.theme == crate::ThemeChoice::Dark
+    });
+    let view = app_with_library(&app);
+    assert!(Arc::ptr_eq(&device, &app.device()));
+    settings.listings.insert(
+        crate::TagSelection::from_sorted_tags(None),
+        crate::ListingView {
+            kind: Some(crate::ListingKind::Albums),
+            ..crate::ListingView::default()
+        },
+    );
+    assert_eq!(view.views.settings.view, settings);
+}
+
+#[test]
+fn fast_settings_edits_persist_both_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    for change in [
+        DeviceSettingsChange::SetTheme(crate::ThemeChoice::Light),
+        DeviceSettingsChange::SetRowDensity(crate::RowDensity::Compact),
+    ] {
+        dispatch(&view, crate::AppCommand::UpdateDeviceSettings(change));
+    }
+    let settings = wait_for(view.views.settings.updates, |settings| {
+        settings.row_density == crate::RowDensity::Compact
+    });
+    assert_eq!(settings.theme, crate::ThemeChoice::Light);
+    let device = app.device();
+    assert_eq!(
+        app.inner.runtime.block_on(device.store.device_settings()),
+        settings
+    );
+}
 
 #[test]
 fn notification_preference_patches_do_not_overwrite_other_fast_changes() {
@@ -63,8 +114,8 @@ fn notification_preference_patches_do_not_overwrite_other_fast_changes() {
     let app = open_with_storage(dir.path());
     let view = app_with_library(&app);
     view.commands
-        .dispatch(crate::AppCommand::Notifications(
-            crate::NotificationCommand::SetNotificationPreferences {
+        .dispatch(crate::AppCommand::UpdateDeviceSettings(
+            DeviceSettingsChange::Notifications {
                 download_errors: Some(false),
                 now_playing: None,
             },
@@ -72,18 +123,17 @@ fn notification_preference_patches_do_not_overwrite_other_fast_changes() {
         .unwrap();
     // This second toggle deliberately has no snapshot/acknowledgment in between.
     view.commands
-        .dispatch(crate::AppCommand::Notifications(
-            crate::NotificationCommand::SetNotificationPreferences {
+        .dispatch(crate::AppCommand::UpdateDeviceSettings(
+            DeviceSettingsChange::Notifications {
                 download_errors: None,
                 now_playing: Some(true),
             },
         ))
         .unwrap();
-    let preferences = wait_for(view.views.status.updates, |status| {
-        !status.notification_preferences.download_errors
-            && status.notification_preferences.now_playing
+    let preferences = wait_for(view.views.settings.updates, |settings| {
+        !settings.notifications.download_errors && settings.notifications.now_playing
     })
-    .notification_preferences;
+    .notifications;
     assert_eq!(
         preferences,
         crate::NotificationPreferences {
@@ -161,7 +211,10 @@ fn unanswered_notification_permission_does_not_block_app_commands_or_duplicate_p
 }
 
 /// Hands the test every notification shown.
-struct Recorder(tokio::sync::mpsc::UnboundedSender<tape_notifications::Notification>);
+struct Recorder(
+    tokio::sync::mpsc::UnboundedSender<tape_notifications::Notification>,
+    Option<tokio::sync::mpsc::UnboundedSender<String>>,
+);
 impl tape_notifications::Notifications for Recorder {
     fn permission_status(
         &self,
@@ -180,7 +233,10 @@ impl tape_notifications::Notifications for Recorder {
         self.0.send(notification).unwrap();
         Box::pin(async { Ok(()) })
     }
-    fn dismiss(&self, _: String) -> tape_notifications::NotificationFuture<'_, ()> {
+    fn dismiss(&self, id: String) -> tape_notifications::NotificationFuture<'_, ()> {
+        if let Some(dismissed) = &self.1 {
+            dismissed.send(id).unwrap();
+        }
         Box::pin(async { Ok(()) })
     }
 }
@@ -192,7 +248,7 @@ fn a_peer_gone_after_the_click_notifies_by_its_name() {
     let phone_dir = tempfile::tempdir().unwrap();
     let laptop = open_networked(laptop_dir.path(), "Laptop");
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let phone = open_networked_notifying(phone_dir.path(), "Phone", Arc::new(Recorder(tx)));
+    let phone = open_networked_notifying(phone_dir.path(), "Phone", Arc::new(Recorder(tx, None)));
     let (laptop_view, phone_view) = create_and_join(&laptop, &phone);
     import(&laptop_view, &album, |import| import.imported == 2);
     until_reported("the laptop on the phone's rows", &phone_view, |rows| {
@@ -236,12 +292,13 @@ fn a_peer_gone_after_the_click_notifies_by_its_name() {
 }
 
 #[test]
-fn download_command_failures_notify_and_notification_preferences_survive_restart() {
+fn disabling_download_alerts_dismisses_them_and_survives_restart() {
     let dir = tempfile::tempdir().unwrap();
     let config = TapeAppConfig::new("notification-device", dir.path().join("device.db"));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (dismissed, mut dismissals) = tokio::sync::mpsc::unbounded_channel();
     let services = TapeAppServices {
-        notifications: Arc::new(Recorder(tx)),
+        notifications: Arc::new(Recorder(tx, Some(dismissed))),
         ..storage_services(dir.path(), None)
     };
     let app = open_app(config.clone(), services.clone());
@@ -263,16 +320,21 @@ fn download_command_failures_notify_and_notification_preferences_survive_restart
         now_playing: true,
     };
     view.commands
-        .dispatch(crate::AppCommand::Notifications(
-            crate::NotificationCommand::SetNotificationPreferences {
+        .dispatch(crate::AppCommand::UpdateDeviceSettings(
+            DeviceSettingsChange::Notifications {
                 download_errors: Some(preferences.download_errors),
                 now_playing: Some(preferences.now_playing),
             },
         ))
         .unwrap();
-    wait_for(view.views.status.updates.clone(), |status| {
-        status.notification_preferences == preferences
+    wait_for(view.views.settings.updates.clone(), |settings| {
+        settings.notifications == preferences
     });
+    let dismissed = runtime
+        .block_on(async { tokio::time::timeout(Duration::from_secs(2), dismissals.recv()).await })
+        .unwrap()
+        .unwrap();
+    assert_eq!(dismissed, notice.id);
     app.shutdown();
     drop(view);
     drop(app);
@@ -280,7 +342,23 @@ fn download_command_failures_notify_and_notification_preferences_survive_restart
     let StateView::App(view) = reopened.view_state() else {
         panic!("expected library");
     };
-    assert_eq!(view.views.status.view.notification_preferences, preferences);
+    assert_eq!(view.views.settings.view.notifications, preferences);
+    view.commands
+        .dispatch(crate::AppCommand::Files(crate::FileCommand::Download(
+            crate::DownloadScope::Library,
+        )))
+        .unwrap();
+    wait_for(view.views.status.updates, |status| {
+        status
+            .last_error
+            .as_ref()
+            .is_some_and(|error| error.to_string().contains("downloading needs the network"))
+    });
+    assert!(
+        runtime
+            .block_on(async { tokio::time::timeout(Duration::from_millis(100), rx.recv()).await })
+            .is_err()
+    );
 }
 
 #[test]
@@ -4143,7 +4221,7 @@ fn record_other_library(
     database: Option<&[u8]>,
 ) -> Option<crate::Library> {
     let store = &app.device().store;
-    let id = uuid::Uuid::new_v4().to_string();
+    let id = tape_core::LibraryId(uuid::Uuid::new_v4().to_string());
     let device = tape_core::ops::DeviceId(7);
     let path = store.library_db_path(&id, device).unwrap();
     let info = app
@@ -4777,14 +4855,13 @@ fn deleting_every_file_keeps_the_one_playing_and_they_can_be_downloaded_again() 
     until("the player", || players.made() == 1);
     let sim = players.handle(0);
     until("the track playing", || sim.current().is_some());
-    // The confirmation's numbers: both files are here, and the laptop has
-    // them too.
+    // Only the idle track's file will be removed. The laptop has it.
     let plan = phone
         .inner
         .runtime
         .block_on(phone.plan_removal(crate::DownloadScope::Library))
         .unwrap();
-    assert_eq!((plan.tracks, plan.last_copies), (2, 0));
+    assert_eq!((plan.tracks, plan.last_copies), (1, 0));
     assert_eq!(plan.playing, Some(playing.id.clone()));
 
     delete_all_files(&phone_view);
@@ -4859,6 +4936,13 @@ fn deleting_every_file_keeps_shared_and_external_files_but_ignores_peer_reports(
             .unwrap();
     });
     let other = record_other_library(&app, &[2], None).unwrap();
+
+    let plan = app
+        .inner
+        .runtime
+        .block_on(app.plan_removal(crate::DownloadScope::Library))
+        .unwrap();
+    assert_eq!((plan.tracks, plan.last_copies), (3, 3));
 
     delete_all_files(&view);
     assert_eq!(
@@ -5064,6 +5148,7 @@ fn deleting_an_albums_files_keeps_the_others_and_plans_say_so_first() {
             tracks: 2,
             bytes: 20,
             last_copies: 2,
+            auto_kept: 0,
             playing: None,
         }
     );
@@ -6689,4 +6774,498 @@ fn exported_playlists_round_trip_tags_order_empty_tags_and_cached_sources() {
     .unwrap();
     let progress = import(&standalone_view, &broken, |progress| progress.failed == 2);
     assert_eq!(progress.problems.len(), 2);
+}
+
+// Automatic downloads by tag (ADR 0005, "Automatic downloads").
+
+/// The laptop has three tracks with real files ("Track 1" to "Track 3") and
+/// the tag "Mix" on the first; the phone joined and knows them all, with the
+/// automatic downloads' margin at nothing (a test disk may be small).
+struct Mixed {
+    _dirs: (TempDir, TempDir),
+    laptop: TapeApp,
+    phone: TapeApp,
+    laptop_view: AppCommandView,
+    phone_view: AppCommandView,
+    tag: tape_core::TagId,
+    tracks: Vec<tape_core::TrackId>,
+    blobs: Vec<tape_core::ops::BlobId>,
+}
+
+const SONG_BYTES: u64 = 3000;
+
+fn mixed_library() -> Mixed {
+    let dirs = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let laptop = open_networked(dirs.0.path(), "Laptop");
+    let phone = open_networked(dirs.1.path(), "Phone");
+    let laptop_view = app_with_library(&laptop);
+    let mut blobs = Vec::new();
+    let mut new_tracks = Vec::new();
+    for seed in 1..=3u8 {
+        let song: Vec<u8> = (0..SONG_BYTES as u32)
+            .map(|i| (i * 7 + u32::from(seed)) as u8)
+            .collect();
+        let blob = real_file(&laptop, &song, false);
+        new_tracks.push(tape_core::ops::NewTrack {
+            blob,
+            size: SONG_BYTES,
+            ..plain_track(seed)
+        });
+        blobs.push(blob);
+    }
+    let catalog = open_library(&laptop).catalog;
+    let (tag, tracks) = laptop.inner.runtime.block_on(async {
+        let tracks = catalog.register_tracks(new_tracks).await.unwrap();
+        catalog.acquired_files(blobs.clone()).await.unwrap();
+        let tag = catalog.create_tag("Mix").await.unwrap();
+        catalog.add_tag_to_tracks(&tag, &tracks[..1]).await.unwrap();
+        (tag, tracks)
+    });
+    let phone_view = invite_and_join(&laptop, &laptop_view, &phone);
+    let phone_catalog = library_catalog(&phone);
+    until_synced("the library on the phone", || {
+        phone
+            .inner
+            .runtime
+            .block_on(phone_catalog.tracks(tape_core::TrackQuery::new()))
+            .unwrap()
+            .len()
+            == 3
+    });
+    set_margin(&phone_view, 0);
+    Mixed {
+        _dirs: dirs,
+        laptop,
+        phone,
+        laptop_view,
+        phone_view,
+        tag,
+        tracks,
+        blobs,
+    }
+}
+
+fn set_margin(view: &AppCommandView, bytes: u64) {
+    dispatch(
+        view,
+        crate::AppCommand::UpdateDeviceSettings(DeviceSettingsChange::SetAutoDownloadMargin(bytes)),
+    );
+}
+
+fn keep_tag(view: &AppCommandView, tag: &tape_core::TagId, keep: bool) {
+    dispatch(
+        view,
+        crate::AppCommand::Files(crate::FileCommand::SetAutoDownloadTag {
+            tag: tag.clone(),
+            keep,
+        }),
+    );
+}
+
+fn tag_is_kept(
+    view: &AppCommandView,
+    settings: &crate::DeviceSettings,
+    tag: &tape_core::TagId,
+) -> bool {
+    settings
+        .auto_download_tags
+        .get(&view.views.library_info.view.library_id)
+        .is_some_and(|tags| tags.contains(tag))
+}
+
+fn wait_for_kept_tag(view: &AppCommandView, tag: &tape_core::TagId, keep: bool) {
+    wait_for(view.views.settings.updates.clone(), |settings| {
+        tag_is_kept(view, settings, tag) == keep
+    });
+}
+
+impl Mixed {
+    /// The tracks carrying the tag, as the phone knows them.
+    fn phone_tagged(&self) -> usize {
+        let query = tape_core::TrackQuery {
+            filter: tape_core::TrackFilter::has_tag(self.tag.clone()),
+            ..tape_core::TrackQuery::new()
+        };
+        self.phone
+            .inner
+            .runtime
+            .block_on(library_catalog(&self.phone).tracks(query))
+            .unwrap()
+            .len()
+    }
+
+    fn laptop_tags(&self, track: usize) {
+        let catalog = library_catalog(&self.laptop);
+        self.laptop
+            .inner
+            .runtime
+            .block_on(catalog.add_tag_to_tracks(&self.tag, &self.tracks[track..=track]))
+            .unwrap();
+    }
+
+    /// Whether the phone has the file of track `index` (from 0).
+    fn phone_has(&self, index: usize) -> bool {
+        has_file(&self.phone, self.blobs[index])
+    }
+}
+
+#[test]
+fn tagged_tracks_are_downloaded_by_themselves_and_the_others_are_not() {
+    let mixed = mixed_library();
+    keep_tag(&mixed.phone_view, &mixed.tag, true);
+    wait_for_kept_tag(&mixed.phone_view, &mixed.tag, true);
+    until_synced("the tagged track's file", || mixed.phone_has(0));
+    assert_eq!(
+        std::fs::read(file_row(&mixed.phone, mixed.blobs[0]).unwrap().path).unwrap(),
+        std::fs::read(file_row(&mixed.laptop, mixed.blobs[0]).unwrap().path).unwrap()
+    );
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(!mixed.phone_has(1) && !mixed.phone_has(2));
+    assert_eq!(
+        mixed
+            .phone_view
+            .views
+            .downloads
+            .updates
+            .borrow()
+            .auto_download_stopped,
+        None
+    );
+}
+
+#[test]
+fn a_track_tagged_later_on_another_device_is_downloaded_at_the_next_run() {
+    let mixed = mixed_library();
+    keep_tag(&mixed.phone_view, &mixed.tag, true);
+    until_synced("the first file", || mixed.phone_has(0));
+
+    mixed.laptop_tags(1);
+    until_synced("the track tagged later", || mixed.phone_has(1));
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(!mixed.phone_has(2));
+}
+
+#[test]
+fn untagging_or_turning_a_tag_off_removes_nothing_and_adds_nothing() {
+    let mixed = mixed_library();
+    keep_tag(&mixed.phone_view, &mixed.tag, true);
+    until_synced("the first file", || mixed.phone_has(0));
+
+    // Untagged on the laptop: the phone keeps the file.
+    let catalog = library_catalog(&mixed.laptop);
+    mixed
+        .laptop
+        .inner
+        .runtime
+        .block_on(catalog.remove_tag_from_track(&mixed.tag, &mixed.tracks[0]))
+        .unwrap();
+    until_synced("the untagging on the phone", || mixed.phone_tagged() == 0);
+    // The tag turned off: files stay, and a track tagged now is not fetched.
+    keep_tag(&mixed.phone_view, &mixed.tag, false);
+    wait_for_kept_tag(&mixed.phone_view, &mixed.tag, false);
+    mixed.laptop_tags(2);
+    until_synced("the tagging on the phone", || mixed.phone_tagged() == 1);
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(mixed.phone_has(0));
+    assert!(!mixed.phone_has(1) && !mixed.phone_has(2));
+    // The choice is the device's: the laptop has none.
+    assert!(!tag_is_kept(
+        &mixed.laptop_view,
+        &mixed.laptop_view.views.settings.updates.borrow(),
+        &mixed.tag
+    ));
+}
+
+#[test]
+fn automatic_downloads_stop_at_the_margin_and_resume_when_space_allows() {
+    let mixed = mixed_library();
+    set_margin(&mixed.phone_view, u64::MAX);
+    keep_tag(&mixed.phone_view, &mixed.tag, true);
+    let downloads = wait_for(mixed.phone_view.views.downloads.updates.clone(), |view| {
+        view.auto_download_stopped.is_some()
+    });
+    assert_eq!(downloads.auto_download_stopped, Some(SONG_BYTES));
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(!mixed.phone_has(0));
+    assert_eq!(downloaded(&mixed.phone).0, 0);
+
+    // Room again: the next run brings the file and clears the state.
+    set_margin(&mixed.phone_view, 0);
+    until_synced("the file once there is room", || mixed.phone_has(0));
+    wait_for(mixed.phone_view.views.downloads.updates.clone(), |view| {
+        view.auto_download_stopped.is_none()
+    });
+}
+
+#[test]
+fn leaving_with_an_automatic_run_pending_keeps_the_device_queue_empty() {
+    use tape_network::Network;
+
+    let mixed = mixed_library();
+    let laptop = mixed.laptop.device();
+    let lan = &laptop.network.as_ref().unwrap().lan;
+    // Hold ticket replies so the manual request stays queued, and hold the
+    // final sync so a run woken by cancellation has time to try queuing again.
+    let _tickets = lan.listen(tape_transfer::tickets::PROTOCOL);
+    let _sync = lan.listen(tape_replication::PROTOCOL);
+    let phone = mixed.phone.device();
+    let queue = phone.network.as_ref().unwrap().downloads.state();
+    dispatch(
+        &mixed.phone_view,
+        crate::AppCommand::Files(crate::FileCommand::Download(crate::DownloadScope::Track(
+            mixed.tracks[1].clone(),
+        ))),
+    );
+    wait_for(queue.clone(), |queue| queue.remaining == 1);
+    keep_tag(&mixed.phone_view, &mixed.tag, true);
+    wait_for_kept_tag(&mixed.phone_view, &mixed.tag, true);
+    let crate::tape::TapeState::App(state) = mixed.phone.inner.state.current() else {
+        panic!("expected the app");
+    };
+    leave(&mixed.phone, &mixed.phone_view);
+    assert!(queue.borrow().is_idle());
+    assert!(!mixed.phone_has(0));
+
+    // A tag edit from the old files worker must not recreate the settings.
+    mixed.phone.inner.runtime.block_on(async {
+        crate::files::auto_download::set_tag(&state, &mixed.tag, true)
+            .await
+            .unwrap();
+        let settings = phone.store.device_settings().await;
+        assert!(
+            !settings
+                .auto_download_tags
+                .contains_key(&state.library.info.library_id)
+        );
+    });
+}
+
+#[test]
+fn turning_off_a_tag_waits_for_an_in_flight_run_and_clears_its_warning() {
+    let mixed = mixed_library();
+    set_margin(&mixed.phone_view, u64::MAX);
+    keep_tag(&mixed.phone_view, &mixed.tag, true);
+    wait_for(mixed.phone_view.views.downloads.updates.clone(), |view| {
+        view.auto_download_stopped == Some(SONG_BYTES)
+    });
+    let crate::tape::TapeState::App(state) = mixed.phone.inner.state.current() else {
+        panic!("expected the app");
+    };
+    let runtime = &mixed.phone.inner.runtime;
+    let run = runtime.block_on(state.auto_download.preferences.lock());
+    runtime.block_on(async {
+        let edit = crate::files::auto_download::set_tag(&state, &mixed.tag, false);
+        tokio::pin!(edit);
+        assert!(
+            std::future::poll_fn(|cx| {
+                use std::future::Future;
+                std::task::Poll::Ready(edit.as_mut().poll(cx).is_pending())
+            })
+            .await
+        );
+        drop(run);
+        edit.await.unwrap();
+    });
+    let downloads = mixed.phone_view.views.downloads.updates.borrow();
+    assert!(!tag_is_kept(
+        &mixed.phone_view,
+        &mixed.phone_view.views.settings.updates.borrow(),
+        &mixed.tag
+    ));
+    assert_eq!(downloads.auto_download_stopped, None);
+}
+
+#[tokio::test]
+async fn automatic_downloads_do_not_touch_a_queue_that_is_not_empty() {
+    use tape_transfer::{DownloadState, NO_SPACE};
+    let (state, mut queue) = watch::channel(DownloadState {
+        remaining: 3,
+        remaining_bytes: 30,
+        paused: Some(NO_SPACE.to_owned()),
+        ..DownloadState::default()
+    });
+    let waiting = tokio::time::timeout(
+        Duration::from_millis(200),
+        crate::files::auto_download::when_quiet(&mut queue),
+    )
+    .await;
+    assert!(waiting.is_err(), "a paused queue is not quiet");
+    // The queue ends (the user cancelled it): the run goes on.
+    state.send_replace(DownloadState::default());
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        crate::files::auto_download::when_quiet(&mut queue),
+    )
+    .await
+    .expect("an empty queue is quiet");
+}
+
+#[test]
+fn the_removal_plan_counts_the_tracks_an_automatic_download_keeps() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let (a, _) = two_albums(&app, &view);
+    let library = open_library(&app);
+    let tag = app.inner.runtime.block_on(async {
+        let tag = library.catalog.create_tag("Mix").await.unwrap();
+        let tracks = library
+            .catalog
+            .tracks(tape_core::TrackQuery::new())
+            .await
+            .unwrap();
+        // "Track 1", in album A, and "Track 3", in album B.
+        let by_title = |title: &str| {
+            tracks
+                .iter()
+                .find(|track| track.title == title)
+                .unwrap()
+                .id
+                .clone()
+        };
+        let both = [by_title("Track 1"), by_title("Track 3")];
+        library
+            .catalog
+            .add_tag_to_tracks(&tag, &both)
+            .await
+            .unwrap();
+        tag
+    });
+    let plan =
+        |scope: crate::DownloadScope| app.inner.runtime.block_on(app.plan_removal(scope)).unwrap();
+    let album = || crate::DownloadScope::Album(a.clone());
+    assert_eq!(plan(album()).auto_kept, 0);
+
+    keep_tag(&view, &tag, true);
+    wait_for_kept_tag(&view, &tag, true);
+    // Of the album's two local tracks, one is kept; of the library's three, two.
+    let kept = plan(album());
+    assert_eq!(
+        (kept.tracks, kept.bytes, kept.last_copies, kept.auto_kept),
+        (1, 10, 1, 1)
+    );
+    assert_eq!(plan(crate::DownloadScope::Library).auto_kept, 2);
+
+    // Not kept any more once the tag is off.
+    keep_tag(&view, &tag, false);
+    wait_for_kept_tag(&view, &tag, false);
+    assert_eq!(plan(album()).auto_kept, 0);
+}
+
+#[test]
+fn removing_an_albums_files_keeps_its_tagged_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let (album, _) = two_albums(&app, &view);
+    let catalog = library_catalog(&app);
+    let tag = app.inner.runtime.block_on(async {
+        let tagged = catalog
+            .tracks(
+                tape_core::TrackQuery::new().filter(tape_core::TrackFilter::album(album.clone())),
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|track| track.blob_id == blob_text(1))
+            .unwrap();
+        let tag = catalog.create_tag("Keep").await.unwrap();
+        catalog.add_tag_to_tracks(&tag, &[tagged.id]).await.unwrap();
+        tag
+    });
+    // The command uses the tag setting at deletion time.
+    let scope = crate::DownloadScope::Album(album);
+    let plan = app
+        .inner
+        .runtime
+        .block_on(app.plan_removal(scope.clone()))
+        .unwrap();
+    assert_eq!((plan.tracks, plan.last_copies), (2, 2));
+    keep_tag(&view, &tag, true);
+    wait_for_kept_tag(&view, &tag, true);
+
+    dispatch(
+        &view,
+        crate::AppCommand::Files(crate::FileCommand::DeleteFiles(scope)),
+    );
+    let message = deletion_message(&view);
+    assert!(
+        message.starts_with("Deleted 1 downloaded files")
+            && message.ends_with("Kept 1: an automatic-download tag keeps them."),
+        "{message}"
+    );
+    let own = catalog.device_id();
+    let paths = app.inner.services.library_storage.as_ref();
+    assert!(paths.audio_path(&blob_text(1), None).exists() && has_row(&app, 1));
+    assert_eq!(holders(&app, &blob_text(1)), [own]);
+    assert!(!paths.audio_path(&blob_text(2), None).exists() && !has_row(&app, 2));
+    assert!(holders(&app, &blob_text(2)).is_empty());
+    assert!(paths.audio_path(&blob_text(3), None).exists() && has_row(&app, 3));
+}
+
+#[test]
+fn fast_automatic_download_tag_edits_preserve_both_choices() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let catalog = library_catalog(&app);
+    let (first, second) = app.inner.runtime.block_on(async {
+        (
+            catalog.create_tag("First").await.unwrap(),
+            catalog.create_tag("Second").await.unwrap(),
+        )
+    });
+    keep_tag(&view, &first, true);
+    keep_tag(&view, &second, true);
+    wait_for_kept_tag(&view, &second, true);
+    assert!(tag_is_kept(
+        &view,
+        &view.views.settings.updates.borrow(),
+        &first
+    ));
+}
+
+#[test]
+fn removal_counts_untagged_tracks_sharing_audio_with_tagged_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_with_storage(dir.path());
+    let view = app_with_library(&app);
+    let catalog = library_catalog(&app);
+    let path = put(&app, 1, present(), false);
+    let (tag, untagged) = app.inner.runtime.block_on(async {
+        let tagged = plain_track(1);
+        let untagged = tape_core::ops::NewTrack {
+            blob: tagged.blob,
+            ..plain_track(2)
+        };
+        let blob = tagged.blob;
+        let tracks = catalog
+            .register_tracks(vec![tagged, untagged])
+            .await
+            .unwrap();
+        let tag = catalog.create_tag("Keep").await.unwrap();
+        catalog.add_tag_to_tracks(&tag, &tracks[..1]).await.unwrap();
+        catalog.acquired_files(vec![blob]).await.unwrap();
+        assert_ne!(tracks[0], tracks[1]);
+        (tag, tracks[1].clone())
+    });
+    keep_tag(&view, &tag, true);
+    wait_for_kept_tag(&view, &tag, true);
+    let scope = crate::DownloadScope::Track(untagged);
+    let plan = app
+        .inner
+        .runtime
+        .block_on(app.plan_removal(scope.clone()))
+        .unwrap();
+    assert_eq!((plan.tracks, plan.last_copies, plan.auto_kept), (0, 0, 1));
+    dispatch(
+        &view,
+        crate::AppCommand::Files(crate::FileCommand::DeleteFiles(scope)),
+    );
+    until("the automatic-download tag reason", || {
+        last_error(&view).is_some_and(|error| {
+            error.contains("An automatic-download tag keeps this track on this device")
+        })
+    });
+    assert!(path.exists() && has_row(&app, 1));
 }

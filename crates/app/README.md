@@ -166,7 +166,7 @@ sorted tag selection, `local_only`), so a frontend knows which view arrived. The
 
 - `ShowTracks`, `ShowAlbums`, `ShowArtists` replace what the listing
   shows, from its first row, and close any page. The sort is not the UI's to choose: each tag selection remembers, in
-  the device database (`listing_views`, never replicated), the listing it last showed and the sort
+  the device settings, the listing it last showed and the sort
   of each listing. `SetTagFilter` shows the new selection's listing; a selection never seen keeps
   the listing shown, in its default sort. Showing a selection, by either command, remembers its
   listing.
@@ -338,6 +338,18 @@ enter app mode; a catalog command only needs `AppState`.
   `download_covers` asks for every cover the library's tracks refer to that
   the device storage has no row for, never audio, with `background`
   sources: failures are not shown, the next sync asks again;
+- `FileCommand::SetAutoDownloadTag { tag, keep }` sets whether this device keeps
+  the tracks of a tag in the open library (`src/files/auto_download.rs`, ADR 0005,
+  "Automatic downloads"): their audio is queued by itself, within
+  `DeviceSettings::auto_download_margin_bytes` of free space, when the library
+  opens, after a sync round, when other devices change the catalog and when the
+  tags or the margin change. `DeviceSettings::auto_download_tags` publishes the
+  choices by library, and `DownloadsViewModel::auto_download_stopped` publishes
+  the bytes left out for lack of space;
+  removing files keeps audio used by any track with a chosen tag, even when
+  the tagged track is outside the removal scope. `RemovalPlan::auto_kept`
+  counts the local tracks in scope kept by tags. The plan counts only removable
+  files toward the tracks, bytes and last copies that would be deleted;
 - the downloader is the platform's (`tape_downloader::platform`), compiled
   per platform: the app does not choose it.
 

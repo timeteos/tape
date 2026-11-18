@@ -47,5 +47,6 @@ string_id!(TrackId);
 string_id!(AlbumId);
 string_id!(ArtistId);
 string_id!(TagId);
+string_id!(LibraryId);
 
 pub use ops::BlobId;

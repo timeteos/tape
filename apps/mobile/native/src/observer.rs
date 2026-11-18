@@ -13,8 +13,9 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tape_app::{
-    AppView, CatalogViewModel, DownloadsViewModel, LibraryInfoViewModel, PlayerViewModel,
-    SearchPaletteViewModel, StateView, StatusViewModel, TagsViewModel, TapeApp, TracklistViewModel,
+    AppView, CatalogViewModel, DeviceSettings, DownloadsViewModel, LibraryInfoViewModel,
+    PlayerViewModel, SearchPaletteViewModel, StateView, StatusViewModel, TagsViewModel, TapeApp,
+    TracklistViewModel,
 };
 use tokio::sync::watch;
 
@@ -157,6 +158,7 @@ struct AppViews {
     player: watch::Receiver<Option<PlayerViewModel>>,
     tracklist: watch::Receiver<TracklistViewModel>,
     status: watch::Receiver<StatusViewModel>,
+    settings: watch::Receiver<DeviceSettings>,
     library_info: watch::Receiver<LibraryInfoViewModel>,
     downloads: watch::Receiver<DownloadsViewModel>,
     tags: watch::Receiver<TagsViewModel>,
@@ -183,6 +185,7 @@ impl Views {
                 () = wait(&app.player) => {}
                 () = wait(&app.tracklist) => {}
                 () = wait(&app.status) => {}
+                () = wait(&app.settings) => {}
                 () = wait(&app.library_info) => {}
                 () = wait(&app.downloads) => {}
                 () = wait(&app.tags) => {}
@@ -199,6 +202,7 @@ impl AppViews {
             player: views.player.updates.clone(),
             tracklist: views.tracklist.updates.clone(),
             status: views.status.updates.clone(),
+            settings: views.settings.updates.clone(),
             library_info: views.library_info.updates.clone(),
             downloads: views.downloads.updates.clone(),
             tags: views.tags.updates.clone(),
@@ -218,9 +222,15 @@ impl AppViews {
         if let Some(tracklist) = take(&mut self.tracklist) {
             fields.insert("tracklist", json(TracklistDto::try_from(tracklist)));
         }
-        if let Some(status) = take(&mut self.status) {
-            let settings = NotificationSettingsDto::from(&status);
-            fields.insert("notificationSettings", json(Ok(settings)));
+        let status = take(&mut self.status);
+        if status.is_some() || self.settings.has_changed().unwrap_or(false) {
+            let dto = NotificationSettingsDto::new(
+                status.as_ref().unwrap_or(&self.status.borrow()),
+                self.settings.borrow_and_update().notifications,
+            );
+            fields.insert("notificationSettings", json(Ok(dto)));
+        }
+        if let Some(status) = status {
             fields.insert("status", json(Ok(StatusDto::from(status))));
         }
         if let Some(info) = take(&mut self.library_info) {

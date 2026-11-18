@@ -13,7 +13,7 @@ pub(crate) async fn handle(
     state.publish_status(StatusViewModel::default());
 
     log::debug!("setup create library requested name={name}");
-    let library_id = uuid::Uuid::new_v4().to_string();
+    let library_id = tape_core::LibraryId(uuid::Uuid::new_v4().to_string());
     let this_device = &state.device;
     let device = crate::devices::sync::new_device_id();
     let info = this_device

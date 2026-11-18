@@ -154,10 +154,10 @@ impl TapeRoot {
                     .child(
                         v_flex()
                             .w_full()
-                            .py_3()
+                            .py(px(12.))
                             .gap_4()
-                            .child(div().px_3().child(back_button))
-                            .child(div().px_3().child(album_header))
+                            .child(div().px(px(12.)).child(back_button))
+                            .child(div().px(px(12.)).child(album_header))
                             .child(tracks),
                     ),
             )
@@ -175,8 +175,8 @@ fn disc_header(disc: &tape_app::AlbumDiscViewModel, position: usize) -> gpui::An
     };
     div()
         .w_full()
-        .px_3()
-        .pb_2()
+        .px(px(12.))
+        .pb(px(8.))
         .when(position > 0, |header| header.mt_6())
         .border_b_1()
         .border_color(t.border)

@@ -79,8 +79,8 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let card = modal_card(460.)
-            .px_4()
-            .py_4()
+            .px(px(16.))
+            .py(px(16.))
             .gap_3()
             .children(match setup {
                 LibrarySetup::Create(input) => {
@@ -199,8 +199,8 @@ impl TapeRoot {
                     h_flex()
                         .id("browse-filesystem")
                         .gap_2()
-                        .py_2()
-                        .px_2()
+                        .py(px(8.))
+                        .px(px(8.))
                         .cursor_pointer()
                         .rounded_sm()
                         .hover(|style| style.bg(theme().bg_muted))

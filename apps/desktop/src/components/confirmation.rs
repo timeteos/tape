@@ -3,7 +3,7 @@
 //! Escape and Cancel close it.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, ClickEvent, Context, Window, div, px};
+use gpui::{AnyElement, ClickEvent, Context, Window, div, px, rems};
 use tape_app::{AppCommand, CatalogCommand, DownloadScope, TagCommand};
 use tape_core::TagId;
 
@@ -90,7 +90,7 @@ pub(crate) fn render_confirmation(
         .h(px(26.))
         .px(px(10.))
         .rounded_sm()
-        .text_size(px(12.))
+        .text_xs()
         .font_weight(gpui::FontWeight::MEDIUM)
         .bg(t.danger)
         .text_color(t.danger_on_fill)
@@ -104,10 +104,10 @@ pub(crate) fn render_confirmation(
         });
 
     let card = modal_card(420.)
-        .px_4()
-        .py_4()
+        .px(px(16.))
+        .py(px(16.))
         .gap_3()
-        .text_size(px(13.))
+        .text_size(rems(13. / 16.))
         .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
         .child(body)
         .child(

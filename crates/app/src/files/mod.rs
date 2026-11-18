@@ -1,3 +1,4 @@
+pub(crate) mod auto_download;
 pub(crate) mod availability;
 pub(crate) mod cleanup;
 pub(crate) mod downloads;
@@ -26,5 +27,8 @@ pub(crate) async fn handle(state: &AppState, command: FileCommand) -> AppResult<
             Ok(())
         }
         FileCommand::DeleteFiles(scope) => cleanup::delete_files(state, scope).await,
+        FileCommand::SetAutoDownloadTag { tag, keep } => {
+            auto_download::set_tag(state, &tag, keep).await
+        }
     }
 }

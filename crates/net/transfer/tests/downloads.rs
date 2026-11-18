@@ -1259,6 +1259,31 @@ async fn a_failure_leads_to_another_member_only_when_the_peer_failed() {
 }
 
 #[tokio::test]
+async fn an_idle_only_request_cannot_join_a_running_batch() {
+    let network = network();
+    let (one, two) = (song(1), song(2));
+    let laptop = server(&network.add_node("laptop"), &[&one, &two], MEMBERS);
+    let mut phone = setup(&network, vec![("laptop", &laptop)]);
+    phone.gate = Some(Arc::new(Semaphore::new(0)));
+    let phone = phone.start(tempfile::tempdir().unwrap());
+
+    assert!(
+        phone
+            .downloads
+            .request_if_idle(vec![wanted(&one)], phone.members.clone())
+            .await
+    );
+    until(&phone.downloads, |state| !state.running.is_empty()).await;
+    assert!(
+        !phone
+            .downloads
+            .request_if_idle(vec![wanted(&two)], phone.members.clone())
+            .await
+    );
+    assert_eq!(phone.downloads.state().borrow().remaining, 1);
+}
+
+#[tokio::test]
 async fn a_full_disk_pauses_the_queue_until_the_next_request() {
     let network = network();
     let (full, two, three, four) = (song(1), song(2), song(3), song(4));
@@ -1304,6 +1329,14 @@ async fn a_full_disk_pauses_the_queue_until_the_next_request() {
     let state = phone.downloads.state().borrow().clone();
     assert!(state.paused.is_some());
     assert_eq!(phone.downloader.submitted.lock().unwrap().len(), 3);
+    assert!(
+        !phone
+            .downloads
+            .request_if_idle(vec![wanted(&four)], phone.members.clone())
+            .await
+    );
+    assert!(phone.downloads.state().borrow().paused.is_some());
+    assert_eq!(phone.downloads.state().borrow().remaining, 3);
     // Asked for one more file: resumed, all of them.
     assert_eq!(phone.request(vec![wanted(&four)]).await, 1);
     let state = idle(&phone.downloads).await;

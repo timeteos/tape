@@ -2,7 +2,7 @@ use crate::catalog::tags;
 use crate::commands::AppCommand;
 use crate::devices::{self, leave};
 use crate::state::app::AppState;
-use crate::{AppError, TapeApp};
+use crate::{AppError, DeviceSettingsChange, TapeApp};
 
 /// Route a command to its owner. Playback and file commands only join their
 /// owner's queue: a worker of the session runs them, so a slow one does not
@@ -28,7 +28,31 @@ pub(crate) async fn handle(
         AppCommand::Imports(command) => crate::files::imports::handle(&state, command),
         AppCommand::Tags(command) => tags::handle(app, &state, command).await,
         AppCommand::Devices(command) => devices::handle(&state, command).await,
-        AppCommand::Notifications(command) => crate::notifications::handle(&state, command).await,
-        AppCommand::LeaveLibrary => leave::handle(app, &state).await,
+        AppCommand::Notifications(command) => crate::notifications::handle(&state, command),
+        AppCommand::UpdateDeviceSettings(change) => {
+            let _preferences = if matches!(change, DeviceSettingsChange::SetAutoDownloadMargin(_)) {
+                Some(state.auto_download.preferences.lock().await)
+            } else {
+                None
+            };
+            let (previous, next) = state
+                .device
+                .update_settings(|settings| settings.apply(change))
+                .await?;
+            state
+                .notifications
+                .clear_disabled(previous.notifications, next.notifications);
+            if previous.auto_download_margin_bytes != next.auto_download_margin_bytes {
+                state.auto_download_wanted();
+            }
+            Ok(())
+        }
+        AppCommand::LeaveLibrary => {
+            let result = leave::handle(app, &state).await;
+            if result.is_err() {
+                crate::files::auto_download::start(&state, &tokio::runtime::Handle::current());
+            }
+            result
+        }
     }
 }

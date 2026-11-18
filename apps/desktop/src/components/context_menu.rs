@@ -1,7 +1,9 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, MouseDownEvent, Pixels, Point, SharedString, Window, div, px};
+use gpui::{
+    App, Context, Entity, MouseDownEvent, Pixels, Point, SharedString, Window, div, px, rems,
+};
 use tape_app::{
     AlbumRowViewModel, AppCommand, CollectionFiles, DownloadPlan, DownloadScope, FileStatus,
     PlaybackCommand, QueueSource, RemovalPlan, TagViewModel, TrackRowViewModel,
@@ -91,7 +93,7 @@ pub(crate) fn render_context_menu(
             .h(px(24.))
             .px(px(6.))
             .rounded_sm()
-            .text_size(px(13.))
+            .text_size(rems(13. / 16.))
     };
     let menu = v_flex()
         .id(id)
@@ -178,6 +180,9 @@ fn removal_entry(plan: Option<&RemovalPlan>) -> (String, bool) {
     match plan {
         Some(plan) if plan.tracks > 0 => {
             (format!("Remove from this device ({})", plan.tracks), true)
+        }
+        Some(plan) if plan.auto_kept > 0 || plan.playing.is_some() => {
+            ("Remove from this device".to_owned(), true)
         }
         _ => ("Remove from this device".to_owned(), false),
     }

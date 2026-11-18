@@ -24,7 +24,7 @@ impl Export {
         let export = self;
         v_flex()
             .w_full()
-            .text_size(px(12.))
+            .text_xs()
             .text_color(t.text_muted)
             .gap_1()
             .child(export.message())
