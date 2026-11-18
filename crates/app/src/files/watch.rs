@@ -27,7 +27,9 @@ use tokio::sync::mpsc;
 
 use crate::state::app::AppState;
 
-/// Events this close are handled together: a folder emptied is one look-up.
+/// Events within this time of the first are handled together: a folder
+/// emptied is one look-up. A fixed window, so a steady stream of events (a
+/// download writing files) does not hold back a deletion.
 const BURST: Duration = Duration::from_millis(200);
 
 /// Watches the app's folders for the session; returns when the watcher
@@ -61,7 +63,8 @@ pub(crate) async fn watch_files(state: AppState) {
     while let Some(event) = events.recv().await {
         let mut gone = Gone::default();
         gone.add(event);
-        while let Ok(Some(event)) = tokio::time::timeout(BURST, events.recv()).await {
+        let end = tokio::time::Instant::now() + BURST;
+        while let Ok(Some(event)) = tokio::time::timeout_at(end, events.recv()).await {
             gone.add(event);
         }
         if gone.everything {
