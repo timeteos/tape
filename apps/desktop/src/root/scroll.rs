@@ -53,25 +53,16 @@ struct View {
 
 impl View {
     fn of(view: &CatalogViewModel) -> Self {
-        let (place, sort, local_only) = match view {
-            CatalogViewModel::Tracks(v) => (
-                Place::Tracks(v.filter.tags.clone()),
-                Sort::Tracks(v.sort),
-                v.filter.local_only,
-            ),
-            CatalogViewModel::Albums(v) => (
-                Place::Albums(v.filter.tags.clone()),
-                Sort::Albums(v.sort),
-                v.filter.local_only,
-            ),
-            CatalogViewModel::Artists(v) => (
-                Place::Artists(v.filter.tags.clone()),
-                Sort::Fixed,
-                v.filter.local_only,
-            ),
-            CatalogViewModel::Album(v) => (Place::Album(v.id.clone()), Sort::Fixed, false),
-            CatalogViewModel::Artist(v) => (Place::Artist(v.id.clone()), Sort::Fixed, false),
+        let filter = view.listing().map(|listing| &listing.filter);
+        let tags = || filter.and_then(|filter| filter.tags.clone());
+        let (place, sort) = match view {
+            CatalogViewModel::Tracks(v) => (Place::Tracks(tags()), Sort::Tracks(v.sort)),
+            CatalogViewModel::Albums(v) => (Place::Albums(tags()), Sort::Albums(v.sort)),
+            CatalogViewModel::Artists(_) => (Place::Artists(tags()), Sort::Fixed),
+            CatalogViewModel::Album(v) => (Place::Album(v.id.clone()), Sort::Fixed),
+            CatalogViewModel::Artist(v) => (Place::Artist(v.id.clone()), Sort::Fixed),
         };
+        let local_only = filter.is_some_and(|filter| filter.local_only);
         Self {
             place,
             order: Order { sort, local_only },

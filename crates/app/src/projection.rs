@@ -91,7 +91,11 @@ pub(crate) async fn compute_library(state: &AppState) -> AppResult<()> {
     // scroll.
     let known = shown
         .filter(|shown| catalog::same_listing(&shown.catalog, &wanted))
-        .and_then(|_| state.catalog.read(catalog::known_of));
+        .and_then(|shown| {
+            state
+                .catalog
+                .read(|view| catalog::known_of(view, &shown.catalog.library.shown))
+        });
     let failures = crate::files::downloads::failures(state);
     let view = catalog::catalog_view(&state.library, &wanted, &failures, known).await?;
     // Not published if the state changed meanwhile: that change woke the

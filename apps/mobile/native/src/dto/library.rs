@@ -514,12 +514,10 @@ impl TryFrom<CatalogViewModel> for LibraryViewDto {
 
     fn try_from(value: CatalogViewModel) -> MobileBridgeResult<Self> {
         let group = catalog_group(&value);
-        let totals = match &value {
-            CatalogViewModel::Tracks(view) => view.totals,
-            CatalogViewModel::Albums(view) => view.totals,
-            CatalogViewModel::Artists(view) => view.totals,
-            _ => Default::default(),
-        };
+        let totals = value
+            .listing()
+            .map(|listing| listing.totals)
+            .unwrap_or_default();
         let mut header = header_for(group);
         header.duration_seconds = totals.duration_seconds;
         header.downloaded_bytes = totals.downloaded_bytes;
@@ -583,13 +581,19 @@ impl TryFrom<tape_app::TracksViewModel> for TrackDataDto {
     type Error = crate::MobileBridgeError;
 
     fn try_from(value: tape_app::TracksViewModel) -> MobileBridgeResult<Self> {
-        let (visible_start, visible_end) = range_bounds(value.visible_range)?;
+        let (visible_start, visible_end) = range_bounds(value.window.metadata.visible_range)?;
         let first_sort = value.sort[0];
         Ok(Self {
-            total_count: u32::try_from(value.total_count)?,
+            total_count: u32::try_from(value.window.metadata.total_count)?,
             visible_start,
             visible_end,
-            rows: value.rows.iter().cloned().map(TrackRowDto::from).collect(),
+            rows: value
+                .window
+                .rows
+                .iter()
+                .cloned()
+                .map(TrackRowDto::from)
+                .collect(),
             sort_attribute: first_sort.key.into(),
             sort_ascending: first_sort.order == SortOrder::Up,
         })
@@ -627,13 +631,14 @@ impl TryFrom<tape_app::AlbumsViewModel> for AlbumDataDto {
     type Error = crate::MobileBridgeError;
 
     fn try_from(value: tape_app::AlbumsViewModel) -> MobileBridgeResult<Self> {
-        let (visible_start, visible_end) = range_bounds(value.visible_range)?;
+        let (visible_start, visible_end) = range_bounds(value.window.metadata.visible_range)?;
         let first_sort = value.sort[0];
         Ok(Self {
-            total_count: u32::try_from(value.total_count)?,
+            total_count: u32::try_from(value.window.metadata.total_count)?,
             visible_start,
             visible_end,
             rows: value
+                .window
                 .rows
                 .iter()
                 .cloned()
@@ -697,12 +702,13 @@ impl TryFrom<tape_app::ArtistsViewModel> for ArtistDataDto {
     type Error = crate::MobileBridgeError;
 
     fn try_from(value: tape_app::ArtistsViewModel) -> MobileBridgeResult<Self> {
-        let (visible_start, visible_end) = range_bounds(value.visible_range)?;
+        let (visible_start, visible_end) = range_bounds(value.window.metadata.visible_range)?;
         Ok(Self {
-            total_count: u32::try_from(value.total_count)?,
+            total_count: u32::try_from(value.window.metadata.total_count)?,
             visible_start,
             visible_end,
             rows: value
+                .window
                 .rows
                 .iter()
                 .cloned()

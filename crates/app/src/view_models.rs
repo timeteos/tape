@@ -1,7 +1,10 @@
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 
-pub use tape_catalog::{CollectionFiles, CollectionKind, SortValue, StoredCollection};
+pub use tape_catalog::{
+    CollectionFiles, CollectionKind, ListingTotals, SortValue, StoredCollection,
+};
 use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackId};
 /// The position in the playing track, so frontends do not depend on
 /// tape-player for it.
@@ -143,7 +146,16 @@ impl Default for CatalogViewModel {
     }
 }
 
-pub use tape_catalog::ListingTotals;
+impl CatalogViewModel {
+    pub fn listing(&self) -> Option<&ListingMetadata> {
+        match self {
+            Self::Tracks(view) => Some(&view.window.metadata),
+            Self::Albums(view) => Some(&view.window.metadata),
+            Self::Artists(view) => Some(&view.window.metadata),
+            Self::Album(_) | Self::Artist(_) => None,
+        }
+    }
+}
 
 /// What lies along a whole listing, not only its loaded rows (ADR 0012):
 /// the value of its first sort key at evenly spaced rows. Tick `i` is row
@@ -174,30 +186,43 @@ pub struct ListingFilter {
     pub local_only: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ListingMetadata {
+    pub filter: ListingFilter,
+    pub total_count: usize,
+    pub totals: ListingTotals,
+    pub rail: ListingRail,
+    pub visible_range: Range<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListingWindow<Row> {
+    pub metadata: ListingMetadata,
+    pub rows: Arc<[Row]>,
+}
+
+impl<Row> Default for ListingWindow<Row> {
+    fn default() -> Self {
+        Self {
+            metadata: ListingMetadata::default(),
+            rows: Arc::default(),
+        }
+    }
+}
+
 impl Default for TracksViewModel {
     fn default() -> Self {
         Self {
-            filter: ListingFilter::default(),
-            total_count: 0,
-            totals: ListingTotals::default(),
+            window: ListingWindow::default(),
             sort: default_track_sort(),
-            rail: ListingRail::default(),
-            rows: Default::default(),
-            visible_range: 0..0,
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TracksViewModel {
-    pub filter: ListingFilter,
-    pub total_count: usize,
-    pub totals: ListingTotals,
+    pub window: ListingWindow<TrackRowViewModel>,
     pub sort: TrackSortSpec,
-    pub rail: ListingRail,
-    /// Shared: a view keeps them while it draws, and frames draw often.
-    pub rows: std::sync::Arc<[TrackRowViewModel]>,
-    pub visible_range: Range<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,30 +257,19 @@ pub struct FileHolder {
 impl Default for AlbumsViewModel {
     fn default() -> Self {
         Self {
-            filter: ListingFilter::default(),
-            total_count: 0,
+            window: ListingWindow::default(),
             library_is_empty: false,
-            totals: ListingTotals::default(),
             sort: default_album_sort(),
-            rail: ListingRail::default(),
-            rows: Default::default(),
-            visible_range: 0..0,
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlbumsViewModel {
-    pub filter: ListingFilter,
-    pub total_count: usize,
+    pub window: ListingWindow<AlbumRowViewModel>,
     /// The library has no tracks at all, independent of the listing filter.
     pub library_is_empty: bool,
-    pub totals: ListingTotals,
     pub sort: AlbumSortSpec,
-    pub rail: ListingRail,
-    /// Shared: a view keeps them while it draws, and frames draw often.
-    pub rows: std::sync::Arc<[AlbumRowViewModel]>,
-    pub visible_range: Range<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,13 +297,7 @@ pub struct AlbumDiscViewModel {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ArtistsViewModel {
-    pub filter: ListingFilter,
-    pub total_count: usize,
-    pub totals: ListingTotals,
-    pub rail: ListingRail,
-    /// Shared: a view keeps them while it draws, and frames draw often.
-    pub rows: std::sync::Arc<[ArtistRowViewModel]>,
-    pub visible_range: Range<usize>,
+    pub window: ListingWindow<ArtistRowViewModel>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

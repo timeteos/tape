@@ -84,12 +84,17 @@ fn rows_say_where_their_file_is_with_the_desktop_vocabulary() {
 #[test]
 fn library_header_carries_full_listing_totals_without_loaded_rows() {
     let view = tape_app::CatalogViewModel::Tracks(tape_app::TracksViewModel {
-        total_count: 400,
-        totals: tape_app::ListingTotals {
-            duration_seconds: 12345,
-            downloaded_bytes: 987654321,
+        window: tape_app::ListingWindow {
+            metadata: tape_app::ListingMetadata {
+                total_count: 400,
+                totals: tape_app::ListingTotals {
+                    duration_seconds: 12345,
+                    downloaded_bytes: 987654321,
+                },
+                ..Default::default()
+            },
+            ..Default::default()
         },
-        sort: tape_app::default_track_sort(),
         ..Default::default()
     });
     let json = serde_json::to_value(LibraryViewDto::try_from(view).unwrap()).unwrap();

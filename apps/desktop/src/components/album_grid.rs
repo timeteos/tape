@@ -76,7 +76,7 @@ impl TapeRoot {
             return div().into_any_element();
         };
 
-        if album_data.total_count == 0 {
+        if album_data.window.metadata.total_count == 0 {
             return h_flex()
                 .flex_1()
                 .p_3()
@@ -86,15 +86,15 @@ impl TapeRoot {
                 .into_any_element();
         }
 
-        let albums = album_data.rows.clone();
-        let loaded_from = album_data.visible_range.start;
+        let albums = album_data.window.rows.clone();
+        let loaded_from = album_data.window.metadata.visible_range.start;
         let entity = cx.entity().clone();
         let window_entity = entity.clone();
         let notify_id = entity.entity_id();
         let handle = self.scroll.albums.0.borrow().base_handle.clone();
         let grid = uniform_grid(
             "album-grid",
-            album_data.total_count,
+            album_data.window.metadata.total_count,
             self.scroll.albums.clone(),
             move |index, _window, _cx| {
                 let t = theme();
@@ -185,8 +185,8 @@ impl TapeRoot {
             handle: &handle,
             state: &self.rails.albums,
             notify_id,
-            rail: &album_data.rail,
-            total: album_data.total_count,
+            rail: &album_data.window.metadata.rail,
+            total: album_data.window.metadata.total_count,
             per_line,
             line_height: grid.row_stride(handle.bounds().size.width),
             top_padding: px(GRID_PADDING_Y),

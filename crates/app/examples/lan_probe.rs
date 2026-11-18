@@ -334,7 +334,12 @@ fn serve(app: &TapeApp, duration: Duration) {
 
 fn rows(catalog: &CatalogViewModel) -> Vec<FileStatus> {
     match catalog {
-        CatalogViewModel::Tracks(view) => view.rows.iter().map(|row| row.file.clone()).collect(),
+        CatalogViewModel::Tracks(view) => view
+            .window
+            .rows
+            .iter()
+            .map(|row| row.file.clone())
+            .collect(),
         _ => Vec::new(),
     }
 }

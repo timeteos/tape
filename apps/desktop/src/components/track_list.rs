@@ -273,7 +273,8 @@ impl TapeRoot {
             return div().into_any_element();
         };
 
-        if track_data.total_count == 0 {
+        let window = &track_data.window;
+        if window.metadata.total_count == 0 {
             return h_flex()
                 .flex_1()
                 .p_3()
@@ -284,9 +285,9 @@ impl TapeRoot {
         }
 
         let notify_id = cx.entity().entity_id();
-        let rows = track_data.rows.clone();
-        let loaded_from = track_data.visible_range.start;
-        let row_count = track_data.total_count;
+        let rows = window.rows.clone();
+        let loaded_from = window.metadata.visible_range.start;
+        let row_count = window.metadata.total_count;
         let entity = cx.entity().clone();
         let window_entity = entity.clone();
         let base_handle = self.scroll.tracks.0.borrow().base_handle.clone();
@@ -325,7 +326,7 @@ impl TapeRoot {
                             handle: &base_handle,
                             state: &self.rails.tracks,
                             notify_id,
-                            rail: &track_data.rail,
+                            rail: &window.metadata.rail,
                             total: row_count,
                             per_line: 1,
                             line_height: px(36.),
@@ -622,16 +623,6 @@ fn window_to_request(
 }
 
 impl TapeRoot {
-    /// The rows of the listing shown that are loaded, and how many it has.
-    pub(crate) fn loaded_rows(&self) -> Option<(&Range<usize>, usize)> {
-        match &self.catalog_view {
-            CatalogViewModel::Tracks(data) => Some((&data.visible_range, data.total_count)),
-            CatalogViewModel::Albums(data) => Some((&data.visible_range, data.total_count)),
-            CatalogViewModel::Artists(data) => Some((&data.visible_range, data.total_count)),
-            CatalogViewModel::Album(_) | CatalogViewModel::Artist(_) => None,
-        }
-    }
-
     /// A listing shows these rows: ask for others if they are not loaded.
     pub(crate) fn request_rows(&mut self, visible: Range<usize>) {
         let now = Instant::now();
@@ -645,9 +636,11 @@ impl TapeRoot {
         {
             self.requested_rows = None;
         }
-        let Some((loaded, total)) = self.loaded_rows() else {
+        let Some(listing) = self.catalog_view.listing() else {
             return;
         };
+        let loaded = &listing.visible_range;
+        let total = listing.total_count;
         if !(loaded.start <= visible.start && visible.end <= loaded.end) {
             log::debug!("rows {visible:?} on screen, loaded {loaded:?}");
         }
@@ -675,11 +668,11 @@ impl TapeRoot {
         let Some(pending) = self.requested_rows.clone() else {
             return;
         };
-        let Some((loaded, _)) = self.loaded_rows() else {
+        let Some(listing) = self.catalog_view.listing() else {
             self.requested_rows = None;
             return;
         };
-        if loaded.start != pending.rows.start {
+        if listing.visible_range.start != pending.rows.start {
             return;
         }
         self.requested_rows = None;

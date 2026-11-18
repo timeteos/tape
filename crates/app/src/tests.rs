@@ -493,7 +493,7 @@ fn opening_shows_the_library_with_its_content() {
     let crate::CatalogViewModel::Tracks(tracks) = &view.views.catalog.view else {
         panic!("a library opens on the listing it last showed");
     };
-    assert_eq!(tracks.total_count, 2);
+    assert_eq!(tracks.window.metadata.total_count, 2);
     assert_eq!(view.views.tags.view.library_files.tracks, 2);
 }
 
@@ -988,7 +988,7 @@ fn track_id(id: &tape_core::TrackId) -> tape_core::ops::TrackId {
 
 fn track_rows(catalog: &crate::CatalogViewModel) -> Vec<crate::TrackRowViewModel> {
     match catalog {
-        crate::CatalogViewModel::Tracks(view) => view.rows.to_vec(),
+        crate::CatalogViewModel::Tracks(view) => view.window.rows.to_vec(),
         _ => Vec::new(),
     }
 }
@@ -3651,7 +3651,7 @@ fn titles_shown(catalog: &crate::CatalogViewModel) -> Vec<String> {
 /// The number of tracks the tracks listing says it has.
 fn tracks_total(catalog: &crate::CatalogViewModel) -> Option<usize> {
     match catalog {
-        crate::CatalogViewModel::Tracks(view) => Some(view.total_count),
+        crate::CatalogViewModel::Tracks(view) => Some(view.window.metadata.total_count),
         _ => None,
     }
 }
@@ -3751,7 +3751,9 @@ fn the_album_listing_tells_an_empty_library_from_tracks_without_albums() {
         panic!("expected the app");
     };
     let albums = |shown: &crate::CatalogViewModel| match shown {
-        crate::CatalogViewModel::Albums(view) => Some((view.total_count, view.library_is_empty)),
+        crate::CatalogViewModel::Albums(view) => {
+            Some((view.window.metadata.total_count, view.library_is_empty))
+        }
         _ => None,
     };
     let catalog = view.views.catalog.updates.clone();
@@ -3775,8 +3777,8 @@ fn the_album_listing_tells_an_empty_library_from_tracks_without_albums() {
     let crate::CatalogViewModel::Albums(shown) = shown else {
         unreachable!()
     };
-    assert_eq!(shown.rows[0].title, "Unknown album");
-    let album_id = shown.rows[0].id.clone();
+    assert_eq!(shown.window.rows[0].title, "Unknown album");
+    let album_id = shown.window.rows[0].id.clone();
     dispatch(
         &view,
         crate::AppCommand::Catalog(crate::CatalogCommand::OpenAlbum(album_id.clone())),
@@ -3866,11 +3868,11 @@ fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
     let (_dir, app, view) = app_with_two_local_tracks();
     let catalog = view.views.catalog.updates.clone();
     let albums = |shown: &crate::CatalogViewModel| match shown {
-        crate::CatalogViewModel::Albums(view) => Some(view.total_count),
+        crate::CatalogViewModel::Albums(view) => Some(view.window.metadata.total_count),
         _ => None,
     };
     let artists = |shown: &crate::CatalogViewModel| match shown {
-        crate::CatalogViewModel::Artists(view) => Some(view.total_count),
+        crate::CatalogViewModel::Artists(view) => Some(view.window.metadata.total_count),
         _ => None,
     };
 
@@ -4958,12 +4960,13 @@ fn deleting_the_tracks_of_the_album_open_closes_its_page() {
     dispatch(crate::CatalogCommand::ShowAlbums);
     let albums = wait_for(
         view.views.catalog.updates.clone(),
-        |catalog| matches!(catalog, crate::CatalogViewModel::Albums(albums) if albums.rows.len() == 2),
+        |catalog| matches!(catalog, crate::CatalogViewModel::Albums(albums) if albums.window.rows.len() == 2),
     );
     let crate::CatalogViewModel::Albums(albums) = albums else {
         unreachable!()
     };
     let gone = albums
+        .window
         .rows
         .iter()
         .find(|album| album.title == "Gone")
@@ -4980,7 +4983,7 @@ fn deleting_the_tracks_of_the_album_open_closes_its_page() {
     // Back to the listing under it, without a command from the frontend.
     wait_for(
         view.views.catalog.updates.clone(),
-        |catalog| matches!(catalog, crate::CatalogViewModel::Albums(albums) if albums.rows.len() == 1),
+        |catalog| matches!(catalog, crate::CatalogViewModel::Albums(albums) if albums.window.rows.len() == 1),
     );
 }
 
@@ -5703,9 +5706,12 @@ fn catalog_playback_and_download_plans_share_the_tag_intersection() {
     let crate::CatalogViewModel::Artists(filtered) = filtered else {
         unreachable!()
     };
-    assert_eq!(filtered.totals.downloaded_bytes, removal.bytes);
     assert_eq!(
-        filtered.totals.duration_seconds,
+        filtered.window.metadata.totals.downloaded_bytes,
+        removal.bytes
+    );
+    assert_eq!(
+        filtered.window.metadata.totals.duration_seconds,
         all[0].duration_ms.unwrap_or(0) / 1000
     );
 
@@ -5756,9 +5762,11 @@ fn metadata_api_reads_remote_tracks_edits_without_audio_and_refreshes_views() {
         .unwrap();
     assert_eq!(outcome.written, 1);
     wait_for(view.views.catalog.updates, |view| match view {
-        crate::CatalogViewModel::Tracks(tracks) => {
-            tracks.rows.iter().any(|t| t.title == "Edited remotely")
-        }
+        crate::CatalogViewModel::Tracks(tracks) => tracks
+            .window
+            .rows
+            .iter()
+            .any(|t| t.title == "Edited remotely"),
         _ => false,
     });
     assert_eq!(
@@ -5883,7 +5891,9 @@ fn tracks_sort_and_total(
     catalog: &crate::CatalogViewModel,
 ) -> Option<(crate::TrackSortSpec, usize)> {
     match catalog {
-        crate::CatalogViewModel::Tracks(view) => Some((view.sort, view.total_count)),
+        crate::CatalogViewModel::Tracks(view) => {
+            Some((view.sort, view.window.metadata.total_count))
+        }
         _ => None,
     }
 }
@@ -5906,7 +5916,7 @@ fn changing_range_reuses_count_until_the_library_is_refreshed() {
     catalog_command(&view, CatalogCommand::SetRange(1..2));
     let paged = wait_for(
         updates.clone(),
-        |shown| matches!(shown, CatalogViewModel::Tracks(tracks) if tracks.visible_range == (1..2)),
+        |shown| matches!(shown, CatalogViewModel::Tracks(tracks) if tracks.window.metadata.visible_range == (1..2)),
     );
     assert_eq!(tracks_total(&paged), Some(4));
 
@@ -5933,25 +5943,31 @@ fn albums_and_artists_load_only_their_window_and_the_rail_follows_the_sort() {
         _ => None,
     };
     let all = wait_for(catalog.clone(), |shown| {
-        albums(shown).is_some_and(|albums| albums.rows.len() == 3)
+        albums(shown).is_some_and(|albums| albums.window.rows.len() == 3)
     });
-    let all = albums(&all).unwrap();
-    assert_eq!((all.total_count, all.rail.step), (3, 1));
-    assert_eq!(all.rail.ticks, titles(&["Artist", "Artist", "Artist"]));
+    let all = albums(&all).unwrap().window;
+    assert_eq!((all.metadata.total_count, all.metadata.rail.step), (3, 1));
+    assert_eq!(
+        all.metadata.rail.ticks,
+        titles(&["Artist", "Artist", "Artist"])
+    );
 
     // Paging reads the rows asked for, and the rail stays.
     catalog_command(&view, CatalogCommand::SetRange(1..3));
     let paged = wait_for(catalog.clone(), |shown| {
-        albums(shown).is_some_and(|albums| albums.visible_range == (1..3))
+        albums(shown).is_some_and(|albums| albums.window.metadata.visible_range == (1..3))
     });
-    let paged = albums(&paged).unwrap();
-    assert_eq!(paged.rows[..], all.rows[1..]);
-    assert_eq!((paged.total_count, paged.rail), (3, all.rail));
+    let paged = albums(&paged).unwrap().window;
+    assert_eq!(&*paged.rows, &all.rows[1..]);
+    assert_eq!(
+        (paged.metadata.total_count, paged.metadata.rail),
+        (3, all.metadata.rail)
+    );
     catalog_command(&view, CatalogCommand::SetRange(2..3));
     let paged = wait_for(catalog.clone(), |shown| {
-        albums(shown).is_some_and(|albums| albums.visible_range == (2..3))
+        albums(shown).is_some_and(|albums| albums.window.metadata.visible_range == (2..3))
     });
-    assert_eq!(albums(&paged).unwrap().rows[..], all.rows[2..]);
+    assert_eq!(&*albums(&paged).unwrap().window.rows, &all.rows[2..]);
 
     // Another sort restarts the rows at the first, of the same number, and
     // has its own rail.
@@ -5963,22 +5979,29 @@ fn albums_and_artists_load_only_their_window_and_the_rail_follows_the_sort() {
     let sorted = wait_for(catalog.clone(), |shown| {
         albums(shown).is_some_and(|albums| albums.sort[0] == by_title)
     });
-    let sorted = albums(&sorted).unwrap();
-    assert_eq!((sorted.visible_range, sorted.rows.len()), (0..1, 1));
-    assert_eq!(sorted.rail.ticks, titles(&["Disc", "Far", "Unknown album"]));
+    let sorted = albums(&sorted).unwrap().window;
+    assert_eq!(
+        (sorted.metadata.visible_range, sorted.rows.len()),
+        (0..1, 1)
+    );
+    assert_eq!(
+        sorted.metadata.rail.ticks,
+        titles(&["Disc", "Far", "Unknown album"])
+    );
 
     catalog_command(&view, CatalogCommand::ShowArtists);
     catalog_command(&view, CatalogCommand::SetRange(1..2));
     let artists = wait_for(catalog, |shown| {
         matches!(shown, CatalogViewModel::Artists(artists)
-            if artists.visible_range == (1..2))
+            if artists.window.metadata.visible_range == (1..2))
     });
     let CatalogViewModel::Artists(artists) = artists else {
         unreachable!()
     };
-    assert_eq!((artists.total_count, artists.rows.len()), (2, 1));
+    let artists = artists.window;
+    assert_eq!((artists.metadata.total_count, artists.rows.len()), (2, 1));
     assert_eq!(artists.rows[0].name, "Other");
-    assert_eq!(artists.rail.ticks, titles(&["Artist", "Other"]));
+    assert_eq!(artists.metadata.rail.ticks, titles(&["Artist", "Other"]));
 }
 
 fn albums_sort(catalog: &crate::CatalogViewModel) -> Option<crate::AlbumSortSpec> {

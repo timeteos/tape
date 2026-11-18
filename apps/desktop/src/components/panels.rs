@@ -272,10 +272,12 @@ impl TapeRoot {
     /// bottom of the sidebar: "49 albums · 3 h 12 min · 1.2 GB", the last
     /// being what of it is downloaded on this device.
     fn render_sidebar_summary(&self) -> Option<gpui::AnyElement> {
-        let (count, totals, one, many) = match &self.catalog_view {
-            CatalogViewModel::Tracks(data) => (data.total_count, data.totals, "track", "tracks"),
-            CatalogViewModel::Albums(data) => (data.total_count, data.totals, "album", "albums"),
-            CatalogViewModel::Artists(data) => (data.total_count, data.totals, "artist", "artists"),
+        let listing = self.catalog_view.listing()?;
+        let (count, totals) = (listing.total_count, listing.totals);
+        let (one, many) = match &self.catalog_view {
+            CatalogViewModel::Tracks(_) => ("track", "tracks"),
+            CatalogViewModel::Albums(_) => ("album", "albums"),
+            CatalogViewModel::Artists(_) => ("artist", "artists"),
             CatalogViewModel::Album(_) | CatalogViewModel::Artist(_) => return None,
         };
         let t = theme();

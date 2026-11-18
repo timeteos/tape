@@ -12,10 +12,10 @@ impl TapeRoot {
     /// a tag selection or "On this device" that found nothing.
     pub(crate) fn is_library_empty(&self) -> bool {
         let empty = match &self.catalog_view {
-            CatalogViewModel::Tracks(data) => data.total_count == 0,
             CatalogViewModel::Albums(data) => data.library_is_empty,
-            CatalogViewModel::Artists(data) => data.total_count == 0,
-            CatalogViewModel::Album(_) | CatalogViewModel::Artist(_) => false,
+            view => view
+                .listing()
+                .is_some_and(|listing| listing.total_count == 0),
         };
         empty && self.tags_view.selected_tags.is_none() && !self.tags_view.local_only
     }

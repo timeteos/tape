@@ -17,7 +17,8 @@ impl TapeRoot {
             return div().into_any_element();
         };
 
-        if data.total_count == 0 {
+        let window = &data.window;
+        if window.metadata.total_count == 0 {
             return h_flex()
                 .flex_1()
                 .p_3()
@@ -27,8 +28,8 @@ impl TapeRoot {
                 .into_any_element();
         }
 
-        let rows = data.rows.clone();
-        let loaded_from = data.visible_range.start;
+        let rows = window.rows.clone();
+        let loaded_from = window.metadata.visible_range.start;
         let entity = cx.entity().clone();
         let window_entity = entity.clone();
         let base_handle = self.scroll.artists.0.borrow().base_handle.clone();
@@ -40,7 +41,7 @@ impl TapeRoot {
             .child(
                 uniform_list(
                     "artist-list-scroll",
-                    data.total_count,
+                    window.metadata.total_count,
                     px(ARTIST_ROW_HEIGHT),
                     self.scroll.artists.clone(),
                     move |index, _window, _cx| {
@@ -92,8 +93,8 @@ impl TapeRoot {
                     handle: &base_handle,
                     state: &self.rails.artists,
                     notify_id: cx.entity().entity_id(),
-                    rail: &data.rail,
-                    total: data.total_count,
+                    rail: &window.metadata.rail,
+                    total: window.metadata.total_count,
                     per_line: 1,
                     line_height: px(ARTIST_ROW_HEIGHT),
                     top_padding: px(0.),

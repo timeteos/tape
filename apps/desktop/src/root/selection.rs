@@ -69,8 +69,8 @@ impl Selection {
 fn shown_tracks(view: &CatalogViewModel) -> (usize, Vec<TrackId>) {
     match view {
         CatalogViewModel::Tracks(data) => (
-            data.visible_range.start,
-            data.rows.iter().map(|row| row.id.clone()).collect(),
+            data.window.metadata.visible_range.start,
+            data.window.rows.iter().map(|row| row.id.clone()).collect(),
         ),
         CatalogViewModel::Album(album) => (0, album.tracks.iter().map(|t| t.id.clone()).collect()),
         CatalogViewModel::Artist(artist) => (

@@ -24,12 +24,7 @@ impl TapeRoot {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let totals = match &self.catalog_view {
-            CatalogViewModel::Tracks(data) => data.totals,
-            CatalogViewModel::Albums(data) => data.totals,
-            CatalogViewModel::Artists(data) => data.totals,
-            _ => return None,
-        };
+        let totals = self.catalog_view.listing()?.totals;
         let selected = self.listed_tags();
         let title = match selected {
             None => "All music".to_owned(),

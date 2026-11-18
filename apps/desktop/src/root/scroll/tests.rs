@@ -1,8 +1,8 @@
 use super::*;
 use gpui::{point, px};
 use tape_app::{
-    AlbumViewModel, AlbumsViewModel, ListingFilter, TracksViewModel, default_album_sort,
-    default_track_sort, tag_track_sort,
+    AlbumViewModel, AlbumsViewModel, ListingFilter, ListingMetadata, ListingWindow,
+    TracksViewModel, default_album_sort, default_track_sort, tag_track_sort,
 };
 
 fn at(y: f32) -> Point<Pixels> {
@@ -15,9 +15,14 @@ fn tag(n: u32) -> TagId {
 
 fn tracks(tags: Option<Vec<TagId>>, sort: TrackSortSpec, local_only: bool) -> CatalogViewModel {
     CatalogViewModel::Tracks(TracksViewModel {
-        filter: ListingFilter { tags, local_only },
+        window: ListingWindow {
+            metadata: ListingMetadata {
+                filter: ListingFilter { tags, local_only },
+                ..Default::default()
+            },
+            ..Default::default()
+        },
         sort,
-        ..Default::default()
     })
 }
 
