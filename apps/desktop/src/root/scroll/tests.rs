@@ -40,6 +40,7 @@ fn album_page() -> CatalogViewModel {
         artist_name: String::new(),
         year: None,
         artwork_path: None,
+        cover: None,
         files: Default::default(),
         tracks: Vec::new(),
         discs: Vec::new(),

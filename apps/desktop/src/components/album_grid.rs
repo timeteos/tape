@@ -7,7 +7,7 @@ use tape_core::AlbumSort;
 
 use crate::components::downloads::collection_badge;
 use crate::components::drag::{DragPreview, DraggedAlbum};
-use crate::components::rail::{HIT_WIDTH, Rail, pad_for_rail};
+use crate::components::rail::{HIT_WIDTH, Rail, catalog_gutters};
 use crate::components::sort_header::{sort_header_cell, sort_mark};
 use crate::components::track_list::artwork;
 use crate::components::ui::{h_flex, v_flex};
@@ -39,11 +39,10 @@ impl TapeRoot {
             .map(|data| data.sort)
             .unwrap_or_else(default_album_sort);
 
-        h_flex()
+        let header = h_flex()
             .w_full()
             .h(px(28.))
             .gap_3()
-            .pr(px(16.))
             .text_sm()
             .text_color(t.text_secondary)
             .children(
@@ -64,8 +63,8 @@ impl TapeRoot {
                             }),
                         )
                     }),
-            )
-            .into_any_element()
+            );
+        catalog_gutters(div()).child(header).into_any_element()
     }
 
     pub(crate) fn render_album_grid(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -176,6 +175,7 @@ impl TapeRoot {
         .max_item_width(px(MAX_CARD_SIZE))
         .item_extra_height(px(72.0))
         .gap(px(CARD_GAP))
+        .inset(HIT_WIDTH)
         .py(px(GRID_PADDING_Y));
         // As the grid was laid out last.
         let per_line = grid.columns(handle.bounds().size.width);
@@ -199,7 +199,6 @@ impl TapeRoot {
             .flex_basis(relative(0.))
             .min_h_0()
             .gap_2()
-            .pl(px(12.))
             .pt(px(12.))
             .overflow_hidden()
             .child(self.render_album_sort_header(cx))
@@ -211,7 +210,6 @@ impl TapeRoot {
                     .flex_basis(relative(0.))
                     .min_h_0()
                     .relative()
-                    .map(|grid| pad_for_rail(grid, self.settings.rail_side, HIT_WIDTH))
                     .child(grid)
                     .child(rail),
             )

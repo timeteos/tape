@@ -64,9 +64,52 @@ pub(crate) fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// What the player shows of an audio file: `FLAC · 44.1 kHz · 1 024 kb/s`,
+/// each part left out when unknown.
+pub(crate) fn format_audio_info(audio: &tape_core::import::AudioProperties) -> String {
+    let sample_rate = audio.sample_rate_hz.map(|hz| {
+        let tenths = (hz + 50) / 100;
+        match tenths % 10 {
+            0 => format!("{} kHz", tenths / 10),
+            fraction => format!("{}.{fraction} kHz", tenths / 10),
+        }
+    });
+    let bitrate = audio.bitrate_kbps.map(|kbps| match kbps {
+        1000.. => format!("{} {:03} kb/s", kbps / 1000, kbps % 1000),
+        _ => format!("{kbps} kb/s"),
+    });
+    [Some(audio.file_type.clone()), sample_rate, bitrate]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_info_leaves_out_what_is_unknown() {
+        let audio = |sample_rate_hz, bitrate_kbps| tape_core::import::AudioProperties {
+            file_type: "FLAC".to_owned(),
+            bitrate_kbps,
+            sample_rate_hz,
+        };
+        assert_eq!(
+            format_audio_info(&audio(Some(44_100), Some(1024))),
+            "FLAC · 44.1 kHz · 1 024 kb/s"
+        );
+        assert_eq!(
+            format_audio_info(&audio(Some(48_000), Some(320))),
+            "FLAC · 48 kHz · 320 kb/s"
+        );
+        assert_eq!(
+            format_audio_info(&audio(Some(96_000), None)),
+            "FLAC · 96 kHz"
+        );
+        assert_eq!(format_audio_info(&audio(None, None)), "FLAC");
+    }
 
     #[test]
     fn total_durations_read_to_the_minute() {

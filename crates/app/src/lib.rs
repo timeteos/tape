@@ -14,7 +14,8 @@ mod notifications;
 #[cfg(feature = "online-lookup")]
 pub use metadata::CoverCandidate;
 pub use metadata::{
-    CareReport, EditResult, Finding, FindingKind, TrackDetails, TrackEdit, TrackField, TrackValue,
+    CareReport, CoverDetails, EditResult, Finding, FindingKind, TrackDetails, TrackEdit,
+    TrackField, TrackValue,
 };
 mod playback;
 mod projection;

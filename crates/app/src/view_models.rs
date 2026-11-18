@@ -94,6 +94,8 @@ pub struct PlayerViewModel {
     pub position: Position,
     pub duration_ms: Option<u64>,
     pub artwork_path: Option<PathBuf>,
+    /// The audio file's properties, when this device can read them.
+    pub audio: Option<tape_core::import::AudioProperties>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,6 +246,8 @@ pub struct AlbumViewModel {
     pub artist_name: String,
     pub year: Option<u32>,
     pub artwork_path: Option<PathBuf>,
+    /// The blob `artwork_path` is the thumbnail of: its original is the cover.
+    pub cover: Option<BlobId>,
     /// All its tracks', not only the rows loaded.
     pub files: CollectionFiles,
     pub tracks: Vec<TrackRowViewModel>,

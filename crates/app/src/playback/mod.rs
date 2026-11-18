@@ -14,6 +14,7 @@ pub(crate) mod listens;
 pub(crate) mod source;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use tape_catalog::Track;
 use tape_core::{TrackFilter, TrackId, TrackQuery, TrackSort, ops};
@@ -21,6 +22,7 @@ use tape_player::{Command, PlaybackEvent, PlaybackState};
 use tokio::sync::{broadcast, watch};
 
 use crate::catalog::TRACK_ARTWORK_EDGE_PX;
+use crate::files::importer::Importer;
 use crate::playback::source::LibraryTracks;
 use crate::state::app::AppState;
 use crate::{
@@ -361,20 +363,27 @@ struct CachedTrack {
     duration_ms: Option<u64>,
     artwork_path: Option<std::path::PathBuf>,
     artwork_blob: Option<ops::BlobId>,
+    /// The audio file `audio` was read from.
+    audio_blob: ops::BlobId,
+    audio: Option<tape_core::import::AudioProperties>,
 }
 
 /// Watches the state and publishes the player and tracklist views. The only
 /// publisher of those two nodes. The tracklist is rebuilt only when the
 /// version changes or track metadata is edited; current metadata stays cached
 /// across position updates.
-pub(crate) async fn publish_loop(state: AppState, mut states: watch::Receiver<PlaybackState>) {
+pub(crate) async fn publish_loop(
+    state: AppState,
+    mut states: watch::Receiver<PlaybackState>,
+    importer: Option<Arc<dyn Importer>>,
+) {
     let mut operations = state.library.catalog.subscribe_operations();
     let mut files = state.device.row_changes.subscribe();
     let mut cached: Option<CachedTrack> = None;
     let mut version = u64::MAX;
     loop {
         let snapshot = states.borrow_and_update().clone();
-        match player_view_model(&state, &snapshot, &mut cached).await {
+        match player_view_model(&state, &snapshot, &mut cached, importer.as_ref()).await {
             Ok(player) => state.publish_player(player),
             Err(error) => {
                 state.publish_last_error(error);
@@ -399,7 +408,7 @@ pub(crate) async fn publish_loop(state: AppState, mut states: watch::Receiver<Pl
             changed = files.recv() => {
                 match changed {
                     Ok((blob, crate::files::downloads::RowChange::Finished)) => {
-                        if cached.as_ref().is_some_and(|t| t.artwork_blob == Some(blob)) { cached = None; }
+                        if cached.as_ref().is_some_and(|t| t.artwork_blob == Some(blob) || t.audio_blob == blob) { cached = None; }
                         version = u64::MAX;
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => { cached = None; version = u64::MAX; }
@@ -431,6 +440,7 @@ async fn player_view_model(
     state: &AppState,
     snapshot: &PlaybackState,
     cached: &mut Option<CachedTrack>,
+    importer: Option<&Arc<dyn Importer>>,
 ) -> Result<Option<PlayerViewModel>, AppError> {
     let Some(current) = snapshot.current else {
         *cached = None;
@@ -439,7 +449,7 @@ async fn player_view_model(
     let known = match cached {
         Some(known) if known.id == current => known,
         slot => {
-            let Some(fresh) = current_track(state, current).await? else {
+            let Some(fresh) = current_track(state, current, importer).await? else {
                 *slot = None;
                 return Ok(None);
             };
@@ -455,16 +465,28 @@ async fn player_view_model(
         position: snapshot.position,
         duration_ms: known.duration_ms,
         artwork_path: known.artwork_path.clone(),
+        audio: known.audio.clone(),
     }))
 }
 
 async fn current_track(
     state: &AppState,
     current: ops::TrackId,
+    importer: Option<&Arc<dyn Importer>>,
 ) -> Result<Option<CachedTrack>, AppError> {
     let track_id = TrackId::from(current);
     let Some(track) = state.library.catalog.track(&track_id).await? else {
         return Ok(None);
+    };
+    let audio = match (state.library.files.locate(track.blob_id).await?, importer) {
+        (Some(path), Some(importer)) => {
+            let importer = importer.clone();
+            tokio::task::spawn_blocking(move || importer.audio_properties(&path))
+                .await
+                .ok()
+                .flatten()
+        }
+        _ => None,
     };
     let artwork_path = match track.cover_art.as_ref() {
         Some(blob_id) => {
@@ -490,6 +512,8 @@ async fn current_track(
         duration_ms: duration_ms(track.duration_seconds),
         artwork_path,
         artwork_blob: track.cover_art,
+        audio_blob: track.blob_id,
+        audio,
     }))
 }
 

@@ -97,6 +97,7 @@ fn album(tracks: &[&str]) -> AlbumViewModel {
         artist_name: String::new(),
         year: None,
         artwork_path: None,
+        cover: None,
         files: CollectionFiles::default(),
         tracks: tracks.iter().map(|id| track(id)).collect(),
         discs: Vec::new(),

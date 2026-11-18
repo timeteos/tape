@@ -10,6 +10,7 @@ use super::{
 };
 use crate::Dismiss;
 use crate::components::confirmation::Confirmation;
+use crate::components::cover_viewer::CoverViewer;
 use crate::components::library_care::LibraryCare;
 use crate::components::metadata_editor::{EditorOrigin, MetadataEditor};
 use crate::components::removal_modal::RemovalModal;
@@ -34,6 +35,8 @@ pub(crate) enum Overlay {
     TrackMenu(TrackContextMenuContext),
     AlbumMenu(AlbumContextMenu),
     TagMenu(TagContextMenu),
+    /// An album's cover at full size.
+    Cover(CoverViewer),
 }
 
 pub(crate) struct SearchPalette {
@@ -137,6 +140,7 @@ accessors! { mut
     care_mut: Care(LibraryCare);
     editor_mut: Editor(MetadataEditor);
     track_menu_mut: TrackMenu(TrackContextMenuContext);
+    cover_viewer_mut: Cover(CoverViewer);
 }
 
 impl TapeRoot {
@@ -237,6 +241,7 @@ impl TapeRoot {
             Overlay::TrackMenu(menu) => self.render_track_context_menu_overlay(menu, cx),
             Overlay::AlbumMenu(menu) => self.render_album_context_menu_overlay(menu, cx),
             Overlay::TagMenu(menu) => self.render_tag_context_menu_overlay(menu, cx),
+            Overlay::Cover(viewer) => self.render_cover_viewer(viewer, window, cx),
         }
     }
 }

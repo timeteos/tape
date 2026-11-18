@@ -4,7 +4,7 @@ use gpui::{Context, Focusable, Window, div, px, rems};
 use tape_app::{AppCommand, CatalogViewModel, TagCommand, clicked_sort, default_track_sort};
 use tape_core::{TrackSort, TrackSortOrder};
 
-use crate::components::rail::list_rail_padding;
+use crate::components::rail::catalog_gutters;
 use crate::components::sort_header::{
     ALBUM_BASIS, ARTIST_BASIS, LEADING_WIDTH, NUMBER_WIDTH, SortMark, TAG_BUTTON_WIDTH,
     TITLE_BASIS, YEAR_WIDTH, fixed, growing, sort_header_cell, sort_mark, track_column_visible,
@@ -71,13 +71,10 @@ impl TapeRoot {
                 .child(buttons),
         };
         Some(
-            v_flex()
-                .w_full()
-                .flex_none()
-                .px(px(16.))
+            catalog_gutters(v_flex().w_full().flex_none())
                 .pt(px(16.))
                 .pb(px(8.))
-                .child(row)
+                .child(row.px(px(12.)))
                 .into_any_element(),
         )
     }
@@ -261,10 +258,10 @@ impl TapeRoot {
             )
         };
         let visible = |key| track_column_visible(self.settings.columns, key);
-        h_flex()
+        let header = h_flex()
             .w_full()
             .h(px(28.))
-            .map(|header| list_rail_padding(header, self.settings.rail_side))
+            .px(px(12.))
             .gap(px(8.))
             .border_b_1()
             .border_color(t.border)
@@ -317,8 +314,8 @@ impl TapeRoot {
                     column(5, TrackSort::Duration),
                     t.duration_column_width,
                 ))
-            })
-            .into_any_element()
+            });
+        catalog_gutters(div()).child(header).into_any_element()
     }
 
     /// The Play and Shuffle buttons of the view shown, for a place that has

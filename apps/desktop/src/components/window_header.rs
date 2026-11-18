@@ -1,15 +1,13 @@
 use gpui::prelude::*;
-use gpui::{Context, Decorations, MouseButton, Window, WindowControlArea, div, px};
+use gpui::{Context, MouseButton, Window, WindowControlArea, div, px};
 use tape_app::TapeMode;
 
-use crate::components::ui::{ghost_icon_button, h_flex, icon, link_button, window_button};
+use crate::components::ui::{
+    WindowCorners, ghost_icon_button, h_flex, icon, link_button, window_button,
+};
 use crate::icons::Icon;
 use crate::root::{LibraryOnboardingModal, TapeRoot};
 use crate::theme::theme;
-
-/// Corner radius shared with the root element so both halves of the window
-/// chrome agree on the same curvature (top corners here, bottom in root.rs).
-const APP_ROUNDING: gpui::Pixels = px(8.0);
 
 /// Room for the macOS window buttons drawn over the left of the header
 /// (positioned in lib.rs). Same value as Zed on macOS 26.
@@ -22,7 +20,6 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let decorations = window.window_decorations();
         // macOS draws its window buttons on the left (hidden in full screen),
         // so the header actions sit at the right end there, and at the left
         // end elsewhere.
@@ -44,10 +41,8 @@ impl TapeRoot {
         //      on non-macOS platforms, and leaving room for the native ones
         //      on macOS.
         //
-        // Top-corner rounding is tiling-aware: when the window is tiled or
-        // maximised, the compositor sets `tiling` flags and the corresponding
-        // corners become square so the header sits flush against the screen
-        // edge.  The bottom corners are handled by the root element.
+        // Top-corner rounding is tiling-aware (`WindowCorners`): a corner
+        // against a tiled screen edge stays square.
         h_flex()
             .id("window-header")
             .w_full()
@@ -63,14 +58,7 @@ impl TapeRoot {
             .bg(t.bg_title_bar)
             .border_b_1()
             .border_color(t.border)
-            .map(|d| match decorations {
-                Decorations::Server => d,
-                Decorations::Client { tiling } => d
-                    .when(!(tiling.top || tiling.left), |d| d.rounded_tl(APP_ROUNDING))
-                    .when(!(tiling.top || tiling.right), |d| {
-                        d.rounded_tr(APP_ROUNDING)
-                    }),
-            })
+            .map(|d| WindowCorners::current().top().round(d))
             .children(leading_actions)
             .child(
                 h_flex()

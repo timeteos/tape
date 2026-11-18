@@ -2,7 +2,7 @@ use gpui::prelude::*;
 use gpui::{Context, div, px};
 use tape_app::{AppCommand, CatalogCommand, CatalogViewModel};
 
-use crate::components::rail::{Rail, list_rail_padding};
+use crate::components::rail::{HIT_WIDTH, Rail};
 use crate::components::ui::h_flex;
 use crate::components::uniform_list::uniform_list;
 use crate::root::TapeRoot;
@@ -50,7 +50,7 @@ impl TapeRoot {
                             .id(("artist-row", index))
                             .w_full()
                             .h(px(ARTIST_ROW_HEIGHT))
-                            .map(|row| list_rail_padding(row, side))
+                            .px(px(12.))
                             .border_b_1()
                             .border_color(theme().border);
                         // A row not loaded yet is an empty line.
@@ -83,6 +83,7 @@ impl TapeRoot {
                             .into_any_element()
                     },
                 )
+                .inset(HIT_WIDTH)
                 .on_visible_range(move |visible, _window, cx| {
                     window_entity.update(cx, |this, _| this.request_rows(visible));
                 }),

@@ -15,6 +15,7 @@ type RenderItem = dyn Fn(usize, &mut Window, &mut App) -> AnyElement;
 pub struct UniformList {
     item_count: usize,
     item_height: Pixels,
+    inset: Pixels,
     scroll_handle: Option<UniformListScrollHandle>,
     on_visible_range: Option<Rc<VisibleRangeCallback>>,
     interactivity: Interactivity,
@@ -40,6 +41,7 @@ impl UniformList {
         let mut this = Self {
             item_count,
             item_height,
+            inset: px(0.),
             scroll_handle,
             on_visible_range: None,
             interactivity,
@@ -59,6 +61,13 @@ impl UniformList {
         callback: impl Fn(std::ops::Range<usize>, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_visible_range = Some(Rc::new(callback));
+        self
+    }
+
+    /// Lay the items out between `inset` of room on each side; the list
+    /// itself, and so its scrolling, keeps the full width.
+    pub fn inset(mut self, inset: Pixels) -> Self {
+        self.inset = inset.max(px(0.));
         self
     }
 
@@ -138,6 +147,7 @@ impl Element for UniformList {
 
         let item_count = self.item_count;
         let item_height = self.item_height;
+        let inset = self.inset;
         let render_item = self.render_item.clone();
         let on_visible_range = self.on_visible_range.clone();
         let content_height = self.content_height();
@@ -181,13 +191,13 @@ impl Element for UniformList {
                 window.with_content_mask(Some(content_mask), |window| {
                     for idx in start..end {
                         let origin = point(
-                            bounds.origin.x,
+                            bounds.origin.x + inset,
                             bounds.origin.y + item_height * idx as f32 + scroll_offset.y,
                         );
 
                         let mut item = (render_item)(idx, window, cx);
                         let available_space = size(
-                            AvailableSpace::Definite(bounds.size.width),
+                            AvailableSpace::Definite((bounds.size.width - inset * 2.).max(px(0.))),
                             AvailableSpace::Definite(item_height),
                         );
 

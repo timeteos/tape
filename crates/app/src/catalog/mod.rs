@@ -512,13 +512,18 @@ async fn album_view(
         .unwrap_or_default();
     let local = local_files(library, &track_rows).await?;
     let reported = reported_on(library, &track_rows, &local).await;
-    let artwork_path = track_rows.iter().find_map(|track| {
-        library.artwork_path_for_view(
-            track.artwork_blob_id.as_ref(),
-            local.path(track.artwork_blob_id.as_ref()),
-            ALBUM_ARTWORK_EDGE_PX,
-        )
-    });
+    let (cover, artwork_path) = track_rows
+        .iter()
+        .find_map(|track| {
+            library
+                .artwork_path_for_view(
+                    track.artwork_blob_id.as_ref(),
+                    local.path(track.artwork_blob_id.as_ref()),
+                    ALBUM_ARTWORK_EDGE_PX,
+                )
+                .map(|path| (track.artwork_blob_id, path))
+        })
+        .unzip();
     let discs = album_discs(&track_rows);
     let tracks = track_rows
         .into_iter()
@@ -536,6 +541,7 @@ async fn album_view(
         artist_name,
         year,
         artwork_path,
+        cover: cover.flatten(),
         tracks,
         discs,
     }))
@@ -619,6 +625,7 @@ async fn artist_view(
                 local.path(first.artwork_blob_id.as_ref()),
                 ALBUM_ARTWORK_EDGE_PX,
             ),
+            cover: first.artwork_blob_id,
             files: album_files
                 .get(&first.album_id)
                 .copied()

@@ -7,7 +7,7 @@ use tape_core::{LibraryId, SortOrder, TagId, TrackSort};
 
 use crate::{AlbumSortSpec, TrackSortSpec};
 
-const SETTINGS_VERSION: u32 = 1;
+const SETTINGS_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 struct SettingsEnvelope<T> {
@@ -22,6 +22,8 @@ pub struct DeviceSettings {
     pub text_size: TextSize,
     pub columns: TrackColumns,
     pub rail_side: RailSide,
+    /// The player shows the current track's format, sample rate and bitrate.
+    pub player_file_info: bool,
     pub notifications: NotificationPreferences,
     /// Auto-downloads stop before free space falls under this (5 GB by default).
     pub auto_download_margin_bytes: u64,
@@ -37,6 +39,7 @@ impl Default for DeviceSettings {
             text_size: TextSize::default(),
             columns: TrackColumns::default(),
             rail_side: RailSide::default(),
+            player_file_info: true,
             notifications: NotificationPreferences::default(),
             auto_download_margin_bytes: 5_000_000_000,
             listings: BTreeMap::new(),
@@ -147,6 +150,7 @@ pub enum DeviceSettingsChange {
         visible: bool,
     },
     SetRailSide(RailSide),
+    SetPlayerFileInfo(bool),
     SetAutoDownloadMargin(u64),
     Notifications {
         download_errors: Option<bool>,
@@ -171,6 +175,7 @@ impl DeviceSettings {
                 }
             }
             DeviceSettingsChange::SetRailSide(side) => self.rail_side = side,
+            DeviceSettingsChange::SetPlayerFileInfo(shown) => self.player_file_info = shown,
             DeviceSettingsChange::SetAutoDownloadMargin(bytes) => {
                 self.auto_download_margin_bytes = bytes
             }

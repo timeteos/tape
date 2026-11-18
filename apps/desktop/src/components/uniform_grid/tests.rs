@@ -6,7 +6,23 @@ fn sizing(max: Option<f32>) -> GridSizing {
         max_item_width: max.map(px),
         gap: px(10.0),
         item_extra_height: px(20.0),
+        inset: px(0.0),
     }
+}
+
+#[test]
+fn an_inset_narrows_the_grid_and_shifts_its_columns() {
+    // 20 on each side of 380 leaves 340: as without an inset in 340, but
+    // the first column starts 20 in.
+    let inset = GridSizing {
+        inset: px(20.0),
+        ..sizing(Some(120.0))
+    };
+    let m = inset.metrics(px(380.0), 7);
+    let plain = sizing(Some(120.0)).metrics(px(340.0), 7);
+    assert_eq!(m.columns, plain.columns);
+    assert_eq!(m.item_width, plain.item_width);
+    assert_eq!(m.offset_x, px(20.0));
 }
 
 #[test]

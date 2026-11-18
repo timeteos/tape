@@ -23,6 +23,7 @@ pub struct UniformGrid {
     gap: Pixels,
     top_padding: Pixels,
     bottom_padding: Pixels,
+    inset: Pixels,
     item_extra_height: Pixels,
     overscan_rows: usize,
     on_visible_range: Option<Rc<VisibleRangeCallback>>,
@@ -41,8 +42,8 @@ struct GridMetrics {
     item_height: Pixels,
     row_stride: Pixels,
     row_count: usize,
-    /// Horizontal offset of the first column. Non-zero when items reached
-    /// `max_item_width`: the block of columns is then centered and the
+    /// Horizontal offset of the first column: the inset, plus, when items
+    /// reached `max_item_width`, the block of columns being centered: the
     /// leftover width becomes equal margins on both sides (the gap between
     /// items does not grow).
     offset_x: Pixels,
@@ -54,13 +55,15 @@ struct GridSizing {
     max_item_width: Option<Pixels>,
     gap: Pixels,
     item_extra_height: Pixels,
+    /// Room left empty on each side of the viewport.
+    inset: Pixels,
 }
 
 impl GridSizing {
-    /// As many columns of at least `min_item_width` as fit; items then grow
-    /// to fill the row, up to `max_item_width`.
+    /// As many columns of at least `min_item_width` as fit between the
+    /// insets; items then grow to fill the row, up to `max_item_width`.
     fn metrics(self, viewport_width: Pixels, item_count: usize) -> GridMetrics {
-        let width = viewport_width.max(px(0.0));
+        let width = (viewport_width - self.inset * 2.).max(px(0.0));
         let gap = self.gap.max(px(0.0));
         let min_item_width = self.min_item_width.max(px(1.0));
 
@@ -76,7 +79,7 @@ impl GridSizing {
             None => fill_width,
         };
         let used_width = item_width * columns as f32 + gap * columns.saturating_sub(1) as f32;
-        let offset_x = ((width - used_width) / 2.0).max(px(0.0));
+        let offset_x = self.inset + ((width - used_width) / 2.0).max(px(0.0));
 
         let item_height = item_width + self.item_extra_height;
         let row_stride = item_height + gap;
@@ -112,6 +115,7 @@ impl UniformGrid {
             gap: px(0.0),
             top_padding: px(0.0),
             bottom_padding: px(0.0),
+            inset: px(0.0),
             item_extra_height: px(DEFAULT_ITEM_EXTRA_HEIGHT),
             overscan_rows: DEFAULT_OVERSCAN_ROWS,
             on_visible_range: None,
@@ -151,6 +155,13 @@ impl UniformGrid {
         self
     }
 
+    /// Leave `inset` of room on each side of the grid; the grid itself, and
+    /// so its scrolling, keeps the full width.
+    pub fn inset(mut self, inset: Pixels) -> Self {
+        self.inset = inset.max(px(0.0));
+        self
+    }
+
     /// Called each frame with the items drawn, overscan included.
     pub fn on_visible_range(
         mut self,
@@ -171,6 +182,7 @@ impl UniformGrid {
             max_item_width: self.max_item_width,
             gap: self.gap,
             item_extra_height: self.item_extra_height,
+            inset: self.inset,
         }
     }
 

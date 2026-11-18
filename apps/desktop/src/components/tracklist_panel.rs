@@ -5,7 +5,7 @@ use tape_app::{AppCommand, PlaybackCommand, PlaybackState, TrackRowViewModel};
 use crate::components::drag::DragPreview;
 use crate::components::scrollbar::Scrollbar;
 use crate::components::track_list::track_artwork;
-use crate::components::ui::{ghost_icon_button, h_flex, icon, link_button, v_flex};
+use crate::components::ui::{WindowCorners, ghost_icon_button, h_flex, icon, link_button, v_flex};
 use crate::components::uniform_list::uniform_list;
 use crate::icons::Icon;
 use crate::root::TapeRoot;
@@ -165,6 +165,7 @@ impl TapeRoot {
             .flex_none()
             .flex_shrink_0()
             .bg(t.bg_panel)
+            .map(|panel| WindowCorners::current().round_bottom(panel, false, true))
             .border_l_1()
             .border_color(t.border)
             .child(header)

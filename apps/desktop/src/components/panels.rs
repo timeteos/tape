@@ -8,7 +8,7 @@ use tape_core::TagId;
 use crate::components::drag;
 use crate::components::file_status::fraction;
 use crate::components::progress_ring::progress_ring;
-use crate::components::ui::{ghost_icon_button, h_flex, icon, link_button, v_flex};
+use crate::components::ui::{WindowCorners, ghost_icon_button, h_flex, icon, link_button, v_flex};
 use crate::helpers::{format_bytes, format_total_duration};
 use crate::icons::Icon;
 use crate::root::TapeRoot;
@@ -107,6 +107,7 @@ impl TapeRoot {
             .flex_none()
             .flex_shrink_0()
             .bg(t.bg_panel)
+            .map(|panel| WindowCorners::current().round_bottom(panel, true, false))
             .border_r_1()
             .border_color(t.border)
             .child(search_header)
