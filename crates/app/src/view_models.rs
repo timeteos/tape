@@ -5,85 +5,47 @@ use std::sync::Arc;
 pub use tape_catalog::{
     CollectionFiles, CollectionKind, ListingTotals, SortValue, StoredCollection,
 };
-use tape_core::{AlbumId, ArtistId, BlobId, TagId, TrackId};
+use tape_core::{
+    AlbumId, AlbumSort, AlbumSortOrder, ArtistId, BlobId, SortOrder, TagId, TrackId, TrackSort,
+    TrackSortOrder,
+};
 /// The position in the playing track, so frontends do not depend on
 /// tape-player for it.
 pub use tape_player::Position;
 
 /// A sort: three keys, none repeated; each breaks the ties of those before.
-pub type TrackSortSpec = [SortBy<TrackSortKey>; 3];
-pub type AlbumSortSpec = [SortBy<AlbumSortKey>; 3];
+pub type TrackSortSpec = [TrackSortOrder; 3];
+pub type AlbumSortSpec = [AlbumSortOrder; 3];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SortOrder {
-    Up,
-    #[default]
-    Down,
-}
-
-/// One key of a sort and its direction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SortBy<K> {
-    pub key: K,
-    pub order: SortOrder,
-}
-
-impl<K: Copy + PartialEq> SortBy<K> {
-    /// What a click on the column of `key` asks for: its order flipped if it
-    /// is what `sort` sorts by first, A to Z otherwise.
-    pub fn clicked(sort: &[SortBy<K>], key: K) -> Self {
-        let order = match sort.first() {
-            Some(first) if first.key == key && first.order == SortOrder::Up => SortOrder::Down,
-            _ => SortOrder::Up,
-        };
-        Self { key, order }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrackSortKey {
-    /// The order of a tag's tracks; only for a selection of exactly one tag.
-    /// Never reversed: it is the order the user arranged, and the one its
-    /// rows are dragged in.
-    TagOrder,
-    Title,
-    Artist,
-    Album,
-    Year,
-    TrackNumber,
-    Duration,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AlbumSortKey {
-    Title,
-    Artist,
-    Year,
-}
-
-/// `SortOrder::Up` is A to Z.
-fn ascending<K>(keys: [K; 3]) -> [SortBy<K>; 3] {
-    keys.map(|key| SortBy {
+/// Flip the direction of the first key on a repeat click. New keys ascend.
+pub fn clicked_sort<K: Copy + PartialEq>(sort: &[SortOrder<K>], key: K) -> SortOrder<K> {
+    SortOrder::new(
         key,
-        order: SortOrder::Up,
-    })
+        !sort
+            .first()
+            .is_some_and(|first| first.sort == key && first.ascending),
+    )
+}
+
+fn ascending<K>(keys: [K; 3]) -> [SortOrder<K>; 3] {
+    keys.map(|key| SortOrder::new(key, true))
 }
 
 /// The tracks of an album then come in their order: the listing ends every
 /// sort by the track number.
 pub fn default_track_sort() -> TrackSortSpec {
-    use TrackSortKey::*;
+    use TrackSort::*;
     ascending([Artist, Year, Album])
 }
 
 /// What a selection of one tag shows when it never showed tracks before.
 pub fn tag_track_sort() -> TrackSortSpec {
-    use TrackSortKey::*;
+    use TrackSort::*;
     ascending([TagOrder, Artist, Year])
 }
 
 pub fn default_album_sort() -> AlbumSortSpec {
-    use AlbumSortKey::*;
+    use AlbumSort::*;
     ascending([Artist, Year, Title])
 }
 
@@ -96,11 +58,14 @@ pub const RAIL_TICKS: usize = 64;
 /// `sort`, with `first` ahead of it: its key leaves the place it had, or the
 /// last key goes. The previous order breaks ties.
 pub(crate) fn sort_first<K: Copy + PartialEq>(
-    first: SortBy<K>,
-    sort: &[SortBy<K>; 3],
-) -> [SortBy<K>; 3] {
+    first: SortOrder<K>,
+    sort: &[SortOrder<K>; 3],
+) -> [SortOrder<K>; 3] {
     let mut sort = *sort;
-    let at = sort.iter().position(|by| by.key == first.key).unwrap_or(2);
+    let at = sort
+        .iter()
+        .position(|by| by.sort == first.sort)
+        .unwrap_or(2);
     sort[..=at].rotate_right(1);
     sort[0] = first;
     sort

@@ -160,7 +160,7 @@ A page opens over the listing, which it leaves untouched. Each listing's view al
 (`ListingRail { step, ticks }`): the value of the first sort key (`SortValue`: text, year, duration)
 at rows `0, step, 2*step, ...`, at most `RAIL_TICKS` of them, for a navigation rail
 (`Catalog::track_rail`, `album_rail`, `artist_rail`; none for a track number or a tag's order). It
-is kept, like the totals, while only the range changes, and read again when the sort (any of its
+is kept, like the count and totals, while only the range changes, and read again when the sort (any of its
 keys) does (`catalog::Known`). Each listing's view also says what narrows it (`filter`: the
 sorted tag selection, `local_only`), so a frontend knows which view arrived. The UI sends only what changes:
 
@@ -170,14 +170,14 @@ sorted tag selection, `local_only`), so a frontend knows which view arrived. The
   of each listing. `SetTagFilter` shows the new selection's listing; a selection never seen keeps
   the listing shown, in its default sort. Showing a selection, by either command, remembers its
   listing.
-- `SetTrackSort(SortBy<TrackSortKey>)`, `SetAlbumSort(SortBy<AlbumSortKey>)` put a key, in the
+- `SetTrackSort(TrackSortOrder)`, `SetAlbumSort(AlbumSortOrder)` put a key, in the
   given order, first in the sort shown and remember it for the view: its key leaves the place it
   had, or the last key goes; the others keep their order and break ties. A sort is three keys,
-  none twice (`artist+,year+,album+` in the device database). After them, the track listing
+  none twice. After them, the track listing
   always ends by the track number, so an album's tracks come in their order. Default sorts are
   `default_track_sort()` (artist, year, album), `tag_track_sort()` and `default_album_sort()`
   (artist, year, title). Dropped when that listing is not shown, or a page is open.
-- `TrackSortKey::TagOrder` (`tag+` in the device database) is the order of a tag's tracks
+- `TrackSort::TagOrder` is the order of a tag's tracks
   ([ADR 0001](../../docs/decisions/0001-operation-log-and-replication.md), "Positions in a tag"),
   for a selection of exactly one tag. It has no direction: a reversed playlist means nothing to
   the user, and rows are dragged in its order. A selection of one tag never seen sorts by

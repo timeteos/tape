@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{AlbumId, ArtistId, BlobId};
+use crate::{AlbumId, ArtistId, BlobId, SortOrder};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Album {
@@ -33,14 +33,4 @@ pub enum AlbumSort {
     Title,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct AlbumSortOrder {
-    pub sort: AlbumSort,
-    pub ascending: bool,
-}
-
-impl AlbumSortOrder {
-    pub fn new(sort: AlbumSort, ascending: bool) -> Self {
-        Self { sort, ascending }
-    }
-}
+pub type AlbumSortOrder = SortOrder<AlbumSort>;

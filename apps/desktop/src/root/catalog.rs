@@ -1,11 +1,12 @@
 //! The track listing's sort, and the tag selection of the listing shown.
 
-use tape_app::{AppCommand, CatalogCommand, SortBy, TrackSortKey};
+use tape_app::{AppCommand, CatalogCommand};
+use tape_core::TrackSortOrder;
 
 use super::TapeRoot;
 
 impl TapeRoot {
-    pub(crate) fn update_sort(&mut self, sort: SortBy<TrackSortKey>) {
+    pub(crate) fn update_sort(&mut self, sort: TrackSortOrder) {
         self.dispatch(AppCommand::Catalog(CatalogCommand::SetTrackSort(sort)));
     }
 

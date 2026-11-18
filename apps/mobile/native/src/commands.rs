@@ -2,11 +2,10 @@ use std::future::Future;
 use std::sync::Mutex;
 
 use tape_app::{
-    AlbumSortKey, AppCommand, AppView, CatalogCommand, CollectionKind, CommandView, DeviceCommand,
-    DownloadScope, FileCommand, NotificationCommand, Order, PlaybackCommand, SetupCommand, SortBy,
-    SortOrder, StateView, TapeApp, TrackSortKey,
+    AppCommand, AppView, CatalogCommand, CollectionKind, CommandView, DeviceCommand, DownloadScope,
+    FileCommand, NotificationCommand, Order, PlaybackCommand, SetupCommand, StateView, TapeApp,
 };
-use tape_core::TagId;
+use tape_core::{AlbumSort, AlbumSortOrder, TagId, TrackSort, TrackSortOrder};
 
 use crate::dto::{AppStateDto, DownloadPlanDto, RemovalPlanDto, StorageDto};
 use crate::observer::{ObserverHandle, SnapshotCallback};
@@ -65,34 +64,34 @@ pub enum MobileLibraryGroupBy {
     Artist,
 }
 
-fn parse_track_sort(name: &str, order: SortOrder) -> MobileBridgeResult<SortBy<TrackSortKey>> {
+fn parse_track_sort(name: &str, ascending: bool) -> MobileBridgeResult<TrackSortOrder> {
     let key = match name {
-        "artist" => TrackSortKey::Artist,
-        "title" => TrackSortKey::Title,
-        "album" => TrackSortKey::Album,
-        "year" => TrackSortKey::Year,
-        "duration" => TrackSortKey::Duration,
+        "artist" => TrackSort::Artist,
+        "title" => TrackSort::Title,
+        "album" => TrackSort::Album,
+        "year" => TrackSort::Year,
+        "duration" => TrackSort::Duration,
         other => {
             return Err(MobileBridgeError::new(format!(
                 "unknown track sort: {other}"
             )));
         }
     };
-    Ok(SortBy { key, order })
+    Ok(TrackSortOrder::new(key, ascending))
 }
 
-fn parse_album_sort(name: &str, order: SortOrder) -> MobileBridgeResult<SortBy<AlbumSortKey>> {
+fn parse_album_sort(name: &str, ascending: bool) -> MobileBridgeResult<AlbumSortOrder> {
     let key = match name {
-        "title" => AlbumSortKey::Title,
-        "artist" => AlbumSortKey::Artist,
-        "year" => AlbumSortKey::Year,
+        "title" => AlbumSort::Title,
+        "artist" => AlbumSort::Artist,
+        "year" => AlbumSort::Year,
         other => {
             return Err(MobileBridgeError::new(format!(
                 "unknown album sort: {other}"
             )));
         }
     };
-    Ok(SortBy { key, order })
+    Ok(AlbumSortOrder::new(key, ascending))
 }
 
 pub struct MobileBridge {
@@ -187,17 +186,12 @@ impl MobileBridge {
         attribute: &str,
         ascending: bool,
     ) -> MobileBridgeResult<()> {
-        let order = if ascending {
-            SortOrder::Up
-        } else {
-            SortOrder::Down
-        };
         self.dispatch_app(AppCommand::Catalog(match group_by {
             MobileLibraryGroupBy::Track => {
-                CatalogCommand::SetTrackSort(parse_track_sort(attribute, order)?)
+                CatalogCommand::SetTrackSort(parse_track_sort(attribute, ascending)?)
             }
             MobileLibraryGroupBy::Album => {
-                CatalogCommand::SetAlbumSort(parse_album_sort(attribute, order)?)
+                CatalogCommand::SetAlbumSort(parse_album_sort(attribute, ascending)?)
             }
             MobileLibraryGroupBy::Artist => {
                 return Err(MobileBridgeError::new("artists have no sort"));

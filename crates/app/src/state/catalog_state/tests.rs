@@ -1,6 +1,7 @@
 use super::*;
+use crate::default_track_sort;
 use crate::view_models::sort_first;
-use crate::{AlbumSortKey, SortBy, SortOrder, TrackSortKey, default_track_sort};
+use tape_core::{AlbumSort, AlbumSortOrder, TrackSort, TrackSortOrder};
 
 fn tracks() -> Shown {
     Shown::Tracks {
@@ -9,19 +10,13 @@ fn tracks() -> Shown {
 }
 
 fn by_year() -> AlbumSortSpec {
-    let year = SortBy {
-        key: AlbumSortKey::Year,
-        order: SortOrder::Down,
-    };
+    let year = AlbumSortOrder::new(AlbumSort::Year, false);
     sort_first(year, &default_album_sort())
 }
 
 /// The default sort, by duration first.
 fn by_duration() -> TrackSortSpec {
-    let duration = SortBy {
-        key: TrackSortKey::Duration,
-        order: SortOrder::Down,
-    };
+    let duration = TrackSortOrder::new(TrackSort::Duration, false);
     sort_first(duration, &default_track_sort())
 }
 

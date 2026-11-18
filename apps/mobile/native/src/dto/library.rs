@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
 use tape_app::{
-    AlbumRowViewModel, AlbumSortKey, AlbumViewModel, ArtistRowViewModel, ArtistViewModel,
-    CatalogViewModel, CollectionAvailability, CollectionState, FileStatus, LibraryInfoViewModel,
-    SortOrder, StatusViewModel, TrackRowViewModel, TrackSortKey, TracklistViewModel,
+    AlbumRowViewModel, AlbumViewModel, ArtistRowViewModel, ArtistViewModel, CatalogViewModel,
+    CollectionAvailability, CollectionState, FileStatus, LibraryInfoViewModel, StatusViewModel,
+    TrackRowViewModel, TracklistViewModel,
 };
+use tape_core::{AlbumSort, TrackSort};
 
 use crate::MobileBridgeResult;
 
@@ -594,21 +595,21 @@ impl TryFrom<tape_app::TracksViewModel> for TrackDataDto {
                 .cloned()
                 .map(TrackRowDto::from)
                 .collect(),
-            sort_attribute: first_sort.key.into(),
-            sort_ascending: first_sort.order == SortOrder::Up,
+            sort_attribute: first_sort.sort.into(),
+            sort_ascending: first_sort.ascending,
         })
     }
 }
 
-impl From<TrackSortKey> for TrackSortAttributeDto {
-    fn from(value: TrackSortKey) -> Self {
+impl From<TrackSort> for TrackSortAttributeDto {
+    fn from(value: TrackSort) -> Self {
         match value {
             // The mobile app never sets it.
-            TrackSortKey::TagOrder | TrackSortKey::Title => Self::Title,
-            TrackSortKey::Artist => Self::Artist,
-            TrackSortKey::Duration => Self::Duration,
-            TrackSortKey::Year => Self::Year,
-            TrackSortKey::Album | TrackSortKey::TrackNumber => Self::Album,
+            TrackSort::TagOrder | TrackSort::Title => Self::Title,
+            TrackSort::Artist => Self::Artist,
+            TrackSort::Duration => Self::Duration,
+            TrackSort::Year => Self::Year,
+            TrackSort::Album | TrackSort::TrackNumber => Self::Album,
         }
     }
 }
@@ -644,18 +645,18 @@ impl TryFrom<tape_app::AlbumsViewModel> for AlbumDataDto {
                 .cloned()
                 .map(AlbumRowDto::try_from)
                 .collect::<Result<_, _>>()?,
-            sort_attribute: first_sort.key.into(),
-            sort_ascending: first_sort.order == SortOrder::Up,
+            sort_attribute: first_sort.sort.into(),
+            sort_ascending: first_sort.ascending,
         })
     }
 }
 
-impl From<AlbumSortKey> for AlbumSortAttributeDto {
-    fn from(value: AlbumSortKey) -> Self {
+impl From<AlbumSort> for AlbumSortAttributeDto {
+    fn from(value: AlbumSort) -> Self {
         match value {
-            AlbumSortKey::Artist => Self::Artist,
-            AlbumSortKey::Title => Self::Title,
-            AlbumSortKey::Year => Self::Year,
+            AlbumSort::Artist => Self::Artist,
+            AlbumSort::Title => Self::Title,
+            AlbumSort::Year => Self::Year,
         }
     }
 }

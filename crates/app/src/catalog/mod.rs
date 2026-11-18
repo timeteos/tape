@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use tape_catalog::CatalogTrackRow;
 use tape_core::{
-    AlbumGroupQuery, AlbumId, AlbumSort, AlbumSortOrder, ArtistId, ArtistQuery, ArtistSort, BlobId,
-    TagId, TrackFilter, TrackQuery, TrackSort, TrackSortOrder,
+    AlbumGroupQuery, AlbumId, ArtistId, ArtistQuery, ArtistSort, BlobId, TagId, TrackFilter,
+    TrackQuery, TrackSort, TrackSortOrder,
 };
 
 use crate::CatalogCommand;
@@ -20,11 +20,11 @@ use crate::store::config_store::ListingView;
 use crate::store::library::LocalFiles;
 use crate::view_models::sort_first;
 use crate::{
-    AlbumDiscViewModel, AlbumRowViewModel, AlbumSortKey, AlbumViewModel, AlbumsViewModel,
-    AppResult, ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogViewModel, FileHolder,
-    ListingFilter, ListingMetadata, ListingRail, ListingWindow, MAX_ROWS, RAIL_TICKS, SortBy,
-    SortOrder, TrackRowViewModel, TrackSortKey, TracksViewModel, default_album_sort,
-    default_track_sort, duration_ms, tag_track_sort,
+    AlbumDiscViewModel, AlbumRowViewModel, AlbumViewModel, AlbumsViewModel, AppResult,
+    ArtistRowViewModel, ArtistViewModel, ArtistsViewModel, CatalogViewModel, FileHolder,
+    ListingFilter, ListingMetadata, ListingRail, ListingWindow, MAX_ROWS, RAIL_TICKS,
+    TrackRowViewModel, TracksViewModel, default_album_sort, default_track_sort, duration_ms,
+    tag_track_sort,
 };
 
 /// Listing/search commands say what to show; session projections compute them.
@@ -39,21 +39,17 @@ pub(crate) async fn handle(state: &AppState, command: CatalogCommand) -> AppResu
         CatalogCommand::ShowAlbums => show(state, ListingKind::Albums).await?,
         CatalogCommand::ShowArtists => show(state, ListingKind::Artists).await?,
         CatalogCommand::SetTrackSort(first) => {
-            let first = SortBy {
-                // The tag's order is never reversed.
-                order: if first.key == TrackSortKey::TagOrder {
-                    SortOrder::Up
-                } else {
-                    first.order
-                },
-                ..first
-            };
+            // The tag's order is never reversed.
+            let first = TrackSortOrder::new(
+                first.sort,
+                first.sort == TrackSort::TagOrder || first.ascending,
+            );
             let shown = state
                 .catalog_state
                 .read(|catalog| match &catalog.library.shown {
                     Shown::Tracks { sort }
                         if catalog.page.is_none()
-                            && (first.key != TrackSortKey::TagOrder
+                            && (first.sort != TrackSort::TagOrder
                                 || is_one_tag(&catalog.library.selected_tags)) =>
                     {
                         Some((
@@ -254,11 +250,11 @@ fn artist_tracks(id: &ArtistId) -> TrackQuery {
         .sort([TrackSort::Album, TrackSort::TrackNumber, TrackSort::Title])
 }
 
-fn library_tracks(listing: &Listing, sort: &[SortBy<TrackSortKey>]) -> TrackQuery {
+fn library_tracks(listing: &Listing, sort: &crate::TrackSortSpec) -> TrackQuery {
     // A remembered sort can outlive its tag, and the catalog refuses a
     // tag's order without exactly one tag.
     let one_tag = is_one_tag(&listing.selected_tags);
-    let mut orders = track_sort_orders(sort);
+    let mut orders = sort.to_vec();
     orders.retain(|order| one_tag || order.sort != TrackSort::TagOrder);
     // After the sort's three keys, an album's tracks come in their order.
     if !orders
@@ -392,13 +388,12 @@ async fn album_list_view(
     let album_filter = track_filter(&listing.selected_tags, listing.local_only);
     let range = &listing.range;
     let was_empty = known.as_ref().map(|known| known.library_is_empty);
-    let orders = album_sorts(sort);
     let metadata = listing_metadata(
         library,
         listing,
         &album_filter,
         library.catalog.count_album_groups(&album_filter),
-        |step| library.catalog.album_rail(&album_filter, &orders, step),
+        |step| library.catalog.album_rail(&album_filter, sort, step),
         known,
     )
     .await?;
@@ -413,7 +408,7 @@ async fn album_list_view(
         .album_groups(
             AlbumGroupQuery::new()
                 .tracks_matching(album_filter)
-                .sort(orders)
+                .sort(*sort)
                 .limit(range_limit(range))
                 .offset(range_offset(range)),
         )
@@ -656,36 +651,6 @@ fn track_filter(selected_tags: &Option<Vec<TagId>>, local_only: bool) -> TrackFi
         1 => parts.remove(0),
         _ => TrackFilter::and(parts),
     }
-}
-
-fn track_sort_orders(sort: &[SortBy<TrackSortKey>]) -> Vec<TrackSortOrder> {
-    sort.iter()
-        .map(|by| {
-            let key = match by.key {
-                TrackSortKey::TagOrder => TrackSort::TagOrder,
-                TrackSortKey::Title => TrackSort::Title,
-                TrackSortKey::Artist => TrackSort::Artist,
-                TrackSortKey::Album => TrackSort::Album,
-                TrackSortKey::Year => TrackSort::Year,
-                TrackSortKey::TrackNumber => TrackSort::TrackNumber,
-                TrackSortKey::Duration => TrackSort::Duration,
-            };
-            TrackSortOrder::new(key, by.order == SortOrder::Up)
-        })
-        .collect()
-}
-
-fn album_sorts(sort: &[SortBy<AlbumSortKey>]) -> Vec<AlbumSortOrder> {
-    sort.iter()
-        .map(|by| {
-            let key = match by.key {
-                AlbumSortKey::Title => AlbumSort::Title,
-                AlbumSortKey::Artist => AlbumSort::Artist,
-                AlbumSortKey::Year => AlbumSort::Year,
-            };
-            AlbumSortOrder::new(key, by.order == SortOrder::Up)
-        })
-        .collect()
 }
 
 /// What this device has of the rows' audio and covers.

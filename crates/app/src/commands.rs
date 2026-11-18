@@ -1,9 +1,9 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
-use tape_core::{AlbumId, ArtistId, BlobId, Placement, TagId, TrackId};
-
-use crate::{AlbumSortKey, SortBy, TrackSortKey};
+use tape_core::{
+    AlbumId, AlbumSortOrder, ArtistId, BlobId, Placement, TagId, TrackId, TrackSortOrder,
+};
 
 /// What a frontend asks of the app, grouped by who handles it.
 #[derive(Debug)]
@@ -67,11 +67,11 @@ pub enum CatalogCommand {
     /// keys before it, without this one, break ties. Remembered for this view on
     /// this device; the listing restarts at the first row. Dropped when
     /// tracks are not shown, or a page is open;
-    /// `TagOrder` (always `Up`) also unless exactly one tag is selected.
-    SetTrackSort(SortBy<TrackSortKey>),
+    /// `TagOrder` (always ascending) also unless exactly one tag is selected.
+    SetTrackSort(TrackSortOrder),
     /// Sort the albums listed by this key first, as `SetTrackSort`. Dropped
     /// when albums are not shown, or a page is open.
-    SetAlbumSort(SortBy<AlbumSortKey>),
+    SetAlbumSort(AlbumSortOrder),
     /// Delete the tracks of this scope from the library, for every device:
     /// `DeleteTrack` operations, irreversible. Their downloads stop and
     /// their audio files are deleted from this device, the playing track's

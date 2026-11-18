@@ -5,9 +5,9 @@ use gpui::prelude::*;
 use gpui::{Context, Div, ObjectFit, Stateful, div, img, point, px};
 use tape_app::{
     AppCommand, CatalogCommand, CatalogViewModel, MAX_ROWS, TagCommand, TrackRowViewModel,
-    TrackSortKey, TracksViewModel,
+    TracksViewModel,
 };
-use tape_core::{Placement, TagId};
+use tape_core::{Placement, TagId, TrackSort};
 
 use crate::components::drag::{DragPreview, DraggedTracks};
 use crate::components::rail::Rail;
@@ -39,7 +39,7 @@ impl TapeRoot {
         let tag_order = data
             .sort
             .first()
-            .is_some_and(|by| by.key == TrackSortKey::TagOrder);
+            .is_some_and(|by| by.sort == TrackSort::TagOrder);
         tag_order.then_some(tag)
     }
 

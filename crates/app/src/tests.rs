@@ -5926,7 +5926,8 @@ fn changing_range_reuses_count_until_the_library_is_refreshed() {
 
 #[test]
 fn albums_and_artists_load_only_their_window_and_the_rail_follows_the_sort() {
-    use crate::{AlbumSortKey, CatalogCommand, CatalogViewModel, SortBy, SortOrder, SortValue};
+    use crate::{CatalogCommand, CatalogViewModel, SortValue};
+    use tape_core::{AlbumSort, AlbumSortOrder};
     let (_dir, _app, view) = app_with_two_local_tracks();
     let catalog = view.views.catalog.updates.clone();
     let titles = |titles: &[&str]| -> Vec<Option<SortValue>> {
@@ -5971,10 +5972,7 @@ fn albums_and_artists_load_only_their_window_and_the_rail_follows_the_sort() {
 
     // Another sort restarts the rows at the first, of the same number, and
     // has its own rail.
-    let by_title = SortBy {
-        key: AlbumSortKey::Title,
-        order: SortOrder::Up,
-    };
+    let by_title = AlbumSortOrder::new(AlbumSort::Title, true);
     catalog_command(&view, CatalogCommand::SetAlbumSort(by_title));
     let sorted = wait_for(catalog.clone(), |shown| {
         albums(shown).is_some_and(|albums| albums.sort[0] == by_title)
@@ -6039,20 +6037,12 @@ fn two_tags(view: &AppCommandView) -> (tape_core::TagId, tape_core::TagId) {
 #[test]
 fn each_listing_view_remembers_its_sort_across_views_and_restarts() {
     use crate::view_models::sort_first;
-    use crate::{
-        AlbumSortKey, CatalogCommand, SortBy, SortOrder, TrackSortKey, default_album_sort,
-        default_track_sort,
-    };
+    use crate::{CatalogCommand, default_album_sort, default_track_sort};
+    use tape_core::{AlbumSort, AlbumSortOrder, TrackSort, TrackSortOrder};
     let (dir, app, view) = app_with_two_local_tracks();
     let catalog = view.views.catalog.updates.clone();
-    let by_duration = SortBy {
-        key: TrackSortKey::Duration,
-        order: SortOrder::Up,
-    };
-    let by_year = SortBy {
-        key: AlbumSortKey::Year,
-        order: SortOrder::Up,
-    };
+    let by_duration = TrackSortOrder::new(TrackSort::Duration, true);
+    let by_year = AlbumSortOrder::new(AlbumSort::Year, true);
 
     catalog_command(&view, CatalogCommand::RefreshLibrary);
     catalog_command(&view, CatalogCommand::ShowTracks);
@@ -6100,13 +6090,11 @@ fn each_listing_view_remembers_its_sort_across_views_and_restarts() {
 
 #[test]
 fn a_tag_selection_remembers_the_listing_it_showed() {
-    use crate::{CatalogCommand, SortBy, SortOrder, TrackSortKey, default_album_sort};
+    use crate::{CatalogCommand, default_album_sort};
+    use tape_core::{TrackSort, TrackSortOrder};
     let (_dir, _app, view) = app_with_two_local_tracks();
     let catalog = view.views.catalog.updates.clone();
-    let by_duration = SortBy {
-        key: TrackSortKey::Duration,
-        order: SortOrder::Up,
-    };
+    let by_duration = TrackSortOrder::new(TrackSort::Duration, true);
 
     let (x, y) = two_tags(&view);
     let select = |tag_ids| catalog_command(&view, CatalogCommand::SetTagFilter { tag_ids });
@@ -6169,23 +6157,16 @@ fn a_tag_selection_remembers_the_listing_it_showed() {
 
 #[test]
 fn each_tag_selection_has_its_own_sort() {
-    use crate::{
-        CatalogCommand, SortBy, SortOrder, TrackSortKey, default_track_sort, tag_track_sort,
-    };
+    use crate::{CatalogCommand, default_track_sort, tag_track_sort};
+    use tape_core::{TrackSort, TrackSortOrder};
     let (_dir, _app, view) = app_with_two_local_tracks();
     let catalog = view.views.catalog.updates.clone();
-    let by_duration = SortBy {
-        key: TrackSortKey::Duration,
-        order: SortOrder::Up,
-    };
-    let by_title = SortBy {
-        key: TrackSortKey::Title,
-        order: SortOrder::Up,
-    };
+    let by_duration = TrackSortOrder::new(TrackSort::Duration, true);
+    let by_title = TrackSortOrder::new(TrackSort::Title, true);
 
     let (x, y) = two_tags(&view);
     let select = |tag_ids| catalog_command(&view, CatalogCommand::SetTagFilter { tag_ids });
-    let wait_sorted = |total: usize, first: Option<SortBy<TrackSortKey>>| {
+    let wait_sorted = |total: usize, first: Option<TrackSortOrder>| {
         wait_for(catalog.clone(), |shown| {
             tracks_sort_and_total(shown).is_some_and(|(sort, count)| {
                 count == total
@@ -6222,19 +6203,12 @@ fn each_tag_selection_has_its_own_sort() {
 #[test]
 fn a_tag_order_is_only_for_a_selection_of_one_tag() {
     use crate::view_models::sort_first;
-    use crate::{
-        CatalogCommand, SortBy, SortOrder, TrackSortKey, default_track_sort, tag_track_sort,
-    };
+    use crate::{CatalogCommand, default_track_sort, tag_track_sort};
+    use tape_core::{TrackSort, TrackSortOrder};
     let (_dir, _app, view) = app_with_two_local_tracks();
     let catalog = view.views.catalog.updates.clone();
-    let by_tag = SortBy {
-        key: TrackSortKey::TagOrder,
-        order: SortOrder::Up,
-    };
-    let by_title = SortBy {
-        key: TrackSortKey::Title,
-        order: SortOrder::Up,
-    };
+    let by_tag = TrackSortOrder::new(TrackSort::TagOrder, true);
+    let by_title = TrackSortOrder::new(TrackSort::Title, true);
     let (x, y) = two_tags(&view);
     let select = |tag_ids| catalog_command(&view, CatalogCommand::SetTagFilter { tag_ids });
 

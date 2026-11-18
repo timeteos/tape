@@ -1,9 +1,9 @@
 use gpui::prelude::*;
 use gpui::{Context, div, px, relative};
 use tape_app::{
-    AlbumSortKey, AlbumsViewModel, AppCommand, CatalogCommand, CatalogViewModel, SortBy,
-    default_album_sort,
+    AlbumsViewModel, AppCommand, CatalogCommand, CatalogViewModel, clicked_sort, default_album_sort,
 };
+use tape_core::AlbumSort;
 
 use crate::components::downloads::collection_badge;
 use crate::components::drag::{DragPreview, DraggedAlbum};
@@ -47,25 +47,23 @@ impl TapeRoot {
             .text_sm()
             .text_color(t.text_secondary)
             .children(
-                [
-                    AlbumSortKey::Title,
-                    AlbumSortKey::Artist,
-                    AlbumSortKey::Year,
-                ]
-                .into_iter()
-                .enumerate()
-                .map(|(index, key)| {
-                    let next = SortBy::clicked(&sort, key);
-                    sort_header_cell(
-                        ("album-sort", index),
-                        album_sort_label(key),
-                        sort_mark(&sort, key),
-                        cx.listener(move |this, _, _, cx| {
-                            this.dispatch(AppCommand::Catalog(CatalogCommand::SetAlbumSort(next)));
-                            cx.notify();
-                        }),
-                    )
-                }),
+                [AlbumSort::Title, AlbumSort::Artist, AlbumSort::Year]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, key)| {
+                        let next = clicked_sort(&sort, key);
+                        sort_header_cell(
+                            ("album-sort", index),
+                            album_sort_label(key),
+                            sort_mark(&sort, key),
+                            cx.listener(move |this, _, _, cx| {
+                                this.dispatch(AppCommand::Catalog(CatalogCommand::SetAlbumSort(
+                                    next,
+                                )));
+                                cx.notify();
+                            }),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -221,10 +219,10 @@ impl TapeRoot {
     }
 }
 
-fn album_sort_label(key: AlbumSortKey) -> &'static str {
+fn album_sort_label(key: AlbumSort) -> &'static str {
     match key {
-        AlbumSortKey::Title => "Title",
-        AlbumSortKey::Artist => "Artist",
-        AlbumSortKey::Year => "Year",
+        AlbumSort::Title => "Title",
+        AlbumSort::Artist => "Artist",
+        AlbumSort::Year => "Year",
     }
 }

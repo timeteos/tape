@@ -3,7 +3,7 @@
 
 use gpui::prelude::*;
 use gpui::{App, ClickEvent, Div, ElementId, FontWeight, Stateful, Styled, Window, div, relative};
-use tape_app::{SortBy, SortOrder};
+use tape_core::SortOrder;
 
 use crate::components::ui::h_flex;
 use crate::theme::theme;
@@ -33,20 +33,20 @@ pub(crate) fn fixed<E: Styled>(cell: E, width: gpui::Pixels) -> E {
 }
 
 /// A column's place in the sort: 1 for the first key. `sort_mark` always
-/// gives its `order`; the tag-order column clears it, as a tag's own order
+/// gives its direction; the tag-order column clears it, as a tag's own order
 /// has no direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SortMark {
     pub rank: usize,
-    pub order: Option<SortOrder>,
+    pub ascending: Option<bool>,
 }
 
 /// Where `key` is in `sort`, if it is.
-pub(crate) fn sort_mark<K: Copy + PartialEq>(sort: &[SortBy<K>], key: K) -> Option<SortMark> {
-    let index = sort.iter().position(|by| by.key == key)?;
+pub(crate) fn sort_mark<K: Copy + PartialEq>(sort: &[SortOrder<K>], key: K) -> Option<SortMark> {
+    let index = sort.iter().position(|by| by.sort == key)?;
     Some(SortMark {
         rank: index + 1,
-        order: Some(sort[index].order),
+        ascending: Some(sort[index].ascending),
     })
 }
 
@@ -70,9 +70,9 @@ pub(crate) fn sort_header_cell(
         })
         .child(label)
         .children(mark.map(|mark| {
-            let arrow = match mark.order {
-                Some(SortOrder::Up) => "↑",
-                Some(SortOrder::Down) => "↓",
+            let arrow = match mark.ascending {
+                Some(true) => "↑",
+                Some(false) => "↓",
                 None => "",
             };
             div().text_xs().child(format!("{arrow}{}", mark.rank))

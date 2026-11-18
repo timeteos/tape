@@ -1,31 +1,25 @@
 use super::*;
-use tape_app::TrackSortKey;
+use tape_core::{TrackSort, TrackSortOrder};
 
 #[test]
 fn a_key_is_marked_with_its_rank_and_order() {
     let sort = [
-        SortBy {
-            key: TrackSortKey::Artist,
-            order: SortOrder::Down,
-        },
-        SortBy {
-            key: TrackSortKey::Album,
-            order: SortOrder::Up,
-        },
+        TrackSortOrder::new(TrackSort::Artist, false),
+        TrackSortOrder::new(TrackSort::Album, true),
     ];
     assert_eq!(
-        sort_mark(&sort, TrackSortKey::Artist),
+        sort_mark(&sort, TrackSort::Artist),
         Some(SortMark {
             rank: 1,
-            order: Some(SortOrder::Down)
+            ascending: Some(false)
         })
     );
     assert_eq!(
-        sort_mark(&sort, TrackSortKey::Album),
+        sort_mark(&sort, TrackSort::Album),
         Some(SortMark {
             rank: 2,
-            order: Some(SortOrder::Up)
+            ascending: Some(true)
         })
     );
-    assert_eq!(sort_mark(&sort, TrackSortKey::Year), None);
+    assert_eq!(sort_mark(&sort, TrackSort::Year), None);
 }

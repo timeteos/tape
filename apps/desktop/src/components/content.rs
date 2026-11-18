@@ -1,9 +1,8 @@
 use gpui::prelude::*;
 use gpui::{Context, Focusable, Window, div, px};
 
-use tape_app::{
-    AppCommand, CatalogViewModel, SortBy, SortOrder, TagCommand, TrackSortKey, default_track_sort,
-};
+use tape_app::{AppCommand, CatalogViewModel, TagCommand, clicked_sort, default_track_sort};
+use tape_core::{TrackSort, TrackSortOrder};
 
 use crate::components::sort_header::{
     ALBUM_BASIS, ARTIST_BASIS, LEADING_WIDTH, NUMBER_WIDTH, SortMark, TAG_BUTTON_WIDTH,
@@ -248,8 +247,8 @@ impl TapeRoot {
             _ => default_track_sort(),
         };
         // A column of the sort: its click builds the sort it asks for.
-        let column = |index: usize, key: TrackSortKey| {
-            let next = SortBy::clicked(&sort, key);
+        let column = |index: usize, key: TrackSort| {
+            let next = clicked_sort(&sort, key);
             sort_header_cell(
                 ("sort", index),
                 track_sort_label(key),
@@ -276,8 +275,8 @@ impl TapeRoot {
                 if self.listed_tags().is_some_and(|tags| tags.len() == 1) {
                     // It has no direction: no arrow, and a click while it
                     // sorts first changes nothing.
-                    let mark = sort_mark(&sort, TrackSortKey::TagOrder).map(|mark| SortMark {
-                        order: None,
+                    let mark = sort_mark(&sort, TrackSort::TagOrder).map(|mark| SortMark {
+                        ascending: None,
                         ..mark
                     });
                     let first = mark.is_some_and(|mark| mark.rank == 1);
@@ -287,10 +286,7 @@ impl TapeRoot {
                         mark,
                         cx.listener(move |this, _, _, cx| {
                             if !first {
-                                this.update_sort(SortBy {
-                                    key: TrackSortKey::TagOrder,
-                                    order: SortOrder::Up,
-                                });
+                                this.update_sort(TrackSortOrder::new(TrackSort::TagOrder, true));
                                 cx.notify();
                             }
                         }),
@@ -300,18 +296,15 @@ impl TapeRoot {
                     cell.into_any_element()
                 }
             })
-            .child(growing(column(0, TrackSortKey::Title), TITLE_BASIS))
-            .child(growing(column(1, TrackSortKey::Album), ALBUM_BASIS))
-            .child(growing(column(2, TrackSortKey::Artist), ARTIST_BASIS))
-            .child(fixed(column(3, TrackSortKey::Year), px(YEAR_WIDTH)))
-            .child(fixed(
-                column(4, TrackSortKey::TrackNumber),
-                px(NUMBER_WIDTH),
-            ))
+            .child(growing(column(0, TrackSort::Title), TITLE_BASIS))
+            .child(growing(column(1, TrackSort::Album), ALBUM_BASIS))
+            .child(growing(column(2, TrackSort::Artist), ARTIST_BASIS))
+            .child(fixed(column(3, TrackSort::Year), px(YEAR_WIDTH)))
+            .child(fixed(column(4, TrackSort::TrackNumber), px(NUMBER_WIDTH)))
             // The row's tag button.
             .child(div().w(px(TAG_BUTTON_WIDTH)).flex_none())
             .child(fixed(
-                column(5, TrackSortKey::Duration),
+                column(5, TrackSort::Duration),
                 t.duration_column_width,
             ))
             .into_any_element()
@@ -353,14 +346,14 @@ impl TapeRoot {
     }
 }
 
-fn track_sort_label(key: TrackSortKey) -> &'static str {
+fn track_sort_label(key: TrackSort) -> &'static str {
     match key {
-        TrackSortKey::TagOrder => "Order",
-        TrackSortKey::Title => "Title",
-        TrackSortKey::Album => "Album",
-        TrackSortKey::Year => "Year",
-        TrackSortKey::Artist => "Artist",
-        TrackSortKey::TrackNumber => "#",
-        TrackSortKey::Duration => "Duration",
+        TrackSort::TagOrder => "Order",
+        TrackSort::Title => "Title",
+        TrackSort::Album => "Album",
+        TrackSort::Year => "Year",
+        TrackSort::Artist => "Artist",
+        TrackSort::TrackNumber => "#",
+        TrackSort::Duration => "Duration",
     }
 }

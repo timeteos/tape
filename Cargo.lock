@@ -7303,6 +7303,8 @@ dependencies = [
  "log",
  "notify",
  "rand 0.10.3",
+ "serde",
+ "serde_json",
  "tape-catalog",
  "tape-core",
  "tape-device-name",

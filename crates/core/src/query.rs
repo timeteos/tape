@@ -87,16 +87,18 @@ pub enum TrackSort {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct TrackSortOrder {
-    pub sort: TrackSort,
+pub struct SortOrder<K> {
+    pub sort: K,
     pub ascending: bool,
 }
 
-impl TrackSortOrder {
-    pub fn new(sort: TrackSort, ascending: bool) -> Self {
+impl<K> SortOrder<K> {
+    pub fn new(sort: K, ascending: bool) -> Self {
         Self { sort, ascending }
     }
 }
+
+pub type TrackSortOrder = SortOrder<TrackSort>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackQuery {

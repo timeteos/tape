@@ -287,18 +287,12 @@ fn selected_tags_downloads_keep_the_whole_selection() {
 #[test]
 fn a_chosen_sort_attribute_has_its_order() {
     assert_eq!(
-        parse_track_sort("year", SortOrder::Down).unwrap(),
-        SortBy {
-            key: TrackSortKey::Year,
-            order: SortOrder::Down
-        }
+        parse_track_sort("year", false).unwrap(),
+        TrackSortOrder::new(TrackSort::Year, false)
     );
     assert_eq!(
-        parse_album_sort("artist", SortOrder::Up).unwrap(),
-        SortBy {
-            key: AlbumSortKey::Artist,
-            order: SortOrder::Up
-        }
+        parse_album_sort("artist", true).unwrap(),
+        AlbumSortOrder::new(AlbumSort::Artist, true)
     );
-    assert!(parse_track_sort("name", SortOrder::Up).is_err());
+    assert!(parse_track_sort("name", true).is_err());
 }

@@ -2,11 +2,12 @@
 //! of each listing. The text the columns hold stays in this file; the rest of
 //! the app sees only typed values.
 
+use serde::{Serialize, de::DeserializeOwned};
+use tape_core::{SortOrder, TrackSort};
+
 use super::ConfigStore;
 use crate::state::catalog_state::ListingKind;
-use crate::{
-    AlbumSortKey, AlbumSortSpec, AppResult, SortBy, SortOrder, TrackSortKey, TrackSortSpec,
-};
+use crate::{AlbumSortSpec, AppError, AppResult, TrackSortSpec};
 
 /// What this device remembers of a selection's listing view. `None` for what
 /// was never set, or text that cannot be read.
@@ -34,7 +35,7 @@ impl ConfigStore {
         Ok(ListingView {
             kind: text(0)?.as_deref().and_then(decode_kind),
             track_sort: text(1)?.as_deref().and_then(decode_track_sort),
-            album_sort: text(2)?.as_deref().and_then(decode_album_sort),
+            album_sort: text(2)?.as_deref().and_then(decode_sort),
         })
     }
 
@@ -52,8 +53,7 @@ impl ConfigStore {
         selection: &str,
         sort: &TrackSortSpec,
     ) -> AppResult<()> {
-        self.set_listing_column(selection, "track_sort", &encode_track_sort(sort))
-            .await
+        self.set_listing_sort(selection, "track_sort", sort).await
     }
 
     pub(crate) async fn set_album_sort(
@@ -61,8 +61,18 @@ impl ConfigStore {
         selection: &str,
         sort: &AlbumSortSpec,
     ) -> AppResult<()> {
-        self.set_listing_column(selection, "album_sort", &encode_album_sort(sort))
-            .await
+        self.set_listing_sort(selection, "album_sort", sort).await
+    }
+
+    async fn set_listing_sort<K: Serialize>(
+        &self,
+        selection: &str,
+        column: &str,
+        sort: &[SortOrder<K>; 3],
+    ) -> AppResult<()> {
+        let text = serde_json::to_string(sort)
+            .map_err(|error| AppError::Failed(format!("cannot encode listing sort: {error}")))?;
+        self.set_listing_column(selection, column, &text).await
     }
 
     async fn set_listing_column(&self, selection: &str, column: &str, text: &str) -> AppResult<()> {
@@ -95,71 +105,21 @@ fn decode_kind(text: &str) -> Option<ListingKind> {
     }
 }
 
-const TRACK_KEYS: [(TrackSortKey, &str); 7] = [
-    (TrackSortKey::TagOrder, "tag"),
-    (TrackSortKey::Title, "title"),
-    (TrackSortKey::Artist, "artist"),
-    (TrackSortKey::Album, "album"),
-    (TrackSortKey::Year, "year"),
-    (TrackSortKey::TrackNumber, "track"),
-    (TrackSortKey::Duration, "duration"),
-];
-
-const ALBUM_KEYS: [(AlbumSortKey, &str); 3] = [
-    (AlbumSortKey::Title, "title"),
-    (AlbumSortKey::Artist, "artist"),
-    (AlbumSortKey::Year, "year"),
-];
-
-/// A sort is kept as tokens `<name><+|->` joined by commas, `+` ascending
-/// (`artist+,year+,album+,track+`), by the names of `keys`.
-fn encode_sort<K: Copy + PartialEq>(sort: &[SortBy<K>], keys: &[(K, &str)]) -> String {
-    let token = |by: &SortBy<K>| {
-        let name = keys
+fn decode_sort<K: DeserializeOwned + PartialEq>(text: &str) -> Option<[SortOrder<K>; 3]> {
+    let sort: [SortOrder<K>; 3] = serde_json::from_str(text).ok()?;
+    let unique = sort.iter().enumerate().all(|(index, by)| {
+        sort[..index]
             .iter()
-            .find(|(key, _)| *key == by.key)
-            .map(|(_, name)| name);
-        let sign = if by.order == SortOrder::Up { '+' } else { '-' };
-        format!("{}{sign}", name.unwrap_or(&""))
-    };
-    sort.iter().map(token).collect::<Vec<_>>().join(",")
-}
-
-/// The sort `text` holds; `None` unless it has three tokens, all readable,
-/// and none repeats a key.
-fn decode_sort<K: Copy + PartialEq>(text: &str, keys: &[(K, &str)]) -> Option<[SortBy<K>; 3]> {
-    let token = |token: &str| {
-        let (name, order) = match token.strip_suffix('+') {
-            Some(name) => (name, SortOrder::Up),
-            None => (token.strip_suffix('-')?, SortOrder::Down),
-        };
-        let key = keys.iter().find(|(_, known)| *known == name)?.0;
-        Some(SortBy { key, order })
-    };
-    let sort: Vec<SortBy<K>> = text.split(',').map(token).collect::<Option<_>>()?;
-    let repeats = |at: usize| sort[..at].iter().any(|by| by.key == sort[at].key);
-    let unique = (0..sort.len()).all(|at| !repeats(at));
-    sort.try_into().ok().filter(|_| unique)
-}
-
-fn encode_track_sort(sort: &TrackSortSpec) -> String {
-    encode_sort(sort, &TRACK_KEYS)
+            .all(|previous| previous.sort != by.sort)
+    });
+    unique.then_some(sort)
 }
 
 fn decode_track_sort(text: &str) -> Option<TrackSortSpec> {
-    // A tag's order is never reversed.
-    decode_sort(text, &TRACK_KEYS).filter(|sort| {
+    decode_sort(text).filter(|sort| {
         sort.iter()
-            .all(|by| by.key != TrackSortKey::TagOrder || by.order == SortOrder::Up)
+            .all(|by| by.sort != TrackSort::TagOrder || by.ascending)
     })
-}
-
-fn encode_album_sort(sort: &AlbumSortSpec) -> String {
-    encode_sort(sort, &ALBUM_KEYS)
-}
-
-fn decode_album_sort(text: &str) -> Option<AlbumSortSpec> {
-    decode_sort(text, &ALBUM_KEYS)
 }
 
 #[cfg(test)]
