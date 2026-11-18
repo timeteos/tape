@@ -1,7 +1,7 @@
 //! Dispatch of commands to the app core, and the playback and tracklist commands built on it.
 
 use gpui::ScrollStrategy;
-use tape_app::{AppCommand, Order, PlaybackCommand, SetupCommand};
+use tape_app::{AppCommand, OnboardingCommand, Order, PlaybackCommand};
 
 use super::TapeRoot;
 
@@ -24,10 +24,10 @@ impl TapeRoot {
         }
     }
 
-    pub(crate) fn dispatch_setup(&mut self, command: SetupCommand) {
-        let Some(commands) = self.setup_commands.as_ref() else {
+    pub(crate) fn dispatch_onboarding(&mut self, command: OnboardingCommand) {
+        let Some(commands) = self.onboarding_commands.as_ref() else {
             self.local_error =
-                Some("setup commands are not available in the active mode".to_owned());
+                Some("onboarding commands are not available in the active mode".to_owned());
             return;
         };
 

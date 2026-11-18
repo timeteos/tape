@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[test]
-fn joining_with_an_invalid_code_exposes_the_app_error_in_the_setup_snapshot() {
+fn joining_with_an_invalid_code_exposes_the_app_error_in_the_onboarding_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let shell = TapeApp::open(tape_app::TapeAppConfig::new(
         "bridge-test",
@@ -11,15 +11,15 @@ fn joining_with_an_invalid_code_exposes_the_app_error_in_the_setup_snapshot() {
     ))
     .unwrap();
     let bridge = MobileBridge::new(shell);
-    wait_for_setup(&bridge);
+    wait_for_onboarding(&bridge);
     bridge.join_library("bogus").unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         let snapshot = bridge.snapshot().unwrap();
-        let AppStateDto::Setup(setup) = &snapshot else {
-            panic!("join failure left setup");
+        let AppStateDto::Onboarding(onboarding) = &snapshot else {
+            panic!("join failure left onboarding");
         };
-        if let Some(error) = &setup.status.last_error {
+        if let Some(error) = &onboarding.status.last_error {
             assert!(!error.is_empty());
             let json = serde_json::to_value(&snapshot).unwrap();
             assert_eq!(json["app"]["status"]["lastError"], *error);
@@ -44,9 +44,11 @@ fn joining_with_an_invalid_code_exposes_the_app_error_in_the_setup_snapshot() {
     assert!(bridge.search("x").is_err());
 }
 
-/// The app opens in `Loading`, then shows setup.
-fn wait_for_setup(bridge: &MobileBridge) {
-    wait_for_snapshot(bridge, "setup", |s| matches!(s, AppStateDto::Setup(_)));
+/// The app opens in `Loading`, then shows onboarding.
+fn wait_for_onboarding(bridge: &MobileBridge) {
+    wait_for_snapshot(bridge, "onboarding", |s| {
+        matches!(s, AppStateDto::Onboarding(_))
+    });
 }
 
 fn wait_for_snapshot(
@@ -155,7 +157,7 @@ fn search_detail_pages_include_tracks_beyond_the_first_200() {
         )
         .unwrap(),
     );
-    wait_for_setup(&bridge);
+    wait_for_onboarding(&bridge);
     bridge.create_library("Test").unwrap();
     wait_for_snapshot(&bridge, "library", |s| matches!(s, AppStateDto::Home(_)));
     bridge
@@ -211,7 +213,7 @@ fn the_observer_pushes_the_state_then_only_what_changed() {
     let mut config = tape_app::TapeAppConfig::new("bridge-test", dir.path().join("app.db"));
     config.files_path = dir.path().join("files");
     let bridge = crate::open_android_app_shell(config, dir.path().join("cache")).unwrap();
-    wait_for_setup(&bridge);
+    wait_for_onboarding(&bridge);
     bridge.create_library("Test").unwrap();
     wait_for_snapshot(&bridge, "the library", |snapshot| {
         matches!(snapshot, AppStateDto::Home(_))

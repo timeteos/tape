@@ -53,25 +53,25 @@ fn recorded_listen_is_published_in_requested_statistics() {
 }
 
 use crate::{
-    ArtworkThumbnailSpec, DeviceSettingsChange, LibraryStorageService, SetupCommand, StateView,
-    StatusViewModel, TapeApp, TapeAppConfig, TapeAppServices, TapeMode,
+    ArtworkThumbnailSpec, DeviceSettingsChange, LibraryStorageService, OnboardingCommand,
+    StateView, StatusViewModel, TapeApp, TapeAppConfig, TapeAppServices, TapeMode,
 };
 
 #[test]
-fn settings_changed_in_setup_are_visible_in_app_mode() {
+fn settings_changed_in_onboarding_are_visible_in_app_mode() {
     let dir = tempfile::tempdir().unwrap();
     let app = open_with_storage(dir.path());
-    let StateView::Setup(setup) = app.view_state() else {
-        panic!("a fresh app should start in setup mode");
+    let StateView::Onboarding(onboarding) = app.view_state() else {
+        panic!("a fresh app should start in onboarding mode");
     };
     let device = app.device();
-    setup
+    onboarding
         .commands
-        .dispatch(SetupCommand::UpdateDeviceSettings(
+        .dispatch(OnboardingCommand::UpdateDeviceSettings(
             DeviceSettingsChange::SetTheme(crate::ThemeChoice::Dark),
         ))
         .unwrap();
-    let mut settings = wait_for(setup.views.settings.updates, |next| {
+    let mut settings = wait_for(onboarding.views.settings.updates, |next| {
         next.theme == crate::ThemeChoice::Dark
     });
     let view = app_with_library(&app);
@@ -206,8 +206,8 @@ fn unanswered_notification_permission_does_not_block_app_commands_or_duplicate_p
         rx.try_recv().is_err(),
         "duplicate native requests must be suppressed"
     );
-    app.enter_setup(app.device()); // Aborts both unanswered session tasks.
-    assert_eq!(app.session().mode, TapeMode::Setup);
+    app.enter_onboarding(app.device()); // Aborts both unanswered session tasks.
+    assert_eq!(app.session().mode, TapeMode::Onboarding);
 }
 
 /// Hands the test every notification shown.
@@ -462,10 +462,10 @@ pub(crate) fn open_app(config: TapeAppConfig, services: TapeAppServices) -> Tape
 }
 
 impl TapeApp {
-    /// The device of the setup or app state.
+    /// The device of the onboarding or app state.
     pub(crate) fn device(&self) -> Arc<crate::device::Device> {
         match self.inner.state.current() {
-            crate::tape::TapeState::Setup(state) => state.device,
+            crate::tape::TapeState::Onboarding(state) => state.device,
             crate::tape::TapeState::App(state) => state.device.clone(),
             _ => panic!("no device in this state"),
         }
@@ -515,7 +515,7 @@ impl crate::DeviceNameProvider for NameGate {
 }
 
 #[test]
-fn opening_returns_in_loading_then_shows_setup() {
+fn opening_returns_in_loading_then_shows_onboarding() {
     let dir = tempfile::tempdir().unwrap();
     let (gate, asked, release) = NameGate::new();
     let app = TapeApp::open_with_services(
@@ -532,8 +532,8 @@ fn opening_returns_in_loading_then_shows_setup() {
     assert_eq!(app.mode(), TapeMode::Loading);
 
     drop(release);
-    wait_for(sessions, |session| session.mode == TapeMode::Setup);
-    assert!(matches!(app.view_state(), StateView::Setup(_)));
+    wait_for(sessions, |session| session.mode == TapeMode::Onboarding);
+    assert!(matches!(app.view_state(), StateView::Onboarding(_)));
 }
 
 /// The first thing shown of a library is what it holds, not an empty view
@@ -604,7 +604,7 @@ fn quitting_while_loading_is_prompt_and_installs_nothing() {
     )
     .unwrap();
     let mut sessions = app.watch_session();
-    // Opening is about to install setup.
+    // Opening is about to install onboarding.
     asked.recv_timeout(Duration::from_secs(10)).unwrap();
 
     let quitting = std::time::Instant::now();
@@ -643,22 +643,23 @@ pub(crate) fn wait_for<T: Clone>(
 #[test]
 fn dispatch_enqueues_and_controller_reports_errors_in_status() {
     let (_dir, app) = open_test_app();
-    let StateView::Setup(setup) = app.view_state() else {
-        panic!("a fresh app should start in setup mode");
+    let StateView::Onboarding(onboarding) = app.view_state() else {
+        panic!("a fresh app should start in onboarding mode");
     };
 
     // The caller only enqueues; the failure is not returned here...
-    setup
+    onboarding
         .commands
-        .dispatch(SetupCommand::CreateLibrary {
+        .dispatch(OnboardingCommand::CreateLibrary {
             name: "   ".to_owned(),
         })
         .unwrap();
 
     // ...but is published by the controller task into the mode's status.
-    let status = wait_for(setup.views.status.updates, |status: &StatusViewModel| {
-        status.last_error.is_some()
-    });
+    let status = wait_for(
+        onboarding.views.status.updates,
+        |status: &StatusViewModel| status.last_error.is_some(),
+    );
     assert_eq!(
         status.last_error.as_ref().map(ToString::to_string),
         Some("library name cannot be empty".to_owned())
@@ -670,44 +671,44 @@ fn state_transitions_are_observable_from_another_thread() {
     let (_dir, app) = open_test_app();
     let sessions = app.watch_session();
     let initial = app.session();
-    assert_eq!(initial.mode, TapeMode::Setup);
+    assert_eq!(initial.mode, TapeMode::Onboarding);
 
     // A transition made by background work (here: another thread) must wake
     // subscribers without anything else having to happen in the UI.
     let background = app.clone();
-    std::thread::spawn(move || background.enter_setup(background.device()))
+    std::thread::spawn(move || background.enter_onboarding(background.device()))
         .join()
         .unwrap();
 
     let next = wait_for(sessions, |session| session.generation > initial.generation);
     // Same mode, new session: a frontend must still rebuild its subscriptions.
-    assert_eq!(next.mode, TapeMode::Setup);
-    assert!(matches!(app.view_state(), StateView::Setup(_)));
+    assert_eq!(next.mode, TapeMode::Onboarding);
+    assert!(matches!(app.view_state(), StateView::Onboarding(_)));
 }
 
 #[test]
 fn commands_from_a_previous_session_are_rejected_even_in_the_same_mode() {
     let (_dir, app) = open_test_app();
-    let StateView::Setup(old) = app.view_state() else {
-        panic!("a fresh app should start in setup mode");
+    let StateView::Onboarding(old) = app.view_state() else {
+        panic!("a fresh app should start in onboarding mode");
     };
 
-    app.enter_setup(app.device());
+    app.enter_onboarding(app.device());
 
     let error = old
         .commands
-        .dispatch(SetupCommand::CreateLibrary {
+        .dispatch(OnboardingCommand::CreateLibrary {
             name: "   ".to_owned(),
         })
         .unwrap_err();
     assert!(error.to_string().contains("no longer valid"), "{error}");
 
-    let StateView::Setup(current) = app.view_state() else {
-        panic!("expected setup mode");
+    let StateView::Onboarding(current) = app.view_state() else {
+        panic!("expected onboarding mode");
     };
     current
         .commands
-        .dispatch(SetupCommand::CreateLibrary {
+        .dispatch(OnboardingCommand::CreateLibrary {
             name: "   ".to_owned(),
         })
         .unwrap();
@@ -966,12 +967,12 @@ fn created_library_and_reopened_library_enter_the_app_the_same_way() {
 
     let app = open_with_storage(dir.path());
     let sessions = app.watch_session();
-    let StateView::Setup(setup) = app.view_state() else {
-        panic!("a fresh app should start in setup mode");
+    let StateView::Onboarding(onboarding) = app.view_state() else {
+        panic!("a fresh app should start in onboarding mode");
     };
-    setup
+    onboarding
         .commands
-        .dispatch(SetupCommand::CreateLibrary {
+        .dispatch(OnboardingCommand::CreateLibrary {
             name: "Test library".to_owned(),
         })
         .unwrap();
@@ -1016,12 +1017,12 @@ const ALBUM: &[&str] = &["sine.flac", "sine.mp3", "sine.ogg", "sine.m4a"];
 /// A fresh app with a library, in the app.
 fn app_with_library(app: &TapeApp) -> AppCommandView {
     let sessions = app.watch_session();
-    let StateView::Setup(setup) = app.view_state() else {
-        panic!("a fresh app should start in setup mode");
+    let StateView::Onboarding(onboarding) = app.view_state() else {
+        panic!("a fresh app should start in onboarding mode");
     };
-    setup
+    onboarding
         .commands
-        .dispatch(SetupCommand::CreateLibrary {
+        .dispatch(OnboardingCommand::CreateLibrary {
             name: "Music".to_owned(),
         })
         .unwrap();
@@ -1363,12 +1364,12 @@ fn show_tracks(view: &AppCommandView) {
 /// and the phone joins with it, until the phone has the tag.
 fn create_and_join(laptop: &TapeApp, phone: &TapeApp) -> (AppCommandView, AppCommandView) {
     let sessions = laptop.watch_session();
-    let StateView::Setup(setup) = laptop.view_state() else {
-        panic!("a fresh app starts in setup mode");
+    let StateView::Onboarding(onboarding) = laptop.view_state() else {
+        panic!("a fresh app starts in onboarding mode");
     };
-    setup
+    onboarding
         .commands
-        .dispatch(SetupCommand::CreateLibrary {
+        .dispatch(OnboardingCommand::CreateLibrary {
             name: "Music".to_owned(),
         })
         .unwrap();
@@ -1393,13 +1394,25 @@ fn create_and_join(laptop: &TapeApp, phone: &TapeApp) -> (AppCommandView, AppCom
     (laptop_view, phone_view)
 }
 
-/// The laptop invites; the phone, in setup mode, joins.
+/// The laptop invites; the phone, in onboarding mode, joins and is done
+/// with the onboarding screens.
 fn invite_and_join(
     laptop: &TapeApp,
     laptop_view: &AppCommandView,
     phone: &TapeApp,
 ) -> AppCommandView {
-    use crate::tape::TapeState;
+    let (code, port) = invite(laptop, laptop_view);
+    let phone_sessions = phone.watch_session();
+    join_in_onboarding(phone, &code, port, true);
+    wait_for(phone_sessions, |session| session.mode == TapeMode::App);
+    app_view(phone)
+}
+
+/// The laptop shows a pairing code, and the port it listens on.
+fn invite(
+    laptop: &TapeApp,
+    laptop_view: &AppCommandView,
+) -> (tape_network::pairing_code::PairingCode, u16) {
     use tape_network::pairing_code::PairingCode;
 
     laptop_view
@@ -1413,8 +1426,8 @@ fn invite_and_join(
     });
     let code = PairingCode::parse(info.invitation_code.as_deref().unwrap()).unwrap();
 
-    // The phone joins. Its code carries the laptop's LAN address; the test
-    // reaches the laptop on localhost instead.
+    // A phone's code carries the laptop's LAN address; tests reach the
+    // laptop on localhost instead.
     let port = laptop
         .device()
         .network
@@ -1424,22 +1437,42 @@ fn invite_and_join(
         .local_addr()
         .port();
     assert_eq!(code.port(), port);
-    let (_, TapeState::Setup(phone_setup)) = phone.current_session_state() else {
-        panic!("a fresh app starts in setup mode");
+    (code, port)
+}
+
+type OnboardingCommandView = crate::CommandView<OnboardingCommand, crate::OnboardingView>;
+
+/// The phone, in onboarding mode, pairs with the laptop (reached on
+/// localhost: its code carries its LAN address). Its first sync goes on in
+/// onboarding.
+/// `finished`: the onboarding screens are finished before joining, so
+/// before the first sync is done.
+fn join_in_onboarding(
+    phone: &TapeApp,
+    code: &tape_network::pairing_code::PairingCode,
+    port: u16,
+    finished: bool,
+) -> OnboardingCommandView {
+    let (_, crate::tape::TapeState::Onboarding(state)) = phone.current_session_state() else {
+        panic!("a fresh app starts in onboarding mode");
     };
-    let phone_sessions = phone.watch_session();
+    if finished {
+        state.finish();
+    }
     phone
         .inner
         .runtime
         .block_on(crate::controller::join_at(
             phone,
-            &phone_setup,
-            &code,
+            &state,
+            code,
             std::net::SocketAddr::from(([127, 0, 0, 1], port)),
         ))
         .unwrap();
-    wait_for(phone_sessions, |session| session.mode == TapeMode::App);
-    app_view(phone)
+    let StateView::Onboarding(view) = phone.view_state() else {
+        panic!("pairing stays in onboarding mode");
+    };
+    view
 }
 
 fn library_catalog(app: &TapeApp) -> tape_catalog::Catalog {
@@ -1543,6 +1576,124 @@ fn a_device_joins_with_the_code_and_edits_flow_both_ways() {
     assert_eq!(secret(&laptop), Some(drawn));
 }
 
+/// The joined device stays in onboarding after its first sync, and its
+/// library is not the active one, until the user is done with the screens:
+/// then the library opens with the inviter's tracks.
+#[test]
+fn a_joined_library_opens_only_when_the_first_sync_is_done_and_onboarding_finished() {
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let laptop = open_networked(laptop_dir.path(), "Laptop");
+    let phone = open_networked(phone_dir.path(), "Phone");
+    let laptop_view = app_with_library(&laptop);
+    track_with_cover(&laptop);
+    let (code, port) = invite(&laptop, &laptop_view);
+
+    let phone_sessions = phone.watch_session();
+    let onboarding = join_in_onboarding(&phone, &code, port, false);
+    // The first sync is done, and the library waits for the screens.
+    wait_for(onboarding.views.joining.updates.clone(), |joining| {
+        *joining == crate::JoiningViewModel::Synced
+    });
+    assert_eq!(phone.mode(), TapeMode::Onboarding);
+    let store = phone.device().store.clone();
+    assert!(
+        phone
+            .inner
+            .runtime
+            .block_on(store.active_library())
+            .unwrap()
+            .is_none(),
+        "the library must be inactive while the user is still onboarding"
+    );
+
+    onboarding
+        .commands
+        .dispatch(OnboardingCommand::Finish)
+        .unwrap();
+    wait_for(phone_sessions, |session| session.mode == TapeMode::App);
+    assert!(
+        phone
+            .inner
+            .runtime
+            .block_on(store.active_library())
+            .unwrap()
+            .is_some()
+    );
+    let StateView::App(view) = phone.view_state() else {
+        panic!("expected the opened library");
+    };
+    assert_eq!(view.views.catalog.view.listing().unwrap().total_count, 1);
+    let tracks = phone
+        .inner
+        .runtime
+        .block_on(library_catalog(&phone).tracks(tape_core::TrackQuery::new()))
+        .unwrap();
+    assert_eq!(tracks.len(), 1);
+    // The search index, left out during the first sync, was built after it.
+    let found = phone
+        .inner
+        .runtime
+        .block_on(library_catalog(&phone).search("Track", 10))
+        .unwrap();
+    assert_eq!(found.tracks.len(), 1);
+}
+
+/// The screens finished before the first sync is done (before joining,
+/// here, as the mobile app does): the library opens once the sync is.
+#[test]
+fn finishing_before_the_first_sync_is_done_opens_the_library_when_it_is() {
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let laptop = open_networked(laptop_dir.path(), "Laptop");
+    let phone = open_networked(phone_dir.path(), "Phone");
+    let laptop_view = app_with_library(&laptop);
+    track_with_cover(&laptop);
+    let _phone_view = invite_and_join(&laptop, &laptop_view, &phone);
+    let tracks = phone
+        .inner
+        .runtime
+        .block_on(library_catalog(&phone).tracks(tape_core::TrackQuery::new()))
+        .unwrap();
+    assert_eq!(tracks.len(), 1);
+}
+
+#[test]
+fn shutting_down_during_onboarding_stops_the_join() {
+    let laptop_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let laptop = open_networked(laptop_dir.path(), "Laptop");
+    let phone = open_networked(phone_dir.path(), "Phone");
+    let laptop_view = app_with_library(&laptop);
+    let (code, port) = invite(&laptop, &laptop_view);
+    let onboarding = join_in_onboarding(&phone, &code, port, false);
+
+    phone.shutdown();
+    onboarding
+        .commands
+        .dispatch(OnboardingCommand::Finish)
+        .unwrap();
+    let opening = phone.inner.runtime.block_on(async {
+        let mut joining = onboarding.views.joining.updates;
+        tokio::time::timeout(
+            Duration::from_millis(500),
+            joining.wait_for(|joining| *joining == crate::JoiningViewModel::Opening),
+        )
+        .await
+        .is_ok_and(|result| result.is_ok())
+    });
+    assert!(!opening);
+    assert_eq!(phone.mode(), TapeMode::Onboarding);
+    assert!(
+        phone
+            .inner
+            .runtime
+            .block_on(phone.device().store.active_library())
+            .unwrap()
+            .is_none()
+    );
+}
+
 /// A removed device paired again comes back under a new device id, with
 /// the same key: it replaces the copy it kept, and edits flow again both
 /// ways (ADR 0001, RemoveDevice).
@@ -1582,8 +1733,8 @@ fn a_removed_device_paired_again_syncs_under_a_new_device_id() {
     });
     drop(phone_view);
 
-    // Paired again, from the setup screen.
-    phone.enter_setup(phone.device());
+    // Paired again, from the onboarding screen.
+    phone.enter_onboarding(phone.device());
     let phone_view = invite_and_join(&laptop, &laptop_view, &phone);
     wait_for(laptop_view.views.library_info.updates.clone(), |info| {
         members(info) == ["Laptop", "Phone"]
@@ -3199,7 +3350,7 @@ fn closing_a_library_flushes_the_current_listen_before_aborting_tasks() {
         players.made() == 1 && players.handle(0).state() == tape_player::PlayerState::Playing
     });
     std::thread::sleep(Duration::from_millis(700));
-    app.enter_setup(app.device());
+    app.enter_onboarding(app.device());
     let track = app
         .inner
         .runtime
@@ -3259,7 +3410,7 @@ fn quit_during_a_library_transition_waits_for_the_old_library() {
 
     let transition_app = app.clone();
     let transition =
-        std::thread::spawn(move || transition_app.enter_setup(transition_app.device()));
+        std::thread::spawn(move || transition_app.enter_onboarding(transition_app.device()));
     // The old library is closing: its playback stopped first.
     until("the old library closing", || {
         players.handle(0).state() == tape_player::PlayerState::Stopped
@@ -3276,7 +3427,7 @@ fn quit_during_a_library_transition_waits_for_the_old_library() {
 
     // Once quitting, no session is installed any more.
     let (session, _) = app.current_session_state();
-    app.enter_setup(app.device());
+    app.enter_onboarding(app.device());
     assert_eq!(app.current_session_state().0, session);
 }
 
@@ -3804,12 +3955,12 @@ fn the_album_listing_tells_an_empty_library_from_tracks_without_albums() {
     let dir = tempfile::tempdir().unwrap();
     let app = open_with_storage(dir.path());
     let sessions = app.watch_session();
-    let StateView::Setup(setup) = app.view_state() else {
-        panic!("a fresh app should start in setup mode");
+    let StateView::Onboarding(onboarding) = app.view_state() else {
+        panic!("a fresh app should start in onboarding mode");
     };
-    setup
+    onboarding
         .commands
-        .dispatch(SetupCommand::CreateLibrary {
+        .dispatch(OnboardingCommand::CreateLibrary {
             name: "Test library".to_owned(),
         })
         .unwrap();
@@ -4016,40 +4167,40 @@ fn the_local_filter_narrows_albums_and_artists_but_not_their_pages() {
     wait_for(catalog, |shown| albums(shown) == Some(3));
 }
 
-/// Leave the library and wait until the app is back in setup.
+/// Leave the library and wait until the app is back in onboarding.
 fn leave(app: &TapeApp, view: &AppCommandView) {
     let sessions = app.watch_session();
     view.commands
         .dispatch(crate::AppCommand::LeaveLibrary)
         .unwrap();
-    wait_for(sessions, |session| session.mode == TapeMode::Setup);
+    wait_for(sessions, |session| session.mode == TapeMode::Onboarding);
     // The controller handles one command at a time: this one, refused,
     // answers after leaving (and its cleanup) is over.
-    let StateView::Setup(setup) = app.view_state() else {
-        panic!("expected setup mode");
+    let StateView::Onboarding(onboarding) = app.view_state() else {
+        panic!("expected onboarding mode");
     };
-    setup
+    onboarding
         .commands
-        .dispatch(SetupCommand::CreateLibrary {
+        .dispatch(OnboardingCommand::CreateLibrary {
             name: " ".to_owned(),
         })
         .unwrap();
-    wait_for(setup.views.status.updates, |status| {
+    wait_for(onboarding.views.status.updates, |status| {
         status.last_error.is_some()
     });
 }
 
 #[test]
-fn a_device_that_leaves_is_in_setup_and_stays_there_after_a_restart() {
+fn a_device_that_leaves_is_in_onboarding_and_stays_there_after_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let app = open_with_storage(dir.path());
     let sessions = app.watch_session();
-    let StateView::Setup(setup) = app.view_state() else {
-        panic!("a fresh app should start in setup mode");
+    let StateView::Onboarding(onboarding) = app.view_state() else {
+        panic!("a fresh app should start in onboarding mode");
     };
-    setup
+    onboarding
         .commands
-        .dispatch(SetupCommand::CreateLibrary {
+        .dispatch(OnboardingCommand::CreateLibrary {
             name: "Test library".to_owned(),
         })
         .unwrap();
@@ -4060,7 +4211,7 @@ fn a_device_that_leaves_is_in_setup_and_stays_there_after_a_restart() {
     let db_path = open_library(&app).info.db_path.clone();
 
     leave(&app, &view);
-    assert!(matches!(app.view_state(), StateView::Setup(_)));
+    assert!(matches!(app.view_state(), StateView::Onboarding(_)));
     // The library's database is deleted with its folder.
     assert!(!db_path.exists());
     assert!(!db_path.parent().unwrap().exists());
@@ -4068,7 +4219,7 @@ fn a_device_that_leaves_is_in_setup_and_stays_there_after_a_restart() {
     drop(app);
 
     let reopened = open_with_storage(dir.path());
-    assert_eq!(reopened.mode(), TapeMode::Setup);
+    assert_eq!(reopened.mode(), TapeMode::Onboarding);
 }
 
 #[test]
@@ -4120,13 +4271,13 @@ fn learning_own_removal_wipes_the_library() {
         .unwrap();
     drop(library);
     wait_for(app.watch_session(), |session| {
-        session.mode == TapeMode::Setup
+        session.mode == TapeMode::Onboarding
     });
     until("removed library deleted", || !path.exists());
     drop(view);
     drop(app);
     let reopened = open_networked(dir.path(), "Laptop");
-    assert_eq!(reopened.mode(), TapeMode::Setup);
+    assert_eq!(reopened.mode(), TapeMode::Onboarding);
 }
 
 #[test]
@@ -4160,7 +4311,7 @@ fn leaving_with_a_member_that_cannot_be_reached_ends_within_the_deadline() {
     let started = std::time::Instant::now();
     leave(&laptop, &laptop_view);
     assert!(started.elapsed() < Duration::from_secs(8));
-    assert_eq!(laptop.mode(), TapeMode::Setup);
+    assert_eq!(laptop.mode(), TapeMode::Onboarding);
 }
 
 /// A file in the app's folders for `blob` (its cover if `cover`), with its
@@ -4302,7 +4453,7 @@ fn nothing_is_deleted_when_a_recorded_library_cannot_be_read() {
     let _other = record_other_library(&app, &[], Some(b"not a database"));
 
     leave(&app, &view);
-    assert_eq!(app.mode(), TapeMode::Setup);
+    assert_eq!(app.mode(), TapeMode::Onboarding);
     assert!(file.exists() && has_row(&app, 1));
 }
 
@@ -5486,15 +5637,15 @@ fn a_closed_library_does_not_touch_the_next_one() {
     let (_, crate::tape::TapeState::App(closing)) = app.current_session_state() else {
         panic!("expected the app");
     };
-    app.enter_setup(app.device());
+    app.enter_onboarding(app.device());
     assert!(closing.shutdown_finished());
     let sessions = app.watch_session();
-    let StateView::Setup(setup) = app.view_state() else {
-        panic!("expected setup");
+    let StateView::Onboarding(onboarding) = app.view_state() else {
+        panic!("expected onboarding");
     };
-    setup
+    onboarding
         .commands
-        .dispatch(SetupCommand::CreateLibrary {
+        .dispatch(OnboardingCommand::CreateLibrary {
             name: "Other".to_owned(),
         })
         .unwrap();
@@ -5863,7 +6014,7 @@ fn metadata_api_reads_remote_tracks_edits_without_audio_and_refreshes_views() {
             .blob_id,
         loaded[0].track.blob_id
     );
-    app.enter_setup(app.device());
+    app.enter_onboarding(app.device());
     assert!(app.inner.runtime.block_on(app.track_details(ids)).is_err());
 }
 
@@ -6379,12 +6530,12 @@ fn all_the_music_goes_back_to_the_albums_a_library_opened_on() {
     let dir = tempfile::tempdir().unwrap();
     let app = open_with_storage(dir.path());
     let sessions = app.watch_session();
-    let StateView::Setup(setup) = app.view_state() else {
-        panic!("a fresh app should start in setup mode");
+    let StateView::Onboarding(onboarding) = app.view_state() else {
+        panic!("a fresh app should start in onboarding mode");
     };
-    setup
+    onboarding
         .commands
-        .dispatch(SetupCommand::CreateLibrary {
+        .dispatch(OnboardingCommand::CreateLibrary {
             name: "Music".to_owned(),
         })
         .unwrap();

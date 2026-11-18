@@ -18,7 +18,7 @@ pub enum AppCommand {
     UpdateDeviceSettings(crate::DeviceSettingsChange),
     /// This device leaves the library: it writes its own `RemoveDevice`,
     /// tries to hand it (and what is pending) to reachable members for a few
-    /// seconds, forgets the library and goes back to setup, then deletes the
+    /// seconds, forgets the library and goes back to onboarding, then deletes the
     /// library's database and the files no recorded library uses. The
     /// user's own files are never touched.
     LeaveLibrary,
@@ -266,21 +266,27 @@ pub enum DownloadScope {
 }
 
 #[derive(Debug)]
-pub enum SetupCommand {
+pub enum OnboardingCommand {
     UpdateDeviceSettings(crate::DeviceSettingsChange),
     CreateLibrary {
         name: String,
     },
-    /// Join a library shown on another device, with its pairing code.
+    /// Join a library shown on another device, with its pairing code. The
+    /// device pairs, then syncs with it for the first time while onboarding
+    /// goes on ([`crate::JoiningViewModel`]).
     JoinLibrary {
         code: String,
     },
+    /// The user is done with the onboarding screens. The joined library
+    /// opens as soon as its first sync is done (at once if it already is).
+    /// Ignored when no library is being joined.
+    Finish,
 }
 
 #[derive(Debug)]
 pub(crate) enum RuntimeCommand {
     App(AppCommand),
-    Setup(SetupCommand),
+    Onboarding(OnboardingCommand),
 }
 
 /// A command tagged with the session generation it was dispatched for.

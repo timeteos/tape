@@ -1,5 +1,5 @@
 pub(crate) mod app;
-mod setup;
+mod onboarding;
 
 #[cfg(test)]
 pub(crate) use crate::devices::join_library::join_at;
@@ -29,8 +29,8 @@ pub(crate) async fn handle(app: &TapeApp, command: SessionCommand) {
     }
 
     let result = match (state.clone(), command.command) {
-        (TapeState::Setup(state), RuntimeCommand::Setup(command)) => {
-            setup::handle(app, state, command).await
+        (TapeState::Onboarding(state), RuntimeCommand::Onboarding(command)) => {
+            onboarding::handle(app, state, command).await
         }
         (TapeState::App(state), RuntimeCommand::App(command)) => {
             self::app::handle(app, state, command).await

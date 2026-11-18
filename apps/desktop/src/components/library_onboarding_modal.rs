@@ -1,31 +1,33 @@
 use gpui::prelude::*;
 use gpui::{Context, Entity, PathPromptOptions, Window, div, px};
 
-use tape_app::{AppCommand, ImportCommand, ImportProgressPhase, SetupCommand};
+use tape_app::{
+    AppCommand, ImportCommand, ImportProgressPhase, JoiningViewModel, OnboardingCommand,
+};
 
 use crate::components::text_input::{Edited, TextInput};
 use crate::components::ui::{h_flex, header_button, icon, modal_card, modal_layer, v_flex};
 use crate::icons::Icon;
-use crate::root::overlays::{LibrarySetup, Overlay};
-use crate::root::{ImportState, LibrarySetupModal, TapeRoot};
+use crate::root::overlays::{LibraryOnboarding, Overlay};
+use crate::root::{ImportState, LibraryOnboardingModal, TapeRoot};
 use crate::theme::theme;
 
 /// The longest pairing code.
 const JOIN_CODE_LIMIT: usize = 16;
 
 impl TapeRoot {
-    pub(crate) fn open_library_setup_modal(
+    pub(crate) fn open_library_onboarding_modal(
         &mut self,
-        modal: LibrarySetupModal,
+        modal: LibraryOnboardingModal,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let setup = match modal {
-            LibrarySetupModal::CreateLibrary => {
+        let onboarding = match modal {
+            LibraryOnboardingModal::CreateLibrary => {
                 let name = self.app_shell.config().library_name.clone();
-                LibrarySetup::Create(cx.new(|cx| TextInput::new(name, cx)))
+                LibraryOnboarding::Create(cx.new(|cx| TextInput::new(name, cx)))
             }
-            LibrarySetupModal::JoinLibrary => {
+            LibraryOnboardingModal::JoinLibrary => {
                 let input = cx.new(|cx| {
                     let mut input = TextInput::new("", cx);
                     input.set_placeholder("XXXX-XXXX-XXXX");
@@ -45,23 +47,26 @@ impl TapeRoot {
                             input.update(cx, |input, cx| input.set_text(code, cx));
                         }
                     });
-                LibrarySetup::Join {
+                LibraryOnboarding::Join {
                     input,
                     _subscription: subscription,
                 }
             }
-            LibrarySetupModal::ImportMusic => LibrarySetup::Import,
+            LibraryOnboardingModal::ImportMusic => LibraryOnboarding::Import,
         };
-        self.open_overlay(Overlay::LibrarySetup(setup), window, cx);
+        self.open_overlay(Overlay::LibraryOnboarding(onboarding), window, cx);
     }
 
     pub(crate) fn submit_join_library(&mut self, code: &str) {
+        if self.joining != JoiningViewModel::Idle {
+            return;
+        }
         let code = code.trim().to_owned();
         if code.is_empty() {
             self.local_error = Some("Type the code shown on the other device.".to_owned());
             return;
         }
-        self.dispatch_setup(SetupCommand::JoinLibrary { code });
+        self.dispatch_onboarding(OnboardingCommand::JoinLibrary { code });
     }
 
     pub(crate) fn submit_create_library(&mut self, name: &str) {
@@ -70,34 +75,34 @@ impl TapeRoot {
             self.local_error = Some("Library name cannot be empty.".to_owned());
             return;
         }
-        self.dispatch_setup(SetupCommand::CreateLibrary { name });
+        self.dispatch_onboarding(OnboardingCommand::CreateLibrary { name });
     }
 
-    pub(crate) fn render_library_setup_modal(
+    pub(crate) fn render_library_onboarding_modal(
         &self,
-        setup: &LibrarySetup,
+        onboarding: &LibraryOnboarding,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let card = modal_card(460.)
             .px(px(16.))
             .py(px(16.))
             .gap_3()
-            .children(match setup {
-                LibrarySetup::Create(input) => {
+            .children(match onboarding {
+                LibraryOnboarding::Create(input) => {
                     self.render_create_library_modal_body(input.clone(), cx)
                 }
-                LibrarySetup::Join { input, .. } => {
+                LibraryOnboarding::Join { input, .. } => {
                     self.render_join_library_modal_body(input.clone(), cx)
                 }
-                LibrarySetup::Import => self.render_import_music_modal_body(cx),
+                LibraryOnboarding::Import => self.render_import_music_modal_body(cx),
             })
             .child(div().flex().justify_between().child(header_button(
-                "close-library-setup-modal",
+                "close-library-onboarding-modal",
                 "Close",
                 false,
                 cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
             )));
-        modal_layer("library-setup-modal-backdrop", card, None)
+        modal_layer("library-onboarding-modal-backdrop", card, None)
     }
 
     fn render_create_library_modal_body(
@@ -170,16 +175,26 @@ impl TapeRoot {
                     false,
                     cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
                 ))
-                .child(header_button(
-                    "confirm-join-library",
-                    "Join",
-                    false,
-                    cx.listener(move |this, _, _, cx| {
-                        let code = input.read(cx).text().to_owned();
-                        this.submit_join_library(&code);
-                        cx.notify();
-                    }),
-                ))
+                .child(if self.joining == JoiningViewModel::Pairing {
+                    // Pairing takes a moment; not a second time meanwhile.
+                    div()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .text_color(t.text_muted)
+                        .child("Joining…")
+                        .into_any_element()
+                } else {
+                    header_button(
+                        "confirm-join-library",
+                        "Join",
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            let code = input.read(cx).text().to_owned();
+                            this.submit_join_library(&code);
+                            cx.notify();
+                        }),
+                    )
+                })
                 .into_any_element(),
         ]
     }

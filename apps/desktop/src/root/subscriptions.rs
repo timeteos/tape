@@ -3,16 +3,16 @@
 use std::time::Duration;
 
 use gpui::Context;
-use tape_app::{AppError, AppView, Session, SetupView, StateView, TapeMode};
+use tape_app::{AppError, AppView, JoiningViewModel, OnboardingView, Session, StateView, TapeMode};
 use tokio::sync::watch;
 
-use super::TapeRoot;
 use super::scroll::ListingScroll;
+use super::{Overlay, TapeRoot};
 use crate::search_list;
 
 impl TapeRoot {
     /// Rebuild the view whenever the app core transitions to a new session
-    /// (setup -> app after creating a library, library switch, error, ...), no matter
+    /// (onboarding -> app after creating a library, library switch, error, ...), no matter
     /// which thread made the transition.
     pub(super) fn spawn_session_watch(
         mut sessions: watch::Receiver<Session>,
@@ -45,9 +45,9 @@ impl TapeRoot {
         let settings = match state {
             // Static per session: a new message is a new session.
             StateView::Loading | StateView::Error(_) => return,
-            StateView::Setup(setup) => {
-                let settings = setup.views.settings.updates.clone();
-                self.spawn_setup_subscriptions(setup.views, cx);
+            StateView::Onboarding(onboarding) => {
+                let settings = onboarding.views.settings.updates.clone();
+                self.spawn_onboarding_subscriptions(onboarding.views, cx);
                 settings
             }
             StateView::App(app) => {
@@ -66,12 +66,31 @@ impl TapeRoot {
         );
     }
 
-    fn spawn_setup_subscriptions(&mut self, setup: SetupView, cx: &mut Context<Self>) {
+    fn spawn_onboarding_subscriptions(
+        &mut self,
+        onboarding: OnboardingView,
+        cx: &mut Context<Self>,
+    ) {
         self.watch(
-            setup.status.updates,
+            onboarding.status.updates,
             |this, next_view, cx| {
                 this.status_view = next_view;
                 this.local_error = None;
+                cx.notify();
+            },
+            cx,
+        );
+        self.watch(
+            onboarding.joining.updates,
+            |this, joining, cx| {
+                // Paired: the flow takes the window, and the code is done with.
+                if matches!(joining, JoiningViewModel::Syncing { .. })
+                    && !this.shows_onboarding_flow()
+                {
+                    this.overlays
+                        .retain(|overlay| !matches!(overlay, Overlay::LibraryOnboarding(_)));
+                }
+                this.joining = joining;
                 cx.notify();
             },
             cx,
@@ -243,18 +262,21 @@ impl TapeRoot {
         self.library_info_view = Default::default();
         self.downloads_view = Default::default();
         self.app_commands = None;
-        self.setup_commands = None;
+        self.onboarding_commands = None;
+        self.joining = JoiningViewModel::Idle;
+        self.onboarding_step = Default::default();
         self.app_mode = match state {
             StateView::Loading => TapeMode::Loading,
             StateView::Error(error) => {
                 self.status_view.last_error = Some(AppError::Failed(error.clone()));
                 TapeMode::Error
             }
-            StateView::Setup(setup) => {
-                self.settings = setup.views.settings.view.clone();
-                self.status_view = setup.views.status.view.clone();
-                self.setup_commands = Some(setup.commands.clone());
-                TapeMode::Setup
+            StateView::Onboarding(onboarding) => {
+                self.settings = onboarding.views.settings.view.clone();
+                self.status_view = onboarding.views.status.view.clone();
+                self.joining = onboarding.views.joining.view;
+                self.onboarding_commands = Some(onboarding.commands.clone());
+                TapeMode::Onboarding
             }
             StateView::App(app) => {
                 self.settings = app.views.settings.view.clone();

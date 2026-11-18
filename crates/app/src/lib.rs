@@ -29,7 +29,7 @@ mod view_models;
 
 pub use commands::{
     AppCommand, CatalogCommand, DeviceCommand, DownloadScope, FileCommand, ImportCommand,
-    NotificationCommand, Order, PlaybackCommand, QueueSource, SetupCommand, TagCommand,
+    NotificationCommand, OnboardingCommand, Order, PlaybackCommand, QueueSource, TagCommand,
 };
 pub use devices::replication::CatalogLog;
 pub use error::{AppError, AppResult};
@@ -44,7 +44,7 @@ pub use settings::{
     RailSide, RowDensity, TagSelection, TextSize, ThemeChoice, TrackColumn, TrackColumns,
 };
 pub use state::app::AppView;
-pub use state::setup::SetupView;
+pub use state::onboarding::OnboardingView;
 pub use store::library_storage::{ArtworkImageFormat, ArtworkThumbnailSpec, LibraryStorageService};
 pub use store::{CreateLibraryInput, Library, LibraryInfo};
 pub use tape::{

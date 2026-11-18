@@ -12,11 +12,12 @@ use crate::devices::sync::{refresh_members, start_library_sync};
 use crate::files::importer::Importer;
 use crate::runtime::{RuntimeNode, close_deadline, run_on_runtime, wait_for_shutdown};
 use crate::state::app::AppState;
-use crate::state::setup::SetupState;
+use crate::state::onboarding::OnboardingState;
 use crate::store::library_storage::{ArtworkThumbnailSpec, LibraryStorageService};
 use crate::{
     AppCommand, AppError, AppResult, AppView, CollectionKind, CommandSender, CommandView,
-    DownloadPlan, DownloadScope, Library, RemovalPlan, SetupCommand, SetupView, StorageViewModel,
+    DownloadPlan, DownloadScope, Library, OnboardingCommand, OnboardingView, RemovalPlan,
+    StorageViewModel,
 };
 use tape_core::ops::DeviceId;
 pub use tape_player::PlayerFactory;
@@ -105,13 +106,13 @@ impl TapeAppConfig {
 pub enum TapeMode {
     Loading,
     Error,
-    Setup,
+    Onboarding,
     App,
 }
 
 /// Identifies one period of time spent in a single `TapeState`.
 ///
-/// Every state transition (entering setup, entering the app with a library,
+/// Every state transition (entering onboarding, entering the app with a library,
 /// showing an error, ...) starts a new session with a larger `generation`,
 /// even when the mode stays the same (e.g. switching from one library to
 /// another). Frontends watch it with [`TapeApp::watch_session`] and re-read
@@ -128,7 +129,7 @@ pub enum StateView {
     /// The app is opening: nothing to show yet.
     Loading,
     Error(String),
-    Setup(CommandView<SetupCommand, SetupView>),
+    Onboarding(CommandView<OnboardingCommand, OnboardingView>),
     App(CommandView<AppCommand, AppView>),
 }
 
@@ -168,8 +169,10 @@ impl TapeAppInner {
         };
         // A transition closes the previous library before installing the
         // next: the current one is the only one left open.
-        if let TapeState::App(state) = current {
-            self.close(&state, deadline);
+        match current {
+            TapeState::App(state) => self.close(&state, deadline),
+            TapeState::Onboarding(state) => state.close(),
+            TapeState::Loading | TapeState::Error(_) => {}
         }
     }
 
@@ -207,7 +210,7 @@ pub(crate) enum TapeState {
     Loading,
     /// Why the device or its library cannot be used.
     Error(String),
-    Setup(SetupState),
+    Onboarding(OnboardingState),
     App(AppState),
 }
 
@@ -218,7 +221,7 @@ impl TapeApp {
 
     /// Returns at once, in [`StateView::Loading`]. A task of the app's
     /// runtime then opens the device and its active library, and installs
-    /// setup (no library), the library, or an error (a device database that
+    /// onboarding (no library), the library, or an error (a device database that
     /// cannot be opened): watch [`TapeApp::watch_session`]. Fails only when
     /// the runtime cannot be built.
     pub fn open_with_services(
@@ -259,8 +262,9 @@ impl TapeApp {
         match state {
             TapeState::Loading => StateView::Loading,
             TapeState::Error(message) => StateView::Error(message),
-            TapeState::Setup(setup) => StateView::Setup(
-                setup.to_command_view(self.command_sender(session, RuntimeCommand::Setup)),
+            TapeState::Onboarding(onboarding) => StateView::Onboarding(
+                onboarding
+                    .to_command_view(self.command_sender(session, RuntimeCommand::Onboarding)),
             ),
             TapeState::App(app) => StateView::App(
                 app.to_command_view(self.command_sender(session, RuntimeCommand::App)),
@@ -302,7 +306,11 @@ impl TapeApp {
     }
 
     pub fn show_error(&self, message: impl Into<String>) {
-        let _ = self.set_state(TapeState::Error(message.into()));
+        let _ = self.set_state(TapeState::Error(message.into()), None);
+    }
+
+    pub(crate) fn show_session_error(&self, session: Session, error: AppError) {
+        let _ = self.set_state(TapeState::Error(error.to_string()), Some(session));
     }
 
     /// What `Download(scope)` would fetch, for a button or a warning. Reads
@@ -356,6 +364,16 @@ impl TapeApp {
         device: Arc<Device>,
         library: Library,
     ) -> Result<(), AppError> {
+        self.enter_app_for_session(self.session(), device, library)
+            .await
+    }
+
+    pub(crate) async fn enter_app_for_session(
+        &self,
+        expected: Session,
+        device: Arc<Device>,
+        library: Library,
+    ) -> Result<(), AppError> {
         log::info!(
             "entering app mode library_id={} name={} db={}",
             library.info.id,
@@ -395,10 +413,10 @@ impl TapeApp {
             refresh_members(&state).await;
         }
         crate::files::auto_download::start(&state, &self.inner.runtime);
-        if self.set_state(TapeState::App(state.clone())).is_none() {
+        let Some(session) = self.set_state(TapeState::App(state.clone()), Some(expected)) else {
             state.auto_download.stop().await;
-            return Err(AppError::Stale("application is quitting"));
-        }
+            return Err(AppError::Stale("the library-opening session ended"));
+        };
         let notification_state = state.clone();
         state.spawn_session_task(&self.inner.runtime, async move {
             notification_state.notifications.run().await;
@@ -409,7 +427,7 @@ impl TapeApp {
         start_library_sync(
             &state,
             &self.inner.runtime,
-            self.command_sender(self.session(), RuntimeCommand::App),
+            self.command_sender(session, RuntimeCommand::App),
         );
         crate::files::downloads::start_marks(&state, changes, &self.inner.runtime);
         crate::files::downloads::start_downloads(&state, &self.inner.runtime);
@@ -431,9 +449,9 @@ impl TapeApp {
         self.inner.shutdown();
     }
 
-    pub(crate) fn enter_setup(&self, device: Arc<Device>) {
-        log::info!("entering setup mode");
-        let _ = self.set_state(TapeState::Setup(SetupState::new(device)));
+    pub(crate) fn enter_onboarding(&self, device: Arc<Device>) {
+        log::info!("entering onboarding mode");
+        let _ = self.set_state(TapeState::Onboarding(OnboardingState::new(device)), None);
     }
 
     /// Stop the world: an open library is closed completely before `state`
@@ -443,7 +461,7 @@ impl TapeApp {
     /// abort (blocking work) may outlive its session, but it holds only its
     /// own library, since the device's services keep nothing of a session;
     /// it cannot reach the next one.
-    fn set_state(&self, state: TapeState) -> Option<Session> {
+    fn set_state(&self, state: TapeState, expected: Option<Session>) -> Option<Session> {
         let deadline = close_deadline();
         loop {
             let transitions = self
@@ -451,18 +469,19 @@ impl TapeApp {
                 .transition
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if transitions.quitting {
+            if transitions.quitting || expected.is_some_and(|session| session != self.session()) {
                 return None;
             }
             // Closed without the lock, which readers of the state take. A
             // state installed meanwhile by another transition is closed in
             // turn.
-            if let TapeState::App(previous) = self.inner.state.current()
+            let previous = self.inner.state.current();
+            if let TapeState::App(previous) = &previous
                 && !previous.shutdown_finished()
                 && Instant::now() < deadline
             {
                 drop(transitions);
-                self.inner.close(&previous, deadline);
+                self.inner.close(previous, deadline);
                 continue;
             }
             let session = Session {
@@ -474,6 +493,9 @@ impl TapeApp {
                 session.mode,
                 session.generation
             );
+            if let TapeState::Onboarding(previous) = previous {
+                previous.close();
+            }
             self.inner.state.replace(state);
             self.inner.session.send_replace(session);
             return Some(session);
@@ -507,7 +529,7 @@ async fn start(app: Weak<TapeAppInner>, config: TapeAppConfig, services: TapeApp
     // entering one later (after creating a library).
     let entered = match opened {
         Ok((device, None)) => {
-            app.enter_setup(device);
+            app.enter_onboarding(device);
             Ok(())
         }
         Ok((device, Some(library))) => app.enter_app_async(device, library).await,
@@ -535,7 +557,7 @@ async fn load(
         .map_err(|error| AppError::Failed(format!("failed to read active library: {error}")))?;
     let library = match active {
         None => {
-            log::info!("no active library configured; entering setup");
+            log::info!("no active library configured; entering onboarding");
             None
         }
         Some(info) => {
@@ -555,7 +577,7 @@ async fn load(
             )
             .await
             .inspect_err(|error| {
-                log::warn!("cannot open the active library ({error}); entering setup");
+                log::warn!("cannot open the active library ({error}); entering onboarding");
             })
             .ok()
         }
@@ -596,7 +618,7 @@ impl TapeState {
     pub(crate) fn report_error(&self, error: AppError) {
         match self {
             Self::App(state) => state.publish_last_error(error),
-            Self::Setup(state) => state.publish_last_error(error),
+            Self::Onboarding(state) => state.publish_last_error(error),
             Self::Loading | Self::Error(_) => {}
         }
     }
@@ -605,7 +627,7 @@ impl TapeState {
         match self {
             Self::Loading => TapeMode::Loading,
             Self::Error(_) => TapeMode::Error,
-            Self::Setup(_) => TapeMode::Setup,
+            Self::Onboarding(_) => TapeMode::Onboarding,
             Self::App(_) => TapeMode::App,
         }
     }

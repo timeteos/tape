@@ -4,7 +4,7 @@ use tape_app::TapeMode;
 
 use crate::components::ui::{ghost_icon_button, h_flex, icon, link_button, window_button};
 use crate::icons::Icon;
-use crate::root::{LibrarySetupModal, TapeRoot};
+use crate::root::{LibraryOnboardingModal, TapeRoot};
 use crate::theme::theme;
 
 /// Corner radius shared with the root element so both halves of the window
@@ -134,7 +134,7 @@ impl TapeRoot {
     /// platform, whichever end of the header they sit at.
     fn render_header_actions(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
-        // The library actions need an open library: none in setup.
+        // The library actions need an open library: none in onboarding.
         let library_open = self.app_mode == TapeMode::App;
         // Only a device with an importer can import (ADR 0006).
         let can_import = library_open && self.status_view.can_import;
@@ -151,7 +151,7 @@ impl TapeRoot {
                 d.child(self.render_downloads_button(cx))
             })
             .when(
-                matches!(self.app_mode, TapeMode::App | TapeMode::Setup),
+                matches!(self.app_mode, TapeMode::App | TapeMode::Onboarding),
                 |d| {
                     d.child(ghost_icon_button(
                         "header-app-settings",
@@ -165,7 +165,11 @@ impl TapeRoot {
                     "header-import-music",
                     Icon::Import,
                     cx.listener(|this, _, window, cx| {
-                        this.open_library_setup_modal(LibrarySetupModal::ImportMusic, window, cx);
+                        this.open_library_onboarding_modal(
+                            LibraryOnboardingModal::ImportMusic,
+                            window,
+                            cx,
+                        );
                     }),
                 ))
             })

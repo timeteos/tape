@@ -109,12 +109,8 @@ impl ConfigStore {
         {
             return Ok(Some(library_info(&self.root, row)?));
         }
-
-        let libraries = self.libraries().await?;
-        if let [library] = libraries.as_slice() {
-            self.set_active_library(library.id).await?;
-            return Ok(Some(library.clone()));
-        }
+        // A library recorded but never made active (a join interrupted
+        // before its first sync was done) is not opened.
         Ok(None)
     }
 
@@ -173,7 +169,7 @@ impl ConfigStore {
     }
 
     /// Forget the library on this device: its records and the active
-    /// choice, so that the next start enters setup. Nothing on disk is
+    /// choice, so that the next start enters onboarding. Nothing on disk is
     /// deleted (the catalog file, the audio files and their rows stay).
     pub(crate) async fn forget_library(&self, library_id: &LibraryId) -> AppResult<()> {
         let mut db = self.db();
@@ -226,12 +222,15 @@ impl ConfigStore {
             .exec(&mut tx)
             .await?;
         let library = library_info(&self.root, row)?;
-        ConfigEntry::upsert_by_key(ACTIVE_LIBRARY_KEY)
-            .value(library.id.to_string())
-            .exec(&mut tx)
-            .await?;
         tx.commit().await?;
         Ok(library)
+    }
+
+    /// Open this library at the next start. [`ConfigStore::create`] only
+    /// records it: a library joined is active once its first sync is done.
+    pub(crate) async fn set_active_library(&self, library_id: u64) -> AppResult<()> {
+        self.set_meta(ACTIVE_LIBRARY_KEY, &library_id.to_string())
+            .await
     }
 
     // User settings and app-state persistence belong here too.
@@ -365,11 +364,6 @@ impl ConfigStore {
             .exec(&mut self.db())
             .await?;
         Ok(())
-    }
-
-    async fn set_active_library(&self, library_id: u64) -> AppResult<()> {
-        self.set_meta(ACTIVE_LIBRARY_KEY, &library_id.to_string())
-            .await
     }
 }
 

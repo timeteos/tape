@@ -1,9 +1,9 @@
-use crate::state::setup::SetupState;
+use crate::state::onboarding::OnboardingState;
 use crate::{AppError, CreateLibraryInput, Library, StatusViewModel, TapeApp};
 
 pub(crate) async fn handle(
     app: &TapeApp,
-    state: &SetupState,
+    state: &OnboardingState,
     name: String,
 ) -> Result<(), AppError> {
     let name = name.trim().to_owned();
@@ -12,7 +12,7 @@ pub(crate) async fn handle(
     }
     state.publish_status(StatusViewModel::default());
 
-    log::debug!("setup create library requested name={name}");
+    log::debug!("onboarding create library requested name={name}");
     let library_id = tape_core::LibraryId(uuid::Uuid::new_v4().to_string());
     let this_device = &state.device;
     let device = crate::devices::sync::new_device_id();
@@ -24,6 +24,7 @@ pub(crate) async fn handle(
             library_id,
         })
         .await?;
+    this_device.store.set_active_library(info.id).await?;
     // The creator is the library's first member (its catalog starts with
     // its `AddDevice`, ADR 0001), and draws the secret members
     // find each other with.

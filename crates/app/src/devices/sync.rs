@@ -4,6 +4,8 @@
 //! - [`AppPeers`]: the open library's credential, known peers and removed keys.
 //!   Pairing persists the inviter and credential before the first sync.
 //!   Addresses are remembered in the config store.
+//! - [`first_sync`]: the first sync of a library just joined, in onboarding,
+//!   before any session exists.
 //! - [`start_library_sync`]: one per open library. Serves the replication
 //!   protocol and syncs with every member: at once, then every
 //!   [`SYNC_INTERVAL`], shortly after each local change, and when discovery
@@ -29,9 +31,13 @@ use tokio::runtime::Handle;
 use tokio::sync::{Notify, broadcast, mpsc};
 use tokio::task::JoinHandle;
 
+use crate::device::Network;
 use crate::state::app::AppState;
 use crate::store::ConfigStore;
-use crate::{CatalogLog, DeviceSyncViewModel, DeviceViewModel, SyncProblem, SyncProgressViewModel};
+use crate::{
+    AppError, CatalogLog, DeviceSyncViewModel, DeviceViewModel, Library, SyncProblem,
+    SyncProgressViewModel,
+};
 
 pub(crate) const SYNC_INTERVAL: Duration = Duration::from_secs(30);
 /// Wait this long after a local change before syncing, so that a burst of
@@ -42,6 +48,8 @@ pub(crate) const MAX_ADDRESSES: usize = 4;
 /// Longest a sync with one peer may take, so that a peer that stalls does
 /// not hold up the others.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long the first sync of a joined library waits before it tries again.
+const RETRY_DELAY: Duration = Duration::from_secs(5);
 
 /// The lifetime library credential, drawn only at creation (ADR 0001).
 pub(crate) fn new_discovery_secret() -> DiscoverySecret {
@@ -205,6 +213,18 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// A replicator for `library` over the device's network.
+fn library_replicator(
+    library: &Library,
+    network: &Network,
+) -> Arc<Replicator<CatalogLog, LanNetwork>> {
+    Arc::new(Replicator::new(
+        LibraryId(library.info.library_id.0.clone()),
+        Arc::new(library.replication_log()),
+        network.lan.clone(),
+    ))
+}
+
 /// Serve and sync the open library, for as long as its session lives.
 pub(crate) fn start_library_sync(
     state: &AppState,
@@ -214,11 +234,7 @@ pub(crate) fn start_library_sync(
     let Some(network) = &state.device.network else {
         return;
     };
-    let replicator = Arc::new(Replicator::new(
-        LibraryId(state.library.info.library_id.0.clone()),
-        Arc::new(state.library.replication_log()),
-        network.lan.clone(),
-    ));
+    let replicator = library_replicator(&state.library, network);
     let server = AbortOnDrop(replicator.start_server());
     let mut activity = replicator.activity();
     let shown = state.clone();
@@ -367,11 +383,7 @@ pub(crate) async fn final_round(state: &AppState, deadline: Duration) -> usize {
     if targets.is_empty() {
         return 0;
     }
-    let replicator = Arc::new(Replicator::new(
-        LibraryId(state.library.info.library_id.0.clone()),
-        Arc::new(state.library.replication_log()),
-        network.lan.clone(),
-    ));
+    let replicator = library_replicator(&state.library, network);
     let mut syncs = tokio::task::JoinSet::new();
     for peer in targets {
         let replicator = Arc::clone(&replicator);
@@ -512,53 +524,133 @@ async fn next_change(
 /// Reload the open library's member list into the network's trust, into
 /// discovery (with the library's secret) and into the view.
 pub(crate) async fn refresh_members(state: &AppState) {
-    let library = &state.library;
-    match library.catalog.devices().await {
-        Ok(devices) => {
-            if let Some(network) = &state.device.network {
-                let secret = match library.catalog.discovery_secret().await {
-                    Ok(secret) => secret,
-                    Err(error) => {
-                        log::warn!("cannot read library credential: {error}");
-                        return;
-                    }
-                };
-                let removed = match library.catalog.removed_keys().await {
-                    Ok(keys) => keys,
-                    Err(error) => {
-                        log::warn!("cannot read removals: {error}");
-                        return;
-                    }
-                };
-                {
-                    let mut trust = write(&network.peers.trust);
-                    if trust.secret != secret {
-                        trust.discovered.clear();
-                    }
-                    trust.secret = secret;
-                    trust.discovered.retain(|_, key| !removed.contains(key));
-                    trust.removed = removed;
-                }
-                network.peers.set_members(&devices);
-                if let Some(discovery) = &network.discovery {
-                    discovery.set_library(secret, network.peers.sync_targets());
-                }
-            }
-            let own = state.device.identity.key();
-            let views = devices
-                .into_iter()
-                .map(|device| DeviceViewModel {
-                    id: device.id.to_string(),
-                    peer: peer_id_of(&device.key).0,
-                    name: device.name,
-                    this_device: device.key == own,
-                    sync: DeviceSyncViewModel::default(),
-                })
-                .collect();
-            state.publish_devices(views);
+    let Some(devices) = load_trust(&state.library, state.device.network.as_ref()).await else {
+        return;
+    };
+    let own = state.device.identity.key();
+    let views = devices
+        .into_iter()
+        .map(|device| DeviceViewModel {
+            id: device.id.to_string(),
+            peer: peer_id_of(&device.key).0,
+            name: device.name,
+            this_device: device.key == own,
+            sync: DeviceSyncViewModel::default(),
+        })
+        .collect();
+    state.publish_devices(views);
+}
+
+/// Reload `library`'s members into the network's trust and into discovery
+/// (with the library's secret). Returns the members, `None` when they
+/// cannot be read.
+async fn load_trust(library: &Library, network: Option<&Network>) -> Option<Vec<Device>> {
+    let devices = match library.catalog.devices().await {
+        Ok(devices) => devices,
+        Err(error) => {
+            log::warn!("cannot read the library's devices: {error:?}");
+            return None;
         }
-        Err(error) => log::warn!("cannot read the library's devices: {error:?}"),
+    };
+    if let Some(network) = network {
+        let secret = match library.catalog.discovery_secret().await {
+            Ok(secret) => secret,
+            Err(error) => {
+                log::warn!("cannot read library credential: {error}");
+                return None;
+            }
+        };
+        let removed = match library.catalog.removed_keys().await {
+            Ok(keys) => keys,
+            Err(error) => {
+                log::warn!("cannot read removals: {error}");
+                return None;
+            }
+        };
+        {
+            let mut trust = write(&network.peers.trust);
+            if trust.secret != secret {
+                trust.discovered.clear();
+            }
+            trust.secret = secret;
+            trust.discovered.retain(|_, key| !removed.contains(key));
+            trust.removed = removed;
+        }
+        network.peers.set_members(&devices);
+        if let Some(discovery) = &network.discovery {
+            discovery.set_library(secret, network.peers.sync_targets());
+        }
     }
+    Some(devices)
+}
+
+/// The first sync of a library just joined, with the member that invited
+/// this device, before any session exists: nothing reacts to the batches
+/// that arrive. Retried until it succeeds (the pages already appended are
+/// kept, so a retry goes on from there): a failed attempt is shown with
+/// `failed`, and the next one waits [`RETRY_DELAY`]. `progress` is called
+/// with the running attempt's counts, `(received, to_receive)`.
+///
+/// The search index is built once at the end: updated track by track, it
+/// made this sync about eight times longer.
+pub(crate) async fn first_sync(
+    library: &Library,
+    network: &Network,
+    inviter: &PeerId,
+    progress: impl Fn(u64, u64),
+    failed: impl Fn(AppError),
+) -> Result<(), AppError> {
+    let replicator = library_replicator(library, network);
+    let mut activity = replicator.activity();
+    let syncs = async {
+        loop {
+            // The inviter was recorded as a member when the library was
+            // created: the trust and discovery know it from here.
+            load_trust(library, Some(network)).await;
+            let sync = tokio::time::timeout(SYNC_TIMEOUT, replicator.sync_with(inviter));
+            tokio::pin!(sync);
+            let result = loop {
+                tokio::select! {
+                    result = &mut sync => break result,
+                    Ok(()) = activity.changed() => {
+                        let running = activity
+                            .borrow_and_update()
+                            .get(inviter)
+                            .and_then(|peer| peer.running);
+                        if let Some(running) = running {
+                            progress(running.received, running.to_receive);
+                        }
+                    }
+                }
+            };
+            let error = match result {
+                // Operations held back would be missing from the library
+                // opened: the clock is to be fixed first.
+                Ok(Ok(report)) if !report.held.is_empty() => {
+                    "changes are dated more than a day ahead of this device's clock; \
+                     check the date and time of both devices"
+                        .to_owned()
+                }
+                Ok(Ok(_)) => break,
+                Ok(Err(error)) => error.to_string(),
+                Err(_) => "the sync timed out".to_owned(),
+            };
+            log::warn!("first sync with {inviter} failed: {error}");
+            failed(AppError::Failed(format!(
+                "cannot sync the library: {error}"
+            )));
+            tokio::time::sleep(RETRY_DELAY).await;
+        }
+    };
+    library
+        .catalog
+        .fill_without_search_index(syncs)
+        .await
+        .map_err(|error| {
+            AppError::Failed(format!(
+                "cannot prepare the library's search index: {error}"
+            ))
+        })
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

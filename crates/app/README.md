@@ -14,7 +14,7 @@ controller logic stay inside `tape-app`.
 enum TapeState {
     Loading,
     Error(String),
-    Setup(SetupState), // holds the Device
+    Onboarding(OnboardingState), // holds the Device
     App(AppState),     // holds the Device
 }
 ```
@@ -22,7 +22,7 @@ enum TapeState {
 There is no second stored mode field. `TapeMode` is derived from `TapeState`.
 
 `TapeApp::open` builds the app's runtime and returns at once, in `Loading`. A task on that runtime
-opens the device (`Device::open`) and its active library, then installs `Setup` (no library, or one
+opens the device (`Device::open`) and its active library, then installs `Onboarding` (no library, or one
 that does not open), `App`, or `Error` (the device database cannot be opened, or the library's first
 views cannot be read). `open` itself fails only when the runtime cannot be built. Once quitting has
 begun, the task installs nothing.
@@ -34,13 +34,13 @@ The UI reads the current state through `TapeApp::view_state()`, and reads it aga
 enum StateView {
     Loading,
     Error(String),
-    Setup(CommandView<SetupCommand, SetupView>),
+    Onboarding(CommandView<OnboardingCommand, OnboardingView>),
     App(CommandView<AppCommand, AppView>),
 }
 ```
 
 `RuntimeNode<T>` is the internal publisher. `ViewNode<T>` is the UI snapshot plus watch receiver.
-`CommandSender<C>` is mode-scoped and rejects stale setup/app commands after the top-level state
+`CommandSender<C>` is mode-scoped and rejects stale onboarding/app commands after the top-level state
 changes.
 
 ## Ownership
@@ -53,7 +53,7 @@ TapeAppInner
   TapeState
   the runtime, the command queue, the session watch
 
-Device (src/device.rs), one per app, Arc-shared by SetupState and AppState
+Device (src/device.rs), one per app, Arc-shared by OnboardingState and AppState
   identity          this device's key pair
   name              its name, read again from the platform
   store             ConfigStore: the device database, and the device storage
@@ -68,9 +68,9 @@ AppState
                     status, library info, downloads
   SessionTasks      the session's background tasks
 
-SetupState
+OnboardingState
   Device
-  RuntimeNode       setup status
+  RuntimeNode       onboarding status, joining (pairing, first sync, opening)
 ```
 
 Two lifetimes. The device (`Device`: its database, the device storage, the network listener, the
@@ -93,7 +93,7 @@ records, settings and peer addresses.
 
 `LibraryInfo` is value metadata. `Library` is the active library handle: `LibraryInfo` plus a
 `tape_catalog::Catalog` for that library. A library catalog only exists inside `AppState`,
-so setup mode cannot accidentally query app-mode catalog state.
+so onboarding mode cannot accidentally query app-mode catalog state.
 
 The databases use Turso (`turso`, pinned). Toasty leases the device database's sole connection
 for each query or transaction. The catalog has its own readers and writer.
@@ -213,16 +213,16 @@ order (artist, album, track number, title), whatever their own sort.
 ## Controllers
 
 `controller/mod.rs` is the top-level command gate. It matches the queued command with the current
-`TapeState`, so a setup command is only handled by `SetupState` and an app command is only handled
+`TapeState`, so a onboarding command is only handled by `OnboardingState` and an app command is only handled
 by `AppState`.
 
 The code is grouped by feature; a feature's folder holds its command handlers and its background
 tasks:
 
 ```text
-controller/   the gate (mod.rs) and the two routers: app.rs (by owner), setup.rs
+controller/   the gate (mod.rs) and the two routers: app.rs (by owner), onboarding.rs
 device.rs     Device and Network: what exists once per device
-state/        TapeState's modes: app.rs (AppState), setup.rs, catalog_state.rs
+state/        TapeState's modes: app.rs (AppState), onboarding.rs, catalog_state.rs
 store/        config_store.rs (the device database), library.rs, library_storage.rs
 catalog/      the catalog views (mod.rs), search.rs, tags.rs
 playback/     commands to tape-player's Playback, the player and tracklist views,
@@ -269,15 +269,15 @@ Feature files own the actual work:
 Errors are a type (`AppError`, `src/error.rs`): a handler's error is published in the active
 mode's `StatusViewModel::last_error`, and the UIs show its `Display` text.
 
-Top-level state transitions stay on `TapeApp`. For example setup import can open a `Library` and
+Top-level state transitions stay on `TapeApp`. For example onboarding import can open a `Library` and
 enter app mode; a catalog command only needs `AppState`.
 
 ## Public surface
 
 - `TapeApp`, `TapeAppConfig`, `TapeAppServices`, `StateView`, `TapeMode`, `Session`
-- `SetupCommand`, `AppCommand` and its groups (`PlaybackCommand`, `CatalogCommand`,
+- `OnboardingCommand`, `AppCommand` and its groups (`PlaybackCommand`, `CatalogCommand`,
   `FileCommand`, `ImportCommand`, `TagCommand`, `DeviceCommand`, `NotificationCommand`)
-- `SetupView`, `AppView`, `ViewNode`, `CommandView`, `CommandSender`
+- `OnboardingView`, `AppView`, `ViewNode`, `CommandView`, `CommandSender`
 - `LibraryInfo`, `Library`
 - view models in `src/view_models.rs`
 
@@ -295,9 +295,17 @@ enter app mode; a catalog command only needs `AppState`.
   after each local change; operations received from others refresh the
   views;
 - `DeviceCommand::InviteDevice` shows a pairing code in `LibraryInfoViewModel`
-  and makes the device that uses it a member; `SetupCommand::JoinLibrary`
-  creates the library from a code and syncs it; `DeviceCommand::RemoveDevice`
-  removes a member for good;
+  and makes the device that uses it a member; `OnboardingCommand::JoinLibrary`
+  pairs, records the library from the code, and returns: a task of the app's
+  runtime then makes the first sync with the inviter (`first_sync`, retried
+  until it succeeds) while the device stays in `Onboarding`. Nothing reacts
+  per received batch there, since there is no session yet.
+  `OnboardingView::joining` (`JoiningViewModel`: pairing, syncing with its
+  progress, opening) shows it. The library becomes the active one, and
+  opens (projections computed, then `App`), once the sync is done and
+  `OnboardingCommand::Finish` has been received, in either order; a join
+  interrupted before then restarts in onboarding.
+  `DeviceCommand::RemoveDevice` removes a member for good;
 - each member in `LibraryInfoViewModel::devices` carries its sync status
   (`DeviceSyncViewModel`): the running sync's progress, the last success,
   and the last problem (unreachable, interrupted, library not open there,

@@ -15,13 +15,14 @@ pub enum AppStateDto {
     /// The app is opening: `{"state": "loading"}`.
     Loading,
     Error(StatusDto),
-    Setup(SetupDto),
+    #[serde(rename = "setup")]
+    Onboarding(OnboardingDto),
     Home(Box<AppDto>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SetupDto {
+pub struct OnboardingDto {
     pub device_name: String,
     pub device_id: String,
     pub status: StatusDto,
@@ -61,10 +62,10 @@ impl TryFrom<StateView> for AppStateDto {
             StateView::Error(error) => Ok(Self::Error(StatusDto {
                 last_error: Some(error),
             })),
-            StateView::Setup(setup) => Ok(Self::Setup(SetupDto {
-                device_name: setup.views.device_name,
-                device_id: setup.views.device_id,
-                status: setup.views.status.view.into(),
+            StateView::Onboarding(onboarding) => Ok(Self::Onboarding(OnboardingDto {
+                device_name: onboarding.views.device_name,
+                device_id: onboarding.views.device_id,
+                status: onboarding.views.status.view.into(),
             })),
             StateView::App(app) => Ok(Self::Home(Box::new(app.views.try_into()?))),
         }

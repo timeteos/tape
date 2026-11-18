@@ -94,8 +94,8 @@ async fn observe(shell: TapeApp, stop: Arc<AtomicBool>, callback: SnapshotCallba
             }
             let message = match &mut views {
                 Views::App(app) => app.patch(&mut sent),
-                // Setup's state is small: sent whole.
-                Views::Setup(status) => {
+                // Onboarding's state is small: sent whole.
+                Views::Onboarding(status) => {
                     status.borrow_and_update();
                     full_state(shell.view_state(), &mut sent)
                 }
@@ -149,7 +149,7 @@ impl Sent {
 enum Views {
     /// Loading, or an error: nothing changes until the session does.
     None,
-    Setup(watch::Receiver<StatusViewModel>),
+    Onboarding(watch::Receiver<StatusViewModel>),
     App(Box<AppViews>),
 }
 
@@ -169,7 +169,9 @@ impl Views {
     fn of(state: &StateView) -> Self {
         match state {
             StateView::Loading | StateView::Error(_) => Self::None,
-            StateView::Setup(setup) => Self::Setup(setup.views.status.updates.clone()),
+            StateView::Onboarding(onboarding) => {
+                Self::Onboarding(onboarding.views.status.updates.clone())
+            }
             StateView::App(app) => Self::App(Box::new(AppViews::of(&app.views))),
         }
     }
@@ -179,7 +181,7 @@ impl Views {
     async fn changed(&self) {
         match self {
             Self::None => std::future::pending().await,
-            Self::Setup(status) => wait(status).await,
+            Self::Onboarding(status) => wait(status).await,
             Self::App(app) => tokio::select! {
                 () = wait(&app.catalog) => {}
                 () = wait(&app.player) => {}

@@ -147,7 +147,9 @@ flowchart TD
   shows the cover of the first row found for it, which may be none.
 - **Writing.** Every write keeps the index up to date, which costs a few
   milliseconds per track written. A rebuild from the log drops the index
-  during the replay and builds it once.
+  during the replay and builds it once; so does the first sync of a library
+  just joined (`Catalog::fill_without_search_index`), which nothing searches
+  before it ends: 2 s instead of 16 s for 2,000 tracks.
 
 ## Alternatives considered
 

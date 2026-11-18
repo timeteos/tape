@@ -1,4 +1,4 @@
-//! Local preferences shared by setup and every library on one device.
+//! Local preferences shared by onboarding and every library on one device.
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
