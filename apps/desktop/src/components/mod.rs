@@ -26,7 +26,7 @@ mod search_modal;
 pub(crate) mod sort_header;
 pub(crate) mod text_input;
 mod tooltip;
-mod track_list;
+pub(crate) mod track_list;
 mod tracklist_panel;
 pub(crate) mod ui;
 pub(crate) mod uniform_grid;

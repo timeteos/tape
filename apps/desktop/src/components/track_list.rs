@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{Context, Div, ObjectFit, Stateful, div, img, px};
@@ -483,29 +484,121 @@ impl TapeRoot {
     }
 }
 
-/// The rows of the listing to ask for, when the `visible` ones are not all in
-/// the `loaded` window: a window with most of its rows in the direction the
-/// list moves, not past the `total` rows. Past the end of the loaded window,
-/// it starts a quarter of its size before the first visible row; before its
-/// start, it ends a quarter of its size after the last one. `None` when the
-/// visible rows are loaded, or are in the window `requested` already: while
-/// it loads, the rows move on screen, and asking for a window that follows
-/// them on each frame would make the app drop each answer for the next
-/// request.
+/// How fast a listing scrolls, from its first visible row on each frame.
+#[derive(Debug, Default)]
+pub(crate) struct ScrollMotion {
+    last: Option<(Instant, usize)>,
+    /// Rows per second, positive downwards.
+    speed: f32,
+}
+
+impl ScrollMotion {
+    /// Frames further apart than this: the list had stopped in between.
+    const STILL: Duration = Duration::from_millis(200);
+
+    /// The first visible row is `first` at `now`.
+    pub(crate) fn observe(&mut self, now: Instant, first: usize) {
+        if let Some((at, row)) = self.last {
+            let elapsed = now.saturating_duration_since(at);
+            if elapsed.is_zero() {
+                return;
+            }
+            self.speed = if elapsed > Self::STILL {
+                0.0
+            } else {
+                // Half the last frame, half the earlier ones: it follows
+                // a fling within a few frames, and smooths uneven ones.
+                let speed = (first as f32 - row as f32) / elapsed.as_secs_f32();
+                (self.speed + speed) / 2.0
+            };
+        }
+        self.last = Some((now, first));
+    }
+
+    /// The rows the list will have moved by in `time` at this speed:
+    /// positive downwards.
+    pub(crate) fn travel(&self, time: Duration) -> isize {
+        (self.speed * time.as_secs_f32()).round() as isize
+    }
+}
+
+/// How long the app takes to answer a window: a running average of the
+/// last answers, which starts at 50 ms.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LoadTime(Duration);
+
+impl Default for LoadTime {
+    fn default() -> Self {
+        Self(Duration::from_millis(50))
+    }
+}
+
+impl LoadTime {
+    pub(crate) fn record(&mut self, took: Duration) {
+        let took = took.clamp(Duration::from_millis(5), Duration::from_millis(500));
+        self.0 = (self.0 * 3 + took) / 4;
+    }
+
+    /// How far ahead to look when asking: two answers and a frame, so a
+    /// window asked now arrives before the rows reach its edge.
+    fn horizon(self) -> Duration {
+        self.0 * 2 + Duration::from_millis(16)
+    }
+}
+
+/// The rows of the listing to ask for, so that the rows on screen until a
+/// window asked now arrives are loaded.
+///
+/// `travel` is how many rows the list moves by until then (negative
+/// upwards); the rows needed are the `visible` ones and the ones it reaches,
+/// plus one screen ahead while it moves. When the `loaded` window or the one
+/// `requested` already holds them, nothing is asked: while a window loads,
+/// asking for one that follows the rows on each frame would make the app drop
+/// each answer for the next request. Otherwise the new window has an eighth
+/// of its size behind the needed rows while the list moves (a quarter when it
+/// is still) and the rest ahead, in the direction the list moves (when it is
+/// still: the direction of the visible rows from the loaded ones), and stays
+/// inside the `total` rows.
 fn window_to_request(
     visible: &Range<usize>,
     loaded: &Range<usize>,
     total: usize,
     requested: Option<&Range<usize>>,
+    travel: isize,
 ) -> Option<Range<usize>> {
-    let covers = |window: &Range<usize>| window.start <= visible.start && visible.end <= window.end;
-    if visible.is_empty() || covers(loaded) || requested.is_some_and(covers) {
+    if visible.is_empty() {
         return None;
     }
-    let start = if visible.start < loaded.start {
-        (visible.end + MAX_ROWS / 4).saturating_sub(MAX_ROWS)
+    // At most half a window: past that, a guess, not a reason to drop the
+    // rows on screen.
+    let travel = travel.clamp(-(MAX_ROWS as isize / 2), MAX_ROWS as isize / 2);
+    let screen = visible.len() as isize;
+    let ahead = match travel.signum() {
+        0 => 0,
+        sign => travel + sign * screen,
+    };
+    let reached = |row: usize| row.saturating_add_signed(ahead).min(total);
+    let needed = visible.start.min(reached(visible.start))..visible.end.max(reached(visible.end));
+    let covers = |window: &Range<usize>| window.start <= needed.start && needed.end <= window.end;
+    if covers(loaded) || requested.is_some_and(covers) {
+        return None;
+    }
+    let down = match ahead.signum() {
+        0 => visible.start >= loaded.start,
+        sign => sign > 0,
+    };
+    // Moving, the rows behind are left: an eighth of the window for a turn
+    // back, the rest ahead.
+    let behind = if ahead == 0 {
+        MAX_ROWS / 4
     } else {
-        visible.start.saturating_sub(MAX_ROWS / 4)
+        MAX_ROWS / 8
+    }
+    .min(MAX_ROWS.saturating_sub(needed.len()));
+    let start = if down {
+        needed.start.saturating_sub(behind)
+    } else {
+        (needed.end + behind).saturating_sub(MAX_ROWS)
     }
     .min(total.saturating_sub(MAX_ROWS));
     Some(start..start + MAX_ROWS)
@@ -524,10 +617,21 @@ impl TapeRoot {
 
     /// A listing shows these rows: ask for others if they are not loaded.
     pub(crate) fn request_rows(&mut self, visible: Range<usize>) {
+        self.row_motion.observe(Instant::now(), visible.start);
+        let travel = self.row_motion.travel(self.row_load_time.horizon());
         let Some((loaded, total)) = self.loaded_rows() else {
             return;
         };
-        let window = window_to_request(&visible, loaded, total, self.requested_rows.as_ref());
+        if !(loaded.start <= visible.start && visible.end <= loaded.end) {
+            log::debug!("rows {visible:?} on screen, loaded {loaded:?}");
+        }
+        let window = window_to_request(
+            &visible,
+            loaded,
+            total,
+            self.requested_rows.as_ref(),
+            travel,
+        );
         if let Some(window) = window {
             log::info!("asking for rows {window:?} (rows {visible:?} on screen)");
             // Recorded once sent: a window that was not sent is asked again.
@@ -535,6 +639,7 @@ impl TapeRoot {
                 window.clone(),
             ))) {
                 self.requested_rows = Some(window);
+                self.requested_at = Some(Instant::now());
             }
         }
     }

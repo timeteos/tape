@@ -128,6 +128,13 @@ pub(crate) struct TapeRoot {
     /// listed can change (listing, sort, filter, page), when a catalog view
     /// arrives, and when the library changes.
     pub(crate) requested_rows: Option<std::ops::Range<usize>>,
+    /// When `requested_rows` were sent.
+    pub(crate) requested_at: Option<std::time::Instant>,
+    /// How fast the listing shown scrolls, to ask for the rows it reaches
+    /// before it reaches them.
+    pub(crate) row_motion: crate::components::track_list::ScrollMotion,
+    /// How long the app takes to answer a window of rows.
+    pub(crate) row_load_time: crate::components::track_list::LoadTime,
     pub(crate) tracklist_scroll_handle: UniformListScrollHandle,
     pub(crate) rails: Rails,
     /// The scrollbar of the playback queue.
@@ -260,6 +267,9 @@ impl TapeRoot {
             local_error: None,
             scroll: Default::default(),
             requested_rows: None,
+            requested_at: None,
+            row_motion: Default::default(),
+            row_load_time: Default::default(),
             tracklist_scroll_handle: UniformListScrollHandle::default(),
             rails: Rails::default(),
             tracklist_scrollbar: ScrollbarState::default(),
