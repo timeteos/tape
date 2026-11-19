@@ -94,6 +94,7 @@ pub(crate) struct TextInput {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    max_chars: Option<usize>,
 }
 
 impl EventEmitter<Edited> for TextInput {}
@@ -115,7 +116,14 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            max_chars: None,
         }
+    }
+
+    /// Typing or pasting stops at `max` characters.
+    pub(crate) fn with_max_chars(mut self, max: usize) -> Self {
+        self.max_chars = Some(max);
+        self
     }
 
     /// Its place in the Tab order.
@@ -471,12 +479,18 @@ impl EntityInputHandler for TextInput {
             return;
         }
         // One line: the platform may still send a line break.
-        let new_text = new_text.replace(['\r', '\n'], " ");
+        let mut new_text = new_text.replace(['\r', '\n'], " ");
         let range = range_utf16
             .as_ref()
             .map(|range_utf16| self.range_from_utf16(range_utf16))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        // What does not fit under `max_chars` is dropped.
+        if let Some(max) = self.max_chars {
+            let kept = self.content[..range.start].chars().count()
+                + self.content[range.end..].chars().count();
+            new_text = new_text.chars().take(max.saturating_sub(kept)).collect();
+        }
 
         self.content =
             (self.content[0..range.start].to_owned() + &new_text + &self.content[range.end..])

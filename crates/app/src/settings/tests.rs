@@ -7,7 +7,7 @@ fn default_envelope_has_a_stable_json_format() {
     // Changing this string means bumping SETTINGS_VERSION.
     assert_eq!(
         DeviceSettings::default().encode().unwrap(),
-        r#"{"version":2,"settings":{"theme":"System","row_density":"Comfortable","text_size":"Default","columns":{"number":true,"artist":true,"album":true,"year":true,"duration":true},"rail_side":"Left","player_file_info":true,"notifications":{"download_errors":true,"now_playing":false},"auto_download_margin_bytes":5000000000,"listings":{},"auto_download_tags":{}}}"#
+        r#"{"version":3,"settings":{"theme":"System","row_density":"Comfortable","text_size":"Default","columns":{"number":true,"artist":true,"album":true,"year":true,"duration":true},"rail_side":"Left","sidebar_width":240,"player_file_info":true,"notifications":{"download_errors":true,"now_playing":false},"auto_download_margin_bytes":5000000000,"listings":{},"auto_download_tags":{}}}"#
     );
 }
 

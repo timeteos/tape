@@ -850,6 +850,17 @@ fn tag_description_and_image_commands() {
             crate::catalog::tags::handle(&app, &state, set(Some("é".repeat(241)))).await,
             Err(crate::AppError::Invalid(_))
         ));
+        let rename = |name: String| TagCommand::RenameTag {
+            tag_id: id.clone(),
+            name,
+        };
+        crate::catalog::tags::handle(&app, &state, rename(format!(" {} ", "é".repeat(64))))
+            .await
+            .unwrap();
+        assert!(matches!(
+            crate::catalog::tags::handle(&app, &state, rename("é".repeat(65))).await,
+            Err(crate::AppError::Invalid(_))
+        ));
         crate::catalog::tags::handle(&app, &state, set(Some("\n\t ".into())))
             .await
             .unwrap();

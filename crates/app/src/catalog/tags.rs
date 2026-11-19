@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use tape_core::ops::{TagField, TagValue};
+use tape_core::ops::{MAX_TAG_NAME_CHARS, TagField, TagValue};
 use tape_core::{TagId, TrackId};
 
 use crate::state::app::AppState;
@@ -273,6 +273,10 @@ fn tag_name(name: String) -> Result<String, AppError> {
     let name = name.trim().to_owned();
     if name.is_empty() {
         Err(AppError::Invalid("tag name cannot be empty".to_owned()))
+    } else if name.chars().count() > MAX_TAG_NAME_CHARS {
+        Err(AppError::Invalid(format!(
+            "tag name exceeds {MAX_TAG_NAME_CHARS} characters"
+        )))
     } else {
         Ok(name)
     }

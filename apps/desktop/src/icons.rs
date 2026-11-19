@@ -41,6 +41,8 @@ icons! {
     Import => "import",
     ListMusic => "list_music",
     MagnifyingGlass => "magnifying_glass",
+    PanelLeftClose => "panel_left_close",
+    PanelLeftOpen => "panel_left_open",
     Person => "person",
     PlayerNext => "player_next",
     PlayerPause => "player_pause",

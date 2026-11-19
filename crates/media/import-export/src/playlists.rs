@@ -51,11 +51,13 @@ pub fn read_playlist(path: &Path) -> Result<Playlist, ImportError> {
         }
         tracks.push(PathBuf::from(line));
     }
+    // It becomes a tag's name: cut to the longest a tag can have.
+    let mut name: String = name
+        .chars()
+        .take(tape_core::ops::MAX_TAG_NAME_CHARS)
+        .collect();
     if name.is_empty() {
         name = "Playlist".into();
-    }
-    if name.len() > tape_core::ops::MAX_TEXT_BYTES {
-        return Err(fail("Playlist name is too long".into()));
     }
     Ok(Playlist {
         path: path.to_owned(),

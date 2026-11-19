@@ -24,7 +24,7 @@ impl TapeRoot {
 
         let back_button = Self::detail_back_button("album-detail-back", cx);
 
-        let artwork = artwork(album.artwork_path.clone(), || {
+        let artwork = artwork(album.artwork_path.clone(), gpui::ObjectFit::Cover, || {
             div()
                 .w(px(ALBUM_ARTWORK_SIZE))
                 .h(px(ALBUM_ARTWORK_SIZE))

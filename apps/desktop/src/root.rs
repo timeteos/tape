@@ -126,6 +126,12 @@ pub(crate) struct TapeRoot {
 
     pub(crate) progress_interaction: ProgressInteractionState,
     pub(crate) progress_bar_bounds: Option<Bounds<Pixels>>,
+    /// The pointer is over the progress bar, which then grows.
+    pub(crate) progress_hovered: bool,
+    /// The sidebar's width as last dragged, ahead of the saved setting.
+    pub(crate) sidebar_width: Option<Pixels>,
+    /// While its edge is dragged: the pointer's x and the width at the press.
+    pub(crate) sidebar_resize: Option<(Pixels, Pixels)>,
     pub(crate) local_error: Option<String>,
     pub(crate) scroll: scroll::ListingScroll,
     /// The rows of the listing last asked for while scrolling, until they
@@ -270,6 +276,9 @@ impl TapeRoot {
             import_state: ImportState::Idle,
             progress_interaction: ProgressInteractionState::Idle,
             progress_bar_bounds: None,
+            progress_hovered: false,
+            sidebar_width: None,
+            sidebar_resize: None,
             local_error: None,
             scroll: Default::default(),
             requested_rows: None,
@@ -518,6 +527,7 @@ impl Render for TapeRoot {
                                             v_flex()
                                                 .flex_1()
                                                 .flex_basis(relative(0.))
+                                                .relative()
                                                 .overflow_hidden()
                                                 .children(self.render_content_header(window, cx))
                                                 .when_some(error.clone(), |this, error| {
@@ -549,7 +559,9 @@ impl Render for TapeRoot {
                                                     CatalogViewModel::Artists(_) => {
                                                         self.render_artist_list(cx)
                                                     }
-                                                }),
+                                                })
+                                                // Over the content, in its left gutter.
+                                                .child(self.render_sidebar_knob(cx)),
                                         )
                                         .when(self.is_tracklist_panel_open, |this| {
                                             this.child(self.render_tracklist_panel(cx))

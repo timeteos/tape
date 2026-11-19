@@ -52,8 +52,15 @@ impl AssetSource for UiAssets {
 /// GPUI lays out outside it (tooltips, drag previews).
 pub(crate) const FONT_FAMILY: &str = "IBM Plex Sans";
 
-/// [`FONT_FAMILY`], in the binary (`assets/fonts`): the weights the UI uses.
-const FONTS: [&[u8]; 4] = [
+/// The font of what a machine counts: times, years, numbers, counts.
+pub(crate) const MONO_FONT_FAMILY: &str = "IBM Plex Mono";
+
+/// [`FONT_FAMILY`] and [`MONO_FONT_FAMILY`], in the binary (`assets/fonts`):
+/// the weights the UI uses.
+const FONTS: [&[u8]; 7] = [
+    include_bytes!("../../../assets/fonts/IBMPlexMono-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/IBMPlexMono-Medium.ttf"),
+    include_bytes!("../../../assets/fonts/IBMPlexMono-SemiBold.ttf"),
     include_bytes!("../../../assets/fonts/IBMPlexSans-Regular.ttf"),
     include_bytes!("../../../assets/fonts/IBMPlexSans-Medium.ttf"),
     include_bytes!("../../../assets/fonts/IBMPlexSans-SemiBold.ttf"),

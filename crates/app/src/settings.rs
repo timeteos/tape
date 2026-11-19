@@ -7,7 +7,7 @@ use tape_core::{LibraryId, SortOrder, TagId, TrackSort};
 
 use crate::{AlbumSortSpec, TrackSortSpec};
 
-const SETTINGS_VERSION: u32 = 2;
+const SETTINGS_VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct SettingsEnvelope<T> {
@@ -22,6 +22,8 @@ pub struct DeviceSettings {
     pub text_size: TextSize,
     pub columns: TrackColumns,
     pub rail_side: RailSide,
+    /// The desktop sidebar's width in pixels; the desktop bounds it.
+    pub sidebar_width: u16,
     /// The player shows the current track's format, sample rate and bitrate.
     pub player_file_info: bool,
     pub notifications: NotificationPreferences,
@@ -39,6 +41,7 @@ impl Default for DeviceSettings {
             text_size: TextSize::default(),
             columns: TrackColumns::default(),
             rail_side: RailSide::default(),
+            sidebar_width: 240,
             player_file_info: true,
             notifications: NotificationPreferences::default(),
             auto_download_margin_bytes: 5_000_000_000,
@@ -150,6 +153,7 @@ pub enum DeviceSettingsChange {
         visible: bool,
     },
     SetRailSide(RailSide),
+    SetSidebarWidth(u16),
     SetPlayerFileInfo(bool),
     SetAutoDownloadMargin(u64),
     Notifications {
@@ -175,6 +179,7 @@ impl DeviceSettings {
                 }
             }
             DeviceSettingsChange::SetRailSide(side) => self.rail_side = side,
+            DeviceSettingsChange::SetSidebarWidth(width) => self.sidebar_width = width,
             DeviceSettingsChange::SetPlayerFileInfo(shown) => self.player_file_info = shown,
             DeviceSettingsChange::SetAutoDownloadMargin(bytes) => {
                 self.auto_download_margin_bytes = bytes

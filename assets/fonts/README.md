@@ -5,6 +5,10 @@ Bold (the weights the UI uses), from IBM's repository (`IBM/plex`,
 `packages/plex-sans/fonts/complete/ttf`). SIL Open Font License 1.1, in
 `LICENSE.txt`.
 
+The counters (times, years, numbers, counts) use IBM Plex Mono 2.005, Regular,
+Medium and SemiBold, from the same repository
+(`packages/plex-mono/fonts/complete/ttf`), same licence.
+
 The app embeds them in its binary (`apps/desktop/src/assets.rs`) and names
 the family on its root element, so the UI text does not depend on the fonts
 installed on the system. Glyphs IBM Plex Sans lacks (Japanese, emoji) still

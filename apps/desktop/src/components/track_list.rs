@@ -15,7 +15,7 @@ use crate::components::sort_header::{
     ALBUM_BASIS, ARTIST_BASIS, NUMBER_WIDTH, TITLE_BASIS, YEAR_WIDTH, fixed, growing,
     track_column_visible,
 };
-use crate::components::ui::{anchored_menu, h_flex, header_button, icon, modal_card, v_flex};
+use crate::components::ui::{anchored_menu, h_flex, header_button, icon, modal_card, mono, v_flex};
 use crate::components::uniform_list::uniform_list;
 use crate::helpers::format_millis;
 use crate::icons::Icon;
@@ -190,7 +190,7 @@ impl TapeRoot {
             )
             .child(self.track_tags_button((ids[2], index), track, cx))
             .child(
-                div()
+                mono(div())
                     .w(t.duration_column_width)
                     .flex_none()
                     .truncate()
@@ -245,21 +245,21 @@ impl TapeRoot {
             })
             .when(visible(TrackSort::Year), |row| {
                 row.child(
-                    fixed(div(), px(YEAR_WIDTH))
+                    fixed(mono(div()), px(YEAR_WIDTH))
                         .text_color(t.text_muted)
                         .children(track.year.map(|year| year.to_string())),
                 )
             })
             .when(visible(TrackSort::TrackNumber), |row| {
                 row.child(
-                    fixed(div(), px(NUMBER_WIDTH))
+                    fixed(mono(div()), px(NUMBER_WIDTH))
                         .text_color(t.text_muted)
                         .children(track.track_number.map(|number| number.to_string())),
                 )
             })
             .child(self.track_tags_button(("track-tags", index), track, cx))
             .when(visible(TrackSort::Duration), |row| {
-                row.child(fixed(div(), t.duration_column_width).child(duration))
+                row.child(fixed(mono(div()), t.duration_column_width).child(duration))
             });
         self.track_row_behaviour(row, index, track, cx)
             .when(reorderable, |row| {
@@ -739,7 +739,7 @@ fn track_placeholder(index: usize, height: Pixels) -> gpui::AnyElement {
 
 /// A square artwork thumbnail of `size` pixels, with a note as fallback.
 pub(crate) fn track_artwork(path: Option<std::path::PathBuf>, size: f32) -> gpui::AnyElement {
-    artwork(path, move || {
+    artwork(path, ObjectFit::Cover, move || {
         div()
             .w(px(size))
             .h(px(size))
@@ -749,9 +749,11 @@ pub(crate) fn track_artwork(path: Option<std::path::PathBuf>, size: f32) -> gpui
     })
 }
 
-/// Callers keep the frame's sizing and typography for both images and notes.
+/// Callers keep the frame's sizing and typography for both images and notes;
+/// `fit` places the image in the frame.
 pub(crate) fn artwork(
     path: Option<std::path::PathBuf>,
+    fit: ObjectFit,
     frame: impl Fn() -> Div + Clone + 'static,
 ) -> gpui::AnyElement {
     let fallback_frame = frame.clone();
@@ -772,7 +774,7 @@ pub(crate) fn artwork(
             .child(
                 img(path)
                     .size_full()
-                    .object_fit(ObjectFit::Cover)
+                    .object_fit(fit)
                     .with_fallback(fallback),
             )
             .into_any_element(),

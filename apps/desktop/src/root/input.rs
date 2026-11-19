@@ -1,7 +1,7 @@
 //! Keyboard, action and global mouse handlers of the root view.
 
 use gpui::{Context, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, Window};
-use tape_app::TapeMode;
+use tape_app::{DeviceSettingsChange, TapeMode};
 
 use super::overlays::{LibraryOnboarding, Overlay};
 use super::{ProgressInteractionState, TapeRoot};
@@ -92,6 +92,13 @@ impl TapeRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some((start_x, start_width)) = self.sidebar_resize
+            && event.dragging()
+        {
+            self.sidebar_width = Some(start_width + event.position.x - start_x);
+            cx.notify();
+            return;
+        }
         if !matches!(
             self.progress_interaction,
             ProgressInteractionState::Dragging { .. }
@@ -112,6 +119,16 @@ impl TapeRoot {
     ) {
         if event.button != MouseButton::Left {
             return;
+        }
+
+        // The sidebar keeps the dragged width, bounded, and saves it.
+        if self.sidebar_resize.take().is_some() {
+            let width = self.sidebar_width();
+            self.sidebar_width = Some(width);
+            self.update_settings(DeviceSettingsChange::SetSidebarWidth(
+                width.as_f32().round() as u16,
+            ));
+            cx.notify();
         }
 
         if matches!(

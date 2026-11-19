@@ -74,9 +74,16 @@ impl Operation {
                     return Err(InvalidOperation::NotClearable(*field));
                 }
             }
-            OperationKind::RegisterTag { name }
-            | OperationKind::RenameTag { name, .. }
-            | OperationKind::RenameDevice { name, .. } => {
+            OperationKind::RegisterTag { name } | OperationKind::RenameTag { name, .. } => {
+                if name.is_empty() {
+                    return Err(InvalidOperation::EmptyRequiredText);
+                }
+                let chars = name.chars().count();
+                if chars > MAX_TAG_NAME_CHARS {
+                    return Err(InvalidOperation::TagNameTooLong(chars));
+                }
+            }
+            OperationKind::RenameDevice { name, .. } => {
                 if name.is_empty() {
                     return Err(InvalidOperation::EmptyRequiredText);
                 }
@@ -156,6 +163,10 @@ impl Operation {
 /// Longest text an operation can carry, in UTF-8 bytes (its length is
 /// encoded on 16 bits).
 pub const MAX_TEXT_BYTES: usize = u16::MAX as usize;
+
+/// Longest tag name, in characters (Unicode scalar values). The catalog's
+/// `tags` table checks it too.
+pub const MAX_TAG_NAME_CHARS: usize = 64;
 
 /// Most devices an `Observed` clock can list (its length is encoded on 16
 /// bits). Clocks list every device that ever wrote in the library.
@@ -389,6 +400,8 @@ pub enum InvalidOperation {
     BadDeviceKey,
     NotClearable(TrackField),
     TextTooLong(usize),
+    /// A tag name longer than [`MAX_TAG_NAME_CHARS`], with its length.
+    TagNameTooLong(usize),
     TooManyDevices(usize),
 }
 
@@ -406,6 +419,10 @@ impl fmt::Display for InvalidOperation {
             Self::BadDeviceKey => f.write_str("not a compressed P-256 public key"),
             Self::NotClearable(field) => write!(f, "{field:?} cannot be cleared"),
             Self::TextTooLong(len) => write!(f, "text of {len} bytes exceeds {MAX_TEXT_BYTES}"),
+            Self::TagNameTooLong(len) => write!(
+                f,
+                "tag name of {len} characters exceeds {MAX_TAG_NAME_CHARS}"
+            ),
             Self::TooManyDevices(len) => write!(f, "clock of {len} devices exceeds {MAX_DEVICES}"),
         }
     }
