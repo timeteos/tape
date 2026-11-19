@@ -7404,6 +7404,7 @@ dependencies = [
  "tape-lookup",
  "tape-network",
  "tape-notifications",
+ "tape-person-name",
  "tape-player",
  "tape-replication",
  "tape-storage",
@@ -7565,6 +7566,14 @@ dependencies = [
  "uniffi",
  "windows 0.61.3",
  "zbus",
+]
+
+[[package]]
+name = "tape-person-name"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "unicode-normalization",
 ]
 
 [[package]]

@@ -223,3 +223,31 @@ fn online_previews_decode_with_limits_and_are_resized_before_display() {
         .unwrap();
     assert!(thumbnail(bytes.into_inner()).is_err());
 }
+
+#[test]
+fn album_years_uses_the_first_release_date_and_preserves_candidate_context() {
+    let data = serde_json::json!({
+        "release-groups": [
+            {
+                "title": "The Album",
+                "artist-credit": [
+                    {"name": "One", "joinphrase": " & "},
+                    {"artist": {"name": "Two"}}
+                ],
+                "first-release-date": "1999-04-12",
+                "disambiguation": "original"
+            },
+            {"title": "No date", "date": "2004"},
+            {"title": "Unknown year", "first-release-date": "0000"},
+            {"title": "Another match", "first-release-date": "2001"},
+            {"title": "Outside limit", "first-release-date": "2020"}
+        ]
+    });
+    let candidates = super::album_years(&data).unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(candidates[0].title, "The Album");
+    assert_eq!(candidates[0].year, 1999);
+    assert_eq!(candidates[0].artist, "One & Two");
+    assert_eq!(candidates[0].disambiguation, "original");
+    assert_eq!(candidates[1].year, 2001);
+}

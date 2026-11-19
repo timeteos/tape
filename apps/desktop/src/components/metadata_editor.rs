@@ -9,12 +9,13 @@ use std::time::{Duration, Instant};
 use gpui::prelude::*;
 use gpui::{
     App, ClickEvent, Context, Entity, FocusHandle, Focusable, ObjectFit, PathPromptOptions,
-    SharedString, Subscription, Window, div, img, px, rems,
+    SharedString, Subscription, Task, Window, div, img, px, rems,
 };
 use tape_app::{
-    AppCommand, CatalogCommand, CoverCandidate, EditResult, TrackDetails, TrackEdit, TrackField,
+    AlbumYearCandidate, AppCommand, CatalogCommand, CoverCandidate, EditResult, TrackDetails,
+    TrackEdit, TrackField, TrackValue,
 };
-use tape_core::{AlbumId, TrackId};
+use tape_core::{AlbumId, ArtistId, TrackId};
 
 use crate::components::cover_search::{CoverSearch, OnUse, SearchOwner, render_cover_search};
 use crate::components::text_input::{Edited, TextInput};
@@ -60,6 +61,7 @@ pub(crate) struct MetadataEditor {
     cover_only_missing: Option<bool>,
     /// "Find online…": the candidates replace the form.
     pub(crate) covers: Option<CoverSearch>,
+    year_lookup: Option<YearLookup>,
     phase: Phase,
     /// Fields changed elsewhere since loaded: nothing was written.
     conflicts: Vec<(TrackId, TrackField)>,
@@ -74,8 +76,24 @@ pub(crate) enum EditorOrigin {
     Library,
     /// The album page: after a save, the page follows its tracks.
     Album(AlbumId),
+    Artist {
+        name: String,
+        source: ArtistRenameOrigin,
+    },
     /// A Library care finding (its key), marked done once saved.
     Care(String),
+    CareYear(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ArtistRenameOrigin {
+    Page(ArtistId),
+    Care(String),
+}
+
+enum YearLookup {
+    Searching(Task<()>),
+    Complete(Result<Vec<AlbumYearCandidate>, String>),
 }
 
 struct FieldInput {
@@ -162,6 +180,41 @@ impl MetadataEditor {
                 field.cleared,
             );
             match &result {
+                Ok(Change::Set(TrackValue::Artist(new)))
+                    if let EditorOrigin::Artist { name, .. } = &self.origin =>
+                {
+                    for details in loaded {
+                        let track = &details.track;
+                        for (field, before, after) in [
+                            (
+                                TrackField::Artist,
+                                Some(track.artist.as_str()),
+                                TrackValue::Artist(new.clone()),
+                            ),
+                            (
+                                TrackField::AlbumArtist,
+                                track.album_artist.as_deref(),
+                                TrackValue::AlbumArtist(new.clone()),
+                            ),
+                        ] {
+                            if before == Some(name.as_str()) {
+                                edits.push(TrackEdit {
+                                    track: track.id.clone(),
+                                    field,
+                                    before: track.field(field),
+                                    after: Some(after),
+                                });
+                            }
+                        }
+                    }
+                }
+                Ok(change) if matches!(self.origin, EditorOrigin::CareYear(_)) => {
+                    edits.extend(field_edits(
+                        loaded.iter().filter(|details| details.track.year.is_none()),
+                        field.field,
+                        change,
+                    ));
+                }
                 Ok(change) => edits.extend(field_edits(loaded, field.field, change)),
                 Err(_) => valid = false,
             }
@@ -269,7 +322,10 @@ impl MetadataEditor {
                     field.input.read(cx).text(),
                     field.cleared,
                 );
-            field.current = distinct(&details, field.field);
+            field.current = match &self.origin {
+                EditorOrigin::Artist { name, .. } => vec![(Some(name.clone()), details.len())],
+                _ => distinct(&details, field.field),
+            };
             if keep {
                 continue;
             }
@@ -318,7 +374,9 @@ impl TapeRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if tracks.is_empty() {
+        let artist_rename = matches!(origin, EditorOrigin::Artist { .. });
+        let lookup_year = matches!(origin, EditorOrigin::CareYear(_));
+        if tracks.is_empty() && !artist_rename {
             return;
         }
         self.ui_generation += 1;
@@ -327,6 +385,10 @@ impl TapeRoot {
         let mut subscriptions = Vec::new();
         let fields: Vec<FieldInput> = TEXT_FIELDS
             .iter()
+            .filter(|&&field| {
+                (!artist_rename || field == TrackField::Artist)
+                    && (!lookup_year || field == TrackField::Year)
+            })
             .enumerate()
             .map(|(index, &field)| {
                 let input = cx.new(|cx| {
@@ -352,7 +414,11 @@ impl TapeRoot {
             })
             .collect();
         // One track: its title first; many: the album, shared by most edits.
-        let first = if tracks.len() == 1 && !matches!(origin, EditorOrigin::Album(_)) {
+        let first = if artist_rename {
+            TrackField::Artist
+        } else if lookup_year {
+            TrackField::Year
+        } else if tracks.len() == 1 && !matches!(origin, EditorOrigin::Album(_)) {
             TrackField::Title
         } else {
             TrackField::Album
@@ -366,7 +432,7 @@ impl TapeRoot {
         let editor = MetadataEditor {
             id,
             tracks: tracks.clone(),
-            origin,
+            origin: origin.clone(),
             loaded: None,
             fields,
             cover: CoverDraft::Keep,
@@ -374,6 +440,7 @@ impl TapeRoot {
             cover_target: None,
             cover_only_missing: None,
             covers: None,
+            year_lookup: None,
             phase: Phase::Loading,
             conflicts: Vec::new(),
             discard_armed_at: None,
@@ -387,16 +454,37 @@ impl TapeRoot {
 
         let app = self.app_shell.clone();
         cx.spawn(async move |this, cx| {
-            let details = app.track_details(tracks).await;
+            let details = match origin {
+                EditorOrigin::Artist { name, .. } => app.artist_credit_details(name).await,
+                _ => app.track_details(tracks).await,
+            };
             let _ = this.update(cx, |this, cx| {
                 let Some(editor) = this.editor_mut().filter(|e| e.id == id) else {
                     return;
                 };
                 match details {
                     Ok(details) => {
+                        let query = lookup_year
+                            .then(|| {
+                                let first = &details.first()?.track;
+                                if !details.iter().all(|d| d.track.album_id == first.album_id) {
+                                    return None;
+                                }
+                                let album =
+                                    first.album.clone().filter(|name| !name.trim().is_empty())?;
+                                let artist = first
+                                    .album_artist
+                                    .clone()
+                                    .unwrap_or_else(|| first.artist.clone());
+                                Some((artist, album))
+                            })
+                            .flatten();
                         editor.fill(details, false, cx);
                         editor.phase = Phase::Editing;
                         editor.set_read_only(false, cx);
+                        if let Some((artist, album)) = query {
+                            this.lookup_care_year(id, artist, album, cx);
+                        }
                     }
                     Err(error) => editor.phase = Phase::Unloadable(error.to_string()),
                 }
@@ -404,6 +492,28 @@ impl TapeRoot {
             });
         })
         .detach();
+    }
+
+    fn lookup_care_year(&mut self, id: u64, artist: String, album: String, cx: &mut Context<Self>) {
+        let result = self.app_shell.search_album_years(artist, album);
+        let lookup = match result {
+            Ok(response) => YearLookup::Searching(cx.spawn(async move |this, cx| {
+                let result = response
+                    .await
+                    .map_err(|_| "The MusicBrainz search was interrupted".to_owned())
+                    .and_then(|result| result.map_err(|error| error.to_string()));
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(editor) = this.editor_mut().filter(|editor| editor.id == id) {
+                        editor.year_lookup = Some(YearLookup::Complete(result));
+                        cx.notify();
+                    }
+                });
+            })),
+            Err(error) => YearLookup::Complete(Err(error.to_string())),
+        };
+        if let Some(editor) = self.editor_mut().filter(|editor| editor.id == id) {
+            editor.year_lookup = Some(lookup);
+        }
     }
 
     /// Escape: closes the search for a cover, then the editor, unless it has
@@ -493,6 +603,7 @@ impl TapeRoot {
         editor.discard_armed_at = None;
         editor.set_read_only(true, cx);
         let (id, tracks) = (editor.id, editor.tracks.clone());
+        let origin = editor.origin.clone();
         let mut edits = evaluation.edits;
         let app = self.app_shell.clone();
         let session = app.session();
@@ -551,7 +662,10 @@ impl TapeRoot {
             };
             // Nothing was written: show the new values of what changed
             // elsewhere and keep the rest as typed.
-            let details = app.track_details(tracks).await;
+            let details = match origin {
+                EditorOrigin::Artist { name, .. } => app.artist_credit_details(name).await,
+                _ => app.track_details(tracks).await,
+            };
             let _ = this.update(cx, |this, cx| {
                 let Some(editor) = this.editor_mut().filter(|e| e.id == id) else {
                     return;
@@ -595,7 +709,21 @@ impl TapeRoot {
                     }));
                 }
             }
-            EditorOrigin::Care(key) => self.care_finding_done(&key),
+            EditorOrigin::Artist {
+                source: ArtistRenameOrigin::Page(id),
+                ..
+            } => {
+                if matches!(&self.catalog_view, tape_app::CatalogViewModel::Artist(artist) if artist.id == id)
+                {
+                    self.dispatch(AppCommand::Catalog(CatalogCommand::ClosePage));
+                }
+            }
+            EditorOrigin::Care(key)
+            | EditorOrigin::CareYear(key)
+            | EditorOrigin::Artist {
+                source: ArtistRenameOrigin::Care(key),
+                ..
+            } => self.care_resolve(&key, window, cx),
             EditorOrigin::Library => {}
         }
     }
@@ -682,6 +810,8 @@ impl TapeRoot {
         let count = editor.tracks.len();
         let title = match (&editor.origin, count) {
             (EditorOrigin::Album(_), _) => "Edit album".to_owned(),
+            (EditorOrigin::Artist { .. }, _) => "Rename artist".to_owned(),
+            (EditorOrigin::CareYear(_), _) => "Fill missing year".to_owned(),
             (_, 1) => "Edit track".to_owned(),
             (_, count) => format!("Edit {count} tracks"),
         };
@@ -689,6 +819,23 @@ impl TapeRoot {
             .loaded
             .as_ref()
             .map(|loaded| match loaded.as_slice() {
+                _ if matches!(editor.origin, EditorOrigin::Artist { .. }) => format!(
+                    "Update matching artist and album artist credits across {}",
+                    tracks_text(loaded.len())
+                ),
+                [first, ..] if matches!(editor.origin, EditorOrigin::CareYear(_)) => {
+                    let artist = first
+                        .track
+                        .album_artist
+                        .as_deref()
+                        .unwrap_or(&first.track.artist);
+                    match &first.track.album {
+                        Some(album) => {
+                            format!("{album} · {artist} · {}", tracks_text(loaded.len()))
+                        }
+                        None => format!("{artist} · {}", tracks_text(loaded.len())),
+                    }
+                }
                 [one] => format!("{} · {}", one.track.title, one.track.artist),
                 many => match distinct(many, TrackField::Album).as_slice() {
                     [(Some(album), _)] => format!("{album} · {}", tracks_text(many.len())),
@@ -825,6 +972,73 @@ impl TapeRoot {
             .into_any_element()
     }
 
+    fn render_year_lookup(
+        &self,
+        editor: &MetadataEditor,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = theme();
+        let message = match &editor.year_lookup {
+            Some(YearLookup::Searching(_task)) => "Searching MusicBrainz…".into(),
+            Some(YearLookup::Complete(Ok(candidates))) if !candidates.is_empty() => {
+                return v_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(t.text_muted)
+                            .child("First release years from MusicBrainz"),
+                    )
+                    .children(candidates.iter().enumerate().map(|(index, candidate)| {
+                        let year = candidate.year.to_string();
+                        let caption = if candidate.disambiguation.is_empty() {
+                            format!("{} · {}", candidate.title, candidate.artist)
+                        } else {
+                            format!(
+                                "{} ({}) · {}",
+                                candidate.title, candidate.disambiguation, candidate.artist
+                            )
+                        };
+                        h_flex()
+                            .gap_2()
+                            .child(secondary_button(
+                                ("care-album-year", index),
+                                year.clone(),
+                                (!editor.is_busy()).then(|| -> OnClick {
+                                    Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        if let Some(editor) = this.editor_mut()
+                                            && !editor.is_busy()
+                                            && let Some(field) = editor
+                                                .fields
+                                                .iter_mut()
+                                                .find(|f| f.field == TrackField::Year)
+                                        {
+                                            field.cleared = false;
+                                            field.input.update(cx, |input, cx| {
+                                                input.set_text(year.clone(), cx)
+                                            });
+                                            cx.notify();
+                                        }
+                                    }))
+                                }),
+                            ))
+                            .child(div().min_w_0().text_sm().child(caption))
+                    }))
+                    .into_any_element();
+            }
+            Some(YearLookup::Complete(Ok(_))) => {
+                "MusicBrainz returned no dated results. You can enter the year manually.".into()
+            }
+            Some(YearLookup::Complete(Err(error))) => format!("MusicBrainz lookup failed. {error}"),
+            None => return div().into_any_element(),
+        };
+        div()
+            .text_xs()
+            .text_color(t.text_muted)
+            .child(message)
+            .into_any_element()
+    }
+
     fn render_editor_form(
         &self,
         editor: &MetadataEditor,
@@ -842,6 +1056,16 @@ impl TapeRoot {
                     .map(|child| div().flex_1().min_w_0().child(child)),
             )
         };
+        if matches!(editor.origin, EditorOrigin::Artist { .. }) {
+            return field(TrackField::Artist, cx);
+        }
+        if matches!(editor.origin, EditorOrigin::CareYear(_)) {
+            return v_flex()
+                .gap_3()
+                .child(field(TrackField::Year, cx))
+                .child(self.render_year_lookup(editor, cx))
+                .into_any_element();
+        }
         let fields = v_flex()
             .flex_1()
             .min_w_0()
@@ -1344,7 +1568,7 @@ impl TapeRoot {
                 }
                 tracks
             });
-        let regroup = (!moved.is_empty()).then(|| {
+        let regroup = (!moved.is_empty() && !matches!(editor.origin, EditorOrigin::Artist { .. })).then(|| {
             let album = match evaluation.change(TrackField::Album) {
                 Some(Ok(Change::Set(value))) => Some(draft::display(value)),
                 _ => None,
@@ -1408,6 +1632,23 @@ impl TapeRoot {
             .gap_3()
             .child(div().flex_1().min_w_0().text_xs().child(message))
             .child(secondary_button("editor-cancel", "Cancel", cancel))
+            .when(
+                matches!(
+                    editor.origin,
+                    EditorOrigin::Care(_) | EditorOrigin::CareYear(_)
+                ) && !editor.is_busy()
+                    && !has_changes,
+                |this| {
+                    this.child(secondary_button(
+                        "editor-care-skip",
+                        "Skip",
+                        Some(Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.close_overlay(window, cx);
+                            this.care_skip(window, cx);
+                        }))),
+                    ))
+                },
+            )
             .child(primary_button("editor-save", save_label, save))
             .into_any_element()
     }

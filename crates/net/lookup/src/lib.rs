@@ -1,4 +1,4 @@
-//! Explicit album artwork lookup. MusicBrainz traffic is serialized process-wide,
+//! MusicBrainz album dates and artwork lookup. MusicBrainz traffic is serialized process-wide,
 //! paced below one request/second, identified, cached and backed off on overload.
 use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,7 @@ const UA: &str = concat!(
 );
 /// The longest server cooldown a request waits out instead of failing.
 const MAX_WAIT: Duration = Duration::from_secs(30);
-const BUSY: &str = "Artwork service is busy; please try again later";
+const BUSY: &str = "Lookup service is busy; please try again later";
 static GATE: OnceLock<Mutex<Instant>> = OnceLock::new();
 static SEARCH: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -36,6 +36,14 @@ pub struct CoverCandidate {
     pub score: u8,
     pub thumbnail_path: PathBuf,
     pub image_id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct AlbumYearCandidate {
+    pub title: String,
+    pub artist: String,
+    pub year: u32,
+    pub disambiguation: String,
 }
 
 pub struct Lookup {
@@ -68,32 +76,10 @@ impl Lookup {
         album: &str,
         mut on_candidate: impl FnMut(CoverCandidate) + Send,
     ) -> Result<(), String> {
-        if artist.trim().is_empty() || album.trim().is_empty() {
-            return Err("Artist and album are required".into());
-        }
-        if artist.len() > 4096 || album.len() > 4096 {
-            return Err("Search text is too long".into());
-        }
-        // One album at a time, including across separate application handles.
         let _search = SEARCH.get_or_init(|| Mutex::new(())).lock().await;
-        tokio::fs::create_dir_all(&self.cache)
-            .await
-            .map_err(|e| e.to_string())?;
-        let query = format!(
-            "artist:\"{}\" AND release:\"{}\"",
-            escape(artist.trim()),
-            escape(album.trim())
-        );
-        let mut url = Url::parse("https://musicbrainz.org/ws/2/release/").unwrap();
-        url.query_pairs_mut()
-            .append_pair("query", &query)
-            .append_pair("fmt", "json")
-            .append_pair("limit", "4");
-        let bytes = self
-            .cached(url, 2 * 1024 * 1024)
-            .await?
-            .ok_or("MusicBrainz search was not found")?;
-        let data: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let data = self
+            .search_musicbrainz("release", "release", artist, album)
+            .await?;
         for release in data["releases"].as_array().into_iter().flatten().take(4) {
             let Some(id) = release["id"].as_str().filter(|id| valid_mbid(id)) else {
                 continue;
@@ -137,27 +123,10 @@ impl Lookup {
                     .map_err(|e| e.to_string())??;
                 atomic_write(&thumbnail_path, &preview).await?;
             }
-            let credit = release["artist-credit"]
-                .as_array()
-                .map(|xs| {
-                    xs.iter()
-                        .map(|x| {
-                            format!(
-                                "{}{}",
-                                x["name"]
-                                    .as_str()
-                                    .or_else(|| x["artist"]["name"].as_str())
-                                    .unwrap_or(""),
-                                x["joinphrase"].as_str().unwrap_or("")
-                            )
-                        })
-                        .collect::<String>()
-                })
-                .unwrap_or_default();
             on_candidate(CoverCandidate {
                 release_mbid: id.into(),
                 release_title: release["title"].as_str().unwrap_or(album).into(),
-                artist_credit: credit,
+                artist_credit: artist_credit(release),
                 date: release["date"].as_str().map(str::to_owned),
                 country: release["country"].as_str().map(str::to_owned),
                 track_count: release["track-count"]
@@ -173,6 +142,52 @@ impl Lookup {
             });
         }
         Ok(())
+    }
+
+    /// Searches release groups for the original release year, independently of artwork.
+    pub async fn find_album_years(
+        &self,
+        artist: &str,
+        album: &str,
+    ) -> Result<Vec<AlbumYearCandidate>, String> {
+        let _search = SEARCH.get_or_init(|| Mutex::new(())).lock().await;
+        let data = self
+            .search_musicbrainz("release-group", "releasegroup", artist, album)
+            .await?;
+        album_years(&data)
+    }
+
+    async fn search_musicbrainz(
+        &self,
+        entity: &str,
+        title_field: &str,
+        artist: &str,
+        album: &str,
+    ) -> Result<serde_json::Value, String> {
+        if artist.trim().is_empty() || album.trim().is_empty() {
+            return Err("Artist and album are required".into());
+        }
+        if artist.len() > 4096 || album.len() > 4096 {
+            return Err("Search text is too long".into());
+        }
+        tokio::fs::create_dir_all(&self.cache)
+            .await
+            .map_err(|e| e.to_string())?;
+        let query = format!(
+            "artist:\"{}\" AND {title_field}:\"{}\"",
+            escape(artist.trim()),
+            escape(album.trim())
+        );
+        let mut url = Url::parse(&format!("https://musicbrainz.org/ws/2/{entity}/")).unwrap();
+        url.query_pairs_mut()
+            .append_pair("query", &query)
+            .append_pair("fmt", "json")
+            .append_pair("limit", "4");
+        let bytes = self
+            .cached(url, 2 * 1024 * 1024)
+            .await?
+            .ok_or("MusicBrainz search was not found")?;
+        serde_json::from_slice(&bytes).map_err(|e| e.to_string())
     }
 
     /// Fetch the bounded 1200px source only for the selected candidate.
@@ -311,6 +326,51 @@ fn allowed(url: &Url) -> bool {
                 || h.ends_with(".archive.org")
         })
 }
+fn artist_credit(release: &serde_json::Value) -> String {
+    release["artist-credit"]
+        .as_array()
+        .map(|xs| {
+            xs.iter()
+                .map(|x| {
+                    format!(
+                        "{}{}",
+                        x["name"]
+                            .as_str()
+                            .or_else(|| x["artist"]["name"].as_str())
+                            .unwrap_or(""),
+                        x["joinphrase"].as_str().unwrap_or("")
+                    )
+                })
+                .collect::<String>()
+        })
+        .unwrap_or_default()
+}
+
+fn album_years(data: &serde_json::Value) -> Result<Vec<AlbumYearCandidate>, String> {
+    let groups = data["release-groups"]
+        .as_array()
+        .ok_or("Invalid MusicBrainz search response")?;
+    Ok(groups
+        .iter()
+        .take(4)
+        .filter_map(|group| {
+            let title = group["title"].as_str()?.to_owned();
+            let date = group["first-release-date"].as_str()?;
+            let year = date.split('-').next()?;
+            if year.len() != 4 || !year.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            let year: u32 = year.parse().ok()?;
+            (year > 0).then(|| AlbumYearCandidate {
+                title,
+                year,
+                artist: artist_credit(group),
+                disambiguation: group["disambiguation"].as_str().unwrap_or("").into(),
+            })
+        })
+        .collect())
+}
+
 fn valid_mbid(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(i, b)| {

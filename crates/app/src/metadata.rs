@@ -26,7 +26,9 @@ pub struct CoverDetails {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FindingKind {
     MissingInfo,
+    MissingYear,
     CheckInfo,
+    ArtistNames,
     MissingCover,
     Duplicates,
 }
@@ -91,6 +93,40 @@ impl TapeApp {
             .await
             .map_err(|e| crate::AppError::Failed(e.to_string()))?
     }
+    /// Snapshot all occurrences of a credit, including album-only credits.
+    pub async fn artist_credit_details(&self, name: String) -> AppResult<Vec<TrackDetails>> {
+        let state = self.app_state()?;
+        self.inner
+            .runtime
+            .spawn(async move {
+                let tracks = state
+                    .library
+                    .catalog
+                    .tracks(tape_core::TrackQuery::new())
+                    .await?;
+                let details: Vec<_> = tracks
+                    .into_iter()
+                    .filter(|track| {
+                        track.artist == name || track.album_artist.as_deref() == Some(&name)
+                    })
+                    .map(|track| TrackDetails {
+                        track,
+                        artwork_path: None,
+                        local: false,
+                        audio_properties: None,
+                    })
+                    .collect();
+                if details.is_empty() {
+                    return Err(crate::AppError::Invalid(
+                        "This artist credit no longer exists".into(),
+                    ));
+                }
+                Ok(details)
+            })
+            .await
+            .map_err(|e| crate::AppError::Failed(e.to_string()))?
+    }
+
     /// The original file of a cover, `None` if it is not on this device. A
     /// file that is there but cannot be read as an image is an error.
     pub async fn cover_details(&self, blob: BlobId) -> AppResult<Option<CoverDetails>> {
@@ -198,9 +234,34 @@ impl TapeApp {
 /// Online artwork lookup: desktop only (ADR 0011). Builds without the
 /// feature, mobile's, have neither the type nor the methods.
 #[cfg(feature = "online-lookup")]
-pub use tape_lookup::CoverCandidate;
+pub use tape_lookup::{AlbumYearCandidate, CoverCandidate};
 #[cfg(feature = "online-lookup")]
 impl TapeApp {
+    pub fn search_album_years(
+        &self,
+        artist: String,
+        album: String,
+    ) -> AppResult<tokio::sync::oneshot::Receiver<AppResult<Vec<AlbumYearCandidate>>>> {
+        self.app_state()?;
+        let cache = self.inner.config.files_path.join("lookup-cache");
+        let (mut tx, rx) = tokio::sync::oneshot::channel();
+        self.inner.runtime.spawn(async move {
+            let search = async {
+                tape_lookup::Lookup::new(cache)
+                    .map_err(crate::AppError::Failed)?
+                    .find_album_years(&artist, &album)
+                    .await
+                    .map_err(crate::AppError::Failed)
+            };
+            let result = tokio::select! {
+                _ = tx.closed() => return,
+                result = search => result,
+            };
+            let _ = tx.send(result);
+        });
+        Ok(rx)
+    }
+
     /// A cancel-on-drop stream of preview candidates, on the app runtime.
     pub fn search_cover_previews(
         &self,

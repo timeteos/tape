@@ -1,13 +1,15 @@
 # tape-lookup
 
-Explicit desktop album artwork lookup. No catalog, UI or peer-network access.
+Desktop album date and artwork lookup. No catalog, UI or peer-network access.
 `tape-app` enables it through its optional `online-lookup` feature.
 
 `Lookup::find_covers_with_progress` searches up to four MusicBrainz releases, then fetches approved
 front previews through Cover Art Archive's 250px endpoint. Each preview is published
 as soon as it is ready. Only the selected candidate's source is downloaded through
 `download_cover` (1200px), reusing the same cache and pacing. Candidates carry their
-release identity and provenance. Local scans never call it.
+release identity and provenance. `Lookup::find_album_years` queries release
+groups for their first release dates when the user reviews a missing year.
+Local scans never call either lookup.
 
 One process-wide gate serializes traffic at 1.1-second intervals. Every request has
 a project User-Agent, bounded response/timeout/redirect handling, and at most one

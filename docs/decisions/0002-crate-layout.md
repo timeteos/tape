@@ -51,6 +51,7 @@ crates/
     storage/            tape-storage       which files this device has, for all its libraries (0003)
   media/
     import-export/      tape-import-export        normalized copies of audio files, desktop only (0006)
+    person-name/        tape-person-name      forename lookup for artist sort suggestions
     tracklist/          tape-tracklist     what plays, what played, what comes next (0007)
     player/             tape-player        the tracklist driving the platform's player (0007)
   net/
@@ -107,6 +108,7 @@ flowchart TD
     mobile --> notifications
     lookup[lookup<br/>public metadata HTTP, desktop feature]
     app --> lookup
+    app --> personname[person-name]
     app --> libraries
     app --> network
     app --> devicename

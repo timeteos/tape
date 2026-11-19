@@ -12,7 +12,7 @@ use crate::Dismiss;
 use crate::components::confirmation::Confirmation;
 use crate::components::cover_viewer::CoverViewer;
 use crate::components::library_care::LibraryCare;
-use crate::components::metadata_editor::{EditorOrigin, MetadataEditor};
+use crate::components::metadata_editor::{ArtistRenameOrigin, EditorOrigin, MetadataEditor};
 use crate::components::removal_modal::RemovalModal;
 use crate::components::text_input::TextInput;
 
@@ -82,7 +82,7 @@ impl Overlay {
     /// and the editor opened from Library care, which stays under it.
     fn opens_over(&self) -> bool {
         self.is_menu()
-            || matches!(self, Self::Editor(editor) if matches!(editor.origin, EditorOrigin::Care(_)))
+            || matches!(self, Self::Editor(editor) if matches!(editor.origin, EditorOrigin::Care(_) | EditorOrigin::CareYear(_) | EditorOrigin::Artist { source: ArtistRenameOrigin::Care(_), .. }))
     }
 }
 

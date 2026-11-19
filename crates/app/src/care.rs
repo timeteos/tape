@@ -3,6 +3,8 @@ use crate::{CareReport, Finding, FindingKind, TrackEdit, TrackField as F, TrackV
 use std::collections::{BTreeMap, BTreeSet};
 use tape_catalog::Track;
 
+mod titles;
+
 pub(crate) fn scan(tracks: &[Track]) -> CareReport {
     let mut report = CareReport {
         scanned: tracks.len(),
@@ -12,7 +14,24 @@ pub(crate) fn scan(tracks: &[Track]) -> CareReport {
     let mut blobs: BTreeMap<String, Vec<&Track>> = BTreeMap::new();
     let mut album_names: BTreeMap<String, Vec<&Track>> = BTreeMap::new();
     let mut duplicates: BTreeMap<(String, String), Vec<&Track>> = BTreeMap::new();
+    let mut albums: BTreeMap<_, Vec<&Track>> = BTreeMap::new();
+    let mut artist_sorts: BTreeMap<&str, Vec<(&Track, F)>> = BTreeMap::new();
     for t in tracks {
+        albums.entry(&t.album_id.0).or_default().push(t);
+        if t.artist_sort_name.is_none() {
+            artist_sorts
+                .entry(&t.artist)
+                .or_default()
+                .push((t, F::Artist));
+        }
+        if t.album_artist_sort_name.is_none()
+            && let Some(name) = t.album_artist.as_deref()
+        {
+            artist_sorts
+                .entry(name)
+                .or_default()
+                .push((t, F::AlbumArtist));
+        }
         blobs.entry(t.blob_id.to_string()).or_default().push(t);
         if let Some(album) = &t.album {
             album_names.entry(fold(album)).or_default().push(t);
@@ -35,72 +54,55 @@ pub(crate) fn scan(tracks: &[Track]) -> CareReport {
             .entry((fold(&t.artist), fold(&t.title)))
             .or_default()
             .push(t);
-        let mut title = t.title.as_str();
-        let mut reason = Vec::new();
-        for sep in [" - ", " – ", " — "] {
-            if let Some((prefix, rest)) = title.split_once(sep)
-                && fold(prefix) == fold(&t.artist)
-                && !rest.trim().is_empty()
-            {
-                title = rest.trim();
-                reason.push("Title starts with the artist name");
-                break;
-            }
-        }
-        let mut number = None;
-        let digits = title.bytes().take_while(u8::is_ascii_digit).count();
-        if (1..=2).contains(&digits) {
-            let rest = &title[digits..];
-            let stripped = rest
-                .strip_prefix(" - ")
-                .or_else(|| rest.strip_prefix(". "))
-                .or_else(|| rest.strip_prefix(' '));
-            if let (Ok(n), Some(rest)) = (title[..digits].parse::<u32>(), stripped)
-                && n > 0
-                && !rest.trim().is_empty()
-                && t.track_number.is_none_or(|old| old == n)
-            {
-                number = Some(n);
-                title = rest.trim();
-                reason.push("Title starts with a track number");
-            }
-        }
-        if title != t.title {
-            let mut changes = vec![TrackEdit {
-                track: t.id.clone(),
-                field: F::Title,
-                before: Some(V::Title(t.title.clone())),
-                after: Some(V::Title(title.into())),
-            }];
-            if let Some(n) = number
-                && t.track_number != Some(n)
-            {
-                changes.push(TrackEdit {
-                    track: t.id.clone(),
-                    field: F::TrackNumber,
-                    before: t.field(F::TrackNumber),
-                    after: Some(V::TrackNumber(n)),
-                });
-            }
-            report.findings.push(Finding {
-                key: format!("title:{}", t.id.0),
-                kind: FindingKind::CheckInfo,
-                tracks: vec![t.id.clone()],
-                subject: t.title.clone(),
-                reason: reason.join("; "),
-                changes,
-                exact: false,
+    }
+    for (name, credits) in artist_sorts {
+        let Some(sort_name) = tape_person_name::suggest_sort_name(name) else {
+            continue;
+        };
+        let mut changes = Vec::with_capacity(credits.len() * 2);
+        let mut affected = BTreeSet::new();
+        for (track, credit_field) in credits {
+            affected.insert(track.id.clone());
+            let sort = match credit_field {
+                F::Artist => V::ArtistSortName(sort_name.clone()),
+                _ => V::AlbumArtistSortName(sort_name.clone()),
+            };
+            changes.push(TrackEdit {
+                track: track.id.clone(),
+                field: sort.field(),
+                before: None,
+                after: Some(sort),
+            });
+            // The suggestion also depends on the credit keeping its scanned name.
+            let credit = track.field(credit_field);
+            changes.push(TrackEdit {
+                track: track.id.clone(),
+                field: credit_field,
+                before: credit.clone(),
+                after: credit,
             });
         }
+        report.findings.push(Finding {
+            key: format!("artist-sort:{name}"),
+            kind: FindingKind::ArtistNames,
+            tracks: affected.into_iter().collect(),
+            subject: name.into(),
+            reason: "The first word may be a forename".into(),
+            changes,
+            exact: false,
+        });
+    }
+    for album in albums.into_values() {
+        titles::check_album(&album, &mut report.findings);
     }
     for ((group, field), ts) in missing {
         let first = ts[0];
         report.findings.push(Finding {
             key: format!("missing:{group}:{field}"),
-            kind: if field == "Cover" {
-                FindingKind::MissingCover
-            } else {
-                FindingKind::MissingInfo
+            kind: match field.as_str() {
+                "Cover" => FindingKind::MissingCover,
+                "Year" => FindingKind::MissingYear,
+                _ => FindingKind::MissingInfo,
             },
             tracks: ts.iter().map(|t| t.id.clone()).collect(),
             subject: first.album.clone().unwrap_or_else(|| first.artist.clone()),

@@ -473,7 +473,9 @@ editor. `edit_tracks` applies an optimistic, atomic patch through the catalog; a
 conflict rejects the entire patch. `prepare_cover` validates and places artwork
 before a patch refers to its blob. These methods run on the application runtime.
 `scan_library` performs local read-only checks; findings carry reasons and optional
-optimistic title-cleanup patches. Duplicate detection never removes anything.
+optimistic title-cleanup or artist sort-name patches. `artist_credit_details`
+loads both track and album credits for library-wide renames. Duplicate
+detection never removes anything.
 
 The desktop enables the `online-lookup` feature for `search_cover_previews` and
 `download_cover`: explicit album searches through `tape-lookup`, cached and

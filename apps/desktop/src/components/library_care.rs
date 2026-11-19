@@ -8,17 +8,16 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, ClickEvent, Context, FocusHandle, ObjectFit, ScrollStrategy, UniformListScrollHandle,
-    Window, div, img, px, rems,
+    AnyWindowHandle, App, ClickEvent, Context, FocusHandle, ObjectFit, ScrollStrategy,
+    UniformListScrollHandle, Window, div, img, px, rems,
 };
 use tape_app::{
     CareReport, CoverCandidate, Finding, FindingKind, TrackDetails, TrackField, TrackValue,
 };
-use tape_core::TrackId;
 
 use crate::components::cover_search::{CoverSearch, OnUse, SearchOwner, render_cover_search};
-use crate::components::metadata_editor::EditorOrigin;
 use crate::components::metadata_editor::draft::{Change, display, field_edits, label};
+use crate::components::metadata_editor::{ArtistRenameOrigin, EditorOrigin};
 use crate::components::ui::{
     OnClick, badge, card, checkbox, chip, h_flex, icon, link_button, modal_layer, primary_button,
     secondary_button, v_flex, warning_note,
@@ -65,9 +64,10 @@ struct FindingScreen {
     replace_covers: bool,
 }
 
-const KINDS: [(FindingKind, &str); 4] = [
+const KINDS: [(FindingKind, &str); 5] = [
     (FindingKind::MissingInfo, "Missing info"),
     (FindingKind::CheckInfo, "Check info"),
+    (FindingKind::ArtistNames, "Artist names"),
     (FindingKind::MissingCover, "Missing covers"),
     (FindingKind::Duplicates, "Duplicates"),
 ];
@@ -81,7 +81,7 @@ impl LibraryCare {
             .findings
             .iter()
             .filter(|f| !self.done.contains(&f.key))
-            .filter(|f| self.filter.is_none_or(|kind| f.kind == kind))
+            .filter(|f| self.filter.is_none_or(|kind| matches_filter(kind, f.kind)))
             .collect()
     }
 
@@ -91,7 +91,7 @@ impl LibraryCare {
                 .findings
                 .iter()
                 .filter(|f| !self.done.contains(&f.key))
-                .filter(|f| kind.is_none_or(|kind| f.kind == kind))
+                .filter(|f| kind.is_none_or(|kind| matches_filter(kind, f.kind)))
                 .count()
         })
     }
@@ -108,10 +108,14 @@ impl LibraryCare {
     }
 }
 
+fn matches_filter(filter: FindingKind, kind: FindingKind) -> bool {
+    filter == kind || (filter == FindingKind::MissingInfo && kind == FindingKind::MissingYear)
+}
+
 fn finding_icon(kind: FindingKind) -> Icon {
     match kind {
-        FindingKind::MissingInfo => Icon::Warning,
-        FindingKind::CheckInfo => Icon::CircleAlert,
+        FindingKind::MissingInfo | FindingKind::MissingYear => Icon::Warning,
+        FindingKind::CheckInfo | FindingKind::ArtistNames => Icon::CircleAlert,
         FindingKind::MissingCover => Icon::FolderOpen,
         FindingKind::Duplicates => Icon::BookCopy,
     }
@@ -136,15 +140,31 @@ impl TapeRoot {
         self.open_overlay(Overlay::Care(care), window, cx);
     }
 
-    /// A finding the user dealt with: it leaves the list.
-    pub(crate) fn care_finding_done(&mut self, key: &str) {
+    pub(crate) fn care_resolve(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(care) = self.care_mut() {
             care.done.insert(key.to_owned());
-            care.screen = CareScreen::List;
-            care.covers = None;
-            let count = care.visible().len();
-            care.selected = care.selected.min(count.saturating_sub(1));
         }
+        self.care_advance(false, window, cx);
+    }
+
+    pub(crate) fn care_skip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.care_advance(true, window, cx);
+    }
+
+    fn care_advance(&mut self, skipped: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(care) = self.care_mut() else { return };
+        care.screen = CareScreen::List;
+        care.covers = None;
+        let index = care.selected + usize::from(skipped);
+        let visible = care.visible();
+        let next = visible.get(index).map(|finding| finding.key.clone());
+        care.selected = index.min(visible.len().saturating_sub(1));
+        care.scroll
+            .scroll_to_item(care.selected, ScrollStrategy::Center);
+        if let Some(next) = next {
+            self.open_care_finding(next, window, cx);
+        }
+        cx.notify();
     }
 
     fn scan_library(&mut self, cx: &mut Context<Self>) {
@@ -189,9 +209,16 @@ impl TapeRoot {
         let Some(care) = self.care_mut() else {
             return;
         };
+        if care.scanning {
+            return;
+        }
         let Some(finding) = care.finding(&key).cloned() else {
             return;
         };
+        if finding.kind == FindingKind::MissingYear {
+            self.open_metadata_editor(finding.tracks, EditorOrigin::CareYear(key), window, cx);
+            return;
+        }
         if matches!(
             finding.kind,
             FindingKind::MissingInfo | FindingKind::CheckInfo
@@ -208,6 +235,10 @@ impl TapeRoot {
             replace_covers: false,
         });
         care.covers = None;
+        if !finding.changes.is_empty() {
+            cx.notify();
+            return;
+        }
         let id = care.id;
         let app = self.app_shell.clone();
         cx.spawn(async move |this, cx| {
@@ -294,21 +325,8 @@ impl TapeRoot {
         }
     }
 
-    /// The finding's screen leaves without marking it done.
-    fn care_skip(&mut self, cx: &mut Context<Self>) {
-        if let Some(care) = self.care_mut() {
-            care.screen = CareScreen::List;
-            care.covers = None;
-            let count = care.visible().len();
-            if count > 0 {
-                care.selected = (care.selected + 1).min(count - 1);
-            }
-        }
-        cx.notify();
-    }
-
     /// Writes the finding's suggested changes, all or nothing.
-    fn apply_suggestion(&mut self, cx: &mut Context<Self>) {
+    fn apply_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(care) = self.care_mut() else {
             return;
         };
@@ -326,13 +344,19 @@ impl TapeRoot {
         screen.message = None;
         let app = self.app_shell.clone();
         let session = app.session();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             if app.session() != session {
                 return;
             }
             let outcome = app.edit_tracks(changes).await;
-            let _ = this.update(cx, |this, cx| {
-                this.finish_care_write(id, &key, outcome.map(|o| o.conflicts.is_empty()));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.finish_care_write(
+                    id,
+                    &key,
+                    outcome.map(|o| o.conflicts.is_empty()),
+                    window,
+                    cx,
+                );
                 cx.notify();
             });
         })
@@ -341,7 +365,14 @@ impl TapeRoot {
     }
 
     /// After a write from a finding's screen: done, or a message.
-    fn finish_care_write(&mut self, id: u64, key: &str, outcome: tape_app::AppResult<bool>) {
+    fn finish_care_write(
+        &mut self,
+        id: u64,
+        key: &str,
+        outcome: tape_app::AppResult<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(care) = self.care_mut().filter(|c| c.id == id) else {
             return;
         };
@@ -350,7 +381,37 @@ impl TapeRoot {
         };
         screen.busy = false;
         match outcome {
-            Ok(true) => self.care_finding_done(key),
+            Ok(true) => {
+                if let Some(finding) = care.finding(key) {
+                    let filled: HashSet<_> = finding
+                        .changes
+                        .iter()
+                        .filter(|change| {
+                            change.field == TrackField::TrackNumber
+                                && change.before.is_none()
+                                && change.after.is_some()
+                        })
+                        .map(|change| change.track.clone())
+                        .collect();
+                    if !filled.is_empty()
+                        && let Some(report) = &mut care.report
+                    {
+                        for finding in &mut report.findings {
+                            if finding.kind == FindingKind::MissingInfo
+                                && finding.key.ends_with(":Track number")
+                            {
+                                finding.tracks.retain(|track| !filled.contains(track));
+                                finding.reason = format!(
+                                    "{} track(s) without track number",
+                                    finding.tracks.len()
+                                );
+                            }
+                        }
+                        report.findings.retain(|finding| !finding.tracks.is_empty());
+                    }
+                }
+                self.care_resolve(key, window, cx);
+            }
             Ok(false) => {
                 screen.message = Some(
                     "These tracks changed since the scan; nothing was written. Scan again."
@@ -363,7 +424,7 @@ impl TapeRoot {
 
     /// Places the image, then gives it to the finding's tracks without a
     /// cover (or all, if asked).
-    fn apply_care_cover(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn apply_care_cover(&mut self, path: PathBuf, window: AnyWindowHandle, cx: &mut Context<Self>) {
         let Some(care) = self.care_mut() else {
             return;
         };
@@ -403,22 +464,30 @@ impl TapeRoot {
                 }
                 Err(error) => Err(error),
             };
-            let _ = this.update(cx, |this, cx| {
-                this.finish_care_write(id, &key, outcome);
-                cx.notify();
+            let _ = window.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.finish_care_write(id, &key, outcome, window, cx);
+                    cx.notify();
+                });
             });
         })
         .detach();
         cx.notify();
     }
 
-    fn choose_care_cover(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.care().map(|c| c.id) else {
+    fn choose_care_cover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, key)) = self.care().and_then(|care| match &care.screen {
+            CareScreen::Finding(screen) => Some((care.id, screen.key.clone())),
+            CareScreen::List => None,
+        }) else {
             return;
         };
+        let window = window.window_handle();
         self.choose_image(cx, move |this, path, cx| {
-            if this.care().is_some_and(|c| c.id == id) {
-                this.apply_care_cover(path, cx);
+            if this.care().is_some_and(|c| {
+                c.id == id && matches!(&c.screen, CareScreen::Finding(screen) if screen.key == key)
+            }) {
+                this.apply_care_cover(path, window, cx);
             }
         });
     }
@@ -496,6 +565,17 @@ impl TapeRoot {
                         status.unwrap_or_else(|| "A little care for your collection".to_owned()),
                     )),
             )
+            .when(care.count(care.filter) > 0, |this| {
+                this.child(primary_button(
+                    "care-review",
+                    "Review findings",
+                    (!care.scanning).then(|| -> OnClick {
+                        Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.care_open_selected(&CareOpen, window, cx);
+                        }))
+                    }),
+                ))
+            })
             .child(if care.report.is_some() {
                 secondary_button("care-scan", scan_label, scan(cx))
             } else {
@@ -583,7 +663,20 @@ impl TapeRoot {
                 .child("Nothing to look at here.")
                 .into_any_element()
         } else {
-            let findings = Rc::new(visible.into_iter().cloned().collect::<Vec<_>>());
+            let findings = Rc::new(
+                visible
+                    .into_iter()
+                    .map(|finding| {
+                        (
+                            finding.key.clone(),
+                            finding.kind,
+                            finding.subject.clone(),
+                            finding.reason.clone(),
+                            finding.exact,
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            );
             let root = cx.entity().downgrade();
             crate::components::uniform_list::UniformList::new(
                 "care-findings",
@@ -591,9 +684,9 @@ impl TapeRoot {
                 px(56.),
                 Some(care.scroll.clone()),
                 move |index, _, cx| {
-                    let finding = &findings[index];
+                    let (key, kind, subject, reason, exact) = &findings[index];
                     root.update(cx, |this, cx| {
-                        let key = finding.key.clone();
+                        let key = key.clone();
                         let selected = this.care().is_some_and(|c| c.selected == index);
                         h_flex()
                             .id(("care-finding", index))
@@ -605,24 +698,23 @@ impl TapeRoot {
                             .cursor_pointer()
                             .when(selected, |this| this.bg(t.bg_active))
                             .hover(|style| style.bg(theme().ghost_hover))
-                            .child(icon(finding_icon(finding.kind), 14., t.icon))
+                            .child(icon(finding_icon(*kind), 14., t.icon))
                             .child(
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(div().truncate().child(finding.subject.clone()))
+                                    .child(div().truncate().child(subject.clone()))
                                     .child(
                                         div()
                                             .truncate()
                                             .text_xs()
                                             .text_color(t.text_muted)
-                                            .child(finding.reason.clone()),
+                                            .child(reason.clone()),
                                     ),
                             )
-                            .when(
-                                finding.kind == FindingKind::Duplicates && finding.exact,
-                                |this| this.child(badge("Same file", t.success)),
-                            )
+                            .when(*kind == FindingKind::Duplicates && *exact, |this| {
+                                this.child(badge("Same file", t.success))
+                            })
                             .child(
                                 div()
                                     .text_xs()
@@ -664,7 +756,7 @@ impl TapeRoot {
                     .child(list),
             )
             .child(div().text_xs().text_color(t.text_faint).child(
-                "Nothing is changed without you. Skipped findings come back at the next scan.",
+                "Apply or keep a finding to clear it from this review. Skipped findings stay in the list.",
             ))
             .into_any_element()
     }
@@ -716,9 +808,31 @@ impl TapeRoot {
                             .child(finding.reason.clone()),
                     ),
             )
+            .when(finding.kind == FindingKind::ArtistNames, |this| {
+                let name = finding.subject.clone();
+                let key = finding.key.clone();
+                this.child(secondary_button(
+                    "care-rename-artist",
+                    "Rename artist…",
+                    (!screen.busy).then(|| -> OnClick {
+                        Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.open_metadata_editor(
+                                Vec::new(),
+                                EditorOrigin::Artist {
+                                    name: name.clone(),
+                                    source: ArtistRenameOrigin::Care(key.clone()),
+                                },
+                                window,
+                                cx,
+                            );
+                        }))
+                    }),
+                ))
+            })
             .child(link_button("care-back", "Back", back));
 
         let content = match (&screen.details, finding.kind) {
+            (_, _) if !finding.changes.is_empty() => suggestion_table(finding),
             (None, _) if screen.message.is_none() => div()
                 .text_color(t.text_muted)
                 .child("Reading the tracks…")
@@ -728,20 +842,22 @@ impl TapeRoot {
                 self.render_care_covers(care, details, screen, cx)
             }
             (Some(details), FindingKind::Duplicates) => duplicate_table(details),
-            (Some(details), _) => suggestion_table(finding, details),
+            (Some(_), _) => div().into_any_element(),
         };
 
         let actions: Vec<gpui::AnyElement> = match finding.kind {
-            FindingKind::MissingInfo | FindingKind::CheckInfo => {
+            FindingKind::MissingInfo
+            | FindingKind::MissingYear
+            | FindingKind::CheckInfo
+            | FindingKind::ArtistNames => {
                 let key = finding.key.clone();
                 vec![
                     link_button(
                         "care-keep-current",
                         "Keep current",
                         (!screen.busy).then(|| -> OnClick {
-                            Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.care_finding_done(&key);
-                                cx.notify();
+                            Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.care_resolve(&key, window, cx);
                             }))
                         }),
                     ),
@@ -749,18 +865,18 @@ impl TapeRoot {
                         "care-skip",
                         "Skip",
                         (!screen.busy).then(|| -> OnClick {
-                            Box::new(cx.listener(|this, _: &ClickEvent, _, cx| this.care_skip(cx)))
+                            Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.care_skip(window, cx)
+                            }))
                         }),
                     ),
                     primary_button(
                         "care-apply",
                         if screen.busy { "Applying…" } else { "Apply" },
                         (!screen.busy).then(|| -> OnClick {
-                            Box::new(
-                                cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.apply_suggestion(cx)
-                                }),
-                            )
+                            Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.apply_suggestion(window, cx)
+                            }))
                         }),
                     ),
                 ]
@@ -771,17 +887,18 @@ impl TapeRoot {
                     secondary_button(
                         "care-skip",
                         "Skip",
-                        Some(Box::new(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.care_skip(cx)),
-                        )),
+                        Some(Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.care_skip(window, cx)
+                        }))),
                     ),
                     primary_button(
                         "care-keep-both",
                         "Keep both",
-                        Some(Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.care_finding_done(&key);
-                            cx.notify();
-                        }))),
+                        Some(Box::new(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| {
+                                this.care_resolve(&key, window, cx);
+                            },
+                        ))),
                     ),
                 ]
             }
@@ -816,16 +933,18 @@ impl TapeRoot {
                     "care-choose-cover",
                     "Choose local image…",
                     (!screen.busy && screen.details.is_some()).then(|| -> OnClick {
-                        Box::new(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.choose_care_cover(cx)),
-                        )
+                        Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.choose_care_cover(window, cx)
+                        }))
                     }),
                 ));
                 actions.push(secondary_button(
                     "care-skip",
                     "Skip album",
                     (!screen.busy).then(|| -> OnClick {
-                        Box::new(cx.listener(|this, _: &ClickEvent, _, cx| this.care_skip(cx)))
+                        Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.care_skip(window, cx)
+                        }))
                     }),
                 ));
                 actions
@@ -895,13 +1014,14 @@ impl TapeRoot {
                 }));
                 let on_use: OnUse = {
                     let this = cx.entity().downgrade();
-                    Rc::new(move |index, _: &CoverCandidate, _, cx: &mut App| {
+                    Rc::new(move |index, _: &CoverCandidate, window, cx: &mut App| {
+                        let window = window.window_handle();
                         let _ = this.update(cx, |this, cx| {
                             this.download_search_cover(
                                 SearchOwner::Care,
                                 index,
-                                |this, path, cx| {
-                                    this.apply_care_cover(path, cx);
+                                move |this, path, cx| {
+                                    this.apply_care_cover(path, window, cx);
                                 },
                                 cx,
                             );
@@ -933,50 +1053,54 @@ fn shown(value: Option<&TrackValue>) -> String {
     }
 }
 
-/// Field | Current | Suggested, one row per change.
-fn suggestion_table(finding: &Finding, details: &[TrackDetails]) -> gpui::AnyElement {
+/// Field | Current | Suggested. Group identical sort-name edits by field.
+fn suggestion_table(finding: &Finding) -> gpui::AnyElement {
     let t = theme();
-    let title = |track: &TrackId| {
-        details
-            .iter()
-            .find(|d| &d.track.id == track)
-            .map_or_else(String::new, |d| d.track.title.clone())
-    };
-    let many = finding.tracks.len() > 1;
-    let cell = |text: String, color| {
-        div()
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .text_color(color)
-            .child(text)
-    };
+    let cell = |text: String, color| div().flex_1().min_w_0().text_color(color).child(text);
     let header = div()
         .flex()
         .gap_2()
         .pb(px(4.))
         .text_xs()
-        .when(many, |this| {
-            this.child(cell("Track".to_owned(), t.text_muted))
-        })
         .child(cell("Field".to_owned(), t.text_muted))
         .child(cell("Current".to_owned(), t.text_muted))
         .child(cell("Suggested".to_owned(), t.text_muted));
+    let mut rows = Vec::new();
+    for change in finding
+        .changes
+        .iter()
+        .filter(|change| change.before != change.after)
+    {
+        let field = label(change.field);
+        let before = shown(change.before.as_ref());
+        let after = shown(change.after.as_ref());
+        if finding.kind == FindingKind::ArtistNames
+            && let Some((_, _, _, count)) = rows
+                .iter_mut()
+                .find(|(f, b, a, _)| *f == field && *b == before && *a == after)
+        {
+            *count += 1;
+        } else {
+            rows.push((field, before, after, 1));
+        }
+    }
     v_flex()
         .child(header)
-        .children(finding.changes.iter().map(|change| {
+        .children(rows.into_iter().map(|(field, before, after, count)| {
+            let field = if count > 1 {
+                format!("{field} · {}", tracks_text(count))
+            } else {
+                field.into()
+            };
             div()
                 .flex()
                 .gap_2()
                 .py(px(4.))
                 .border_t_1()
                 .border_color(t.divider)
-                .when(many, |this| {
-                    this.child(cell(title(&change.track), t.text_secondary))
-                })
-                .child(cell(label(change.field).to_owned(), t.text_secondary))
-                .child(cell(shown(change.before.as_ref()), t.text_muted))
-                .child(cell(shown(change.after.as_ref()), t.text_primary))
+                .child(cell(field, t.text_secondary))
+                .child(cell(before, t.text_muted))
+                .child(cell(after, t.text_primary))
         }))
         .into_any_element()
 }

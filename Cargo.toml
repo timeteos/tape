@@ -63,6 +63,7 @@ tape-lookup = { path = "crates/net/lookup" }
 tape-import-export = { path = "crates/media/import-export" }
 tape-network = { path = "crates/net/network" }
 tape-player = { path = "crates/media/player" }
+tape-person-name = { path = "crates/media/person-name" }
 tape-replication = { path = "crates/net/replication" }
 tape-storage = { path = "crates/data/storage" }
 tape-transfer = { path = "crates/net/transfer" }

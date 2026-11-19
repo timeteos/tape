@@ -1,6 +1,6 @@
 # 0011. Metadata editing and library care
 
-- Status: Accepted; desktop editor, local checks and explicit artwork search.
+- Status: Accepted; desktop editor, local checks, album-year suggestions and explicit artwork search.
   Acoustic fingerprinting and duplicate merging are deferred.
 - Date: 2026-11-13
 
@@ -37,12 +37,13 @@ arrive. Cancelling after preparation can leave an
 unreferenced image, as can an interrupted import; it never changes audio.
 
 Library care performs an explicit read-only scan of a catalog snapshot. It groups
-missing fields, proposes simple title cleanup with a reason, flags an album name
+missing fields, proposes title cleanup for repeated album phrases, credits and
+track numbers, flags an album name
 split across album credits (distinct track positions and at most one year, so
 two artists' "Greatest Hits" are not flagged), and reports duplicate candidates.
-Findings without a proposed change open the metadata editor. The first implementation keeps
-this analysis in `tape-app::care`; it can be extracted to a dedicated media crate
-when audio analysis is introduced. Exact matches use the normalized blob across
+Findings without a proposed change open the metadata editor. Applying, keeping
+or skipping a finding advances the review. Analysis lives in `tape-app::care`
+and uses `tape-person-name` for personal-name suggestions. Exact matches use the normalized blob across
 all metadata. Likely matches use normalized title/artist and known durations no
 more than two seconds apart. Duration windows do not chain transitively. These
 are candidates, not authority to delete tracks. Review and dismissal are local to
@@ -54,10 +55,12 @@ requests are a separate transport from trusted peer protocols in `tape-network`.
 
 ### Public-service citizenship
 
-Search is an explicit user action, one album at a time, never part of a local
-scan or import. Only album and artist search text is sent. Searches are restricted
-to four releases. Release data is credited to MusicBrainz and artwork to the
-Cover Art Archive; each candidate retains its release MBID while choosing.
+Artwork search starts on request. Opening a missing-year finding automatically
+searches MusicBrainz release groups for the original year, which the user can
+choose or enter manually before saving. Only album and artist search text is
+sent, one album at a time, with up to four results. Scans and imports never make
+these requests. Release data is credited to MusicBrainz and artwork to the
+Cover Art Archive; each artwork candidate retains its release MBID while choosing.
 
 - HTTPS and a meaningful `Tape/<version> (https://gitlab.com/timete_OS/track)`
   User-Agent identifying the project, without personal library/device data.
@@ -96,7 +99,13 @@ Track and album editors expose optional artist and album-artist sort names,
 including mixed values and batch changes. Clearing them restores automatic sorting.
 Import reads the corresponding audio tags; export writes the explicit values.
 Each is an independent replicated field. Name changes preserve explicit sort names.
-There is no heuristic reversal of personal names: absent tags use the displayed
-name with the existing leading-article rule. Explicit sort names retain articles.
+Absent tags use the displayed name with the existing leading-article rule.
+Library care suggests a last-name-first sort key for two-part credits with
+missing sort tags when the first word matches a Bloom filter generated from
+the CC0 U.S. Social Security Administration forename data at build time
+(see the [crate README](../../crates/media/person-name/README.md)). Matching ignores case and accents. The filter
+targets a 1% false-positive rate per lookup. Users review suggestions before writing them.
+Explicit sort names retain articles. The artist page and artist findings offer a
+library-wide rename that updates matching track and album artist credits together.
 Artist browsing groups multiple track credits by identity, preferring explicit sort keys to automatic ones. Albums use the same rule.
 Among conflicting explicit keys, the minimum wins deterministically.

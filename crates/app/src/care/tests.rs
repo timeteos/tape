@@ -100,3 +100,200 @@ fn credits_flag_a_split_compilation_but_not_albums_that_share_a_name() {
     // Or they came out in different years.
     assert_eq!(credits(&[on(1, "A", 1, 1990), on(2, "B", 2, 2001)]), 0);
 }
+
+#[test]
+fn sort_names_span_albums_and_only_fill_missing_credit_fields() {
+    let mut first = track(1, "A", "Nina Simone", None, 1);
+    first.album_artist = Some("Nina Simone".into());
+    first.album_artist_sort_name = Some("Simone, Nina".into());
+    let mut second = track(2, "B", "Another Singer", None, 2);
+    second.album_artist = Some("Nina Simone".into());
+    let report = scan(&[first.clone(), second.clone()]);
+    let finding = report
+        .findings
+        .iter()
+        .find(|finding| {
+            finding.kind == FindingKind::ArtistNames && finding.subject == "Nina Simone"
+        })
+        .unwrap();
+    let edits: Vec<_> = finding
+        .changes
+        .iter()
+        .filter(|edit| edit.before != edit.after)
+        .collect();
+    assert_eq!(finding.tracks.len(), 2);
+    assert_eq!(edits.len(), 2);
+    assert_eq!(edits[0].track, first.id);
+    assert_eq!(
+        edits[0].after,
+        Some(V::ArtistSortName("Simone, Nina".into()))
+    );
+    assert_eq!(edits[1].track, second.id);
+    assert_eq!(
+        edits[1].after,
+        Some(V::AlbumArtistSortName("Simone, Nina".into()))
+    );
+}
+
+#[test]
+fn shared_title_phrase_and_numbers_are_reviewed_per_track() {
+    let mut first = track(1, "01 – Été [Radio Session]", "Band", None, 1);
+    let mut second = track(2, "Hiver [RADIO  SESSION] - 02", "Band", None, 2);
+    first.album = Some("Seasons".into());
+    second.album = first.album.clone();
+    second.track_number = Some(2);
+    let report = scan(&[first, second]);
+    let findings: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::CheckInfo)
+        .collect();
+    assert_eq!(findings.len(), 2);
+    let titles: Vec<_> = findings
+        .iter()
+        .flat_map(|f| &f.changes)
+        .filter_map(|edit| match &edit.after {
+            Some(V::Title(title)) => Some(title.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(titles, ["Été", "Hiver"]);
+    assert!(
+        findings[0]
+            .changes
+            .iter()
+            .any(|edit| edit.before.is_none() && edit.after == Some(V::TrackNumber(1)))
+    );
+    assert!(
+        findings[1]
+            .changes
+            .iter()
+            .any(|edit| edit.before == Some(V::TrackNumber(2)) && edit.after == edit.before)
+    );
+}
+
+#[test]
+fn identical_titles_and_partial_words_do_not_create_shared_suggestions() {
+    for (a, b, album) in [
+        ("Blue Moon", "Blue Moon", "Seasons"),
+        ("Moonlight", "Moonrise", "Moon"),
+    ] {
+        let mut first = track(1, a, "Band", None, 1);
+        let mut second = track(2, b, "Band", None, 2);
+        first.album = Some(album.into());
+        second.album = first.album.clone();
+        assert!(
+            scan(&[first, second])
+                .findings
+                .iter()
+                .all(|f| f.kind != FindingKind::CheckInfo)
+        );
+    }
+}
+
+#[test]
+fn number_patterns_preserve_existing_positions() {
+    let mut first = track(1, "01_Hello", "Band", None, 1);
+    let mut second = track(2, "02. Goodbye", "Band", None, 2);
+    first.album = Some("Greetings".into());
+    second.album = first.album.clone();
+    first.track_number = Some(1);
+    second.track_number = Some(2);
+
+    let report = scan(&[first, second]);
+    let writes: Vec<_> = report
+        .findings
+        .iter()
+        .flat_map(|f| &f.changes)
+        .filter(|edit| edit.before != edit.after)
+        .collect();
+    assert_eq!(writes.len(), 2);
+    assert_eq!(writes[0].after, Some(V::Title("Hello".into())));
+    assert_eq!(writes[1].after, Some(V::Title("Goodbye".into())));
+}
+
+#[test]
+fn album_credit_can_be_removed_from_different_title_positions() {
+    let mut first = track(1, "Sunrise – Seasons – Live", "Band", None, 1);
+    let mut second = track(2, "Seasons: Sunset", "Band", None, 2);
+    first.album = Some("Seasons".into());
+    second.album = first.album.clone();
+
+    let report = scan(&[first, second]);
+    let titles: Vec<_> = report
+        .findings
+        .iter()
+        .flat_map(|f| &f.changes)
+        .filter_map(|edit| match &edit.after {
+            Some(V::Title(title)) => Some(title.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(titles, ["Sunrise – Live", "Sunset"]);
+}
+
+#[test]
+fn a_number_that_belongs_to_the_album_credit_is_not_a_track_position() {
+    let mut first = track(1, "4 Seasons - Winter", "Band", None, 1);
+    let mut second = track(2, "4 Seasons - Spring", "Band", None, 2);
+    first.album = Some("4 Seasons".into());
+    second.album = first.album.clone();
+    let report = scan(&[first, second]);
+    let edits: Vec<_> = report.findings.iter().flat_map(|f| &f.changes).collect();
+    assert_eq!(edits.len(), 2);
+    assert_eq!(edits[0].after, Some(V::Title("Winter".into())));
+    assert_eq!(edits[1].after, Some(V::Title("Spring".into())));
+}
+
+#[test]
+fn missing_album_year_finding_targets_only_undated_tracks() {
+    let mut first = track(1, "A", "Band", None, 1);
+    let mut second = track(2, "B", "Band", None, 2);
+    first.album = Some("Album".into());
+    second.album = first.album.clone();
+    second.year = Some(1999);
+    let missing_id = first.id.clone();
+    let report = scan(&[first, second]);
+    let finding = report
+        .findings
+        .iter()
+        .find(|f| f.kind == FindingKind::MissingYear)
+        .unwrap();
+    assert_eq!(finding.tracks, [missing_id]);
+}
+
+#[test]
+fn leaves_title_tracks_versions_and_composition_names_intact() {
+    for (album, titles) in [
+        (
+            "Purple Rain",
+            ["Purple Rain - 2015 Remaster", "Let's Go Crazy"],
+        ),
+        ("Song", ["Song - Radio Edit", "Song - Extended Mix"]),
+        (
+            "Suites",
+            [
+                "Cello Suite No. 1 in G Major",
+                "Cello Suite No. 2 in D Minor",
+            ],
+        ),
+        ("Record", ["99 Problems", "20 Questions"]),
+    ] {
+        let tracks: Vec<_> = titles
+            .iter()
+            .enumerate()
+            .map(|(n, title)| {
+                let mut t = track(n as u64, title, "Band", None, n as u8);
+                t.album = Some(album.into());
+                t
+            })
+            .collect();
+        assert!(
+            scan(&tracks)
+                .findings
+                .iter()
+                .all(|f| f.kind != FindingKind::CheckInfo),
+            "{album}"
+        );
+    }
+}

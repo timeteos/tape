@@ -1,10 +1,11 @@
 use gpui::prelude::*;
-use gpui::{Context, div, px};
+use gpui::{ClickEvent, Context, div, px};
 use tape_app::{AlbumViewModel, CatalogViewModel, DownloadScope, TrackRowViewModel};
 
+use crate::components::metadata_editor::{ArtistRenameOrigin, EditorOrigin};
 use crate::components::rail::catalog_gutters;
 use crate::components::track_list::artwork;
-use crate::components::ui::{h_flex, v_flex};
+use crate::components::ui::{h_flex, secondary_button, v_flex};
 use crate::helpers::with_year;
 use crate::root::TapeRoot;
 use crate::theme::theme;
@@ -20,6 +21,8 @@ impl TapeRoot {
         let track_count: usize = artist.albums.iter().map(|album| album.tracks.len()).sum();
         let back_button = Self::detail_back_button("artist-detail-back", cx);
 
+        let name = artist.name.clone();
+        let id = artist.id.clone();
         let header = v_flex()
             .w_full()
             .gap_1()
@@ -39,6 +42,25 @@ impl TapeRoot {
                 artist.files.local > 0,
                 cx,
             )))
+            .child(h_flex().when(id.0 != "unknown-artist", |this| {
+                this.child(secondary_button(
+                    "artist-rename",
+                    "Rename artist…",
+                    Some(Box::new(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
+                            this.open_metadata_editor(
+                                Vec::new(),
+                                EditorOrigin::Artist {
+                                    source: ArtistRenameOrigin::Page(id.clone()),
+                                    name: name.clone(),
+                                },
+                                window,
+                                cx,
+                            );
+                        },
+                    ))),
+                ))
+            }))
             .children(self.render_collection_files(
                 "artist-files",
                 DownloadScope::Artist(artist.id.clone()),
