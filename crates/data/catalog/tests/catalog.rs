@@ -3143,16 +3143,43 @@ async fn previous_schema_is_rejected_without_legacy_support() {
     catalog
         .connection_for_tests()
         .execute(
-            "UPDATE schema_meta SET value = '22' WHERE key = 'catalog_schema_version'",
+            "UPDATE schema_meta SET value = '23' WHERE key = 'catalog_schema_version'",
             (),
         )
         .await
         .unwrap();
     drop(catalog);
     match Catalog::open(path).await {
-        Err(CatalogError::Schema(message)) => assert!(message.contains("expected 23")),
-        _ => panic!("schema 22 must require recreating the library"),
+        Err(CatalogError::Schema(message)) => assert!(message.contains("expected 24")),
+        _ => panic!("schema 23 must require recreating the library"),
     }
+}
+
+#[tokio::test]
+async fn tag_names_longer_than_64_characters_are_refused() {
+    let catalog = memory_catalog(LAPTOP).await;
+    catalog.create_tag("é".repeat(64)).await.unwrap();
+    assert!(catalog.create_tag("é".repeat(65)).await.is_err());
+    // The table refuses it too, whatever writes it.
+    let insert = |name: String| {
+        format!(
+            "INSERT INTO tags (id, name, name_v, display_name, description_v, image_v, last_used) \
+             VALUES ('{}', '{name}', x'', '{name}', x'', x'', 0)",
+            name.len()
+        )
+    };
+    let connection = catalog.connection_for_tests();
+    // Characters, not bytes: 64 four-byte characters fit.
+    connection
+        .execute(&insert("🌿".repeat(64)), ())
+        .await
+        .unwrap();
+    assert!(
+        connection
+            .execute(&insert("🌿".repeat(65)), ())
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

@@ -5,7 +5,9 @@ use tape_app::{AppCommand, PlaybackCommand, PlaybackState, TrackRowViewModel};
 use crate::components::drag::DragPreview;
 use crate::components::scrollbar::Scrollbar;
 use crate::components::track_list::track_artwork;
-use crate::components::ui::{WindowCorners, ghost_icon_button, h_flex, icon, link_button, v_flex};
+use crate::components::ui::{
+    Key, StripForm, WindowCorners, ghost_icon_button, h_flex, icon, key_strip, mono, v_flex,
+};
 use crate::components::uniform_list::uniform_list;
 use crate::icons::Icon;
 use crate::root::TapeRoot;
@@ -59,26 +61,22 @@ impl TapeRoot {
             .px(px(10.))
             .justify_between()
             .child(
-                h_flex()
-                    .gap(px(6.))
-                    .child(icon(Icon::ListMusic, 14., t.icon))
-                    .child(
-                        div()
-                            .text_size(rems(13. / 16.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.text_primary)
-                            .child("Tracklist"),
-                    )
-                    .child(div().text_xs().text_color(t.text_muted).child(count_label)),
+                mono(h_flex().gap(px(8.)).text_size(rems(11. / 16.)))
+                    .child(div().text_color(t.text_faint).child("TRACKLIST"))
+                    .child(div().text_color(t.text_muted).child(count_label)),
             )
-            .child(self.tracklist_page_buttons(false, cx))
-            .child(link_button(
-                "clear-tracklist",
-                "Clear",
-                Some(Box::new(cx.listener(|this, _, _, cx| {
-                    this.clear_tracklist();
-                    cx.notify();
-                }))),
+            .child(key_strip(
+                StripForm::Bordered,
+                self.tracklist_page_keys(false, cx)
+                    .into_iter()
+                    .chain([Key::new(
+                        "clear-tracklist",
+                        Some(Box::new(cx.listener(|this, _, _, cx| {
+                            this.clear_tracklist();
+                            cx.notify();
+                        }))),
+                    )
+                    .label("Clear")]),
             ));
 
         let items = self.tracklist_items();
@@ -206,7 +204,9 @@ impl TapeRoot {
         items
     }
 
-    fn tracklist_page_buttons(&self, added: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// The keys that page through the tape (or the queue): ‹ › and, for the
+    /// tape, Current.
+    fn tracklist_page_keys(&self, added: bool, cx: &mut Context<Self>) -> Vec<Key> {
         let view = &self.tracklist_view;
         let start = if added {
             view.added_range.start
@@ -220,48 +220,40 @@ impl TapeRoot {
         };
         let tape = view.visible_range.start;
         let queue = view.added_range.start;
-        div()
-            .flex()
-            .children(
-                [(false, "‹"), (true, "›")]
-                    .into_iter()
-                    .map(|(next, label)| {
-                        let target = if next {
-                            start
-                                .saturating_add(50)
-                                .min(total.saturating_sub(1) / 50 * 50)
-                        } else {
-                            start.saturating_sub(50)
-                        };
-                        link_button(
-                            ("tracklist-page", (added as usize) * 2 + next as usize),
-                            label,
-                            Some(Box::new(cx.listener(move |this, _, _, cx| {
-                                this.dispatch(AppCommand::Playback(
-                                    PlaybackCommand::ReadTracklistPage {
-                                        tape_start: Some(if added { tape } else { target }),
-                                        added_start: if added { target } else { queue },
-                                    },
-                                ));
-                                cx.notify();
-                            }))),
-                        )
-                    }),
+        let pages = [(false, "‹"), (true, "›")].map(|(next, label)| {
+            let target = if next {
+                start
+                    .saturating_add(50)
+                    .min(total.saturating_sub(1) / 50 * 50)
+            } else {
+                start.saturating_sub(50)
+            };
+            Key::new(
+                ("tracklist-page", (added as usize) * 2 + next as usize),
+                Some(Box::new(cx.listener(move |this, _, _, cx| {
+                    this.dispatch(AppCommand::Playback(PlaybackCommand::ReadTracklistPage {
+                        tape_start: Some(if added { tape } else { target }),
+                        added_start: if added { target } else { queue },
+                    }));
+                    cx.notify();
+                }))),
             )
-            .when(!added, |row| {
-                row.child(link_button(
-                    "tracklist-follow",
-                    "Current",
-                    Some(Box::new(cx.listener(move |this, _, _, cx| {
-                        this.dispatch(AppCommand::Playback(PlaybackCommand::ReadTracklistPage {
-                            tape_start: None,
-                            added_start: queue,
-                        }));
-                        cx.notify();
-                    }))),
-                ))
-            })
-            .into_any_element()
+            .label(label)
+        });
+        let current = (!added).then(|| {
+            Key::new(
+                "tracklist-follow",
+                Some(Box::new(cx.listener(move |this, _, _, cx| {
+                    this.dispatch(AppCommand::Playback(PlaybackCommand::ReadTracklistPage {
+                        tape_start: None,
+                        added_start: queue,
+                    }));
+                    cx.notify();
+                }))),
+            )
+            .label("Current")
+        });
+        pages.into_iter().chain(current).collect()
     }
 
     /// A 48px section header, its label at the bottom.
@@ -288,7 +280,7 @@ impl TapeRoot {
                     .text_color(t.text_primary)
                     .child(label)
                     .children(count.map(|count| {
-                        div()
+                        mono(div())
                             .text_xs()
                             .font_weight(gpui::FontWeight::NORMAL)
                             .text_color(t.text_muted)
@@ -303,23 +295,25 @@ impl TapeRoot {
     }
 
     fn render_queue_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let clear = link_button(
+        let clear = Key::new(
             "clear-queue",
-            "Clear",
             Some(Box::new(cx.listener(|this, _, _, cx| {
                 this.dispatch(AppCommand::Playback(PlaybackCommand::ClearQueue));
                 cx.notify();
             }))),
-        );
+        )
+        .label("Clear");
         Self::section_header_frame(
             "Queue",
             Some(self.tracklist_view.added_count),
             Some(
-                div()
-                    .flex()
-                    .child(self.tracklist_page_buttons(true, cx))
-                    .child(clear)
-                    .into_any_element(),
+                key_strip(
+                    StripForm::Bordered,
+                    self.tracklist_page_keys(true, cx)
+                        .into_iter()
+                        .chain([clear]),
+                )
+                .into_any_element(),
             ),
         )
         .into_any_element()
@@ -475,8 +469,8 @@ impl TapeRoot {
                         .top_0()
                         .bottom_0()
                         .left_0()
-                        .w(px(3.))
-                        .bg(t.accent),
+                        .w(px(2.))
+                        .bg(t.text_primary),
                 )
             })
             .when(!is_current, |this| {

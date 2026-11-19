@@ -7,9 +7,11 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Decorations, Div, ElementId, MouseButton, MouseDownEvent, Pixels,
-    Point, Rgba, SharedString, Stateful, Window, WindowControlArea, anchored, div, px, rems, svg,
+    Point, Rgba, SharedString, Stateful, Window, WindowControlArea, anchored, div, px, relative,
+    rems, svg,
 };
 
+use crate::assets::MONO_FONT_FAMILY;
 use crate::icons::Icon;
 use crate::theme::theme;
 
@@ -203,47 +205,183 @@ pub(crate) fn link_button(
     clickable(this, on_click, t.ghost_hover, Some(t.ghost_selected)).into_any_element()
 }
 
-/// A 24px labelled button, icon first: `primary` is filled with the accent,
-/// the other muted. Without `on_click` it is disabled: dimmed, no hover.
-pub(crate) fn play_button(
-    id: impl Into<ElementId>,
-    icon_name: Icon,
-    label: &'static str,
-    primary: bool,
-    on_click: Option<OnClick>,
-) -> AnyElement {
-    let t = theme();
-    let enabled = on_click.is_some();
-    let color = match (enabled, primary) {
-        (false, _) => t.icon_disabled,
-        (true, true) => t.accent_on_fill,
-        (true, false) => t.text_primary,
-    };
-    let this = h_flex()
-        .id(id)
-        .flex_none()
-        .h(px(24.))
-        .px(px(10.))
-        .gap_1()
-        .rounded_sm()
-        .text_xs()
-        .text_color(color)
-        .bg(if enabled && primary {
-            t.accent
-        } else {
-            t.bg_muted
-        })
-        .child(icon(icon_name, 14., color))
-        .child(label);
-    let hover = if primary {
-        t.accent_hover
-    } else {
-        t.ghost_hover
-    };
-    clickable(this, on_click, hover, None).into_any_element()
+/// Styles `element` as a counter: IBM Plex Mono, for what a machine counts
+/// (times, years, numbers, counts, formats, shortcuts, small labels).
+pub(crate) fn mono<E: Styled>(element: E) -> E {
+    element.font_family(MONO_FONT_FAMILY)
 }
 
-/// A filter chip: a pill, `bg_active` when selected.
+/// A key of the deck: a rectangular 2px control, `down` (`bg_active`) when
+/// on, `primary` (accent-filled) for the main action, with a small accent
+/// LED after its content when `led`. Without `on_click` it is disabled:
+/// dimmed, no hover. Put keys in a [`key_strip`].
+pub(crate) struct Key {
+    id: ElementId,
+    icon: Option<Icon>,
+    label: Option<SharedString>,
+    mono: bool,
+    down: bool,
+    primary: bool,
+    led: bool,
+    grow: bool,
+    on_click: Option<OnClick>,
+}
+
+impl Key {
+    pub(crate) fn new(id: impl Into<ElementId>, on_click: Option<OnClick>) -> Self {
+        Self {
+            id: id.into(),
+            icon: None,
+            label: None,
+            mono: false,
+            down: false,
+            primary: false,
+            led: false,
+            grow: false,
+            on_click,
+        }
+    }
+
+    /// Shares the strip's width with the other growing keys, equally: give
+    /// the strip a width.
+    pub(crate) fn grow(mut self) -> Self {
+        self.grow = true;
+        self
+    }
+
+    pub(crate) fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub(crate) fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// The label is a counter.
+    pub(crate) fn mono(mut self) -> Self {
+        self.mono = true;
+        self
+    }
+
+    pub(crate) fn down(mut self, down: bool) -> Self {
+        self.down = down;
+        self
+    }
+
+    pub(crate) fn primary(mut self) -> Self {
+        self.primary = true;
+        self
+    }
+
+    pub(crate) fn led(mut self, led: bool) -> Self {
+        self.led = led;
+        self
+    }
+
+    fn render(self, form: StripForm) -> Stateful<Div> {
+        let t = theme();
+        let color = match (self.primary, self.down) {
+            (true, _) => t.accent_on_fill,
+            (false, true) => t.text_primary,
+            (false, false) => t.text_secondary,
+        };
+        let (fill, hover) = match (self.primary, self.down) {
+            (true, _) => (Some(t.accent), t.accent_hover),
+            (false, true) => (Some(t.bg_active), t.bg_active),
+            (false, false) => (None, t.ghost_hover),
+        };
+        let this = h_flex()
+            .id(self.id)
+            .map(|this| {
+                if self.grow {
+                    this.flex_1().flex_basis(relative(0.)).min_w_0()
+                } else {
+                    this.flex_none()
+                }
+            })
+            .justify_center()
+            .px(px(8.))
+            .gap(px(6.))
+            .text_xs()
+            .text_color(color)
+            .when_some(fill, |this, fill| this.bg(fill))
+            .when(self.on_click.is_none(), |this| this.opacity(0.4))
+            .children(self.icon.map(|name| icon(name, 14., color)))
+            .children(self.label.map(|label| {
+                let label = div().child(label);
+                if self.mono {
+                    mono(label).text_size(rems(11. / 16.))
+                } else {
+                    label
+                }
+            }));
+        let led = self
+            .led
+            .then(|| div().size(px(5.)).flex_none().rounded_full().bg(t.accent));
+        let this = match form {
+            StripForm::Bordered => this.h(px(26.)).min_w(px(30.)).children(led),
+            // Square, the content stacked, the LED in the top right corner;
+            // 1px wider for the separator line.
+            StripForm::FlushLeft | StripForm::FlushRight => this
+                .relative()
+                .w(px(FLUSH_KEY_SIZE + 1.))
+                .h(px(FLUSH_KEY_SIZE))
+                .flex_col()
+                .gap(px(3.))
+                .children(led.map(|led| led.absolute().top(px(6.)).right(px(6.)))),
+        };
+        clickable(this, self.on_click, hover, None)
+    }
+}
+
+/// The side of a key of a flush strip, which is square: the player's
+/// height above its border.
+pub(crate) const FLUSH_KEY_SIZE: f32 = 52.;
+
+#[derive(Clone, Copy)]
+pub(crate) enum StripForm {
+    /// Outlined, 3px corners, on `bg_surface`.
+    Bordered,
+    /// For the player: no outline, the keys as high as their container; a
+    /// separator on the right of each key (strip at the left edge)...
+    FlushLeft,
+    /// ... or on the left of each (strip at the right edge).
+    FlushRight,
+}
+
+/// Keys side by side, a 1px separator between them.
+pub(crate) fn key_strip(form: StripForm, keys: impl IntoIterator<Item = Key>) -> Div {
+    let t = theme();
+    let strip = h_flex().flex_none();
+    let strip = match form {
+        StripForm::Bordered => strip
+            .bg(t.bg_surface)
+            .border_1()
+            .border_color(t.border_modal)
+            .rounded(px(3.))
+            .overflow_hidden(),
+        StripForm::FlushLeft | StripForm::FlushRight => strip.h_full(),
+    };
+    strip.children(keys.into_iter().enumerate().map(|(index, key)| {
+        let separator = match form {
+            StripForm::Bordered => theme().border_modal,
+            StripForm::FlushLeft | StripForm::FlushRight => theme().border,
+        };
+        key.render(form)
+            .border_color(separator)
+            .when(matches!(form, StripForm::Bordered) && index > 0, |key| {
+                key.border_l_1()
+            })
+            .when(matches!(form, StripForm::FlushLeft), |key| key.border_r_1())
+            .when(matches!(form, StripForm::FlushRight), |key| {
+                key.border_l_1()
+            })
+    }))
+}
+
+/// A filter chip: a 2px key, `bg_active` when selected.
 pub(crate) fn chip(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -256,7 +394,7 @@ pub(crate) fn chip(
         .flex_none()
         .h(px(24.))
         .px(px(10.))
-        .rounded_full()
+        .rounded_sm()
         .text_xs()
         .border_1()
         .border_color(if selected { t.border_modal } else { t.border })
@@ -293,29 +431,7 @@ pub(crate) fn header_button(
         .into_any_element()
 }
 
-/// A 36px icon button; `bg_active` when `active`. The click is not stopped.
-pub(crate) fn icon_button(
-    id: &'static str,
-    icon_name: Icon,
-    active: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let t = theme();
-    h_flex()
-        .id(id)
-        .w(px(36.))
-        .h(px(36.))
-        .rounded_md()
-        .cursor_pointer()
-        .justify_center()
-        .bg(if active { t.bg_active } else { t.bg_base })
-        .hover(|style| style.bg(theme().bg_muted))
-        .child(icon(icon_name, 20., t.text_primary))
-        .on_click(on_click)
-        .into_any_element()
-}
-
-/// A 20px round ghost button of the window controls (as Zed's on Linux).
+/// A 20px ghost button of the window controls (as Zed's on Linux).
 pub(crate) fn window_button(
     id: &'static str,
     icon_name: Icon,
@@ -328,7 +444,7 @@ pub(crate) fn window_button(
         .justify_center()
         .w(px(20.))
         .h(px(20.))
-        .rounded_full()
+        .rounded_sm()
         .window_control_area(area)
         .on_mouse_move(|_, _, cx| cx.stop_propagation())
         .child(icon(icon_name, 16., t.icon));
@@ -424,7 +540,7 @@ pub(crate) fn modal_card(width: f32) -> Div {
         .bg(theme().bg_surface)
         .border_1()
         .border_color(theme().border_modal)
-        .rounded_lg()
+        .rounded(px(6.))
         .shadow_lg()
 }
 

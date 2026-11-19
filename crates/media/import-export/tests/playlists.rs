@@ -60,6 +60,14 @@ fn playlist_header_preserves_the_original_tag_name() {
 }
 
 #[test]
+fn playlist_names_are_cut_to_the_longest_tag_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("long.m3u8");
+    fs::write(&path, format!("#EXTM3U\n#PLAYLIST:{}\n", "é".repeat(70))).unwrap();
+    assert_eq!(read_playlist(&path).unwrap().name, "é".repeat(64));
+}
+
+#[test]
 fn standalone_playlist_adds_only_referenced_audio_with_the_parent_cover() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("one.mp3"), b"audio").unwrap();

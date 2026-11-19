@@ -31,7 +31,7 @@ use turso::Connection;
 
 use crate::CatalogError;
 
-pub const CATALOG_SCHEMA_VERSION: i64 = 23;
+pub const CATALOG_SCHEMA_VERSION: i64 = 24;
 
 #[derive(toasty::Model)]
 #[table = "schema_meta"]
@@ -332,6 +332,9 @@ pub async fn initialize(connection: &Connection, db: &toasty::Db) -> Result<(), 
         "library_info" | "discovery_secret" => Some("id = 1"),
         "tracks" => Some("availability IN ('local', 'remote')"),
         "play_intents" => Some("kind IN ('album', 'artist', 'tag')"),
+        // `tape_core::ops::MAX_TAG_NAME_CHARS`; SQLite's `length` counts
+        // characters of a text.
+        "tags" => Some("length(name) <= 64"),
         _ => None,
     })
     .await?;

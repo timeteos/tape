@@ -3,6 +3,7 @@
 
 use gpui::Pixels;
 use tape_app::{AppCommand, CatalogCommand, TagCommand};
+use tape_core::ops::MAX_TAG_NAME_CHARS;
 use tape_core::{TagId, TrackId};
 
 use super::overlays::{NewTag, Overlay};
@@ -55,15 +56,13 @@ impl TapeRoot {
         };
         if self.tag_header.is_none() {
             let name = cx.new(|cx| {
-                TextInput::new(tag.name.clone(), cx).bare(
-                    20.,
-                    |theme| theme.text_primary,
-                    gpui::FontWeight::SEMIBOLD,
-                )
+                TextInput::new(tag.name.clone(), cx)
+                    .with_max_chars(MAX_TAG_NAME_CHARS)
+                    .bare(15., |theme| theme.text_primary, gpui::FontWeight::SEMIBOLD)
             });
             let description = cx.new(|cx| {
                 let mut input = TextInput::new(tag.description.clone().unwrap_or_default(), cx)
-                    .bare(14., |theme| theme.text_secondary, gpui::FontWeight::NORMAL);
+                    .bare(12., |theme| theme.text_faint, gpui::FontWeight::NORMAL);
                 input.set_placeholder("Add a description");
                 input
             });
@@ -202,7 +201,7 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) {
         let input = cx.new(|cx| {
-            let mut input = TextInput::new("", cx);
+            let mut input = TextInput::new("", cx).with_max_chars(MAX_TAG_NAME_CHARS);
             input.set_placeholder("Tag name");
             input
         });

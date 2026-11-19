@@ -2,11 +2,13 @@
 //! album grid, and the column widths the track header and its rows share.
 
 use gpui::prelude::*;
-use gpui::{App, ClickEvent, Div, ElementId, FontWeight, Stateful, Styled, Window, div, relative};
+use gpui::{
+    App, ClickEvent, Div, ElementId, FontWeight, Stateful, Styled, Window, div, px, relative, rems,
+};
 use tape_app::TrackColumns;
 use tape_core::{SortOrder, TrackSort};
 
-use crate::components::ui::h_flex;
+use crate::components::ui::{h_flex, mono};
 use crate::theme::theme;
 
 /// The row's status icon (20), its gap (8) and the artwork (28).
@@ -45,6 +47,19 @@ pub(crate) fn fixed<E: Styled>(cell: E, width: gpui::Pixels) -> E {
     cell.w(width).flex_none().truncate().text_left()
 }
 
+/// The row of sort cells under the content header, inside the catalog
+/// gutters: the tracks' column header and the albums' sort keys are at the
+/// same place.
+pub(crate) fn sort_row() -> Div {
+    h_flex()
+        .w_full()
+        .h(px(28.))
+        .px(px(12.))
+        .gap(px(8.))
+        .border_b_1()
+        .border_color(theme().border)
+}
+
 /// A column's place in the sort: 1 for the first key. `sort_mark` always
 /// gives its direction; the tag-order column clears it, as a tag's own order
 /// has no direction.
@@ -64,8 +79,8 @@ pub(crate) fn sort_mark<K: Copy + PartialEq>(sort: &[SortOrder<K>], key: K) -> O
 }
 
 /// A header cell: the label, then its arrow and rank when it is in the sort.
-/// The first key is bold and in the primary colour; the caller sets the
-/// colour of the others.
+/// In 11px mono, the label in lower case. The first key is bold and in the
+/// primary colour, the others faint.
 pub(crate) fn sort_header_cell(
     id: impl Into<ElementId>,
     label: &'static str,
@@ -73,22 +88,24 @@ pub(crate) fn sort_header_cell(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let first = mark.is_some_and(|mark| mark.rank == 1);
-    h_flex()
+    mono(h_flex())
         .id(id)
         .gap_1()
         .cursor_pointer()
+        .text_size(rems(11. / 16.))
+        .text_color(theme().text_faint)
         .when(first, |cell| {
             cell.font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme().text_primary)
         })
-        .child(label)
+        .child(label.to_lowercase())
         .children(mark.map(|mark| {
             let arrow = match mark.ascending {
                 Some(true) => "↑",
                 Some(false) => "↓",
                 None => "",
             };
-            div().text_xs().child(format!("{arrow}{}", mark.rank))
+            div().child(format!("{arrow}{}", mark.rank))
         }))
         .on_click(on_click)
 }

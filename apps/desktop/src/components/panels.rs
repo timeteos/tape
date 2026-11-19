@@ -1,20 +1,28 @@
 use std::collections::HashSet;
 
 use gpui::prelude::*;
-use gpui::{Context, div, px, rems};
+use gpui::{Context, CursorStyle, MouseButton, MouseDownEvent, Pixels, div, px, rems};
 use tape_app::{AppCommand, CatalogCommand, CatalogViewModel};
 use tape_core::TagId;
 
 use crate::components::drag;
 use crate::components::file_status::fraction;
 use crate::components::progress_ring::progress_ring;
-use crate::components::ui::{WindowCorners, ghost_icon_button, h_flex, icon, link_button, v_flex};
+use crate::components::rail::HIT_WIDTH;
+use crate::components::tooltip::Tooltip;
+use crate::components::ui::{
+    WindowCorners, ghost_icon_button, h_flex, icon, link_button, mono, v_flex,
+};
 use crate::helpers::{format_bytes, format_total_duration};
 use crate::icons::Icon;
 use crate::root::TapeRoot;
 use crate::theme::theme;
 
 type LibraryRow = (&'static str, Icon, bool, fn() -> AppCommand);
+
+/// Bounds of the sidebar's width, in pixels.
+const SIDEBAR_MIN_WIDTH: f32 = 180.;
+const SIDEBAR_MAX_WIDTH: f32 = 400.;
 
 impl TapeRoot {
     pub(crate) fn render_filter_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -64,9 +72,10 @@ impl TapeRoot {
         let search_header = Self::sidebar_section_header(
             "search-section-header",
             "Search",
+            false,
             Icon::MagnifyingGlass,
             Some(
-                div()
+                mono(div())
                     .flex_none()
                     .text_xs()
                     .font_weight(gpui::FontWeight::NORMAL)
@@ -80,29 +89,32 @@ impl TapeRoot {
             ),
             cx.listener(|this, _, window, cx| this.open_search_modal(window, cx)),
         );
-        // A toggle: selected while the lists show only what is on this device.
-        let local_only = self.tags_view.local_only;
-        let local_only_row = div().px(px(4.)).child(
-            Self::sidebar_row(
-                "local-only-row",
-                local_only,
-                icon(
-                    Icon::AudioOn,
-                    14.,
-                    if local_only { t.icon } else { t.icon_muted },
-                ),
-            )
-            .child(div().flex_1().min_w_0().truncate().child("On this device"))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.dispatch(AppCommand::Catalog(CatalogCommand::SetLocalOnly(
-                    !local_only,
-                )));
-                cx.notify();
-            })),
-        );
-
+        let width = self.sidebar_width();
+        // The right edge, dragged to resize; the global mouse handlers follow
+        // the drag (`root/input.rs`). Last, to be over the rows.
+        let resize_edge = div()
+            .id("sidebar-resize")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right_0()
+            .w(px(4.))
+            .cursor(CursorStyle::ResizeLeftRight)
+            .hover(|style| style.bg(theme().border_modal))
+            .when(self.sidebar_resize.is_some(), |edge| {
+                edge.bg(t.border_modal)
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.sidebar_resize = Some((event.position.x, width));
+                    cx.notify();
+                }),
+            );
         v_flex()
-            .w(t.sidebar_width)
+            .relative()
+            .w(width)
             .h_full()
             .flex_none()
             .flex_shrink_0()
@@ -111,11 +123,11 @@ impl TapeRoot {
             .border_r_1()
             .border_color(t.border)
             .child(search_header)
-            .child(local_only_row)
             .child(Self::sidebar_divider())
             .child(Self::sidebar_section_header(
                 "library-section-header",
                 "Library",
+                true,
                 Self::disclosure_icon(library_collapsed),
                 None,
                 cx.listener(|this, _, _, cx| {
@@ -156,6 +168,7 @@ impl TapeRoot {
                     .child(Self::sidebar_section_header(
                         "tags-section-header",
                         "Tags",
+                        true,
                         Self::disclosure_icon(tags_collapsed),
                         Some(
                             h_flex()
@@ -265,14 +278,107 @@ impl TapeRoot {
                         )
                     }),
             )
-            .children(self.render_sidebar_summary())
+            .child(self.render_local_only_toggle(cx))
+            .child(resize_edge)
             .into_any_element()
     }
 
-    /// The size of the listing shown in the content area, centered at the
-    /// bottom of the sidebar: "49 albums · 3 h 12 min · 1.2 GB", the last
-    /// being what of it is downloaded on this device.
-    fn render_sidebar_summary(&self) -> Option<gpui::AnyElement> {
+    /// The sidebar's width: as dragged, else as saved, within its bounds.
+    pub(crate) fn sidebar_width(&self) -> Pixels {
+        let width = self
+            .sidebar_width
+            .map_or(f32::from(self.settings.sidebar_width), |width| {
+                width.as_f32()
+            });
+        px(width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH))
+    }
+
+    /// At the bottom of the sidebar, a line of text that switches the lists
+    /// between the whole library and what is on this device. It reads the
+    /// mode shown, with the tags' dot: lit while only local files are.
+    fn render_local_only_toggle(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = theme();
+        let local_only = self.tags_view.local_only;
+        h_flex()
+            .id("local-only")
+            .w_full()
+            .h(px(28.))
+            .flex_none()
+            .mt_auto()
+            .px(px(12.))
+            .gap(px(6.))
+            .justify_center()
+            .border_t_1()
+            .border_color(t.border)
+            .cursor_pointer()
+            .text_xs()
+            .text_color(t.text_muted)
+            .hover(|style| style.text_color(theme().text_primary))
+            .child(div().min_w_0().truncate().child(if local_only {
+                "Only show local data"
+            } else {
+                "Show all library"
+            }))
+            .child(
+                div()
+                    .size(px(7.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(if local_only { t.accent } else { t.text_faint }),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.dispatch(AppCommand::Catalog(CatalogCommand::SetLocalOnly(
+                    !local_only,
+                )));
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// A small button in the catalog's left gutter, at the height of its
+    /// header, that shows or hides the sidebar as Ctrl-B / ⌘B does.
+    pub(crate) fn render_sidebar_knob(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = theme();
+        let open = self.is_filter_panel_open;
+        let shortcut = if cfg!(target_os = "macos") {
+            "⌘B"
+        } else {
+            "Ctrl-B"
+        };
+        h_flex()
+            .id("sidebar-knob")
+            .absolute()
+            .top(px(10.))
+            .left_0()
+            .size(HIT_WIDTH)
+            .justify_center()
+            .rounded_sm()
+            .cursor_pointer()
+            .hover(|style| style.bg(theme().ghost_hover))
+            .child(icon(
+                if open {
+                    Icon::PanelLeftClose
+                } else {
+                    Icon::PanelLeftOpen
+                },
+                14.,
+                t.icon_muted,
+            ))
+            .tooltip(Tooltip::builder(
+                if open { "Hide sidebar" } else { "Show sidebar" }.into(),
+                vec![shortcut.into()],
+            ))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.is_filter_panel_open = !this.is_filter_panel_open;
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// The size of the listing shown, as parts to join with " · ": "49
+    /// albums", "3 h 12 min", "1.2 GB", the last being what of it is
+    /// downloaded on this device. None for a page.
+    pub(crate) fn listing_summary(&self) -> Option<Vec<String>> {
         let listing = self.catalog_view.listing()?;
         let (count, totals) = (listing.total_count, listing.totals);
         let (one, many) = match &self.catalog_view {
@@ -281,36 +387,23 @@ impl TapeRoot {
             CatalogViewModel::Artists(_) => ("artist", "artists"),
             CatalogViewModel::Album(_) | CatalogViewModel::Artist(_) => return None,
         };
-        let t = theme();
         let mut parts = vec![format!("{count} {}", if count == 1 { one } else { many })];
         if totals.duration_seconds > 0 {
             parts.push(format_total_duration(totals.duration_seconds));
         }
         parts.push(format_bytes(totals.downloaded_bytes));
-        Some(
-            h_flex()
-                .w_full()
-                .h(px(28.))
-                .flex_none()
-                .mt_auto()
-                .px(px(10.))
-                .justify_center()
-                .border_t_1()
-                .border_color(t.border)
-                .text_size(rems(11. / 16.))
-                .text_color(t.text_muted)
-                .child(div().min_w_0().truncate().child(parts.join(" · ")))
-                .into_any_element(),
-        )
+        Some(parts)
     }
 
     /// Zed `ListHeader`-style collapsible section header.
-    /// Section title of the sidebar (Search, Library, Tags): brighter and
-    /// bolder than the rows below it, with a leading icon and an optional
-    /// end slot. Clicking the title runs `on_click`.
+    /// Section title of the sidebar (Search, Library, Tags), with a leading
+    /// icon and an optional end slot. Clicking the title runs `on_click`.
+    /// `section` is a small upper-case mono label (Library, Tags); the other
+    /// is brighter and bolder than the rows below it.
     fn sidebar_section_header(
         id: &'static str,
         label: &'static str,
+        section: bool,
         leading_icon: Icon,
         end_slot: Option<gpui::AnyElement>,
         on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
@@ -324,15 +417,26 @@ impl TapeRoot {
             .px(px(10.))
             .justify_between()
             .cursor_pointer()
-            .text_size(rems(13. / 16.))
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(t.text_primary)
+            .when(section, |this| {
+                mono(this)
+                    .text_size(rems(11. / 16.))
+                    .text_color(t.text_faint)
+            })
+            .when(!section, |this| {
+                this.text_size(rems(13. / 16.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.text_primary)
+            })
             .hover(|style| style.bg(theme().ghost_hover))
             .child(
                 h_flex()
                     .gap(px(6.))
                     .child(icon(leading_icon, 14., t.icon))
-                    .child(label),
+                    .child(if section {
+                        label.to_uppercase()
+                    } else {
+                        label.to_owned()
+                    }),
             )
             .children(end_slot)
             .on_click(on_click)
@@ -380,7 +484,18 @@ impl TapeRoot {
             } else {
                 t.text_muted
             })
-            .when(selected, |this| this.bg(t.ghost_selected))
+            .relative()
+            .when(selected, |this| {
+                this.bg(t.bg_active).child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(px(2.))
+                        .bg(t.text_primary),
+                )
+            })
             .when(!selected, |this| {
                 this.hover(|style| style.bg(theme().ghost_hover))
             })

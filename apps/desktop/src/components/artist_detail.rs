@@ -83,7 +83,7 @@ impl TapeRoot {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-        let artwork = artwork(album.artwork_path.clone(), || {
+        let artwork = artwork(album.artwork_path.clone(), gpui::ObjectFit::Cover, || {
             div().w(px(64.)).h(px(64.)).flex_none().rounded_md()
         });
 

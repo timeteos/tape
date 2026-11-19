@@ -1,13 +1,22 @@
+use std::time::Duration;
+
 use gpui::prelude::*;
-use gpui::{Context, MouseButton, MouseDownEvent, SharedString, canvas, div, px, relative};
+use gpui::{
+    Animation, AnimationExt, Context, MouseButton, MouseDownEvent, ObjectFit, SharedString, canvas,
+    div, ease_out_quint, px, relative, rems,
+};
 use tape_app::PlaybackState;
 
 use crate::components::track_list::artwork;
-use crate::components::ui::{h_flex, icon_button, v_flex};
+use crate::components::ui::{FLUSH_KEY_SIZE, Key, StripForm, h_flex, key_strip, mono, v_flex};
 use crate::helpers::{format_audio_info, format_millis};
 use crate::icons::Icon;
-use crate::root::TapeRoot;
+use crate::root::{ProgressInteractionState, TapeRoot};
 use crate::theme::theme;
+
+/// The progress bar's thickness at rest, and under the pointer.
+const PROGRESS_THIN: f32 = 2.;
+const PROGRESS_THICK: f32 = 6.;
 
 impl TapeRoot {
     pub(crate) fn render_top_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -28,15 +37,11 @@ impl TapeRoot {
             .current_track_album()
             .unwrap_or_else(|| SharedString::from(""));
 
-        let artist_album = if artist.is_empty() && album.is_empty() {
-            SharedString::from("")
-        } else if album.is_empty() {
-            artist
-        } else if artist.is_empty() {
-            album
-        } else {
-            SharedString::from(format!("{} · {}", artist, album))
-        };
+        let artist_album = [artist, album]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" — ");
 
         let file_info = player
             .audio
@@ -48,181 +53,191 @@ impl TapeRoot {
         let duration_ms = player.duration_ms;
         let position_ms = self.progress_display_position_ms();
 
-        let play_icon = match player.state {
-            PlaybackState::Playing => Icon::PlayerPause,
-            PlaybackState::Paused | PlaybackState::Stopped => Icon::PlayerPlay,
+        let playing = matches!(player.state, PlaybackState::Playing);
+        let play_icon = if playing {
+            Icon::PlayerPause
+        } else {
+            Icon::PlayerPlay
         };
 
         let elapsed_label = format_millis(position_ms);
-        let total_label = duration_ms
-            .map(format_millis)
-            .unwrap_or_else(|| "--:--".to_owned());
         let remaining_label = duration_ms
-            .map(|d| format_millis(d.saturating_sub(position_ms)))
+            .map(|d| format!("−{}", format_millis(d.saturating_sub(position_ms))))
             .unwrap_or_else(|| "--:--".to_owned());
 
         h_flex()
             .w_full()
-            .h(px(64.))
+            // The keys and the cover take the height above the border.
+            .h(px(FLUSH_KEY_SIZE + 1.))
             .flex_none()
             .overflow_hidden()
             .bg(t.bg_header)
             .border_b_1()
             .border_color(t.border)
-            .gap_3()
-            // ── Music controls (previous, play/pause, next) ──
-            .child(
-                h_flex()
-                    .flex_none()
-                    .pl(px(12.))
-                    .gap_1()
-                    .child(icon_button(
+            // ── Transport (previous, play/pause, next) ──
+            .child(key_strip(
+                StripForm::FlushLeft,
+                [
+                    Key::new(
                         "previous-track",
-                        Icon::PlayerPrevious,
-                        false,
-                        cx.listener(|this, _, _, cx| {
+                        Some(Box::new(cx.listener(|this, _, _, cx| {
                             this.previous_track();
                             cx.notify();
-                        }),
-                    ))
-                    .child(icon_button(
+                        }))),
+                    )
+                    .icon(Icon::PlayerPrevious),
+                    Key::new(
                         "play-pause",
-                        play_icon,
-                        matches!(player.state, PlaybackState::Playing),
-                        cx.listener(|this, _, _, cx| {
+                        Some(Box::new(cx.listener(|this, _, _, cx| {
                             this.toggle_playback();
                             cx.notify();
-                        }),
-                    ))
-                    .child(icon_button(
+                        }))),
+                    )
+                    .icon(play_icon)
+                    .down(playing),
+                    Key::new(
                         "next-track",
-                        Icon::PlayerNext,
-                        false,
-                        cx.listener(|this, _, _, cx| {
+                        Some(Box::new(cx.listener(|this, _, _, cx| {
                             this.skip_forward();
                             cx.notify();
-                        }),
-                    )),
-            )
+                        }))),
+                    )
+                    .icon(Icon::PlayerNext),
+                ],
+            ))
             // ── Album artwork (square, full height) ──
-            .child(artwork(player.artwork_path.clone(), || {
-                div()
-                    .w(px(64.))
-                    .h(px(64.))
-                    .flex_none()
-                    .bg(theme().artwork_fallback_bg)
-            }))
+            .child(artwork(
+                player.artwork_path.clone(),
+                ObjectFit::Contain,
+                || {
+                    div()
+                        .size(px(FLUSH_KEY_SIZE))
+                        .flex_none()
+                        .bg(theme().artwork_fallback_bg)
+                },
+            ))
             // ── Track info + progress bar (fills remaining space) ──
             .child(
                 v_flex()
                     .flex_1()
+                    .min_w_0()
                     .overflow_hidden()
                     .justify_center()
-                    .gap(px(2.))
-                    // Row 1: track title (bold)
+                    .px(px(12.))
+                    .gap(px(7.))
+                    // Line 1: title, artist — album, file info
                     .child(
                         h_flex()
                             .gap_2()
                             .child(
                                 div()
-                                    .flex_1()
                                     .min_w_0()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_sm()
+                                    .text_size(rems(13. / 16.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .truncate()
                                     .child(title),
                             )
-                            .children(file_info.map(|info| {
+                            .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(rems(13. / 16.))
+                                    .text_color(t.text_muted)
+                                    .truncate()
+                                    .child(artist_album),
+                            )
+                            .children(file_info.map(|info| {
+                                mono(div())
                                     .flex_none()
-                                    .text_xs()
+                                    .text_size(rems(11. / 16.))
                                     .text_color(t.text_faint)
                                     .child(info)
                             })),
                     )
-                    // Row 2: artist · album
+                    // Line 2: elapsed, progress bar, remaining
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(t.text_secondary)
-                            .truncate()
-                            .child(artist_album),
-                    )
-                    // Row 3: elapsed / total — progress bar — remaining
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_xs()
-                                    .text_color(t.text_faint)
-                                    .child(format!("{} / {}", elapsed_label, total_label)),
-                            )
-                            .child(div().flex_1().child(self.render_progress_bar(
-                                duration_ms,
-                                progress,
-                                cx,
-                            )))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_xs()
-                                    .text_color(t.text_faint)
-                                    .child(remaining_label),
-                            ),
+                        mono(h_flex())
+                            .gap_2()
+                            .text_size(rems(11. / 16.))
+                            .text_color(t.text_muted)
+                            .child(div().flex_none().child(elapsed_label))
+                            .child(self.render_progress_bar(duration_ms, progress, cx))
+                            .child(div().flex_none().child(remaining_label)),
                     ),
             )
-            // ── Tracklist button ──
-            .child(div().flex_none().pr(px(12.)).child(icon_button(
-                "queue-toggle",
-                Icon::ListMusic,
-                self.is_tracklist_panel_open,
-                cx.listener(|this, _, _, cx| {
-                    this.toggle_tracklist_panel();
-                    cx.notify();
-                }),
-            )))
+            // ── Tracklist key ──
+            .child(key_strip(
+                StripForm::FlushRight,
+                [Key::new(
+                    "queue-toggle",
+                    Some(Box::new(cx.listener(|this, _, _, cx| {
+                        this.toggle_tracklist_panel();
+                        cx.notify();
+                    }))),
+                )
+                .icon(Icon::ListMusic)
+                .label(self.tracklist_view.total_count.to_string())
+                .mono()
+                .down(self.is_tracklist_panel_open)
+                .led(self.is_tracklist_panel_open)],
+            ))
             .into_any_element()
     }
 
-    pub(crate) fn render_progress_bar(
+    /// A 2px bar, the played part in the accent, that grows to 6px while the
+    /// pointer is over it or drags it. Its hit area is taller than the bar.
+    fn render_progress_bar(
         &self,
         duration_ms: Option<u64>,
         progress: f32,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = theme();
-
-        let Some(_duration_ms) = duration_ms.filter(|duration_ms| *duration_ms > 0) else {
-            return div()
-                .w_full()
-                .h(px(4.))
-                .bg(t.bg_muted)
-                .rounded(px(2.))
-                .into_any_element();
-        };
-
-        let entity = cx.entity();
-        div()
-            .id("progress-bar")
+        let area = h_flex().flex_1().min_w_0().h(px(14.));
+        let bar = div()
             .relative()
             .w_full()
-            .h(px(4.))
-            .bg(t.bg_muted)
-            .rounded(px(2.))
-            .cursor_pointer()
-            .overflow_hidden()
+            .h(px(PROGRESS_THIN))
+            .bg(t.border_modal);
+
+        if !duration_ms.is_some_and(|duration_ms| duration_ms > 0) {
+            return area.child(bar).into_any_element();
+        }
+
+        let expanded = self.progress_hovered
+            || matches!(
+                self.progress_interaction,
+                ProgressInteractionState::Dragging { .. }
+            );
+        let (from, to) = if expanded {
+            (PROGRESS_THIN, PROGRESS_THICK)
+        } else {
+            (PROGRESS_THICK, PROGRESS_THIN)
+        };
+        let bar = bar
             .child(
                 div()
                     .absolute()
                     .top_0()
+                    .bottom_0()
                     .left_0()
-                    .h_full()
                     .w(relative(progress.clamp(0.0, 1.0)))
-                    .bg(t.accent)
-                    .rounded(px(2.)),
+                    .bg(t.accent),
             )
+            .with_animation(
+                ("progress-thickness", usize::from(expanded)),
+                Animation::new(Duration::from_millis(120)).with_easing(ease_out_quint()),
+                move |bar, delta| bar.h(px(from + (to - from) * delta)),
+            );
+
+        let entity = cx.entity();
+        area.id("progress-bar")
+            .cursor_pointer()
+            .child(bar)
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.progress_hovered = *hovered;
+                cx.notify();
+            }))
             .child(
                 canvas(
                     {

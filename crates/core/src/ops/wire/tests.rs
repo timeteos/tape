@@ -232,6 +232,22 @@ fn tag_fields_use_the_specified_bytes_and_general_text_limit() {
 }
 
 #[test]
+fn tag_names_have_at_most_64_characters() {
+    let register = |name: String| op(OperationKind::RegisterTag { name }).validate();
+    let rename = |name: String| op(OperationKind::RenameTag { tag: TAG, name }).validate();
+    assert!(register("é".repeat(64)).is_ok());
+    assert!(rename("é".repeat(64)).is_ok());
+    assert_eq!(
+        register("é".repeat(65)),
+        Err(super::super::InvalidOperation::TagNameTooLong(65))
+    );
+    assert_eq!(
+        rename("x".repeat(65)),
+        Err(super::super::InvalidOperation::TagNameTooLong(65))
+    );
+}
+
+#[test]
 fn file_kinds_have_their_bytes() {
     let kind_byte = |kind| encode(&op(kind)).unwrap()[HEADER_SIZE - 1];
     let blob = BlobId([5; 32]);

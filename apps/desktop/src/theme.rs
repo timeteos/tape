@@ -107,7 +107,6 @@ pub(crate) struct Theme {
 
     // -- Reused layout sizes --
     pub panel_width: Pixels,
-    pub sidebar_width: Pixels,
     pub title_bar_height: Pixels,
     pub duration_column_width: Pixels,
 }
@@ -196,19 +195,19 @@ impl Theme {
     fn dark() -> Self {
         Self {
             // Backgrounds
-            bg_base: rgb(0x12161d),
-            bg_header: rgb(0x0f1319),
-            bg_panel: rgb(0x141920),
-            bg_surface: rgb(0x151b23),
-            bg_input: rgb(0x0e131a),
-            bg_muted: rgb(0x202833),
-            bg_active: rgb(0x26303c),
+            bg_base: rgb(0x15120e),
+            bg_header: rgb(0x100e0b),
+            bg_panel: rgb(0x191612),
+            bg_surface: rgb(0x1d1915),
+            bg_input: rgb(0x110f0c),
+            bg_muted: rgb(0x29241d),
+            bg_active: rgb(0x352e25),
             bg_overlay: rgba(0x00000099),
-            bg_title_bar: rgb(0x0f1319),
+            bg_title_bar: rgb(0x100e0b),
 
             // Ghost states
-            ghost_hover: rgb(0x202833),
-            ghost_selected: rgb(0x26303c),
+            ghost_hover: rgb(0x29241d),
+            ghost_selected: rgb(0x352e25),
 
             // Icons
             icon: rgb(0xc2b7a1),
@@ -216,13 +215,13 @@ impl Theme {
             icon_disabled: rgba(0xb2a89266),
 
             // Track row states
-            track_bg: rgb(0x161b23),
-            track_bg_hover: rgb(0x24303d),
+            track_bg: rgb(0x17140f),
+            track_bg_hover: rgb(0x2a251e),
 
             // Borders
-            border: rgb(0x202833),
-            border_modal: rgb(0x304055),
-            border_input: rgb(0x465a75),
+            border: rgb(0x2a251e),
+            border_modal: rgb(0x3d352a),
+            border_input: rgb(0x524838),
             border_focus: rgb(0xa6583b),
             divider: rgba(0xffffff0f),
 
@@ -230,7 +229,7 @@ impl Theme {
             text_primary: rgb(0xede8dd),
             text_secondary: rgb(0xc2b7a1),
             text_muted: rgb(0xb2a892),
-            text_faint: rgb(0xb9b39f),
+            text_faint: rgb(0x8f8573),
             text_error: rgb(0xe67b6f),
             warning: rgb(0xe8b35c),
             warning_bg: rgba(0xe8b35c1f),
@@ -250,7 +249,7 @@ impl Theme {
             selection: rgba(0xa6583b59),
             success: rgb(0x8bba92),
             field_dirty: rgb(0xa6583b),
-            artwork_fallback_bg: rgb(0x49566c),
+            artwork_fallback_bg: rgb(0x3d352a),
             artwork_fallback_text: rgb(0xe7e2d7),
 
             // Scrollbar
@@ -262,7 +261,6 @@ impl Theme {
 
             // Reused layout sizes
             panel_width: px(320.),
-            sidebar_width: px(240.),
             title_bar_height: px(34.),
             duration_column_width: px(88.),
         }

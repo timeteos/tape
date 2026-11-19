@@ -39,6 +39,7 @@ It is stored as JSON in the device database
 | `row_density`, `text_size` | track row height and text scale |
 | `columns` | which optional track columns show |
 | `rail_side` | left or right |
+| `sidebar_width` | the desktop sidebar's width in pixels, which the desktop bounds |
 | `notifications` | download errors, track changes |
 | `auto_download_margin_bytes` | free space automatic downloads leave (5 GB) |
 | `listings` | per tag selection (`TagSelection`): the listing last shown, its track sort, its album sort |
