@@ -23,6 +23,10 @@ type LibraryRow = (&'static str, Icon, bool, fn() -> AppCommand);
 /// Bounds of the sidebar's width, in pixels.
 const SIDEBAR_MIN_WIDTH: f32 = 180.;
 const SIDEBAR_MAX_WIDTH: f32 = 400.;
+/// The height of the sidebar's last line, the local data toggle.
+const FOOTER_HEIGHT: f32 = 22.;
+/// The height of the knob, centered on the line over the toggle.
+const KNOB_HEIGHT: f32 = 22.;
 
 impl TapeRoot {
     pub(crate) fn render_filter_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -119,7 +123,9 @@ impl TapeRoot {
             .flex_none()
             .flex_shrink_0()
             .bg(t.bg_panel)
-            .map(|panel| WindowCorners::current().round_bottom(panel, true, false))
+            // Not padded above the corner: its last line, the toggle, is
+            // centered text, which the curve does not reach.
+            .map(|panel| WindowCorners::current().bottom_left().round(panel))
             .border_r_1()
             .border_color(t.border)
             .child(search_header)
@@ -294,15 +300,16 @@ impl TapeRoot {
     }
 
     /// At the bottom of the sidebar, a line of text that switches the lists
-    /// between the whole library and what is on this device. It reads the
-    /// mode shown, with the tags' dot: lit while only local files are.
+    /// between the whole library and what is on this device. It names the
+    /// mode a click shows, beside the tags' dot: lit while only local files
+    /// are shown.
     fn render_local_only_toggle(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
         let local_only = self.tags_view.local_only;
         h_flex()
             .id("local-only")
             .w_full()
-            .h(px(28.))
+            .h(px(FOOTER_HEIGHT))
             .flex_none()
             .mt_auto()
             .px(px(12.))
@@ -315,9 +322,9 @@ impl TapeRoot {
             .text_color(t.text_muted)
             .hover(|style| style.text_color(theme().text_primary))
             .child(div().min_w_0().truncate().child(if local_only {
-                "Only show local data"
-            } else {
                 "Show all library"
+            } else {
+                "Only show local data"
             }))
             .child(
                 div()
@@ -335,8 +342,14 @@ impl TapeRoot {
             .into_any_element()
     }
 
-    /// A small button in the catalog's left gutter, at the height of its
-    /// header, that shows or hides the sidebar as Ctrl-B / ⌘B does.
+    /// A tab at the bottom of the catalog's left gutter, under the rail (which
+    /// takes the middle of the list's height) and away from the header's
+    /// controls, that shows or hides the sidebar as Ctrl-B / ⌘B does. A box
+    /// outlined as the sidebar is, with no left line (the sidebar's edge, or
+    /// the window's while it is hidden, is that side) and rounded away from
+    /// it, centered on the line over the sidebar's last line, the local data
+    /// toggle. 80% of the gutter wide, with a chevron pointing where the
+    /// sidebar goes.
     pub(crate) fn render_sidebar_knob(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme();
         let open = self.is_filter_panel_open;
@@ -348,20 +361,24 @@ impl TapeRoot {
         h_flex()
             .id("sidebar-knob")
             .absolute()
-            .top(px(10.))
+            .bottom(px(FOOTER_HEIGHT - KNOB_HEIGHT / 2.))
             .left_0()
-            .size(HIT_WIDTH)
+            .w(HIT_WIDTH * 0.8)
+            .h(px(KNOB_HEIGHT))
             .justify_center()
-            .rounded_sm()
+            .border_1()
+            .border_l_0()
+            .border_color(t.border)
+            .rounded_r(px(4.))
             .cursor_pointer()
             .hover(|style| style.bg(theme().ghost_hover))
             .child(icon(
                 if open {
-                    Icon::PanelLeftClose
+                    Icon::ChevronLeft
                 } else {
-                    Icon::PanelLeftOpen
+                    Icon::ChevronRight
                 },
-                14.,
+                12.,
                 t.icon_muted,
             ))
             .tooltip(Tooltip::builder(
